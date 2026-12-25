@@ -36,10 +36,51 @@ public sealed partial class MainWindow
         };
     }
 
+    private int _unifiedDownloadDepth;
+
+    private bool IsUnifiedDownloadActive =>
+        _unifiedDownloadDepth > 0 || Engine.LauncherRuntime.UpdateCoordinator.GetSummary().ActiveCount > 0;
+
+    private IDisposable BeginUnifiedDownloadBatch()
+    {
+        Interlocked.Increment(ref _unifiedDownloadDepth);
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_closed && LaunchProgressCard.Visibility == Visibility.Visible)
+                LaunchProgressCard.Visibility = Visibility.Collapsed;
+            if (!_closed)
+            {
+                string deploying = _text.Get("launchDeploying");
+                if (!string.IsNullOrEmpty(deploying) && deploying != "launchDeploying")
+                    LaunchLabel.Text = deploying;
+            }
+        });
+        return new UnifiedDownloadBatchScope(this);
+    }
+
+    private sealed class UnifiedDownloadBatchScope(MainWindow owner) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0 &&
+                Interlocked.Decrement(ref owner._unifiedDownloadDepth) == 0)
+            {
+                owner.DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!owner._closed && !owner._launchInFlight)
+                        owner.UpdateLaunchAvailability();
+                });
+            }
+        }
+    }
+
     private void ShowWorkshopProgress()
     {
         if (_closed || _homeTransfer == null) return;
-        bool titlebarUpdating = Engine.LauncherRuntime.UpdateCoordinator.GetSummary().ActiveCount > 0;
+        bool titlebarUpdating = IsUnifiedDownloadActive;
+        if (titlebarUpdating && LaunchProgressCard.Visibility == Visibility.Visible)
+            LaunchProgressCard.Visibility = Visibility.Collapsed;
         bool available = LaunchProgressCard.Visibility != Visibility.Visible && !titlebarUpdating;
         _homeTransfer.Show(available ? _workshopTransfer : null, available && !_reduceMotion,
             _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
@@ -134,6 +175,12 @@ public sealed partial class MainWindow
             percentage: null,
             fallbackStageTitle: LaunchLabel.Text));
 
+        if (IsUnifiedDownloadActive)
+        {
+            if (LaunchProgressCard.Visibility == Visibility.Visible)
+                LaunchProgressCard.Visibility = Visibility.Collapsed;
+            return;
+        }
         if (LaunchProgressCard.Visibility != Visibility.Visible)
         {
             LaunchProgressCard.Visibility = Visibility.Visible;

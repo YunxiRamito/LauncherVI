@@ -1531,6 +1531,7 @@ public sealed partial class MainWindow
             result = new RepositoryInstallResult(RepositoryInstallFailure.None, string.Empty, local);
         else
         {
+            using var unifiedDeployBatch = BeginUnifiedDownloadBatch();
             RepositoryCatalog catalog;
             try
             {
@@ -1547,16 +1548,43 @@ public sealed partial class MainWindow
                 await FailAsync(_text.Get("launchDeployFailedTitle"), error.Message).ConfigureAwait(true);
                 return null;
             }
+            string repoLabel = repo.Contains('/') ? repo.Split('/')[^1] : repo;
+            using var coordTask = LauncherRuntime.UpdateCoordinator.Track("repo", repoLabel, wanted ?? string.Empty, repo, isUpdate: false);
+            coordTask.ReportStatus(_text.Get("workshopDownloading"));
+            using var coordCts = CancellationTokenSource.CreateLinkedTokenSource(token, coordTask.Token);
+            var combinedProgress = new Progress<(long Received, long Total)>(p =>
+            {
+                coordTask.ReportBytes(p.Received, p.Total);
+                progress.Report(p);
+            });
             try
             {
                 result = await LauncherRepositoryInstall
-                    .InstallAsync(catalog, settings, downloader, repo, wanted, LauncherAuth.AccessToken, progress, token, download, deferMods: true)
+                    .InstallAsync(catalog, settings, downloader, repo, wanted, LauncherAuth.AccessToken,
+                        combinedProgress, coordCts.Token, download, deferMods: true,
+                        acquireWriteLock: () =>
+                        {
+                            coordTask.ReportStatus(_text.Get("updatesInstalling"));
+                            return LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(repo, coordCts.Token);
+                        })
                     .ConfigureAwait(true);
+                coordTask.Complete(result.Ok, result.Ok ? _text.Get("updatesDone") : result.Message);
+            }
+            catch (OperationCanceledException) when (coordTask.Token.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                coordTask.Complete(false, _text.Get("consoleStateCancelled"));
+                return null;
             }
             catch (OperationCanceledException error) when (!token.IsCancellationRequested)
             {
+                coordTask.Complete(false, error.Message);
                 // Preserve the in-flight trace before outer job cleanup loses the asset and route.
                 ReportLaunchJobFailure(job, "deploy-download", error: error, operation: "Timeout", download: download);
+                throw;
+            }
+            catch (Exception error)
+            {
+                coordTask.Complete(false, error.Message);
                 throw;
             }
         }
@@ -2029,9 +2057,14 @@ public sealed partial class MainWindow
                 try
                 {
                     SetGameLaunchLoadingStatus(caption, null);
+                    using var extraTask = LauncherRuntime.UpdateCoordinator.Track("extra", name, repo, repo, isUpdate: false);
+                    extraTask.ReportStatus(caption);
+                    using var extraCts = CancellationTokenSource.CreateLinkedTokenSource(token, extraTask.Token);
                     var result = await RepositoryExtras.EnsureAsync(extra, target, Path.Combine(installed.PortDir, installed.Exe),
                         installed.PortDir, environment, (line, level) => job.Log(line, level),
-                        (_, _) => { }, token, repo, installed.Version);
+                        (text, percent) => extraTask.ReportStatus(RepositoryExtras.LocalizeProgress(text, _text.Get), percent),
+                        extraCts.Token, repo, installed.Version);
+                    extraTask.Complete(result.Ok, result.Ok ? _text.Get("updatesDone") : result.Message);
                     mirrorQuota = result.MirrorQuota;
                     if (!result.Ok) job.Log($"必需运行库 {extra.Id} 安装失败：{result.Message}", "error");
                     return result;
@@ -2312,77 +2345,95 @@ public sealed partial class MainWindow
         if (toInstall.Count == 0 && selectedMods == null)
             return true;
 
-        for (int index = 0; index < toInstall.Count; index++)
+        using var unifiedBatch = BeginUnifiedDownloadBatch();
+        var coordinator = LauncherRuntime.UpdateCoordinator;
+
+        // Enqueue every extra up front so the top bar shows the full list immediately.
+        var queuedExtras = new List<(PendingRepositoryExtra Item, string Title, LauncherUpdateCoordinator.UpdateTaskHandle TaskHandle)>(toInstall.Count);
+        foreach (var item in toInstall)
         {
-            token.ThrowIfCancellationRequested();
-            PendingRepositoryExtra item = toInstall[index];
+            string extraTitle = Localized(item.Extra.Titles, item.Extra.Id);
+            var handle = coordinator.Track("extra", extraTitle, repo, repo, isUpdate: false);
+            handle.ReportStatus(_text.Get("updatesQueued"));
+            queuedExtras.Add((item, extraTitle, handle));
+        }
+
+        string? lastFailureHint = null;
+        string? quotaHint = null;
+
+        var extraTasks = queuedExtras.Select(async entry =>
+        {
+            var (item, extraTitle, extraTask) = entry;
             RepositoryExtra extra = item.Extra;
             string target = item.Target;
+            using var extraHandleScope = extraTask;
+            using var extraCts = CancellationTokenSource.CreateLinkedTokenSource(token, extraTask.Token);
+            IDisposable? slot = null;
+            try
+            {
+                slot = await coordinator.AcquireSlotAsync(extraCts.Token).ConfigureAwait(true);
+                extraCts.Token.ThrowIfCancellationRequested();
+                job.Log($"可选文件 {extra.Id}：开始安装到 {target} —— {DescribeExtra(extra)}");
+                extraTask.ReportStatus(_text.Get("workshopDownloading"));
 
-            string baseCaption = Localized(extra.Downloading, _text.Get("extraDownloading"));
-            string batchPrefix = toInstall.Count > 1 ? $"({index + 1}/{toInstall.Count}) " : string.Empty;
-            string caption = batchPrefix + baseCaption;
-            StartStage(caption);
-            int extraGeneration = _stageGeneration;
-            SetGameLaunchLoadingStatus(caption, null);
+                var outcome = extra.Source is { Files.Count: > 0 } && !ClearExtraStates(settings, repo, [extra.Id])
+                    ? new RepositoryExtraInstallOutcome(false, "无法清除旧的组件安装记录")
+                    : await RepositoryExtras.EnsureAsync(extra, target, exe, installed.PortDir,
+                        contractEnvironment,
+                        (line, level) => job.Log(line, level),
+                        (text, percent) =>
+                        {
+                            string localized = RepositoryExtras.LocalizeProgress(text, _text.Get);
+                            extraTask.ReportStatus(localized, percent);
+                        },
+                        extraCts.Token, repo, installed.Version).ConfigureAwait(true);
 
-            job.Log($"可选文件 {extra.Id}：开始安装到 {target} —— {DescribeExtra(extra)}");
+                extraTask.Complete(outcome.Ok,
+                    outcome.Ok ? _text.Get("updatesDone")
+                    : extraTask.Token.IsCancellationRequested ? _text.Get("consoleStateCancelled")
+                    : outcome.Message);
 
-            // Reinstallation may be cancelled or leave rejected command output at the old paths.
-            // Invalidate an earlier success before any of those files can be replaced.
-            var outcome = extra.Source is { Files.Count: > 0 } && !ClearExtraStates(settings, repo, [extra.Id])
-                ? new RepositoryExtraInstallOutcome(false, "无法清除旧的组件安装记录")
-                : await RepositoryExtras.EnsureAsync(extra, target, exe, installed.PortDir,
-                contractEnvironment,
-                (line, level) => job.Log(line, level),
-                (text, percent) => DispatcherQueue.TryEnqueue(() =>
+                if (outcome.Ok)
                 {
-                    // 下载回调是在后台线程排进来的，轮到执行时这次启动可能已经被取消、
-                    // 加载层也已经拆掉了。这时候再去动加载状态就是拿空控件当活的用，
-                    // WinRT 那一侧会抛 0x8000FFFF（灾难性故障），进程直接没了。
-                    if (extraGeneration != _stageGeneration || _closed || token.IsCancellationRequested)
-                        return;
-                    if (!_inlineLaunchLoading && !_launchLoadingScreenOpen)
-                        return;
-                    try
-                    {
-                        SetGameLaunchLoadingStatus(batchPrefix + RepositoryExtras.LocalizeProgress(text, _text.Get), percent);
-                    }
-                    catch (Exception error) when (error is InvalidOperationException
-                                                      or System.Runtime.InteropServices.COMException)
-                    {
-                        Engine.LauncherLog.Write("extras", $"更新下载进度失败（界面已收）：{error.GetType().Name} {error.Message}");
-                    }
-                }),
-                token, repo, installed.Version).ConfigureAwait(true);
+                    MarkExtraState(settings, repo, extra.Id, RepositoryExtras.InstalledState(extra, target));
+                    job.Log($"可选文件 {extra.Id}：装好了 —— {outcome.Message}");
+                    return;
+                }
 
-            if (outcome.Ok)
-            {
-                MarkExtraState(settings, repo, extra.Id, RepositoryExtras.InstalledState(extra, target));
-                job.Log($"可选文件 {extra.Id}：装好了 —— {outcome.Message}");
-                continue;
-            }
+                if (extraTask.Token.IsCancellationRequested && !token.IsCancellationRequested)
+                {
+                    job.Log($"可选文件 {extra.Id}：已单独取消", "warn");
+                    return;
+                }
 
-            if (token.IsCancellationRequested)
-            {
-                StopStage();
                 token.ThrowIfCancellationRequested();
+                _extrasTempSkippedInLaunch.Add(TempExtraSkipKey(repo, extra.Id));
+                job.Log($"可选文件 {extra.Id}：安装失败 —— {outcome.Message}", "error");
+                if (outcome.MirrorQuota)
+                {
+                    Interlocked.CompareExchange(ref quotaHint, LauncherConnectionText.Get(_text.Language, "quotaRefused"), null);
+                    return;
+                }
+                string hint = outcome.NeedsProxy
+                    ? string.Format(CultureInfo.CurrentCulture, _text.Get("extraInstallNoProxyFormat"), extra.Id)
+                    : string.Format(CultureInfo.CurrentCulture, _text.Get("extraInstallFailedFormat"), extra.Id);
+                Interlocked.CompareExchange(ref lastFailureHint, hint, null);
             }
-
-            // 仅在同一次部署+启动点击流程内去重，避免写死 30 分钟退避导致偶发 SHA-256 校验失败后
-            // 玩家再次点击启动仍跳过必需组件（如 larp 的 shader-replace）反复报退出码 1。
-            _extrasTempSkippedInLaunch.Add(TempExtraSkipKey(repo, extra.Id));
-            job.Log($"可选文件 {extra.Id}：安装失败 —— {outcome.Message}", "error");
-            if (outcome.MirrorQuota)
+            catch (OperationCanceledException) when (extraTask.Token.IsCancellationRequested && !token.IsCancellationRequested)
             {
-                SetLaunchHint(LauncherConnectionText.Get(_text.Language, "quotaRefused"));
-                continue;
+                extraTask.Complete(false, _text.Get("consoleStateCancelled"));
+                job.Log($"可选文件 {extra.Id}：已单独取消", "warn");
             }
-            // 没配代理导致的失败，提示要指到「连接」那页去 —— 否则用户只会反复点启动。
-            SetLaunchHint(outcome.NeedsProxy
-                ? string.Format(CultureInfo.CurrentCulture, _text.Get("extraInstallNoProxyFormat"), extra.Id)
-                : string.Format(CultureInfo.CurrentCulture, _text.Get("extraInstallFailedFormat"), extra.Id));
-        }
+            finally
+            {
+                slot?.Dispose();
+            }
+        }).ToArray();
+
+        await Task.WhenAll(extraTasks).ConfigureAwait(true);
+        token.ThrowIfCancellationRequested();
+        if (quotaHint is not null) SetLaunchHint(quotaHint);
+        else if (lastFailureHint is not null) SetLaunchHint(lastFailureHint);
 
         if (mods != null && selectedMods != null)
         {

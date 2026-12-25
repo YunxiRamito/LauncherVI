@@ -1,3 +1,4 @@
+using Windows.ApplicationModel.DataTransfer;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -25,13 +26,18 @@ internal sealed class LauncherTitleUpdates
         public required TextBlock Title { get; init; }
         public required TextBlock Subtitle { get; init; }
         public required TextBlock Status { get; init; }
+        public required Button StatusButton { get; init; }
         public required ProgressBar Bar { get; init; }
         public required TextBlock Detail { get; init; }
         public required Button CancelButton { get; init; }
+        public string FullErrorText { get; set; } = string.Empty;
+        public bool IsError { get; set; }
+        public long CopiedUntilTick { get; set; }
     }
 
     private readonly AvailableEntry[] _availableEntries;
     private readonly Button _activityButton;
+    private readonly Border _activityGlowBorder;
     private readonly TextBlock _activityLabel;
     private readonly Border _activityProgressTrack;
     private readonly ScaleTransform _activityProgressScale = new() { ScaleX = 0 };
@@ -49,6 +55,9 @@ internal sealed class LauncherTitleUpdates
     private readonly Brush _cardBorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(40, 128, 128, 128));
     private readonly Brush _cardBgBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(16, 128, 128, 128));
     private readonly Brush _errorBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 220, 68, 55));
+    private readonly ScaleTransform _activityScale = new() { ScaleX = 1, ScaleY = 1 };
+    private readonly bool _reduceMotion;
+    private Storyboard? _pulseStoryboard;
 
     private double _width;
     private int _pendingCount;
@@ -57,6 +66,8 @@ internal sealed class LauncherTitleUpdates
     private double _averagePercent;
     private double _totalSpeedBps;
     private int _failedTaskCount;
+    private bool _hasActiveDownload;
+    private bool _hasActiveUpdate;
     private LauncherText? _lastText;
 
     internal Button[] Buttons { get; }
@@ -68,6 +79,7 @@ internal sealed class LauncherTitleUpdates
     internal LauncherTitleUpdates(StackPanel host, Style style, Brush progressBrush, bool reduceMotion)
     {
         _progressBrush = progressBrush;
+        _reduceMotion = reduceMotion;
         if (!reduceMotion)
             host.ChildrenTransitions = new TransitionCollection { new RepositionThemeTransition() };
 
@@ -112,11 +124,25 @@ internal sealed class LauncherTitleUpdates
             Spacing = 5,
             Children = { Icon("\uE895", 10), _activityLabel },
         };
+        _activityGlowBorder = new Border
+        {
+            CornerRadius = new CornerRadius(5),
+            BorderThickness = new Thickness(1.5),
+            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 110, 198, 255)),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(56, 110, 198, 255)),
+            Margin = new Thickness(-4, -3, -4, -3),
+            Opacity = 0,
+            IsHitTestVisible = false,
+        };
+        AutomationProperties.SetAccessibilityView(_activityGlowBorder, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+
         _activityButton = new Button
         {
             Style = style,
             Visibility = Visibility.Collapsed,
-            Content = new Grid { Children = { row, _activityProgressTrack } },
+            RenderTransformOrigin = new(0.5, 0.5),
+            RenderTransform = _activityScale,
+            Content = new Grid { Children = { _activityGlowBorder, row, _activityProgressTrack } },
         };
         AutomationProperties.SetAutomationId(_activityButton, "UpdateActivityChip");
         host.Children.Add(_activityButton);
@@ -264,8 +290,16 @@ internal sealed class LauncherTitleUpdates
         _averagePercent = averagePercent;
         _totalSpeedBps = totalSpeedBps;
         _failedTaskCount = tasks.Count(t => !t.IsActive && t.IsError);
+        _hasActiveDownload = tasks.Any(t => t.IsActive && !t.IsUpdate);
+        _hasActiveUpdate = tasks.Any(t => t.IsActive && t.IsUpdate);
 
-        _activeHeader.Text = text.Get("updatesActivityTitle");
+        string headerKey = (_hasActiveDownload, _hasActiveUpdate) switch
+        {
+            (true, false) => "updatesActivityTitleDownload",
+            (true, true) => "updatesActivityTitleMixed",
+            _ => "updatesActivityTitle",
+        };
+        _activeHeader.Text = text.Get(headerKey);
         _clearButton.Content = text.Get("updatesClearCompleted");
         bool hasCompleted = tasks.Any(t => !t.IsActive);
         _clearButton.Visibility = hasCompleted ? Visibility.Visible : Visibility.Collapsed;
@@ -344,8 +378,19 @@ internal sealed class LauncherTitleUpdates
             MaxWidth = 115,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        Grid.SetColumn(status, 2);
-        header.Children.Add(status);
+        var statusButton = new Button
+        {
+            Padding = new Thickness(4, 2, 4, 2),
+            MinHeight = 0,
+            MinWidth = 0,
+            BorderThickness = new Thickness(0),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            VerticalAlignment = VerticalAlignment.Center,
+            Content = status,
+            IsHitTestVisible = false,
+        };
+        Grid.SetColumn(statusButton, 2);
+        header.Children.Add(statusButton);
 
         string taskId = task.Id;
         var cancelButton = new Button
@@ -381,23 +426,50 @@ internal sealed class LauncherTitleUpdates
         stack.Children.Add(bar);
         stack.Children.Add(detail);
         card.Child = stack;
-        return new ActivityRow
+        var row = new ActivityRow
         {
             Card = card,
             Title = title,
             Subtitle = subtitle,
             Status = status,
+            StatusButton = statusButton,
             Bar = bar,
             Detail = detail,
             CancelButton = cancelButton,
         };
+        statusButton.Click += (_, _) =>
+        {
+            if (!row.IsError || string.IsNullOrWhiteSpace(row.FullErrorText))
+                return;
+            try
+            {
+                var pkg = new DataPackage();
+                pkg.SetText(row.FullErrorText);
+                Clipboard.SetContent(pkg);
+                row.CopiedUntilTick = Environment.TickCount64 + 1500;
+                row.Status.Text = "已复制";
+            }
+            catch (Exception)
+            {
+                // Ignore clipboard lock errors from other apps.
+            }
+        };
+        return row;
+    }
+
+    private static string? ExtractSizeRatio(string? status)
+    {
+        if (string.IsNullOrWhiteSpace(status)) return null;
+        var match = System.Text.RegularExpressions.Regex.Match(
+            status,
+            @"\d+(?:\.\d+)?\s*(?:B|KB|MB|GB)\s*/\s*\d+(?:\.\d+)?\s*(?:B|KB|MB|GB)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return match.Success ? match.Value : null;
     }
 
     private void UpdateActivityRow(ActivityRow row, UpdateTaskSnapshot task, LauncherText text)
     {
         if (row.Title.Text != task.Title) row.Title.Text = task.Title;
-        if (row.Subtitle.Text != task.Subtitle) row.Subtitle.Text = task.Subtitle;
-        row.Subtitle.Visibility = string.IsNullOrWhiteSpace(task.Subtitle) ? Visibility.Collapsed : Visibility.Visible;
 
         string rightText;
         if (task.IsActive)
@@ -406,12 +478,28 @@ internal sealed class LauncherTitleUpdates
                 rightText = text.Get("savesFolderCanceling");
             else
             {
-                string pct = task.TotalBytes > 0 || task.Percent > 0 ? $"{(int)Math.Clamp(Math.Round(task.Percent), 0, 100)}%" : string.Empty;
-                string spd = task.SpeedBytesPerSecond > 0 ? FormatSpeed(task.SpeedBytesPerSecond) : task.Status;
-                rightText = string.Join(" · ", new[] { pct, spd }.Where(s => !string.IsNullOrWhiteSpace(s)));
+                bool hasProgress = task.TotalBytes > 0 || task.Percent > 0;
+                string pct = hasProgress ? $"{(int)Math.Clamp(Math.Round(task.Percent), 0, 100)}%" : string.Empty;
+                string spd = task.SpeedBytesPerSecond > 0 ? FormatSpeed(task.SpeedBytesPerSecond) : string.Empty;
+                if (hasProgress || spd.Length > 0)
+                    rightText = string.Join(" · ", new[] { pct, spd }.Where(s => !string.IsNullOrWhiteSpace(s)));
+                else
+                    rightText = text.Get("updatesQueued");
             }
+
+            // Show "downloaded / total" directly in the subtitle slot instead of repeating the repo/filename.
+            string sub = task.TotalBytes > 0
+                ? $"{LauncherPaths.FormatBytes(task.BytesReceived)} / {LauncherPaths.FormatBytes(task.TotalBytes)}"
+                : ExtractSizeRatio(task.Status) ?? task.Subtitle;
+            if (row.Subtitle.Text != sub) row.Subtitle.Text = sub;
+            row.Subtitle.Visibility = string.IsNullOrWhiteSpace(sub) ? Visibility.Collapsed : Visibility.Visible;
+
+            row.IsError = false;
+            row.FullErrorText = string.Empty;
+            row.StatusButton.IsHitTestVisible = false;
+            ToolTipService.SetToolTip(row.StatusButton, null);
             row.Status.Foreground = _progressBrush;
-            row.Status.Opacity = 0.85;
+            row.Status.Opacity = 0.9;
             row.CancelButton.Visibility = Visibility.Visible;
             row.CancelButton.IsEnabled = !task.IsCancelling;
             row.Bar.Visibility = Visibility.Visible;
@@ -421,24 +509,33 @@ internal sealed class LauncherTitleUpdates
             if (!indeterminate)
             {
                 double nextVal = Math.Clamp(task.Percent, 0, 100);
-                if (nextVal > row.Bar.Value)
+                if (Math.Abs(row.Bar.Value - nextVal) > 0.1)
                     row.Bar.Value = nextVal;
             }
-            if (task.TotalBytes > 0)
-            {
-                string detailText = $"{LauncherPaths.FormatBytes(task.BytesReceived)} / {LauncherPaths.FormatBytes(task.TotalBytes)}"
-                                    + (string.IsNullOrWhiteSpace(task.Status) ? "" : $" · {task.Status}");
-                if (row.Detail.Text != detailText) row.Detail.Text = detailText;
-                row.Detail.Visibility = Visibility.Visible;
-            }
-            else
-                row.Detail.Visibility = Visibility.Collapsed;
+            row.Detail.Visibility = Visibility.Collapsed;
         }
         else
         {
+            if (row.Subtitle.Text != task.Subtitle) row.Subtitle.Text = task.Subtitle;
+            row.Subtitle.Visibility = string.IsNullOrWhiteSpace(task.Subtitle) ? Visibility.Collapsed : Visibility.Visible;
             rightText = string.IsNullOrWhiteSpace(task.Status)
                 ? text.Get(task.IsError ? "updatesActionFailed" : "updatesDone")
                 : task.Status;
+            row.IsError = task.IsError;
+            if (task.IsError)
+            {
+                row.FullErrorText = $"{task.Title}\n{task.Subtitle}\n{rightText}";
+                row.StatusButton.IsHitTestVisible = true;
+                ToolTipService.SetToolTip(row.StatusButton, $"点击复制报错：\n{rightText}");
+                if (Environment.TickCount64 < row.CopiedUntilTick)
+                    rightText = "已复制";
+            }
+            else
+            {
+                row.FullErrorText = string.Empty;
+                row.StatusButton.IsHitTestVisible = false;
+                ToolTipService.SetToolTip(row.StatusButton, null);
+            }
             row.Status.Foreground = task.IsError ? _errorBrush : _progressBrush;
             row.Status.Opacity = 1;
             row.CancelButton.Visibility = Visibility.Collapsed;
@@ -469,7 +566,13 @@ internal sealed class LauncherTitleUpdates
         if (_activeTaskCount > 0)
         {
             string speed = _totalSpeedBps > 0 ? " · " + FormatSpeed(_totalSpeedBps) : string.Empty;
-            summary = string.Format(text.Get("updatesActivitySummary"), _activeTaskCount, (int)Math.Clamp(Math.Round(_averagePercent), 0, 100)) + speed;
+            string summaryKey = (_hasActiveDownload, _hasActiveUpdate) switch
+            {
+                (true, false) => "updatesActivitySummaryDownload",
+                (true, true) => "updatesActivitySummaryMixed",
+                _ => "updatesActivitySummary",
+            };
+            summary = string.Format(text.Get(summaryKey), _activeTaskCount, (int)Math.Clamp(Math.Round(_averagePercent), 0, 100)) + speed;
             _activityProgressTrack.Visibility = Visibility.Visible;
             _activityProgressScale.ScaleX = Math.Clamp(_averagePercent / 100d, 0, 1);
         }
@@ -492,6 +595,45 @@ internal sealed class LauncherTitleUpdates
         AutomationProperties.SetName(_activityButton, summary);
         ToolTipService.SetToolTip(_activityButton, text.Get("updatesActivityTooltip"));
         Layout(_width);
+    }
+
+    internal void PulseAttention()
+    {
+        if (_reduceMotion || _activityButton.Visibility != Visibility.Visible)
+            return;
+        _pulseStoryboard?.Stop();
+        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+        var sb = new Storyboard();
+
+        foreach (string prop in new[] { "ScaleX", "ScaleY" })
+        {
+            var anim = new DoubleAnimationUsingKeyFrames();
+            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(0), Value = 1.0 });
+            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(200), Value = 1.18, EasingFunction = ease });
+            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(420), Value = 1.0, EasingFunction = ease });
+            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(680), Value = 1.14, EasingFunction = ease });
+            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(920), Value = 1.0, EasingFunction = ease });
+            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(1200), Value = 1.10, EasingFunction = ease });
+            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(1500), Value = 1.0, EasingFunction = ease });
+            Storyboard.SetTarget(anim, _activityScale);
+            Storyboard.SetTargetProperty(anim, prop);
+            sb.Children.Add(anim);
+        }
+
+        var glow = new DoubleAnimationUsingKeyFrames();
+        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(0), Value = 0.0 });
+        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(200), Value = 0.95, EasingFunction = ease });
+        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(450), Value = 0.15, EasingFunction = ease });
+        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(720), Value = 0.95, EasingFunction = ease });
+        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(980), Value = 0.15, EasingFunction = ease });
+        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(1240), Value = 0.85, EasingFunction = ease });
+        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(1750), Value = 0.0, EasingFunction = ease });
+        Storyboard.SetTarget(glow, _activityGlowBorder);
+        Storyboard.SetTargetProperty(glow, "Opacity");
+        sb.Children.Add(glow);
+
+        _pulseStoryboard = sb;
+        sb.Begin();
     }
 
     private static string FormatSpeed(double bytesPerSecond)

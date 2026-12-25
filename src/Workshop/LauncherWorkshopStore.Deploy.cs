@@ -953,7 +953,9 @@ internal static partial class LauncherWorkshopStore
         var byteSink = CurrentByteProgress.Value;
         void Report(long received, long totalBytes)
         {
-            if (totalBytes > 0)
+            // Ignore synthetic completion sentinel (1, 1) so multi-part downloads like
+            // LeonidaSub never pin the byte-based progress bar at 100% before finishing.
+            if (totalBytes > 1 && received <= totalBytes)
                 byteSink?.Invoke(received, totalBytes);
             if (totalBytes <= 0) return;
             double next = Math.Clamp((double)received / totalBytes, 0, 0.90);

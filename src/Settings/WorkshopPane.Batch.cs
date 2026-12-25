@@ -17,32 +17,80 @@ internal static class WorkshopBatch
 
     internal static async Task<string> InstallAsync(IReadOnlyList<WorkshopItem> selection, ModTargetBuild target,
         IReadOnlyList<WorkshopItem> catalog, LauncherText text, Action<string> status, CancellationToken token,
-        Func<string, int, IProgress<double>>? onStep = null)
+        Func<string, int, IProgress<double>>? onStep = null,
+        IDictionary<string, LauncherUpdateCoordinator.UpdateTaskHandle>? preQueuedHandles = null)
     {
         using var cache = DownloadPackageCache.BeginBatch();
         string language = text.Language;
         int done = 0, skipped = 0;
         var failures = new List<string>();
         var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        int index = 0;
-        foreach (var item in selection)
+        bool IsHighPriorityMod(WorkshopItem item)
         {
-            index++;
-            token.ThrowIfCancellationRequested();
+            string combined = $"{item.Id} {string.Join(' ', item.Titles.Values)}";
+            return combined.Contains("修改器", StringComparison.OrdinalIgnoreCase)
+                || combined.Contains("加载器", StringComparison.OrdinalIgnoreCase)
+                || combined.Contains("运行库", StringComparison.OrdinalIgnoreCase)
+                || combined.Contains("编辑器", StringComparison.OrdinalIgnoreCase)
+                || combined.Contains("VISE", StringComparison.OrdinalIgnoreCase)
+                || combined.Contains("Loader", StringComparison.OrdinalIgnoreCase)
+                || combined.Contains("Runtime", StringComparison.OrdinalIgnoreCase)
+                || combined.Contains("Trainer", StringComparison.OrdinalIgnoreCase)
+                || combined.Contains("Editor", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Order high-priority mods (trainers/loaders/runtimes/editors) first so they appear
+        // at the top of the queue and finish before dependent mods install.
+        var orderedSelection = selection
+            .OrderByDescending(IsHighPriorityMod)
+            .ToArray();
+
+        var coordinator = LauncherRuntime.UpdateCoordinator;
+        var gate = new object();
+        var queued = orderedSelection.Select((item, idx) =>
+        {
+            bool highPriority = IsHighPriorityMod(item);
             var title = item.LocalizedTitle(language);
+            LauncherUpdateCoordinator.UpdateTaskHandle handle;
+            if (preQueuedHandles is not null && preQueuedHandles.Remove(item.Id, out var existing))
+            {
+                handle = existing;
+            }
+            else
+            {
+                handle = coordinator.Track(
+                    string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase) ? "plugin" : "mod",
+                    title, target.Repo, target.Repo, isUpdate: false);
+                handle.ReportStatus(text.Get("updatesQueued"));
+            }
+            return (Item: item, Index: idx + 1, Title: title, Handle: handle, HighPriority: highPriority);
+        }).ToArray();
+
+        async Task RunOneAsync((WorkshopItem Item, int Index, string Title, LauncherUpdateCoordinator.UpdateTaskHandle Handle, bool HighPriority) entry)
+        {
+            var (item, itemIndex, title, rootTask, _) = entry;
+            using var rootScope = rootTask;
+            using var itemCts = CancellationTokenSource.CreateLinkedTokenSource(token, rootTask.Token);
+            IDisposable? slot = null;
             try
             {
+                slot = await coordinator.AcquireSlotAsync(itemCts.Token).ConfigureAwait(true);
+                itemCts.Token.ThrowIfCancellationRequested();
+
                 if (!LauncherWorkshopStore.LoadDeployedBuilds().Contains(target) || !Supports(item, target))
                 {
-                    failures.Add(title + " · " + text.Get("workshopModUpdateChanged"));
-                    continue;
+                    string msg = text.Get("workshopModUpdateChanged");
+                    rootTask.Complete(false, msg);
+                    lock (gate) failures.Add(title + " · " + msg);
+                    return;
                 }
                 var records = LauncherWorkshopRegistry.Default().Load();
                 var existing = records.Where(r => LauncherWorkshopStore.MatchesTargetBuild(r, target)).ToList();
                 if (existing.Any(r => r.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase)))
                 {
-                    skipped++;
-                    continue;
+                    rootTask.Complete(true, text.Get("updatesDone"));
+                    lock (gate) skipped++;
+                    return;
                 }
                 var active = existing.Where(LauncherWorkshopStore.DependencyActive)
                     .Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -53,41 +101,91 @@ internal static class WorkshopBatch
                 if (graph.CycleDetected || graph.UnresolvedDependencyIds.Count != 0 ||
                     order.Any(dep => !Supports(dep, target) || existing.Any(r => r.Id.Equals(dep.Id, StringComparison.OrdinalIgnoreCase))))
                 {
-                    failures.Add(title + " · " + text.Get("workshopModUpdateDependency"));
-                    continue;
+                    string msg = text.Get("workshopModUpdateDependency");
+                    rootTask.Complete(false, msg);
+                    lock (gate) failures.Add(title + " · " + msg);
+                    return;
                 }
                 var blocked = await Task.Run(() =>
                 {
                     var proxies = new Dictionary<string, WorkshopItem>(StringComparer.OrdinalIgnoreCase);
                     return order.Select(dep => WorkshopModConflict.Find(dep, target, records, proxies)).FirstOrDefault(c => c != null);
-                }, token);
+                }, itemCts.Token);
                 if (blocked != null)
                 {
-                    failures.Add(title + " · " + text.Get("modsFileChanged") + " · " + blocked.RelativePath);
-                    continue;
+                    string msg = text.Get("modsFileChanged") + " · " + blocked.RelativePath;
+                    rootTask.Complete(false, msg);
+                    lock (gate) failures.Add(title + " · " + msg);
+                    return;
                 }
+
                 string? problem = null;
                 foreach (var step in order)
                 {
-                    token.ThrowIfCancellationRequested();
-                    if (!attempted.Add(step.Id)) { problem = text.Get("workshopModUpdateDependency"); break; }
+                    itemCts.Token.ThrowIfCancellationRequested();
+                    bool added;
+                    lock (gate) added = attempted.Add(step.Id);
+                    if (!added)
+                    {
+                        // Another concurrent item already handled or is handling this shared dependency.
+                        continue;
+                    }
                     string source = DownloadPackageCache.Contains(step.PackageSha256, step.SizeBytes)
                         ? text.Get("modsFromCache") : text.Get("workshopDownloading");
-                    var label = step.LocalizedTitle(language) + " · " + source;
+                    var stepTitle = step.LocalizedTitle(language);
+                    var label = stepTitle + " · " + source;
                     status(label);
-                    var progress = onStep?.Invoke(label, index);
-                    var result = await LauncherWorkshopStore.SyncModAcrossReposAsync(step, [target], [], progress, token,
+                    var progress = onStep?.Invoke(label, itemIndex);
+                    rootTask.ReportStatus(source);
+                    using var byteScope = LauncherWorkshopStore.PushByteProgress((r, t) => rootTask.ReportBytes(r, t));
+                    var result = await LauncherWorkshopStore.SyncModAcrossReposAsync(step, [target], [], progress, itemCts.Token,
                         language: language, dependencyCatalog: catalog);
                     if (!result.Ok) { problem = result.Summary; break; }
                     if (result.InstalledCount > 0)
                         _ = LauncherWorkshopClient.ReportDownloadAsync(step.Id, step.Kind, CancellationToken.None);
                 }
-                if (problem == null) done++;
-                else failures.Add(title + " · " + problem);
+
+                if (problem == null)
+                {
+                    rootTask.Complete(true, text.Get("updatesDone"));
+                    lock (gate) done++;
+                }
+                else
+                {
+                    rootTask.Complete(false, problem);
+                    lock (gate) failures.Add(title + " · " + problem);
+                }
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception error) { failures.Add(title + " · " + error.Message); }
+            catch (OperationCanceledException) when (rootTask.Token.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                rootTask.Complete(false, text.Get("consoleStateCancelled"));
+                lock (gate) failures.Add(title + " · " + text.Get("consoleStateCancelled"));
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                rootTask.Complete(false, text.Get("consoleStateCancelled"));
+                throw;
+            }
+            catch (Exception error)
+            {
+                rootTask.Complete(false, error.Message);
+                lock (gate) failures.Add(title + " · " + error.Message);
+            }
+            finally
+            {
+                slot?.Dispose();
+            }
         }
+
+        // Phase 1: install trainers, loaders, runtimes and editors concurrently first.
+        var highPriorityItems = queued.Where(q => q.HighPriority).ToArray();
+        if (highPriorityItems.Length > 0)
+            await Task.WhenAll(highPriorityItems.Select(RunOneAsync)).ConfigureAwait(true);
+
+        // Phase 2: install all remaining mods concurrently.
+        var normalItems = queued.Where(q => !q.HighPriority).ToArray();
+        if (normalItems.Length > 0)
+            await Task.WhenAll(normalItems.Select(RunOneAsync)).ConfigureAwait(true);
         return string.Format(text.Get("modsBulkSummary"), done, skipped, failures.Count)
             + (failures.Count == 0 ? "" : "\n" + string.Join("\n", failures));
     }
