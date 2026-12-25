@@ -96,6 +96,18 @@
                     </StackPanel>
                 </StackPanel>
             </Border>
+            <Border x:Name="LauncherUpdateSourceCard" Style="{StaticResource ConnectionCardStyle}">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <StackPanel Spacing="3" VerticalAlignment="Center">
+                        <TextBlock x:Name="UpdateSourceTitle" Style="{StaticResource ConnectionLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
+                        <TextBlock x:Name="UpdateSourceSummary" Style="{StaticResource ConnectionHintStyle}" AutomationProperties.LiveSetting="Polite" />
+                    </StackPanel>
+                    <Button x:Name="OpenUpdateSourcesButton" Grid.Column="1" MinHeight="32" Padding="11,5" VerticalAlignment="Center"
+                            Click="OpenUpdateSources_Click" AutomationProperties.AutomationId="ConnectionOpenUpdateSourcesButton"
+                            FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}" />
+                </Grid>
+            </Border>
             <Border x:Name="ProxyCard" Style="{StaticResource ConnectionCardStyle}">
                 <StackPanel Spacing="12">
                     <StackPanel Spacing="3">
@@ -157,6 +169,12 @@
                         <TextBlock x:Name="WebsiteHint" Style="{StaticResource ConnectionHintStyle}" />
                         <ToggleSwitch x:Name="WebsiteToggle" AutomationProperties.AutomationId="ConnectionProxyWebsiteToggle" Toggled="Website_Toggled"
                                       FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}" />
+                    </StackPanel>
+                    <Border Height="1" Background="{StaticResource ConnectionLineBrush}" />
+                    <StackPanel Spacing="3">
+                        <TextBlock x:Name="ProxyRouteSummaryTitle" Style="{StaticResource ConnectionLabelStyle}" FontSize="12.5" />
+                        <TextBlock x:Name="ProxyRouteSummaryText" Style="{StaticResource ConnectionHintStyle}"
+                                   AutomationProperties.AutomationId="ConnectionProxyRouteSummary" AutomationProperties.LiveSetting="Polite" />
                     </StackPanel>
                     <TextBlock x:Name="SaveStatus" Style="{StaticResource ConnectionHintStyle}" Foreground="{StaticResource ConnectionFocusBrush}"
                                Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />

@@ -56,7 +56,7 @@ public sealed partial class MainWindow
             return;
 
         if (restored)
-            FitWindowRatio(bounds, firstApply ? LauncherWindowGeometry.MinimumWidth : bounds.Width);
+            FitWindowRatio(bounds, firstApply ? Math.Max(1280, LauncherWindowGeometry.MinimumWidth) : bounds.Width);
 
         RefreshMaximizeEligibility();
     }

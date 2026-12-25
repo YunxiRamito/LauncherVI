@@ -70,7 +70,7 @@ public sealed partial class WorkshopPane
     {
         if (!_mySaves && !CanManageSaves)
         {
-            StatusText.Text = S("Login");
+            _ = PromptLoginAsync(S("Login"));
             return;
         }
         SoundRequested?.Invoke(this, "select");

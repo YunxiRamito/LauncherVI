@@ -108,7 +108,7 @@ public sealed partial class WorkshopPane
 
     private async Task EditSaveAsync(WorkshopSave? item = null, string? root = null, string? directory = null)
     {
-        if (!CanManageSaves) { _saveNotice = S("Login"); return; }
+        if (!CanManageSaves) { _saveNotice = S("Login"); await PromptLoginAsync(_saveNotice); return; }
         string? account = _saveAccount;
         var body = new StackPanel { Spacing = 10 };
         SaveSlot? source = null;
@@ -184,7 +184,7 @@ public sealed partial class WorkshopPane
 
     private async Task ReportSaveAsync(WorkshopSave item)
     {
-        if (!CanManageSaves) { _saveNotice = S("Login"); return; }
+        if (!CanManageSaves) { _saveNotice = S("Login"); await PromptLoginAsync(_saveNotice); return; }
         string? account = _saveAccount;
         var reason = SaveField("Reason", 300);
         var body = new StackPanel { Spacing = 10, Children = { LauncherDialog.Text(item.Title, DialogTheme), reason } };

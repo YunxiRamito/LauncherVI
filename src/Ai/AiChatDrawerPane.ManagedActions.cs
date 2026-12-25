@@ -72,7 +72,9 @@ public sealed partial class AiChatDrawerPane
                         MaxHeight = 300, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                         Content = new TextBlock { Text = request.Detail(T), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }
                     },
-                    PrimaryButtonText = T("aiFileOnce", "仅允许本次"),
+                    PrimaryButtonText = request.IsDirectoryChange
+                        ? T("mcpSaveDirectoryConfirm", "更改目录")
+                        : T("mcpSaveImportConfirm", "导入存档"),
                     CloseButtonText = T("cancel", "取消"), DefaultButton = ContentDialogButton.Close
                 };
                 _fileApprovalDialog = dialog;
@@ -158,7 +160,7 @@ public sealed partial class AiChatDrawerPane
 
         // Fetch the target from the same stores used by list_saves_and_mods. Nothing from the model
         // is combined into a path. A second lookup after consent protects against changed selection.
-        string title, detail;
+        string title, detail, primaryLabel;
         (string File, string Name, long Bytes, DateTime At)? archive = null;
         string? saves = null;
         WorkshopInstalledRecord? mod = null;
@@ -169,6 +171,7 @@ public sealed partial class AiChatDrawerPane
             if (previous is null) return "backup_unavailable";
             if (previous.Changes.Count == 0) return "unchanged";
             title = T("aiSettingsRollback", "还原这些设置？");
+            primaryLabel = T("aiSettingsRollbackConfirm", "还原设置");
             detail = T("aiSettingsRollbackDetail", "只还原下列全局画面或外观选项。当前设置会成为新的备份。") +
                 "\n\n" + string.Join("\n", previous.Changes.Select(field => "• " + T(AiSettingsBackup.Label(field.Key), field.Key)));
         }
@@ -179,6 +182,7 @@ public sealed partial class AiChatDrawerPane
             saves = LauncherSaves.ResolveSavesDir(settings);
             if (!SafeRestoreTarget(saves)) return "invalid_save_directory";
             title = T("aiRestoreTitle", "还原存档备份？");
+            primaryLabel = T("aiRestoreConfirm", "还原存档");
             detail = T("aiRestoreDetail", "将替换下方目录中的存档。如有现有存档，会先自动备份，备份失败则停止。") +
                 "\n\n" + archive.Value.Name + "\n" + saves;
         }
@@ -188,14 +192,21 @@ public sealed partial class AiChatDrawerPane
             if (mod is null) return "mod_missing_or_ambiguous";
             if (mod.Enabled == request.Enabled) return "unchanged";
             title = request.Enabled == true ? T("aiEnableMod", "启用此模组？") : T("aiDisableMod", "停用此模组？");
+            primaryLabel = request.Enabled == true
+                ? T("aiEnableModConfirm", "启用 Mod")
+                : T("aiDisableModConfirm", "停用 Mod");
             detail = $"{mod.EffectiveDisplayName} ({mod.Id})\n{mod.TargetRepo} · {mod.TargetVersion}\n{mod.InstalledPath}";
         }
 
         var dialog = new ContentDialog
         {
             XamlRoot = root, Title = title,
-            Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
-            PrimaryButtonText = T("aiFileOnce", "仅允许本次"),
+            Content = new ScrollViewer
+            {
+                MaxHeight = 320, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }
+            },
+            PrimaryButtonText = primaryLabel,
             CloseButtonText = T("cancel", "取消"), DefaultButton = ContentDialogButton.Close
         };
         using (cancellation.Register(() => DispatcherQueue.TryEnqueue(() => dialog.Hide())))

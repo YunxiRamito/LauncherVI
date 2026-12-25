@@ -30,6 +30,7 @@ public sealed partial class UpdatePane : UserControl
 
     private Storyboard? _entranceStoryboard;
     private Func<string, string> _loc = static key => key;
+    private string _locale = "zh-CN";
     private UpdateUiSnapshot? _snapshot;
     private string? _notesVersion;
     private bool _notesExpanded;
@@ -55,12 +56,15 @@ public sealed partial class UpdatePane : UserControl
         return string.Equals(value, key, StringComparison.Ordinal) ? fallback : value;
     }
 
+    private string LocaleTextOr(string key, string zh, string hant, string en, string ja) =>
+        TextOr(key, _locale switch { "zh-Hant" => hant, "en" => en, "ja" => ja, _ => zh });
+
     private void UpdateResponsiveLayout()
     {
         if (HeroHeaderGrid is null)
             return;
 
-        bool stacked = ActualWidth > 0 && ActualWidth < (InstallButton.Visibility == Visibility.Visible ? 680 : 485);
+        bool stacked = ActualWidth > 0 && ActualWidth < (InstallButton.Visibility == Visibility.Visible ? 760 : 590);
         HeroHeaderGrid.RowSpacing = stacked ? 8 : 0;
         ChannelPill.Visibility = ActualWidth >= 590 || stacked ? Visibility.Visible : Visibility.Collapsed;
         HeroIconBadge.Visibility = ActualWidth is > 0 and < 570 ? Visibility.Collapsed : Visibility.Visible;
@@ -97,6 +101,7 @@ public sealed partial class UpdatePane : UserControl
     {
         ArgumentNullException.ThrowIfNull(text);
         _loc = text.Get;
+        _locale = text.Language;
         VersionTitle.Text = "Launcher VI";
         SourceLabel.Text = _loc("updateSource");
         RefreshOptionsLabel();
@@ -107,7 +112,7 @@ public sealed partial class UpdatePane : UserControl
         ToolTipService.SetToolTip(AutoProbeToggle, autoProbeTip);
         AutomationProperties.SetName(AutoProbeToggle, autoProbeLabel);
         NotesTitle.Text = _loc("updateNotesHeading");
-        string checkLabel = _loc("updateCheck");
+        string checkLabel = LocaleTextOr("updateCheckLauncher", "检查启动器更新", "檢查啟動器更新", "Check launcher", "ランチャー更新確認");
         string installLabel = _loc("updateDialogInstall");
         CheckButtonText.Text = checkLabel;
         InstallButtonText.Text = installLabel;
@@ -303,6 +308,7 @@ public sealed partial class UpdatePane : UserControl
         AutomationProperties.SetName(InstallButton, installText);
 
         SyncUpdateMode(snapshot.UpdateMode);
+        UpdateModeSummary(snapshot.UpdateMode);
 
         bool ignored = showInstall && !string.IsNullOrWhiteSpace(snapshot.SkippedTag)
             && string.Equals(snapshot.SkippedTag, version, StringComparison.OrdinalIgnoreCase);
@@ -833,6 +839,40 @@ public sealed partial class UpdatePane : UserControl
         return whiteContrast >= inkContrast ? Colors.White : ink;
     }
 
+    private void UpdateModeSummary(string? mode)
+    {
+        if (UpdateModeSummaryText is null)
+            return;
+        string normalized = Engine.UpdateSettings.NormalizeMode(mode);
+        UpdateModeSummaryText.Text = normalized switch
+        {
+            Engine.UpdateSettings.ModePrompt => LocaleTextOr("updateModeSummaryPrompt",
+                "更新方式：仅提示更新，发现新版本时通知并由你手动安装。",
+                "更新方式：僅提示更新，發現新版本時通知並由你手動安裝。",
+                "Update mode: notify when an update is found; install manually.",
+                "更新方式：新バージョンを通知し、手動でインストールします。"),
+            Engine.UpdateSettings.ModeManual => LocaleTextOr("updateModeSummaryManual",
+                "更新方式：仅手动检查，不会自动下载或替换启动器。",
+                "更新方式：僅手動檢查，不會自動下載或替換啟動器。",
+                "Update mode: manual check only; never downloads automatically.",
+                "更新方式：手動確認のみ。自動ダウンロードは行いません。"),
+            _ => LocaleTextOr("updateModeSummarySilent",
+                "更新方式：静默更新（后台校验完成，退出启动器时自动替换，下次启动生效）。",
+                "更新方式：靜默更新（背景校驗完成，結束啟動器時自動替換，下次啟動生效）。",
+                "Update mode: silent (verifies in background, replaces automatically on exit).",
+                "更新方式：サイレント更新（バックグラウンドで検証し、終了時に自動で置換）。"),
+        };
+    }
+
+    internal void ExpandOptions()
+    {
+        if (LauncherOptions.Visibility == Visibility.Visible)
+            return;
+        LauncherOptions.Visibility = Visibility.Visible;
+        RefreshOptionsLabel();
+        UpdateResponsiveLayout();
+    }
+
     private void Options_Click(object sender, RoutedEventArgs args)
     {
         LauncherOptions.Visibility = LauncherOptions.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
@@ -844,6 +884,8 @@ public sealed partial class UpdatePane : UserControl
     {
         bool expanded = LauncherOptions.Visibility == Visibility.Visible;
         OptionsIcon.Glyph = expanded ? "\uE70E" : "\uE70D";
+        if (OptionsButtonText is not null)
+            OptionsButtonText.Text = LocaleTextOr("updatesOptionsShort", "更新方式与源", "更新方式與來源", "Mode & sources", "方式と取得元");
         string hint = _loc(expanded ? "updatesHideSources" : "updatesShowSources");
         AutomationProperties.SetName(OptionsButton, hint);
         ToolTipService.SetToolTip(OptionsButton, hint);

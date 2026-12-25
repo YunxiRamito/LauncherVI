@@ -163,13 +163,24 @@ public sealed partial class SettingsPane : UserControl
         RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>
         {
             if (Visibility == Visibility.Collapsed)
+            {
                 ReleaseHomeBlur();
+                if (NavSearchBox is not null && NavSearchBox.Text.Length > 0)
+                    NavSearchBox.Text = string.Empty;
+            }
         });
         // 「仓库」页的卸载 / 切换版本与「前往选择仓库」都从这里转给外壳：
         // 首页按钮的状态由外壳按真实登记重算，设置页不自己去改按钮。
         GameDirectoryControl.UninstallStorageVersion = RepositoryManageControl.RemoveAnalyzedVersionAsync;
         RepositoryManageControl.RepositoryStateChanged += (_, _) => RepositoryStateChanged?.Invoke(this, EventArgs.Empty);
         RepositoryManageControl.RepositoryPickerRequested += (_, _) => RepositoryPickerRequested?.Invoke(this, EventArgs.Empty);
+        RepositoryManageControl.GameDirectorySettingsRequested += (_, _) => SelectGameDirectoryCategory();
+        PrecompileControl.ManageStorageRequested += (_, _) => SelectGameDirectoryCategory();
+        ConnectionSettingsControl.OpenUpdateSourcesRequested += (_, _) =>
+        {
+            SelectUpdatesCategory();
+            UpdateControl.ExpandOptions();
+        };
         // 「仓库」页自己那层两级列表（仓库 ⇄ 版本）也要出声：退回报表 = 返回（back），
         // 进版本列表 = 按下（selected）。复用本页已有的两个事件，不另开一套播放路径。
         RepositoryManageControl.BackRequested += (_, _) => BackNavigationRequested?.Invoke(this, EventArgs.Empty);
@@ -177,8 +188,16 @@ public sealed partial class SettingsPane : UserControl
         // 「更新」面板只发出意图，真正的检查 / 安装仍由外壳执行；事件名与外壳订阅保持不变。
         UpdateControl.CheckRequested += (_, _) => UpdateCheckRequested?.Invoke(this, EventArgs.Empty);
         UpdateControl.InstallRequested += (_, _) => UpdateInstallRequested?.Invoke(this, EventArgs.Empty);
-        UpdateControl.SourcePreferenceChanged += (_, pref) => UpdateSourcePreferenceChanged?.Invoke(this, pref);
-        UpdateControl.UpdateModeChanged += (_, mode) => UpdateModeChanged?.Invoke(this, mode);
+        UpdateControl.SourcePreferenceChanged += (_, pref) =>
+        {
+            UpdateSourcePreferenceChanged?.Invoke(this, pref);
+            ConnectionSettingsControl.RefreshUpdateSourceSummary();
+        };
+        UpdateControl.UpdateModeChanged += (_, mode) =>
+        {
+            UpdateModeChanged?.Invoke(this, mode);
+            ConnectionSettingsControl.RefreshUpdateSourceSummary();
+        };
         InitializeUpdateCenter();
         PluginsControl.PluginsChanged += (_, _) => WorkshopControl.RefreshLocalStateIfLoaded();
         WorkshopControl.PluginsChanged += (_, _) => PluginsControl.Refresh();
@@ -221,9 +240,8 @@ public sealed partial class SettingsPane : UserControl
         ModsControl.ModsChanged += (_, _) => WorkshopControl.RefreshLocalStateIfLoaded();
         AiIntegrationControl.AccountLoginRequested += (_, _) => SelectAccountCategory();
         // Order mirrors the visual order in SettingsPane.xaml, grouped as
-        // basics / game / look, and matches LauncherAppearanceSettings.SettingsRailPageOrder
+        // basics / game / launcher, and matches LauncherAppearanceSettings.SettingsRailPageOrder
         // so the Up/Down and Tab order never disagrees with what the user sees.
-        // 「仓库」分类已移除（仓库选择由主页的仓库按钮负责）；「AI 接入」紧贴「关于」上方。
         _categories = [GeneralButton, NotificationsButton, AccountButton, PersonalizationButton, WidgetsButton, ConnectionButton,
             GameDirectoryButton, LaunchParamsButton, SavesButton, RepositoryButton, PrecompileButton, ModsButton, UpdatesButton,
             WorkshopButton, PluginsButton, AiIntegrationButton, AboutButton];
@@ -291,14 +309,13 @@ public sealed partial class SettingsPane : UserControl
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, ThemePackInstallButton, ThemePackRemoveButton,
             ThemePackOpenWorkshopButton, ThemeStatusBarScaleSlider];
         _appearanceCards = [ThemeColorCard, ThemeCard, WindowStyleCard, MotionEffectsCard, MaterialCard, ThemeSoundCard, ThemePacksCard];
+        InitializeSettingsRailCheckBoxes();
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
-        // 语言 → 快捷栏 → 托盘行为 → 窗口比例 → 记住窗口位置 → 内存清理 → 界面缩放。
+        // 语言 → 快捷栏 → 托盘行为 → 窗口比例 → 记住窗口位置 → 内存清理 → 一键启动 → 界面缩放。
         _generalAppearanceFields = [LanguageSelector, SettingsRailToggle, TrayCloseComboBox, WindowRatioComboBox,
-            RememberWindowBoundsToggle, MemoryCleanupToggle, UiScaleModeComboBox, UiScaleNumberBox,
-            RailGeneralCheckBox, RailAccountCheckBox, RailPersonalizationCheckBox, RailWidgetsCheckBox,
-            RailConnectionCheckBox, RailGameDirectoryCheckBox, RailLaunchParamsCheckBox, RailSavesCheckBox,
-            RailPrecompileCheckBox, RailModsCheckBox, RailUpdatesCheckBox, RailWorkshopCheckBox, RailAboutCheckBox];
-        _generalAppearanceCards = [LanguageCard, SettingsRailCard, TrayBehaviorCard, WindowRatioCard, RememberWindowBoundsCard, MemoryCleanupCard, ScaleCard];
+            RememberWindowBoundsToggle, MemoryCleanupToggle, OneClickLaunchToggle, UiScaleModeComboBox, UiScaleNumberBox,
+            .. _railPageCheckBoxes];
+        _generalAppearanceCards = [LanguageCard, SettingsRailCard, TrayBehaviorCard, WindowRatioCard, RememberWindowBoundsCard, MemoryCleanupCard, OneClickLaunchCard, ScaleCard];
         _sliderRepeatTimer = DispatcherQueue.CreateTimer();
         _sliderRepeatTimer.Interval = TimeSpan.FromMilliseconds(50);
         _sliderRepeatTimer.Tick += (_, _) =>
@@ -1000,22 +1017,16 @@ public sealed partial class SettingsPane : UserControl
         TrayCloseOptionExit.Content = _text("settingsTrayCloseExit");
         AutomationProperties.SetName(TrayCloseComboBox, _text("settingsTrayCloseLabel"));
         SettingsRailPagesHeading.Text = _text("settingsRailPages");
-        RailGeneralCheckBox.Content = _text("general");
-        RailAccountCheckBox.Content = _text("account");
-        RailPersonalizationCheckBox.Content = _text("personalization");
-        RailWidgetsCheckBox.Content = WidgetText("widgets", "小组件");
-        RailConnectionCheckBox.Content = _text("connection");
-        RailGameDirectoryCheckBox.Content = _text("gameDirectory");
-        RailLaunchParamsCheckBox.Content = _text("launchParams");
-        RailSavesCheckBox.Content = _text("savesSection");
-        RailPrecompileCheckBox.Content = _text("precompile");
-        RailModsCheckBox.Content = _text("modsSection");
-        RailUpdatesCheckBox.Content = _text("updates");
-        RailWorkshopCheckBox.Content = _text("workshopSection");
-        RailAboutCheckBox.Content = _text("about");
+        foreach (var pageCheckBox in _railPageCheckBoxes)
+        {
+            string pageId = pageCheckBox.Tag as string ?? string.Empty;
+            string pageLabel = pageId == "widgets" ? WidgetText("widgets", "小组件") : _text(pageId);
+            pageCheckBox.Content = pageLabel;
+            AutomationProperties.SetName(pageCheckBox, pageLabel);
+        }
         AutomationProperties.SetName(SettingsRailToggle, _text("settingsRailToggle"));
-        foreach (var pageCheckBox in SettingsRailPageCheckBoxes())
-            AutomationProperties.SetName(pageCheckBox, pageCheckBox.Content?.ToString() ?? string.Empty);
+        UpdateNavSearchLocalization();
+        ApplyNavSearchFilter();
         RefreshAccountContent();
         _categoryTextSource = _text;
     }
@@ -1127,9 +1138,34 @@ public sealed partial class SettingsPane : UserControl
             comboBox.SelectedValue = selectedValue;
     }
 
-    private CheckBox[] SettingsRailPageCheckBoxes() => [RailGeneralCheckBox, RailAccountCheckBox, RailPersonalizationCheckBox,
-        RailWidgetsCheckBox, RailConnectionCheckBox, RailGameDirectoryCheckBox, RailLaunchParamsCheckBox, RailSavesCheckBox,
-        RailPrecompileCheckBox, RailModsCheckBox, RailUpdatesCheckBox, RailWorkshopCheckBox, RailAboutCheckBox];
+    private CheckBox[] _railPageCheckBoxes = Array.Empty<CheckBox>();
+
+    private void InitializeSettingsRailCheckBoxes()
+    {
+        SettingsRailPagesGrid.Children.Clear();
+        SettingsRailPagesGrid.RowDefinitions.Clear();
+        var order = LauncherAppearanceSettings.SettingsRailPageOrder;
+        int rows = (order.Length + 1) / 2;
+        for (int r = 0; r < rows; r++)
+            SettingsRailPagesGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var list = new List<CheckBox>(order.Length);
+        for (int i = 0; i < order.Length; i++)
+        {
+            string pageId = order[i];
+            var box = new CheckBox { Tag = pageId };
+            AutomationProperties.SetAutomationId(box, $"SettingsRailCheck_{pageId}");
+            box.Checked += SettingsRailPage_Changed;
+            box.Unchecked += SettingsRailPage_Changed;
+            Grid.SetRow(box, i / 2);
+            Grid.SetColumn(box, i % 2);
+            SettingsRailPagesGrid.Children.Add(box);
+            list.Add(box);
+        }
+        _railPageCheckBoxes = list.ToArray();
+    }
+
+    private CheckBox[] SettingsRailPageCheckBoxes() => _railPageCheckBoxes;
 
     private void SettingsRailToggle_Toggled(object sender, RoutedEventArgs args)
     {
@@ -1142,6 +1178,15 @@ public sealed partial class SettingsPane : UserControl
         if (!_appearanceReady || MemoryCleanupToggle.IsOn == LauncherRuntime.Settings.Launch.CleanMemoryBeforeGame)
             return;
         LauncherRuntime.Settings.Launch.CleanMemoryBeforeGame = MemoryCleanupToggle.IsOn;
+        LauncherRuntime.Save();
+        NotificationSoundRequested?.Invoke(this, "toggle");
+    }
+
+    private void OneClickLaunchToggle_Toggled(object sender, RoutedEventArgs args)
+    {
+        if (!_appearanceReady || OneClickLaunchToggle.IsOn == LauncherRuntime.Settings.Launch.OneClickLaunch)
+            return;
+        LauncherRuntime.Settings.Launch.OneClickLaunch = OneClickLaunchToggle.IsOn;
         LauncherRuntime.Save();
         NotificationSoundRequested?.Invoke(this, "toggle");
     }
@@ -1231,6 +1276,7 @@ public sealed partial class SettingsPane : UserControl
         };
         RememberWindowBoundsToggle.IsOn = _appearance.RememberWindowBounds;
         MemoryCleanupToggle.IsOn = LauncherRuntime.Settings.Launch.CleanMemoryBeforeGame;
+        OneClickLaunchToggle.IsOn = LauncherRuntime.Settings.Launch.OneClickLaunch;
         SettingsRailToggle.IsOn = _appearance.EnableSettingsRail;
         SyncTrayCloseToggle();
         var pinned = _appearance.PinnedSettingsPages.ToHashSet(StringComparer.Ordinal);
@@ -2285,6 +2331,13 @@ public sealed partial class SettingsPane : UserControl
         {
             if (key == VirtualKey.Back && focused is TextBox)
                 return;
+            if (key == VirtualKey.Escape && ReferenceEquals(focused, NavSearchBox) &&
+                !string.IsNullOrEmpty(NavSearchBox.Text))
+            {
+                args.Handled = true;
+                NavSearchBox.Text = string.Empty;
+                return;
+            }
             args.Handled = true;
             if (openCombo is not null)
             {
@@ -2292,6 +2345,43 @@ public sealed partial class SettingsPane : UserControl
                 return;
             }
             NavigateBackOrDismiss();
+            return;
+        }
+        if (ReferenceEquals(focused, NavSearchBox))
+        {
+            if (key == VirtualKey.Tab)
+            {
+                args.Handled = true;
+                bool shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                    .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+                MoveTab(focused, null, shift);
+                return;
+            }
+            if (key == VirtualKey.Down)
+            {
+                int first = FirstVisibleCategoryIndex();
+                if (first >= 0)
+                {
+                    args.Handled = true;
+                    if (_selectedIndex < 0)
+                    {
+                        _lastCategoryIndex = first;
+                        UpdateSelectionVisuals();
+                    }
+                    FocusControl(_categories[first]);
+                }
+                return;
+            }
+            if (key == VirtualKey.Enter)
+            {
+                int first = FirstVisibleCategoryIndex();
+                if (first >= 0)
+                {
+                    args.Handled = true;
+                    OpenCategoryPage(first, focusDetail: true);
+                }
+                return;
+            }
             return;
         }
         var connectionField = ConnectionSettingsControl.FindField(focused);
@@ -2312,10 +2402,13 @@ public sealed partial class SettingsPane : UserControl
             {
                 args.Handled = true;
                 int current = category >= 0 ? category : _lastCategoryIndex;
-                int next = Math.Clamp(current + (key == VirtualKey.Down ? 1 : -1), 0, _categories.Length - 1);
-                _lastCategoryIndex = next;
-                UpdateSelectionVisuals();
-                FocusControl(_categories[next]);
+                int next = FindAdjacentVisibleCategory(current, key == VirtualKey.Down ? 1 : -1, wrap: false);
+                if (next >= 0)
+                {
+                    _lastCategoryIndex = next;
+                    UpdateSelectionVisuals();
+                    FocusControl(_categories[next]);
+                }
                 return;
             }
             if (key == VirtualKey.Enter && category >= 0)
@@ -2452,9 +2545,12 @@ public sealed partial class SettingsPane : UserControl
             else
             {
                 int current = category >= 0 ? category : _selectedIndex;
-                int target = (current + direction + _categories.Length) % _categories.Length;
-                SelectCategory(target);
-                FocusControl(_categories[target]);
+                int target = FindAdjacentVisibleCategory(current, direction, wrap: true);
+                if (target >= 0)
+                {
+                    SelectCategory(target);
+                    FocusControl(_categories[target]);
+                }
             }
             return;
         }
@@ -2595,6 +2691,8 @@ public sealed partial class SettingsPane : UserControl
     private void MoveTab(object? focused, Control? field, bool shift)
     {
         var stops = new List<Control> { BackButton };
+        if (NavSearchBox is { Visibility: Visibility.Visible, IsEnabled: true })
+            stops.Add(NavSearchBox);
         stops.AddRange(_categories.Where(control => control.Visibility == Visibility.Visible && control.IsEnabled));
         stops.AddRange(GetSelectedPageFocusStops()
             .Where(control => control.Visibility == Visibility.Visible && control.IsEnabled));

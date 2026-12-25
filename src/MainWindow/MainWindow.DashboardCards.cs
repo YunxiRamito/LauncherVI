@@ -233,8 +233,20 @@ public sealed partial class MainWindow
             IsTabStop = false,
             IsHitTestVisible = true
         };
-        card.PreviousRequested += DashboardTimelinePreviousRequested;
-        card.NextRequested += DashboardTimelineNextRequested;
+        card.PreviousRequested += (sender, _) =>
+        {
+            if (kind == DashboardCardKind.Archive)
+                MoveDashboardArchive(-1);
+            else
+                MoveDashboardTimeline(-1);
+        };
+        card.NextRequested += (sender, _) =>
+        {
+            if (kind == DashboardCardKind.Archive)
+                MoveDashboardArchive(1);
+            else
+                MoveDashboardTimeline(1);
+        };
         card.ArchiveWheelRequested += DashboardArchiveWheelRequested;
         card.OpenRequested += (sender, _) => OpenDashboardCardTarget(sender as LauncherDashboardCard);
         SetDashboardCardContent(card, kind, null, animateChange: false);
@@ -404,6 +416,12 @@ public sealed partial class MainWindow
                     detail = !string.IsNullOrWhiteSpace(project.Progress)
                         ? project.Progress
                         : project.Title + (string.IsNullOrWhiteSpace(project.Status) ? string.Empty : $" · {project.Status}");
+                    if (projects.Count > 1)
+                    {
+                        pageIndicator = $"{projectIndex + 1} / {projects.Count}";
+                        previousName = LocalizedDashboardNavigationName(previous: true, item: "project");
+                        nextName = LocalizedDashboardNavigationName(previous: false, item: "project");
+                    }
                 }
                 else
                 {
@@ -436,14 +454,10 @@ public sealed partial class MainWindow
     /// <summary>A card that carries a URL opens it in the default browser.</summary>
     private void OpenDashboardCardTarget(LauncherDashboardCard? card)
     {
-        if (card?.Tag is not string url || url.Length == 0)
+        if (card?.OpenUrl is not { Length: > 0 } url)
             return;
         LauncherPaths.OpenExternal(url);
     }
-
-    private void DashboardTimelinePreviousRequested(object? sender, EventArgs args) => MoveDashboardTimeline(-1);
-
-    private void DashboardTimelineNextRequested(object? sender, EventArgs args) => MoveDashboardTimeline(1);
 
     private void MoveDashboardTimeline(int offset)
     {
@@ -457,14 +471,17 @@ public sealed partial class MainWindow
         UpdateDashboardCardAfterUserNavigation(DashboardCardKind.Timeline);
     }
 
-    private void DashboardArchiveWheelRequested(int direction)
+    private void MoveDashboardArchive(int offset)
     {
         int count = _dashboardSnapshot?.Projects.Count ?? 0;
         if (count < 2)
             return;
-        _dashboardArchiveProjectIndex = (_dashboardArchiveProjectIndex + (direction > 0 ? -1 : 1) + count) % count;
+        _dashboardArchiveProjectIndex = (_dashboardArchiveProjectIndex + offset + count) % count;
         UpdateDashboardCardAfterUserNavigation(DashboardCardKind.Archive);
     }
+
+    private void DashboardArchiveWheelRequested(int direction) =>
+        MoveDashboardArchive(direction > 0 ? -1 : 1);
 
     private void UpdateDashboardCardAfterUserNavigation(DashboardCardKind kind)
     {
@@ -474,13 +491,23 @@ public sealed partial class MainWindow
             card.AnimateChange(_reduceMotion);
     }
 
-    private string LocalizedDashboardNavigationName(bool previous, string item) => _text.Language switch
+    private string LocalizedDashboardNavigationName(bool previous, string item)
     {
-        "en" => $"{(previous ? "Previous" : "Next")} {item}",
-        "ja" => previous ? "前のイベント" : "次のイベント",
-        "zh-Hant" => previous ? "上一則事件" : "下一則事件",
-        _ => previous ? "上一条事件" : "下一条事件"
-    };
+        bool isProject = string.Equals(item, "project", StringComparison.Ordinal);
+        return _text.Language switch
+        {
+            "en" => $"{(previous ? "Previous" : "Next")} {item}",
+            "ja" => isProject
+                ? (previous ? "前のプロジェクト" : "次のプロジェクト")
+                : (previous ? "前のイベント" : "次のイベント"),
+            "zh-Hant" => isProject
+                ? (previous ? "上一個專案" : "下一個專案")
+                : (previous ? "上一則事件" : "下一則事件"),
+            _ => isProject
+                ? (previous ? "上一个项目" : "下一个项目")
+                : (previous ? "上一条事件" : "下一条事件"),
+        };
+    }
 
     private string FormatDashboard(string key, int value) =>
         string.Format(DashboardCulture, _text.Get(key), value.ToString("N0", DashboardCulture));

@@ -50,6 +50,15 @@ internal enum HealthCheckRunState
     Failed,
 }
 
+internal enum HealthCheckActionKind
+{
+    None,
+    OpenGameDirSettings,
+    OpenGameDirFolder,
+    OpenPortDirFolder,
+    OpenRepositoryPicker,
+}
+
 internal sealed record HealthCheckResolvedItem(
     string AreaKey,
     LauncherHealthLevel Level,
@@ -57,7 +66,9 @@ internal sealed record HealthCheckResolvedItem(
     string Code,
     string Message,
     string? Advice,
-    bool IsUnknownCode);
+    bool IsUnknownCode,
+    HealthCheckActionKind ActionKind = HealthCheckActionKind.None,
+    string? ActionLocKey = null);
 
 internal sealed record HealthCheckAreaGroup(
     string AreaKey,
@@ -130,7 +141,30 @@ internal static class RepositoryHealthCheckModel
         return (value, false);
     }
 
-    internal static string? ResolveOptionalAdvice(Func<string, string> loc, string? code)
+    internal static (HealthCheckActionKind ActionKind, string? ActionLocKey) ResolveAction(string? code, LauncherHealthLevel level)
+    {
+        if (level is not (LauncherHealthLevel.Error or LauncherHealthLevel.Warning))
+            return (HealthCheckActionKind.None, null);
+        return (code ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "game.not_configured" or "game.dir_missing" or "game.unreadable" or "game.exe_missing"
+                or "game.nested_directory" or "game.ambiguous_directory" or "game.reparse_point"
+                => (HealthCheckActionKind.OpenGameDirSettings, "healthActionOpenGameDirSettings"),
+            "game.archives_missing" or "game.archives_elsewhere" or "dependencies.title_dlls_missing"
+                => (HealthCheckActionKind.OpenGameDirFolder, "healthActionOpenGameFolder"),
+            "port.not_installed" or "port.dir_missing" or "port.exe_missing" or "port.exe_invalid"
+                or "port.exe_changed" or "port.build_record_missing" or "dependencies.required_missing"
+                or "dependencies.required_integrity" or "contract.installed_missing" or "contract.build_mismatch"
+                => (HealthCheckActionKind.OpenRepositoryPicker, "healthActionOpenRepositoryPicker"),
+            "port.reparse_point" or "port.unreadable"
+                => (HealthCheckActionKind.OpenPortDirFolder, "healthActionOpenPortFolder"),
+            "storage.disk_low" or "storage.cache_large" or "storage.reparse_point"
+                => (HealthCheckActionKind.OpenGameDirSettings, "healthActionOpenStorage"),
+            _ => (HealthCheckActionKind.None, null),
+        };
+    }
+
+    internal static string? ResolveOptionalAdvice(Func<string, string> loc, string? code, string locale = "zh-CN")
     {
         ArgumentNullException.ThrowIfNull(loc);
         string trimmed = (code ?? string.Empty).Trim();
@@ -139,15 +173,58 @@ internal static class RepositoryHealthCheckModel
 
         string key = "healthAdvice_" + trimmed;
         string value = loc(key);
-        if (string.IsNullOrWhiteSpace(value) || string.Equals(value, key, StringComparison.Ordinal))
-            return null;
+        if (!string.IsNullOrWhiteSpace(value) && !string.Equals(value, key, StringComparison.Ordinal))
+            return value;
 
-        return value;
+        (string Zh, string Hant, string En, string Ja)? fallback = trimmed.ToLowerInvariant() switch
+        {
+            "game.not_configured" or "game.dir_missing" or "game.exe_missing" => (
+                "前往「目录与存储」重新选择包含 game_scarlett_master.exe 的目录，或点击自动扫描定位。",
+                "前往「目錄與儲存」重新選擇包含 game_scarlett_master.exe 的目錄，或點擊自動掃描定位。",
+                "Open Storage & paths to pick the folder containing game_scarlett_master.exe, or run auto-scan.",
+                "「ストレージとパス」で game_scarlett_master.exe を含むフォルダーを選び直すか、自動スキャンを実行してください。"),
+            "game.nested_directory" or "game.ambiguous_directory" => (
+                "在「目录与存储」中直接指向游戏主程序所在的确切子目录。",
+                "在「目錄與儲存」中直接指向遊戲主程式所在的確切子目錄。",
+                "In Storage & paths, point directly to the exact subfolder containing the game executable.",
+                "「ストレージとパス」で実行ファイル直下のサブフォルダーを直接指定してください。"),
+            "game.archives_missing" or "game.archives_elsewhere" or "dependencies.title_dlls_missing" => (
+                "打开游戏目录，核对原始游戏包的 .rpf 归档与随附 DLL 是否位于主程序同级目录。",
+                "開啟遊戲目錄，核對原始遊戲包的 .rpf 歸檔與隨附 DLL 是否位於主程式同層目錄。",
+                "Open the game folder and verify original .rpf archives and bundled DLLs sit alongside the executable.",
+                "ゲームフォルダーを開き、元の .rpf と付属 DLL が実行ファイルと同じ階層にあるか確認してください。"),
+            "port.not_installed" or "port.dir_missing" or "port.exe_missing" or "port.exe_invalid" or "port.exe_changed" => (
+                "前往仓库选择器重新部署当前版本，或核对杀毒软件是否误删/隔离了端口文件。",
+                "前往倉庫選擇器重新部署目前版本，或核對防毒軟體是否誤刪/隔離了連接埠檔案。",
+                "Redeploy this version from the repository picker, and check if antivirus quarantined port files.",
+                "リポジトリ選択からこのバージョンを再展開し、ウイルス対策ソフトによる隔離がないか確認してください。"),
+            "dependencies.required_missing" or "dependencies.required_integrity" => (
+                "前往仓库选择器重新校验并补齐此版本所需的运行库/依赖组件。",
+                "前往倉庫選擇器重新校驗並補齊此版本所需的執行庫/相依元件。",
+                "Open the repository picker to verify and install the missing required components for this build.",
+                "リポジトリ選択から不足している必須コンポーネントを再検証・インストールしてください。"),
+            "storage.disk_low" or "storage.cache_large" => (
+                "前往「目录与存储」运行存储分析，清理旧版本安装包或过大的着色器缓存。",
+                "前往「目錄與儲存」執行儲存分析，清理舊版本安裝包或過大的著色器快取。",
+                "Open Storage & paths and run Storage analysis to clean old packages or oversized shader caches.",
+                "「ストレージとパス」のストレージ分析から古いパッケージや肥大化したキャッシュを削除してください。"),
+            _ => null,
+        };
+        if (fallback is not { } fb)
+            return null;
+        return locale switch
+        {
+            "zh-Hant" => fb.Hant,
+            "en" => fb.En,
+            "ja" => fb.Ja,
+            _ => fb.Zh,
+        };
     }
 
     internal static HealthCheckSummary BuildSummary(
         IReadOnlyList<LauncherHealthItem>? items,
-        Func<string, string> loc)
+        Func<string, string> loc,
+        string locale = "zh-CN")
     {
         ArgumentNullException.ThrowIfNull(loc);
         var buckets = new Dictionary<string, List<HealthCheckResolvedItem>>(StringComparer.Ordinal);
@@ -183,7 +260,8 @@ internal static class RepositoryHealthCheckModel
                 }
 
                 var (message, isUnknownCode) = ResolveResultMessage(loc, item.Code);
-                string? advice = ResolveOptionalAdvice(loc, item.Code);
+                string? advice = ResolveOptionalAdvice(loc, item.Code, locale);
+                var (actionKind, actionLocKey) = ResolveAction(item.Code, level);
                 var resolved = new HealthCheckResolvedItem(
                     area,
                     level,
@@ -191,7 +269,9 @@ internal static class RepositoryHealthCheckModel
                     (item.Code ?? string.Empty).Trim(),
                     message,
                     advice,
-                    isUnknownCode);
+                    isUnknownCode,
+                    actionKind,
+                    actionLocKey);
 
                 if (!buckets.TryGetValue(area, out var list))
                 {

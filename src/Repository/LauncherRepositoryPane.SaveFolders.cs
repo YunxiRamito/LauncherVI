@@ -513,18 +513,74 @@ public sealed partial class LauncherRepositoryPane
         if (scan.Overlaps.Count > 0)
             list.Children.Add(FolderLabel(Get("savesFolderOverlap") + "\n" + string.Join("\n", scan.Overlaps)));
         var summary = FolderLabel(string.Empty, 13);
-        var body = new StackPanel { Spacing = 10, Children = { ScrollSlots(list), summary } };
+        var selectAll = new Button
+        {
+            Content = Loc("savesImportSelectAll", "全选"),
+            Padding = new Thickness(10, 4, 10, 4),
+            MinHeight = 28,
+            Style = (Style)Resources["SavesSecondaryButtonStyle"],
+        };
+        var clearAll = new Button
+        {
+            Content = Loc("savesImportClearAll", "取消全选"),
+            Padding = new Thickness(10, 4, 10, 4),
+            MinHeight = 28,
+            Style = (Style)Resources["SavesSecondaryButtonStyle"],
+        };
+        AutomationProperties.SetAutomationId(selectAll, "SavesFolderSelectAll");
+        AutomationProperties.SetAutomationId(clearAll, "SavesFolderClearAll");
+        var batchActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Visibility = scan.Rows.Count > 1 ? Visibility.Visible : Visibility.Collapsed,
+            Children = { selectAll, clearAll },
+        };
+        var body = new StackPanel { Spacing = 10, Children = { batchActions, ScrollSlots(list), summary } };
         var dialog = LauncherDialog.Create(XamlRoot, DialogTheme(), Get("savesFolderPreview"), body,
             primaryButtonText: Get("savesSlotChoose"), closeButtonText: Get("cancel"),
             defaultButton: ContentDialogButton.Primary);
         ApplySaveDialogPalette(dialog);
         AutomationProperties.SetAutomationId(dialog, "SavesFolderPreview");
+        var checkBoxes = new List<(SaveFolderSelection Row, CheckBox Box)>();
+        bool bulkUpdating = false;
         void UpdateSummary()
         {
             dialog.IsPrimaryButtonEnabled = chosen.Count is > 0 and <= LauncherSaves.ManualSlotCount;
             summary.Text = string.Format(Get(chosen.Count > LauncherSaves.ManualSlotCount ?
                 "savesFolderLimit" : "savesSlotCount"), chosen.Count, LauncherSaves.ManualSlotCount);
+            int maxSelectable = Math.Min(scan.Rows.Count, LauncherSaves.ManualSlotCount);
+            selectAll.IsEnabled = chosen.Count < maxSelectable;
+            clearAll.IsEnabled = chosen.Count > 0;
         }
+        selectAll.Click += (_, _) =>
+        {
+            bulkUpdating = true;
+            try
+            {
+                chosen.Clear();
+                foreach (var (row, box) in checkBoxes)
+                {
+                    bool pick = chosen.Count < LauncherSaves.ManualSlotCount;
+                    if (pick) chosen.Add(row);
+                    box.IsChecked = pick;
+                }
+            }
+            finally { bulkUpdating = false; }
+            UpdateSummary();
+        };
+        clearAll.Click += (_, _) =>
+        {
+            bulkUpdating = true;
+            try
+            {
+                chosen.Clear();
+                foreach (var (_, box) in checkBoxes)
+                    box.IsChecked = false;
+            }
+            finally { bulkUpdating = false; }
+            UpdateSummary();
+        };
 
         int index = 0;
         foreach (var group in scan.Rows.GroupBy(row => row.Root, StringComparer.OrdinalIgnoreCase))
@@ -562,8 +618,10 @@ public sealed partial class LauncherRepositoryPane
                 AutomationProperties.SetName(box, $"{SlotDescription(slot)} · {origin} · {RelativeSlot(slot)}");
                 SetFocusBrushes(box, _accentBrush, _accentSoftBrush);
                 var card = SlotCard(box);
+                checkBoxes.Add((row, box));
                 void Refresh()
                 {
+                    if (bulkUpdating) return;
                     bool selected = box.IsChecked == true;
                     if (selected) chosen.Add(row); else chosen.Remove(row);
                     UpdateSummary();
@@ -586,7 +644,17 @@ public sealed partial class LauncherRepositoryPane
         AutomationProperties.SetAutomationId(summary, "SavesFolderSummary");
         var location = SlotPath(target);
         AutomationProperties.SetAutomationId(location, "SavesFolderTarget");
-        var body = new StackPanel { Spacing = 9, Children = { location, ScrollSlots(list), summary } };
+        var autoAssignButton = new Button
+        {
+            Content = Loc("savesImportAutoAssignFree", "自动分配空槽"),
+            Padding = new Thickness(10, 4, 10, 4),
+            MinHeight = 28,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Style = (Style)Resources["SavesSecondaryButtonStyle"],
+            Visibility = rows.Count > 1 ? Visibility.Visible : Visibility.Collapsed,
+        };
+        AutomationProperties.SetAutomationId(autoAssignButton, "SavesAutoAssignFreeButton");
+        var body = new StackPanel { Spacing = 9, Children = { location, autoAssignButton, ScrollSlots(list), summary } };
         var dialog = LauncherDialog.Create(XamlRoot, DialogTheme(), Get("savesSlotChoose"), body,
             primaryButtonText: Get("savesFolderConfirm"), secondaryButtonText: Get("back"),
             closeButtonText: Get("cancel"), defaultButton: ContentDialogButton.Close);
@@ -595,6 +663,7 @@ public sealed partial class LauncherRepositoryPane
             dialog.PrimaryButtonStyle = (Style)Resources["SavesAccentButtonStyle"];
         AutomationProperties.SetAutomationId(dialog, "SavesSlotTargets");
         var selected = new Dictionary<SlotChoices, SaveFolderMapping>();
+        var rowPickers = new List<(SlotChoices Row, LauncherComboBox Picker)>();
         void Review()
         {
             int replacements = selected.Values.Count(m => m.Existing is not null);
@@ -626,12 +695,12 @@ public sealed partial class LauncherRepositoryPane
             if (suggested is not null) selected[row] = suggested;
             string Label(SaveFolderMapping m) => string.Format(Get("savesSlotManualBadgeFormat"), m.SlotNumber);
             string Detail(SaveFolderMapping m) => m.Existing is { } old
-                ? $"{(old.CleanTitle.Length > 0 ? old.CleanTitle : Get("savesSlotUnnamed"))} · {old.ModifiedLabel}"
-                : Get(m.SlotNumber == row.Recommended ? "savesSlotRecommended" : "savesSlotFree");
+                ? $"{Loc("savesSlotOccupiedPrefix", "[已有进度] ")}{(old.CleanTitle.Length > 0 ? old.CleanTitle : Get("savesSlotUnnamed"))} · {old.ModifiedLabel}"
+                : $"{Loc("savesSlotFreePrefix", "[空槽] ")}{Get(m.SlotNumber == row.Recommended ? "savesSlotRecommended" : "savesSlotFree")}";
 
             if (rows.Count == 1)
             {
-                body.Children.Insert(1, heading);
+                body.Children.Insert(2, heading);
                 foreach (var option in options)
                 {
                     var title = FolderLabel(Label(option), 14);
@@ -692,8 +761,30 @@ public sealed partial class LauncherRepositoryPane
                 {
                     Spacing = 6, Padding = new Thickness(12, 10, 12, 10), Children = { heading, picker, warning },
                 }));
+                rowPickers.Add((row, picker));
             }
         }
+        autoAssignButton.Click += (_, _) =>
+        {
+            var reserved = new HashSet<int>();
+            foreach (var (row, picker) in rowPickers)
+            {
+                ComboBoxItem? match = null;
+                foreach (var obj in picker.Items)
+                {
+                    if (obj is ComboBoxItem { Tag: SaveFolderMapping m } item && m.Existing is null &&
+                        m.SlotNumber is int num && !reserved.Contains(num))
+                    {
+                        reserved.Add(num);
+                        match = item;
+                        break;
+                    }
+                }
+                if (match is not null)
+                    picker.SelectedItem = match;
+            }
+            Review();
+        };
         Review();
         dialog.Opened += (_, _) => AnimateSlotCard(body);
         var answer = await LauncherDialog.ShowSerializedAsync(dialog, "saves");

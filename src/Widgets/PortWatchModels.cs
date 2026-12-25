@@ -904,6 +904,21 @@ internal static class PortWatchStrings
             ("ja", "resetLayout") => "カード位置をリセット",
             (_, "resetLayout") => "复位卡片位置",
 
+            ("zh-Hant", "lockLayout") => "鎖定排版",
+            ("en", "lockLayout") => "Lock layout",
+            ("ja", "lockLayout") => "レイアウトをロック",
+            (_, "lockLayout") => "锁定排版",
+
+            ("zh-Hant", "unlockLayout") => "解鎖排版",
+            ("en", "unlockLayout") => "Unlock layout",
+            ("ja", "unlockLayout") => "レイアウトのロックを解除",
+            (_, "unlockLayout") => "解锁排版",
+
+            ("zh-Hant", "hideWidget") => "隱藏此小工具",
+            ("en", "hideWidget") => "Hide this widget",
+            ("ja", "hideWidget") => "このウィジェットを非表示",
+            (_, "hideWidget") => "隐藏此小组件",
+
             _ => key,
         };
     }
