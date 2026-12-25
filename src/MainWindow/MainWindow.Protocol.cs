@@ -529,7 +529,12 @@ public sealed partial class MainWindow
         if (!PreferencesPane.IsOpenAndActive)
         {
             SetMainInteractive(false);
-            PreferencesPane.Open(returnFocus ?? SettingsButton, _reduceMotion, _text.Get, initialCategory);
+            PreferencesPane.Open(returnFocus ?? (initialCategory switch
+            {
+                "workshopSection" or "pluginsSection" or "modsSection" => NavWorkshop,
+                "repositorySection" or "savesSection" => NavLaunch,
+                _ => NavSettings
+            }), _reduceMotion, _text.Get, initialCategory);
         }
         selectCategory();
     }

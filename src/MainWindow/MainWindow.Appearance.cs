@@ -147,7 +147,6 @@ public sealed partial class MainWindow
         var accountStyle = _account?.DanmakuStyle;
         string? themeAccent = _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null;
         _palette = LauncherPalette.Create(_systemColors, dark, _highContrast, accountStyle, themeAccent, _appearance.LauncherAccentId);
-        ApplySystemAccentResources();
         ThemePlayback.SetPalette(_palette, _highContrast, themeAccent);
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
 
@@ -178,61 +177,32 @@ public sealed partial class MainWindow
                 translucent ? (byte)Math.Min(255, surfaceColor.A + 34) : (byte)255));
         SetBrush(Root.Resources, "SurfaceHoverBorderBrush", _highContrast ? _palette.Accent :
             LauncherPalette.Mix(_palette.Line, _palette.AccentStrong, _palette.IsDark ? 0.35 : 0.28));
-        SetBrush(Root.Resources, "RailButtonHoverBrush", _palette.AccentSoft);
-        SetBrush(Root.Resources, "RailButtonPressedBrush", _highContrast ? _palette.AccentSoft :
-            LauncherPalette.Mix(_palette.AccentSoft, _palette.Accent, _palette.IsDark ? 0.22 : 0.16));
-        SetBrush(Root.Resources, "RailButtonHoverForegroundBrush", _palette.OnAccentSoft);
         SetBrush(Root.Resources, "LineBrush", lineColor);
-        SetBrush(Root.Resources, "TextBrush", _palette.Text);
-        SetBrush(Root.Resources, "MutedBrush", _palette.Muted);
-        SetBrush(Root.Resources, "AccentBrush", _palette.Accent);
-        SetBrush(Root.Resources, "AccentLabelBrush", _palette.AccentText);
-        SetBrush(Root.Resources, "GreetingAccentBrush", _palette.AccentStrong);
         SetBrush(Root.Resources, "GreetingOnlineBrush", _highContrast ? _palette.Text
             : _palette.IsDark ? ColorHelper.FromArgb(255, 44, 203, 108) : ColorHelper.FromArgb(255, 22, 116, 71));
-        SetBrush(Root.Resources, "FocusBrush", _palette.AccentStrong);
         SetBrush(Root.Resources, "FocusHaloBrush", _palette.Background);
-        SetBrush(Root.Resources, "BadgeBrush", _palette.AccentSoft);
-        SetBrush(Root.Resources, "BadgeLabelBrush", _palette.OnAccentSoft);
         // 仓库面板的语义色：浅色主题下「已部署」原来是系统警示黄，白底上几乎看不见，
         // 现在三种颜色都由 LauncherPalette 按当前表面算到 ≥4.5:1。
         SetBrush(Root.Resources, "RepositoryDeployableBrush", _palette.DeployableStatus);
         SetBrush(Root.Resources, "RepositoryInstalledBrush", _palette.InstalledStatus);
         SetBrush(Root.Resources, "RepositoryNewBadgeBrush", _palette.NewBadge);
-        bool lightTextOnAccent = _palette.AccentText.R > 128;
-        Color launchHover = _highContrast ? _palette.Accent
-            : lightTextOnAccent ? LauncherPalette.Mix(_palette.Accent, Colors.White, 0.10)
-            : LauncherPalette.Mix(_palette.Accent, Colors.White, 0.22);
-        Color launchPressed = _highContrast ? _palette.Accent
-            : lightTextOnAccent ? LauncherPalette.Mix(_palette.Accent, Colors.Black, 0.22)
-            : LauncherPalette.Mix(_palette.Accent, Colors.Black, 0.10);
-        Color launchBorder = _highContrast ? _palette.AccentText
-            : LauncherPalette.Mix(_palette.Accent, Colors.White, _palette.IsDark ? 0.24 : 0.16);
-        SetBrush(Root.Resources, "LaunchHoverBrush", launchHover);
-        SetBrush(Root.Resources, "LaunchPressedBrush", launchPressed);
-        SetBrush(Root.Resources, "LaunchBorderBrush", launchBorder);
+        SetBrush(Root.Resources, "CommandEdgeBrush", _highContrast ? _palette.Text :
+            WithAlpha(_palette.Text, _palette.IsDark ? (byte)39 : (byte)33));
         ApplyOnlineStatusAppearance(rounded);
-        // Subtle vertical luminance gradient that keeps >=4.5:1 contrast for both white and dark ink labels.
-        LaunchButton.Background = _highContrast
-            ? new SolidColorBrush(_palette.Accent)
-            : lightTextOnAccent
-                ? VerticalGradient(_palette.Accent, LauncherPalette.Mix(_palette.Accent, Colors.Black, 0.16))
-                : VerticalGradient(LauncherPalette.Mix(_palette.Accent, Colors.White, 0.14), _palette.Accent);
         Root.Background = new SolidColorBrush(translucent ? Colors.Transparent : _palette.Background);
-        TitleBar.Background = new SolidColorBrush(translucent ? LauncherPalette.WithAlpha(_palette.Title, _palette.IsDark ? (byte)112 : (byte)138) : _palette.Title);
-        SetCaptionColors();
         ApplyStageAppearance();
         if (_appearance.ScaleMode == AppearanceScaleMode.Adaptive)
             _appearance = _appearance with { UiScale = _appearance.EffectiveScalePercent(ContentViewport.ActualWidth, ContentViewport.ActualHeight) };
         ResizeScaledContent(ContentViewport.ActualWidth, ContentViewport.ActualHeight);
-        PreferencesPane.ApplyAppearance(_appearance, _palette, _text, _highContrast, _account is not null, accountStyle);
+        PreferencesPane.ApplyAppearance(_appearance, _shellPalette, _text, _highContrast, _account is not null, accountStyle);
         ApplyMotionEffects();
         ApplyConsolePalette();
         ApplyParamsFlyoutPalette();
+        _toolPalettePending = false;
         ApplySettingsRail();
-        _mainFocusFrost.UpdateTheme(_palette, _highContrast, _reduceMotion);
-        ApplyDashboardCardsPalette(_palette, _highContrast);
-        ApplyRepositoryPickerPalette(_palette, _highContrast);
+        _mainFocusFrost.UpdateTheme(_shellPalette, _highContrast, _reduceMotion);
+        ApplyDashboardCardsPalette(_shellPalette, _highContrast);
+        ApplyRepositoryPickerPalette(_shellPalette, _highContrast);
         RefreshNicknameRankBadges();
         // Every repaint is also the moment a theme plugin should hear about, so a handler that
         // only wants the fresh palette does not have to poll.
@@ -262,18 +232,18 @@ public sealed partial class MainWindow
     /// </summary>
     private void ApplyConsolePalette()
     {
-        var logSurface = _highContrast ? _palette.Surface
-            : _palette.IsDark ? LauncherPalette.Mix(_palette.Surface, Colors.Black, 0.28)
-            : LauncherPalette.Mix(_palette.Surface, Colors.White, 0.45);
-        var logText = _highContrast ? _palette.Text
-            : _palette.IsDark ? LauncherPalette.Mix(_palette.Text, Colors.White, 0.18)
-            : LauncherPalette.Mix(_palette.Text, Colors.Black, 0.12);
+        var logSurface = _highContrast ? _shellPalette.Surface
+            : _shellPalette.IsDark ? LauncherPalette.Mix(_shellPalette.Surface, Colors.Black, 0.28)
+            : LauncherPalette.Mix(_shellPalette.Surface, Colors.White, 0.45);
+        var logText = _highContrast ? _shellPalette.Text
+            : _shellPalette.IsDark ? LauncherPalette.Mix(_shellPalette.Text, Colors.White, 0.18)
+            : LauncherPalette.Mix(_shellPalette.Text, Colors.Black, 0.12);
         ConsolePane.ApplyPalette(
-            new SolidColorBrush(_palette.Surface), new SolidColorBrush(_palette.Line),
-            new SolidColorBrush(_palette.Text), new SolidColorBrush(_palette.Text),
-            new SolidColorBrush(_palette.Muted), new SolidColorBrush(_palette.AccentStrong),
-            new SolidColorBrush(_palette.AccentSoft), new SolidColorBrush(logSurface),
-            new SolidColorBrush(logText), new SolidColorBrush(_palette.Background), _palette.IsDark, _highContrast);
+            new SolidColorBrush(_shellPalette.Surface), new SolidColorBrush(_shellPalette.Line),
+            new SolidColorBrush(_shellPalette.Text), new SolidColorBrush(_shellPalette.Text),
+            new SolidColorBrush(_shellPalette.Muted), new SolidColorBrush(_shellPalette.AccentStrong),
+            new SolidColorBrush(_shellPalette.AccentSoft), new SolidColorBrush(logSurface),
+            new SolidColorBrush(logText), new SolidColorBrush(_shellPalette.Background), _shellPalette.IsDark, _highContrast);
         ConsolePane.SetReduceMotion(_reduceMotion);
     }
 
@@ -281,20 +251,20 @@ public sealed partial class MainWindow
     private void ApplyParamsFlyoutPalette()
     {
         ParamsFlyout.ApplyPalette(
-            new SolidColorBrush(_palette.Surface), new SolidColorBrush(_palette.Line),
-            new SolidColorBrush(_palette.Text), new SolidColorBrush(_palette.Text),
-            new SolidColorBrush(_palette.Muted), new SolidColorBrush(_palette.Accent),
-            new SolidColorBrush(_palette.AccentSoft), new SolidColorBrush(_palette.AccentText),
-            new SolidColorBrush(_palette.Background), _palette.IsDark, _highContrast,
-            new SolidColorBrush(_palette.AccentStrong), new SolidColorBrush(_palette.OnAccentSoft));
+            new SolidColorBrush(_shellPalette.Surface), new SolidColorBrush(_shellPalette.Line),
+            new SolidColorBrush(_shellPalette.Text), new SolidColorBrush(_shellPalette.Text),
+            new SolidColorBrush(_shellPalette.Muted), new SolidColorBrush(_shellPalette.Accent),
+            new SolidColorBrush(_shellPalette.AccentSoft), new SolidColorBrush(_shellPalette.AccentText),
+            new SolidColorBrush(_shellPalette.Background), _shellPalette.IsDark, _highContrast,
+            new SolidColorBrush(_shellPalette.AccentStrong), new SolidColorBrush(_shellPalette.OnAccentSoft));
         ParamsFlyout.SetReduceMotion(_reduceMotion);
         AiChatDrawer.ApplyPalette(
-            new SolidColorBrush(_palette.Surface), new SolidColorBrush(_palette.Line),
-            new SolidColorBrush(_palette.Text), new SolidColorBrush(_palette.Text),
-            new SolidColorBrush(_palette.Muted), new SolidColorBrush(_palette.Accent),
-            new SolidColorBrush(_palette.AccentSoft), new SolidColorBrush(_palette.AccentText),
-            _palette.IsDark, _highContrast,
-            new SolidColorBrush(_palette.AccentStrong), new SolidColorBrush(_palette.OnAccentSoft));
+            new SolidColorBrush(_shellPalette.Surface), new SolidColorBrush(_shellPalette.Line),
+            new SolidColorBrush(_shellPalette.Text), new SolidColorBrush(_shellPalette.Text),
+            new SolidColorBrush(_shellPalette.Muted), new SolidColorBrush(_shellPalette.Accent),
+            new SolidColorBrush(_shellPalette.AccentSoft), new SolidColorBrush(_shellPalette.AccentText),
+            _shellPalette.IsDark, _highContrast,
+            new SolidColorBrush(_shellPalette.AccentStrong), new SolidColorBrush(_shellPalette.OnAccentSoft));
         AiChatDrawer.SetReduceMotion(_reduceMotion);
         AiChatDrawer.ApplyCornerStyle(_appearance.WindowStyle == AppearanceWindowStyle.Windows11);
     }
@@ -325,25 +295,21 @@ public sealed partial class MainWindow
             : "动态效果：完整（毛玻璃）");
     }
 
-    private void ApplySystemAccentResources()
-    {
-        Application.Current.Resources["SystemAccentColor"] = _palette.Accent;
-    }
-
     private void SetCaptionColors()
     {
         if (!ExtendsContentIntoTitleBar || !AppWindowTitleBar.IsCustomizationSupported())
             return;
 
+        var colors = _shellPalette == default ? _palette : _shellPalette;
         var caption = AppWindow.TitleBar;
-        caption.ButtonBackgroundColor = Colors.Transparent;
-        caption.ButtonForegroundColor = _palette.Text;
-        caption.ButtonInactiveBackgroundColor = Colors.Transparent;
-        caption.ButtonInactiveForegroundColor = _palette.Muted;
-        caption.ButtonHoverBackgroundColor = _palette.AccentSoft;
-        caption.ButtonHoverForegroundColor = _palette.OnAccentSoft;
-        caption.ButtonPressedBackgroundColor = _palette.Accent;
-        caption.ButtonPressedForegroundColor = _palette.AccentText;
+        if (caption.ButtonBackgroundColor != Colors.Transparent) caption.ButtonBackgroundColor = Colors.Transparent;
+        if (caption.ButtonForegroundColor != colors.Text) caption.ButtonForegroundColor = colors.Text;
+        if (caption.ButtonInactiveBackgroundColor != Colors.Transparent) caption.ButtonInactiveBackgroundColor = Colors.Transparent;
+        if (caption.ButtonInactiveForegroundColor != colors.Muted) caption.ButtonInactiveForegroundColor = colors.Muted;
+        if (caption.ButtonHoverBackgroundColor != colors.AccentSoft) caption.ButtonHoverBackgroundColor = colors.AccentSoft;
+        if (caption.ButtonHoverForegroundColor != colors.OnAccentSoft) caption.ButtonHoverForegroundColor = colors.OnAccentSoft;
+        if (caption.ButtonPressedBackgroundColor != colors.Accent) caption.ButtonPressedBackgroundColor = colors.Accent;
+        if (caption.ButtonPressedForegroundColor != colors.AccentText) caption.ButtonPressedForegroundColor = colors.AccentText;
     }
 
     private static readonly FontFamily FluentIconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
@@ -521,7 +487,10 @@ public sealed partial class MainWindow
     private void ApplyStageAppearance()
     {
         var configured = _configuration.Background.Color;
-        bool hasColor = !_highContrast && !string.Equals(configured, "#FFF7FA", StringComparison.OrdinalIgnoreCase) &&
+        // A launcher-wide campaign can still decorate the account/solid-color modes.
+        // A selected repository theme must survive a late configuration response.
+        bool useCampaign = !_highContrast && _appearance.LauncherAccentId != LauncherPalette.RepositoryAccentId;
+        bool hasColor = useCampaign && !string.Equals(configured, "#FFF7FA", StringComparison.OrdinalIgnoreCase) &&
             LauncherPalette.TryParseColor(configured, out _);
         var baseColor = _palette.Background;
         if (hasColor && LauncherPalette.TryParseColor(configured, out var color))
@@ -532,29 +501,18 @@ public sealed partial class MainWindow
 
         Stage.Background = !hasColor ? null : new SolidColorBrush(_backdropController is null ? baseColor
             : LauncherPalette.WithAlpha(baseColor, 145));
-        // Operator-supplied media and OS contrast settings take precedence over the default artwork.
-        bool showImage = !_highContrast && BackdropImage.Source is not null;
+        bool showImage = useCampaign && BackdropImage.Source is not null;
         BackdropLayer.Visibility = showImage ? Visibility.Visible : Visibility.Collapsed;
-        // 极速档的材质生效值是纯色，背景也要跟着变成纯色：不铺渐变底图。
-        // 完整档保留原来的渐变熏陶底图（就是那层随主题色走的背景）。
         bool speedEffects = _appearance.MotionEffects == AppearanceMotionEffects.Speed;
-        bool showArtwork = !speedEffects && !_highContrast && !showImage && !hasColor &&
-            _appearance.EffectiveMaterial == AppearanceMaterial.Solid;
-        BrandArtwork.Visibility = showArtwork ? Visibility.Visible : Visibility.Collapsed;
         if (speedEffects)
             Stage.Background = new SolidColorBrush(_palette.Background);
-        if (showArtwork)
-        {
-            BrandArtwork.Background = VerticalGradient(
-                LauncherPalette.Mix(_palette.Background, _palette.Line, 0.40),
-                LauncherPalette.Mix(_palette.Background, _palette.Accent, _palette.IsDark ? 0.16 : 0.06));
-        }
+        SetHorizonEnabled(!speedEffects && !_highContrast && !showImage && !hasColor);
         UpdateSettingsRailSurface();
     }
 
-    private static LinearGradientBrush VerticalGradient(Color top, Color bottom)
+    private static LinearGradientBrush LaunchGradient(Color top, Color bottom)
     {
-        var brush = new LinearGradientBrush { StartPoint = new(0, 0), EndPoint = new(0, 1) };
+        var brush = new LinearGradientBrush { StartPoint = new(0, .15), EndPoint = new(1, .85) };
         brush.GradientStops.Add(new GradientStop { Color = top, Offset = 0 });
         brush.GradientStops.Add(new GradientStop { Color = bottom, Offset = 1 });
         return brush;

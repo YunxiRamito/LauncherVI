@@ -18,7 +18,12 @@ public sealed partial class MainWindow
 {
     private UpdateFeedClient? _updateFeed;
     private UpdateRelease? _availableUpdate;
-    private volatile string? _verifiedUpdatePackage;
+    private volatile VerifiedUpdatePackage? _verifiedUpdatePackage;
+    private UpdateHelperLauncher.PreparedUpdate? _preparedUpdate;
+    private CancellationTokenSource? _preparingUpdate;
+    private bool _updateHandoffInProgress;
+    private bool _loadingStagedUpdate;
+    private bool _resumeSilentUpdate;
     private volatile bool _backgroundDownloadActive;
     private bool _closingForExplicitUpdate;
     private CancellationTokenSource? _backgroundDownloadCts;
@@ -54,10 +59,8 @@ public sealed partial class MainWindow
             LauncherLog.Write("update", $"更新信任材料已载入：channel={trust.Channel} feeds={trust.FeedUris.Count} [{string.Join(", ", trust.FeedUris.Select(uri => uri.Host))}]");
             _updateFeed = new UpdateFeedClient();
             PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.Idle, SourceConfigured: true));
-            if (EffectiveUpdateMode() != UpdateSettings.ModeManual)
-                _ = ScheduleStartupUpdateCheckAsync();
-            else
-                _ = LoadStagedUpdateOnStartupAsync(applyAutomatically: false);
+            GameSettingsSession.Changed += OnUpdateGameStateChanged;
+            _ = ScheduleStartupUpdateCheckAsync(TimeSpan.FromSeconds(8));
         }
         catch (Exception error) when (error is InvalidDataException or InvalidOperationException or CryptographicException)
         {
@@ -66,32 +69,9 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>
-    /// 启动后优先复核已有暂存更新包；若处于静默更新模式且上次未正常退出替换，则直接兜底应用。
-    /// 否则按更新方式决定是否静默检查（并在静默模式下自动后台下载）。
-    /// </summary>
-    private async Task ScheduleStartupUpdateCheckAsync()
-    {
-        try
-        {
-            bool appliedOrReady = await LoadStagedUpdateOnStartupAsync(
-                applyAutomatically: EffectiveUpdateMode() == UpdateSettings.ModeSilent).ConfigureAwait(true);
-            if (appliedOrReady || _closed)
-                return;
-
-            await Task.Delay(TimeSpan.FromSeconds(8), _lifetime.Token).ConfigureAwait(true);
-            if (_closed || _updateAction is not null || _backgroundDownloadActive)
-                return;
-            if (EffectiveUpdateMode() == UpdateSettings.ModeManual)
-                return;
-            await CheckForUpdatesAsync(interactive: false).ConfigureAwait(true);
-        }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-    }
-
     private string EffectiveUpdateMode() => LauncherRuntime.Settings.Updates.EffectiveMode();
 
-    private async Task<bool> LoadStagedUpdateOnStartupAsync(bool applyAutomatically)
+    private async Task<bool> LoadStagedUpdateOnStartupAsync()
     {
         if (_closed || !UpdateTrustConfiguration.Compiled.IsConfigured)
             return false;
@@ -149,30 +129,9 @@ public sealed partial class MainWindow
         }
 
         _availableUpdate = release;
-        _verifiedUpdatePackage = package;
+        _verifiedUpdatePackage = new(release, package);
         _activeUpdateSourceLabel = UpdateFeedClient.FormatSourceLabel(release.FeedUri);
         _updateBlockedByRollback = false;
-
-        if (applyAutomatically && StagedUpdateStore.CanApplyNow(installDir, LauncherBuildInfo.Version, release.Version))
-        {
-            try
-            {
-                LauncherLog.Write("update", $"检测到未应用的已验签更新包 {release.Version}，正在启动兜底自动更新");
-                EnsureUpdateDataOutsideInstallation();
-                using var helper = await UpdateHelperLauncher.LaunchAsync(release, package, LauncherBuildInfo.Version,
-                    _lifetime.Token, relaunchAfterUpdate: true).ConfigureAwait(true);
-                StagedUpdateStore.Clear(staging, package);
-                _verifiedUpdatePackage = null;
-                CloseForUpdate();
-                return true;
-            }
-            catch (Exception error) when (error is HttpRequestException or IOException or InvalidOperationException
-                or InvalidDataException or CryptographicException or UnauthorizedAccessException or SecurityException
-                or Win32Exception or OperationCanceledException)
-            {
-                LauncherLog.Warn("update", $"启动兜底更新失败，继续打开启动器：{error.Message}");
-            }
-        }
 
         PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.ReadyToInstall, release.Version,
             CanInstall: true, SourceConfigured: true));
@@ -181,8 +140,10 @@ public sealed partial class MainWindow
 
     private void ClearStagedUpdate()
     {
-        string? pkg = _verifiedUpdatePackage;
+        InvalidatePreparedUpdate();
+        string? pkg = _verifiedUpdatePackage?.FilePath;
         _verifiedUpdatePackage = null;
+        if (pkg is null) return;
         string? staging = HasCustomUpdateRoot() ? UpdateStagingDirectorySafe() : DefaultUpdateStagingDirectory();
         if (staging is not null)
             StagedUpdateStore.Clear(staging, pkg);
@@ -198,52 +159,109 @@ public sealed partial class MainWindow
     private void CancelBackgroundDownload()
     {
         _backgroundDownloadCts?.Cancel();
-        _backgroundDownloadCts?.Dispose();
         _backgroundDownloadCts = null;
         _backgroundDownloadActive = false;
     }
 
+    private bool GameOrLaunchActive =>
+        _launchInFlight || GameSettingsSession.IsRunning || LauncherProcess.IsRunningNoPump(_gameProcess);
+
+    private void OnUpdateGameStateChanged()
+    {
+        if (_closed) return;
+        if (GameSettingsSession.IsRunning)
+        {
+            if (_backgroundDownloadActive || _preparingUpdate is not null)
+            {
+                _resumeSilentUpdate = true;
+                _backgroundDownloadCts?.Cancel();
+                _preparingUpdate?.Cancel();
+            }
+        }
+        else if (_resumeSilentUpdate)
+            DispatcherQueue.TryEnqueue(ResumeSilentUpdate);
+    }
+
+    private void InvalidatePreparedUpdate()
+    {
+        _preparingUpdate?.Cancel();
+        _preparingUpdate = null;
+        _startupCheckIdle?.TrySetResult();
+        _preparedUpdate?.Dispose();
+        _preparedUpdate = null;
+    }
+
+    private async Task PrepareSilentUpdateAsync(VerifiedUpdatePackage package)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _preparingUpdate = cts;
+        UpdateHelperLauncher.PreparedUpdate? prepared = null;
+        try
+        {
+            EnsureUpdateDataOutsideInstallation();
+            var token = cts.Token;
+            prepared = await Task.Run(() => UpdateHelperLauncher.PrepareAsync(package.Release, package.FilePath,
+                LauncherBuildInfo.Version, token, relaunchAfterUpdate: false), token).ConfigureAwait(true);
+            if (_closed || cts.IsCancellationRequested || !ReferenceEquals(_preparingUpdate, cts)
+                || !ReferenceEquals(_verifiedUpdatePackage, package) || _availableUpdate is not { } release
+                || !package.Matches(release) || !EligibleForSilentUpdate(release))
+                return;
+            _preparedUpdate = prepared;
+            prepared = null;
+            if (_lastUpdateSnapshot.Activity == UpdateUiActivity.Available)
+                PublishUpdateState(_lastUpdateSnapshot);
+            LauncherLog.Write("update", $"更新 {release.Version} 已完成交接准备，正常退出后应用。");
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (UpdatePackageChangedException error)
+        {
+            if (!_closed && ReferenceEquals(_verifiedUpdatePackage, package))
+                ClearStagedUpdate();
+            LauncherLog.Warn("update", $"暂存包校验失败，下次检查将重新下载：{error.Message}");
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or InvalidDataException
+            or UnauthorizedAccessException or SecurityException or Win32Exception or CryptographicException or ArgumentException)
+        {
+            LauncherLog.Warn("update", $"暂未完成更新交接准备，保留已下载的包：{error.Message}");
+        }
+        finally
+        {
+            prepared?.Dispose();
+            if (ReferenceEquals(_preparingUpdate, cts))
+            {
+                _preparingUpdate = null;
+                _startupCheckIdle?.TrySetResult();
+                if (!_closed && _resumeSilentUpdate && !GameOrLaunchActive) ResumeSilentUpdate();
+            }
+        }
+    }
+
     private void TryLaunchStagedUpdateOnExit()
     {
-        if (_closingForExplicitUpdate || _backgroundDownloadActive)
-            return;
-        if (EffectiveUpdateMode() != UpdateSettings.ModeSilent || _updateBlockedByRollback)
-            return;
-        if (_availableUpdate is not { } release || _verifiedUpdatePackage is not { } package)
-            return;
-        if (string.Equals(LauncherRuntime.Settings.Updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase))
-            return;
-        if (Engine.LauncherProcess.IsRunningNoPump(_gameProcess))
-            return;
-        if (!File.Exists(package))
+        if (!_exitRequested || _closingForExplicitUpdate || _updateHandoffInProgress || _backgroundDownloadActive
+            || Environment.HasShutdownStarted || App.HasUnhandledCrashOccurred || _updateAction is not null
+            || _preparedUpdate is not { } prepared || _availableUpdate is not { } release
+            || _verifiedUpdatePackage is not { } package || !EligibleForSilentUpdate(release)
+            || !package.Matches(release) || GameOrLaunchActive)
             return;
 
+        using var operation = LauncherRuntime.PortOperation.TryEnter();
+        if (operation is null) return;
         try
         {
             string? installDir = UpdateWatchdog.TryGetCurrentInstallDirectory();
             if (!StagedUpdateStore.CanApplyNow(installDir, LauncherBuildInfo.Version, release.Version))
                 return;
-
             EnsureUpdateDataOutsideInstallation();
-            // Run on a thread-pool thread so we never deadlock on the UI SynchronizationContext during Closed.
-            bool launched = Task.Run(async () =>
-            {
-                using var helper = await UpdateHelperLauncher.LaunchAsync(release, package, LauncherBuildInfo.Version,
-                    CancellationToken.None, relaunchAfterUpdate: false).ConfigureAwait(false);
-                return helper is not null;
-            }).Wait(TimeSpan.FromSeconds(8));
-
-            if (launched)
-            {
-                LauncherLog.Write("update", $"已在退出时启动静默更新 {release.Version}，下次启动将直接进入新版");
-                ClearStagedUpdate();
-            }
+            using var helper = prepared.Start();
+            // Keep the independently verified download. Startup removes it after a successful
+            // version change, or uses it to prepare another normal exit after a failed handoff.
+            LauncherLog.Write("update", $"退出时已交接静默更新 {release.Version}，不会重新打开启动器。");
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or InvalidDataException
-            or UnauthorizedAccessException or SecurityException or Win32Exception or AggregateException)
+            or UnauthorizedAccessException or SecurityException or Win32Exception or ArgumentException)
         {
-            // Keep staged-update.json so the next launch can retry/fallback cleanly.
-            LauncherLog.Warn("update", $"退出时静默更新未能启动，保留暂存包供下次启动兜底：{error.Message}");
+            LauncherLog.Warn("update", $"退出时未能交接更新，暂存包已保留：{error.Message}");
         }
     }
 
@@ -255,21 +273,24 @@ public sealed partial class MainWindow
             await Task.Delay(TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
             UpdateHelperLauncher.CleanupPreviousRuns();
             if (!HasCustomUpdateRoot() && DefaultUpdateStagingDirectory() is { } staging)
-                UpdatePackageCleanup.CleanupExpired(staging, _verifiedUpdatePackage, cancellationToken);
+                UpdatePackageCleanup.CleanupExpired(staging, _verifiedUpdatePackage?.FilePath, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
     }
 
     private void DisposeUpdateSupport()
     {
+        GameSettingsSession.Changed -= OnUpdateGameStateChanged;
+        InvalidatePreparedUpdate();
         if (_pendingUpdatePromotionTimer is not null)
         {
             _pendingUpdatePromotionTimer.Stop();
             _pendingUpdatePromotionTimer = null;
         }
         CancelBackgroundDownload();
+        _automaticCheck = null;
+        _updateNotesRequest?.Cancel();
         _updateAction?.Cancel();
-        _updateAction?.Dispose();
         _updateAction = null;
         _updateFeed?.Dispose();
         _updateFeed = null;
@@ -308,7 +329,11 @@ public sealed partial class MainWindow
                 if (promoted)
                 {
                     LauncherLog.Write("update", "新版本已稳定运行并通过启动观察期");
-                    if (!_closed) _pluginHost?.CleanupLegacyDanmaku();
+                    if (!_closed)
+                    {
+                        _pluginHost?.CleanupLegacyDanmaku();
+                        if (_verifiedUpdatePackage is not null) ResumeSilentUpdate();
+                    }
                     return;
                 }
             }
@@ -356,12 +381,19 @@ public sealed partial class MainWindow
         string normalized = UpdateSettings.NormalizeMode(mode);
         var updates = LauncherRuntime.Settings.Updates;
         updates.Mode = normalized;
-        updates.AutoCheck = normalized != UpdateSettings.ModeManual;
+        updates.IndependentMode = true;
         LauncherRuntime.Save();
         LauncherLog.Write("update", $"更新方式已切换为：{normalized}");
 
+        if (normalized == UpdateSettings.ModeManual)
+        {
+            _automaticCheck?.Cancel();
+            _updateNotesRequest?.Cancel();
+        }
         if (normalized != UpdateSettings.ModeSilent)
         {
+            _resumeSilentUpdate = normalized != UpdateSettings.ModeManual && _startupCheckIdle is not null && GameOrLaunchActive;
+            InvalidatePreparedUpdate();
             CancelBackgroundDownload();
             if (_lastUpdateSnapshot.Activity == UpdateUiActivity.Downloading && _lastUpdateSnapshot.BackgroundDownload && _availableUpdate is not null)
             {
@@ -370,12 +402,9 @@ public sealed partial class MainWindow
                 return;
             }
         }
-        else if (_availableUpdate is { } release && !_backgroundDownloadActive && _verifiedUpdatePackage is null
-                 && !_updateBlockedByRollback && !LauncherOnlineStatus.ManualOffline
-                 && !string.Equals(updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase))
+        else
         {
-            _ = StartBackgroundDownloadAsync(release);
-            return;
+            ResumeSilentUpdate();
         }
 
         PublishUpdateState(_lastUpdateSnapshot);
@@ -393,144 +422,10 @@ public sealed partial class MainWindow
         PublishUpdateState(_lastUpdateSnapshot);
     }
 
-    /// <summary>
-    /// 手动检查直接展示版本说明，自动检查只更新标题栏提示。
-    /// </summary>
-    private async Task CheckForUpdatesAsync(bool interactive)
-    {
-        if (_closed || _updateAction is not null)
-            return;
-        if (LauncherOnlineStatus.ManualOffline)
-        {
-            if (interactive)
-                PreferencesPane.ShowLauncherCheckHint(_text.Get("updateCheckOfflineHint"));
-            return;
-        }
-
-        if (_updateFeed is null || !UpdateTrustConfiguration.Compiled.IsConfigured)
-        {
-            if (interactive)
-            {
-                PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.NotConfigured));
-                PreferencesPane.ShowLauncherCheckHint(_text.Get("updateNotConfiguredHint"));
-            }
-            return;
-        }
-
-        using var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        _updateAction = action;
-        _availableUpdate = null;
-        _updateBlockedByRollback = false;
-        _availableUpdateNotes = null;
-        _availableUpdateNotesFailed = false;
-        // 只有成功检查且没有新版时才发布 UpToDate，取消则回到待检查状态。
-        UpdateUiActivity resultActivity = UpdateUiActivity.Idle;
-        PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.Checking, IsWorking: true, SourceConfigured: true));
-        try
-        {
-            var updateSettings = LauncherRuntime.Settings.Updates;
-            bool autoProbe = updateSettings.AutoProbeSource;
-            string preferredSource = updateSettings.PreferredSource;
-            using var feed = CreateUpdateOperationClient();
-            UpdateRelease? release;
-            using (var online = new OnlineOperation(OnlineFeature.Updates, action.Token))
-            {
-                release = await feed.CheckAsync(LauncherBuildInfo.Version, autoProbe, preferredSource, action.Token);
-                online.Complete(true);
-            }
-            if (_closed || action.IsCancellationRequested)
-                return;
-
-            if (autoProbe)
-                LogUpdateProbeRanking(feed.LastProbeResults, release?.FeedUri ?? feed.LastActiveFeedUri);
-            else if (feed.LastActiveFeedUri is { } activeFeed)
-                LauncherLog.Write("update", $"更新源（固定模式，未测速）：使用 {UpdateFeedClient.FormatSourceLabel(activeFeed)} ({activeFeed.Host})");
-
-            _lastUpdateProbeResults = autoProbe ? feed.LastProbeResults : [];
-            _activeUpdateSourceLabel = release is not null
-                ? UpdateFeedClient.FormatSourceLabel(release.FeedUri)
-                : feed.LastActiveFeedUri is { } verifiedFeed
-                    ? UpdateFeedClient.FormatSourceLabel(verifiedFeed)
-                    : feed.LastProbeResults.FirstOrDefault(r => r.Reachable)?.SourceLabel;
-            _availableUpdate = release;
-            if (release is null)
-            {
-                resultActivity = UpdateUiActivity.UpToDate;
-                LauncherLog.Write("update", $"检查更新：签名清单验签通过，本机 {LauncherBuildInfo.Version} 已是最新");
-                return;
-            }
-
-            resultActivity = UpdateUiActivity.Available;
-            LauncherLog.Write("update", $"检查更新：发现新版本 {release.Version}（选用最快源 {UpdateFeedClient.FormatSourceLabel(release.FeedUri)} / {release.FeedUri.Host}）");
-
-            if (UpdateWatchdog.TryGetCurrentInstallDirectory() is { } installDir)
-            {
-                RollbackStateRecord? rollbackState = UpdateWatchdog.TryReadRollbackState(installDir);
-                _updateBlockedByRollback = UpdateWatchdog.ShouldSuppressAutoUpdate(rollbackState, release.Version, out bool shouldClearRollbackState);
-                if (shouldClearRollbackState)
-                {
-                    UpdateWatchdog.TryClearRollbackState(installDir);
-                    LauncherLog.Write("update", $"发现更新版本 {release.Version}，已自动清除曾触发回退版本 {rollbackState!.BlockedVersion} 的跳过状态");
-                }
-                else if (_updateBlockedByRollback && !interactive)
-                {
-                    LauncherLog.Write("update", $"已跳过曾触发自动回退的版本 {release.Version}");
-                }
-            }
-
-            // 日志只抓一次：设置页的预览和弹窗的富文本都用这一份。
-            UpdateNotesResult notesResult = await FetchUpdateNotesAsync(release.Version, release.FeedUri, action.Token).ConfigureAwait(true);
-            _availableUpdateNotes = notesResult.Notes;
-            _availableUpdateNotesFailed = notesResult.Failed;
-            if (_closed || action.IsCancellationRequested)
-                return;
-
-            if (interactive)
-                await ShowUpdateDialogAsync(release.Version, action, _availableUpdateNotes, _availableUpdateNotesFailed).ConfigureAwait(true);
-            else if (EffectiveUpdateMode() == UpdateSettings.ModeSilent && !_updateBlockedByRollback
-                     && !string.Equals(LauncherRuntime.Settings.Updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase))
-            {
-                if (string.Equals(_verifiedUpdatePackage is not null ? _availableUpdate?.Version : null, release.Version, StringComparison.OrdinalIgnoreCase))
-                {
-                    resultActivity = UpdateUiActivity.ReadyToInstall;
-                }
-                else
-                {
-                    _ = StartBackgroundDownloadAsync(release);
-                }
-            }
-        }
-        catch (OperationCanceledException) when (action.IsCancellationRequested)
-        {
-        }
-        catch (Exception error) when (error is HttpRequestException or IOException or InvalidOperationException
-            or InvalidDataException or System.Security.Cryptography.CryptographicException or JsonException or ArgumentException)
-        {
-            LauncherLog.Write("update", $"检查更新失败：{error.Message}");
-            resultActivity = UpdateUiActivity.Failed;
-            if (!_closed && interactive)
-                ShowLauncherNotice("launcher.check", _text.Get("updates"), _text.Get("updateFailed"));
-        }
-        finally
-        {
-            if (ReferenceEquals(_updateAction, action))
-            {
-                _updateAction = null;
-                if (!_closed && !_backgroundDownloadActive)
-                    PublishUpdateState(new UpdateUiSnapshot(resultActivity,
-                        _availableUpdate?.Version, CanInstall: _availableUpdate is not null,
-                        SourceConfigured: UpdateTrustConfiguration.Compiled.IsConfigured));
-            }
-        }
-    }
-
     private async Task StartBackgroundDownloadAsync(UpdateRelease release)
     {
-        if (_closed || _backgroundDownloadActive || _updateAction is not null || LauncherOnlineStatus.ManualOffline)
-            return;
-        if (EffectiveUpdateMode() != UpdateSettings.ModeSilent || _updateBlockedByRollback)
-            return;
-        if (string.Equals(LauncherRuntime.Settings.Updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase))
+        if (_closed || _exitRequested || _backgroundDownloadActive || _updateAction is not null || LauncherOnlineStatus.ManualOffline
+            || !ReferenceEquals(_availableUpdate, release) || !EligibleForSilentUpdate(release) || GameOrLaunchActive)
             return;
 
         CancelBackgroundDownload();
@@ -569,23 +464,28 @@ public sealed partial class MainWindow
                 online.Complete(true);
             }
 
-            if (_closed || cts.IsCancellationRequested)
+            if (_closed || cts.IsCancellationRequested || !ReferenceEquals(_backgroundDownloadCts, cts)
+                || !ReferenceEquals(_availableUpdate, release) || !EligibleForSilentUpdate(release))
             {
                 UpdatePackageCleanup.Release(staging, package);
                 return;
             }
 
-            StagedUpdateStore.Save(staging, release, package);
-            _availableUpdate = release;
-            _verifiedUpdatePackage = package;
+            try { StagedUpdateStore.Save(staging, release, package); }
+            catch
+            {
+                UpdatePackageCleanup.Release(staging, package);
+                throw;
+            }
+            _verifiedUpdatePackage = new(release, package);
             if (feed.LastDownloadFeedUri is { } dlFeed)
             {
                 _activeUpdateSourceLabel = UpdateFeedClient.FormatSourceLabel(dlFeed);
-                LauncherLog.Write("update", $"后台静默更新包已就绪：{release.Version}（来源 {_activeUpdateSourceLabel} / {dlFeed.Host}），将在退出时自动更新");
+                LauncherLog.Write("update", $"后台静默更新包已就绪：{release.Version}（来源 {_activeUpdateSourceLabel} / {dlFeed.Host}），正在准备退出时交接");
             }
             else
             {
-                LauncherLog.Write("update", $"后台静默更新包已就绪：{release.Version}，将在退出时自动更新");
+                LauncherLog.Write("update", $"后台静默更新包已就绪：{release.Version}，正在准备退出时交接");
             }
             _backgroundDownloadActive = false;
             PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.ReadyToInstall, release.Version,
@@ -616,6 +516,8 @@ public sealed partial class MainWindow
             {
                 _backgroundDownloadCts = null;
                 _backgroundDownloadActive = false;
+                if (!_closed && (_resumeSilentUpdate || _verifiedUpdatePackage?.Matches(release) == true))
+                    ResumeSilentUpdate();
             }
         }
     }
@@ -635,7 +537,7 @@ public sealed partial class MainWindow
 
         string notes = notesOverride ?? string.Empty;
         bool notesFailed = notesFailedOverride;
-        if (notesOverride is null && !notesFailed && _availableUpdate is { } currentRelease)
+        if (notesOverride is null && !notesFailed && _updateNotesRequest is null && _availableUpdate is { } currentRelease)
         {
             UpdateNotesResult fetched = await FetchUpdateNotesAsync(version, currentRelease.FeedUri, action.Token).ConfigureAwait(true);
             notes = fetched.Notes ?? string.Empty;
@@ -695,9 +597,9 @@ public sealed partial class MainWindow
         content.Children.Add(versionLine);
         content.Children.Add(host);
 
-        bool isStagedReady = _verifiedUpdatePackage is not null
-            && _availableUpdate is { } stagedCandidate
-            && string.Equals(stagedCandidate.Version, version, StringComparison.OrdinalIgnoreCase);
+        bool isStagedReady = _availableUpdate is { } stagedCandidate
+            && string.Equals(stagedCandidate.Version, version, StringComparison.OrdinalIgnoreCase)
+            && ReadyForExit(stagedCandidate);
         var dialog = LauncherDialog.Create(xamlRoot, theme, _text.Get("updateDialogHeading"), content,
             primaryButtonText: _text.Get(isStagedReady ? "updateDialogRestartInstall" : "updateDialogInstall"),
             secondaryButtonText: _text.Get(isStagedReady ? "updateDialogApplyOnExit" : "updateDialogLater"),
@@ -886,8 +788,13 @@ public sealed partial class MainWindow
 
     private async Task InstallReleaseAsync(UpdateRelease release)
     {
-        if (_closed || _updateAction is not null || _updateFeed is null)
+        if (_closed || _exitRequested || _updateAction is not null || _updateFeed is null || _loadingStagedUpdate)
             return;
+        if (GameOrLaunchActive || LauncherRuntime.PortOperation.IsBusy)
+        {
+            ShowLauncherNotice("launcher.busy", _text.Get("updates"), _text.Get("shaderCleanupBusy"));
+            return;
+        }
 
         // 用户主动安装（含面板里的「仍然安装」）：把「该版本不再提醒」与旧回退屏蔽状态一并清掉。
         if (string.Equals(LauncherRuntime.Settings.Updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase))
@@ -957,9 +864,12 @@ public sealed partial class MainWindow
         {
             if (ReferenceEquals(_updateAction, action))
                 _updateAction = null;
-            if (!_closed && _updateAction is null && _availableUpdate is not null)
-                PublishUpdateState(new UpdateUiSnapshot(installFailed ? UpdateUiActivity.Failed : UpdateUiActivity.Available,
-                    _availableUpdate.Version, CanInstall: true, SourceConfigured: true));
+            if (!_closed && _updateAction is null && _availableUpdate is { } candidate)
+            {
+                var activity = installFailed ? UpdateUiActivity.Failed : _verifiedUpdatePackage?.Matches(candidate) == true
+                    ? UpdateUiActivity.ReadyToInstall : UpdateUiActivity.Available;
+                PublishUpdateState(new UpdateUiSnapshot(activity, candidate.Version, CanInstall: true, SourceConfigured: true));
+            }
         }
     }
 
@@ -973,6 +883,12 @@ public sealed partial class MainWindow
     /// </summary>
     private void PublishUpdateState(UpdateUiSnapshot snapshot)
     {
+        // "Ready" promises an automatic exit handoff. A downloaded package alone is
+        // still installable explicitly, including after switching to prompt/manual.
+        if (snapshot.Activity is UpdateUiActivity.ReadyToInstall or UpdateUiActivity.Available
+            && _availableUpdate is { } release)
+            snapshot = snapshot with { Activity = ReadyForExit(release)
+                ? UpdateUiActivity.ReadyToInstall : UpdateUiActivity.Available };
         _lastUpdateSnapshot = snapshot;
         RefreshTitleUpdates();
         string? notes = _availableUpdateNotes;
@@ -1002,19 +918,20 @@ public sealed partial class MainWindow
     private async Task<bool> DownloadAndStartUpdateAsync(UpdateRelease release, CancellationToken token,
         Action<long, long> progress, Action startingHelper)
     {
+        if (_exitRequested || GameOrLaunchActive || LauncherRuntime.PortOperation.IsBusy)
+        {
+            ShowLauncherNotice("launcher.busy", _text.Get("updates"), _text.Get("shaderCleanupBusy"));
+            return false;
+        }
         EnsureUpdateRuntimeMatches(release);
         CancelBackgroundDownload();
         string staging = UpdateStagingDirectory();
-        string? existingPackage = _verifiedUpdatePackage;
-        bool reusedStaged = false;
         string package;
-        if (!string.IsNullOrWhiteSpace(existingPackage)
-            && _availableUpdate is { } stagedRel
-            && string.Equals(stagedRel.Version, release.Version, StringComparison.OrdinalIgnoreCase)
-            && File.Exists(existingPackage))
+        var staged = _verifiedUpdatePackage;
+        bool reusedStaged = staged?.Matches(release) == true;
+        if (reusedStaged)
         {
-            package = existingPackage;
-            reusedStaged = true;
+            package = staged!.FilePath;
             LauncherLog.Write("update", $"复用已验签的后台暂存更新包：{release.Version}");
         }
         else
@@ -1028,27 +945,47 @@ public sealed partial class MainWindow
             if (feed.LastDownloadFeedUri is { } dlFeed)
                 LauncherLog.Write("update", $"更新包下载并验签通过：来源 {UpdateFeedClient.FormatSourceLabel(dlFeed)} ({dlFeed.Host})");
         }
-        _verifiedUpdatePackage = package;
         try
         {
-            if (_closed || token.IsCancellationRequested)
+            if (_closed || _exitRequested || token.IsCancellationRequested)
                 return false;
             EnsureUpdateDataOutsideInstallation();
-            startingHelper();
-            using var helper = await UpdateHelperLauncher.LaunchAsync(release, package, LauncherBuildInfo.Version, token, relaunchAfterUpdate: true);
-            if (reusedStaged)
-                StagedUpdateStore.Clear(staging, package);
-            return true;
+            using var handoff = await Task.Run(() => UpdateHelperLauncher.PrepareAsync(release, package,
+                LauncherBuildInfo.Version, token, relaunchAfterUpdate: true), token).ConfigureAwait(true);
+            if (_closed || _exitRequested || token.IsCancellationRequested || !ReferenceEquals(release, _availableUpdate))
+                return false;
+
+            using var operation = LauncherRuntime.PortOperation.TryEnter();
+            if (operation is null || GameOrLaunchActive)
+            {
+                ShowLauncherNotice("launcher.busy", _text.Get("updates"), _text.Get("shaderCleanupBusy"));
+                return false;
+            }
+
+            _updateHandoffInProgress = true;
+            try
+            {
+                startingHelper();
+                using var helper = handoff.Start();
+                return true;
+            }
+            catch
+            {
+                _updateHandoffInProgress = false;
+                throw;
+            }
+        }
+        catch (UpdatePackageChangedException)
+        {
+            if (reusedStaged && ReferenceEquals(_verifiedUpdatePackage, staged))
+                ClearStagedUpdate();
+            throw;
         }
         finally
         {
-            // LaunchAsync copies into its own transaction before starting the helper.
-            // Release only this attempt's download, even if staging or startup failed.
-            if (reusedStaged)
-                StagedUpdateStore.Clear(staging, package);
-            else
+            // Keep a valid staged package available after cancellation or a failed explicit handoff.
+            if (!reusedStaged)
                 UpdatePackageCleanup.Release(staging, package);
-            _verifiedUpdatePackage = null;
         }
     }
 

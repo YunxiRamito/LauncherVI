@@ -67,7 +67,7 @@ internal sealed class LauncherConsoleMirror : IDisposable
     /// （以前那个按框架依赖发布的小 ConsoleHost 在自包含布局里必然起不来），
     /// 游戏就被我们自己杀掉，用户侧只看到 <c>exit -1</c>。
     /// 现在这里只负责「停镜像 + 记一条 info」，游戏继续跑；
-    /// 结束游戏只走用户点「强行停止」或关闭启动器主窗口（见 MainWindow.KillTrackedPortProcesses）。
+    /// 只有明确选择「强行停止」才会调用 MainWindow.KillTrackedPortProcesses。
     /// </para>
     /// </summary>
     internal event Action? ConsoleClosed;

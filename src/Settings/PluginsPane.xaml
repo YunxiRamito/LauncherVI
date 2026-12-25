@@ -10,13 +10,14 @@
         <SolidColorBrush x:Key="PluginTextBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PluginMutedBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PluginAccentBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PluginOnSoftBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PluginAccentSoftBrush" Color="Transparent" />
         <Style x:Key="PluginCardStyle" TargetType="Border">
-            <Setter Property="Padding" Value="16,14" />
-            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="2,12,4,16" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
             <Setter Property="BorderBrush" Value="{StaticResource PluginLineBrush}" />
-            <Setter Property="Background" Value="{StaticResource PluginCardBrush}" />
-            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="0" />
         </Style>
     </UserControl.Resources>
 
@@ -30,14 +31,14 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
-                    <TextBlock x:Name="HeadingText" FontSize="16" FontWeight="SemiBold"
+                    <TextBlock x:Name="HeadingText" AutomationProperties.HeadingLevel="Level2" FontSize="16" FontWeight="SemiBold"
                                VerticalAlignment="Center" Foreground="{StaticResource PluginTextBrush}" />
                     <TextBlock x:Name="PluginCount" FontSize="14" VerticalAlignment="Center"
                                Foreground="{StaticResource PluginMutedBrush}" AutomationProperties.AutomationId="PluginsCount" />
                 </StackPanel>
                 <Button x:Name="InstallButton" Grid.Column="1" MinHeight="32" MinWidth="32" Padding="10,5"
                         CornerRadius="6" BorderThickness="0" Background="{StaticResource PluginAccentSoftBrush}"
-                        Foreground="{StaticResource PluginAccentBrush}" Click="InstallButton_Click"
+                        Foreground="{StaticResource PluginOnSoftBrush}" Click="InstallButton_Click"
                         AutomationProperties.AutomationId="PluginsInstallButton">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon Glyph="&#xE710;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" />
@@ -83,9 +84,21 @@
             <Border x:Name="PluginListFrame" Style="{StaticResource PluginCardStyle}" Padding="0">
                 <StackPanel x:Name="PluginList" />
             </Border>
-            <TextBlock x:Name="EmptyText" FontSize="13" TextWrapping="Wrap" Visibility="Collapsed"
-                       Margin="0,16,0,16" Foreground="{StaticResource PluginMutedBrush}"
-                       AutomationProperties.AutomationId="PluginsEmpty" />
+            <StackPanel x:Name="EmptyLibrary" Visibility="Collapsed" HorizontalAlignment="Center"
+                        MaxWidth="410" Margin="8,25,8,22" Spacing="7">
+                <FontIcon Glyph="&#xEA86;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                          FontSize="29" Margin="0,0,0,4" Foreground="{StaticResource PluginAccentBrush}"
+                          AutomationProperties.AccessibilityView="Raw"/>
+                <TextBlock x:Name="EmptyHeading" FontSize="18" FontWeight="SemiBold"
+                           TextAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource PluginTextBrush}"
+                           AutomationProperties.HeadingLevel="Level3"/>
+                <TextBlock x:Name="EmptyText" FontSize="13" TextWrapping="Wrap" TextAlignment="Center"
+                           Foreground="{StaticResource PluginMutedBrush}" AutomationProperties.AutomationId="PluginsEmpty" />
+                <Button x:Name="BrowsePluginsButton" HorizontalAlignment="Center" Margin="0,7,0,0"
+                        Padding="17,8" MinHeight="36" BorderThickness="0" Background="{StaticResource PluginAccentSoftBrush}"
+                        Foreground="{StaticResource PluginOnSoftBrush}" Click="BrowsePlugins_Click"
+                        AutomationProperties.AutomationId="PluginsBrowseWorkshop"/>
+            </StackPanel>
             <Border x:Name="PermissionsCard" Style="{StaticResource PluginCardStyle}" Padding="0">
                 <StackPanel>
                     <Button x:Name="PolicyToggle" Background="Transparent" BorderThickness="0" Padding="14,11"

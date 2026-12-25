@@ -65,6 +65,7 @@ public sealed partial class MainWindow
         RepositoryPicker.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         BottomDock.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         GreetingPanel.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
+        HomeProfile.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         ControlPanel.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         ScaledContent.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         PluginOverlayHost.KeyDown += PluginOverlayHost_KeyDown;
@@ -257,7 +258,7 @@ public sealed partial class MainWindow
 
     private void QueueSyncOverlayGeometry()
     {
-        if (_closed || _overlayGeometrySyncQueued || _overlayMounts.Count == 0)
+        if (_closed || _overlayGeometrySyncQueued || (_overlayMounts.Count == 0 && _widgetsSurface is null))
             return;
 
         _overlayGeometrySyncQueued = DispatcherQueue.TryEnqueue(
@@ -273,6 +274,9 @@ public sealed partial class MainWindow
     /// <summary>窗口尺寸变了就把浮层重新撑满，并通知插件重算轨道 / 坐标。</summary>
     private void SyncOverlayGeometry()
     {
+        if (_widgetsSurface is { IsLoaded: true } surface && ReferenceEquals(PluginSurfaceHost.Content, surface))
+            surface.FitDefaultWidgets(GreetingPanel, ControlPanel,
+                _compactLayout ? 64d / Math.Max(.5, (_appearance.UiScale ?? 100) / 100d) : 0);
         if (PluginOverlayHost is null || _overlayMounts.Count == 0)
             return;
 
@@ -299,7 +303,7 @@ public sealed partial class MainWindow
         if (anchor.Width <= 0 || anchor.Height <= 0) return default;
         // Leave the settings rail and the greeting accessible at either left corner.
         var stage = Stage.TransformToVisual(PluginOverlayHost);
-        var start = stage.TransformPoint(new Windows.Foundation.Point(PluginSurfaceHost.Margin.Left + 24, 16));
+        var start = stage.TransformPoint(new Windows.Foundation.Point(PluginSurfaceHost.Margin.Left + 24, _shortHomeStack ? 3 : 16));
         double left = start.X, right = anchor.Right, top = start.Y, bottom = anchor.Top - 8;
         // Reserve the entire editor column even while collapsed. Clicking the bubble
         // must not move its anchor or expand over a visible leaderboard.
@@ -317,7 +321,7 @@ public sealed partial class MainWindow
         {
             foreach (var card in _widgetsSurface.Cards)
             {
-                if (card.Visibility != Visibility.Visible || card.ActualHeight <= 0) continue;
+                if (card.Visibility != Visibility.Visible || card.Opacity == 0 || card.ActualHeight <= 0) continue;
                 double px = Canvas.GetLeft(card), py = Canvas.GetTop(card);
                 if (!double.IsFinite(px) || !double.IsFinite(py)) continue;
                 var bounds = stage.TransformBounds(new Rect(px + PluginSurfaceHost.Margin.Left, py,
@@ -344,10 +348,13 @@ public sealed partial class MainWindow
             // from the picker itself would include the dock entrance and press scale.
             // Convert only once, from the stationary stage to the overlay's DIP space.
             var dock = BottomDock.ActualOffset;
-            var panel = ControlPanel.ActualOffset;
+            double width = Math.Min(384, Math.Max(0, ScaledContent.ActualWidth - BottomDock.Margin.Left - BottomDock.Margin.Right));
+            double right = ScaledContent.ActualWidth - BottomDock.Margin.Right;
+            double top = HomeProfile.Visibility == Visibility.Visible && HomeProfile.ActualHeight > 0
+                ? dock.Y + HomeProfile.ActualOffset.Y : dock.Y + ControlPanel.ActualOffset.Y + ControlPanel.ActualHeight;
+            if (_compactLayout) top = dock.Y;
             return Stage.TransformToVisual(PluginOverlayHost).TransformBounds(new Rect(
-                dock.X + panel.X + RepositoryPicker.ActualOffset.X, dock.Y + panel.Y,
-                RepositoryPicker.ActualWidth, ControlPanel.ActualHeight));
+                right - width, top, width, Math.Max(0, ScaledContent.ActualHeight - top)));
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException)
         {
@@ -367,7 +374,7 @@ public sealed partial class MainWindow
 
         // 开场动画 / 游戏加载页会盖满整屏，而且它是"一次性播完就收"的东西；
         // 浮层这时候露出来只会碍眼（用户实测：开场时弹幕按钮叠在画面上）。
-        bool hiddenByHost = _startupHomePending || _themePlaybackHidesCaption ||
+        bool hiddenByHost = OnLaunchPage || _startupHomePending || _themePlaybackHidesCaption ||
             _hostWindowState.IsMinimized || _overlayPanelsOpen || ThemePlayback.HasLauncherRun;
 
         foreach (var mount in _overlayMounts)

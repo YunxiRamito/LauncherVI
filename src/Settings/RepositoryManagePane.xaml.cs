@@ -129,10 +129,11 @@ public sealed partial class RepositoryManagePane : UserControl
     private bool _rounded = true;
     private bool _building;
     private bool _ready;
-    private bool _fetching;
+    private bool _active;
+    private CancellationTokenSource? _catalogFetch;
     private bool _deleteShaders = true;
     private bool _busy;
-    private int _reloadGeneration;
+    private CancellationTokenSource? _measurement;
     private CancellationTokenSource? _launchCheck;
 
     /// <summary>卸载 / 切换版本之后通知设置页：首页按钮与仓库选择要跟着重算。</summary>
@@ -153,18 +154,10 @@ public sealed partial class RepositoryManagePane : UserControl
     public RepositoryManagePane()
     {
         InitializeComponent();
-        Unloaded += (_, _) =>
-        {
-            _launchCheck?.Cancel();
-            DeactivateHealthCheck();
-        };
+        Unloaded += (_, _) => Deactivate();
         RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>
         {
-            if (Visibility != Visibility.Visible)
-            {
-                _launchCheck?.Cancel();
-                DeactivateHealthCheck();
-            }
+            if (Visibility != Visibility.Visible) Deactivate();
         });
         AddHandler(KeyDownEvent, new KeyEventHandler(Pane_KeyDown), true);
         SizeChanged += (_, _) => UpdateSplitLayout();
@@ -213,10 +206,10 @@ public sealed partial class RepositoryManagePane : UserControl
         ToolTipService.SetToolTip(UninstallButton, _loc("repoManageUninstallRepo"));
         ApplyHealthLocalization();
 
-        // 第一次只是把文案装上（数据等页面被切到前台时由 Activate 再扫）；
-        // 改语言时标题要按新语言重算，这时才重扫一遍。
+        // A language change needs fresh titles but not a new disk usage scan.
+        if (!_active) return;
         if (revisit)
-            Reload();
+            Reload(scanDisk: false);
         else
             RebuildRows();
     }
@@ -292,11 +285,24 @@ public sealed partial class RepositoryManagePane : UserControl
             RebuildRows();
     }
 
+    internal void Deactivate()
+    {
+        if (!_active) return;
+        _active = false;
+        _measurement?.Cancel();
+        _catalogFetch?.Cancel();
+        _catalogFetch = null;
+        _launchCheck?.Cancel();
+        DeactivateHealthCheck();
+    }
+
     /// <summary>页面被切到前台：重新扫一遍本地状态并播进场动画。</summary>
     private bool _activatedOnce;
 
     internal void Activate(bool reduceMotion)
     {
+        _catalog = LauncherRuntime.RepositoryCatalog ?? _catalog;
+        _active = true;
         _reduceMotion = reduceMotion;
         ApplyCornerStyle(LauncherDialogTheme.RoundedFromResources(), rebuild: false);
         if (_activatedOnce && _repositories.Count > 0)
@@ -309,7 +315,10 @@ public sealed partial class RepositoryManagePane : UserControl
     }
 
     /// <summary>后台补完图标之后重建行（设置页的图标回调会调它）。</summary>
-    internal void ReloadRows() => Reload(scanDisk: false);
+    internal void ReloadRows()
+    {
+        if (_active) Reload(scanDisk: false);
+    }
 
     /// <summary>设置页 Tab 导航用的焦点站顺序（与视觉顺序一致）。</summary>
     internal Control[] FocusStops()
@@ -529,87 +538,106 @@ public sealed partial class RepositoryManagePane : UserControl
 
         RebuildRows();
 
-        if (scanDisk && scanInputs.Count > 0)
+        if (scanDisk)
         {
-            int generation = ++_reloadGeneration;
-            _ = MeasureDiskUsageAsync(generation, scanInputs);
+            _measurement?.Cancel();
+            if (_active && scanInputs.Count > 0) _ = MeasureDiskUsageAsync(scanInputs);
         }
     }
 
-    private async Task MeasureDiskUsageAsync(int generation, List<DiskScanInput> inputs)
+    private async Task MeasureDiskUsageAsync(List<DiskScanInput> inputs)
     {
-        var results = await Task.Run(() =>
+        using var request = _measurement = new CancellationTokenSource();
+        var token = request.Token;
+        List<DiskScanResult> results;
+        try
         {
-            var list = new List<DiskScanResult>(inputs.Count);
-            foreach (var input in inputs)
+            results = await Task.Run(() => MeasureDiskUsage(inputs, token), token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+        finally
+        {
+            if (ReferenceEquals(_measurement, request)) _measurement = null;
+        }
+        if (token.IsCancellationRequested || !_active || !_ready) return;
+
+        ApplyDiskUsage(results);
+    }
+
+    private static List<DiskScanResult> MeasureDiskUsage(List<DiskScanInput> inputs, CancellationToken token)
+    {
+        var sizes = new LauncherRepositoryRemoval.DirectorySizeScan(token);
+        var list = new List<DiskScanResult>(inputs.Count);
+        foreach (var input in inputs)
+        {
+            token.ThrowIfCancellationRequested();
+            var allShaders = new List<string>();
+            var seenShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var existingRepoShaders = new List<string>();
+            var allInstallDirs = new List<string>();
+            var versionResults = new Dictionary<string, (long SizeBytes, long ShaderBytes, bool FolderExists, List<string> ShaderDirectories)>(
+                StringComparer.OrdinalIgnoreCase);
+
+            bool primaryExists = input.PrimaryDirectory.Length > 0
+                                 && System.IO.Directory.Exists(input.PrimaryDirectory);
+
+            foreach (string shader in input.RepoLevelCandidateShaders)
             {
-                var allShaders = new List<string>();
-                var seenShaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var existingRepoShaders = new List<string>();
-                var allInstallDirs = new List<string>();
-                var versionResults = new Dictionary<string, (long SizeBytes, long ShaderBytes, bool FolderExists, List<string> ShaderDirectories)>(
-                    StringComparer.OrdinalIgnoreCase);
+                if (!System.IO.Directory.Exists(shader))
+                    continue;
+                existingRepoShaders.Add(shader);
+                if (seenShaders.Add(shader))
+                    allShaders.Add(shader);
+            }
 
-                bool primaryExists = input.PrimaryDirectory.Length > 0
-                                     && System.IO.Directory.Exists(input.PrimaryDirectory);
-
-                foreach (string shader in input.RepoLevelCandidateShaders)
+            foreach (var (version, directories, candidateShaders) in input.Versions)
+            {
+                token.ThrowIfCancellationRequested();
+                allInstallDirs.AddRange(directories);
+                bool folderExists = directories.Any(System.IO.Directory.Exists);
+                long sizeBytes = sizes.Sum(directories);
+                var existingShaders = new List<string>();
+                foreach (string shader in candidateShaders)
                 {
                     if (!System.IO.Directory.Exists(shader))
                         continue;
-                    existingRepoShaders.Add(shader);
+                    existingShaders.Add(shader);
                     if (seenShaders.Add(shader))
                         allShaders.Add(shader);
                 }
-
-                foreach (var (version, directories, candidateShaders) in input.Versions)
-                {
-                    allInstallDirs.AddRange(directories);
-                    bool folderExists = directories.Any(System.IO.Directory.Exists);
-                    long sizeBytes = LauncherRepositoryRemoval.SumNonOverlappingDirSizes(directories, 50_000);
-                    var existingShaders = new List<string>();
-                    foreach (string shader in candidateShaders)
-                    {
-                        if (!System.IO.Directory.Exists(shader))
-                            continue;
-                        existingShaders.Add(shader);
-                        if (seenShaders.Add(shader))
-                            allShaders.Add(shader);
-                    }
-                    long versionShaderBytes = LauncherRepositoryRemoval.SumNonOverlappingDirSizes(existingShaders, 50_000);
-                    versionResults[version] = (sizeBytes, versionShaderBytes, folderExists, existingShaders);
-                }
-
-                long installBytes = LauncherRepositoryRemoval.SumNonOverlappingDirSizes(allInstallDirs, 50_000);
-                long shaderBytes = LauncherRepositoryRemoval.SumNonOverlappingDirSizes(allShaders, 50_000);
-                bool usingSharedFallback = false;
-                if (shaderBytes == 0 && input.SharedShaderDirectory.Length > 0
-                    && System.IO.Directory.Exists(input.SharedShaderDirectory))
-                {
-                    shaderBytes = LauncherPaths.DirSize(input.SharedShaderDirectory, 50_000);
-                    usingSharedFallback = shaderBytes > 0;
-                }
-
-                var result = new DiskScanResult
-                {
-                    Repo = input.Repo,
-                    PrimaryFolderExists = primaryExists,
-                    InstallBytes = installBytes,
-                    ShaderBytes = shaderBytes,
-                    UsingSharedShaderFallback = usingSharedFallback,
-                };
-                result.ShaderDirectories.AddRange(allShaders);
-                result.RepoLevelShaderDirectories.AddRange(existingRepoShaders);
-                foreach (var pair in versionResults)
-                    result.Versions[pair.Key] = pair.Value;
-                list.Add(result);
+                long versionShaderBytes = sizes.Sum(existingShaders);
+                versionResults[version] = (sizeBytes, versionShaderBytes, folderExists, existingShaders);
             }
-            return list;
-        }).ConfigureAwait(true);
 
-        if (generation != _reloadGeneration || !_ready)
-            return;
+            long installBytes = sizes.Sum(allInstallDirs);
+            long shaderBytes = sizes.Sum(allShaders);
+            bool usingSharedFallback = false;
+            if (shaderBytes == 0 && input.SharedShaderDirectory.Length > 0
+                && System.IO.Directory.Exists(input.SharedShaderDirectory))
+            {
+                shaderBytes = sizes.Sum([input.SharedShaderDirectory]);
+                usingSharedFallback = shaderBytes > 0;
+            }
 
+            var result = new DiskScanResult
+            {
+                Repo = input.Repo,
+                PrimaryFolderExists = primaryExists,
+                InstallBytes = installBytes,
+                ShaderBytes = shaderBytes,
+                UsingSharedShaderFallback = usingSharedFallback,
+            };
+            result.ShaderDirectories.AddRange(allShaders);
+            result.RepoLevelShaderDirectories.AddRange(existingRepoShaders);
+            foreach (var pair in versionResults)
+                result.Versions[pair.Key] = pair.Value;
+            list.Add(result);
+        }
+        return list;
+    }
+
+    private void ApplyDiskUsage(List<DiskScanResult> results)
+    {
         foreach (var result in results)
         {
             var repository = _repositories.FirstOrDefault(entry => Same(entry.Repo, result.Repo));
@@ -642,7 +670,7 @@ public sealed partial class RepositoryManagePane : UserControl
 
     private void RebuildRows()
     {
-        if (!_ready)
+        if (!_ready || !_active)
             return;
 
         string query = SearchBox.Text?.Trim() ?? string.Empty;
@@ -788,6 +816,7 @@ public sealed partial class RepositoryManagePane : UserControl
     private void RefreshDetail()
     {
         _launchCheck?.Cancel();
+        if (!_active) return;
         var repository = _repositories.FirstOrDefault(entry => Same(entry.Repo, _focusRepo));
         DetailCard.Visibility = repository is null ? Visibility.Collapsed : Visibility.Visible;
         UpdateSplitLayout();
@@ -1627,18 +1656,21 @@ public sealed partial class RepositoryManagePane : UserControl
     /// <summary>站点仓库目录：标题 / 图标 / "有没有更新" 都靠它，拿不到就退回仓库 id。</summary>
     private async Task FetchCatalogAsync()
     {
-        if (_fetching || _catalog is not null)
+        if (!_active || _catalogFetch is not null || _catalog is not null)
             return;
         _catalog ??= LauncherRuntime.RepositoryCatalog;
         if (_catalog is not null)
             return;
-        _fetching = true;
+        using var request = _catalogFetch = new CancellationTokenSource();
         try
         {
             var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
-            _catalog = await downloader.FetchCatalogAsync(CancellationToken.None).ConfigureAwait(true);
-            LauncherRuntime.RepositoryCatalog = _catalog;
+            var catalog = await downloader.FetchCatalogAsync(request.Token).ConfigureAwait(true);
+            if (request.IsCancellationRequested || !_active) return;
+            _catalog = catalog;
+            LauncherRuntime.RepositoryCatalog = catalog;
         }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { return; }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
                                           or TaskCanceledException or UnauthorizedAccessException)
         {
@@ -1646,10 +1678,10 @@ public sealed partial class RepositoryManagePane : UserControl
         }
         finally
         {
-            _fetching = false;
+            if (ReferenceEquals(_catalogFetch, request)) _catalogFetch = null;
         }
 
-        if (_catalog is not null)
+        if (_active && _catalog is not null)
             Reload(scanDisk: false);
     }
 

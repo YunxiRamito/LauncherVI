@@ -270,7 +270,9 @@ public sealed partial class MainWindow
         if (!await ThemePlayback.ShowGameLaunchAsync(theme, _text.Get, _reduceMotion,
                 _appearance.LoadingStatusBarScalePercent))
         {
-            if (_closed) return;
+            // Esc during the fade-in also returns false. Let the dismissal finish
+            // without starting a second, inline loading session.
+            if (_closed || _returningFromLaunchLoading || !_launchLoadingScreenOpen) return;
             // No playback layer could be attached. Keep the inline launch state cancellable.
             _launchLoadingScreenOpen = false;
             _inlineLaunchLoading = true;
@@ -283,6 +285,7 @@ public sealed partial class MainWindow
         if (starting && LaunchButton.FocusState != FocusState.Unfocused)
             RepositoryPicker.FocusTargetButton.Focus(FocusState.Programmatic);
         LaunchButton.IsEnabled = !starting;
+        SetLaunchSymbol(starting ? installAction is null ? "\uE895" : DownloadGlyph : null);
         LaunchLabel.Text = _text.Get(starting ? installAction ?? "themeLoadingInlineLabel" : "launch");
         AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
         LaunchProgressBar.IsIndeterminate = false;

@@ -1613,6 +1613,15 @@ internal sealed class RepositoryDownloader
             .ConfigureAwait(false);
         ValidatePaths();
 
+        // File.Move is the commit point. A late cancellation may abandon the optional
+        // cache copy but must still return the published build for registration.
+        async Task CachePublishedBuildAsync()
+        {
+            if (package is null || cancellation.IsCancellationRequested) return;
+            try { await package.StoreAsync(destination, asset.SizeBytes, cancellation).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        }
+
         if (File.Exists(destination))
         {
             var existing = new FileInfo(destination);
@@ -1641,7 +1650,7 @@ internal sealed class RepositoryDownloader
                 && await MatchesAsync(part, asset.Sha256, cancellation).ConfigureAwait(false))
             {
                 PublishPartial(pending.LastWriteTimeUtc);
-                if (package != null) await package.StoreAsync(destination, asset.SizeBytes, cancellation).ConfigureAwait(false);
+                await CachePublishedBuildAsync().ConfigureAwait(false);
                 return new RepositoryDownloadOutcome(destination, partial, true);
             }
             if (partial > 0 && partial < asset.SizeBytes)
@@ -1746,7 +1755,7 @@ internal sealed class RepositoryDownloader
 
             if (mirror || attempt.Meter != null) RepositoryDownloadRoutes.ReportRoute(mirror, switched, github != null);
             PublishPartial(writeTime);
-            if (package != null) await package.StoreAsync(destination, asset.SizeBytes, cancellation).ConfigureAwait(false);
+            await CachePublishedBuildAsync().ConfigureAwait(false);
             attempt.Meter?.Complete();
             return attempt;
         }

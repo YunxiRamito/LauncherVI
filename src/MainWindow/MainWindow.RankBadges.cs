@@ -83,11 +83,11 @@ public sealed partial class MainWindow
         NicknameBadgesPanel.ItemsSource = badges;
         NicknameBadgesPanel.Visibility = badges.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         PreferencesPane.SetWornRankBadges(badges);
-        FitNicknameColumn(GreetingPanel.ActualWidth);
+        FitNicknameColumn(ProfileWords.ActualWidth);
         return true;
     }
 
-    private void GreetingPanel_SizeChanged(object sender, SizeChangedEventArgs args) => FitNicknameColumn(args.NewSize.Width);
+    private void ProfileWords_SizeChanged(object sender, SizeChangedEventArgs args) => FitNicknameColumn(args.NewSize.Width);
 
     private void FitNicknameColumn(double availableWidth)
     {
@@ -99,8 +99,8 @@ public sealed partial class MainWindow
         double unit = _text.Language == "en" ? 90 : 42;
         double badgeRoom = Math.Min(3, _nicknameRankBadges.Length) * unit;
         bool stack = hasBadges && availableWidth < 166 + badgeRoom;
-        GreetingText.FontSize = compact ? 31 : 36;
-        NicknameText.FontSize = compact ? 37 : 44;
+        GreetingText.FontSize = compact ? 12 : 13;
+        NicknameText.FontSize = compact ? 15 : 17;
 
         // Leave room for at least a full badge next to the name. At very
         // narrow widths, wrap the whole group to the next line instead.

@@ -14,8 +14,8 @@ namespace LauncherVI;
 /// <see cref="Changed"/> fires on real switches only — not on every 设置 repaint that
 /// happens to refresh the badge list.</para>
 ///
-/// <para><b>The token never leaves this class.</b> It is loaded from the DPAPI-protected
-/// session file and handed to <see cref="AccountAuthHandler"/>, which attaches it per
+/// <para><b>The token never leaves this class.</b> It is read from the current
+/// in-memory session and handed to <see cref="AccountAuthHandler"/>, which attaches it per
 /// request and only to the launcher's own site origins. <see cref="IPluginAccount"/> has no
 /// member that returns it, and nothing here logs it — log lines say "已带账号身份", never a
 /// prefix, a length that could be compared against the real one, or the value.</para>
@@ -27,7 +27,7 @@ internal sealed class PluginAccountService : IPluginAccount
     private Func<LauncherAccount?> _source = static () => null;
     private Func<string, CancellationToken, Task<bool>>? _onAuthRejected;
     private LauncherAccount? _profile;
-    private string _token = string.Empty;
+    private LauncherSessionState.Snapshot? _session;
     private string _signature = "<guest>";
     private bool _missingTokenLogged;
     private IReadOnlyList<Uri>? _origins;
@@ -123,11 +123,11 @@ internal sealed class PluginAccountService : IPluginAccount
     internal void Publish()
     {
         LauncherAccount? profile = LauncherOnlineStatus.AccountsDisabled ? null : _source();
-        string token = string.Empty;
+        var session = LauncherAccountClient.CurrentSession;
+        bool signedIn = profile is not null && session.Uid == profile.Uid && session.Token is not null;
         if (profile is not null)
         {
-            token = LauncherAccountSession.Load()?.Token ?? string.Empty;
-            if (token.Length == 0 && !_missingTokenLogged)
+            if (!signedIn && !_missingTokenLogged)
             {
                 _missingTokenLogged = true;
                 LauncherLog.Write("plugins",
@@ -139,24 +139,24 @@ internal sealed class PluginAccountService : IPluginAccount
             _missingTokenLogged = false;
         }
 
-        bool signedIn = profile is not null && token.Length > 0;
         string avatar = profile?.Avatar ?? string.Empty;
         // The signature steers the notification, it is never logged and never leaves here.
         // Avatar goes in by length only: it is a base64 data URI of a few tens of kilobytes,
         // and rebuilding that string on every settings repaint would be wasteful.
         string signature = signedIn
-            ? $"{profile!.Uid}|{profile.Username}|{profile.Nickname}|{avatar.Length}|{BadgeOf(profile)}|{token}"
+            ? $"{profile!.Uid}|{profile.Username}|{profile.Nickname}|{avatar.Length}|{BadgeOf(profile)}"
             : "<guest>";
 
         bool changed;
         lock (_gate)
         {
-            changed = !string.Equals(signature, _signature, StringComparison.Ordinal);
+            changed = !string.Equals(signature, _signature, StringComparison.Ordinal)
+                || (signedIn && !ReferenceEquals(_session, session));
             if (changed)
             {
                 _signature = signature;
                 _profile = signedIn ? profile : null;
-                _token = signedIn ? token : string.Empty;
+                _session = signedIn ? session : null;
             }
         }
 
@@ -203,31 +203,21 @@ internal sealed class PluginAccountService : IPluginAccount
         return handlers?.GetInvocationList() ?? [];
     }
 
-    private async Task<bool> HandleAuthRejectedAsync(string failedToken, CancellationToken cancellationToken)
-    {
-        if (_onAuthRejected is not { } handler)
-            return false;
-        bool renewed = await handler(failedToken, cancellationToken).ConfigureAwait(false);
-        if (renewed)
-            Publish();
-        return renewed;
-    }
+    // MainWindow publishes the renewed identity on its dispatcher. Calling Publish
+    // from the networking thread would notify plugins twice or off the UI thread.
+    private Task<bool> HandleAuthRejectedAsync(string failedToken, CancellationToken cancellationToken) =>
+        _onAuthRejected?.Invoke(failedToken, cancellationToken) ?? Task.FromResult(false);
 
-    /// <summary>Current token for the request being sent, or null once the account is gone.</summary>
-    private string? RequestToken()
+    private string? RequestToken(LauncherSessionState.Snapshot login)
     {
-        if (LauncherOnlineStatus.AccountsDisabled) return null;
-        var (profile, token) = Snapshot();
-        if (profile is null)
-            return null;
-        string? live = LauncherAccountClient.CurrentAccessToken;
-        return !string.IsNullOrEmpty(live) ? live : (token.Length > 0 ? token : null);
+        lock (_gate)
+            return _session?.SameLogin(login) == true ? LauncherAccountClient.AccessTokenFor(login) : null;
     }
 
     private (LauncherAccount? Profile, string Token) Snapshot()
     {
         lock (_gate)
-            return (_profile, _token);
+            return (_profile, _session is null ? string.Empty : LauncherAccountClient.AccessTokenFor(_session) ?? string.Empty);
     }
 
     private static string BadgeOf(LauncherAccount profile) =>
@@ -281,14 +271,14 @@ internal sealed class PluginAccountService : IPluginAccount
     /// </summary>
     private sealed class AccountAuthHandler : DelegatingHandler
     {
-        private readonly Func<string?> _token;
+        private readonly Func<LauncherSessionState.Snapshot, string?> _token;
         private readonly IReadOnlyList<Uri> _origins;
         private readonly Func<string, CancellationToken, Task<bool>> _onAuthRejected;
         private readonly Action? _onPreferencesUpdated;
 
         internal AccountAuthHandler(
             HttpMessageHandler inner,
-            Func<string?> token,
+            Func<LauncherSessionState.Snapshot, string?> token,
             IReadOnlyList<Uri> origins,
             Func<string, CancellationToken, Task<bool>> onAuthRejected,
             Action? onPreferencesUpdated = null)
@@ -303,32 +293,34 @@ internal sealed class PluginAccountService : IPluginAccount
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            var login = LauncherAccountClient.CurrentSession;
             string? sentToken = null;
             if (request.RequestUri is { IsAbsoluteUri: true } target &&
                 _origins.Any(origin => SameAuthority(origin, target)) &&
-                _token() is { Length: > 0 } token)
+                _token(login) is { Length: > 0 } token)
             {
                 sentToken = token;
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             }
 
             HttpResponseMessage response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
-            if (sentToken is not null &&
-                response.IsSuccessStatusCode &&
+            if (sentToken is null || !login.SameLogin(LauncherAccountClient.CurrentSession))
+                return response;
+            if (response.IsSuccessStatusCode &&
                 request.Method == HttpMethod.Put &&
                 request.RequestUri is { AbsolutePath: var path } &&
                 path.EndsWith("/api/launcher/preferences", StringComparison.OrdinalIgnoreCase))
             {
                 _onPreferencesUpdated?.Invoke();
             }
-            if (sentToken is null || response.StatusCode != HttpStatusCode.Unauthorized)
+            if (response.StatusCode != HttpStatusCode.Unauthorized)
                 return response;
 
             bool renewed = await _onAuthRejected(sentToken, cancellationToken).ConfigureAwait(false);
             if (!renewed || request.Method != HttpMethod.Get || request.Content is not null || request.RequestUri is null)
                 return response;
 
-            string? freshToken = _token();
+            string? freshToken = _token(login);
             if (string.IsNullOrEmpty(freshToken) || string.Equals(freshToken, sentToken, StringComparison.Ordinal))
                 return response;
 

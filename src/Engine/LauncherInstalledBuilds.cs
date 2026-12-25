@@ -54,6 +54,41 @@ internal static class LauncherInstalledBuilds
 
     internal static IReadOnlyList<InstalledBuild> Load() => Load(forUpdate: false);
 
+    // A partial inventory is never enough to prove ownership of a directory.
+    internal static IReadOnlyList<InstalledBuild> ReadForRemoval()
+    {
+        var records = Load(forUpdate: true, requireComplete: true);
+        if (records.Any(entry => !Path.IsPathFullyQualified(entry.Directory)))
+            throw new IOException("存在无法确定归属的安装目录，已保留原登记。");
+        return records;
+    }
+
+    // Keep both writes under the same gate as adoption. A failed settings save must
+    // leave registration available for retry, even when the files are already gone.
+    internal static T CommitRemoval<T>(Func<T> change, Func<bool> saveSettings)
+    {
+        lock (Gate)
+        {
+            // Keep the exact original JSON, including fields added by newer launchers.
+            // Relative paths prevent disk deletion, but users must still be able to unlist them.
+            var records = Load(forUpdate: true, requireComplete: true);
+            string? previous = records.Count == 0 ? null : File.ReadAllText(StoreFile);
+            try
+            {
+                var result = change();
+                if (!saveSettings())
+                    throw new IOException("无法保存卸载后的设置。请检查磁盘空间和写入权限后重试。");
+                return result;
+            }
+            catch
+            {
+                if (previous != null && previous != File.ReadAllText(StoreFile))
+                    LauncherPaths.WriteAllTextAtomic(StoreFile, previous);
+                throw;
+            }
+        }
+    }
+
     private static IReadOnlyList<InstalledBuild> Load(bool forUpdate, bool requireComplete = false)
     {
         lock (Gate)

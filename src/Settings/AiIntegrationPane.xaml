@@ -13,11 +13,11 @@
         <SolidColorBrush x:Key="PaneOnAccentSoftBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneSurfaceBrush" Color="Transparent" />
         <Style x:Key="PaneCardStyle" TargetType="Border">
-            <Setter Property="Padding" Value="16,14" />
-            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="2,12,4,16" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
             <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
-            <Setter Property="Background" Value="{StaticResource PaneCardBrush}" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="0" />
         </Style>
         <Style x:Key="PaneLabelStyle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="14" />
@@ -37,10 +37,10 @@
             <Setter Property="Foreground" Value="{StaticResource PaneTextBrush}" />
         </Style>
         <Style x:Key="PaneChipButtonStyle" TargetType="Button">
-            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="MinHeight" Value="34" />
             <Setter Property="Padding" Value="9,4" />
-            <Setter Property="FontSize" Value="12" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="CornerRadius" Value="10" />
             <Setter Property="Background" Value="{StaticResource PaneAccentSoftBrush}" />
             <Setter Property="Foreground" Value="{StaticResource PaneOnAccentSoftBrush}" />
             <Setter Property="BorderThickness" Value="0" />

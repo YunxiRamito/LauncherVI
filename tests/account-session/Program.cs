@@ -28,6 +28,78 @@ void Assert(bool condition, string message)
 
 Check("Loopback authorization responds once with a close-only page and preserves refusal/invalid handling",
     () => SignInCallbackChecks.RunAsync().GetAwaiter().GetResult());
+var one = new LauncherAccount("one", "One", "", []) { Uid = 1 };
+var two = new LauncherAccount("two", "Two", "", []) { Uid = 2 };
+var expiry = DateTimeOffset.UtcNow.AddHours(1);
+var first = new LauncherStoredSession("first", one, expiry);
+
+Check("Sign-out rejects both successful and rejected renewals that arrive later", () =>
+{
+    LauncherStoredSession? disk = null;
+    var state = new LauncherSessionState(value => disk = value);
+    var pending = state.Activate(state.Current, first, restoring: false)!;
+    Assert(state.SignOut(pending) == "first", "Explicit sign-out should revoke the captured credential");
+    Assert(!state.TryRenew(pending, one, "late", expiry), "Late response restored a logged out session");
+    Assert(!state.TryExpire(pending, one, "rejected"), "Late rejection restored the cleared profile");
+    Assert(state.Activate(pending, first, restoring: false) is null, "Old login callback was accepted");
+    Assert(disk is null && state.Current.Token is null, "Logged out session was rewritten");
+});
+
+Check("Switching accounts or signing back into the same UID invalidates all older requests", () =>
+{
+    foreach (var next in new[] { one, two })
+    {
+        LauncherStoredSession? disk = null;
+        var state = new LauncherSessionState(value => disk = value);
+        var pending = state.Activate(state.Current, first, restoring: false)!;
+        var second = new LauncherStoredSession("second", next, expiry);
+        var current = state.Activate(pending, second, restoring: false)!;
+        Assert(!current.SameLogin(pending), "A new login reused the prior identity");
+        Assert(state.TokenFor(pending) is null && state.TokenFor(current) == "second",
+            "A retry from an old request could use the next account's credential");
+        Assert(!state.TryRenew(pending, one, "late", expiry), "Old renewal replaced the current login");
+        Assert(!state.TryExpire(pending, one, "rejected"), "Old rejection cleared the new login");
+        Assert(state.SignOut(pending) is null, "Old sign-out revoked the new login");
+        Assert(disk == second && state.Current == current, "Old request overwrote the new profile");
+    }
+});
+
+Check("Only the first concurrent renewal commits and sign-out revokes that newest token", () =>
+{
+    var writes = new List<LauncherStoredSession?>();
+    var state = new LauncherSessionState(writes.Add);
+    var pending = state.Activate(state.Current, first, restoring: true)!;
+    Assert(writes.Count == 0, "Restoring a saved login rewrote its file");
+    Assert(!state.TryRenew(pending, two, "wrong", expiry), "Unexpected profile UID accepted");
+    Assert(!state.TryExpire(pending, two, "rejected"), "Unexpected profile UID cleared a valid login");
+    int committed = 0;
+    Parallel.For(0, 12, i =>
+    {
+        if (state.TryRenew(pending, one, $"fresh-{i}", expiry.AddHours(1)))
+            Interlocked.Increment(ref committed);
+    });
+    var fresh = state.Current;
+    Assert(committed == 1 && fresh != pending && fresh.SameLogin(pending), "Wrong renewal winner count");
+    Assert(writes.Count == 1 && writes[0]?.Token == fresh.Token && fresh.ExpiresAt == expiry.AddHours(1),
+        "Memory and disk must have the same winning credential");
+    Assert(!state.TryExpire(pending, one, "rejected"), "A stale 401 expired a renewed token");
+    Assert(state.TokenFor(pending) == fresh.Token, "Request cannot follow a same-login renewal");
+    Assert(state.SignOut(pending) == fresh.Token && writes is [_, null], "Sign-out failed to clear the winning token");
+    Assert(state.TokenFor(pending) is null && state.TokenFor(fresh) is null, "Stale client still carries a credential");
+});
+
+Check("A current rejection clears the token and preserves only the remembered profile", () =>
+{
+    LauncherStoredSession? disk = null;
+    var state = new LauncherSessionState(value => disk = value);
+    var pending = state.Activate(state.Current, first, restoring: false)!;
+    Assert(state.TryExpire(pending, one, "rejected"), "Current rejection was ignored");
+    Assert(disk is { Token: null, ExpiresAt: null, TokenClearedReason: "rejected" } && disk.Profile == one,
+        "Profile was discarded or token retained");
+    Assert(!state.Current.SameLogin(pending) && state.Current.Token is null, "Expired login remained active");
+    Assert(!state.TryRenew(pending, one, "late", expiry), "Late renewal revived an expired login");
+});
+
 if (args.Contains("--callback-only"))
     return failed == 0 ? 0 : 1;
 
@@ -37,6 +109,21 @@ Directory.CreateDirectory(tempRoot);
 
 try
 {
+    Check("Reopening local storage after sign-out cannot restore a stale renewal", () =>
+    {
+        string path = Path.Combine(tempRoot, "renewal-race.bin");
+        var state = new LauncherSessionState(value =>
+        {
+            if (value is null) LauncherAccountSession.ClearAt(path);
+            else LauncherAccountSession.SaveTo(path, value.Token, value.Profile, value.ExpiresAt, value.TokenClearedReason);
+        });
+        var pending = state.Activate(state.Current, first, restoring: false)!;
+        Assert(LauncherAccountSession.LoadFrom(path)?.Token == "first", "Isolated credential not saved");
+        state.SignOut(pending);
+        Assert(!state.TryRenew(pending, one, "late", expiry), "Renewal raced past logout");
+        Assert(LauncherAccountSession.LoadFrom(path) is null, "Primary or backup was recreated after logout");
+    });
+
     Check("LauncherStoredSession JSON backward compatibility (missing TokenClearedReason -> null)", () =>
     {
         const string legacyJson = """{"token":"abc123","profile":{"username":"ramito","nickname":"Love Eliene 4Ever","avatar":"","rankTags":["vice-city"],"uid":5261314},"expiresAt":"2026-12-12T00:00:00Z"}""";

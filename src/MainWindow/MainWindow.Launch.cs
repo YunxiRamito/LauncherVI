@@ -348,10 +348,11 @@ public sealed partial class MainWindow
         else
         {
             var project = LauncherRuntime.Catalog.Find(repo);
-            // 折叠状态下只显示 作者/repo：中文标题太长，主界面这一格放不下；
-            // 中文标题仍然留在下面那行说明里。
-            RepositoryPicker.ShowSelection(repo, repo,
-                DescribeRepositoryDetail(repo), project?.IconPath ?? string.Empty, placeholder);
+            string title = OnLaunchPage ? _text.Get("shellAllVersions") : repo;
+            string detail = DescribeRepositoryDetail(repo);
+            if (OnLaunchPage) detail = $"{repo}  ·  {detail}";
+            RepositoryPicker.ShowSelection(repo, title, detail, project?.IconPath ?? string.Empty, placeholder);
+            AutomationProperties.SetName(RepositoryPicker.FocusTargetButton, $"{title}  {detail}");
         }
 
         // 当前选中的仓库有没有更新的构建：角标跟着选中项走，不看别的仓库。
@@ -362,6 +363,7 @@ public sealed partial class MainWindow
             && LauncherRuntime.Settings.FindInstalled(repo) is { } installed
             && !string.Equals(installed.Version, latest, StringComparison.OrdinalIgnoreCase);
         RepositoryPicker.SetUpdateAvailable(newer);
+        ShowHomeRepository(repo, placeholder);
     }
 
     /// <summary>
@@ -796,11 +798,12 @@ public sealed partial class MainWindow
         if (_launchLogBroken || LauncherLog.WriteBroken)
             warnings.Add(_text.Get("launchStatusLogBroken"));
 
-        string body = SelectedRepository is not { Length: > 0 } repo
-            ? _text.Get("chooseRepository")
-            : ComposeRepositoryStatus(repo);
-
-        return warnings.Count > 0 ? string.Join("\n", warnings) + "\n" + body : body;
+        // With no selection the CTA already tells the player which step is
+        // next. It may still be the game directory, before choosing a project.
+        if (SelectedRepository is { Length: > 0 } repo &&
+            ComposeRepositoryStatus(repo) is { Length: > 0 } status)
+            warnings.Add(status);
+        return string.Join("\n", warnings);
     }
 
     /// <summary>
@@ -943,11 +946,11 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// 部署或更新只安装选中的版本和组件。用户再次点击后才进入编译或启动流程。
+    /// 默认只部署选中的版本和组件。开启一键启动后，部署成功会继续预检、编译和启动。
     /// </summary>
-    private async Task RunLaunchFlowAsync()
+    private async Task RunLaunchFlowAsync(bool fromButton = false)
     {
-        if (_closed || _exitRequested)
+        if (_closed || _updateHandoffInProgress || _closingForExplicitUpdate || _exitRequested)
             return;
         if (_clearingShaders)
         {
@@ -984,7 +987,7 @@ public sealed partial class MainWindow
         int launchGeneration = ++_launchFlowGeneration;
         if (repo == CustomRepositoryId)
         {
-            await LaunchCustomRepositoryAsync();
+            await LaunchCustomRepositoryAsync(fromButton);
             return;
         }
 
@@ -1022,8 +1025,11 @@ public sealed partial class MainWindow
         }
         try
         {
+            // Measure before the stop action takes part of the button's width.
+            if (fromButton && installAction is null) ExpandLaunchButton();
             UpdateForceStopButton();
             await BeginGameLaunchLoadingAsync(installAction);
+            if (fromButton && installAction is null) await AwaitLaunchPaintAsync();
             token.ThrowIfCancellationRequested();
             // 每次启动前轻量对比云端契约（If-None-Match + 短超时）：有变更立刻更新，404/断网优雅沿用本地。
             await EnsureRepositoryCatalogAsync(job, token).ConfigureAwait(true);
@@ -1438,6 +1444,7 @@ public sealed partial class MainWindow
         {
             EnsureStartupWatcher(startedProcess, repo);
             _launchInFlight = false;
+            if (_resumeSilentUpdate) ResumeSilentUpdate();
             _forceStoppedByUser = false;
             _launchJob = null;
             _launchFlowStartedAt = null;
@@ -1456,7 +1463,10 @@ public sealed partial class MainWindow
                     if (openFullProfileSettingsAfterExit)
                         OpenLaunchParamsSettingsForRepo(repo);
                     else if (askGraphicsAfterExit && LauncherAuth.IsSignedIn)
+                    {
+                        FlushToolPalette();
                         AiChatDrawer.OpenGraphicsQuestion(repo, _text.Language, LaunchButton, _reduceMotion);
+                    }
                 }
             }
         }
@@ -1626,7 +1636,7 @@ public sealed partial class MainWindow
             return installed;
         }
 
-        // A same-version repair discovered during verification is also deployment-only.
+        // A same-version repair also follows the deployment / one-click setting.
         onDeployment();
         string action = _text.Get(RepositoryInstallAction(installed, wanted) ?? "launchDeployNow");
         StartStage(action);
@@ -1646,6 +1656,7 @@ public sealed partial class MainWindow
         });
 
         RepositoryInstallResult result;
+        bool deploymentCancelled = false;
         var local = await LauncherRepositoryInstall.FindVerifiedLocalAsync(ActiveRepositoryCatalog, settings,
             repo, wanted, token).ConfigureAwait(true);
         if (local is not null)
@@ -1686,14 +1697,18 @@ public sealed partial class MainWindow
                         acquireWriteLock: () =>
                         {
                             coordTask.ReportStatus(_text.Get("updatesInstalling"));
-                            return LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(repo, coordCts.Token);
+                            // The verified file is already published. Finish registration even
+                            // if cancellation arrived during the optional cache copy.
+                            return LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(repo, CancellationToken.None);
                         })
                     .ConfigureAwait(true);
                 coordTask.Complete(result.Ok, result.Ok ? _text.Get("updatesDone") : result.Message);
+                deploymentCancelled = coordTask.Token.IsCancellationRequested;
             }
             catch (OperationCanceledException) when (coordTask.Token.IsCancellationRequested && !token.IsCancellationRequested)
             {
                 coordTask.Complete(false, _text.Get("consoleStateCancelled"));
+                job.Finish(LauncherJobState.Cancelled);
                 return null;
             }
             catch (OperationCanceledException error) when (!token.IsCancellationRequested)
@@ -1722,9 +1737,12 @@ public sealed partial class MainWindow
             return null;
         }
 
-        token.ThrowIfCancellationRequested();
-        StartStage(_text.Get("launchVerifying"));
-        job.SetProgress(VerifyBandEnd, "校验通过", result.Build?.Directory ?? string.Empty);
+        if (local is not null) token.ThrowIfCancellationRequested();
+        if (!token.IsCancellationRequested && !deploymentCancelled && !_closed)
+        {
+            StartStage(_text.Get("launchVerifying"));
+            job.SetProgress(VerifyBandEnd, "校验通过", result.Build?.Directory ?? string.Empty);
+        }
 
         var port = LauncherRuntime.RegisterInstalledPort(settings, repo, result.Build!, adapter);
         settings.ForgetShaderCompiled(repo);
@@ -1740,6 +1758,7 @@ public sealed partial class MainWindow
             job.Log($"本地缓存已有可复用的着色器产物（{PrecompileDirectories(settings, repo).Cache}），升级版本后无需重跑着色器预编译");
         }
         LauncherRuntime.Save();
+        token.ThrowIfCancellationRequested();
 
         // 装完立刻对齐选择并落盘：即使后续用户取消可选组件安装，主按钮与副标题也与磁盘实际装好的版本保持一致。
         RepositoryPickerPanel.AdoptSelection(repo, port.Version);
@@ -1747,6 +1766,11 @@ public sealed partial class MainWindow
         UpdateLaunchAvailability();
 
         // 部署登记已完成。取消补装只结束本次启动，保留已安装的端口供下次修复。
+        if (deploymentCancelled)
+        {
+            job.Finish(LauncherJobState.Cancelled);
+            return null;
+        }
         if (!await EnsureExtrasAsync(job, port, repo, requiredExtras, token, local == null ? result.Build : null).ConfigureAwait(true))
         {
             job.Finish(LauncherJobState.Cancelled);
@@ -2808,7 +2832,7 @@ public sealed partial class MainWindow
         // 同时不抢占刚拉起的游戏前台焦点。
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (_closed || !AppWindow.IsVisible || !LauncherProcess.IsRunningNoPump(_watchedGameProcess))
+            if (_closed || !AppWindow.IsVisible || !LauncherProcess.IsRunningNoPump(_gameProcess))
                 return;
             try
             {
@@ -2928,6 +2952,11 @@ public sealed partial class MainWindow
                 outcomeReported = true;
             }
 
+            // Recovery launches skip the normal window wait. Mark the original build
+            // even if an exit request was deferred until this run finished.
+            if (!forceStopped && code == 0 && runPortDir != null && !exitedBeforeWindow)
+                LauncherSettingsStore.RecordLaunchedDirectory(repo, runPortDir);
+
             if (_closed || _exitRequested)
                 return;
 
@@ -2941,10 +2970,6 @@ public sealed partial class MainWindow
             var diagnosis = LauncherLaunch.DescribeExitCode(code);
             if (code == 0)
             {
-                // Recovery launches skip the normal window wait. Preserve the original build
-                // even when the launcher's current selection changed while the process ran.
-                if (runPortDir != null && !exitedBeforeWindow)
-                    LauncherSettingsStore.RecordLaunchedDirectory(repo, runPortDir);
                 SetLaunchHint(null);
                 RestoreFromGameMinimize();
                 return;
@@ -3226,7 +3251,9 @@ public sealed partial class MainWindow
         _forceStoppedByUser = target is not null;
         // 会话若还开着（加载中/已拉起），这里先收口：插件不该永远停在 running。
         EndPluginSessionIfOpen();
-        CancelPendingLaunch(target);
+        CancelLaunchPreparation();
+        if (target is not null)
+            KillTrackedPortProcesses(target, "强行停止");
         if (hadPending)
         {
             _ = ReturnFromLaunchLoadingAsync();
@@ -3296,21 +3323,14 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>Cancel a launch that is still in its deploy / precompile / startup phase.</summary>
-    private void CancelPendingLaunch() => CancelPendingLaunch(_handledExitGame ? null : _gameProcess);
-
-    private void CancelPendingLaunch(Process? target)
+    // Only preparation jobs own cancellable child tools. A running game is never
+    // attached to this job and may be killed only by the explicit Force action.
+    private void CancelLaunchPreparation()
     {
         _launchCancellation?.Cancel();
-        // 预编译/下载子进程挂在任务上，任务取消了才会被 KillTree 带走。
         _launchJob?.Cancel();
-        if (target is null || !ReferenceEquals(target, _gameProcess)) return;
-        // 端口（Darner 这类）会再拉起自己的 preload / 预热子进程；取消时必须整棵树带走，
-        // 否则任务管理器里会堆一堆 darner.exe。
-        KillTrackedPortProcesses(target, _forceStoppedByUser ? "强行停止" : "取消启动");
     }
 
-    /// <summary>结束当前跟踪的端口进程树（取消启动、关闭窗口时调用）。</summary>
     private void KillTrackedPortProcesses(Process process, string reason)
     {
         try
@@ -3357,7 +3377,13 @@ public sealed partial class MainWindow
         if (repo is null)
             return true;
         if (repo == CustomRepositoryId)
-            return false;
+        {
+            // An explicit custom command may be independent of the Xbox title.
+            // Standalone LMB's generated run command always needs the game executable.
+            string exe = settings.Ui.CustomRepositoryExecutable;
+            return LauncherLocalRepository.NormalizeArguments(settings.Ui.CustomRepositoryArguments).Length == 0
+                && IsCustomExecutable(exe) && LauncherLocalRepository.IsStandaloneLmb(exe);
+        }
 
         var installed = LauncherRuntime.InstalledFor(repo);
         string wanted = RepositoryPickerPanel.SelectedVersion;
@@ -3371,6 +3397,38 @@ public sealed partial class MainWindow
         string version = wanted.Length > 0 ? wanted : installed?.Version ?? string.Empty;
         bool? needsGame = ContractNeedsGamePath(repo, version, LauncherRuntime.AdapterFor(repo));
         return needsGame != false;
+    }
+
+    // A null glyph is the solid play triangle. Only show the bolt while the
+    // next action actually needs to compile, not once the cache is ready.
+    private void SetLaunchSymbol(string? glyph)
+    {
+        LaunchGlyph.Glyph = glyph ?? string.Empty;
+        LaunchGlyph.Visibility = glyph is null ? Visibility.Collapsed : Visibility.Visible;
+        LaunchPlay.Visibility = glyph is null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void LaunchButton_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        double width = args.NewSize.Width;
+        LaunchLabel.FontSize = width < 220 ? 18 : width < 252 ? 22 : 26;
+        FitLaunchCaption(width, LaunchLabel.ActualWidth);
+    }
+
+    private void LaunchLabel_SizeChanged(object sender, SizeChangedEventArgs args) =>
+        FitLaunchCaption(LaunchButton.ActualWidth, args.NewSize.Width);
+
+    private void FitLaunchCaption(double width, double textWidth)
+    {
+        if (width <= 0) return;
+        // A Viewbox measures its child at natural width. Hide the medallion if
+        // retaining it would shrink a localized action below 16 effective DIPs.
+        double room = Math.Max(0, width - LaunchButton.Padding.Left - LaunchButton.Padding.Right -
+            LaunchButton.BorderThickness.Left - LaunchButton.BorderThickness.Right - 2);
+        double mark = LaunchMedallion.Width + LaunchMedallion.Margin.Right;
+        bool withMark = width >= 186 && textWidth * 16 / LaunchLabel.FontSize <= room - mark;
+        LaunchMedallion.Visibility = withMark ? Visibility.Visible : Visibility.Collapsed;
+        LaunchCaption.MaxWidth = withMark ? room - mark : room;
     }
 
     private void UpdateLaunchAvailability()
@@ -3387,8 +3445,7 @@ public sealed partial class MainWindow
         {
             LaunchButton.IsEnabled = true;
             LaunchLabel.Text = _text.Get("launchChooseGameDir");
-            LaunchGlyph.Glyph = FolderGlyph;
-            LaunchGlyph.Visibility = Visibility.Visible;
+            SetLaunchSymbol(FolderGlyph);
             AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
             return;
         }
@@ -3401,10 +3458,12 @@ public sealed partial class MainWindow
         if (repo is null)
         {
             labelKey = "chooseRepository";
+            glyph = "\uE8F1";
         }
         else if (repo == CustomRepositoryId)
         {
             labelKey = IsCustomExecutable(LauncherRuntime.Settings.Ui.CustomRepositoryExecutable) ? "launch" : "customRepositoryChoose";
+            if (labelKey != "launch") glyph = FolderGlyph;
         }
         else
         {
@@ -3422,14 +3481,14 @@ public sealed partial class MainWindow
                     settings, repo, version);
                 bool ready = supported && ShadersReady(repo, version);
                 labelKey = supported && settings.Precompile.OnLaunch && !ready ? "launchCompileShaders" : "launch";
-                if (supported && (settings.Precompile.OnLaunch || ready)) glyph = FlashGlyph;
+                if (labelKey == "launchCompileShaders") glyph = FlashGlyph;
             }
         }
 
         LaunchButton.IsEnabled = true;
         LaunchLabel.Text = _text.Get(labelKey);
-        LaunchGlyph.Glyph = glyph ?? string.Empty;
-        LaunchGlyph.Visibility = glyph is not null ? Visibility.Visible : Visibility.Collapsed;
+        bool running = GameSettingsSession.IsRunning && string.Equals(GameSettingsSession.Repo, repo, StringComparison.OrdinalIgnoreCase);
+        SetLaunchSymbol(running && labelKey == "launch" ? "\uE7FC" : glyph);
         AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
     }
 

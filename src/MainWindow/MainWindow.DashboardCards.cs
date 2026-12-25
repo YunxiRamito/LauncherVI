@@ -35,20 +35,29 @@ public sealed partial class MainWindow
         Archive
     }
 
+    // Keep the closed selector on the shared live brushes. Repainting a hidden
+    // version list (and its hover, badge and status brushes) can wait for Show.
+    private void ApplyRepositoryPickerTrigger(LauncherPalette palette, bool highContrast)
+    {
+        Brush Shell(string key) => (Brush)Root.Resources[key];
+        RepositoryPicker.ApplyPalette(Shell("SurfaceBrush"), Shell("LineBrush"), Shell("TextBrush"),
+            Shell("MutedBrush"), Shell(highContrast ? "TextBrush" : "GreetingAccentBrush"),
+            highContrast ? new SolidColorBrush(palette.Surface) : Shell("BadgeBrush"));
+    }
+
     /// <summary>Keep the repository picker sheet on the same palette as the shell.</summary>
     private void ApplyRepositoryPickerPalette(LauncherPalette palette, bool highContrast)
     {
         var accent = highContrast ? palette.Text : palette.AccentStrong;
         var accentSoft = highContrast ? palette.Surface : palette.AccentSoft;
-        var pickerSurface = Root.Resources["SurfaceBrush"] as Brush ?? new SolidColorBrush(palette.Surface);
-        var pickerLine = Root.Resources["LineBrush"] as Brush ?? new SolidColorBrush(palette.Line);
+        _pickerPalettePending = false;
+        ApplyRepositoryPickerTrigger(palette, highContrast);
         var surface = new SolidColorBrush(palette.Surface);
         var line = new SolidColorBrush(palette.Line);
         var text = new SolidColorBrush(palette.Text);
         var muted = new SolidColorBrush(palette.Muted);
         var accentBrush = new SolidColorBrush(accent);
         var accentSoftBrush = new SolidColorBrush(accentSoft);
-        RepositoryPicker.ApplyPalette(pickerSurface, pickerLine, text, muted, accentBrush, accentSoftBrush);
         RepositoryPickerPanel.ApplyPalette(surface, line, text, muted, accentBrush, accentSoftBrush,
             new SolidColorBrush(palette.Background), palette.IsDark, highContrast,
             // 行内状态标签与 New 红标：颜色由 LauncherPalette 算好、经 SetBrush 注册到 Root 资源，
@@ -147,7 +156,7 @@ public sealed partial class MainWindow
     private void DashboardCardsViewport_SizeChanged(object sender, SizeChangedEventArgs args) =>
         LayoutDashboardCards();
 
-    private void ApplyDashboardCardsPaletteFromRoot() => ApplyDashboardCardsPalette(_palette, _highContrast);
+    private void ApplyDashboardCardsPaletteFromRoot() => ApplyDashboardCardsPalette(_shellPalette, _highContrast);
 
     private void ApplyDashboardCardPalette(LauncherDashboardCard card)
     {

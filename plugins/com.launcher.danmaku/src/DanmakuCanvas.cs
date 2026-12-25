@@ -636,9 +636,16 @@ internal sealed class DanmakuCanvas : IDisposable
     {
         if (_paused == paused)
             return;
+        if (_disposed) return;
         _paused = paused;
-        if (paused)
+        if (!paused)
         {
+            _lastSweepAt = 0;
+            _sweep?.Start();
+        }
+        else
+        {
+            _sweep?.Stop();
             StopSeedTimer();
             _seedQueue.Clear();
             ClearBoard();

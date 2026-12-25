@@ -365,24 +365,31 @@ public sealed partial class LauncherRepositoryPane : UserControl
         ActionNoticeText.Foreground = onAccentSoft;
         SavesHeading.Foreground = title;
         SavesDescription.Foreground = muted;
-        SavesStatusCard.Background = card;
-        SavesStatusCard.BorderBrush = line;
         SavesStatusIconFrame.Background = accentSoft;
         SavesUnavailableTitle.Foreground = text;
         SavesUnavailableBody.Foreground = muted;
         SavesIcon.Foreground = accent;
-        SavesEmptyCard.Background = card;
+        SavesEmptyCard.Background = null;
+        SavesEmptyCard.Padding = new Thickness(2, 12, 4, 15);
+        SavesEmptyCard.BorderThickness = new Thickness(0, 0, 0, 1);
+        SavesEmptyCard.CornerRadius = new CornerRadius(0);
         SavesEmptyCard.BorderBrush = line;
         SavesEmptyTitle.Foreground = text;
         SavesEmptyBody.Foreground = muted;
-        SavesSelectionBar.Background = card;
+        SavesSelectionBar.Background = null;
+        SavesSelectionBar.Padding = new Thickness(2, 12, 4, 15);
+        SavesSelectionBar.BorderThickness = new Thickness(0, 0, 0, 1);
+        SavesSelectionBar.CornerRadius = new CornerRadius(0);
         SavesSelectionBar.BorderBrush = line;
         SavesSelectedLabel.Foreground = muted;
-        SavesBackupCard.Background = card;
+        SavesBackupCard.Background = null;
+        SavesBackupCard.Padding = new Thickness(2, 12, 4, 15);
+        SavesBackupCard.BorderThickness = new Thickness(0, 0, 0, 1);
+        SavesBackupCard.CornerRadius = new CornerRadius(0);
         SavesBackupCard.BorderBrush = line;
         SavesBackupHeading.Foreground = title;
         SavesBackupDescription.Foreground = muted;
-        SavesDirDivider.Background = line;
+        SavesDirStrip.BorderBrush = line;
         SavesDirGlyph.Foreground = muted;
         SavesDirLabelText.Foreground = muted;
         SavesDirPathText.Foreground = muted;
@@ -420,6 +427,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         var stops = new List<Control> { SavesRefreshButton, SaveRevealActionButton };
         if (SavesNoticeBanner.Visibility == Visibility.Visible)
             stops.Add(SavesNoticeCloseButton);
+        stops.Add(SavesBrowseButton);
         if (SavesEmptyCard.Visibility == Visibility.Visible)
             stops.Add(SavesRepairButton);
         stops.AddRange(_saveRowStops);
@@ -431,7 +439,6 @@ public sealed partial class LauncherRepositoryPane : UserControl
         stops.Add(SavesRestoreButton);
         stops.Add(SavesImportButton);
         stops.Add(SavesImportFolderButton);
-        stops.Add(SavesBrowseButton);
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible && control.IsTabStop).ToArray();
     }
 
@@ -905,49 +912,74 @@ public sealed partial class LauncherRepositoryPane : UserControl
         DemoProgressStep.Text = Get("repositoryDemoStepStopped");
     }
 
-    private void SavesBackup_Click(object sender, RoutedEventArgs args)
-    {
-        var settings = LauncherRuntime.Settings;
-        try
-        {
-            var result = LauncherSaves.Backup(settings, SavesDirNow());
-            if (result.Ok)
-            {
-                RefreshSaves();
-                ShowSavesNotice("savesBackupDone");
-            }
-            else
-            {
-                ShowSavesNoticeText(result.Error ?? string.Empty);
-            }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            ShowSavesNoticeText(error.Message);
-        }
-    }
+    private async void SavesBackup_Click(object sender, RoutedEventArgs args) =>
+        await WriteSaveArchiveAsync(backup: true);
 
     private void SavesRefresh_Click(object sender, RoutedEventArgs args) => RefreshSaves(recover: true);
 
-    /// <summary>Rebuild the saves section from the real save roots and slots.</summary>
+    // Only one scan runs at a time. A queued read cannot turn an automatic refresh
+    // into a repair, and a stale result cannot replace the new repository's list.
     internal void RefreshSaves(bool recover = false)
     {
-        string previousRoot = _selectedSaveRoot;
-        string previousId = _selectedSaveId;
+        if (_readingSlots)
+        {
+            _refreshSlotsAgain = true;
+            return;
+        }
+        _ = RefreshSavesAsync(recover);
+    }
 
-        SavesSlotsPanel.Children.Clear();
-        _saveRowStops.Clear();
-        _saveCards.Clear();
-        var settings = LauncherRuntime.Settings;
+    private async Task RefreshSavesAsync(bool recover)
+    {
+        _readingSlots = true;
+        _saveRowsCurrent = false;
+        UpdateSaveWorkButtons();
+        try
+        {
+            var live = LauncherRuntime.Settings;
+            var snapshot = SaveSnapshot(live);
+            string repo = snapshot.Ui.SelectedRepo;
+            string active = LauncherSaves.ActiveSlotFor(live, repo);
+            string pending = LauncherSaves.PendingSlotSourceFor(live, repo);
+            var rows = await Task.Run(() => ReadSaveRows(snapshot, active, pending, recover));
+            if (!IsLoaded || !_showSaves || Visibility != Visibility.Visible) return;
+            if (!SameSaveContext(snapshot) || active != ActiveSlotForCurrentRepo()
+                || pending != LauncherSaves.PendingSlotSourceFor(LauncherRuntime.Settings, repo))
+                _refreshSlotsAgain = true;
+            if (_refreshSlotsAgain) return;
+            ApplySaveRows(snapshot, rows, active);
+            _saveRowsCurrent = true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+            or ArgumentException or NotSupportedException or InvalidDataException or System.Runtime.InteropServices.COMException)
+        {
+            if (IsLoaded && _showSaves) ShowSavesNoticeText(error.Message);
+        }
+        finally
+        {
+            _readingSlots = false;
+            bool repeat = _refreshSlotsAgain;
+            _refreshSlotsAgain = false;
+            if (repeat && IsLoaded && _showSaves && Visibility == Visibility.Visible)
+                RefreshSaves();
+            else if (IsLoaded)
+                UpdateSaveWorkButtons();
+        }
+    }
+
+    private sealed record SaveRows(bool HasRoots, bool CanBackup, string Current, bool Exists, string ActiveRoot,
+        string PendingSource, bool ContainsActive, List<(SaveRoot Root, SaveSlot Slot)> Slots,
+        Dictionary<SaveRoot, string> RootPaths);
+
+    private static SaveRows ReadSaveRows(LauncherSettings settings, string activeSlotId, string pendingSource, bool recover)
+    {
         // Navigation (including AI page requests) and automatic refreshes must stay read-only.
         // Only an explicit local refresh may recover a displaced slot before discovery.
         if (recover && settings.Saves.Dir.Length > 0)
             LauncherSaves.EnsureReplacementsRecovered(settings.Saves.Dir);
         var roots = LauncherSaves.DiscoverRoots(settings);
         var slots = new List<(SaveRoot Root, SaveSlot Slot)>();
-        string currentSavesDir = SavesDirNow();
-        _currentSavesDir = currentSavesDir;
-        _currentSavesDirExists = currentSavesDir.Length > 0 && Directory.Exists(currentSavesDir);
+        string currentSavesDir = LauncherSaves.ResolveSavesDirFor(settings, settings.Ui.SelectedRepo);
         string activeSavesDir = LauncherSaves.CanonicalPath(currentSavesDir);
         var activeRoot = roots.FirstOrDefault(r =>
             string.Equals(LauncherSaves.CanonicalPath(r.SavesDir), activeSavesDir, StringComparison.OrdinalIgnoreCase));
@@ -986,15 +1018,38 @@ public sealed partial class LauncherRepositoryPane : UserControl
             }
         }
 
-        string selectedRepo = settings.Ui.SelectedRepo;
-        string pendingSourceDir = LauncherSaves.CanonicalPath(LauncherSaves.PendingSlotSourceFor(settings, selectedRepo));
-        string activeSlotId = ActiveSlotForCurrentRepo();
+        string pendingSourceDir = LauncherSaves.CanonicalPath(pendingSource);
         bool activeRootHasActiveSlot = activeSlotId.Length > 0 && activeSlots.Any(s =>
             string.Equals(s.Id, activeSlotId, StringComparison.OrdinalIgnoreCase));
 
-        bool hasRoots = roots.Count > 0;
+        return new SaveRows(roots.Count > 0, activeSlots.Count > 0, currentSavesDir, Directory.Exists(currentSavesDir),
+            activeSavesDir, pendingSourceDir, activeRootHasActiveSlot, slots,
+            roots.ToDictionary(root => root, root => LauncherSaves.CanonicalPath(root.SavesDir)));
+    }
+
+    private void ApplySaveRows(LauncherSettings settings, SaveRows rows, string activeSlotId)
+    {
+        string previousRoot = LauncherSaves.CanonicalPath(_selectedSaveRoot);
+        string previousId = _selectedSaveId;
+        SavesSlotsPanel.Children.Clear();
+        _saveRowStops.Clear();
+        _saveCards.Clear();
+
+        var slots = rows.Slots;
+        string currentSavesDir = _currentSavesDir = rows.Current;
+        _currentSavesDirExists = rows.Exists;
+        string activeSavesDir = rows.ActiveRoot;
+        string pendingSourceDir = rows.PendingSource;
+        bool activeRootHasActiveSlot = rows.ContainsActive;
+        bool hasRoots = rows.HasRoots;
         _hasSaveRoots = hasRoots;
         _hasAnySaveSlots = slots.Count > 0;
+        SavesDescription.Visibility = SavesSlotsPanel.Visibility = SavesSelectionBar.Visibility =
+            _hasAnySaveSlots ? Visibility.Visible : Visibility.Collapsed;
+        SavesDirInfoGrid.Visibility = hasRoots ? Visibility.Visible : Visibility.Collapsed;
+        SaveRevealActionButton.Visibility = _currentSavesDirExists || _hasAnySaveSlots ? Visibility.Visible : Visibility.Collapsed;
+        SavesBackupButton.Visibility = rows.CanBackup ? Visibility.Visible : Visibility.Collapsed;
+        ConfigureResponsiveSavesLayout(SavesSection.ActualWidth);
         SavesStatusCard.Visibility = hasRoots ? Visibility.Collapsed : Visibility.Visible;
         SavesEmptyCard.Visibility = hasRoots && slots.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SavesEmptyTitle.Text = Get("savesEmptyTitle");
@@ -1014,7 +1069,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             string metaText = slot.IsAutosave
                 ? $"{root.Label} · {Get("savesSlotAutosaveHint")} · {slot.ModifiedLabel} · {slot.SizeLabel}"
                 : $"{root.Label} · {slot.ModifiedLabel} · {slot.SizeLabel}";
-            string rootCanonical = LauncherSaves.CanonicalPath(root.SavesDir);
+            string rootCanonical = rows.RootPaths[root];
             bool idMatches = activeSlotId.Length > 0 && string.Equals(activeSlotId, slot.Id, StringComparison.OrdinalIgnoreCase);
             bool isActive = idMatches && (pendingSourceDir.Length > 0
                 ? string.Equals(rootCanonical, pendingSourceDir, StringComparison.OrdinalIgnoreCase)
@@ -1201,7 +1256,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 matchActive = view;
             if (previousId.Length > 0
                 && string.Equals(previousId, slot.Id, StringComparison.OrdinalIgnoreCase)
-                && (previousRoot.Length == 0 || string.Equals(LauncherSaves.CanonicalPath(previousRoot), rootCanonical, StringComparison.OrdinalIgnoreCase)))
+                && (previousRoot.Length == 0 || string.Equals(previousRoot, rootCanonical, StringComparison.OrdinalIgnoreCase)))
             {
                 matchPrevious = view;
             }
@@ -1247,15 +1302,18 @@ public sealed partial class LauncherRepositoryPane : UserControl
         Grid.SetRow(SaveDeleteActionButton, narrowSelectionButtons ? 1 : 0);
         Grid.SetColumn(SaveDeleteActionButton, narrowSelectionButtons ? 1 : 3);
 
-        bool narrowBackup = width < 640;
+        bool canBackup = SavesBackupButton.Visibility == Visibility.Visible;
+        bool narrowBackup = width < (canBackup ? 640 : 490);
         SavesBackupActionsGrid.RowSpacing = narrowBackup ? 8 : 0;
+        Grid.SetColumn(SavesRestoreButton, canBackup ? 1 : 0);
         Grid.SetRow(SavesImportButton, narrowBackup ? 1 : 0);
-        Grid.SetColumn(SavesImportButton, narrowBackup ? 0 : 2);
+        Grid.SetColumn(SavesImportButton, narrowBackup ? 0 : canBackup ? 2 : 1);
         Grid.SetRow(SavesImportFolderButton, narrowBackup ? 1 : 0);
-        Grid.SetColumn(SavesImportFolderButton, narrowBackup ? 1 : 3);
+        Grid.SetColumn(SavesImportFolderButton, narrowBackup ? 1 : canBackup ? 3 : 2);
 
         bool narrowDir = width < 480;
-        SavesDirStrip.RowSpacing = narrowDir ? 6 : 0;
+        SavesDirStrip.RowSpacing = narrowDir ? 10 : 0;
+        Grid.SetColumnSpan(SavesStatusCard, narrowDir ? 2 : 1);
         Grid.SetRow(SavesBrowseButton, narrowDir ? 1 : 0);
         Grid.SetColumn(SavesBrowseButton, narrowDir ? 0 : 1);
         Grid.SetColumnSpan(SavesBrowseButton, narrowDir ? 2 : 1);

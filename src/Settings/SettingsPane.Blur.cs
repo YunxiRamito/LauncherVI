@@ -8,6 +8,7 @@ public sealed partial class SettingsPane
 
     private void EnsureHomeBlur()
     {
+        if (_readingSurface is not null) return;
         _homeBlur ??= new LauncherOverlayBlur(HomeBlur, Backdrop, "Settings", PaneSurface);
         _homeBlur.Update(Visibility == Visibility.Visible && HomeBlur.IsLoaded
             && _appearance.MotionEffects == AppearanceMotionEffects.Full && !_highContrast,

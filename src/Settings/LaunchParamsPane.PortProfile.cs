@@ -58,7 +58,7 @@ public sealed partial class LaunchParamsPane
 
     private void SessionChanged()
     {
-        if (_activeProfile is null) return;
+        if (_activeProfile is null || IsPageActive?.Invoke() == false) return;
         if (GameSettingsSession.IsRunning)
         {
             RefreshDependsOnStates();

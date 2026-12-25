@@ -87,6 +87,16 @@ public sealed partial class LauncherRepositoryPicker : UserControl
     }
 
     private bool _updateAvailable;
+    private Brush? _commandFill;
+    private Brush? _commandEdge;
+
+    internal void SetCommandSurface(Brush? fill, Brush? edge)
+    {
+        _commandFill = fill;
+        _commandEdge = edge;
+        PickerButton.Background = fill ?? (Brush)Resources["PickerSurfaceBrush"];
+        PickerButton.BorderBrush = edge ?? (Brush)Resources["PickerLineBrush"];
+    }
 
     internal void ApplyPalette(Microsoft.UI.Xaml.Media.Brush surface, Microsoft.UI.Xaml.Media.Brush line,
         Microsoft.UI.Xaml.Media.Brush text, Microsoft.UI.Xaml.Media.Brush muted,
@@ -114,8 +124,7 @@ public sealed partial class LauncherRepositoryPicker : UserControl
 
         // XAML 里的 {StaticResource} 只在加载时解析一次，换掉资源字典不会重画已经赋值的属性；
         // 这里把画刷直接写到元素上，暗色主题才不会继续显示加载时的默认白底。
-        PickerButton.Background = surface;
-        PickerButton.BorderBrush = line;
+        SetCommandSurface(_commandFill, _commandEdge);
         PickerButton.FocusVisualPrimaryBrush = accent;
         PickerButton.FocusVisualSecondaryBrush = accentSoft;
         TitleText.Foreground = text;

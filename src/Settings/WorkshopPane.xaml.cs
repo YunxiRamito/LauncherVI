@@ -7,13 +7,12 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
 using Windows.UI;
 
 namespace LauncherVI;
 
 /// <summary>
-/// 设置抽屉「创意工坊」独立页面：统一浏览、筛选、下载安装、更新与卸载
+/// 「创意工坊」的发现页：统一浏览、筛选、下载安装、更新与卸载
 /// 启动器插件、游戏 Mod 与主题包（主题包与个性化商店共用 <see cref="LauncherThemePackStore"/>）。
 /// </summary>
 public sealed partial class WorkshopPane : UserControl
@@ -41,12 +40,16 @@ public sealed partial class WorkshopPane : UserControl
     private string? _activeThemeId;
 
     private string _kindFilter = "all";
+    private DispatcherQueueTimer? _searchDelay;
+    internal Button ClearFilterControl => ClearFiltersButton;
+    internal void StopSearchDelay() => _searchDelay?.Stop();
     private string _searchQuery = string.Empty;
     private bool _installedOnly;
     private bool _loading;
     private Task _catalogRefresh = Task.CompletedTask;
     private bool _extensionsUnavailable;
     private bool _themesUnavailable;
+    private bool _inventoryDirty;
     private bool _loadedOnce;
     private int _focusGeneration;
     private string? _highlightedKey;
@@ -80,6 +83,9 @@ public sealed partial class WorkshopPane : UserControl
             LauncherButtonMotion.AttachFade(ShareSaveButton);
             LauncherButtonMotion.AttachFade(PresetTargetText);
             LauncherButtonMotion.AttachFade(InstalledOnlyCheckBox);
+            // Items are replaced as a batch on filter or column changes. Animating
+            // every removal and reinsertion can hide a populated list for several
+            // frames and retains full-size previews from the previous column count.
         }
         // Keep the workshop card grid transition-free so switching tabs/filters never
         // leaves overlapping ghost cards or stalls layout with per-card animation batches.
@@ -203,11 +209,18 @@ public sealed partial class WorkshopPane : UserControl
     internal event Action<Button>? FocusButtonCreated;
     internal event Action<Button>? FocusButtonRemoved;
 
+    // Transfer summaries may also be shown on the Mods page. The catalog
+    // itself should only build rows while its own page is actually in use.
+    private bool IsWorkshopPageActive => Visibility == Visibility.Visible && CanShowSummary?.Invoke() != false;
+
     internal void RefreshLocalStateIfLoaded()
     {
         _ = RecountModUpdatesAsync();
-        if (!_loadedOnce)
+        if (!_loadedOnce || !IsWorkshopPageActive)
+        {
+            _inventoryDirty = true;
             return;
+        }
         ReloadLocalState();
         RenderList();
     }
@@ -298,19 +311,21 @@ public sealed partial class WorkshopPane : UserControl
         ToolTipService.SetToolTip(RefreshButton, RefreshButtonText.Text);
         AutomationProperties.SetName(SubmitWebButton, SubmitWebButtonText.Text);
         UpdateStatusExpandButton();
+        AutomationProperties.SetName(SearchBox, SearchBox.PlaceholderText);
+        ClearFiltersButton.Content = T("workshopClearFilters", "清除筛选");
+        NoMatchesTitle.Text = T("workshopEmpty", "没有匹配的工坊条目。");
         RenderList();
     }
 
     internal void ApplyPalette(Brush card, Brush line, Brush text, Brush muted, Brush accent, Brush accentSoft)
     {
         PaneAdaptivePalette.ApplyBase(Resources, "Workshop", card, line, text, muted, accent, accentSoft);
-        UpdateKindFilterVisuals();
-        RenderList();
     }
 
     internal void ApplyExtendedPalette(Brush surface, Brush onAccentSoft, bool highContrast = false)
     {
         PaneAdaptivePalette.ApplyExtended(Resources, "Workshop", surface, onAccentSoft, highContrast);
+        // Finish the owner's localization + palette pass with a single list rebuild.
         UpdateKindFilterVisuals();
         RenderList();
     }
@@ -326,7 +341,7 @@ public sealed partial class WorkshopPane : UserControl
                  {
                      RefreshButton, SubmitWebButton, StatusExpandButton,
                      FilterAllButton, FilterPluginButton, FilterModButton, FilterThemeButton,
-                     FilterSaveButton, ShareSaveButton, MySavesButton, SaveFilterButton,
+                     FilterSaveButton, ShareSaveButton, MySavesButton, SaveFilterButton, ClearFiltersButton,
                  })
         {
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
@@ -357,6 +372,7 @@ public sealed partial class WorkshopPane : UserControl
     internal Control[] FocusStops()
     {
         var stops = new List<Control> { StatusExpandButton, SearchBox, RefreshButton, PublishAction };
+        if (NoMatches.Visibility == Visibility.Visible) stops.Add(ClearFiltersButton);
         stops.AddRange(CategoryButtons);
         stops.AddRange(SecondaryControls);
         if (_kindFilter == "preset" && PresetEmptyPanel.Visibility == Visibility.Visible)
@@ -372,6 +388,8 @@ public sealed partial class WorkshopPane : UserControl
 
     internal void OnOpened()
     {
+        StopSearchDelay();
+        NoMatches.Visibility = Visibility.Collapsed;
         if (_kindFilter == "preset") { _ = LoadPresetsAsync(); return; }
         if (_kindFilter == "save") { _ = LoadSavesAsync(); return; }
         // Opening the settings rail and selecting the category can run in the
@@ -429,7 +447,8 @@ public sealed partial class WorkshopPane : UserControl
         _kindFilter = next;
         _highlightedKey = null;
         _scrollToHighlighted = false;
-        _searchQuery = SearchBox.Text = "";
+        _searchQuery = "";
+        SearchBox.Text = "";
         WorkshopScrollViewer.ChangeView(null, 0, null, true);
         _installedOnly = false;
         InstalledOnlyCheckBox.IsChecked = false;
@@ -555,6 +574,7 @@ public sealed partial class WorkshopPane : UserControl
 
     private void ApplyInventory(Inventory state)
     {
+        _inventoryDirty = false;
         _installedRecords = state.Records;
         _installedThemeIds = state.ThemeIds;
         _themeRecordMap = state.Themes;
@@ -586,11 +606,14 @@ public sealed partial class WorkshopPane : UserControl
 
     private async Task RefreshCatalogCoreAsync()
     {
+        StopSearchDelay();
+        NoMatches.Visibility = Visibility.Collapsed;
         _loading = true;
         _extensionsUnavailable = true;
         _themesUnavailable = false;
         _catalogNotice = null;
         RefreshButton.IsEnabled = false;
+        CatalogProgress.Visibility = Visibility.Visible;
         StatusText.Text = T("workshopLoading", "正在加载创意工坊目录…");
         try
         {
@@ -641,6 +664,7 @@ public sealed partial class WorkshopPane : UserControl
         finally
         {
             _loading = false;
+            CatalogProgress.Visibility = Visibility.Collapsed;
             if (!_lifetime.IsCancellationRequested && _kindFilter is not ("preset" or "save"))
                 RefreshButton.IsEnabled = true;
         }
@@ -704,7 +728,30 @@ public sealed partial class WorkshopPane : UserControl
             return;
         }
         if (_kindFilter == "save") _saveLimit = 24;
-        RenderList();
+        if (!IsWorkshopPageActive) return;
+        if (_searchQuery.Length == 0)
+        {
+            RenderList();
+            return;
+        }
+        // Each rebuild evaluates local installations and binds preview images.
+        // Coalesce an IME edit or a burst of typing into one UI-thread pass.
+        if (_searchDelay is null)
+        {
+            _searchDelay = DispatcherQueue.CreateTimer();
+            _searchDelay.IsRepeating = false;
+            _searchDelay.Interval = TimeSpan.FromMilliseconds(120);
+            _searchDelay.Tick += (_, _) => RenderList();
+        }
+        _searchDelay.Stop();
+        _searchDelay.Start();
+    }
+
+    private void ClearFilters_Click(object sender, RoutedEventArgs e)
+    {
+        SoundRequested?.Invoke(this, "select");
+        SetKindFilter("all");
+        SearchBox.Focus(FocusState.Programmatic);
     }
 
     private void InstalledOnlyCheckBox_Changed(object sender, RoutedEventArgs e)
@@ -733,6 +780,8 @@ public sealed partial class WorkshopPane : UserControl
     private void UpdateKindFilterVisuals()
     {
         var controlDesign = new CornerRadius(6);
+        CatalogProgress.Visibility = _loading && _kindFilter is not ("save" or "preset")
+            ? Visibility.Visible : Visibility.Collapsed;
         var publish = PublishAction;
         foreach (var button in new[] { SubmitWebButton, ShareSaveButton, PresetPublishButton })
             button.Visibility = button == publish ? Visibility.Visible : Visibility.Collapsed;
@@ -744,6 +793,7 @@ public sealed partial class WorkshopPane : UserControl
         foreach (var btn in CategoryButtons)
         {
             bool active = string.Equals(btn.Tag as string, _kindFilter, StringComparison.OrdinalIgnoreCase);
+            AutomationProperties.SetItemStatus(btn, active ? T("shellActive", "已选中") : "");
             btn.Style = Resources[active ? "WorkshopFilterActiveButtonStyle" : "WorkshopFilterButtonStyle"] as Style;
             LauncherCornerStyle.Apply(btn, Control.CornerRadiusProperty, controlDesign, _rounded);
         }
@@ -933,8 +983,10 @@ public sealed partial class WorkshopPane : UserControl
 
     private void RenderList()
     {
+        StopSearchDelay();
         int generation = ++_cardGeneration;
-        if (_lifetime.IsCancellationRequested || Visibility != Visibility.Visible) return;
+        if (_lifetime.IsCancellationRequested || !IsWorkshopPageActive) return;
+        NoMatches.Visibility = Visibility.Collapsed;
         ClearDynamicButtons();
         _presetLikeButtons.Clear();
         _picks.Clear();
@@ -953,6 +1005,8 @@ public sealed partial class WorkshopPane : UserControl
             RenderSaves();
             return;
         }
+        // A catalog or transfer may have finished while a different tab was visible.
+        if (_inventoryDirty) ReloadLocalState();
         var builtIns = BuiltInPluginIds();
         string q = _searchQuery.Trim();
         var states = new Dictionary<WorkshopItem, (WorkshopInstallState State, WorkshopModInstallSummary? Summary)>(ReferenceEqualityComparer.Instance);
@@ -977,11 +1031,11 @@ public sealed partial class WorkshopPane : UserControl
             states[item] = (state, summary);
             return true;
         })
-        .OrderByDescending(i => string.Equals(ItemKey(i.Kind, i.Id), _highlightedKey, StringComparison.OrdinalIgnoreCase))
-        .ThenBy(i => i.Kind switch { "mod" => 0, "theme" => 1, _ => 2 })
-        .ThenByDescending(i => i.Featured)
-        .ThenByDescending(i => i.Downloads)
-        .ThenBy(i => i.LocalizedTitle(_language), StringComparer.OrdinalIgnoreCase)
+        .OrderByDescending(row => string.Equals(ItemKey(row.Kind, row.Id), _highlightedKey, StringComparison.OrdinalIgnoreCase))
+        .ThenBy(row => row.Kind switch { "mod" => 0, "theme" => 1, _ => 2 })
+        .ThenByDescending(row => row.Featured)
+        .ThenByDescending(row => row.Downloads)
+        .ThenBy(row => row.LocalizedTitle(_language), StringComparer.OrdinalIgnoreCase)
         .ToList();
 
         string? notice = _catalogNotice;
@@ -990,6 +1044,9 @@ public sealed partial class WorkshopPane : UserControl
             string themeNotice = T("workshopThemesLoadFailed", "无法加载在线主题目录，请稍后刷新重试。");
             notice = string.IsNullOrEmpty(notice) ? themeNotice : notice + Environment.NewLine + themeNotice;
         }
+        bool canReset = filtered.Count == 0 && !_loading && _items.Count != 0 &&
+            (_installedOnly || q.Length != 0 || _kindFilter != "all");
+        NoMatches.Visibility = canReset ? Visibility.Visible : Visibility.Collapsed;
         if (_themeReadFailed)
             StatusText.Text = T("themePackInvalidInstalled", "已安装主题包无法读取，请重新安装或移除损坏的主题包。")
                 + (string.IsNullOrEmpty(notice) ? "" : Environment.NewLine + notice);
@@ -997,7 +1054,7 @@ public sealed partial class WorkshopPane : UserControl
             StatusText.Text = notice;
         else if (_loading)
             StatusText.Text = T("workshopLoading", "正在加载创意工坊目录…");
-        else if (filtered.Count == 0)
+        else if (filtered.Count == 0 && !canReset)
             StatusText.Text = T("workshopEmpty", "没有匹配的工坊条目。");
         else
             StatusText.Text = string.Format(CultureInfo.CurrentCulture, T("workshopCount", "共 {0} 项工坊内容"), filtered.Count);

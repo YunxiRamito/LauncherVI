@@ -48,6 +48,7 @@ public sealed partial class LauncherRepositoryPane
         if (hint.IsCancellationRequested || !IsLoaded || !_showSaves || path != _currentSavesDir)
             return;
         SavesStatusCard.Visibility = Visibility.Collapsed;
+        SavesDirInfoGrid.Visibility = Visibility.Visible;
         SavesEmptyCard.Visibility = Visibility.Visible;
         SavesEmptyTitle.Text = Get("savesFolderWrongLevel");
         SavesEmptyBody.Text = roots.Count switch

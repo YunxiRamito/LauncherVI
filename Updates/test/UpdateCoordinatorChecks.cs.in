@@ -1,0 +1,255 @@
+using LauncherVI.Updates;
+using System.Diagnostics;
+using System.Net;
+
+// Compile the production coordinator with headless view and I/O boundaries.
+// Checks still go through UpdateFeedClient and a real in-memory signed manifest.
+namespace LauncherVI.Engine { }
+namespace LauncherVI
+{
+    public sealed partial class MainWindow
+    {
+        private readonly CancellationTokenSource _lifetime = new();
+        private readonly object _updateFeed = new();
+        private readonly Func<UpdateFeedClient> _create;
+        private CancellationTokenSource? _updateAction;
+        private bool _closed, _exitRequested, _loadingStagedUpdate, _backgroundDownloadActive, _updateHandoffInProgress;
+        private bool _updateBlockedByRollback, _availableUpdateNotesFailed, _resumeSilentUpdate;
+        private bool GameOrLaunchActive { get; set; }
+        private UpdateRelease? _availableUpdate;
+        private VerifiedUpdatePackage? _verifiedUpdatePackage;
+        private object? _preparingUpdate, _preparedUpdate;
+        private string? _availableUpdateNotes, _activeUpdateSourceLabel;
+        private IReadOnlyList<UpdateFeedProbeResult> _lastUpdateProbeResults = [];
+        private UpdateUiSnapshot _lastUpdateSnapshot = new(UpdateUiActivity.Idle);
+        private readonly TaskCompletionSource<UpdateNotesResult> _notes = new();
+        private int _downloads, _preparations;
+
+        private MainWindow(Func<UpdateFeedClient> create)
+        {
+            _create = create;
+            _closed = _exitRequested = _loadingStagedUpdate = _backgroundDownloadActive = _updateHandoffInProgress = false;
+            _preparingUpdate = _preparedUpdate = null;
+        }
+
+        private sealed class OnlineOperation : IDisposable
+        {
+            public OnlineOperation(string feature, CancellationToken token) { }
+            public void Complete(bool ok) { }
+            public void Dispose() { }
+        }
+        private static class OnlineFeature { public const string Updates = "updates"; }
+        private static class LauncherOnlineStatus { public static bool ManualOffline { get; set; } }
+        private static class LauncherLog { public static void Write(string category, string message) { } }
+        private static class LauncherBuildInfo { public const string Version = "1.0.8.1"; }
+        private sealed class UpdateSettings
+        {
+            public const string ModeSilent = "silent", ModeManual = "manual";
+            public bool AutoProbeSource = false;
+            public string PreferredSource = "", SkippedTag = "", Mode = ModeSilent;
+        }
+        private sealed class SettingsStub { public UpdateSettings Updates { get; } = new(); }
+        private sealed class RuntimeStub { public SettingsStub Settings { get; } = new(); }
+        private readonly RuntimeStub LauncherRuntime = new();
+        private string EffectiveUpdateMode() => LauncherRuntime.Settings.Updates.Mode;
+        private UpdateFeedClient CreateUpdateOperationClient() => _create();
+        private static void LogUpdateProbeRanking(IReadOnlyList<UpdateFeedProbeResult> results, Uri? uri) { }
+        private record UpdateNotesResult(string? Notes, bool Failed);
+        private Task<UpdateNotesResult> FetchUpdateNotesAsync(string version, Uri feed, CancellationToken ct) => _notes.Task;
+        private static void ShowLauncherNotice(string id, string category, string message) { }
+        private sealed class Text { public string Get(string key) => key; }
+        private readonly Text _text = new();
+        private sealed class PreferencesStub
+        {
+            internal string? Hint { get; private set; }
+            internal void ShowLauncherCheckHint(string hint) => Hint = hint;
+        }
+        private readonly PreferencesStub PreferencesPane = new();
+        private void PublishUpdateState(UpdateUiSnapshot snapshot) => _lastUpdateSnapshot = snapshot;
+        private void ClearStagedUpdate() => _verifiedUpdatePackage = null;
+        private Task<bool> LoadStagedUpdateOnStartupAsync()
+        {
+            Check(_loadingStagedUpdate, "restoration must own the startup gate");
+            if (_verifiedUpdatePackage is not { } existing) return Task.FromResult(false);
+            _availableUpdate = existing.Release;
+            PublishUpdateState(new(UpdateUiActivity.Available, existing.Release.Version, CanInstall: true));
+            return Task.FromResult(true);
+        }
+        private Task StartBackgroundDownloadAsync(UpdateRelease release)
+        {
+            Check(_updateAction is null && ReferenceEquals(release, _availableUpdate), "discovery retained the action lock");
+            _downloads++;
+            return Task.CompletedTask;
+        }
+        private Task PrepareSilentUpdateAsync(VerifiedUpdatePackage package)
+        {
+            Check(_updateAction is null && package.Matches(_availableUpdate!), "prepared a mismatched package");
+            _preparations++;
+            return Task.CompletedTask;
+        }
+        private static void Check(bool condition, string message)
+        {
+            if (!condition) throw new InvalidOperationException("Update coordinator: " + message);
+        }
+
+        private static async Task CheckStartupRefreshAsync(VerifiedUpdatePackage staged, string key, Uri[] feeds,
+            byte[] newer)
+        {
+            int calls = 0;
+            bool fail = false;
+            MainWindow Start(string mode)
+            {
+                calls = 0;
+                var window = new MainWindow(() => new UpdateFeedClient(new FakeHandler
+                {
+                    Reply = _ =>
+                    {
+                        calls++;
+                        if (fail) throw new HttpRequestException("fixture offline");
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(newer) };
+                    }
+                }, key, "stable", feeds)) { _verifiedUpdatePackage = staged };
+                window.LauncherRuntime.Settings.Updates.Mode = mode;
+                return window;
+            }
+
+            var offline = Start("manual");
+            LauncherOnlineStatus.ManualOffline = true;
+            try
+            {
+                await offline.CheckForUpdatesAsync(true);
+                Check(calls == 0 && offline.PreferencesPane.Hint == "updateCheckOfflineHint" && offline._updateAction is null,
+                    "manual offline check must show a hint without opening a feed");
+            }
+            finally { LauncherOnlineStatus.ManualOffline = false; }
+
+            var prompt = Start("prompt");
+            await prompt.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            Check(calls == 1 && prompt._availableUpdate?.Version == "1.2.0.0" && prompt._downloads == 0,
+                "a staged package pinned prompt mode to an old version");
+            var manual = Start("manual");
+            await manual.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            Check(calls == 0 && manual._availableUpdate == staged.Release && manual._preparations == 0,
+                "manual startup must restore the cache offline without arming it");
+            var paused = Start("prompt");
+            paused.GameOrLaunchActive = true;
+            var resume = paused.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            Check(calls == 0 && !resume.IsCompleted && paused._resumeSilentUpdate, "game did not defer the startup check");
+            paused.GameOrLaunchActive = false;
+            paused.ResumeSilentUpdate();
+            await resume.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(calls == 1 && paused._downloads == 0 && !paused._resumeSilentUpdate, "idle check did not resume once");
+
+            foreach (bool success in new[] { true, false })
+            {
+                var busy = Start("silent");
+                busy._preparingUpdate = new object();
+                var waiting = busy.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+                Check(calls == 0 && !waiting.IsCompleted, "feed raced the staged handoff");
+                busy._preparingUpdate = null;
+                if (success) busy._preparedUpdate = new object();
+                busy._startupCheckIdle!.TrySetResult();
+                await waiting.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(success ? calls == 0 && busy.ReadyForExit(staged.Release)
+                    : calls == 1 && busy._availableUpdate?.Version == "1.2.0.0" && busy._downloads == 1,
+                    "preserve an armed package, but supersede one that could not be prepared");
+            }
+
+            fail = true;
+            var failed = Start("prompt");
+            await failed.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            Check(calls > 0 && failed._verifiedUpdatePackage == staged && failed._availableUpdate == staged.Release
+                && failed._lastUpdateSnapshot is { Activity: UpdateUiActivity.Available, CanInstall: true },
+                "network failure removed the cached fallback");
+            var cancelled = Start("silent");
+            cancelled.GameOrLaunchActive = true;
+            var pending = cancelled.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            cancelled._lifetime.Cancel();
+            await pending.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(calls == 0 && cancelled._startupCheckIdle is null, "shutdown leaked the pending check");
+            Console.WriteLine("PASS: staged startup refresh, manual, deferred game, handoff priority, offline fallback and shutdown");
+        }
+
+        internal static async Task CheckSilentUpdateAsync(string root, string publicKey, Uri[] feeds,
+            Func<byte[], string, string, byte[]> sign)
+        {
+            byte[] contents = [10, 20, 30];
+            const string version = "1.1.0.0";
+            byte[] manifest = sign(contents, version, "stable");
+            MainWindow window = new(() => new UpdateFeedClient(new FakeHandler
+            {
+                Reply = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifest) }
+            }, publicKey, "stable", feeds));
+            var settings = window.LauncherRuntime.Settings.Updates;
+            await window.CheckForUpdatesAsync(false).WaitAsync(TimeSpan.FromSeconds(5));
+            Check(window._downloads == 1 && !window._notes.Task.IsCompleted, "first check blocked on notes or missed download");
+            var first = window._availableUpdate!;
+            string source = Path.Combine(root, "coordinator-source.zip");
+            File.WriteAllBytes(source, contents);
+            await CheckStartupRefreshAsync(new(first, source), publicKey, feeds, sign([5, 8, 2], "1.2.0.0", "stable"));
+            window._verifiedUpdatePackage = new(first, source);
+            await window.CheckForUpdatesAsync(false);
+            Check(window._lastUpdateSnapshot.Activity == UpdateUiActivity.ReadyToInstall && window._preparations == 1
+                && window._downloads == 1, "checked package must be reused");
+            manifest = sign([9, 8, 7], version, "stable");
+            await window.CheckForUpdatesAsync(false);
+            Check(window._verifiedUpdatePackage is null && window._downloads == 2, "same version with new digest reused old path");
+            settings.SkippedTag = version;
+            await window.CheckForUpdatesAsync(false);
+            settings.SkippedTag = "";
+            settings.Mode = "prompt";
+            await window.CheckForUpdatesAsync(false);
+            settings.Mode = "manual";
+            window._preparedUpdate = new object();
+            window._verifiedUpdatePackage = new(first, source);
+            Check(!window.ReadyForExit(first), "manual mode must not arm an already prepared package");
+            var beforeManual = window._availableUpdate;
+            await window.CheckForUpdatesAsync(false);
+            Check(ReferenceEquals(beforeManual, window._availableUpdate), "manual mode allowed a background feed check");
+            window._preparedUpdate = null;
+            await window.CheckForUpdatesAsync(true);
+            Check(window._downloads == 2, "skipped, prompt or manual checks started a download");
+            settings.Mode = "silent";
+            window.GameOrLaunchActive = true;
+            await window.CheckForUpdatesAsync(false);
+            Check(window._downloads == 2 && window._resumeSilentUpdate, "game did not defer download");
+            window.GameOrLaunchActive = false;
+            window.ResumeSilentUpdate();
+            Check(window._downloads == 3 && !window._resumeSilentUpdate, "deferred download did not resume");
+            manifest = sign(contents, "1.0.8.1", "stable");
+            await window.CheckForUpdatesAsync(false);
+            window._notes.SetResult(new("stale notes", false));
+            Check(window._lastUpdateSnapshot.Activity == UpdateUiActivity.UpToDate && window._availableUpdateNotes is null
+                && !window._availableUpdateNotesFailed, "stale notes replaced current state");
+            window._lifetime.Dispose();
+            Console.WriteLine("PASS: verified discovery, asynchronous notes, package identity, modes, skip and game deferral");
+
+            string copied = Path.Combine(root, "coordinator-copy.zip");
+            await UpdateHelperLauncher.CopyFileAsync(source, copied, first, default);
+            Check(File.ReadAllBytes(copied).SequenceEqual(contents), "copied package differs");
+            File.WriteAllBytes(source, [5, 6, 7]);
+            try
+            {
+                await UpdateHelperLauncher.CopyFileAsync(source, Path.Combine(root, "changed.zip"), first, default);
+                throw new InvalidOperationException("changed same-length package accepted");
+            }
+            catch (UpdatePackageChangedException) { }
+
+            string runtime = UpdateHelperStaging.GetRuntimeRoot(Path.Combine(root, "inert-handoff", "app"));
+            string helper = UpdateHelperStaging.CreateUniqueDirectory(Path.Combine(runtime, "staging"), "helper-");
+            string transaction = UpdateHelperStaging.CreateUniqueDirectory(Path.Combine(runtime, "transactions"), "tx-");
+            var start = new ProcessStartInfo(Path.Combine(helper, "not-a-process.exe")) { WorkingDirectory = helper };
+            using var inert = new UpdateHelperLauncher.PreparedUpdate(start, transaction,
+                UpdateHelperStaging.CreateActiveLockFile(helper), UpdateHelperStaging.CreateActiveLockFile(transaction));
+            inert.Dispose();
+            inert.Dispose();
+            bool prevented = false;
+            try { using var unused = inert.Start(); }
+            catch (InvalidOperationException) { prevented = true; }
+            Check(prevented, "disposed handoff may not start the helper");
+            Check(SpinWait.SpinUntil(() => !Directory.Exists(helper) && !Directory.Exists(transaction), 5000),
+                "abandoned helper and transaction were not reclaimed");
+            Console.WriteLine("PASS: copy-time digest rejection and single-use cancelled handoff");
+        }
+    }
+}

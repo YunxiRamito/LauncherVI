@@ -103,7 +103,7 @@ var stops = new GameSettingsSession.StopRequests();
 Check(stops.ActionFor(first, 100) == GameSettingsSession.StopAction.Close, "request a normal exit first");
 stops.Record(first, sent: true, 100);
 Check(stops.RemainingGraceMs(first, 100) == 2000 && stops.RemainingGraceMs(first, 1600) == 500
-    && stops.RemainingGraceMs(first, 2101) == 0, "tray exit shares the first stop deadline");
+    && stops.RemainingGraceMs(first, 2101) == 0, "explicit stop keeps the first close deadline");
 Check(stops.ActionFor(first, 101) == GameSettingsSession.StopAction.Wait
     && stops.ActionFor(first, 2099) == GameSettingsSession.StopAction.Wait, "guard against a double click");
 Check(stops.ActionFor(first, 2100) == GameSettingsSession.StopAction.Force, "force after grace period");
@@ -124,15 +124,31 @@ var initial = new GameSettingsSession.Run("test");
 var retry = new GameSettingsSession.Run("retry", recovery: true);
 int events = 0;
 GameSettingsSession.Changed += () => events++;
+var exitRequest = new GameSettingsSession.DeferredExit();
+Check(!exitRequest.Request(), "immediate launcher exit without a game");
 initial.Started(first);
+Check(exitRequest.Request() && !exitRequest.TryComplete(), "hold launcher exit while a game is tracked");
+Check(stops.ActionFor(first, 9999) == GameSettingsSession.StopAction.Close, "launcher exit did not request a stop");
+exitRequest.Cancel();
+
 Check(GameSettingsSession.IsRunning && !GameSettingsSession.SafeMode && GameSettingsSession.Overrides.Count == 3,
     "graphics allowlist");
 Check(initial.ConfirmSafeMode() && !initial.ConfirmSafeMode() && GameSettingsSession.SafeMode, "idempotent banner");
 retry.Started(second);
 GameSettingsSession.Ended(first);
+Check(!exitRequest.TryComplete(), "older game exit cannot end launcher while retry runs");
+Check(exitRequest.Request() && !exitRequest.TryComplete(), "no closeable window still waits for game exit");
 Check(GameSettingsSession.Recovery && !GameSettingsSession.SafeMode && GameSettingsSession.Repo == "retry"
     && GameSettingsSession.Overrides["LARP_FRAME_GENERATION"] == "off", "late previous exit");
 GameSettingsSession.Ended(second);
+Check(exitRequest.TryComplete() && !exitRequest.TryComplete(), "one launcher exit after last game ends");
 Check(!retry.ConfirmSafeMode() && !GameSettingsSession.IsRunning && !GameSettingsSession.Recovery
     && GameSettingsSession.Overrides.Count == 0 && GameSettingsSession.Repo == "" && events == 4, "exit cleanup");
+new GameSettingsSession.Run("reopen").Started(first);
+stops.Record(first, sent: true, 0);
+Check(exitRequest.Request() && !exitRequest.TryComplete() &&
+    stops.ActionFor(first, 5000) == GameSettingsSession.StopAction.Force, "stop expiry alone cannot complete launcher exit");
+exitRequest.Cancel();
+GameSettingsSession.Ended(first);
+Check(!exitRequest.TryComplete(), "reopening launcher cancels deferred exit");
 Console.WriteLine($"{checks} game session checks passed");

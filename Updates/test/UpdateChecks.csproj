@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../trust.alpha.json" LogicalName="LauncherVI.Updates.Trust.json" />
+    <Compile Include="../../src/MainWindow/MainWindow.UpdateCoordinator.cs;UpdateCoordinatorChecks.cs.in" />
     <Compile Include="../UpdateHelper/UpdateParentProcess.cs" />
     <Compile Include="../UpdateHelperLauncher.cs" />
     <Compile Include="../UpdateRuntimeIdentity.cs" />

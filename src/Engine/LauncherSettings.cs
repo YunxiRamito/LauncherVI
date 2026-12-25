@@ -333,10 +333,21 @@ internal sealed class UpdateSettings
         _ => ModeSilent,
     };
 
-    // Older configurations can disable automatic checks before a mode was saved.
-    internal string EffectiveMode() =>
-        !AutoCheck && string.Equals(Mode, ModeSilent, StringComparison.OrdinalIgnoreCase)
-            ? ModeManual : NormalizeMode(Mode);
+    // Old builds shared AutoCheck between repository polling and the launcher.
+    // Capture the old effective preference once, before allowing either control to change.
+    public bool IndependentMode { get; set; }
+
+    internal string EffectiveMode()
+    {
+        string mode = NormalizeMode(Mode);
+        return !IndependentMode && !AutoCheck && mode == ModeSilent ? ModeManual : mode;
+    }
+
+    internal void NormalizeModePreference()
+    {
+        Mode = EffectiveMode();
+        IndependentMode = true;
+    }
 
     public bool AutoCheck { get; set; } = true;
     public int IntervalMinutes { get; set; } = 60;
@@ -1277,6 +1288,7 @@ internal sealed class LauncherSettings
         }
 
         Updates ??= new UpdateSettings();
+        Updates.NormalizeModePreference();
         Updates.IntervalMinutes = Math.Clamp(Updates.IntervalMinutes, 5, 1440);
         Updates.LastCheckAt = Clean(Updates.LastCheckAt);
         Updates.SkippedTag = Clean(Updates.SkippedTag);
@@ -1407,12 +1419,13 @@ internal static class LauncherSettingsStore
                     // 于是「只迁一次」实际是「每次启动都重跑」——v3 那次会清 Compiled 标记，
                     // 只要中间任何一次 Save 失败，用户就永久回到「每次启动重新编译着色器」。
                     int defaultsVersionBefore = parsed.Precompile?.DefaultsVersion ?? 0;
+                    bool migrateUpdateMode = parsed.Updates is { IndependentMode: false };
                     var settings = parsed.Normalize();
-                    if (persistMigration && settings.Precompile.DefaultsVersion != defaultsVersionBefore
+                    if (persistMigration && (settings.Precompile.DefaultsVersion != defaultsVersionBefore || migrateUpdateMode)
                         && LauncherSettingsStore.Save(settings))
                     {
                         LauncherLog.Write("settings",
-                            $"设置迁移已落盘（预编译默认值版本 {defaultsVersionBefore} → {settings.Precompile.DefaultsVersion}）");
+                            $"设置迁移已落盘（预编译默认值版本 {defaultsVersionBefore} → {settings.Precompile.DefaultsVersion}，更新方式分离={migrateUpdateMode}）");
                     }
                     // 旧布局按版本分的缓存留在 <数据目录>\ports\<端口>\<版本>\home\cache 里白占地方。
                     // 这里只在日志里报一句"发现可清理的 N 份 / X"（后台线程量大小），绝不自动删：

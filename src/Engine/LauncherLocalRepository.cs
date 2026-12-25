@@ -346,6 +346,15 @@ internal static class LauncherLocalRepository
 
     private static readonly Regex EnvVarNamePattern = new(@"^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.Compiled);
 
+    // Standalone LMB 0.7 ships the tuning table instead of shader-replace.
+    // Recognize its CLI only for custom launches, without opting into driver
+    // profile changes, precompilation or automatic recovery for full packages.
+    internal static bool IsStandaloneLmb(string path) =>
+        string.Equals(Path.GetFileName(path), "larp.exe", StringComparison.OrdinalIgnoreCase)
+        && Path.GetDirectoryName(path) is { Length: > 0 } bin
+        && File.Exists(Path.Combine(bin, "shader_tune_table.json"))
+        && !LauncherLarpLaunch.IsPackage(path);
+
     internal static (string[] Arguments, Dictionary<string, string> Environment) BuildEffectiveLaunch(
         string path,
         IEnumerable<string> arguments,
@@ -356,6 +365,9 @@ internal static class LauncherLocalRepository
     {
         string installDir = Path.GetDirectoryName(path) ?? string.Empty;
         var finalArgs = ExpandArguments(arguments, installDir, gameDir, gameExe).ToList();
+        // One argv element per argument, even when the selected path contains spaces.
+        if (finalArgs.Count == 0 && IsStandaloneLmb(path) && File.Exists(gameExe))
+            finalArgs.AddRange(["run", gameExe, "--execute"]);
         var finalEnv = NormalizeEnvironment(environment);
         if (passThrough is null)
             return (finalArgs.ToArray(), finalEnv);

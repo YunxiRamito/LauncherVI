@@ -33,6 +33,7 @@ public sealed partial class LaunchParamsPane : UserControl
 
     private Func<string, string> _loc = key => key;
     private bool _loading = true;
+    internal Func<bool>? IsPageActive { get; set; }
     private bool _rounded = true;
     private LauncherText? _text;
     private RepositoryCatalog? _optionCatalog;
@@ -73,7 +74,7 @@ public sealed partial class LaunchParamsPane : UserControl
             LauncherButtonMotion.AttachFade(ProfileShareText);
             LauncherButtonMotion.AttachFade(ProfileQuickText);
         }
-        Loaded += (_, _) => { GameSettingsSession.Changed += SessionChanged; Refresh(); };
+        Loaded += (_, _) => GameSettingsSession.Changed += SessionChanged;
         Unloaded += (_, _) =>
         {
             FlushPendingTextEdits();
@@ -245,11 +246,11 @@ public sealed partial class LaunchParamsPane : UserControl
         ProfileExtrasToggleButton.CornerRadius = navPill;
         ProfileExtrasCountBadge.CornerRadius = pill;
 
-        RepositoryOptionsCard.CornerRadius = card;
-        PictureCard.CornerRadius = card;
-        ExtraSetsCard.CornerRadius = card;
-        ExtraArgsCard.CornerRadius = card;
-        PreviewCard.CornerRadius = card;
+        RepositoryOptionsCard.CornerRadius = new CornerRadius(0);
+        PictureCard.CornerRadius = new CornerRadius(0);
+        ExtraSetsCard.CornerRadius = new CornerRadius(0);
+        ExtraArgsCard.CornerRadius = new CornerRadius(0);
+        PreviewCard.CornerRadius = new CornerRadius(0);
 
         ApplyPortProfileCornerRadius();
         LauncherCornerStyle.Sweep(PaneBody, _rounded);
@@ -277,9 +278,9 @@ public sealed partial class LaunchParamsPane : UserControl
 
     internal void Refresh()
     {
-        // The settings host localizes and loads every category. It calls Refresh
-        // again after making this category visible, with the current selection.
-        if (Visibility != Visibility.Visible) return;
+        // A collapsed parent can leave the last selected tab Visible. SettingsPane
+        // explicitly refreshes after activation, including when re-opening that tab.
+        if (Visibility != Visibility.Visible || IsPageActive?.Invoke() == false) return;
         FlushPendingTextEdits();
         UpdateRepositoryOptionsState();
         var settings = LauncherRuntime.Settings;
@@ -694,6 +695,7 @@ public sealed partial class LaunchParamsPane : UserControl
 
     internal void UpdatePreview()
     {
+        if (IsPageActive?.Invoke() == false) return;
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
         if (repo == LauncherLocalRepository.Id)

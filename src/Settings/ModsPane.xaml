@@ -6,6 +6,7 @@
     <UserControl.Resources>
         <!-- 颜色由 ApplyPalette / ApplyExtendedPalette 原地写入，以自适应深浅主题与主题色。 -->
         <SolidColorBrush x:Key="ModsCardBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="ModsCommandBrush" Color="Transparent" />
         <SolidColorBrush x:Key="ModsSurfaceBrush" Color="Transparent" />
         <SolidColorBrush x:Key="ModsLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="ModsTextBrush" Color="Transparent" />
@@ -21,15 +22,15 @@
         <SolidColorBrush x:Key="ModsAccentPressedBrush" Color="Transparent" />
 
         <Style x:Key="ModsSecondaryButtonStyle" TargetType="Button">
-            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="MinHeight" Value="34" />
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="Padding" Value="12,5" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="10" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Background" Value="{StaticResource ModsSurfaceBrush}" />
+            <Setter Property="Background" Value="{StaticResource ModsCommandBrush}" />
             <Setter Property="BorderBrush" Value="{StaticResource ModsLineBrush}" />
             <Setter Property="Foreground" Value="{StaticResource ModsTextBrush}" />
-            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource ModsAccentBrush}" />
@@ -95,15 +96,15 @@
         </Style>
 
         <Style x:Key="ModsAccentButtonStyle" TargetType="Button">
-            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="MinHeight" Value="34" />
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="Padding" Value="12,5" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="10" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Background" Value="{StaticResource ModsAccentSoftBrush}" />
             <Setter Property="BorderBrush" Value="{StaticResource ModsLineBrush}" />
             <Setter Property="Foreground" Value="{StaticResource ModsOnAccentSoftBrush}" />
-            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -171,12 +172,10 @@
                   Padding="0,0,18,0">
         <StackPanel Spacing="6" Padding="3,4,12,18">
             <Border x:Name="HeaderCard"
-                    Background="{StaticResource ModsCardBrush}"
                     BorderBrush="{StaticResource ModsLineBrush}"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Padding="10,8">
-                <StackPanel Spacing="6">
+                    BorderThickness="0,0,0,1"
+                    Padding="0,4,0,14">
+                <StackPanel Spacing="10">
                     <TextBlock x:Name="SafeModeNote" Foreground="{StaticResource ModsAccentBrush}" TextWrapping="Wrap"
                                Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ModsSafeMode" />
                     <Grid x:Name="ScopeBar" ColumnSpacing="6" SizeChanged="ScopeBar_SizeChanged">
@@ -188,9 +187,10 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
-                        <Grid x:Name="ScopeChoice" ColumnSpacing="6" Grid.ColumnSpan="2">
+                        <Grid x:Name="ScopeChoice" ColumnSpacing="6" Grid.ColumnSpan="2" VerticalAlignment="Center">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <local:LauncherComboBox x:Name="FolderComboBox"
@@ -198,40 +198,52 @@
                                       SelectionChanged="FolderComboBox_SelectionChanged"
                                       AutomationProperties.AutomationId="ModsFolderComboBox" />
                             <Button x:Name="OpenFolderButton"
-                                    Grid.Column="1"
+                                    Grid.Column="1" MinWidth="36" Padding="10,5"
                                     Style="{StaticResource ModsSecondaryButtonStyle}"
                                     Click="OpenFolderButton_Click"
                                     AutomationProperties.AutomationId="ModsOpenFolderButton">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE838;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
-                                    <TextBlock x:Name="OpenFolderButtonText" Text="打开 mods 文件夹" FontSize="12" />
+                                    <FontIcon Glyph="&#xE838;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
+                                    <TextBlock x:Name="OpenFolderButtonText" Text="打开 mods 文件夹" FontSize="13" />
                                 </StackPanel>
                             </Button>
-                        </Grid>
-                        <local:LauncherRankBadgeWrapPanel x:Name="ScopeCommands" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,6,0,0">
-                            <Button x:Name="ImportLocalButton"
+                            <Button x:Name="RefreshButton" Grid.Column="2"
                                     Style="{StaticResource ModsSecondaryButtonStyle}"
+                                    MinWidth="36" Padding="10,5"
+                                    Click="RefreshButton_Click"
+                                    AutomationProperties.AutomationId="ModsRefreshButton">
+                                <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />
+                            </Button>
+                        </Grid>
+                        <StackPanel x:Name="ScopeCommands" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0">
+                            <StackPanel x:Name="EmptyLibrary" MaxWidth="440" Margin="0,0,0,20" Spacing="7"
+                                        Visibility="Collapsed" AutomationProperties.LiveSetting="Polite">
+                                <FontIcon Glyph="&#xE7B8;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                          FontSize="36" Margin="0,0,0,9" Foreground="{StaticResource ModsAccentBrush}"
+                                          AutomationProperties.AccessibilityView="Raw" />
+                                <TextBlock x:Name="EmptyHeading" FontSize="18" FontWeight="SemiBold" TextAlignment="Center"
+                                           TextWrapping="Wrap" Foreground="{StaticResource ModsTextBrush}" />
+                                <TextBlock x:Name="EmptyHint" FontSize="14" TextAlignment="Center"
+                                           TextWrapping="Wrap" Foreground="{StaticResource ModsMutedBrush}" />
+                            </StackPanel>
+                            <local:LauncherRankBadgeWrapPanel x:Name="AddCommands">
+                            <Button x:Name="ImportLocalButton"
+                                    Style="{StaticResource ModsAccentButtonStyle}"
                                     Click="ImportLocalButton_Click"
                                     AutomationProperties.AutomationId="ModsImportLocalButton">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <FontIcon Glyph="&#xE8E5;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
-                                    <TextBlock x:Name="ImportLocalButtonText" Text="导入本地 Mod" FontSize="12" />
+                                    <TextBlock x:Name="ImportLocalButtonText" Text="导入本地 Mod" FontSize="13" />
                                 </StackPanel>
                             </Button>
                             <Button x:Name="OpenWorkshopButton"
                                     Style="{StaticResource ModsSecondaryButtonStyle}"
                                     Click="OpenWorkshopButton_Click"
                                     AutomationProperties.AutomationId="ModsOpenWorkshopButton">
-                                <TextBlock x:Name="OpenWorkshopButtonText" Text="前往创意工坊" FontSize="12" />
+                                <TextBlock x:Name="OpenWorkshopButtonText" Text="前往创意工坊" FontSize="13" />
                             </Button>
-                            <Button x:Name="RefreshButton"
-                                    Style="{StaticResource ModsSecondaryButtonStyle}"
-                                    Padding="10,5"
-                                    Click="RefreshButton_Click"
-                                    AutomationProperties.AutomationId="ModsRefreshButton">
-                                <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
-                            </Button>
-                        </local:LauncherRankBadgeWrapPanel>
+                            </local:LauncherRankBadgeWrapPanel>
+                        </StackPanel>
                     </Grid>
                     <Grid x:Name="UpdateBar" ColumnSpacing="8" SizeChanged="UpdateBar_SizeChanged">
                         <Grid.RowDefinitions>
@@ -256,7 +268,7 @@
                                     Click="UpdateScope_Click" AutomationProperties.AutomationId="ModsUpdateScope" />
                         </Grid>
                     </Grid>
-                    <Grid ColumnSpacing="8">
+                    <Grid x:Name="FilterBar" ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
@@ -284,6 +296,8 @@
                 </StackPanel>
             </Border>
             <Border x:Name="ModTransferHost" Visibility="Collapsed" />
+            <TextBlock x:Name="NoMatches" Visibility="Collapsed" Margin="0,16,0,10" TextWrapping="Wrap" FontSize="14"
+                       AutomationProperties.LiveSetting="Polite" Foreground="{StaticResource ModsMutedBrush}" />
             <local:LauncherRankBadgeWrapPanel x:Name="IssueSummary" Visibility="Collapsed">
                 <TextBlock x:Name="IssueLabel" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource ModsAccentBrush}" />
                 <Button x:Name="RepairMissing" Style="{StaticResource ModsSecondaryButtonStyle}" Click="RepairMissing_Click"

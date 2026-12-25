@@ -340,7 +340,92 @@ async Task TestSaveBackupsAsync()
           Directory.GetFiles(dir, "*before-restore.zip").Length == 1, "restore protects both the selected and safety backups");
     Check(File.Exists(profile) && File.Exists(broken) && !Directory.GetFiles(dir, "*.tmp").Any(),
         "rotation preserves unrelated archives and temporary files are cleaned up");
+    string ordered = Path.Combine(root, "backup-slot-order");
+    var ordering = new LauncherSettings();
+    ordering.Saves.BackupDir = Path.Combine(root, "backup-slot-history");
+    string older = SaveFixture(ordered, "SARC0001~1111111111111111", "first");
+    string newer = SaveFixture(ordered, "SARC0002~2222222222222222", "second");
+    var now = DateTime.UtcNow;
+    File.SetLastWriteTimeUtc(older, now.AddMinutes(-4));
+    File.SetLastWriteTimeUtc(newer, now.AddMinutes(-2));
+    var baseline = LauncherSaves.Backup(ordering, ordered, automatic: true);
+    File.SetLastWriteTimeUtc(older, now.AddMinutes(-3));
+    var sameOrder = LauncherSaves.Backup(ordering, ordered, automatic: true);
+    Check(baseline.Ok && sameOrder.Ok && baseline.File == sameOrder.File,
+        "changing timestamps without changing slot order still reuses an automatic backup");
+    File.SetLastWriteTimeUtc(older, now);
+    var reordered = LauncherSaves.Backup(ordering, ordered, automatic: true);
+    Check(reordered.Ok && reordered.File != baseline.File, "changing active slot prevents stale backup reuse");
+    using (var zip = ZipFile.OpenRead(reordered.File))
+        Check(zip.Entries.OrderByDescending(e => e.LastWriteTime).First().FullName.Contains("SARC0001"),
+            "the most recently activated slot is first after restoring timestamps");
+
+    await TestSaveArchiveWorkerAsync();
     await TestRestoreSafetyAsync(first.File);
+}
+
+async Task TestSaveArchiveWorkerAsync()
+{
+    const string slot = "SARC0001~1111111111111111";
+    string dir = Path.Combine(root, "archive-worker");
+    string source = Path.Combine(dir, "source");
+    string payload = SaveFixture(source, slot, "progress");
+    string selected = Directory.GetParent(payload)!.Parent!.FullName;
+    var config = new LauncherSettings();
+    config.Saves.Dir = source;
+    config.Saves.BackupDir = Path.Combine(dir, "history");
+    config.Saves.KeepBackups = 2;
+    Task<SaveOperationResult> Compete() =>
+        LauncherSaves.RunArchiveAsync(() => throw new Exception("Busy worker must skip the write"));
+    using (LauncherRuntime.PortOperation.TryEnter())
+        Check((await Compete()).FailureOperation == "SaveBusy", "a launcher operation blocks a queued archive");
+
+    using var entered = new ManualResetEventSlim();
+    using var release = new ManualResetEventSlim();
+    int caller = Environment.CurrentManagedThreadId;
+    int worker = -1;
+    var backup = LauncherSaves.RunArchiveAsync(() =>
+    {
+        worker = Environment.CurrentManagedThreadId;
+        entered.Set();
+        if (!release.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException();
+        return LauncherSaves.Backup(config, source);
+    });
+    try
+    {
+        Check(entered.Wait(TimeSpan.FromSeconds(10)) && worker != caller && !backup.IsCompleted,
+            "archive work can pause without blocking the calling thread");
+        Check(LauncherRuntime.PortOperation.IsBusy && (await Compete()).FailureOperation == "SaveBusy",
+            "a pending archive prevents a second write");
+        using var mutex = new Mutex(false, @"Local\LauncherVI.SaveFolderImport");
+        bool held = mutex.WaitOne(0);
+        if (held) mutex.ReleaseMutex();
+        Check(!held, "the archive worker owns the shared save mutation mutex");
+    }
+    finally { release.Set(); }
+    var result = await backup;
+    Check(result.Ok && !LauncherRuntime.PortOperation.IsBusy && LauncherSaves.InspectBackup(result.File).SlotCount == 1,
+        "a completed worker publishes a verified backup and releases its lease");
+
+    var failure = await LauncherSaves.RunArchiveAsync(() => throw new IOException("disk full"));
+    Check(failure.FailureOperation == "SaveArchive" && !LauncherRuntime.PortOperation.IsBusy && File.ReadAllText(payload) == "progress",
+        "an archive I/O failure is reported and a following operation can run");
+
+    SaveFixture(source, "SARC0002~2222222222222222", "progress 2");
+    string all = Path.Combine(dir, "all.zip");
+    var full = await LauncherSaves.RunArchiveAsync(() => LauncherSaves.Export(config, source, all));
+    Check(full.Ok && full.Imported == 2 && LauncherSaves.InspectBackup(all).SlotCount == 2,
+        "a worker export includes all requested slots");
+    string single = Path.Combine(dir, "single.zip");
+    var one = await LauncherSaves.RunArchiveAsync(() => LauncherSaves.Export(config, source, single, [slot], selected));
+    Check(one.Ok && one.Imported == 1 && LauncherSaves.InspectBackup(single).SlotCount == 1,
+        "a selected worker export keeps the captured player and slot");
+    byte[] previous = File.ReadAllBytes(single);
+    var missing = await LauncherSaves.RunArchiveAsync(() =>
+        LauncherSaves.Export(config, source, single, [slot], selected + "-missing"));
+    Check(!missing.Ok && File.ReadAllBytes(single).SequenceEqual(previous) && !LauncherRuntime.PortOperation.IsBusy &&
+        !Directory.EnumerateFiles(dir, "*.tmp", SearchOption.AllDirectories).Any(),
+        "a stale selection keeps the previous export intact and leaves no partial file");
 }
 
 async Task TestRestoreSafetyAsync(string archive)
@@ -392,6 +477,9 @@ async Task TestRestoreSafetyAsync(string archive)
     {
         Check(acquired.Wait(TimeSpan.FromSeconds(10)) && (await Restore(target)).FailureOperation == "SaveBusy" &&
             Untouched(), "a different thread holding the shared save mutex blocks restore");
+        var blocked = await LauncherSaves.RunArchiveAsync(() => throw new Exception("Must skip write"));
+        Check(blocked.FailureOperation == "SaveBusy" && !LauncherRuntime.PortOperation.IsBusy && Untouched(),
+            "a different thread holding the shared save mutex blocks archive writes");
     }
     finally { release.Set(); await holder; }
     try

@@ -20,11 +20,11 @@
         <SolidColorBrush x:Key="PaneSoftPressedBrush" Color="Transparent" />
 
         <Style x:Key="PaneCardStyle" TargetType="Border">
-            <Setter Property="Padding" Value="14,12" />
-            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="2,12,4,16" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
             <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
-            <Setter Property="Background" Value="{StaticResource PaneCardBrush}" />
-            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="0" />
         </Style>
         <Style x:Key="PaneSubCardStyle" TargetType="Border">
             <Setter Property="Padding" Value="11,9" />
@@ -45,10 +45,10 @@
             <Setter Property="Foreground" Value="{StaticResource PaneMutedBrush}" />
         </Style>
         <Style x:Key="PanePrimaryButtonStyle" TargetType="Button">
-            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="MinHeight" Value="34" />
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="Padding" Value="12,5" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="10" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Background" Value="{StaticResource PaneAccentFillBrush}" />
             <Setter Property="Foreground" Value="{StaticResource PaneOnAccentBrush}" />
@@ -100,15 +100,15 @@
             </Setter>
         </Style>
         <Style x:Key="PaneSecondaryButtonStyle" TargetType="Button">
-            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="MinHeight" Value="34" />
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="Padding" Value="10,5" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="10" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
             <Setter Property="Background" Value="{StaticResource PaneSurfaceBrush}" />
             <Setter Property="Foreground" Value="{StaticResource PaneTextBrush}" />
-            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource PaneAccentBrush}" />
             <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource PaneAccentSoftBrush}" />
@@ -220,10 +220,10 @@
             </Setter>
         </Style>
         <Style x:Key="PaneKeyChipButtonStyle" TargetType="Button">
-            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="MinHeight" Value="34" />
             <Setter Property="MinWidth" Value="68" />
             <Setter Property="Padding" Value="10,4" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="10" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />

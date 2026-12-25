@@ -25,12 +25,13 @@ if (args is [var isolated, "--interrupt-test"])
 }
 bool watchdogOnly = args is [_, "--watchdog-only"] or [_, "--watchdog-only", _];
 bool helperPathOnly = args is [_, "--helper-path-only"];
+bool coordinatorOnly = args is [_, "--coordinator-only"];
 // The staged helper's executable path must fit CreateProcess even under a long workspace path.
-string root = Path.Combine(Path.GetFullPath(watchdogOnly || helperPathOnly ? args[0] : args.Single()), Path.GetRandomFileName());
+string root = Path.Combine(Path.GetFullPath(watchdogOnly || helperPathOnly || coordinatorOnly ? args[0] : args.Single()), Path.GetRandomFileName());
 Directory.CreateDirectory(root);
 try
 {
-    if (!watchdogOnly && OperatingSystem.IsWindows())
+    if (!watchdogOnly && !coordinatorOnly && OperatingSystem.IsWindows())
     {
         const string helper = UpdateHelperStaging.HelperExecutableFileName;
         foreach (int length in new[] { 259, 260, 280 })
@@ -76,7 +77,7 @@ try
         Console.WriteLine("PASS: staging path error classification");
     }
     if (helperPathOnly) return;
-    if (!watchdogOnly && OperatingSystem.IsWindows())
+    if (!watchdogOnly && !coordinatorOnly && OperatingSystem.IsWindows())
     {
         string runtime = Directory.CreateDirectory(Path.Combine(root, "runtime-check")).FullName;
         foreach (string name in new[] { "coreclr.dll", "Microsoft.UI.Xaml.dll", "Microsoft.Windows.SDK.NET.dll" })
@@ -109,6 +110,8 @@ try
     string publicKey = rsa.ExportSubjectPublicKeyInfoPem();
     using var handler = new FakeHandler();
     using var client = new UpdateFeedClient(handler, publicKey, "stable", [primary, mirror]);
+    await LauncherVI.MainWindow.CheckSilentUpdateAsync(root, publicKey, [primary, mirror], Sign);
+    if (coordinatorOnly) return;
     PackageCleanupChecks.Run(root);
     if (watchdogOnly)
     {
@@ -147,20 +150,28 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
     string heldLockPath = Path.Combine(root, UpdateInstallTransaction.LockFileName);
     using (var heldInstallLock = new FileStream(heldLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
     {
-        Assert(!UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero),
+        Assert(!UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero, out bool blocked) && blocked,
             "startup wait must observe the helper's held install lock");
+        await Reject<InvalidOperationException>(() => UpdateInstallTransaction.ApplyZipAsync(
+            release, downloaded, lockedInstall, (_, _) => throw new Exception("busy installation reached confirmation"),
+            CancellationToken.None, previousVersion: "0.1.1.0", activeInstallLock: heldInstallLock,
+            installationInUse: _ => true));
+        Assert(File.ReadAllText(Path.Combine(lockedInstall, "LauncherVI.exe")) == "old",
+            "a reopened launcher must defer even when the helper owns the installation lock");
         string heldBackup = await UpdateInstallTransaction.ApplyZipAsync(
             release, downloaded, lockedInstall, (_, _) => Task.FromResult(true),
-            CancellationToken.None, previousVersion: "0.1.1.0", activeInstallLock: heldInstallLock);
+            CancellationToken.None, previousVersion: "0.1.1.0", activeInstallLock: heldInstallLock,
+            installationInUse: _ => false);
         Assert(File.ReadAllText(Path.Combine(lockedInstall, "LauncherVI.exe")) == "new"
             && File.ReadAllText(Path.Combine(heldBackup, "LauncherVI.exe")) == "old",
             "ApplyZipAsync must apply while reusing the active install lock");
-        Assert(!UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero),
+        Assert(!UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero, out _),
             "startup wait must remain blocked while the helper still owns the lock");
     }
     Assert(UpdateWatchdog.TryPromotePendingUpdate(lockedInstall, release.ComparableVersion),
         "the lock reuse fixture must promote its completed update before cleanup");
-    Assert(UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero),
+    Assert(UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero, out bool waitedAfterRelease)
+        && !waitedAfterRelease,
         "startup wait must proceed after the helper releases the install lock");
 
     Assert(new UpdateUiSnapshot(UpdateUiActivity.NotConfigured).StatusKey == "updateSourceNotConfigured"
@@ -705,6 +716,39 @@ static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
     string pkgPath = Path.Combine(work, release.PackageFile);
     File.WriteAllBytes(pkgPath, zipBytes);
 
+    // A second launch during parent shutdown must defer the overlay under the installation lock.
+    bool lockHeld = false;
+    await Reject<InvalidOperationException>(() => UpdateInstallTransaction.ApplyZipAsync(release, pkgPath, install,
+        (_, _) => throw new Exception("busy installation reached confirmation"), default, previousVersion: "0.3.2.0",
+        installationInUse: target =>
+        {
+            Assert(Path.GetFullPath(target) == Path.Combine(install, "LauncherVI.exe"), "wrong image checked");
+            try { using var competing = File.Open(Path.Combine(work, UpdateInstallTransaction.LockFileName), FileMode.Open); }
+            catch (IOException) { lockHeld = true; }
+            return true;
+        }));
+    Assert(lockHeld && UpdateWatchdog.TryReadPendingUpdate(install) is null && !File.Exists(Path.Combine(install, "added", "new-feature.dll")),
+        "the update must defer before any installed files are changed");
+    Assert(UpdateParentProcess.IsImageInUse(Environment.ProcessPath!), "live image must be recognized without termination");
+    Console.WriteLine("PASS: competing launch detected under installation lock before any overlay");
+
+    string busyRoot = Path.Combine(root, "busy-rollback");
+    string busyInstall = Directory.CreateDirectory(Path.Combine(busyRoot, "app")).FullName;
+    string busyExe = Path.Combine(busyInstall, "LauncherVI.exe");
+    File.WriteAllText(busyExe, "original");
+    bool opened = false;
+    await Reject<InvalidOperationException>(() => UpdateInstallTransaction.ApplyZipAsync(release, pkgPath, busyInstall,
+        (_, _) => { opened = true; return Task.FromResult(false); }, default, previousVersion: "0.3.2.0",
+        installationInUse: _ => opened));
+    Assert(UpdateWatchdog.TryReadPendingUpdate(busyInstall) is { RecoveryRequired: true } busyPending
+        && File.ReadAllText(busyExe) == "v0.3.3.1-exe" && Directory.Exists(busyPending.BackupDirectory),
+        "a busy failed probe must retain recovery data and leave the live files alone");
+    using (var lease = File.Open(Path.Combine(busyRoot, UpdateInstallTransaction.LockFileName), FileMode.Open))
+        UpdateWatchdog.ExecutePendingRollback(UpdateWatchdog.GetPendingUpdatePath(busyInstall), lease, "deferred");
+    Assert(File.ReadAllText(busyExe) == "original" && UpdateWatchdog.TryReadPendingUpdate(busyInstall) is null,
+        "a deferred rollback must recover on the next cold startup");
+    Console.WriteLine("PASS: busy rollback defers, retains recovery data and restores on a later startup");
+
     // 1. ApplyZipAsync must atomically write pending-update.json on success.
     string backup = await client.ApplyZipAsync(release, pkgPath, install, "0.3.2.0", (_, _) =>
     {
@@ -730,12 +774,31 @@ static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
     // 2. Startup boot-attempt counter increments atomically and triggers rollback after exceeding maxCrashBoots.
     Assert(!UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.2.0", out _, out _),
         "mismatched version must not touch pending-update.json");
+    PendingUpdateRecord? earlier = null;
+    for (int i = 0; i < 3; ++i)
+    {
+        Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var quick, out bool exceeded)
+            && quick!.BootAttempts == 1 && !exceeded, "short normal sessions must not accumulate crashes");
+        Assert(earlier is null || !UpdateWatchdog.TryRecordCleanExit(install, earlier),
+            "a stale session must not consume the next boot attempt");
+        Assert(UpdateWatchdog.TryRecordCleanExit(install, quick!) && !UpdateWatchdog.TryRecordCleanExit(install, quick!)
+            && UpdateWatchdog.TryReadPendingUpdate(install)?.BootAttempts == 0 && Directory.Exists(backup),
+            "clean early exit must be idempotent and keep the rollback backup");
+        earlier = quick;
+    }
     Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var b1, out bool ex1)
         && b1!.BootAttempts == 1 && !ex1, "boot attempt 1/2 must not exceed limit");
+    Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var early, out bool over)
+        && !over && UpdateWatchdog.TryRecordCleanExit(install, early!)
+        && UpdateWatchdog.TryReadPendingUpdate(install)?.BootAttempts == 1,
+        "clean early exit must preserve previous failures");
+    Console.WriteLine("PASS: short exits do not trigger rollback or clear prior crash history");
     Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var b2, out bool ex2)
         && b2!.BootAttempts == 2 && !ex2, "boot attempt 2/2 must not exceed limit");
     Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var b3, out bool ex3)
         && b3!.BootAttempts == 3 && ex3, "boot attempt 3/2 must exceed limit and request rollback");
+
+    Assert(!UpdateWatchdog.TryRecordCleanExit(install, b3!), "do not cancel an already triggered rollback");
 
     // 3. A competing or unrelated installation must not invalidate rollback.
     string other = Directory.CreateDirectory(Path.Combine(work, "other")).FullName;
@@ -754,6 +817,14 @@ static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
             UpdateWatchdog.ExecutePendingRollback(pendingPath, wrongLock, null);
             return Task.CompletedTask;
         });
+
+    using (var recoveryLock = File.Open(Path.Combine(work, UpdateInstallTransaction.LockFileName), FileMode.Open))
+        UpdateWatchdog.ReservePendingRollback(pendingPath, recoveryLock);
+    Assert(UpdateWatchdog.TryReadPendingUpdate(install) is { RecoveryRequired: true }
+        && !UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.3.1")
+        && !UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out _, out _),
+        "a deferred rollback cannot reenter observation or be promoted");
+    Console.WriteLine("PASS: deferred crash rollback is reserved before waiting for other processes");
 
     // 4. Re-write pending-update.json with a pruned directory present in backup + fake helper log containing PII,
     //    then execute pending rollback and verify full restore + rollback-state.json + redacted crash receipt.

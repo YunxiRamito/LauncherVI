@@ -45,6 +45,7 @@ public sealed partial class MainWindow : Window
     private string? _accountStatus;
     private readonly bool _reduceMotion = !new UISettings().AnimationsEnabled;
     private bool _compactLayout;
+    private bool _shortHomeStack;
     private bool _closed;
     private bool _themePlaybackHidesCaption;
     private int _themePlaybackRestoreVersion;
@@ -88,7 +89,7 @@ public sealed partial class MainWindow : Window
         _onlineStatusTimer.Start();
         InitializeLabels();
         RepositoryPicker.AttachPanel(RepositoryPickerPanel);
-        RepositoryPicker.OpenRequested += (_, _) => RepositoryPickerPanel.Show(SelectedRepository);
+        RepositoryPicker.OpenRequested += (_, _) => OpenCatalogFromPicker();
         // 面板里的进入/返回走主题音效，和键盘导航保持一致。
         RepositoryPickerPanel.SoundRequested += (_, id) => PlayThemeSound(id);
         // 日志页与画面参数浮层的 Esc / 返回 / 关闭 / 点背板：同一个入口，同一声音。
@@ -166,7 +167,6 @@ public sealed partial class MainWindow : Window
         InitializeTelemetryUi();
         PreferencesPane.AccountActionRequested += AccountActionRequested;
         PreferencesPane.AccountPreferencesLoadRequested += AccountPreferencesLoadRequested;
-        PreferencesPane.AccountPreferencesSignOutRequested += (_, _) => AccountPreferencesSignedOut();
         PreferencesPane.AccountPreferencesSaveRequested += AccountPreferencesSaveRequested;
         PreferencesPane.AuthorizationPageRequested += AuthorizationPageRequested;
         PreferencesPane.UpdateCheckRequested += UpdateCheckRequested;
@@ -180,7 +180,6 @@ public sealed partial class MainWindow : Window
         // 卸载掉的仓库于是回到「一键部署」，切换过的版本不会再显示「切换版本」。
         PreferencesPane.RepositoryStateChanged += (_, _) =>
         {
-            var settings = LauncherRuntime.Settings;
             if (RepositoryPicker.IsOpen)
             {
                 // 在版本页直接卸载时保留当前层级、筛选和已展开的更新日志。
@@ -189,8 +188,7 @@ public sealed partial class MainWindow : Window
             }
             else
             {
-                RepositoryPickerPanel.AdoptSelection(settings.Ui.SelectedRepo, settings.Ui.SelectedVersion);
-                RefreshRepositoryList();
+                RefreshRepositoryList(deferPanelLoad: true, useSavedSelection: true);
             }
         };
         // 「仓库」页空状态里的「前往选择仓库」：收起设置面板再打开首页仓库面板
@@ -221,7 +219,11 @@ public sealed partial class MainWindow : Window
             PreferencesPane.CancelPendingConnectionProbe();
             RefreshMainInteractive();
             ApplySettingsRail();
-            RefreshRepositoryList();
+            // Changes to installed builds already raise RepositoryStateChanged. The next
+            // Show loads the catalog. Preserve explicit version selection on an ordinary close.
+            RenderRepositorySelection();
+            UpdateLaunchHint();
+            UpdateLaunchAvailability();
             ScheduleAutoPruneShaders("settings");
             ScheduleAutoCleanCrashDumps("settings");
         };
@@ -287,14 +289,17 @@ public sealed partial class MainWindow : Window
             // 先掐掉生命周期令牌：之后任何依赖它的等待都会走取消分支，
             // 而不是在 _lifetime 已经 Dispose 之后还继续等下去。
             _lifetime.Cancel();
-            // 关窗口时把端口进程树一起带走：Darner 会自己再拉起 preload 子进程，
-            // 不收拾就会在任务管理器里越堆越多。
-            CancelPendingLaunch();
+            // 关窗只取消部署、预编译等准备任务。结束游戏需要用户明确操作。
+            CancelLaunchPreparation();
             PreferencesPane.CancelPendingConnectionProbe();
             // 关窗口不再是退出登录：会话已加密落盘，下次启动续用（显式退出才 revoke）。
             if (Root.XamlRoot is { } root)
                 root.Changed -= ContentRoot_Changed;
             SaveCurrentWindowBounds();
+            FinishHorizonTransition();
+            StopLaunchExpansion();
+            ThemePlayback.HasStartupCover = null;
+            ThemePlayback.IntroFadingOut -= RevealHomeBehindIntro;
             DisposeHomeCanvas();
             DisposeAppearance();
             _themePreviewCancellation?.Cancel();
@@ -313,7 +318,6 @@ public sealed partial class MainWindow : Window
         ApplyWindowRatio();
         Root.Loaded += Root_Loaded;
         StartActivationListener();
-        Root.SizeChanged += (_, args) => VersionBadge.Visibility = args.NewSize.Width >= 380 ? Visibility.Visible : Visibility.Collapsed;
         ContentViewport.SizeChanged += (_, args) => ResizeScaledContent(args.NewSize.Width, args.NewSize.Height);
         RepositoryPickerPanel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) =>
         {
@@ -376,6 +380,8 @@ public sealed partial class MainWindow : Window
     {
         ThemePlayback.CaptionLanguage = _text.Language;
         ThemePlayback.PlaybackPresentationChanged += SetThemePlaybackPresentation;
+        ThemePlayback.HasStartupCover = () => StartupCover.Visibility == Visibility.Visible;
+        ThemePlayback.IntroFadingOut += RevealHomeBehindIntro;
         TitleBar.Loaded += (_, _) => UpdateCaptionInset();
         TitleBar.SizeChanged += (_, _) => UpdateCaptionInset();
     }
@@ -391,7 +397,11 @@ public sealed partial class MainWindow : Window
         if (hideCaption && !startup)
             TransitionHomeChrome(show: false);
         if (hideCaption && startup && ThemePlayback.HasLauncherRun)
+        {
+            Grid.SetRow(ThemePlayback, 0);
+            Grid.SetRowSpan(ThemePlayback, 2);
             WelcomeDrag.Visibility = WelcomeHost.Visibility = Visibility.Collapsed;
+        }
         ApplyOverlayVisibility();
         ApplySettingsRail();
         if (hideCaption)
@@ -440,7 +450,7 @@ public sealed partial class MainWindow : Window
 
         if (_themePlaybackHidesCaption || _holdNativeCaption)
         {
-            TitleBarContainer.Visibility = !_themePlaybackHidesCaption && CaptionEntrance.Visibility == Visibility.Visible
+            TitleBarContainer.Visibility = (!_themePlaybackHidesCaption || _revealingHome) && CaptionEntrance.Visibility == Visibility.Visible
                 ? Visibility.Visible : Visibility.Collapsed;
             if (_customTitleBarRegistered)
             {
@@ -457,7 +467,7 @@ public sealed partial class MainWindow : Window
         if (!AppWindowTitleBar.IsCustomizationSupported())
         {
             if (!presenter.HasTitleBar) presenter.SetBorderAndTitleBar(true, true);
-            TitleBarContainer.Visibility = Visibility.Collapsed;
+            TitleBarContainer.Visibility = Visibility.Visible;
             return;
         }
 
@@ -532,30 +542,54 @@ public sealed partial class MainWindow : Window
 
     private void UpdateLayoutWidth(double width)
     {
+        if (width <= 0 || _closed) return;
         double uiScale = _appearance.UiScale is int scalePercent && scalePercent > 0 ? scalePercent / 100d : 1d;
         double railGutter = _appearance.EnableSettingsRail ? 80 / uiScale : 0;
-        bool compact = width - railGutter < 640;
-        double leftGutter = compact ? 18 : 31;
-        BottomDock.Margin = compact
-            ? new Thickness(leftGutter + railGutter, 0, 14, 14)
-            : new Thickness(leftGutter + railGutter, 0, 22, 22);
-        // The archive cards sit above the greeting on the left, so they share its gutter.
-        DashboardCardsHost.Margin = compact
-            ? new Thickness(leftGutter + railGutter, 14, 0, 0)
-            : new Thickness(leftGutter + railGutter, 22, 0, 0);
-        DashboardCardsHost.Width = compact ? 264 : 300;
-        // 插件画布也要让出左侧快捷栏，否则默认卡片会直接叠在快捷栏下面。
-        PluginSurfaceHost.Margin = new Thickness(railGutter, 0, 0, 0);
-        if (_compactLayout != compact)
+        double available = Math.Max(0, width - railGutter);
+        double height = ScaledContent.Height;
+        bool compact = available < 700;
+        bool narrow = available < 820;
+        bool slim = OnLaunchPage && (narrow || height < 480);
+        double gutter = compact ? 13 : narrow ? 22 : Math.Clamp(available * .041, 32, 78);
+        double shelf = OnLaunchPage ? Math.Clamp(available * .25, 125, 275) : 0;
+        double gap = OnLaunchPage ? Math.Clamp(available * .036, 12, 58) : 0;
+        double space = Math.Max(0, available - shelf - gap - gutter * 2);
+        _shortHomeStack = height < (OnLaunchPage ? 445 : 350);
+        _compactLayout = compact;
+        if (_slimShelf != slim)
         {
-            _compactLayout = compact;
-            BottomDock.ColumnSpacing = compact ? 0 : 14;
-            Grid.SetRow(ControlPanel, compact ? 0 : 1);
-            Grid.SetColumn(ControlPanel, compact ? 0 : 1);
-            Grid.SetColumnSpan(ControlPanel, compact ? 2 : 1);
-            Grid.SetColumnSpan(GreetingPanel, compact ? 2 : 1);
-            ControlPanel.Width = compact ? double.NaN : ControlPanel.MaxWidth;
-            ControlPanel.HorizontalAlignment = compact ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+            _slimShelf = slim;
+            _shelfDirty = true;
+        }
+        LaunchShelf.Width = shelf;
+        LaunchShelf.Margin = new Thickness(railGutter + gutter, _shortHomeStack ? 6 : 20, 0, _shortHomeStack ? 6 : 20);
+        ShelfTitle.FontSize = slim ? 20 : 31;
+        if (OnLaunchPage)
+            ShelfTitle.Text = _text.Language == "en" && shelf < 195 ? "Repos" : _text.Get("shellProjects");
+        ShelfScroll.Padding = new Thickness(0, 1, slim ? 3 : 9, 3);
+        BottomDock.RowSpacing = _shortHomeStack ? 4 : OnLaunchPage ? 18 : 12;
+        BottomDock.ColumnSpacing = compact ? 6 : 14;
+        BottomDock.Margin = new Thickness(gutter + shelf + gap + railGutter, 0, gutter,
+            _shortHomeStack ? 7 : height < 550 ? 20 : Math.Clamp(height * .066, 26, 74));
+        HomeMenu.Margin = new Thickness(0, 0, 0, _shortHomeStack ? 0 : 7);
+        DashboardCardsHost.Margin = new Thickness(gutter + railGutter, compact ? 12 : 21, 0, 0);
+        DashboardCardsHost.Width = compact ? 264 : 300;
+        PluginSurfaceHost.Margin = new Thickness(railGutter, 0, 0, 0);
+        double profileRoom = OnLaunchPage ? 0 : available < 550 ? 65 : available < 725 ? 158 : 248;
+        ControlPanel.MaxWidth = Math.Clamp(space - profileRoom - BottomDock.ColumnSpacing, Math.Min(252, space), OnLaunchPage ? 425 : 386);
+        ControlPanel.Width = ControlPanel.MaxWidth;
+        HomeProfile.MaxWidth = Math.Max(0, space - ControlPanel.Width - BottomDock.ColumnSpacing);
+        SelectedFps.Width = Math.Min(242, HomeProfile.MaxWidth);
+        ProfileWords.Visibility = HomeProfile.MaxWidth > 215 ? Visibility.Visible : Visibility.Collapsed;
+        GreetingProfileRow.MaxWidth = Math.Min(225, HomeProfile.MaxWidth);
+        ControlPanel.RowDefinitions[1].Height = new GridLength(_shortHomeStack ? 48 : 56);
+        ControlPanel.RowDefinitions[2].Height = new GridLength(_shortHomeStack ? 60 : 69);
+        FitHomeIdentity(space, height, compact);
+        int slots = space >= 514 ? 3 : space >= 333 ? 2 : 1;
+        if (slots != _buildSlots || _shelfDirty)
+        {
+            _buildSlots = slots;
+            RefreshShelf();
         }
         SyncRepositoryPickerAnchor();
         QueueSyncOverlayGeometry();
@@ -677,6 +711,10 @@ public sealed partial class MainWindow : Window
                     return;
                 PreloadThemeSoundPlayers();
             }
+            // Start decoding the intro before any nonessential catalog/plugin work.
+            // First-run onboarding still needs the services initialized below.
+            bool startIntro = _startupHomePending && WelcomeHost.Visibility != Visibility.Visible;
+            if (startIntro) _ = StartupStepAsync("home", CompleteHomeStartupAsync());
             RefreshRepositoryList();
             InitializeUpdateSupport();
             StartPendingUpdatePromotionWatchdog(healthProbeActive);
@@ -690,7 +728,7 @@ public sealed partial class MainWindow : Window
             _ = StartupStepAsync("configuration", RefreshConfigurationAsync(_lifetime.Token));
             _ = StartupStepAsync("telemetry-install", LauncherTelemetryClient.ReportInstallAsync(LauncherBuildInfo.DisplayVersion, _lifetime.Token));
             _ = StartupStepAsync("dashboard-cards", RefreshDashboardCardsAsync());
-            _ = StartupStepAsync("home", CompleteHomeStartupAsync());
+            if (!startIntro) _ = StartupStepAsync("home", CompleteHomeStartupAsync());
             ScheduleAutoPruneShaders("startup");
             ScheduleAutoCleanCrashDumps("startup");
             RunUiProbe();
@@ -782,7 +820,7 @@ public sealed partial class MainWindow : Window
         if (_closed)
             return;
         LauncherLog.Write("ui", "UI 探针：打开 设置 → Mod");
-        PreferencesPane.Open(SettingsButton, _reduceMotion, _text.Get, "modsSection");
+        PreferencesPane.Open(NavWorkshop, _reduceMotion, _text.Get, "modsSection");
     }
 
     private void ContentRoot_Changed(XamlRoot root, XamlRootChangedEventArgs args)
@@ -891,32 +929,13 @@ public sealed partial class MainWindow : Window
         RepositoryPickerPanel.RequestBack();
     }
 
-    private void SettingsButton_Click(object sender, RoutedEventArgs args)    {
-        if (PreferencesPane.IsOpen || _launchLoadingScreenOpen)
+    private void OpenShellSection(Button returnFocus, string category)
+    {
+        if (PreferencesPane.IsOpen || _launchLoadingScreenOpen || _startupHomePending)
             return;
         RepositoryPickerPanel.Dismiss();
-        AnimateSettingsGear();
         SetMainInteractive(false);
-        PreferencesPane.Open(SettingsButton, _reduceMotion, _text.Get);
-    }
-
-    private void AnimateSettingsGear()
-    {
-        if (_reduceMotion)
-            return;
-
-        SettingsGearRotation.Angle = 0;
-        var turn = new DoubleAnimation
-        {
-            To = 90,
-            Duration = TimeSpan.FromMilliseconds(360),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        Storyboard.SetTarget(turn, SettingsGearRotation);
-        Storyboard.SetTargetProperty(turn, "Angle");
-        var storyboard = new Storyboard();
-        storyboard.Children.Add(turn);
-        storyboard.Begin();
+        PreferencesPane.Open(returnFocus, _reduceMotion, _text.Get, category);
     }
 
     // The in-place progress indicator deliberately leaves ForceStopButton accessible.
@@ -932,6 +951,10 @@ public sealed partial class MainWindow : Window
         if (_closed) return;
         enabled = enabled && !MainInteractionBlocked;
         Stage.IsHitTestVisible = enabled;
+        ShelfBrowse.IsTabStop = enabled;
+        foreach (Button button in ShelfItems.Children.OfType<Button>()) button.IsTabStop = enabled;
+        foreach (Button button in BuildChoices.Children.OfType<Button>()) button.IsTabStop = enabled;
+        if (!enabled) HideFramePreview();
         foreach (Control control in _spatialControls)
             control.IsTabStop = enabled;
     }
@@ -944,20 +967,23 @@ public sealed partial class MainWindow : Window
 
     private void ConfigureSpatialNavigation()
     {
+        InitializeShell();
         // 登记表必须和「Tab 能停下来的控件」一一对应：漏一个，焦点停在它上面时方向键
         // 就整段失效（SpatialControl_PreviewKeyDown 只认这张表，不在表里就没人接），
         // 用户看到的就是「方向键不按预期走、回车打开的不是仓库列表」。
         // 标题栏的「运行日志 / 更新」两个按钮同样是 Tab 目标，之前漏登记了。
         _spatialControls.AddRange(new Control[]
         {
-            GreetingAvatarButton, RepositoryPicker.FocusTargetButton, AiAssistantButton, SettingsButton, LaunchButton, ForceStopButton,
+            HomeGraphics, HomeRepository, HomeSaves,
+            GreetingAvatarButton, RepositoryPicker.FocusTargetButton, AiAssistantButton, LaunchButton, ForceStopButton,
             ParamsButton, AiTitleButton, ConsoleButton
         });
         _spatialControls.AddRange(_titleUpdates.Buttons);
+        foreach (var item in HomeMenu.Children.OfType<Button>())
+            _mainFocusFrost.Attach(item);
         _mainFocusFrost.Attach(GreetingAvatarButton);
         _mainFocusFrost.Attach(RepositoryPicker.FocusTargetButton);
         _mainFocusFrost.Attach(AiAssistantButton);
-        _mainFocusFrost.Attach(SettingsButton);
         _mainFocusFrost.Attach(LaunchButton, isPrimaryAccent: true);
         _mainFocusFrost.Attach(ForceStopButton);
         _mainFocusFrost.Attach(ParamsButton);
@@ -985,7 +1011,7 @@ public sealed partial class MainWindow : Window
             {
                 if (MainInteractionBlocked || Root.XamlRoot is not { } xamlRoot)
                     return;
-                if (FocusManager.GetFocusedElement(xamlRoot) is Control current && _spatialControls.Contains(current))
+                if (FocusManager.GetFocusedElement(xamlRoot) is Control { IsLoaded: true, IsEnabled: true })
                     return;
                 if (_lastKeyboardFocus is { IsLoaded: true, Visibility: Visibility.Visible } restore)
                     restore.Focus(FocusState.Keyboard);
@@ -1013,7 +1039,8 @@ public sealed partial class MainWindow : Window
 
         // The rail sits outside the scaled shell, so give the gear an explicit way back
         // to the account entry instead of leaving the arrow to a window-wide search.
-        SettingsRailButton.XYFocusRight = IsSettingsRailReachable ? GreetingAvatarButton : null;
+        SettingsRailButton.XYFocusRight = !IsSettingsRailReachable ? null
+            : OnLaunchPage ? CurrentShelfButton() ?? ShelfBrowse : GreetingAvatarButton;
     }
 
     /// <summary>
@@ -1041,24 +1068,29 @@ public sealed partial class MainWindow : Window
 
     private Control? FindSpatialNeighbor(Control source, FocusNavigationDirection direction)
     {
-        // The status button only occupies a stop while limited or offline.
-        bool showStatus = OnlineStatusButton is { Visibility: Visibility.Visible, IsEnabled: true, IsLoaded: true };
-        Control? avatar = GreetingAvatarButton is { Visibility: Visibility.Visible, IsEnabled: true } ? GreetingAvatarButton : null;
+        bool profileVisible = HomeProfile.Visibility == Visibility.Visible;
+        bool showStatus = profileVisible && OnlineStatusButton is { Visibility: Visibility.Visible, IsEnabled: true, IsLoaded: true };
+        Control? avatar = profileVisible && GreetingAvatarButton.IsEnabled ? GreetingAvatarButton : null;
         Control? profileEnd = showStatus ? OnlineStatusButton : avatar;
-        if (ReferenceEquals(source, GreetingAvatarButton) || ReferenceEquals(source, OnlineStatusButton))
+        if (source is Button command && command.Parent == HomeMenu)
+        {
+            if (direction == FocusNavigationDirection.Down) return FirstBuildButton() ?? RepositoryPicker.FocusTargetButton;
+            if (direction == FocusNavigationDirection.Up) return NavLaunch;
+            if (direction == FocusNavigationDirection.Left && command == HomeGraphics) return CurrentShelfButton();
+        }
+        if (source == RepositoryPicker.FocusTargetButton && direction == FocusNavigationDirection.Up)
+            return OnLaunchPage ? FirstBuildButton() ?? HomeGraphics : NavHome;
+        if (source == RepositoryPicker.FocusTargetButton && direction == FocusNavigationDirection.Left && OnLaunchPage)
+            return CurrentShelfButton();
+        if (source == GreetingAvatarButton || source == OnlineStatusButton)
         {
             if (direction == FocusNavigationDirection.Left)
-                return ReferenceEquals(source, OnlineStatusButton) ? avatar : IsSettingsRailReachable ? SettingsRailButton : null;
-            if (direction == FocusNavigationDirection.Right)
-            {
-                if (showStatus && ReferenceEquals(source, GreetingAvatarButton))
-                    return OnlineStatusButton;
-                if (IsAiAssistantReachable)
-                    return AiAssistantButton;
-                return _appearance.EnableSettingsRail ? LaunchButton : SettingsButton;
-            }
-            return null;
+                return source == OnlineStatusButton ? avatar : ParamsButton;
+            if (direction == FocusNavigationDirection.Right && showStatus && source == GreetingAvatarButton)
+                return OnlineStatusButton;
         }
+        if (source == ParamsButton && direction == FocusNavigationDirection.Right && profileVisible)
+            return avatar;
 
         if (ReferenceEquals(source, AiAssistantButton))
         {
@@ -1066,28 +1098,16 @@ public sealed partial class MainWindow : Window
                 return profileEnd;
             if (direction == FocusNavigationDirection.Right)
             {
-                if (SettingsButton.Visibility == Visibility.Visible && SettingsButton.IsEnabled)
-                    return SettingsButton;
                 return LaunchButton.Visibility == Visibility.Visible && LaunchButton.IsEnabled ? LaunchButton : null;
             }
             return null;
         }
 
-        if (ReferenceEquals(source, SettingsButton))
-        {
-            if (direction == FocusNavigationDirection.Left)
-                return IsAiAssistantReachable ? AiAssistantButton : profileEnd;
-            if (direction == FocusNavigationDirection.Right)
-                return LaunchButton.Visibility == Visibility.Visible && LaunchButton.IsEnabled ? LaunchButton : null;
-        }
-
         if (ReferenceEquals(source, LaunchButton) && direction == FocusNavigationDirection.Left)
         {
-            if (SettingsButton.Visibility == Visibility.Visible && SettingsButton.IsEnabled)
-                return SettingsButton;
             if (IsAiAssistantReachable)
                 return AiAssistantButton;
-            return profileEnd;
+            return OnLaunchPage ? CurrentShelfButton() : IsSettingsRailReachable ? SettingsRailButton : null;
         }
 
         // The repository selector sits directly above the primary action. Make that
@@ -1112,6 +1132,8 @@ public sealed partial class MainWindow : Window
         double bestScore = double.MaxValue;
         foreach (Control candidate in _spatialControls)
         {
+            if (!profileVisible && (candidate == GreetingAvatarButton || candidate == OnlineStatusButton)) continue;
+            if (!OnLaunchPage && candidate.Parent == HomeMenu) continue;
             if (ReferenceEquals(candidate, source) || ReferenceEquals(candidate, GreetingAvatarButton) || !candidate.IsEnabled || !candidate.IsLoaded || candidate.Visibility != Visibility.Visible)
                 continue;
 
@@ -1151,10 +1173,10 @@ public sealed partial class MainWindow : Window
 
         FocusNavigationDirection? direction = args.Key switch
         {
-            VirtualKey.Left => FocusNavigationDirection.Left,
-            VirtualKey.Right => FocusNavigationDirection.Right,
-            VirtualKey.Up => FocusNavigationDirection.Up,
-            VirtualKey.Down => FocusNavigationDirection.Down,
+            VirtualKey.Left or VirtualKey.GamepadDPadLeft => FocusNavigationDirection.Left,
+            VirtualKey.Right or VirtualKey.GamepadDPadRight => FocusNavigationDirection.Right,
+            VirtualKey.Up or VirtualKey.GamepadDPadUp => FocusNavigationDirection.Up,
+            VirtualKey.Down or VirtualKey.GamepadDPadDown => FocusNavigationDirection.Down,
             _ => null
         };
         if (direction is null || FocusManager.GetFocusedElement(Root.XamlRoot) is not Control focused
@@ -1163,7 +1185,7 @@ public sealed partial class MainWindow : Window
 
         // Consume arrows even at the edge so a closed ComboBox cannot change its selection.
         args.Handled = true;
-        if (ReferenceEquals(focused, RepositoryPicker.FocusTargetButton) && direction == FocusNavigationDirection.Up &&
+        if (!OnLaunchPage && ReferenceEquals(focused, RepositoryPicker.FocusTargetButton) && direction == FocusNavigationDirection.Up &&
             TryFocusOverlayDock())
         {
             PlayThemeSound("select");
@@ -1254,7 +1276,6 @@ public sealed partial class MainWindow : Window
             return;
         string version = RepositoryPickerPanel.SelectedVersion;
         var ui = LauncherRuntime.Settings.Ui;
-        _widgetsSurface?.SetSelectedRepo(repo);
         if (string.Equals(ui.SelectedRepo, repo, StringComparison.Ordinal)
             && string.Equals(ui.SelectedVersion, version, StringComparison.Ordinal))
             return;
@@ -1278,7 +1299,7 @@ public sealed partial class MainWindow : Window
             await ChooseGameDirectoryAsync();
             return;
         }
-        await RunLaunchFlowAsync();
+        await RunLaunchFlowAsync(fromButton: true);
     }
 
     private void ForceStopButton_Click(object sender, RoutedEventArgs args)

@@ -172,7 +172,8 @@ public sealed partial class MainWindow
         {
             LauncherLog.Write("launch", $"larp: restarting {repo} once with a lower streaming budget and frame generation off");
             await BeginPluginLaunchAsync(recovery, repo, string.Empty, note => LauncherLog.Write("plugins", note));
-            if (_closed || _exitRequested || _lifetime.IsCancellationRequested || _forceStoppedByUser)
+            if (_closed || _exitRequested || _updateHandoffInProgress || _closingForExplicitUpdate ||
+                _lifetime.IsCancellationRequested || _forceStoppedByUser)
             {
                 EndPluginSessionIfOpen();
                 return false;

@@ -102,15 +102,15 @@ public sealed partial class MainWindow
         ShowWorkshopProgress();
     }
 
-    // SetTitleBar owns the drag area. Only pass the two command groups through to XAML.
+    // SetTitleBar owns the drag area. Pass the page links and both command groups through to XAML.
     private void UpdateTitleHitRegions()
     {
         if (_closed || !_customTitleBarRegistered || TitleBar.XamlRoot is not { } root) return;
         try
         {
             double scale = root.RasterizationScale;
-            var regions = new List<RectInt32>(2);
-            foreach (var group in new[] { TitleUpdateHost, TitleBarRight })
+            var regions = new List<RectInt32>(3);
+            foreach (var group in new FrameworkElement[] { TitleUpdateHost, TitleBarRight, ShellNav })
             {
                 if (group.ActualWidth <= 0 || group.ActualHeight <= 0) continue;
                 var pos = group.TransformToVisual(Root).TransformPoint(new(0, 0));
@@ -181,7 +181,7 @@ public sealed partial class MainWindow
                     if (_lastUpdateSnapshot.Activity == Updates.UpdateUiActivity.Downloading && _lastUpdateSnapshot.BackgroundDownload)
                     {
                         if (!PreferencesPane.IsOpen)
-                            SettingsButton_Click(SettingsButton, new RoutedEventArgs());
+                            OpenShellSection(NavSettings, "updates");
                         PreferencesPane.SelectUpdatesCategory();
                         break;
                     }
@@ -198,7 +198,7 @@ public sealed partial class MainWindow
                     break;
                 case TitleUpdateKind.Plugins:
                     if (!PreferencesPane.IsOpen)
-                        SettingsButton_Click(SettingsButton, new RoutedEventArgs());
+                        OpenShellSection(NavSettings, "updates");
                     PreferencesPane.SelectPluginUpdates();
                     break;
                 case TitleUpdateKind.Repositories:

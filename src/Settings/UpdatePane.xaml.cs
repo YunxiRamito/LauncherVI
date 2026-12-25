@@ -115,7 +115,7 @@ public sealed partial class UpdatePane : UserControl
         IgnoredHint.Text = _loc("updateIgnoredHint");
         SafetyNote.Text = _loc("updateSafetyNote");
         UpdateModeLabel.Text = TextOr("updateModeLabel", "更新方式");
-        UpdateModeSilentItem.Content = TextOr("updateModeSilent", "静默下载并伴随启动器更新");
+        UpdateModeSilentItem.Content = TextOr("updateModeSilent", "后台下载，退出时安装");
         UpdateModePromptItem.Content = TextOr("updateModePrompt", "仅提示更新，手动安装");
         UpdateModeManualItem.Content = TextOr("updateModeManual", "仅手动检查");
         AutomationProperties.SetName(UpdateModeComboBox, UpdateModeLabel.Text);
@@ -183,13 +183,11 @@ public sealed partial class UpdatePane : UserControl
     internal void ApplyCornerRadius(CornerRadius radius)
     {
         _rounded = radius.TopLeft > 0;
-        var card = new CornerRadius(_rounded ? 10 : 0);
         var notice = new CornerRadius(_rounded ? 8 : 0);
         var inner = new CornerRadius(_rounded ? 7 : 0);
         var pill = new CornerRadius(_rounded ? 5 : 0);
 
-        HeroCard.CornerRadius = card;
-        NotesCard.CornerRadius = card;
+        HeroCard.CornerRadius = NotesCard.CornerRadius = new CornerRadius(0);
         IgnoredNotice.CornerRadius = notice;
         NotesInnerBox.CornerRadius = inner;
         NotesVersionPill.CornerRadius = pill;

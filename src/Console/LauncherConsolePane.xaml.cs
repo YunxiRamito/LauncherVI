@@ -270,6 +270,13 @@ public sealed partial class LauncherConsolePane : UserControl
         ApplySurfaceEffects();
     }
 
+    private Brush? _readingSurface;
+    internal void SetReadingSurface(Brush? surface)
+    {
+        _readingSurface = surface;
+        ApplySurfaceEffects();
+    }
+
     private void ApplySurfaceEffects()
     {
         // 固定实色遮罩叠在共享高斯模糊之上，透明度动画只作用于遮罩。
@@ -285,6 +292,14 @@ public sealed partial class LauncherConsolePane : UserControl
         if (!ReferenceEquals(Backdrop.Background, backdropWanted))
             Backdrop.Background = backdropWanted;
 
+        bool integrated = _readingSurface is not null && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
+        PaneSurface.BorderThickness = integrated ? new Thickness(0) : new Thickness(1, 0, 0, 0);
+        if (integrated)
+        {
+            _overlayBlur.Release();
+            PaneSurface.Background = _readingSurface;
+            return;
+        }
         _overlayBlur.Update(_motionEffects == AppearanceMotionEffects.Full && !_highContrast && Visibility == Visibility.Visible,
             BackdropAcrylic.TintColor);
 

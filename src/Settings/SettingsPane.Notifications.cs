@@ -153,10 +153,9 @@ public sealed partial class SettingsPane
             }
             var button = ActionButton(label, () => _ = ChangeExpansionAsync());
             button.HorizontalAlignment = HorizontalAlignment.Stretch;
-            button.HorizontalContentAlignment = HorizontalAlignment.Left;
             button.Background = (Brush)Resources["TransparentBrush"];
             button.Foreground = (Brush)Resources["TextBrush"];
-            button.Padding = new Thickness(0, 4, 4, 4);
+            LauncherFocusFrost.SetContentPadding(button, new Thickness(0, 4, 4, 4), HorizontalAlignment.Left);
             button.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Children =
                 { caret, new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center } } };
             AutomationProperties.SetAutomationId(button, "Notice.Expand." + key);

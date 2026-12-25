@@ -15,8 +15,7 @@ namespace LauncherVI;
 /// Built-in responsive WinUI 3 widgets surface hosted in <c>PluginSurfaceHost</c>.
 /// Renders:
 /// 1) PortWatch Playability leaderboard (2-tier compact podium + live viewer count)
-/// 2) Local GPU FPS estimate (linked to the currently selected repository)
-/// 3) Plugin-contributed widgets rendered via <see cref="UiNodeRenderer"/>
+/// 2) Plugin-contributed widgets rendered via <see cref="UiNodeRenderer"/>
 ///
 /// Supports direct dragging (when layout is unlocked), normalized ratio persistence in
 /// <c>widgets.json</c>, and responsive width/position scaling from default 839×472 up to
@@ -25,7 +24,6 @@ namespace LauncherVI;
 internal sealed class LauncherWidgetsSurface : Grid
 {
     internal const string PlayabilityCardKey = "builtin/playability";
-    internal const string FpsCardKey = "builtin/fps";
 
     private const double OuterPaddingX = 24;
     private const double OuterPaddingTop = 16;
@@ -35,25 +33,19 @@ internal sealed class LauncherWidgetsSurface : Grid
     private readonly Canvas _stage = new();
     internal IEnumerable<FrameworkElement> Cards => _stage.Children.OfType<FrameworkElement>();
     private readonly Border _playabilityCard;
-    private readonly Border _fpsCard;
     private readonly StackPanel _playabilityBody = new() { Spacing = 8 };
-    private readonly StackPanel _fpsBody = new() { Spacing = 6 };
     private readonly Dictionary<string, PluginCardEntry> _pluginCards = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly Func<PortWatchSnapshot> _getSnapshot;
-    private readonly Func<string> _getSelectedRepo;
     private readonly Func<string, Brush> _brush;
     private readonly Func<IReadOnlyList<HostWidgetContribution>> _getPluginWidgets;
     private readonly Func<string, IPluginSettings>? _getPluginSettings;
     private readonly Func<ILauncherInfo>? _getLauncherInfo;
     private readonly Func<string, string>? _getLauncherText;
-    private readonly IReadOnlyList<IFpsEstimateSource> _fpsSources;
 
     private LauncherWidgetSettings _settings;
-    private string _selectedRepo;
     private string _language;
     private string _playabilityStructureKey = string.Empty;
-    private string _fpsStructureKey = string.Empty;
     private TextBlock? _playabilityLiveBlock;
 
     private readonly Func<bool> _motionEnabled;
@@ -61,6 +53,8 @@ internal sealed class LauncherWidgetsSurface : Grid
     private readonly Action<FlyoutBase>? _prepareFlyout;
     private readonly Func<bool> _isDark;
     private readonly Func<bool> _isHighContrast;
+    private readonly Func<bool>? _isSeamless;
+    private readonly SolidColorBrush _clearSurface = new(Microsoft.UI.Colors.Transparent);
     private readonly Func<System.Net.Http.HttpClient>? _createHttpClient;
     private readonly Func<string>? _activePack;
     private readonly Func<string, string, CancellationToken, Task<byte[]?>>? _readFont;
@@ -68,11 +62,9 @@ internal sealed class LauncherWidgetsSurface : Grid
 
     public LauncherWidgetsSurface(
         Func<PortWatchSnapshot> getSnapshot,
-        Func<string> getSelectedRepo,
         string initialLanguage,
         Func<string, Brush> brush,
         Func<IReadOnlyList<HostWidgetContribution>> getPluginWidgets,
-        IReadOnlyList<IFpsEstimateSource> fpsSources,
         Func<string, IPluginSettings>? getPluginSettings = null,
         Func<ILauncherInfo>? getLauncherInfo = null,
         Func<string, string>? getLauncherText = null, Func<bool>? motionEnabled = null,
@@ -82,7 +74,8 @@ internal sealed class LauncherWidgetsSurface : Grid
         Func<bool>? isHighContrast = null,
         Func<System.Net.Http.HttpClient>? createHttpClient = null,
         Func<string>? activePack = null,
-        Func<string, string, CancellationToken, Task<byte[]?>>? readFont = null)
+        Func<string, string, CancellationToken, Task<byte[]?>>? readFont = null,
+        Func<bool>? isSeamless = null)
     {
         _playSound = playSound ?? (_ => { });
         _motionEnabled = motionEnabled ?? (() => true);
@@ -92,18 +85,16 @@ internal sealed class LauncherWidgetsSurface : Grid
         _createHttpClient = createHttpClient;
         _activePack = activePack;
         _readFont = readFont;
+        _isSeamless = isSeamless;
         Unloaded += (_, _) =>
         {
             foreach (var item in _pluginCards.Values)
                 ReleaseView(item);
         };
         _getSnapshot = getSnapshot;
-        _getSelectedRepo = getSelectedRepo;
-        _selectedRepo = (getSelectedRepo() ?? string.Empty).Trim();
         _language = string.IsNullOrWhiteSpace(initialLanguage) ? "zh-CN" : initialLanguage;
         _brush = brush;
         _getPluginWidgets = getPluginWidgets;
-        _fpsSources = fpsSources;
         _getPluginSettings = getPluginSettings;
         _getLauncherInfo = getLauncherInfo;
         _getLauncherText = getLauncherText;
@@ -114,10 +105,8 @@ internal sealed class LauncherWidgetsSurface : Grid
         Background = null; // Pass clicks through empty areas to launcher controls underneath.
 
         _playabilityCard = CreateCard(PlayabilityCardKey, _playabilityBody);
-        _fpsCard = CreateCard(FpsCardKey, _fpsBody);
 
         _stage.Children.Add(_playabilityCard);
-        _stage.Children.Add(_fpsCard);
         Children.Add(_stage);
 
         SizeChanged += (_, _) => ApplyResponsiveLayout();
@@ -141,12 +130,9 @@ internal sealed class LauncherWidgetsSurface : Grid
         }
 
         UpdateCardContextMenu(_playabilityCard, PlayabilityCardKey);
-        UpdateCardContextMenu(_fpsCard, FpsCardKey);
         ApplyCardBrushes(_playabilityCard);
-        ApplyCardBrushes(_fpsCard);
 
         var prevPlayabilityVis = _playabilityCard.Visibility;
-        var prevFpsVis = _fpsCard.Visibility;
         bool layoutDirty = forceRebuild;
 
         _playabilityCard.Visibility = _settings.EnablePlayability ? Visibility.Visible : Visibility.Collapsed;
@@ -155,12 +141,6 @@ internal sealed class LauncherWidgetsSurface : Grid
 
         if (_settings.EnablePlayability)
             layoutDirty |= RenderPlayabilityCard(forceRebuild);
-
-        bool fpsRebuilt = false;
-        bool showFps = _settings.EnableFps && RenderFpsCard(forceRebuild, out fpsRebuilt);
-        _fpsCard.Visibility = showFps ? Visibility.Visible : Visibility.Collapsed;
-        if (_fpsCard.Visibility != prevFpsVis || fpsRebuilt)
-            layoutDirty = true;
 
         if (refreshPlugins || forceRebuild)
             layoutDirty |= SyncPluginWidgetCards();
@@ -200,15 +180,6 @@ internal sealed class LauncherWidgetsSurface : Grid
         LauncherWidgetSettingsStore.Save(_settings);
         LayoutReset?.Invoke();
         ApplyResponsiveLayout();
-    }
-
-    public void SetSelectedRepo(string repo)
-    {
-        string normalized = (repo ?? string.Empty).Trim();
-        if (string.Equals(_selectedRepo, normalized, StringComparison.Ordinal))
-            return;
-        _selectedRepo = normalized;
-        RefreshContent();
     }
 
     public void SetLanguage(string lang)
@@ -310,8 +281,6 @@ internal sealed class LauncherWidgetsSurface : Grid
     {
         if (string.Equals(cardKey, PlayabilityCardKey, StringComparison.OrdinalIgnoreCase))
             _settings.EnablePlayability = false;
-        else if (string.Equals(cardKey, FpsCardKey, StringComparison.OrdinalIgnoreCase))
-            _settings.EnableFps = false;
         else
             _settings.SetPluginWidgetEnabled(cardKey, false);
 
@@ -557,104 +526,6 @@ internal sealed class LauncherWidgetsSurface : Grid
         };
     }
 
-    private bool RenderFpsCard(bool forceRebuild, out bool rebuilt)
-    {
-        rebuilt = false;
-        string selectedRepo = _selectedRepo.Length > 0 ? _selectedRepo : (_getSelectedRepo() ?? string.Empty).Trim();
-        string gpuOverride = _settings.GpuOverride;
-        var snap = _getSnapshot();
-
-        if (snap.LabSamples is null && snap.AllBuilds.Count == 0 && snap.SiteStats is null)
-        {
-            if (_fpsBody.Children.Count > 0 || _fpsStructureKey.Length > 0)
-            {
-                _fpsBody.Children.Clear();
-                _fpsStructureKey = string.Empty;
-                rebuilt = true;
-            }
-            return false;
-        }
-
-        RepoFpsEstimate? estimate = null;
-        foreach (var source in _fpsSources)
-        {
-            var candidate = source.TryEstimate(selectedRepo, gpuOverride);
-            if (candidate is not null)
-            {
-                estimate = candidate;
-                if (candidate.HasData)
-                    break;
-            }
-        }
-
-        if (estimate is not { HasData: true })
-        {
-            if (_fpsBody.Children.Count > 0 || _fpsStructureKey.Length > 0)
-            {
-                _fpsBody.Children.Clear();
-                _fpsStructureKey = string.Empty;
-                rebuilt = true;
-            }
-            return false;
-        }
-
-        string gpuLine = estimate.MatchedGpu.Length > 0 ? estimate.MatchedGpu : estimate.DetectedGpu;
-        string fpsKey = string.Format(
-            CultureInfo.InvariantCulture,
-            "{0}|{1}|{2:0.#}|{3}|{4}|{5}|{6}|{7}",
-            _language,
-            selectedRepo,
-            estimate.MedianFps!.Value,
-            estimate.MedianLow1?.ToString("0.#", CultureInfo.InvariantCulture) ?? "-",
-            gpuLine,
-            estimate.TestersCount,
-            estimate.SampleCount,
-            gpuOverride);
-
-        if (!forceRebuild && string.Equals(fpsKey, _fpsStructureKey, StringComparison.Ordinal) && _fpsBody.Children.Count > 0)
-            return true;
-
-        _fpsStructureKey = fpsKey;
-        _fpsBody.Children.Clear();
-        rebuilt = true;
-
-        _fpsBody.Children.Add(MakeHeader("\uE950", PortWatchStrings.Pick(_language, "fpsTitle")));
-
-        string repoLabel = selectedRepo.Length > 0
-            ? selectedRepo
-            : PortWatchStrings.Pick(_language, "noRepoSelected");
-        _fpsBody.Children.Add(MakeText(repoLabel, 11.5, "muted", FontWeights.SemiBold));
-
-        var metricRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Bottom,
-        };
-        metricRow.Children.Add(MakeText($"~{estimate.MedianFps!.Value:0.#} FPS", 20, "accent", FontWeights.Bold));
-        if (estimate.MedianLow1.HasValue)
-        {
-            var lowText = MakeText($"1% Low {estimate.MedianLow1.Value:0.#}", 11.5, "muted", FontWeights.SemiBold);
-            lowText.VerticalAlignment = VerticalAlignment.Bottom;
-            lowText.Margin = new Thickness(0, 0, 0, 3);
-            metricRow.Children.Add(lowText);
-        }
-        _fpsBody.Children.Add(metricRow);
-
-        if (gpuLine.Length > 0)
-            _fpsBody.Children.Add(MakeText(gpuLine, 11.5, "text"));
-
-        var metaParts = new List<string>();
-        if (estimate.TestersCount > 0)
-            metaParts.Add($"{estimate.TestersCount:N0} {PortWatchStrings.Pick(_language, "testers")}");
-        if (estimate.SampleCount > 0)
-            metaParts.Add($"{estimate.SampleCount:N0} {PortWatchStrings.Pick(_language, "samples")}");
-        if (metaParts.Count > 0)
-            _fpsBody.Children.Add(MakeText(string.Join(" · ", metaParts), 11, "muted"));
-
-        return true;
-    }
-
     private bool SyncPluginWidgetCards()
     {
         bool changed = false;
@@ -882,19 +753,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         double playabilityW = sideBySide
             ? Math.Clamp(usableW * 0.44, 260, 420)
             : Math.Clamp(usableW, 240, 380);
-        double fpsW = sideBySide
-            ? Math.Clamp(usableW * 0.36, 220, 340)
-            : Math.Clamp(usableW, 240, 380);
-
         bool playabilityVisible = _playabilityCard.Visibility == Visibility.Visible;
-        bool fpsVisible = _fpsCard.Visibility == Visibility.Visible;
-
-        if (playabilityVisible && fpsVisible && sideBySide && playabilityW + fpsW + CardGap > usableW)
-        {
-            double scale = (usableW - CardGap) / (playabilityW + fpsW);
-            playabilityW = Math.Floor(playabilityW * scale);
-            fpsW = Math.Floor(fpsW * scale);
-        }
 
         var visibleCards = new List<(string Key, Border Card, double Width, double FallbackHeight)>();
         if (playabilityVisible)
@@ -902,12 +761,6 @@ internal sealed class LauncherWidgetsSurface : Grid
             if (double.IsNaN(_playabilityCard.Width) || Math.Abs(_playabilityCard.Width - playabilityW) > 0.01)
                 _playabilityCard.Width = playabilityW;
             visibleCards.Add((PlayabilityCardKey, _playabilityCard, playabilityW, 148));
-        }
-        if (fpsVisible)
-        {
-            if (double.IsNaN(_fpsCard.Width) || Math.Abs(_fpsCard.Width - fpsW) > 0.01)
-                _fpsCard.Width = fpsW;
-            visibleCards.Add((FpsCardKey, _fpsCard, fpsW, 136));
         }
         foreach (var entry in _pluginCards.Values)
         {
@@ -944,6 +797,27 @@ internal sealed class LauncherWidgetsSurface : Grid
             rowHeight = Math.Max(rowHeight, estH);
         }
         CardBoundsChanged?.Invoke();
+    }
+
+    // Never cover launch, account or navigation controls after DPI / window size changes.
+    // Retain layout space to prevent measure/reflow loops and preserve manual placement.
+    internal void FitDefaultWidgets(FrameworkElement identity, FrameworkElement actions, double editorClearance)
+    {
+        if (!identity.IsLoaded || !actions.IsLoaded || XamlRoot != identity.XamlRoot) return;
+        Fit(_playabilityCard, PlayabilityCardKey);
+        void Fit(Border card, string key)
+        {
+            if (card.Visibility != Visibility.Visible || !card.IsLoaded) return;
+            bool custom = _settings.Positions.TryGetValue(key, out var position) && position.Custom;
+            bool overlap = !custom && (Overlaps(identity) || Overlaps(actions));
+            card.Opacity = overlap ? 0 : 1;
+            card.IsHitTestVisible = !overlap;
+            bool Overlaps(FrameworkElement other)
+            {
+                var bounds = card.TransformToVisual(other).TransformBounds(new Rect(0, 0, card.ActualWidth, card.ActualHeight));
+                return bounds.Right > 0 && bounds.Left < other.ActualWidth && bounds.Top < other.ActualHeight && bounds.Bottom > -editorClearance;
+            }
+        }
     }
 
     private static double MeasureCardHeight(Border card, double width, double fallback)
@@ -1060,10 +934,16 @@ internal sealed class LauncherWidgetsSurface : Grid
         VerticalAlignment = VerticalAlignment.Center,
     };
 
+    internal void RefreshHomeSurfaces()
+    {
+        ApplyCardBrushes(_playabilityCard);
+    }
+
     private void ApplyCardBrushes(Border card)
     {
-        var surface = _brush(ThemeBrushKeys.Surface);
-        var line = _brush(ThemeBrushKeys.Line);
+        bool blend = card == _playabilityCard && _isSeamless?.Invoke() == true;
+        var surface = blend ? _clearSurface : _brush(ThemeBrushKeys.Surface);
+        var line = blend ? _clearSurface : _brush(ThemeBrushKeys.Line);
         if (!ReferenceEquals(card.Background, surface))
             card.Background = surface;
         if (!ReferenceEquals(card.BorderBrush, line))

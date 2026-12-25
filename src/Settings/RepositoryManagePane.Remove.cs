@@ -93,6 +93,20 @@ public sealed partial class RepositoryManagePane
 
     internal Func<bool>? PortInUse { get; set; }
 
+    private static RemovalProtection RemovalPaths(LauncherSettings settings, string repo, string? targetVersion)
+    {
+        var paths = new List<string>
+        {
+            settings.Saves.Dir, settings.Saves.BackupDir, settings.Ui.CustomRepositoryExecutable,
+        };
+        paths.AddRange(settings.Saves.PendingSlotSources.Values);
+        foreach (var (key, port) in settings.Installed)
+            if (!Same(key, repo) || Same(port.Source, "adopt") ||
+                (!string.IsNullOrWhiteSpace(targetVersion) && !Same(port.Version, targetVersion)))
+                paths.Add(port.PortDir);
+        return new RemovalProtection(settings.EffectivePortsDir, paths);
+    }
+
     private async Task<string> UninstallCoreAsync(LocalRepository repository, LocalVersion? targetVersion,
         Action<string>? report = null, bool allowShaderDeletion = true)
     {
@@ -128,7 +142,8 @@ public sealed partial class RepositoryManagePane
             deleteFiles: true,
             deleteShaders: deleteShadersRequested,
             dataDir: LauncherPaths.DataDir,
-            gameDir: settings.GameDir);
+            gameDir: settings.GameDir,
+            protection: RemovalPaths(settings, repository.Repo, targetVersion?.Version));
 
         // 也算一份“如果勾选删着色器会删哪些目录”的候选，以便未勾选时向用户提示哪些缓存将被保留。
         var shaderCandidatePlan = LauncherRepositoryRemoval.PlanVersionRemoval(
@@ -141,7 +156,8 @@ public sealed partial class RepositoryManagePane
             deleteFiles: true,
             deleteShaders: true,
             dataDir: LauncherPaths.DataDir,
-            gameDir: settings.GameDir);
+            gameDir: settings.GameDir,
+            protection: RemovalPaths(settings, repository.Repo, targetVersion?.Version));
 
         var theme = DialogTheme();
         string dialogTitle = targetVersion is not null
@@ -161,6 +177,9 @@ public sealed partial class RepositoryManagePane
             closeButtonText: _loc("cancel"),
             defaultButton: ContentDialogButton.Close);
 
+        dialog.IsPrimaryButtonEnabled = previewPlan.DiskPlan.BlockedReason is null &&
+            previewPlan.DiskPlan.Folders.Count != 0;
+
         ContentDialogResult answer;
         _uninstallDialogOpen = true;
         try
@@ -179,6 +198,12 @@ public sealed partial class RepositoryManagePane
             return "unavailable";
         }
 
+        if (settings != LauncherRuntime.Settings)
+        {
+            report(_loc("repositoryRemoveFailed"));
+            return "failed";
+        }
+
         bool deleteFiles = answer == ContentDialogResult.Primary;
         bool deleteShaders = deleteFiles && deleteShadersRequested;
         var plan = LauncherRepositoryRemoval.PlanVersionRemoval(
@@ -191,8 +216,21 @@ public sealed partial class RepositoryManagePane
             deleteFiles: deleteFiles,
             deleteShaders: deleteShaders,
             dataDir: LauncherPaths.DataDir,
-            gameDir: settings.GameDir);
+            gameDir: settings.GameDir,
+            protection: RemovalPaths(settings, repository.Repo, targetVersion?.Version));
 
+        if (deleteFiles)
+        {
+            // Keep the identities from the actual dialog. Replanning after the response
+            // must never expand the confirmed set or accept a replacement directory.
+            if (plan.DiskPlan.BlockedReason is not null || previewPlan.DiskPlan.BlockedReason is not null ||
+                !previewPlan.DiskPlan.Folders.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(plan.DiskPlan.Folders))
+            {
+                report(_loc("repositoryRemoveFailed"));
+                return "failed";
+            }
+            plan = plan with { DiskPlan = plan.DiskPlan with { Identities = previewPlan.DiskPlan.Identities } };
+        }
         return await ExecuteRemovalPlanAsync(repository, targetVersion, plan, deleteFiles, report);
     }
 
@@ -213,7 +251,7 @@ public sealed partial class RepositoryManagePane
 
         var plan = LauncherRepositoryRemoval.PlanVersionRemoval(repo.Repo, repo.Versions.Select(ToSnapshot).ToList(),
             version.Version, [], [], settings.Precompile.CacheMode == "perPort", true, false,
-            LauncherPaths.DataDir, settings.GameDir);
+            LauncherPaths.DataDir, settings.GameDir, RemovalPaths(settings, repo.Repo, version.Version));
         if (plan.Scope != RepositoryRemovalScope.SingleVersionKeepCurrent || plan.DiskPlan.Refused.Count != 0 ||
             plan.DiskPlan.Folders.Count == 0 || plan.RemovesShaderCache ||
             !entry.Directories.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(plan.DiskPlan.Folders))
@@ -293,7 +331,17 @@ public sealed partial class RepositoryManagePane
     private RepositoryRegistryOutcome CommitRepositoryRemoval(LocalRepository repository, VersionRemovalPlan plan)
     {
         var settings = LauncherRuntime.Settings;
-        var outcome = LauncherRepositoryRemoval.CommitRemoval(
+        // The callbacks modify these maps. Keep the originals untouched until both
+        // files have been committed, including the case where Save returns false.
+        var installed = settings.Installed;
+        var seen = settings.SeenVersions;
+        var prompted = settings.Ui.PortProfilePromptedRepos;
+        var profiles = settings.Ui.LaunchProfiles;
+        var compiled = settings.Precompile.Compiled;
+        var unsupported = settings.Precompile.Unsupported;
+        string selected = settings.Ui.SelectedVersion;
+
+        RepositoryRegistryOutcome Change() => LauncherRepositoryRemoval.CommitRemoval(
             plan,
             currentInstalledVersion: repository.CurrentVersion,
             selectedRepo: settings.Ui.SelectedRepo,
@@ -311,8 +359,29 @@ public sealed partial class RepositoryManagePane
             forgetShaderCompiled: () => settings.ForgetShaderCompiled(repository.Repo),
             setSelectedVersion: nextVersion => settings.Ui.SelectedVersion = nextVersion);
 
-        LauncherSettingsStore.Save(settings);
-        return outcome;
+        try
+        {
+            settings.Installed = new(installed, installed.Comparer);
+            settings.SeenVersions = new(seen, seen.Comparer);
+            settings.Ui.PortProfilePromptedRepos = new(prompted, prompted.Comparer);
+            settings.Ui.LaunchProfiles = new(profiles, profiles.Comparer);
+            settings.Precompile.Compiled = new(compiled, compiled.Comparer);
+            settings.Precompile.Unsupported = new(unsupported, unsupported.Comparer);
+            return LauncherInstalledBuilds.CommitRemoval(Change, () => LauncherSettingsStore.Save(settings));
+        }
+        catch (Exception error)
+        {
+            settings.Installed = installed;
+            settings.SeenVersions = seen;
+            settings.Ui.PortProfilePromptedRepos = prompted;
+            settings.Ui.LaunchProfiles = profiles;
+            settings.Precompile.Compiled = compiled;
+            settings.Precompile.Unsupported = unsupported;
+            settings.Ui.SelectedVersion = selected;
+            if (plan.DiskPlan.Folders.Count > 0 && error is IOException or UnauthorizedAccessException)
+                throw new IOException($"文件清理已完成，但卸载登记未完成。请重试「仅移出列表」。{error.Message}", error);
+            throw;
+        }
     }
 
     private string FormatRemovalDoneNotice(
@@ -485,6 +554,9 @@ public sealed partial class RepositoryManagePane
                 repository.Title, targetVersion.Title)
             : string.Format(CultureInfo.CurrentCulture, _loc("repoManageConfirmBody"), repository.Title);
         panel.Children.Add(LauncherDialog.Text(lead, theme, fontSize: 13.5));
+
+        if (previewPlan.DiskPlan.BlockedReason is { } refusal)
+            panel.Children.Add(LauncherDialog.Text(refusal, theme, fontSize: 12.5));
 
         // 2. 受影响版本与当前版本回退说明
         if (targetVersion is null && repository.Versions.Count > 0)

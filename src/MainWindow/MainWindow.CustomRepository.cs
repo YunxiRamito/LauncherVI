@@ -348,7 +348,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task LaunchCustomRepositoryAsync()
+    private async Task LaunchCustomRepositoryAsync(bool fromButton)
     {
         var ui = LauncherRuntime.Settings.Ui;
         string path = ui.CustomRepositoryExecutable;
@@ -383,9 +383,16 @@ public sealed partial class MainWindow
 
         try
         {
+            if (fromButton) ExpandLaunchButton();
+            await BeginGameLaunchLoadingAsync();
+            StartStage(_text.Get("launchStarting"));
+            if (fromButton) await AwaitLaunchPaintAsync();
+            token.ThrowIfCancellationRequested();
             var settings = LauncherRuntime.Settings;
             bool isLarp = LauncherLarpLaunch.IsPackage(path);
-            if (isLarp)
+            bool autoLmb = LauncherLocalRepository.IsStandaloneLmb(path)
+                && LauncherLocalRepository.NormalizeArguments(ui.CustomRepositoryArguments).Length == 0;
+            if (isLarp || autoLmb)
                 await ResolveNestedGameDirectoryAsync();
             token.ThrowIfCancellationRequested();
             string gameExe = LauncherRuntime.GameExePath();
@@ -404,9 +411,10 @@ public sealed partial class MainWindow
             };
             var gpu = isLarp ? LauncherLarpLaunch.SelectGpu(LauncherGpuInventory.Detect()) : null;
             localPlan = LauncherLarpLaunch.Prepare(localPlan, gpu, gameExe, LauncherPaths.DataDir);
-            if (isLarp && localPlan.Args.Count == 0)
+            if ((isLarp && localPlan.Args.Count == 0) || (autoLmb && gameExe.Length == 0))
             {
                 ReportCustomFailure("launch-game-dir");
+                await ReturnFromLaunchLoadingAsync();
                 await ShowErrorDialogAsync(_text.Get("launchFailedTitle"), _text.Get("launchGameDirInvalidHint"));
                 return;
             }
@@ -430,13 +438,18 @@ public sealed partial class MainWindow
                 await BeginPluginLaunchAsync(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
                 token.ThrowIfCancellationRequested();
                 var tail = new Queue<string>();
+                int generation = _stageGeneration;
                 process = LauncherExe.StartTracked(localPlan.Exe, localPlan.Args, localPlan.Workdir, localPlan.Env,
                     line =>
                     {
                         LauncherLog.Write("repo", line);
-                        if (tail.Count == 12)
-                            tail.Dequeue();
-                        tail.Enqueue(line);
+                        if (autoLmb) ApplyGameStartupLine(line, generation);
+                        // stdout and stderr may deliver simultaneous callbacks.
+                        lock (tail)
+                        {
+                            if (tail.Count == 12) tail.Dequeue();
+                            tail.Enqueue(line);
+                        }
                     }, settings.Ui.LogMode, IsConsoleHost(localPlan.Exe) ? ConsoleOutputEncoding() : null);
                 _gameProcess = process;
                 settingsRun.Started(process);
@@ -446,12 +459,16 @@ public sealed partial class MainWindow
                 if (exit is { } early && early != 0)
                 {
                     string detail = $"{localPlan.Exe}\n0x{early:X8}";
-                    if (tail.Count > 0)
-                        detail += "\n\n" + string.Join("\n", tail);
+                    lock (tail)
+                    {
+                        if (tail.Count > 0)
+                            detail += "\n\n" + string.Join("\n", tail);
+                    }
                     if (early != unchecked((int)0xC000013A))
                         ReportCustomFailure("launch-early-exit", detail, code: early);
                     ReleaseGameProcess(process);
                     EndPluginSession(early, 0);
+                    await ReturnFromLaunchLoadingAsync();
                     await ShowErrorDialogAsync(_text.Get("launchExitTitle"), detail);
                     return;
                 }
@@ -463,6 +480,7 @@ public sealed partial class MainWindow
                 await BeginPluginLaunchAsync(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
                 token.ThrowIfCancellationRequested();
                 var dispatcher = DispatcherQueue;
+                int generation = _stageGeneration;
                 process = LauncherExe.StartTracked(localPlan.Exe, localPlan.Args, localPlan.Workdir,
                     LarpSafeMode.EnvironmentFor(localPlan, mode),
                     line =>
@@ -470,6 +488,7 @@ public sealed partial class MainWindow
                         if (LarpSafeMode.IsBanner(line))
                             dispatcher.TryEnqueue(() => ConfirmGameSafeMode(settingsRun));
                         output.Observe(line);
+                        ApplyGameStartupLine(line, generation);
                         LauncherLog.Write("larp", line);
                     }, settings.Ui.LogMode);
                 _gameProcess = process;
@@ -477,12 +496,19 @@ public sealed partial class MainWindow
             }
             if (process is null)
                 throw new InvalidOperationException(_text.Get("launchFailedTitle"));
-            _gameProcess = _watchedGameProcess = process;
+            _gameProcess = process;
             MarkPluginSessionStarted(process);
             _forceStoppedByUser = false;
             UpdateForceStopButton();
+            if (autoLmb || isLarp)
+                await ObserveStartupWindowAsync(process, token);
+            await ReturnFromLaunchLoadingAsync();
+            token.ThrowIfCancellationRequested();
+            _watchedGameProcess = process;
             if (!_closeRequests.Requested(process))
+            {
                 SetLaunchHint(_text.Get("customRepositoryRunning"));
+            }
             _ = WatchGameExitAsync(process, localPlan, CustomRepositoryId, output, gpu);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -492,6 +518,7 @@ public sealed partial class MainWindow
                                            or InvalidOperationException or ArgumentException or InvalidDataException)
         {
             ReportCustomFailure(failureStage, error: error);
+            await ReturnFromLaunchLoadingAsync();
             await ShowErrorDialogAsync(_text.Get("launchFailedTitle"), error.Message);
         }
         finally
@@ -500,11 +527,21 @@ public sealed partial class MainWindow
             if (_gameProcess is null)
                 EndPluginSessionIfOpen();
             _launchInFlight = false;
+            if (_resumeSilentUpdate) ResumeSilentUpdate();
             _launchFlowStartedAt = null;
             _launchCancellation?.Dispose();
             _launchCancellation = null;
             if (!_closed)
-                UpdateForceStopButton();
+            {
+                StopStage();
+                StopLaunchExpansion();
+                await ReturnFromLaunchLoadingAsync();
+                if (!_closed)
+                {
+                    UpdateLaunchAvailability();
+                    UpdateForceStopButton();
+                }
+            }
         }
     }
 

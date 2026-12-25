@@ -138,6 +138,12 @@ public sealed partial class MainWindow
         if (ReferenceEquals(_gameProcess, process))
             _gameProcess = _watchedGameProcess = GameSettingsSession.ActiveProcess;
         process.Dispose();
-        if (!_closed) UpdateForceStopButton();
+        if (!_closed && _deferredExit.TryComplete())
+            ExitFromTray();
+        if (!_closed && !_exitRequested)
+        {
+            UpdateLaunchAvailability();
+            UpdateForceStopButton();
+        }
     }
 }

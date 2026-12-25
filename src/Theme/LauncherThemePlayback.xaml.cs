@@ -85,6 +85,8 @@ public sealed partial class LauncherThemePlayback : UserControl
     internal event EventHandler? ReturnRequested;
     internal event Action<string>? PlaybackFailed;
     internal event Action<bool>? PlaybackPresentationChanged;
+    internal event Action? IntroFadingOut;
+    internal Func<bool>? HasStartupCover { get; set; }
     /// <summary>
     /// 帧停摆时请宿主按「窗口到底可不可见」重新裁决一次场景层。
     /// 折叠/恢复的唯一真相在 MainWindow 的 _themeSurfaceSuspended，自愈不能自己另立一套，
@@ -587,7 +589,9 @@ public sealed partial class LauncherThemePlayback : UserControl
                     Focus(FocusState.Programmatic);
             });
         }
-        await AnimateSurfaceAsync(opening: true, run.ReduceMotion);
+        // The startup cover already owns the black lead-in. Do not wait for
+        // a black-on-black entrance animation before starting the first frame.
+        await AnimateSurfaceAsync(opening: true, run.ReduceMotion || (run.IsIntro && HasStartupCover?.Invoke() == true));
         if (IsActive(run) && FocusState == FocusState.Unfocused)
             Focus(FocusState.Programmatic);
     }
@@ -619,7 +623,11 @@ public sealed partial class LauncherThemePlayback : UserControl
                 }
             }
             if (run.IsPresented)
+            {
+                // Start revealing the home scene behind the final 240 ms of the intro.
+                if (run.IsIntro && !run.ReduceMotion) IntroFadingOut?.Invoke();
                 await AnimateSurfaceAsync(opening: false, run.ReduceMotion);
+            }
         }
         catch (Exception error) when (IsPlaybackError(error))
         {
@@ -1415,12 +1423,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         {
             if (!ReferenceEquals(_surfaceStoryboard, storyboard))
                 return;
-            _surfaceStoryboard = null;
-            _surfaceCompletion = null;
-            storyboard.Stop();
-            // Stop removes the animated value; retain the final opacity in layout.
-            PlaybackRoot.Opacity = target;
-            completion.TrySetResult();
+            StopSurfaceAnimation(target);
         };
         _surfaceStoryboard = storyboard;
         try
@@ -1429,14 +1432,14 @@ public sealed partial class LauncherThemePlayback : UserControl
         }
         catch (Exception error) when (IsPlaybackError(error))
         {
-            StopSurfaceAnimation();
-            PlaybackRoot.Opacity = target;
+            if (ReferenceEquals(_surfaceStoryboard, storyboard))
+                StopSurfaceAnimation(target);
             Debug.WriteLine($"Theme surface transition skipped: {error.Message}");
         }
         return completion.Task;
     }
 
-    private void StopSurfaceAnimation()
+    private void StopSurfaceAnimation(double? finalOpacity = null)
     {
         var storyboard = _surfaceStoryboard;
         var completion = _surfaceCompletion;
@@ -1444,7 +1447,21 @@ public sealed partial class LauncherThemePlayback : UserControl
         _surfaceCompletion = null;
         try
         {
-            storyboard?.Stop();
+            try
+            {
+                storyboard?.Stop();
+            }
+            finally
+            {
+                // Stop removes the animated value. An interruption keeps the
+                // sampled opacity for the next animation instead of snapping.
+                if (finalOpacity is double target)
+                    PlaybackRoot.Opacity = target;
+            }
+        }
+        catch (Exception error) when (IsPlaybackError(error))
+        {
+            Debug.WriteLine($"Theme surface transition cleanup failed: {error.Message}");
         }
         finally
         {

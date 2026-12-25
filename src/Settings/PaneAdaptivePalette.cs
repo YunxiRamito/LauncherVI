@@ -82,6 +82,9 @@ internal static class PaneAdaptivePalette
         Color accentHover = highContrast ? accentSoftColor : LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.18 : 0.14);
         Color accentPressed = highContrast ? accentSoftColor : LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.30 : 0.24);
 
+        if (resources.ContainsKey($"{prefix}CommandBrush"))
+            SetBrush(resources, $"{prefix}CommandBrush", highContrast ? surfaceColor :
+                LauncherPalette.Mix(surfaceColor, textColor, isDark ? .045 : .035));
         SetBrush(resources, $"{prefix}ControlHoverBrush", hoverFill);
         SetBrush(resources, $"{prefix}ControlPressedBrush", pressedFill);
         SetBrush(resources, $"{prefix}BorderHoverBrush", borderHover);

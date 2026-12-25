@@ -239,6 +239,13 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         ApplySurfaceEffects();
     }
 
+    private Brush? _readingSurface;
+    internal void SetReadingSurface(Brush? surface)
+    {
+        _readingSurface = surface;
+        ApplySurfaceEffects();
+    }
+
     private void ApplySurfaceEffects()
     {
         // 唯一进 alpha 动画的是这层压在合成表面上的遮罩，所以它必须始终是实色 tint；
@@ -255,6 +262,14 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         if (!ReferenceEquals(Backdrop.Background, backdropWanted))
             Backdrop.Background = backdropWanted;
 
+        bool integrated = _readingSurface is not null && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
+        PaneSurface.BorderThickness = integrated ? new Thickness(0) : new Thickness(1, 0, 0, 0);
+        if (integrated)
+        {
+            _overlayBlur.Release();
+            PaneSurface.Background = _readingSurface;
+            return;
+        }
         _overlayBlur.Update(_motionEffects == AppearanceMotionEffects.Full && !_highContrast && Visibility == Visibility.Visible,
             BackdropAcrylic.TintColor);
 

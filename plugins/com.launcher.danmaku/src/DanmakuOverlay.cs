@@ -709,8 +709,9 @@ internal sealed class DanmakuOverlay : IDisposable
         CornerRadius controlRadius = _theme.ControlRadius();
         CornerRadius smallRadius = _theme.SmallRadius();
 
-        _dock.Background = _theme.SurfaceBrush;
-        _dock.BorderBrush = _theme.LineBrush;
+        var clear = new SolidColorBrush(Colors.Transparent);
+        _dock.Background = _theme.IsHighContrast ? _theme.SurfaceBrush : clear;
+        _dock.BorderBrush = _theme.IsHighContrast ? _theme.LineBrush : clear;
         _dock.CornerRadius = cardRadius;
 
         ApplyThinkingDockTheme();
@@ -720,9 +721,17 @@ internal sealed class DanmakuOverlay : IDisposable
         foreach (FontIcon icon in new[] { _historyIcon, _styleIcon, _adminIcon, _sendIcon, _collapseIcon })
             icon.FontFamily = iconFont;
 
+        var dockRadius = _theme.SquareCorners ? new CornerRadius(0) : new CornerRadius(10);
+        var actionFill = _theme.IsHighContrast ? _theme.SurfaceBrush
+            : new SolidColorBrush(DanmakuTheme.WithAlpha(_theme.TextColor, _theme.IsDark ? (byte)22 : (byte)15));
+        var actionLine = _theme.IsHighContrast ? _theme.LineBrush
+            : new SolidColorBrush(DanmakuTheme.WithAlpha(_theme.TextColor, 38));
         foreach (Button button in new[] { _historyButton, _styleButton, _adminButton, _toggleButton })
         {
-            button.CornerRadius = controlRadius;
+            button.Background = actionFill;
+            button.BorderBrush = actionLine;
+            button.BorderThickness = new Thickness(1);
+            button.CornerRadius = dockRadius;
             button.Foreground = _theme.TextBrush;
             button.FocusVisualPrimaryBrush = _theme.FocusBrush;
             button.FocusVisualSecondaryBrush = _theme.FocusHaloBrush;
@@ -732,16 +741,17 @@ internal sealed class DanmakuOverlay : IDisposable
             button.Resources["ButtonForegroundPressed"] = _theme.TextBrush;
         }
 
-        _inlineSend.CornerRadius = controlRadius;
-        _inlineSend.BorderBrush = _theme.LineBrush;
+        _inlineSend.CornerRadius = dockRadius;
+        _inlineSend.BorderThickness = new Thickness(1);
+        _inlineSend.BorderBrush = actionLine;
         _inlineSend.Foreground = _theme.TextBrush;
         _inlineSend.PlaceholderForeground = _theme.MutedBrush;
-        _inlineSend.Background = new SolidColorBrush(DanmakuTheme.Mix(
-            _theme.SurfaceColor, _theme.TextColor, _theme.IsHighContrast ? 0 : (_theme.IsDark ? 0.05 : 0.025)));
+        _inlineSend.Background = _theme.IsHighContrast ? _theme.SurfaceBrush
+            : new SolidColorBrush(DanmakuTheme.WithAlpha(_theme.SurfaceColor, 165));
         _inlineSend.FocusVisualPrimaryBrush = _theme.FocusBrush;
         _inlineSend.FocusVisualSecondaryBrush = _theme.FocusHaloBrush;
 
-        _sendButton.CornerRadius = controlRadius;
+        _sendButton.CornerRadius = dockRadius;
         _sendButton.Background = _theme.AccentBrush;
         _sendButton.BorderBrush = _theme.LaunchBorderBrush;
         _sendButton.BorderThickness = new Thickness(1);

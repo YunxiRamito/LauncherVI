@@ -33,14 +33,41 @@ public sealed partial class ModsPane
     private string WorkshopTitle(string id, string fallback) =>
         _catalog.TryGetValue(id, out var item) ? item.LocalizedTitle(_language) : T("modsTitle." + id, fallback);
 
-    private void ScopeBar_SizeChanged(object sender, SizeChangedEventArgs args)
+    private void ScopeBar_SizeChanged(object sender, SizeChangedEventArgs args) => LayoutScope();
+
+    private void LayoutScope()
     {
-        bool wide = args.NewSize.Width >= (_language == "en" || _language == "ja" ? 830 : 680);
+        bool empty = EmptyLibrary.Visibility == Visibility.Visible;
+        bool longLabels = _language is "en" or "ja";
+        bool wide = !empty && ScopeBar.ActualWidth >= (longLabels ? 705 : 580);
+        bool folderLabel = ScopeBar.ActualWidth >= (wide ? longLabels ? 930 : 735 : longLabels ? 465 : 380);
+        OpenFolderButtonText.Visibility = folderLabel ? Visibility.Visible : Visibility.Collapsed;
         Grid.SetColumnSpan(ScopeChoice, wide ? 1 : 2);
         Grid.SetColumn(ScopeCommands, wide ? 1 : 0);
         Grid.SetColumnSpan(ScopeCommands, wide ? 1 : 2);
         Grid.SetRow(ScopeCommands, wide ? 0 : 1);
-        ScopeCommands.Margin = new Thickness(0, wide ? 0 : 6, 0, 0);
+        ScopeCommands.Margin = empty ? new Thickness(0, 54, 0, 34) : new Thickness(0, wide ? 0 : 8, 0, 0);
+        AddCommands.HorizontalAlignment = empty ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+    }
+
+    private bool HasOtherBuilds => !_showAllBuilds && _inventory.Count > 0 &&
+        _scope.Length == 0 && string.IsNullOrWhiteSpace(ModSearch.Text);
+
+    private void ShowInventoryState()
+    {
+        // _scope already includes the search query. A failed search or another
+        // folder must never hide the controls needed to get back to the list.
+        bool filtered = !string.IsNullOrWhiteSpace(ModSearch.Text) || _filter != FilterAll;
+        bool hasLocal = LocalFilesExpander.Visibility == Visibility.Visible;
+        bool empty = _inventory.Count == 0 && !hasLocal && !filtered;
+        EmptyLibrary.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        UpdateBar.Visibility = FilterBar.Visibility = _inventory.Count == 0 && !filtered
+            ? Visibility.Collapsed : Visibility.Visible;
+        NoMatches.Visibility = !HasOtherBuilds && _visibleMods.Length == 0 && (filtered || (!empty && !hasLocal))
+            ? Visibility.Visible : Visibility.Collapsed;
+        HeaderCard.BorderThickness = new Thickness(0, 0, 0, empty ? 0 : 1);
+        ImportLocalButton.MinHeight = OpenWorkshopButton.MinHeight = empty ? 42 : 34;
+        LayoutScope();
     }
 
     private void UpdateBar_SizeChanged(object sender, SizeChangedEventArgs args) => LayoutUpdates();
@@ -73,9 +100,10 @@ public sealed partial class ModsPane
         _catalog = catalog.Where(item => item.Kind == "mod").DistinctBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
         _pluginCatalog = catalog.Where(item => item.Kind == "plugin").ToArray();
-        ResolveCompanionHints();
         var previous = _updates;
         _updates = updates;
+        if (!IsModsPageActive) return;
+        ResolveCompanionHints();
         if ((_filter == FilterUpdates && _scope.Any(m => previous.Any(u => u.Matches(m)) != HasUpdate(m))) ||
             (_scope.Length == 0 && !string.IsNullOrWhiteSpace(ModSearch.Text)))
             RenderResults();
@@ -163,6 +191,7 @@ public sealed partial class ModsPane
     {
         RenderWorkshopMods();
         RenderRememberedExtras();
+        ShowInventoryState();
     }
 
     private void Filter_Click(object sender, RoutedEventArgs args)

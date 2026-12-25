@@ -83,6 +83,12 @@ public sealed partial class MainWindow
     /// </summary>
     private void UpdateSettingsRailSurface()
     {
+        SettingsRailBorder.BorderThickness = _horizonEnabled ? default : new Thickness(0, 0, 1, 0);
+        if (_horizonEnabled)
+        {
+            SettingsRailSurface.Background = null;
+            return;
+        }
         bool solid = _highContrast || _appearance.EffectiveMaterial == AppearanceMaterial.Solid;
         bool fullEffects = !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
         bool hasCustomBackdropImage = !_highContrast && BackdropLayer.Visibility == Visibility.Visible;
@@ -262,7 +268,7 @@ public sealed partial class MainWindow
         }
 
         if (reconcileDismissFocus && PreferencesPane.IsOpen)
-            PreferencesPane.SetDismissFocus(enabled ? SettingsRailButton : SettingsButton);
+            PreferencesPane.SetDismissFocus(enabled ? SettingsRailButton : NavSettings);
 
         bool overlayOpen = MainOverlayOpen;
         bool show = enabled && !_startupHomePending && !overlayOpen && !_launchLoadingScreenOpen && !_themePlaybackHidesCaption;

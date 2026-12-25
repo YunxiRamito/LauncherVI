@@ -14,6 +14,7 @@ public sealed partial class MainWindow
     private void InitializeLabels()
     {
         ApplyOnlineStatusUi();
+        LocalizeShell();
         LaunchLabel.Text = _text.Get("launch");
         RepositoryPicker.ApplyLocalization(_text);
         RepositoryPickerPanel.ApplyLocalization(_text);
@@ -21,15 +22,40 @@ public sealed partial class MainWindow
         ParamsFlyout.ApplyLocalization(_text);
         AiChatDrawer.ApplyLocalization(_text);
         ApplyDashboardShortcutLocalization();
+        _homeMenuWidth = _compactMenuWidth = 0;
+        _homeMenuSymbols.Clear();
+        _homeMenuLabels.Clear();
+        foreach (var item in HomeMenu.Children.OfType<Button>())
+        {
+            string key = (string)item.Tag;
+            string label = _text.Get(key);
+            var symbol = new FontIcon
+            {
+                Glyph = key switch
+                {
+                    "repositorySection" => "\uE7B8",
+                    _ => SettingsRailPages.First(page => page.Id == key).Glyph
+                },
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize = 15,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _homeMenuSymbols.Add(symbol);
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
+            row.Children.Add(symbol);
+            var title = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
+            _homeMenuLabels.Add(title);
+            row.Children.Add(title);
+            item.Content = row;
+            AutomationProperties.SetName(item, label);
+            ToolTipService.SetToolTip(item, label);
+        }
         string aiLabel = _text.Get("aiAssistantButton");
         if (string.IsNullOrEmpty(aiLabel) || aiLabel == "aiAssistantButton")
             aiLabel = "AI 助手";
         AutomationProperties.SetName(AiAssistantButton, aiLabel);
         AutomationProperties.SetName(AiTitleButton, aiLabel);
         UpdateAiEntrySweep();
-        string settings = _text.Get("settings");
-        AutomationProperties.SetName(SettingsButton, settings);
-        ToolTipService.SetToolTip(SettingsButton, settings);
         AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
         UpdateGameStopLabel();
         string paramsLabel = _text.Get("paramsFlyoutHeading");

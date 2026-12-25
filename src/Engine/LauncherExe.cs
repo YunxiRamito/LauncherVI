@@ -235,7 +235,7 @@ internal static class LauncherExe
             mirror.Write($"── {Path.GetFileName(fileName)} ──");
             // 控制台只是观察窗口，不是游戏的生命线（P1-4）：窗口被关、宿主退出、管道断开
             // 都只停镜像（LauncherConsoleMirror 已经记了「控制台已关闭，日志继续写入文件」），
-            // 游戏继续跑。结束游戏只走用户点「强行停止」或关闭启动器主窗口。
+            // 游戏继续跑。只有用户明确选择「强行停止」才强制终止游戏。
             mirror.ConsoleClosed += () =>
                 LauncherLog.Write("launch", "控制台已关闭，游戏进程继续运行（输出仍写入日志文件）");
             process.Exited += (_, _) => mirror.Dispose();
