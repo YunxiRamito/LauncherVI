@@ -26,6 +26,7 @@ string? stagingRoot = null;
 string? helperLogPath = null;
 FileStream? transactionLock = null;
 FileStream? stagingLock = null;
+FileStream? installLock = null;
 int exitCode;
 
 void Log(string message)
@@ -225,6 +226,16 @@ try
     if (!Directory.Exists(install) || !File.Exists(parentExecutable)) { Log("Abort(64): install or LauncherVI.exe missing."); return 64; }
     UpdateInstallTransaction.EnsureNoReparsePoints(install);
     UpdateInstallTransaction.EnsureNoReparsePoints(parentExecutable);
+    string installParent = Directory.GetParent(install)?.FullName
+        ?? throw new InvalidOperationException("Install directory cannot be a volume root.");
+    string installLockPath = Path.Combine(installParent, UpdateInstallTransaction.LockFileName);
+    UpdateInstallTransaction.EnsureNoReparsePoints(installLockPath);
+    installLock = AcquireInstallLockWithWait(installLockPath, TimeSpan.FromSeconds(30), Log);
+    if (installLock is null)
+    {
+        Log("Another update/rollback transaction is still active after 30s; exiting cleanly.");
+        return 0;
+    }
     // 父进程可能已经退出了：启动器是「先 Process.Start(助手) 再 Close()」，助手这边
     // 光 dotnet 宿主启动就要一两百毫秒。以前这里直接 GetProcessById，父进程一没就抛
     // ArgumentException 回滚 —— 用户看到的就是「正在启动安装程序 → 程序消失 → 什么都没发生」。
@@ -310,7 +321,8 @@ try
         handoff.Relaunch
             ? (directory, token) => ConfirmNewVersionAsync(directory, release.ComparableVersion, token, Log)
             : (directory, _) => Task.FromResult(ConfirmNewVersionSilent(directory, release.ComparableVersion, Log)),
-        CancellationToken.None, preservedFiles, Log, previousVersion: handoff.InstalledVersion);
+        CancellationToken.None, preservedFiles, Log, previousVersion: handoff.InstalledVersion,
+        activeInstallLock: installLock);
     exitCode = 0;
     Log($"UpdateHelper completed successfully (exitCode=0, version={release.ComparableVersion}, relaunch={handoff.Relaunch}).");
 }
@@ -334,6 +346,7 @@ finally
 {
     stagingLock?.Dispose();
     transactionLock?.Dispose();
+    installLock?.Dispose();
     if (transactionRoot is not null && transaction is not null)
         UpdateHelperStaging.CleanupAfterUse(transactionRoot, transaction, "tx-");
     if (stagingRoot is not null && staging is not null)

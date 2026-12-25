@@ -141,6 +141,9 @@ public sealed partial class RepositoryManagePane : UserControl
     /// <summary>空状态里的「前往选择仓库」：请外壳收起设置页并打开首页仓库面板。</summary>
     internal event EventHandler? RepositoryPickerRequested;
 
+    /// <summary>健康检查项请求跳转到「目录与存储」页。</summary>
+    internal event EventHandler? GameDirectorySettingsRequested;
+
     /// <summary>焦点从右侧详情回到左侧列表（Esc / ←）。播放归设置页，这里只报告手势。</summary>
     internal event EventHandler? BackRequested;
 

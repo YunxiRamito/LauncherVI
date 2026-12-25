@@ -249,7 +249,8 @@ public sealed partial class ThemePackStorePane : UserControl
     private Border BuildRow(LauncherThemeCatalogEntry entry)
     {
         var state = StateOf(entry.Id);
-        bool installed = _installed.Any(pack => pack.Id == entry.Id);
+        var installedPack = _installed.FirstOrDefault(pack => pack.Id == entry.Id);
+        bool installed = installedPack is not null;
         bool downloading = state.Phase is RowPhase.Downloading or RowPhase.Installing;
 
         var card = new Border
@@ -262,9 +263,54 @@ public sealed partial class ThemePackStorePane : UserControl
         };
 
         var content = new StackPanel { Spacing = 4 };
-        card.Child = content;
+        var topRow = new Grid { ColumnSpacing = 10 };
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        content.Children.Add(new TextBlock
+        Color swatchColor = ResolveVariantAccentColor(entry, installedPack);
+        var previewBox = new Border
+        {
+            Width = 76,
+            Height = 46,
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            BorderBrush = _lineBrush,
+            Background = new SolidColorBrush(LauncherPalette.WithAlpha(swatchColor, 0x30)),
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 2, 0, 0),
+        };
+        var previewFallback = new Microsoft.UI.Xaml.Shapes.Ellipse
+        {
+            Width = 18,
+            Height = 18,
+            Fill = new SolidColorBrush(swatchColor),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        if (!string.IsNullOrWhiteSpace(entry.PreviewImage) &&
+            Uri.TryCreate(entry.PreviewImage, UriKind.Absolute, out var previewUri) &&
+            (previewUri.Scheme == Uri.UriSchemeHttps || previewUri.Scheme == Uri.UriSchemeHttp))
+        {
+            var previewGrid = new Grid();
+            previewGrid.Children.Add(previewFallback);
+            var img = new Image
+            {
+                Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(previewUri),
+                Stretch = Stretch.UniformToFill,
+            };
+            img.ImageFailed += (_, _) => img.Visibility = Visibility.Collapsed;
+            previewGrid.Children.Add(img);
+            previewBox.Child = previewGrid;
+        }
+        else
+        {
+            previewBox.Child = previewFallback;
+        }
+        topRow.Children.Add(previewBox);
+
+        var metaPanel = new StackPanel { Spacing = 3 };
+        Grid.SetColumn(metaPanel, 1);
+        metaPanel.Children.Add(new TextBlock
         {
             Text = entry.DisplayName,
             FontSize = 12.5,
@@ -274,13 +320,25 @@ public sealed partial class ThemePackStorePane : UserControl
         });
 
         string variant = entry.GameVariant.ToUpperInvariant();
-        content.Children.Add(new TextBlock
+        var variantLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        variantLine.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+        {
+            Width = 8,
+            Height = 8,
+            Fill = new SolidColorBrush(swatchColor),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        variantLine.Children.Add(new TextBlock
         {
             Text = $"{variant} · {LauncherPaths.FormatBytes(entry.SizeBytes)} · {entry.Version}",
             FontSize = 12,
             Foreground = _mutedBrush,
             TextWrapping = TextWrapping.Wrap,
         });
+        metaPanel.Children.Add(variantLine);
+        topRow.Children.Add(metaPanel);
+        content.Children.Add(topRow);
+        card.Child = content;
 
         bool compatible = LauncherVersionRequirement.Allows(entry.MinLauncherVersion);
         if (!string.IsNullOrWhiteSpace(entry.MinLauncherVersion))
@@ -369,6 +427,7 @@ public sealed partial class ThemePackStorePane : UserControl
         {
             action.Visibility = Visibility.Collapsed;
             cancel.Visibility = Visibility.Visible;
+            cancel.IsEnabled = false;
             active.Visibility = Visibility.Collapsed;
         }
 
@@ -397,13 +456,29 @@ public sealed partial class ThemePackStorePane : UserControl
         };
     }
 
+    private static Color ResolveVariantAccentColor(LauncherThemeCatalogEntry entry, LauncherThemePack? installedPack)
+    {
+        if (installedPack?.DanmakuAccent is { Length: > 0 } hex && LauncherPalette.TryParseColor(hex, out var parsed))
+            return parsed;
+        return entry.GameVariant.ToLowerInvariant() switch
+        {
+            "iv" => Color.FromArgb(0xFF, 0xF0, 0xB4, 0x29),
+            "v" or "v-legacy" or "v-new" or "ol" => Color.FromArgb(0xFF, 0x3F, 0xB9, 0x50),
+            "minecraft" => Color.FromArgb(0xFF, 0x5D, 0x9C, 0x59),
+            _ => Color.FromArgb(0xFF, 0xFF, 0x5C, 0x9D),
+        };
+    }
+
     private void UpdateProgressUi(PackRow row, RowState state)
     {
         row.ProgressPanel.Visibility = Visibility.Visible;
+        bool installing = state.Phase == RowPhase.Installing;
+        row.Progress.IsIndeterminate = installing;
         long total = state.Total > 0 ? state.Total : row.Entry.SizeBytes;
         long received = Math.Clamp(state.Received, 0, total);
-        row.Progress.Value = total > 0 ? Math.Clamp(received * 100d / total, 0, 100) : 0;
-        row.ProgressText.Text = state.Phase == RowPhase.Installing
+        if (!installing)
+            row.Progress.Value = total > 0 ? Math.Clamp(received * 100d / total, 0, 100) : 0;
+        row.ProgressText.Text = installing
             ? _loc("themeStoreInstalling")
             : string.Format(CultureInfo.CurrentCulture, _loc("themeStoreProgressFormat"),
                 row.Progress.Value, LauncherPaths.FormatBytes(received), LauncherPaths.FormatBytes(total));

@@ -514,6 +514,78 @@ public sealed partial class PluginsPane : UserControl
         PluginsChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    private bool _restartingLauncher;
+
+    private async Task ConfirmAndRestartLauncherAsync()
+    {
+        if (_restartingLauncher || XamlRoot is not { } root)
+            return;
+        if (LauncherRuntime.PortOperation.IsBusy || GameSettingsSession.IsRunning || LauncherRuntime.Jobs.Active().Count > 0)
+        {
+            StatusText.Text = _text("shaderCleanupBusy");
+            return;
+        }
+        _restartingLauncher = true;
+        try
+        {
+            SoundRequested?.Invoke(this, "selected");
+            string title = PluginTextOr("pluginsRestartConfirmTitle",
+                "重启 Launcher VI？", "重新啟動 Launcher VI？", "Restart Launcher VI?", "Launcher VI を再起動しますか？");
+            string body = PluginTextOr("pluginsRestartConfirmBody",
+                "将关闭当前窗口并立即重新启动，以完成待处理的插件更新、卸载或回退操作。",
+                "將關閉目前視窗並立即重新啟動，以完成待處理的外掛更新、移除或還原操作。",
+                "This closes the current window and relaunches Launcher VI to finish pending plugin updates, removals, or rollbacks.",
+                "現在のウィンドウを閉じて再起動し、保留中のプラグイン更新・削除・ロールバックを完了します。");
+            string primary = PluginTextOr("pluginsRestartNow",
+                "立即重启启动器", "立即重新啟動啟動器", "Restart launcher now", "今すぐランチャーを再起動");
+            var dialog = LauncherDialog.Create(
+                root,
+                DialogTheme,
+                title,
+                LauncherDialog.Text(body, DialogTheme),
+                primaryButtonText: primary,
+                closeButtonText: _text("cancel"),
+                defaultButton: ContentDialogButton.Close);
+            if (await LauncherDialog.ShowSerializedAsync(dialog, "plugins") != ContentDialogResult.Primary)
+            {
+                SoundRequested?.Invoke(this, "back");
+                return;
+            }
+            if (LauncherRuntime.PortOperation.IsBusy || GameSettingsSession.IsRunning || LauncherRuntime.Jobs.Active().Count > 0)
+            {
+                StatusText.Text = _text("shaderCleanupBusy");
+                return;
+            }
+            string? exe = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
+            {
+                StatusText.Text = _text("workshopPluginRestartHint");
+                return;
+            }
+            int pid = Environment.ProcessId;
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                Arguments = $"/c \"for /L %i in (1,1,20) do (tasklist /FI \"PID eq {pid}\" /NH 2>nul | find \"{pid}\" >nul && (ping -n 2 127.0.0.1 >nul) || (start \"\" \"%LAUNCHER_VI_RESTART_EXE%\" & exit /b 0))\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = AppContext.BaseDirectory,
+            };
+            psi.Environment["LAUNCHER_VI_RESTART_EXE"] = exe;
+            System.Diagnostics.Process.Start(psi);
+            Application.Current?.Exit();
+        }
+        catch (Exception error)
+        {
+            LauncherLog.Write("plugins", $"Restart launcher failed: {error.Message}");
+            StatusText.Text = _text("workshopPluginRestartHint");
+        }
+        finally
+        {
+            _restartingLauncher = false;
+        }
+    }
+
     private void ReloadPlugin(LoadedPlugin plugin)
     {
         if (_host is null)

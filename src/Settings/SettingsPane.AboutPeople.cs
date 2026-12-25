@@ -161,7 +161,8 @@ public sealed partial class SettingsPane
 
         if (PortUpdateListHeaderGrid is not null)
         {
-            bool stackPortHeader = detailWidth > 0 && detailWidth < 360;
+            bool stackPortHeader = detailWidth > 0 && detailWidth < 420;
+            PortUpdateListHeaderGrid.RowSpacing = stackPortHeader ? 6 : 0;
             if (stackPortHeader)
             {
                 PortListCol0.Width = new GridLength(1, GridUnitType.Star);

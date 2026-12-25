@@ -613,7 +613,7 @@ internal static class UpdateInstallTransaction
     /// </summary>
     private static readonly string[] LegacyRemovedDirectories = ["info-host"];
 
-    internal static async Task<string> ApplyZipAsync(UpdateRelease release, string packagePath, string installDirectory, Func<string, CancellationToken, Task<bool>> confirmNewVersionStartedAsync, CancellationToken cancellationToken, IReadOnlyDictionary<string, byte[]>? preservedFiles = null, Action<string>? log = null, string? previousVersion = null)
+    internal static async Task<string> ApplyZipAsync(UpdateRelease release, string packagePath, string installDirectory, Func<string, CancellationToken, Task<bool>> confirmNewVersionStartedAsync, CancellationToken cancellationToken, IReadOnlyDictionary<string, byte[]>? preservedFiles = null, Action<string>? log = null, string? previousVersion = null, FileStream? activeInstallLock = null)
     {
         ArgumentNullException.ThrowIfNull(confirmNewVersionStartedAsync);
         string install = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
@@ -631,7 +631,11 @@ internal static class UpdateInstallTransaction
         UpdateHelperStaging.EnsureAvailableSpace(parent, checked(package.Length + UpdateHelperStaging.FreeSpaceReserveBytes));
         string lockPath = Path.Combine(parent, LockFileName);
         EnsureNoReparsePoints(lockPath);
-        using var installLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        if (activeInstallLock is not null)
+            ValidateActiveInstallLock(activeInstallLock, lockPath);
+        using FileStream? ownedInstallLock = activeInstallLock is null
+            ? new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
+            : null;
         if (UpdateReclamation.PendingExists(install))
             throw new InvalidOperationException("An earlier update still needs recovery or promotion.");
         if (string.IsNullOrWhiteSpace(previousVersion) || !UpdateVersion.IsValid(previousVersion))
@@ -1307,6 +1311,13 @@ internal static class UpdateInstallTransaction
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
         }
+    }
+
+    private static void ValidateActiveInstallLock(FileStream installLock, string lockPath)
+    {
+        if (!installLock.CanWrite || installLock.SafeFileHandle.IsClosed || installLock.SafeFileHandle.IsInvalid
+            || !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(installLock.Name), Path.GetFullPath(lockPath)))
+            throw new InvalidOperationException("ApplyZipAsync requires the active installation lock.");
     }
 
     private static void ExtractSafeZip(Stream package, string destination, CancellationToken ct)

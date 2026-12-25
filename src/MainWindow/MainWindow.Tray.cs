@@ -169,9 +169,10 @@ public sealed partial class MainWindow
         }
         catch (Exception error)
         {
-            // 对话框弹不出来也不能把窗口卡成关不掉：按“收进托盘”处理。
-            Engine.LauncherLog.Write("tray", $"关闭确认框失败，直接收进托盘：{error.Message}");
-            HideToTray();
+            // 对话框弹出失败时不静默把窗口藏进托盘，保持窗口可见并提示用户，避免用户误以为点击 X 窗口凭空消失。
+            Engine.LauncherLog.Write("tray", $"关闭确认框未能显示，保持窗口可见：{error.Message}");
+            ShowLauncherNotice("tray.closePromptFailed", _text.Get("trayCloseTitle"),
+                TextOrFallback("trayClosePromptFailed", "无法显示关闭确认窗口，请重试或通过托盘图标菜单退出。"));
         }
         finally
         {

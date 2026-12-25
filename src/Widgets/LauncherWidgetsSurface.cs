@@ -140,8 +140,8 @@ internal sealed class LauncherWidgetsSurface : Grid
             return;
         }
 
-        UpdateCardContextMenu(_playabilityCard);
-        UpdateCardContextMenu(_fpsCard);
+        UpdateCardContextMenu(_playabilityCard, PlayabilityCardKey);
+        UpdateCardContextMenu(_fpsCard, FpsCardKey);
         ApplyCardBrushes(_playabilityCard);
         ApplyCardBrushes(_fpsCard);
 
@@ -230,7 +230,7 @@ internal sealed class LauncherWidgetsSurface : Grid
             Child = body,
         };
         ApplyCardBrushes(card);
-        UpdateCardContextMenu(card);
+        UpdateCardContextMenu(card, cardKey);
 
         card.SizeChanged += (_, _) => CardBoundsChanged?.Invoke();
         Point start = default;
@@ -262,22 +262,61 @@ internal sealed class LauncherWidgetsSurface : Grid
         return card;
     }
 
-    private void UpdateCardContextMenu(Border card)
+    private void UpdateCardContextMenu(Border card, string cardKey)
     {
+        string lockText = PortWatchStrings.Pick(_language, _settings.LockLayout ? "unlockLayout" : "lockLayout");
+        string hideText = PortWatchStrings.Pick(_language, "hideWidget");
+        string resetText = PortWatchStrings.Pick(_language, "resetLayout");
+
         if (card.ContextFlyout is MenuFlyout existing &&
-            existing.Items.Count > 0 &&
-            existing.Items[0] is MenuFlyoutItem item)
+            existing.Items.Count >= 3 &&
+            existing.Items[0] is MenuFlyoutItem existingLock &&
+            existing.Items[1] is MenuFlyoutItem existingHide &&
+            existing.Items[2] is MenuFlyoutItem existingReset)
         {
-            item.Text = PortWatchStrings.Pick(_language, "resetLayout");
+            existingLock.Text = lockText;
+            existingHide.Text = hideText;
+            existingReset.Text = resetText;
             return;
         }
 
         var menu = new MenuFlyout();
-        var resetItem = new MenuFlyoutItem { Text = PortWatchStrings.Pick(_language, "resetLayout") };
+        var lockItem = new MenuFlyoutItem { Text = lockText };
+        lockItem.Click += (_, _) => ToggleLockLayout();
+        var hideItem = new MenuFlyoutItem { Text = hideText };
+        hideItem.Click += (_, _) => HideCard(cardKey);
+        var resetItem = new MenuFlyoutItem { Text = resetText };
         resetItem.Click += (_, _) => ResetLayout();
+        menu.Items.Add(lockItem);
+        menu.Items.Add(hideItem);
         menu.Items.Add(resetItem);
-        menu.Opening += (_, _) => _prepareFlyout?.Invoke(menu);
+        menu.Opening += (_, _) =>
+        {
+            lockItem.Text = PortWatchStrings.Pick(_language, _settings.LockLayout ? "unlockLayout" : "lockLayout");
+            _prepareFlyout?.Invoke(menu);
+        };
         card.ContextFlyout = menu;
+    }
+
+    private void ToggleLockLayout()
+    {
+        _settings.LockLayout = !_settings.LockLayout;
+        LauncherWidgetSettingsStore.Save(_settings);
+        LayoutReset?.Invoke();
+        RefreshContent(forceRebuild: false, refreshPlugins: false);
+    }
+
+    private void HideCard(string cardKey)
+    {
+        if (string.Equals(cardKey, PlayabilityCardKey, StringComparison.OrdinalIgnoreCase))
+            _settings.EnablePlayability = false;
+        else if (string.Equals(cardKey, FpsCardKey, StringComparison.OrdinalIgnoreCase))
+            _settings.EnableFps = false;
+        else
+            _settings.SetPluginWidgetEnabled(cardKey, false);
+
+        LauncherWidgetSettingsStore.Save(_settings);
+        RefreshContent(forceRebuild: true, refreshPlugins: true);
     }
 
     private static bool IsInsideInteractiveControl(DependencyObject? source, DependencyObject stopAt)
@@ -299,7 +338,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         double cardW = card.Width > 0 ? card.Width : 280;
         double cardH = card.ActualHeight > 0 ? card.ActualHeight : 120;
         double maxX = Math.Max(1, stageW - cardW - OuterPaddingX);
-        double maxY = Math.Max(1, stageH - cardH - OuterPaddingTop);
+        double maxY = Math.Max(1, MaxTopForCard(stageH, cardH) - OuterPaddingTop);
         double x = Canvas.GetLeft(card);
         double y = Canvas.GetTop(card);
         if (double.IsNaN(x)) x = OuterPaddingX;
@@ -656,7 +695,7 @@ internal sealed class LauncherWidgetsSurface : Grid
                 }
                 entry.Contribution = contribution;
                 ApplyCardBrushes(entry.Card);
-                UpdateCardContextMenu(entry.Card);
+                UpdateCardContextMenu(entry.Card, entry.Key);
             }
 
             RenderPluginWidgetCard(entry);
@@ -896,7 +935,7 @@ internal sealed class LauncherWidgetsSurface : Grid
             }
 
             double defaultX = cursorX;
-            double defaultY = Math.Min(cursorY, Math.Max(OuterPaddingTop, h - BottomReserved - estH));
+            double defaultY = Math.Min(cursorY, MaxTopForCard(h, estH));
 
             _settings.Positions.TryGetValue(key, out var savedPos);
             PositionCard(card, savedPos, defaultX, defaultY, cardW, estH);
@@ -919,6 +958,14 @@ internal sealed class LauncherWidgetsSurface : Grid
         return fallback;
     }
 
+    private static double MaxTopForCard(double stageH, double cardH)
+    {
+        // Reserve space for BottomDock (greeting, avatar, repository picker, launch button)
+        // so cards cannot be dragged or shrunk over the primary controls.
+        double bottomMargin = Math.Min(BottomReserved, Math.Max(12, stageH - cardH - OuterPaddingTop));
+        return Math.Max(OuterPaddingTop, stageH - cardH - bottomMargin);
+    }
+
     private void PositionCard(Border card, WidgetCardPosition? ratio, double defaultX, double defaultY, double cardW, double cardH)
     {
         double targetX = defaultX;
@@ -928,7 +975,7 @@ internal sealed class LauncherWidgetsSurface : Grid
             double stageW = ActualWidth > 0 ? ActualWidth : 839;
             double stageH = ActualHeight > 0 ? ActualHeight : 472;
             double maxX = Math.Max(1, stageW - cardW - OuterPaddingX);
-            double maxY = Math.Max(1, stageH - cardH - OuterPaddingTop);
+            double maxY = Math.Max(1, MaxTopForCard(stageH, cardH) - OuterPaddingTop);
             targetX = OuterPaddingX + Math.Clamp(ratio.XRatio, 0, 1) * maxX;
             targetY = OuterPaddingTop + Math.Clamp(ratio.YRatio, 0, 1) * maxY;
         }
@@ -952,7 +999,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         double minX = 12;
         double maxX = Math.Max(minX, stageW - cardW - 12);
         double minY = 10;
-        double maxY = Math.Max(minY, stageH - cardH - 12);
+        double maxY = Math.Max(minY, MaxTopForCard(stageH, cardH));
         return new Point(Math.Clamp(x, minX, maxX), Math.Clamp(y, minY, maxY));
     }
 

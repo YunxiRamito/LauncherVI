@@ -218,10 +218,20 @@ public sealed partial class AiChatDrawerPane
             resetting = false;
             Notice(failure);
         };
+        bool memoryImeComposing = false;
+        long memoryImeLastEndTick = 0;
+        input.TextCompositionStarted += (_, _) => memoryImeComposing = true;
+        input.TextCompositionEnded += (_, _) =>
+        {
+            memoryImeComposing = false;
+            memoryImeLastEndTick = Environment.TickCount64;
+        };
+        input.LostFocus += (_, _) => memoryImeComposing = false;
         input.TextChanged += (_, _) => UpdateSubmit();
         input.KeyDown += (_, e) =>
         {
             if (e.Key != VirtualKey.Enter) return;
+            if (IsImeCompositionKey(e, memoryImeComposing, memoryImeLastEndTick)) return;
             e.Handled = true;
             Submit();
         };

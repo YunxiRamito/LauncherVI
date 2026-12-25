@@ -804,10 +804,12 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             activeVersionRepo = _repositories.FirstOrDefault(repo => Same(repo.Repo, _versionRepo));
             // 版本列表跟随右上角那个牌子：选了 NVIDIA 就只剩 NVIDIA 构建（通用构建仍算可选），
             // 已部署的版本永远保留。本机实测适配器只用在装机前的最后一道闸。
+            IReadOnlyList<RepositoryVersion> allVersions = activeVersionRepo?.Versions ?? [];
             IReadOnlyList<RepositoryVersion> compatible = RepositoryBuildMatcher.FilterVersionsByVendors(
-                activeVersionRepo?.Versions ?? [],
+                allVersions,
                 LauncherRepositoryFilterStore.SelectedBrands,
                 version => isInstalled(_versionRepo, version.Name));
+            _hiddenVersionCount = Math.Max(0, allVersions.Count - compatible.Count);
             // 新的排最上面：先按目录里的自定义版本号，构建时间兜底（见 LauncherVersionOrder）。
             // 已部署的只在同一天时优先，免得刚发布的新构建被旧版本压下去。
             foreach (var version in compatible
@@ -818,6 +820,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         }
         else
         {
+            _hiddenVersionCount = 0;
             // 一级页按「已部署置顶 → 更多仓库」分区，同组内按最近构建时间排。
             foreach (var repository in _repositories
                          .Where(MatchesBrand)
@@ -996,9 +999,27 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         return false;
     }
 
-    /// <summary>优先恢复当前仓库，否则选首个非预告条目。只有预告时不自动选择。</summary>
+    /// <summary>优先恢复当前仓库/当前版本，其次匹配已部署版本，否则选首个非预告条目。</summary>
     private void SelectDefault()
     {
+        if (_level == Level.Versions)
+        {
+            LauncherRepositoryPickerItem? match = null;
+            if (Same(_versionRepo, SelectedRepo) && SelectedVersion.Length > 0)
+                match = _items.FirstOrDefault(item => !item.PreviewOnly && Same(item.Version, SelectedVersion));
+            match ??= _items.FirstOrDefault(item => !item.PreviewOnly && item.Installed);
+            match ??= _items.FirstOrDefault(item => !item.PreviewOnly);
+            List.SelectedItem = match;
+            if (match is not null)
+            {
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (_items.Contains(match))
+                        List.ScrollIntoView(match, ScrollIntoViewAlignment.Default);
+                });
+            }
+            return;
+        }
         List.SelectedItem = _items.FirstOrDefault(item => !item.PreviewOnly && item.Repo.Length > 0 && Same(item.Repo, SelectedRepo))
             ?? _items.FirstOrDefault(item => !item.PreviewOnly);
     }
@@ -1016,11 +1037,35 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         return true;
     }
 
+    private bool _selectionWarningShown;
+    private int _hiddenVersionCount;
+
+    private string PickerText(string key, string fallback)
+    {
+        if (_text is null)
+            return fallback;
+        string value = _text.Get(key);
+        return string.IsNullOrWhiteSpace(value) || string.Equals(value, key, StringComparison.Ordinal)
+            ? fallback
+            : value;
+    }
+
+    private void ShowSelectionWarning(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return;
+        _selectionWarningShown = true;
+        SummaryText.Foreground = _newBadgeBrush;
+        SummaryText.Text = message;
+        ToolTipService.SetToolTip(SummaryText, message);
+    }
+
     private void UpdateFooter()
     {
         if (_text is null)
             return;
 
+        _selectionWarningShown = false;
         // 换层、切换语言和筛选不能抹掉离线提示。只有在线刷新成功才解除。
         if (_refreshFailure is not null)
         {
@@ -1033,8 +1078,20 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
         if (_level == Level.Versions)
         {
-            SummaryText.Text = string.Format(CultureInfo.CurrentCulture,
+            string versionSummary = string.Format(CultureInfo.CurrentCulture,
                 _text.Get("repositoryPickerVersionCount"), _items.Count);
+            string brandCategory = string.Join(" · ",
+                LauncherRepositoryBrands.Order.Where(_brands.Contains).Select(LauncherRepositoryBrands.LabelOf));
+            if (brandCategory.Length > 0)
+            {
+                versionSummary = _hiddenVersionCount > 0
+                    ? string.Format(CultureInfo.CurrentCulture,
+                        PickerText("repositoryPickerVersionFilteredHidden", "{0} · {1}（已隐藏 {2} 个其他显卡构建）"),
+                        brandCategory, versionSummary, _hiddenVersionCount)
+                    : $"{brandCategory} · {versionSummary}";
+            }
+            SummaryText.Text = versionSummary;
+            ToolTipService.SetToolTip(SummaryText, versionSummary);
             return;
         }
 
@@ -1303,9 +1360,16 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (sender is not Button button || button.DataContext is not LauncherRepositoryPickerItem item || item.Notes.Count == 0)
             return;
 
-        var container = FindAncestor<ListViewItem>(button);
+        ToggleNotes(item, FindAncestor<ListViewItem>(button));
+    }
+
+    private void ToggleNotes(LauncherRepositoryPickerItem item, ListViewItem? container)
+    {
+        if (item.Notes.Count == 0)
+            return;
+
         var host = container is null ? null : FindDescendantByName<Border>(container, "NotesHost");
-        var chevron = FindDescendantByName<FontIcon>(button, "NotesChevron");
+        var chevron = container is null ? null : FindDescendantByName<FontIcon>(container, "NotesChevron");
 
         item.ToggleNotes();
         bool expanded = item.NotesExpanded;
@@ -1930,7 +1994,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 }
                 else
                 {
-                    CollapseSearch();
+                    // 无匹配时保留关键字供用户修改，避免误敲回车瞬间清空搜索词。
+                    SoundRequested?.Invoke(this, "back");
+                    ShowSelectionWarning(PickerText("repositoryPickerNoMatch", "未找到匹配条目，可修改关键词或按 Esc 清除"));
                 }
                 return;
         }
@@ -1965,6 +2031,12 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             // 焦点不要顺着空间导航跑出面板（跑到外壳按钮上，键盘链路就断了）。
             case Windows.System.VirtualKey.Up:
             case Windows.System.VirtualKey.Down:
+                if (inList && args.Key == Windows.System.VirtualKey.Down && args.KeyStatus.IsMenuKeyDown)
+                {
+                    args.Handled = true;
+                    ToggleCurrentItemDetails();
+                    return;
+                }
                 if (inList)
                     args.Handled = true;
                 else if (inFooter)
@@ -1973,6 +2045,13 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                     args.Handled = true;
                     if (args.Key == Windows.System.VirtualKey.Up)
                         FocusList();
+                }
+                return;
+            case Windows.System.VirtualKey.I:
+                if (!inSearchBox && inList)
+                {
+                    args.Handled = true;
+                    ToggleCurrentItemDetails();
                 }
                 return;
             // 列表一屏放不下十来个仓库，却没有翻页键：PageUp/PageDown/Home/End 以前完全没接，
@@ -2036,6 +2115,17 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         }
     }
 
+    private void ToggleCurrentItemDetails()
+    {
+        if (CurrentItem() is not { } item)
+            return;
+        var container = List.ContainerFromItem(item) as ListViewItem;
+        if (_level == Level.Repositories && !string.IsNullOrWhiteSpace(item.Summary))
+            ToggleSummary(item, container);
+        else if (_level == Level.Versions && item.Notes.Count > 0)
+            ToggleNotes(item, container);
+    }
+
     /// <summary>焦点是否在面板里（外壳用它判断 Esc 该不该关面板）。</summary>
     internal bool IsFocusWithin(object? focused) => IsDescendantOf(focused, this);
 
@@ -2064,7 +2154,12 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         RequestBack();
     }
 
-    private void List_SelectionChanged(object sender, SelectionChangedEventArgs args) => SyncSelectedItemState();
+    private void List_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        SyncSelectedItemState();
+        if (_selectionWarningShown && _refreshFailure is null)
+            UpdateFooter();
+    }
 
     private void SyncSelectedItemState()
     {
@@ -2097,6 +2192,14 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (_cachedListing && !item.Installed)
         {
             UpdateFooter();
+            return;
+        }
+        if (!item.Installed && !item.Deployable)
+        {
+            SoundRequested?.Invoke(this, "back");
+            ShowSelectionWarning(item.Retired
+                ? PickerText("repositoryPickerRetiredUnavailable", "该版本已下架且本地未安装，无法选择")
+                : PickerText("repositoryPickerUnavailable", "该版本暂无可用下载包，无法选择"));
             return;
         }
         if (_committed)

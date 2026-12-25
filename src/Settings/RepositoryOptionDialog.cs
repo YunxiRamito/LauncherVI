@@ -22,10 +22,22 @@ internal static class RepositoryOptionDialog
         if (editor.IsEmpty)
             return true;
 
+        string saveText = text.Get("save");
+        if (string.Equals(saveText, "save", StringComparison.Ordinal))
+        {
+            saveText = text.Language switch
+            {
+                "zh-Hant" => "儲存",
+                "en" => "Save",
+                "ja" => "保存",
+                _ => "保存",
+            };
+        }
+
         var dialog = LauncherDialog.Create(root, chrome,
             string.Format(CultureInfo.CurrentCulture, text.Get("launchProfileTitle"), repo),
             LauncherDialog.Scroll(editor.Root, maxHeight: 420),
-            primaryButtonText: text.Get("launchProfileStart"),
+            primaryButtonText: saveText,
             closeButtonText: text.Get("launchProfileCancel"),
             defaultButton: ContentDialogButton.Primary);
 

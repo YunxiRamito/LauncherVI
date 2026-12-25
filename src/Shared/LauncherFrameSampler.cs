@@ -1191,17 +1191,8 @@ internal sealed partial class FallbackFpsCollector
             }
         }
 
-        // larp_gpu::pager 流式显存拒绝计数（爆显存导致贴图/模型降级）
-        if (Volatile.Read(ref _vramSignal) != 2 && text.Contains("streamed memory:", StringComparison.OrdinalIgnoreCase))
-        {
-            var refMatch = StreamedRefusalsRegex().Match(text);
-            if (refMatch.Success && long.TryParse(refMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long refusals))
-            {
-                if (refusals > 0) Interlocked.Exchange(ref _vramSignal, 2);
-                else Interlocked.CompareExchange(ref _vramSignal, 1, 0);
-            }
-            else _invalidVramSignal = true;
-        }
+        if (Volatile.Read(ref _vramSignal) != 2)
+            ObserveStreamRefusals(text);
 
         // larp_gpu::sessionwatch 每分钟打印光线追踪池和帧生成池大小（MB）。
         if (text.Contains("session watch", StringComparison.OrdinalIgnoreCase))
@@ -1220,6 +1211,38 @@ internal sealed partial class FallbackFpsCollector
                     _detectedFrameGenType = "lossless"; // 端口自报帧生成池存在，且日志帧率仍为原帧率，按不除倍率的原生帧率口径处理
             }
         }
+    }
+
+    private void ObserveStreamRefusals(string text)
+    {
+        // cardmem reports the whole sampling window and, on level changes, two
+        // cumulative counters. The bare "refused" field is only the latest frame.
+        Match counts;
+        if (text.Contains("card memory summary", StringComparison.OrdinalIgnoreCase)
+            && text.Contains("window_refused", StringComparison.OrdinalIgnoreCase))
+            counts = WindowRefusalsRegex().Match(text);
+        else if (text.Contains("streaming pressure: far streamed textures", StringComparison.OrdinalIgnoreCase)
+            && text.Contains("_refused_total", StringComparison.OrdinalIgnoreCase))
+            counts = TotalRefusalsRegex().Match(text);
+        else if (text.Contains("streamed memory:", StringComparison.OrdinalIgnoreCase)
+            && text.Contains("refusal", StringComparison.OrdinalIgnoreCase))
+            // The pager also logs allocator setup and host commit failures under
+            // this prefix. Neither is a measurement of streaming pressure.
+            counts = StreamedRefusalsRegex().Match(text);
+        else
+            return;
+
+        ulong space = 0;
+        if (!counts.Success || !ulong.TryParse(counts.Groups[1].ValueSpan, NumberStyles.None,
+                CultureInfo.InvariantCulture, out ulong budgetOrWindow)
+            || (counts.Groups[2].Success && !ulong.TryParse(counts.Groups[2].ValueSpan,
+                NumberStyles.None, CultureInfo.InvariantCulture, out space)))
+        {
+            _invalidVramSignal = true;
+            return;
+        }
+        if (budgetOrWindow > 0 || space > 0) Interlocked.Exchange(ref _vramSignal, 2);
+        else Interlocked.CompareExchange(ref _vramSignal, 1, 0);
     }
 
     private void ObserveErrorHints(string text)
@@ -1280,7 +1303,15 @@ internal sealed partial class FallbackFpsCollector
     [GeneratedRegex(@"shared with the card in use\s+(\d{1,6})\b", RegexOptions.IgnoreCase)]
     private static partial Regex SharedVramRegex();
 
-    [GeneratedRegex(@"\bstreamed memory:\s*(\d+)\s+refusals?\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\bwindow_refused\s*=\s*([0-9]+)(?=\s|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex WindowRefusalsRegex();
+
+    [GeneratedRegex(@"\bbudget_refused_total\s*=\s*([0-9]+)\s+space_refused_total\s*=\s*([0-9]+)(?=\s|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex TotalRefusalsRegex();
+
+    [GeneratedRegex(@"\bstreamed memory:\s*([0-9]+)\s+refusals?\b" +
+        @"(?:\s+of\s+[0-9]+(?:\.[0-9]+)? MB in all for the title's budget and ([0-9]+) of " +
+        @"[0-9]+(?:\.[0-9]+)? MB for room in the arena\b|(?!\s+of\b))", RegexOptions.IgnoreCase)]
     private static partial Regex StreamedRefusalsRegex();
 
     [GeneratedRegex(@"(?:光线追踪|ray\s*tracing)\s+(\d{1,6})\b", RegexOptions.IgnoreCase)]

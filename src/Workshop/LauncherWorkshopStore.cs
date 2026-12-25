@@ -621,7 +621,8 @@ internal static partial class LauncherWorkshopStore
         IReadOnlyList<WorkshopInstalledRecord> records,
         IReadOnlySet<string> builtInPluginIds,
         IReadOnlyDictionary<string, RecordedInstall>? themeRecords,
-        IReadOnlySet<string>? installedThemeIds)
+        IReadOnlySet<string>? installedThemeIds,
+        WorkshopModInstallSummary? inspectedMod = null)
     {
         if (string.Equals(item.PackageMode, "builtin", StringComparison.OrdinalIgnoreCase) ||
             (string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase) && builtInPluginIds.Contains(item.Id)))
@@ -644,7 +645,7 @@ internal static partial class LauncherWorkshopStore
         if (string.Equals(item.Kind, "mod", StringComparison.OrdinalIgnoreCase))
         {
             if (item.SourceOnly) return WorkshopInstallState.SourceOnly;
-            var summary = InspectModInstalls(item, records);
+            var summary = inspectedMod ?? InspectModInstalls(item, records);
             if (summary.InstalledRepoCount > 0)
                 return summary.HasUpdate ? WorkshopInstallState.UpdateAvailable : WorkshopInstallState.Installed;
             return string.IsNullOrWhiteSpace(item.PackageUrl)

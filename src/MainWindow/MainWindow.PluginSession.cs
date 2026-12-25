@@ -112,7 +112,10 @@ public sealed partial class MainWindow
         }
 
         if (!_closed)
+        {
             ScheduleAutoPruneShaders("game-exit");
+            ScheduleAutoCleanCrashDumps("game-exit");
+        }
     }
 
     /// <summary>

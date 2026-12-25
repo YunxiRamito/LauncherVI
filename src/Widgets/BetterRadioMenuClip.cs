@@ -14,13 +14,14 @@ using Windows.Foundation;
 
 namespace LauncherVI;
 
-// Quick 2.4 expands one WebView2 for both the card and its menu. If its native
-// outline fails, WinUI paints an opaque rectangle even with a transparent page.
+// Quick 2.4 expands one WebView2 for both the card and its menu. Its browser clip
+// can be replaced during resize, so constrain the parent independently while open.
 internal sealed class BetterRadioMenuClip(FrameworkElement card, WebView2 web) : IDisposable
 {
     private CompositionGeometricClip? _owned;
     private Rect? _menu;
     private Vector2 _radius;
+    private bool _queued;
 
     internal static BetterRadioMenuClip? Attach(IWidgetView view, FrameworkElement root)
     {
@@ -31,6 +32,8 @@ internal sealed class BetterRadioMenuClip(FrameworkElement card, WebView2 web) :
 
         var guard = new BetterRadioMenuClip(root, browser);
         browser.WebMessageReceived += guard.OnMessage;
+        browser.SizeChanged += guard.OnSizeChanged;
+        browser.Unloaded += guard.OnUnloaded;
         return guard;
     }
 
@@ -66,35 +69,48 @@ internal sealed class BetterRadioMenuClip(FrameworkElement card, WebView2 web) :
             int x = data.GetProperty("x").GetInt32(), y = data.GetProperty("y").GetInt32();
             int w = data.GetProperty("w").GetInt32(), h = data.GetProperty("h").GetInt32();
             if (x < 0 || y < 0 || w <= 0 || h <= 0) return;
-            // The plugin handles the same message and resizes the browser. Check
-            // once at the next frame, with the final bounds, before presenting it.
-            if (_menu == null) CompositionTarget.Rendering += OnRendering;
             _menu = new Rect(x, y, w, h);
+            Schedule();
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or KeyNotFoundException) { }
+    }
+
+    private void OnSizeChanged(object sender, SizeChangedEventArgs args) => Schedule();
+    private void OnUnloaded(object sender, RoutedEventArgs args) => Clear();
+
+    private void Schedule()
+    {
+        if (_queued || _menu == null) return;
+        _queued = true;
+        CompositionTarget.Rendering += OnRendering;
     }
 
     private void OnRendering(object? sender, object args)
     {
         CompositionTarget.Rendering -= OnRendering;
-        var menu = _menu;
-        _menu = null;
-        if (!web.IsLoaded || menu == null) return;
-        try { Apply(menu.Value); }
+        _queued = false;
+        if (!web.IsLoaded || _menu is not { } menu) return;
+        try { Apply(menu); }
         catch (Exception ex) { LauncherLog.Write("widgets", $"Menu clip unavailable: {ex.GetType().Name}"); }
     }
 
     private void Apply(Rect bounds)
     {
-        var visual = ElementCompositionPreview.GetElementVisual(web);
+        var visual = ElementCompositionPreview.GetElementVisual(card);
         if (visual.Clip != null && !ReferenceEquals(visual.Clip, _owned)) return;
-        if (bounds.Right > web.ActualWidth + 2 || bounds.Bottom > web.ActualHeight + 2) return;
+        if (bounds.Right > web.ActualWidth + 2 || bounds.Bottom > web.ActualHeight + 2 ||
+            card.ActualWidth <= 0 || card.ActualHeight <= 0) return;
 
-        var origin = card.TransformToVisual(web).TransformPoint(default);
+        var menuBounds = web.TransformToVisual(card).TransformBounds(bounds);
+        // Quick's pixel skin has an outer stroke. Glass uses a tighter radius on the menu.
+        bool pixel = _radius == Vector2.Zero;
+        float menuRadius = Math.Min(_radius.X, 22);
+        if (pixel)
+            menuBounds = new Rect(menuBounds.X - 2, menuBounds.Y - 2, menuBounds.Width + 4, menuBounds.Height + 6);
         var device = CanvasDevice.GetSharedDevice();
-        using var body = CanvasGeometry.CreateRoundedRectangle(device, (float)origin.X, (float)origin.Y,
-            (float)card.ActualWidth, (float)card.ActualHeight, _radius.X, _radius.Y);
-        using var menu = CanvasGeometry.CreateRoundedRectangle(device, bounds, _radius.X, _radius.Y);
+        using var body = CanvasGeometry.CreateRoundedRectangle(device, pixel ? -3 : 0, pixel ? -3 : 0,
+            (float)card.ActualWidth + (pixel ? 6 : 0), (float)card.ActualHeight + (pixel ? 8 : 0), _radius.X, _radius.Y);
+        using var menu = CanvasGeometry.CreateRoundedRectangle(device, menuBounds, menuRadius, menuRadius);
         using var outline = body.CombineWith(menu, Matrix3x2.Identity, CanvasGeometryCombine.Union);
         var geometry = visual.Compositor.CreatePathGeometry(new CompositionPath(outline));
         var clip = visual.Compositor.CreateGeometricClip(geometry);
@@ -104,10 +120,11 @@ internal sealed class BetterRadioMenuClip(FrameworkElement card, WebView2 web) :
 
     private void Clear()
     {
-        if (_menu != null) CompositionTarget.Rendering -= OnRendering;
+        if (_queued) CompositionTarget.Rendering -= OnRendering;
+        _queued = false;
         _menu = null;
         if (_owned == null) return;
-        var visual = ElementCompositionPreview.GetElementVisual(web);
+        var visual = ElementCompositionPreview.GetElementVisual(card);
         if (ReferenceEquals(visual.Clip, _owned)) visual.Clip = null;
         _owned = null;
     }
@@ -115,6 +132,8 @@ internal sealed class BetterRadioMenuClip(FrameworkElement card, WebView2 web) :
     public void Dispose()
     {
         web.WebMessageReceived -= OnMessage;
+        web.SizeChanged -= OnSizeChanged;
+        web.Unloaded -= OnUnloaded;
         Clear();
     }
 }

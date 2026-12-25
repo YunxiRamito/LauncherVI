@@ -10,7 +10,7 @@ internal sealed partial record ModMenu
 {
     internal sealed record Binding(string File, string Format, string Section, string Key, string TrueValue, string FalseValue,
         bool InitializeStorage = false, bool Indexed = false);
-    private sealed record Target(string Root, string Build, Field[] Fields);
+    private sealed record Target(string Root, string Build, string Label, Field[] Fields);
     private sealed record Profile(string Id, string Version, string Sha256, string Anchor, JsonElement Menu,
         string? LocalAppData = null, bool LegacyExtra = false, string? Title = null,
         Dictionary<string, string>? CompatibleReleases = null, bool ScriptStorage = false, string? IndexedChoice = null);
@@ -67,8 +67,14 @@ internal sealed partial record ModMenu
         if (menus.FirstOrDefault() is not { } first) return null;
         // Each destination needs its own verified declaration. Never project one build's path onto another.
         return first with { Targets = menus.Where(m => m.Id == first.Id && m.BuiltIn == first.BuiltIn)
-            .Select(m => new Target(m.ConfigRoot ?? m.Installation!.InstalledPath, m.Installation!.InstalledPath,
-                m.Inputs.Where(f => f.Config != null).ToArray())).ToArray() };
+            .Select(m =>
+            {
+                var inst = m.Installation!;
+                string label = string.Join(" · ", new[] { inst.TargetRepo, inst.TargetVersion }.Where(s => !string.IsNullOrWhiteSpace(s)));
+                if (label.Length == 0) label = Path.GetFileName(inst.InstalledPath);
+                return new Target(m.ConfigRoot ?? inst.InstalledPath, inst.InstalledPath, label,
+                    m.Inputs.Where(f => f.Config != null).ToArray());
+            }).ToArray() };
     }
 
     private static IEnumerable<ModMenu> VerifiedMenus(IEnumerable<WorkshopInstalledRecord> installations) =>
@@ -274,6 +280,8 @@ internal sealed partial record ModMenu
     }
     private readonly List<Snapshot> _snapshots = [];
     internal bool MissingConfig { get; private set; }
+    internal IReadOnlyList<string> MissingConfigBuilds { get; private set; } = [];
+    internal bool HasWritableTargets => !HasBindings || _snapshots.Count > 0;
     internal bool HasBindings => Inputs.Any(f => f.Config != null);
     private static string ValueType(Field field) => field.Type switch
     {
@@ -327,8 +335,11 @@ internal sealed partial record ModMenu
         var values = ReadPreferences();
         _snapshots.Clear();
         MissingConfig = false;
+        MissingConfigBuilds = [];
         if (!HasBindings) return values;
         var snapshots = new List<Snapshot>();
+        var missingBuilds = new List<string>();
+        var missingSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var inputs = Inputs.ToDictionary(f => f.Key);
@@ -346,7 +357,13 @@ internal sealed partial record ModMenu
                         snapshots.Add(new(field, new(target.Root, c.File, c.Format, c.Section, c.Key, "",
                             ValueType(field), CreateNew: true), target.Build, default));
                 }
-                else MissingConfig = true;
+                else
+                {
+                    MissingConfig = true;
+                    string buildLabel = string.IsNullOrWhiteSpace(target.Label) ? target.Build : target.Label;
+                    if (missingSeen.Add(target.Build))
+                        missingBuilds.Add(buildLabel);
+                }
                 continue;
             }
             if (!seen.Add($"{path}/{c.Section}/{c.Key}")) continue;
@@ -365,13 +382,14 @@ internal sealed partial record ModMenu
                 values[field.Key] = old;
         }
         _snapshots.AddRange(snapshots);
+        MissingConfigBuilds = missingBuilds;
         return values;
     }
 
     private void SaveBindings(Dictionary<string, JsonElement> values, Action commit)
     {
         if (!HasBindings) { commit(); return; }
-        if (MissingConfig || _snapshots.Count == 0) throw new InvalidDataException();
+        if (_snapshots.Count == 0) throw new InvalidDataException();
         var edits = new List<ModConfigEdit>();
         foreach (var snapshot in _snapshots)
         {

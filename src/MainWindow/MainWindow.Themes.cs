@@ -270,6 +270,7 @@ public sealed partial class MainWindow
         if (!await ThemePlayback.ShowGameLaunchAsync(theme, _text.Get, _reduceMotion,
                 _appearance.LoadingStatusBarScalePercent))
         {
+            if (_closed) return;
             // No playback layer could be attached. Keep the inline launch state cancellable.
             _launchLoadingScreenOpen = false;
             _inlineLaunchLoading = true;
@@ -824,6 +825,7 @@ public sealed partial class MainWindow
 
     private async Task ReturnFromLaunchLoadingAsync()
     {
+        if (_closed) return;
         if (_inlineLaunchLoading)
         {
             _inlineLaunchLoading = false;
@@ -863,9 +865,9 @@ public sealed partial class MainWindow
             _returningFromLaunchLoadingTask = null;
             completion.TrySetResult(true);
         }
-        ApplySettingsRail();
         if (_closed)
             return;
+        ApplySettingsRail();
         SetLaunchButtonState(starting: false);
         RefreshMainInteractive();
         if (!MainInteractionBlocked)

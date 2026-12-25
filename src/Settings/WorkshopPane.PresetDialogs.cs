@@ -18,7 +18,8 @@ public sealed partial class WorkshopPane
         if (_presetBusy || _kindFilter != "preset" || _lifetime.IsCancellationRequested) return;
         if (accountNeeded && !PresetSignedIn)
         {
-            _presetNotice = StatusText.Text = P("Login");
+            _presetNotice = P("Login");
+            await PromptLoginAsync(_presetNotice);
             return;
         }
         _presetBusy = true;
@@ -152,59 +153,170 @@ public sealed partial class WorkshopPane
 
     // Group and item checkboxes share a single set of selected keys. Only supported, changed
     // fields can be applied. Export can also include unchanged values.
-    private HashSet<string> PickPresetSettings(StackPanel body, PresetPreview preview, bool exporting,
+    private (HashSet<string> Selected, Func<int, bool> Move) PickPresetSettings(
+        StackPanel body, PresetPreview preview, bool exporting,
         Action<int> changed, PresetData? previous = null, bool pinSupported = false, HashSet<string>? omitted = null)
     {
-        var selected = new HashSet<string>(StringComparer.Ordinal);
-        var active = preview.Changes.Where(c => c.Supported && (exporting || c.ChangesWith(pinSupported))).ToList();
-        int groupIndex = 0;
-        foreach (var group in active.GroupBy(c => c.Group))
+        int PageSize() => Math.Clamp((int)((XamlRoot.Size.Height - 430) / 40), 3, 8);
+        var active = preview.Changes.Where(c => c.Supported && (exporting || c.ChangesWith(pinSupported)));
+        var model = new PresetSelection(active,
+            c => (previous is null || previous.Settings.ContainsKey(c.Key)) && omitted?.Contains(c.Key) != true, PageSize());
+        var groups = model.Groups.Keys.ToList();
+        var list = new StackPanel { Spacing = 3 };
+        // The dialog owns its entrance and exit. Per-child theme transitions can
+        // reparent a CheckBox while the dialog is still attaching its presenter.
+        Storyboard? pageFade = null;
+
+        Button PageButton(string key, string shortcut)
         {
-            var heading = PresetCheck($"Group_{groupIndex++}", $"{group.Key}  ({group.Count()})");
-            heading.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
-            var rows = new Dictionary<string, CheckBox>();
-            void Recalculate()
+            var button = new Button
             {
-                int count = rows.Keys.Count(selected.Contains);
-                heading.IsChecked = count == 0 ? false : count == rows.Count ? true : null;
-                changed(selected.Count);
-            }
-            body.Children.Add(heading);
-            foreach (var c in group)
-            {
-                string value = exporting || c.Before == c.After ? c.After : $"{c.Before}  →  {c.After}";
-                if (!exporting && (c.Pinned || c.CanPin))
-                    value += "  ·  " + P(c.Pinned ? "Pinned" : "PinEligible");
-                bool include = (previous is null || previous.Settings.ContainsKey(c.Key)) && omitted?.Contains(c.Key) != true;
-                var check = PresetCheck("Option_" + c.Key, $"{c.Label}  ·  {value}", include);
-                check.Margin = new Thickness(18, 0, 0, 0);
-                if (include) selected.Add(c.Key);
-                rows.Add(c.Key, check);
-                check.Click += (_, _) =>
-                {
-                    if (check.IsChecked == true) selected.Add(c.Key); else selected.Remove(c.Key);
-                    Recalculate();
-                };
-                body.Children.Add(check);
-            }
-            heading.Click += (_, _) =>
-            {
-                foreach (var (key, check) in rows)
-                {
-                    check.IsChecked = heading.IsChecked;
-                    if (heading.IsChecked == true) selected.Add(key); else selected.Remove(key);
-                }
-                Recalculate();
+                Content = P(key), MinWidth = 0, Padding = new Thickness(8, 5, 8, 5),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
             };
-            Recalculate();
+            AutomationProperties.SetAutomationId(button, "WorkshopPreset" + key);
+            if (!exporting)
+            {
+                AutomationProperties.SetAcceleratorKey(button, shortcut);
+                ToolTipService.SetToolTip(button, $"{P(key)} ({shortcut})");
+            }
+            return button;
         }
-        return selected;
+        var back = PageButton("PreviousPage", "Page Up");
+        var next = PageButton("NextPage", "Page Down");
+        var number = new LauncherComboBox { MaxDropDownHeight = 260, MinWidth = 0 };
+        number.DropDownOpened += (_, _) => LauncherCornerStyle.Sweep(number, _rounded);
+        bool syncingPage = false;
+        AutomationProperties.SetAutomationId(number, "WorkshopPresetPageNumber");
+        AutomationProperties.SetLiveSetting(number, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        var pager = new Grid { ColumnSpacing = 8 };
+        pager.ColumnDefinitions.Add(new ColumnDefinition());
+        pager.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        pager.ColumnDefinitions.Add(new ColumnDefinition());
+        Grid.SetColumn(number, 1);
+        Grid.SetColumn(next, 2);
+        pager.Children.Add(back);
+        pager.Children.Add(number);
+        pager.Children.Add(next);
+        body.Children.Add(pager);
+        body.Children.Add(list);
+
+        void Render()
+        {
+            pager.Visibility = model.PageCount > 1 ? Visibility.Visible : Visibility.Collapsed;
+            syncingPage = true;
+            try
+            {
+                if (number.Items.Count != model.PageCount)
+                    number.ItemsSource = Enumerable.Range(1, model.PageCount)
+                        .Select(page => PF("PageNumber", page, model.PageCount)).ToArray();
+                number.SelectedIndex = model.Page;
+                AutomationProperties.SetName(number, PF("PageNumber", model.Page + 1, model.PageCount));
+            }
+            finally { syncingPage = false; }
+            back.IsEnabled = model.Page > 0;
+            next.IsEnabled = model.Page + 1 < model.PageCount;
+            list.Children.Clear();
+            foreach (var group in model.Visible.GroupBy(c => c.Group))
+            {
+                var heading = PresetCheck($"Group_{groups.IndexOf(group.Key)}",
+                    $"{group.Key}  ({model.Groups[group.Key].Length})");
+                heading.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+                heading.IsChecked = model.GroupState(group.Key);
+                AutomationProperties.SetHelpText(heading, P("AllPages"));
+                ToolTipService.SetToolTip(heading, P("AllPages"));
+                list.Children.Add(heading);
+                var visible = new Dictionary<string, CheckBox>();
+                foreach (var c in group)
+                {
+                    string value = exporting || c.Before == c.After ? c.After : $"{c.Before}  →  {c.After}";
+                    if (!exporting && (c.Pinned || c.CanPin))
+                        value += "  ·  " + P(c.Pinned ? "Pinned" : "PinEligible");
+                    string label = $"{c.Label}  ·  {value}";
+                    var check = PresetCheck("Option_" + c.Key, label, model.Selected.Contains(c.Key));
+                    check.Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap };
+                    check.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                    check.Margin = new Thickness(18, 0, 0, 0);
+                    visible.Add(c.Key, check);
+                    check.Click += (_, _) =>
+                    {
+                        if (check.IsChecked == true) model.Selected.Add(c.Key); else model.Selected.Remove(c.Key);
+                        heading.IsChecked = model.GroupState(group.Key);
+                        changed(model.Selected.Count);
+                    };
+                    list.Children.Add(check);
+                }
+                heading.Click += (_, _) =>
+                {
+                    model.SetGroup(group.Key, heading.IsChecked == true);
+                    foreach (var (key, check) in visible) check.IsChecked = model.Selected.Contains(key);
+                    heading.IsChecked = model.GroupState(group.Key);
+                    changed(model.Selected.Count);
+                };
+            }
+            LauncherCornerStyle.Sweep(list, _rounded);
+            if (_animateDetails && list.IsLoaded)
+            {
+                pageFade?.Stop();
+                var fade = new DoubleAnimation
+                {
+                    From = 0, To = 1, Duration = TimeSpan.FromMilliseconds(150),
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                };
+                Storyboard.SetTarget(fade, list);
+                Storyboard.SetTargetProperty(fade, nameof(Opacity));
+                pageFade = new Storyboard { Children = { fade } };
+                pageFade.Begin();
+            }
+        }
+
+        bool Move(int step)
+        {
+            if (!model.Move(step)) return false;
+            Render();
+            SoundRequested?.Invoke(this, "select");
+            var focus = step > 0 && next.IsEnabled || !back.IsEnabled ? next : back;
+            focus.Focus(FocusState.Keyboard);
+            pager.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0, AnimationDesired = _animateDetails });
+            return true;
+        }
+        number.SelectionChanged += (_, _) =>
+        {
+            if (!syncingPage && number.SelectedIndex >= 0 && Move(number.SelectedIndex - model.Page))
+                number.Focus(FocusState.Keyboard);
+        };
+        back.Click += (_, _) => Move(-1);
+        next.Click += (_, _) => Move(1);
+        var root = XamlRoot;
+        void RootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+        {
+            if (list.IsLoaded && model.Resize(PageSize())) Render();
+        }
+        list.Loaded += (_, _) =>
+        {
+            root.Changed += RootChanged;
+            // Use the dialog's own presenter so wheel, touch and keyboard scrolling
+            // still work when wrapped labels or a large text scale exceed one page.
+            for (DependencyObject? parent = body; parent is not null && parent is not ContentDialog;
+                 parent = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(parent))
+            {
+                if (parent is not ScrollViewer scroll) continue;
+                scroll.VerticalScrollMode = ScrollMode.Enabled;
+                scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                break;
+            }
+        };
+        list.Unloaded += (_, _) => root.Changed -= RootChanged;
+        Render();
+        changed(model.Selected.Count);
+        return (model.Selected, Move);
     }
 
     private async Task PreviewPresetAsync(string name, PresetData data, WorkshopPreset? item)
     {
         var body = new StackPanel { Spacing = 5 };
-        void Line(string text) => body.Children.Add(LauncherDialog.Text(text, DialogTheme));
+        var details = new StackPanel { Spacing = 5 };
+        void Line(string text) => details.Children.Add(LauncherDialog.Text(text, DialogTheme));
         if (item is not null)
         {
             Line($"{item.Author} · v{item.Revision} · {P("Category_" + item.Category)}");
@@ -215,6 +327,7 @@ public sealed partial class WorkshopPane
         if (target is null)
         {
             Line(P("NoProfile"));
+            body.Children.Add(details);
             await ShowPresetDialogAsync(PresetDialog("Preview", name, body, null));
             return;
         }
@@ -222,7 +335,6 @@ public sealed partial class WorkshopPane
         var preview = LauncherPresets.Preview(data, _language);
         var skipped = preview.Changes.Where(c => !c.Supported).Select(c => c.Label).ToArray();
         var summary = LauncherDialog.Text("", DialogTheme);
-        body.Children.Add(summary);
         int Summary(bool pin)
         {
             int count = preview.Changes.Count(c => c.Supported && c.ChangesWith(pin));
@@ -235,29 +347,34 @@ public sealed partial class WorkshopPane
         bool canPin = preview.Changes.Any(c => c.CanPin);
         if (changed == 0 && !canPin)
         {
+            body.Children.Add(summary);
             Line(P(preview.Compatibility == "incompatible" ? "CannotApply" : "Identical"));
+            body.Children.Add(details);
             await ShowPresetDialogAsync(PresetDialog("Preview", name, body, null));
             return;
         }
-        if (preview.Shared) Line(P("Shared"));
-        Line(P("Automatic"));
+        var more = new Expander
+        {
+            Header = P("Details"), Content = details, HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        AutomationProperties.SetAutomationId(more, "WorkshopPresetDetails");
+        body.Children.Add(summary);
+        body.Children.Add(more);
+        if (preview.Shared) body.Children.Add(LauncherDialog.Text(P("Shared"), DialogTheme));
+        details.Children.Add(LauncherDialog.Text(P("Automatic"), DialogTheme));
         var pin = PresetCheck("Pin", P("Pin"));
         if (canPin || preview.Changes.Any(c => c.Pinned))
         {
             AutomationProperties.SetHelpText(pin, P("PinHint"));
             body.Children.Add(pin);
-            Line(P("PinHint"));
+            ToolTipService.SetToolTip(pin, P("PinHint"));
+            details.Children.Add(LauncherDialog.Text(P("PinHint"), DialogTheme));
         }
         var runningNotice = LauncherDialog.Text(P("GameRunning"), DialogTheme);
         AutomationProperties.SetLiveSetting(runningNotice, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         body.Children.Add(runningNotice);
         var rows = new StackPanel { Spacing = 5 };
-        if (_animateDetails)
-            rows.ChildrenTransitions = new TransitionCollection
-            {
-                new EntranceThemeTransition { FromVerticalOffset = 6, IsStaggeringEnabled = false },
-                new RepositionThemeTransition(), new AddDeleteThemeTransition(),
-            };
         body.Children.Add(rows);
         string verb = P(_presetScope == "history" ? "Restore" : "Apply");
         ContentDialog? dialog = null;
@@ -267,7 +384,7 @@ public sealed partial class WorkshopPane
             dialog.IsPrimaryButtonEnabled = count > 0 && !GameSettingsSession.IsRunning;
             dialog.PrimaryButtonText = $"{verb} ({count})";
         }
-        var selected = PickPresetSettings(rows, preview, false, Update);
+        var (selected, move) = PickPresetSettings(rows, preview, false, Update);
         // Switching modes must not reselect a row the user explicitly excluded.
         var omitted = preview.Changes.Where(c => changed > 0 && !c.Changed).Select(c => c.Key)
             .ToHashSet(StringComparer.Ordinal);
@@ -282,11 +399,18 @@ public sealed partial class WorkshopPane
             pinSupported = pin.IsChecked == true;
             Summary(pinSupported);
             rows.Children.Clear();
-            selected = PickPresetSettings(rows, preview, false, Update, pinSupported: pinSupported, omitted: omitted);
+            (selected, move) = PickPresetSettings(rows, preview, false, Update, pinSupported: pinSupported, omitted: omitted);
             LauncherCornerStyle.Sweep(rows, _rounded);
             Update(selected.Count);
         };
         dialog = PresetDialog("Preview", name, body, verb);
+        dialog.Resources["ContentDialogMaxWidth"] = 640d;
+        dialog.PreviewKeyDown += (_, args) =>
+        {
+            if (args.OriginalSource is ComboBox { IsDropDownOpen: true }) return;
+            if (args.Key is Windows.System.VirtualKey.PageUp or Windows.System.VirtualKey.PageDown)
+                args.Handled = move(args.Key == Windows.System.VirtualKey.PageUp ? -1 : 1);
+        };
         void RefreshRunningState()
         {
             pin.IsEnabled = canPin && !GameSettingsSession.IsRunning;
@@ -355,7 +479,7 @@ public sealed partial class WorkshopPane
             dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(title.Text) && count > 0;
             dialog.PrimaryButtonText = $"{action} ({count})";
         }
-        var selected = PickPresetSettings(body, preview, true, Update, update?.Data);
+        var selected = PickPresetSettings(body, preview, true, Update, update?.Data).Selected;
         dialog = PresetDialog("Edit", action, body, action);
         if (saveOnly) dialog.DefaultButton = ContentDialogButton.Primary;
         title.TextChanged += (_, _) => Update(selected.Count);

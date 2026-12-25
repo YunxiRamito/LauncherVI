@@ -51,7 +51,7 @@ internal static class LauncherRuntime
 
     internal static LauncherSettings Settings => LauncherSettingsStore.Current;
 
-    internal static void Save() => LauncherSettingsStore.Save(LauncherSettingsStore.Current);
+    internal static bool Save() => LauncherSettingsStore.Save(LauncherSettingsStore.Current);
 
     internal static LauncherAdapterRegistry Adapters
     {

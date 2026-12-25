@@ -32,29 +32,31 @@ internal static class LauncherSettingsPaths
     /// Callers must keep their own environment-variable override working (isolated test runs set
     /// it): when the override is present it wins outright and no fallback is attempted.
     /// </summary>
-    internal static string ForRead(string fileName, string? environmentOverride, Func<string> legacyPath)
+    internal static string ForRead(string fileName, string? environmentOverride, Func<string> legacyPath,
+        Func<string, bool>? canRead = null)
     {
         if (!string.IsNullOrEmpty(environmentOverride))
             return legacyPath();
 
         string current = Current(fileName);
-        if (File.Exists(current))
+        if (File.Exists(current) && (canRead is null || CanUse(current, canRead)))
             return current;
 
         string backup = Backup(fileName);
-        if (File.Exists(backup))
+        if (File.Exists(backup) && (canRead is null || CanUse(backup, canRead)))
             return backup;
 
         return legacyPath();
     }
 
     /// <summary>Prepare a save without ever treating a read fallback as the write target.</summary>
-    internal static string ForWrite(string fileName, string? environmentOverride, Func<string> overridePath)
+    internal static string ForWrite(string fileName, string? environmentOverride, Func<string> overridePath,
+        Func<string, bool>? canRead = null)
     {
         if (!string.IsNullOrEmpty(environmentOverride))
             return overridePath();
 
-        RollBeforeWrite(fileName);
+        RollBeforeWrite(fileName, canRead);
         return Current(fileName);
     }
 
@@ -62,12 +64,12 @@ internal static class LauncherSettingsPaths
     /// Rolls the live file into <c>.bak</c> before it is overwritten. Best effort: a failure must
     /// never block saving the user's new choice.
     /// </summary>
-    internal static void RollBeforeWrite(string fileName)
+    internal static void RollBeforeWrite(string fileName, Func<string, bool>? canRead = null)
     {
         try
         {
             string current = Current(fileName);
-            if (!File.Exists(current))
+            if (!File.Exists(current) || (canRead is not null && !CanUse(current, canRead)))
                 return;
             File.Copy(current, Backup(fileName), overwrite: true);
         }
@@ -75,6 +77,16 @@ internal static class LauncherSettingsPaths
                                           or NotSupportedException or ArgumentException)
         {
             LauncherLog.Write("settings", $"滚动备份失败（{fileName}）：{error.Message}");
+        }
+    }
+
+    private static bool CanUse(string path, Func<string, bool> canRead)
+    {
+        try { return canRead(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException
+                                      or NotSupportedException or ArgumentException or System.Text.Json.JsonException)
+        {
+            return false;
         }
     }
 }

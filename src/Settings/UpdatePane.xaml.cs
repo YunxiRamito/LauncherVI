@@ -30,6 +30,7 @@ public sealed partial class UpdatePane : UserControl
 
     private Storyboard? _entranceStoryboard;
     private Func<string, string> _loc = static key => key;
+    private string _locale = "zh-CN";
     private UpdateUiSnapshot? _snapshot;
     private string? _notesVersion;
     private bool _notesExpanded;
@@ -55,32 +56,28 @@ public sealed partial class UpdatePane : UserControl
         return string.Equals(value, key, StringComparison.Ordinal) ? fallback : value;
     }
 
+    private string LocaleTextOr(string key, string zh, string hant, string en, string ja) =>
+        TextOr(key, _locale switch { "zh-Hant" => hant, "en" => en, "ja" => ja, _ => zh });
+
     private void UpdateResponsiveLayout()
     {
         if (HeroHeaderGrid is null)
             return;
 
-        bool stacked = ActualWidth > 0 && ActualWidth < (InstallButton.Visibility == Visibility.Visible ? 680 : 485);
-        ChannelPill.Visibility = ActualWidth >= 590 || stacked ? Visibility.Visible : Visibility.Collapsed;
-        HeroIconBadge.Visibility = ActualWidth is > 0 and < 570 ? Visibility.Collapsed : Visibility.Visible;
-        if (stacked)
-        {
-            HeroCol0.Width = new GridLength(1, GridUnitType.Star);
-            HeroCol1.Width = new GridLength(0);
-            Grid.SetRow(HeroActionPanel, 1);
-            Grid.SetColumn(HeroActionPanel, 0);
-            Grid.SetColumnSpan(HeroActionPanel, 2);
-            HeroActionPanel.HorizontalAlignment = HorizontalAlignment.Left;
-        }
-        else
-        {
-            HeroCol0.Width = new GridLength(1, GridUnitType.Star);
-            HeroCol1.Width = GridLength.Auto;
-            Grid.SetRow(HeroActionPanel, 0);
-            Grid.SetColumn(HeroActionPanel, 1);
-            Grid.SetColumnSpan(HeroActionPanel, 1);
-            HeroActionPanel.HorizontalAlignment = HorizontalAlignment.Right;
-        }
+        // 标题与操作区各自保留可读宽度。可安装时多一个按钮，提前整行换行。
+        bool stacked = ActualWidth > 0 && ActualWidth < (InstallButton.Visibility == Visibility.Visible ? 640 : 460);
+        HeroHeaderGrid.RowSpacing = stacked ? 10 : 0;
+        HeroCol1.Width = stacked ? new GridLength(0) : GridLength.Auto;
+        Grid.SetRow(HeroActionPanel, stacked ? 1 : 0);
+        Grid.SetColumn(HeroActionPanel, stacked ? 0 : 1);
+        Grid.SetColumnSpan(HeroActionPanel, stacked ? 2 : 1);
+        HeroActionPanel.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+
+        bool narrowMode = ActualWidth is > 0 and < 520;
+        ModeLayout.RowSpacing = narrowMode ? 6 : 0;
+        Grid.SetRow(UpdateModeComboBox, narrowMode ? 1 : 0);
+        Grid.SetColumn(UpdateModeComboBox, narrowMode ? 0 : 1);
+        Grid.SetColumnSpan(UpdateModeComboBox, narrowMode ? 2 : 1);
 
         // 每格为 ghproxy.net 与测速结果合留约 156px，另计卡片内边距与列距。
         int columns = ActualWidth switch { > 0 and < 360 => 1, >= 360 and < 680 => 2, _ => 4 };
@@ -96,6 +93,7 @@ public sealed partial class UpdatePane : UserControl
     {
         ArgumentNullException.ThrowIfNull(text);
         _loc = text.Get;
+        _locale = text.Language;
         VersionTitle.Text = "Launcher VI";
         SourceLabel.Text = _loc("updateSource");
         RefreshOptionsLabel();
@@ -106,9 +104,10 @@ public sealed partial class UpdatePane : UserControl
         ToolTipService.SetToolTip(AutoProbeToggle, autoProbeTip);
         AutomationProperties.SetName(AutoProbeToggle, autoProbeLabel);
         NotesTitle.Text = _loc("updateNotesHeading");
-        string checkLabel = _loc("updateCheck");
+        string checkLabel = LocaleTextOr("updateCheckLauncher", "检查启动器更新", "檢查啟動器更新", "Check launcher", "ランチャー更新確認");
         string installLabel = _loc("updateDialogInstall");
-        CheckButtonText.Text = checkLabel;
+        CheckButtonText.Text = _loc("updateCheck");
+        ToolTipService.SetToolTip(CheckButton, checkLabel);
         InstallButtonText.Text = installLabel;
         AutomationProperties.SetName(CheckButton, checkLabel);
         AutomationProperties.SetName(InstallButton, installLabel);
@@ -116,7 +115,6 @@ public sealed partial class UpdatePane : UserControl
         IgnoredHint.Text = _loc("updateIgnoredHint");
         SafetyNote.Text = _loc("updateSafetyNote");
         UpdateModeLabel.Text = TextOr("updateModeLabel", "更新方式");
-        UpdateModeHint.Text = TextOr("updateModeHint", "静默下载会在后台完成校验，关闭启动器后自动替换；下次启动直接进入新版。");
         UpdateModeSilentItem.Content = TextOr("updateModeSilent", "静默下载并伴随启动器更新");
         UpdateModePromptItem.Content = TextOr("updateModePrompt", "仅提示更新，手动安装");
         UpdateModeManualItem.Content = TextOr("updateModeManual", "仅手动检查");
@@ -192,12 +190,8 @@ public sealed partial class UpdatePane : UserControl
 
         HeroCard.CornerRadius = card;
         NotesCard.CornerRadius = card;
-        HeroIconBadge.CornerRadius = card;
         IgnoredNotice.CornerRadius = notice;
         NotesInnerBox.CornerRadius = inner;
-        VersionPill.CornerRadius = pill;
-        ChannelPill.CornerRadius = pill;
-        StatusBadge.CornerRadius = pill;
         NotesVersionPill.CornerRadius = pill;
 
         CheckButton.CornerRadius = radius;
@@ -252,7 +246,7 @@ public sealed partial class UpdatePane : UserControl
     private void RefreshEnvironment()
     {
         string version = LauncherBuildInfo.DisplayVersion;
-        CurrentVersionValue.Text = "v" + version;
+        CurrentVersionValue.Text = version;
         ChannelValue.Text = ChannelText(version);
     }
 
@@ -279,6 +273,7 @@ public sealed partial class UpdatePane : UserControl
         bool working = snapshot.IsWorking;
 
         StatusValue.Text = _loc(snapshot.StatusKey);
+        ToolTipService.SetToolTip(StatusLine, snapshot.SourceConfigured ? null : _loc("updateNotConfiguredHint"));
         ApplyStatusVisuals(snapshot.Activity, working);
 
         ProgressBar.Visibility = progress is null ? Visibility.Collapsed : Visibility.Visible;
@@ -301,6 +296,7 @@ public sealed partial class UpdatePane : UserControl
         AutomationProperties.SetName(InstallButton, installText);
 
         SyncUpdateMode(snapshot.UpdateMode);
+        UpdateModeSummary(snapshot.UpdateMode);
 
         bool ignored = showInstall && !string.IsNullOrWhiteSpace(snapshot.SkippedTag)
             && string.Equals(snapshot.SkippedTag, version, StringComparison.OrdinalIgnoreCase);
@@ -319,59 +315,17 @@ public sealed partial class UpdatePane : UserControl
         StatusRing.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
         StatusDot.Visibility = working ? Visibility.Collapsed : Visibility.Visible;
 
-        HeroStatusIcon.Glyph = activity switch
-        {
-            UpdateUiActivity.UpToDate or UpdateUiActivity.ReadyToInstall => "\uE73E",
-            UpdateUiActivity.Available or UpdateUiActivity.Downloading or UpdateUiActivity.StartingHelper => "\uE896",
-            UpdateUiActivity.Failed => "\uE783",
-            _ => "\uE895",
-        };
-
-        Brush accentSoft = (Brush)Resources["PaneAccentSoftBrush"];
-        Brush onAccentSoft = (Brush)Resources["PaneOnAccentSoftBrush"];
         Brush accent = (Brush)Resources["PaneAccentBrush"];
-        Brush surface = (Brush)Resources["PaneSurfaceBrush"];
-        Brush line = (Brush)Resources["PaneLineBrush"];
-        Brush muted = (Brush)Resources["PaneMutedBrush"];
-        Brush success = SystemBrush("SystemFillColorSuccessBrush") ?? accent;
-        Brush critical = SystemBrush("SystemFillColorCriticalBrush") ?? accent;
-
-        switch (activity)
+        StatusDot.Fill = activity switch
         {
-            case UpdateUiActivity.Available:
-            case UpdateUiActivity.ReadyToInstall:
-                StatusBadge.Background = accentSoft;
-                StatusBadge.BorderBrush = accent;
-                StatusDot.Fill = accent;
-                StatusValue.Foreground = onAccentSoft;
-                break;
-            case UpdateUiActivity.UpToDate:
-                StatusBadge.Background = surface;
-                StatusBadge.BorderBrush = line;
-                StatusDot.Fill = success;
-                StatusValue.Foreground = success;
-                break;
-            case UpdateUiActivity.Failed:
-                StatusBadge.Background = surface;
-                StatusBadge.BorderBrush = line;
-                StatusDot.Fill = critical;
-                StatusValue.Foreground = critical;
-                break;
-            case UpdateUiActivity.Checking:
-            case UpdateUiActivity.Downloading:
-            case UpdateUiActivity.StartingHelper:
-                StatusBadge.Background = accentSoft;
-                StatusBadge.BorderBrush = line;
-                StatusDot.Fill = accent;
-                StatusValue.Foreground = onAccentSoft;
-                break;
-            default:
-                StatusBadge.Background = surface;
-                StatusBadge.BorderBrush = line;
-                StatusDot.Fill = muted;
-                StatusValue.Foreground = muted;
-                break;
-        }
+            UpdateUiActivity.UpToDate => SystemBrush("SystemFillColorSuccessBrush") ?? accent,
+            UpdateUiActivity.Failed => SystemBrush("SystemFillColorCriticalBrush") ?? accent,
+            UpdateUiActivity.Available or UpdateUiActivity.ReadyToInstall => accent,
+            _ => (Brush)Resources["PaneMutedBrush"],
+        };
+        // 状态色只应用在指示点上，文字在所有主题上都使用经过对比度校正的前景色。
+        StatusValue.Foreground = (Brush)Resources[activity is UpdateUiActivity.Failed or UpdateUiActivity.Available
+            or UpdateUiActivity.ReadyToInstall ? "PaneTextBrush" : "PaneMutedBrush"];
     }
 
     /// <summary>
@@ -766,7 +720,6 @@ public sealed partial class UpdatePane : UserControl
                     LauncherBuildInfo.DisplayVersion, version), Visibility.Visible),
             UpdateUiActivity.Downloading when progress is { } percent =>
                 (string.Format(CultureInfo.CurrentCulture, "{0}%", (int)Math.Clamp(percent, 0, 100)), Visibility.Visible),
-            UpdateUiActivity.NotConfigured => (_loc("updateNotConfiguredHint"), Visibility.Visible),
             UpdateUiActivity.Failed => (_loc("updateRetryHint"), Visibility.Visible),
             _ => (string.Empty, Visibility.Collapsed),
         };
@@ -832,6 +785,40 @@ public sealed partial class UpdatePane : UserControl
         return whiteContrast >= inkContrast ? Colors.White : ink;
     }
 
+    private void UpdateModeSummary(string? mode)
+    {
+        if (UpdateModeSummaryText is null)
+            return;
+        string normalized = Engine.UpdateSettings.NormalizeMode(mode);
+        UpdateModeSummaryText.Text = normalized switch
+        {
+            Engine.UpdateSettings.ModePrompt => LocaleTextOr("updateModeSummaryPrompt",
+                "有新版本时通知你，由你决定何时安装。",
+                "有新版本時通知你，由你決定何時安裝。",
+                "Get notified when a new version is available and install it when ready.",
+                "新しいバージョンを通知します。インストールのタイミングは選べます。"),
+            Engine.UpdateSettings.ModeManual => LocaleTextOr("updateModeSummaryManual",
+                "仅在你检查更新时查询新版本。",
+                "僅在你檢查更新時查詢新版本。",
+                "Only check for updates when you ask.",
+                "手動で確認したときだけ更新を探します。"),
+            _ => LocaleTextOr("updateModeSummarySilent",
+                "后台下载并校验，退出后安装，下次启动生效。",
+                "背景下載並驗證，結束後安裝，下次啟動生效。",
+                "Download and verify in the background, then install on exit.",
+                "バックグラウンドでダウンロードと検証を行い、終了時に更新します。"),
+        };
+    }
+
+    internal void ExpandOptions()
+    {
+        if (LauncherOptions.Visibility == Visibility.Visible)
+            return;
+        LauncherOptions.Visibility = Visibility.Visible;
+        RefreshOptionsLabel();
+        UpdateResponsiveLayout();
+    }
+
     private void Options_Click(object sender, RoutedEventArgs args)
     {
         LauncherOptions.Visibility = LauncherOptions.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
@@ -842,7 +829,9 @@ public sealed partial class UpdatePane : UserControl
     private void RefreshOptionsLabel()
     {
         bool expanded = LauncherOptions.Visibility == Visibility.Visible;
-        OptionsIcon.Glyph = expanded ? "\uE70E" : "\uE70D";
+        OptionsButton.Background = (Brush)Resources[expanded ? "PaneAccentSoftBrush" : "PaneSurfaceBrush"];
+        OptionsButton.Foreground = (Brush)Resources[expanded ? "PaneOnAccentSoftBrush" : "PaneTextBrush"];
+        OptionsButton.BorderBrush = (Brush)Resources[expanded ? "PaneAccentBrush" : "PaneLineBrush"];
         string hint = _loc(expanded ? "updatesHideSources" : "updatesShowSources");
         AutomationProperties.SetName(OptionsButton, hint);
         ToolTipService.SetToolTip(OptionsButton, hint);
@@ -869,6 +858,9 @@ public sealed partial class UpdatePane : UserControl
         if (!reduceMotion && !_optionsMotionAttached)
         {
             LauncherButtonMotion.AttachFade(LauncherOptions);
+            LauncherButtonMotion.AttachFade(InstallButton);
+            LauncherButtonMotion.AttachFade(StatusDetail);
+            LauncherButtonMotion.AttachFade(ProgressBar);
             _optionsMotionAttached = true;
         }
         _entranceStoryboard?.Stop();

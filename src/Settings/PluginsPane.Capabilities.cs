@@ -270,7 +270,9 @@ public sealed partial class PluginsPane
         if (anyIdentityMismatch)
             section.Children.Add(BuildInlineNotice("\uE7BA", _text("pluginsCapIdentityChangedBody"), urgent: true));
         else if (anyRevokeUnprotected)
-            section.Children.Add(BuildInlineNotice("\uE7BA", _text("pluginsCapRevokeUnprotectedInline"), urgent: true));
+            section.Children.Add(BuildRestartActionNotice(_text("pluginsCapRevokeUnprotectedInline"),
+                PluginTextOr("pluginsRestartAfterPermissionFix", "检查权限后重启", "檢查權限後重啟", "Restart launcher", "ランチャーを再起動"),
+                urgent: true));
         else if (anyRevokeProtected)
             section.Children.Add(BuildInlineNotice("\uE7BA", _text("pluginsCapRevokeProtectedInline"), urgent: true));
 
@@ -434,6 +436,29 @@ public sealed partial class PluginsPane
                 TextWrapping = TextWrapping.Wrap,
             });
         }
+        if (!globalOn)
+        {
+            string goGlobalLabel = PluginTextOr("pluginsCapGoGlobal",
+                "前往开启全局权限", "前往開啟全域權限", "Enable global permission", "グローバル権限を開く");
+            var goGlobal = RegisterFocusStop(new Button
+            {
+                Content = goGlobalLabel,
+                MinHeight = 26,
+                MinWidth = 0,
+                Padding = new Thickness(8, 2, 8, 2),
+                Margin = new Thickness(0, 3, 0, 0),
+                FontSize = 11,
+                CornerRadius = new CornerRadius(5),
+                BorderThickness = new Thickness(0),
+                Background = _softBrush,
+                Foreground = _accentBrush,
+                HorizontalAlignment = HorizontalAlignment.Left,
+            });
+            AutomationProperties.SetAutomationId(goGlobal, $"PluginCapGoGlobal_{plugin.Manifest.Id}_{capability}");
+            AutomationProperties.SetName(goGlobal, $"{shortLabel} · {goGlobalLabel}");
+            goGlobal.Click += (_, _) => RevealGlobalPermissionSwitch(capability);
+            meta.Children.Add(goGlobal);
+        }
         Grid.SetColumn(meta, 1);
         rowGrid.Children.Add(meta);
 
@@ -543,6 +568,105 @@ public sealed partial class PluginsPane
         if (restoreFocus)
             RestoreFocusByAutomationId(automationId);
         PluginsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private string PluginTextOr(string key, string zh, string hant, string en, string ja)
+    {
+        string value = _text(key);
+        if (!string.Equals(value, key, StringComparison.Ordinal))
+            return value;
+        return UiLanguage switch
+        {
+            "zh-Hant" => hant,
+            "en" => en,
+            "ja" => ja,
+            _ => zh,
+        };
+    }
+
+    private bool HasUnprotectedRevokeFailure(string pluginId) =>
+        GatedCapabilities.Any(cap =>
+            _revokeSaveFailed.TryGetValue(CapKey(pluginId, cap), out bool restartProtected) && !restartProtected);
+
+    private void RevealGlobalPermissionSwitch(string capability)
+    {
+        SoundRequested?.Invoke(this, "selected");
+        if (PolicyBody.Visibility != Visibility.Visible)
+        {
+            PolicyBody.Visibility = Visibility.Visible;
+            PolicyChevron.Glyph = "\uE70E";
+            UpdatePolicyBanner(_host?.Plugins.Where(p => !p.IsDanmakuWidget).ToList() ?? []);
+        }
+        Control target = capability switch
+        {
+            PluginCapabilities.ModsLaunch => AllowModsToggle,
+            PluginCapabilities.ThemeOverride => AllowThemeToggle,
+            PluginCapabilities.StorageWrite => AllowStorageToggle,
+            _ => PolicyToggle,
+        };
+        DispatcherQueue?.TryEnqueue(() =>
+        {
+            PermissionsCard.UpdateLayout();
+            PermissionsCard.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = _motion });
+            target.Focus(FocusState.Programmatic);
+        });
+    }
+
+    private Border BuildRestartActionNotice(string message, string? buttonLabel = null, bool urgent = true)
+    {
+        var stack = new StackPanel { Spacing = 6 };
+        var top = new Grid { ColumnSpacing = 8 };
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        top.Children.Add(new FontIcon
+        {
+            Glyph = "\uE7BA",
+            FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+            FontSize = 13,
+            Foreground = _accentBrush,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 2, 0, 0),
+        });
+        var copy = new TextBlock
+        {
+            Text = message,
+            FontSize = 11.5,
+            Foreground = _textBrush,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        Grid.SetColumn(copy, 1);
+        top.Children.Add(copy);
+        stack.Children.Add(top);
+
+        string restartLabel = buttonLabel ?? PluginTextOr("pluginsRestartNow",
+            "立即重启启动器", "立即重新啟動啟動器", "Restart launcher now", "今すぐランチャーを再起動");
+        var restartButton = RegisterFocusStop(new Button
+        {
+            Content = restartLabel,
+            MinHeight = 28,
+            MinWidth = 0,
+            Padding = new Thickness(10, 3, 10, 3),
+            FontSize = 11.5,
+            CornerRadius = new CornerRadius(5),
+            BorderThickness = new Thickness(1),
+            BorderBrush = _accentBrush,
+            Background = _cardBrush,
+            Foreground = _accentBrush,
+            HorizontalAlignment = HorizontalAlignment.Left,
+        });
+        AutomationProperties.SetName(restartButton, restartLabel);
+        restartButton.Click += async (_, _) => await ConfirmAndRestartLauncherAsync();
+        stack.Children.Add(restartButton);
+
+        return new Border
+        {
+            Padding = new Thickness(10, 8, 10, 8),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            BorderBrush = urgent ? _accentBrush : _lineBrush,
+            Background = _softBrush,
+            Child = stack,
+        };
     }
 
     private void RestoreFocusByAutomationId(string automationId)

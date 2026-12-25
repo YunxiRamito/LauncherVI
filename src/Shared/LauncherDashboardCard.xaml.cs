@@ -21,6 +21,8 @@ public sealed partial class LauncherDashboardCard : UserControl
     private int _archiveItemCount;
     private string? _openUrl;
 
+    internal string? OpenUrl => _openUrl;
+
     internal event EventHandler? PreviousRequested;
     internal event EventHandler? NextRequested;
     internal event Action<int>? ArchiveWheelRequested;
@@ -88,15 +90,16 @@ public sealed partial class LauncherDashboardCard : UserControl
         // A card that knows where it points becomes a button.
         CardSurface.Tag = _openUrl;
         bool clickable = _openUrl is not null;
+        IsTabStop = clickable;
         if (clickable && !_clickWired)
         {
             CardSurface.Tapped += CardSurface_Tapped;
             CardSurface.PointerEntered += CardSurface_PointerEntered;
             CardSurface.PointerExited += CardSurface_PointerExited;
+            KeyDown += Card_KeyDown;
             _clickWired = true;
         }
-        if (clickable)
-            ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.Hand);
+        ProtectedCursor = clickable ? InputSystemCursor.Create(InputSystemCursorShape.Hand) : null;
         StaleBadgeText.Text = staleBadge ?? string.Empty;
         StaleBadge.Visibility = string.IsNullOrWhiteSpace(staleBadge) ? Visibility.Collapsed : Visibility.Visible;
         AutomationProperties.SetName(this, string.Join(". ", new[] { title, primary, detail }
@@ -185,6 +188,17 @@ public sealed partial class LauncherDashboardCard : UserControl
     }
 
     private bool _clickWired;
+
+    private void Card_KeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (_openUrl is null || args.Handled)
+            return;
+        if (args.Key is Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space)
+        {
+            args.Handled = true;
+            OpenRequested?.Invoke(this, EventArgs.Empty);
+        }
+    }
 
     private void CardSurface_Tapped(object sender, TappedRoutedEventArgs args)
     {

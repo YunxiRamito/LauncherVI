@@ -68,6 +68,7 @@ public sealed partial class WorkshopPane
                 _items = [.. catalog, .. _items.Where(item => item.Kind == "theme")];
                 _extensionsUnavailable = false;
                 _catalogNotice = null;
+                _inventoryGeneration++;
                 _installedRecords = records;
                 RenderList();
             }
@@ -127,11 +128,18 @@ public sealed partial class WorkshopPane
                 await Notice(T("workshopModUpdateChanged", "安装状态已改变，请重新检查更新。"));
                 return;
             }
+            using var updateLease = LauncherRuntime.PortOperation.TryEnterUpdate();
+            if (updateLease is null)
+            {
+                await Notice(T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
+                return;
+            }
             // Run mod updates without blocking or being blocked by repository updates.
             // Shared concurrency slots and per-repo write locks prevent conflicts.
             using var cacheBatch = DownloadPackageCache.BeginBatch();
             var coordinator = LauncherRuntime.UpdateCoordinator;
             string summary;
+            bool complete;
             using (var transfer = StartTransfer())
             {
                 var pending = selected.ToHashSet();
@@ -199,7 +207,9 @@ public sealed partial class WorkshopPane
                         T("workshopModUpdateDependency", "前置依赖缺失或已变更，请在创意工坊中核对。"), ApplyOne, transfer.Token);
                     if (_lifetime.IsCancellationRequested) return;
                     int done = results.Count(r => r.Ok);
-                    summary = string.Format(T("workshopModUpdateSummary", "已更新 {0} 项，失败 {1} 项，未完成 {2} 项。"),
+                    complete = done == selected.Length && !transfer.Token.IsCancellationRequested;
+                    summary = complete ? $"{T("modsUpdateDone", "已更新")} · {done}" :
+                        string.Format(T("workshopModUpdateSummary", "已更新 {0} 项，失败 {1} 项，未完成 {2} 项。"),
                         done, results.Count - done, selected.Length - results.Count);
                     if (transfer.Token.IsCancellationRequested) summary = T("consoleStateCancelled", "已取消") + "\n" + summary;
                     foreach (var (update, _, message) in results.Where(r => !r.Ok))
@@ -215,7 +225,7 @@ public sealed partial class WorkshopPane
                     _ = RecountModUpdatesAsync();
                 }
             }
-            if (PresentTransferResult(summary)) await Notice(summary);
+            if (PresentTransferResult(summary) && !complete) await Notice(summary);
         }
         catch (OperationCanceledException) { PresentTransferResult(T("consoleStateCancelled", "已取消")); }
         catch (Exception error)

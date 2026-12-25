@@ -79,7 +79,13 @@ public sealed partial class AiChatDrawerPane : UserControl
     internal event EventHandler? Dismissed;
     internal event EventHandler? OpenAiSettingsRequested;
     internal event EventHandler? OpenAccountSettingsRequested;
+    internal event EventHandler? OpenConnectionSettingsRequested;
+    internal event EventHandler? RestartLauncherRequested;
     internal event EventHandler<string>? SoundRequested;
+
+    private string? _lastFailedPrompt;
+    private Button? _localUndoButton;
+    private Storyboard? _scrollButtonFade;
 
     internal bool IsOpen => _isOpen;
     internal bool IsBusy { get; private set; }
@@ -97,13 +103,26 @@ public sealed partial class AiChatDrawerPane : UserControl
         InputBox.TextChanging += (_, _) => ++_draftRevision;
         InputBox.TextChanged += (_, _) =>
             InputHint.Visibility = InputBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        InputBox.TextCompositionStarted += (_, _) => _inputImeComposing = true;
+        InputBox.TextCompositionEnded += (_, _) =>
+        {
+            _inputImeComposing = false;
+            _inputImeLastEndTick = Environment.TickCount64;
+        };
+        InputBox.LostFocus += (_, _) => _inputImeComposing = false;
         InitializeConversationSessions(ConversationSessionsButton);
         InitializeComposerStatus();
         _orchestrator.FileApproval = RequestFileApprovalAsync;
         ChatScrollViewer.ViewChanged += (_, _) =>
         {
             if (!_isResettingConversation)
+            {
                 _transcriptFollow.ViewChanged(ChatScrollViewer.VerticalOffset, ChatScrollViewer.ScrollableHeight);
+                if (_transcriptFollow.Following)
+                {
+                    SetScrollToBottomVisible(false);
+                }
+            }
         };
         SizeChanged += (_, _) => UpdateAdaptiveWidth();
         UpdateAdaptiveWidth();
@@ -130,6 +149,8 @@ public sealed partial class AiChatDrawerPane : UserControl
             ++_animationGeneration;
             _activeStoryboard?.Stop();
             _activeStoryboard = null;
+            _scrollButtonFade?.Stop();
+            _scrollButtonFade = null;
         };
     }
 
@@ -214,6 +235,12 @@ public sealed partial class AiChatDrawerPane : UserControl
         AutomationProperties.SetName(SendOrStopButton, T("aiSend", "发送"));
         PendingErrorInfoBar.Title = T("aiPendingTitle", "有一条报错待诊断");
         ResumeErrorDiagnoseButton.Content = T("aiResume", "继续诊断报错");
+        ModerationConnectionButton.Content = T("aiOpenConnectionSettings", "前往连接设置");
+        ModerationSwitchCustomButton.Content = T("aiSwitchToCustom", "切换为自定义 API");
+        AutomationProperties.SetName(ModerationConnectionButton, T("aiOpenConnectionSettings", "前往连接设置"));
+        AutomationProperties.SetName(ModerationSwitchCustomButton, T("aiSwitchToCustom", "切换为自定义 API"));
+        ScrollToBottomText.Text = T("aiScrollToBottom", "回到底部");
+        AutomationProperties.SetName(ScrollToBottomButton, ScrollToBottomText.Text);
         SynchronizeOfficialDisclosure();
         UpdateHeaderBadges();
     }
@@ -301,6 +328,9 @@ public sealed partial class AiChatDrawerPane : UserControl
         ComposerQuotaButton.CornerRadius = ctrl;
         AcceptNoticeButton.CornerRadius = ctrl;
         ModerationStrip.CornerRadius = ctrl;
+        ModerationConnectionButton.CornerRadius = rounded ? new CornerRadius(6) : new CornerRadius(0);
+        ModerationSwitchCustomButton.CornerRadius = rounded ? new CornerRadius(6) : new CornerRadius(0);
+        ScrollToBottomButton.CornerRadius = rounded ? new CornerRadius(16) : new CornerRadius(0);
         ComposerBar.CornerRadius = rounded ? new CornerRadius(10) : new CornerRadius(0);
         InputBox.CornerRadius = ctrl;
         AttachButton.CornerRadius = MemeButton.CornerRadius = SendOrStopButton.CornerRadius = ctrl;
@@ -696,6 +726,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         bool paused = OfficialPaused;
         QuickPrompt1.IsEnabled = QuickPrompt2.IsEnabled = QuickPrompt3.IsEnabled = QuickPrompt4.IsEnabled =
             ResumeErrorDiagnoseButton.IsEnabled = !paused;
+        ModerationActionsRow.Visibility = paused ? Visibility.Visible : Visibility.Collapsed;
+        UpdateLocalUndoButtonState();
         if (paused)
         {
             InputBox.IsEnabled = SendOrStopButton.IsEnabled = false;
@@ -796,11 +828,62 @@ public sealed partial class AiChatDrawerPane : UserControl
         OpenAiSettingsRequested?.Invoke(this, EventArgs.Empty);
     }
 
-    private void InlineStatusActionButton_Click(object sender, RoutedEventArgs e)
+    private void ModerationConnectionButton_Click(object sender, RoutedEventArgs e)
     {
+        SoundRequested?.Invoke(this, "selected");
         _restoreFocusOnDismiss = false;
         Dismiss();
-        if (_statusActionKind == "account")
+        if (OpenConnectionSettingsRequested is not null)
+            OpenConnectionSettingsRequested.Invoke(this, EventArgs.Empty);
+        else
+            _orchestrator.LocalProtocolDispatch?.Invoke(new LauncherProtocolRequest(LauncherProtocolActivation.OpenPage, Target: "settings/connection"));
+    }
+
+    private void ModerationSwitchCustomButton_Click(object sender, RoutedEventArgs e)
+    {
+        SoundRequested?.Invoke(this, "selected");
+        var updated = LauncherAiSettingsStore.Save(_settings with { Mode = AiServiceMode.Custom });
+        _settings = updated;
+        UpdateHeaderBadges();
+        bool configured = !string.IsNullOrWhiteSpace(updated.CustomBaseUrl) && !string.IsNullOrWhiteSpace(updated.CustomModel);
+        if (!configured)
+        {
+            _restoreFocusOnDismiss = false;
+            Dismiss();
+            OpenAiSettingsRequested?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private void InlineStatusActionButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_statusActionKind == "retry")
+        {
+            string? retryPrompt = _lastFailedPrompt;
+            InlineStatusInfoBar.IsOpen = false;
+            if (!string.IsNullOrWhiteSpace(retryPrompt) && !_isStreaming && InputBox.IsEnabled)
+            {
+                InputBox.Text = retryPrompt;
+                InputBox.SelectionStart = InputBox.Text.Length;
+                _ = SendCurrentInputAsync();
+            }
+            return;
+        }
+        if (_statusActionKind == "restart")
+        {
+            SoundRequested?.Invoke(this, "selected");
+            RestartLauncherRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+        _restoreFocusOnDismiss = false;
+        Dismiss();
+        if (_statusActionKind == "connection")
+        {
+            if (OpenConnectionSettingsRequested is not null)
+                OpenConnectionSettingsRequested.Invoke(this, EventArgs.Empty);
+            else
+                _orchestrator.LocalProtocolDispatch?.Invoke(new LauncherProtocolRequest(LauncherProtocolActivation.OpenPage, Target: "settings/connection"));
+        }
+        else if (_statusActionKind == "account")
             OpenAccountSettingsRequested?.Invoke(this, EventArgs.Empty);
         else
             OpenAiSettingsRequested?.Invoke(this, EventArgs.Empty);
@@ -830,6 +913,9 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (_isResettingConversation) return;
         _isResettingConversation = true;
         _transcriptFollow = new();
+        _lastFailedPrompt = null;
+        _localUndoButton = null;
+        SetScrollToBottomVisible(false, immediate: true);
         _scrollOnOpen = false;
         ConversationReset?.Invoke(this, EventArgs.Empty);
         int resetGeneration = ++_conversationGeneration;
@@ -954,18 +1040,76 @@ public sealed partial class AiChatDrawerPane : UserControl
         }
     }
 
+    private bool _inputImeComposing;
+    private long _inputImeLastEndTick;
+
+    private static bool IsImeCompositionKey(KeyRoutedEventArgs e, bool composing, long lastEndTick)
+    {
+        const VirtualKey processKey = (VirtualKey)229; // VK_PROCESSKEY
+        if (composing || e.Key == processKey || e.OriginalKey == processKey)
+            return true;
+        if (lastEndTick != 0 && Environment.TickCount64 - lastEndTick < 50)
+            return true;
+        return IsImm32Composing();
+    }
+
+    private static bool IsImm32Composing()
+    {
+        static bool HasCompositionString(nint hwnd)
+        {
+            if (hwnd == 0) return false;
+            nint hImc = ImmGetContext(hwnd);
+            if (hImc == 0) return false;
+            try
+            {
+                return ImmGetCompositionStringW(hImc, 0x0008 /* GCS_COMPSTR */, 0, 0) > 0;
+            }
+            finally
+            {
+                ImmReleaseContext(hwnd, hImc);
+            }
+        }
+        try
+        {
+            nint focused = GetFocus();
+            if (HasCompositionString(focused)) return true;
+            nint main = App.MainWindowHandle();
+            return main != focused && HasCompositionString(main);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint GetFocus();
+
+    [System.Runtime.InteropServices.DllImport("imm32.dll")]
+    private static extern nint ImmGetContext(nint hWnd);
+
+    [System.Runtime.InteropServices.DllImport("imm32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int ImmGetCompositionStringW(nint hImc, uint dwIndex, nint lpBuf, uint dwBufLen);
+
+    [System.Runtime.InteropServices.DllImport("imm32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool ImmReleaseContext(nint hWnd, nint hImc);
+
     private void InputBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Enter)
+        if (e.Key != VirtualKey.Enter && e.OriginalKey != (VirtualKey)229)
+            return;
+        if (IsImeCompositionKey(e, _inputImeComposing, _inputImeLastEndTick))
+            return;
+        if (e.Key != VirtualKey.Enter)
+            return;
+        bool shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+            .HasFlag(CoreVirtualKeyStates.Down);
+        if (!shiftDown)
         {
-            bool shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
-                .HasFlag(CoreVirtualKeyStates.Down);
-            if (!shiftDown)
-            {
-                e.Handled = true;
-                if (!_isStreaming)
-                    _ = SendCurrentInputAsync();
-            }
+            e.Handled = true;
+            if (!_isStreaming)
+                _ = SendCurrentInputAsync();
         }
     }
 
@@ -1094,6 +1238,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         MessagesPanel.Visibility = Visibility.Visible;
 
         _transcriptFollow = new();
+        _lastFailedPrompt = null;
+        SetScrollToBottomVisible(false, immediate: true);
         string transcriptText = turnAttachments.Length == 0 ? text : text + Environment.NewLine + string.Join(Environment.NewLine, turnAttachments.Select(file => "[" + file.FileName + "]"));
         if (resume is null || _orchestrator.History.LastOrDefault()?.Role != "tool") AppendUserBubble(transcriptText);
         var (assistantBubbleText, toolStack, actionStack) = AppendAssistantBubblePlaceholder();
@@ -1304,6 +1450,8 @@ public sealed partial class AiChatDrawerPane : UserControl
                 RenderAnswer(assistantBubbleText, CleanAssistantTextAndRenderActions(reply.Text, actionStack, text, imports));
                 await RenderOfficialMemesAsync(reply.Memes, actionStack, turnGeneration, ct);
             }
+            AttachLocalUndoIfAvailable(actionStack);
+            AttachDataMigrationRestartIfPending(actionStack);
             if (actionStack.Children.Count > 0 && actionStack.Parent is StackPanel bubble) bubble.Visibility = Visibility.Visible;
             if (turnGeneration != _conversationGeneration || ct.IsCancellationRequested) return;
             if (persistConversation && PersistConversationTurn(turnMode, turnStart) &&
@@ -1388,6 +1536,8 @@ public sealed partial class AiChatDrawerPane : UserControl
                     T(guidance.Key, guidance.Fallback),
                 _ => apiEx.Message
             };
+            if (turnMode == AiServiceMode.Custom && resume is null && diagnostic is null && turnAttachments.Length == 0)
+                _lastFailedPrompt = text;
             ShowErrorInfoBar(apiEx.ErrorCode, message, apiEx.QuotaStatus);
             if (apiEx.ErrorCode is "invalid_tool_call" or "stream_incomplete" || string.IsNullOrWhiteSpace(assistantBubbleText.Text))
                 assistantBubbleText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
@@ -1398,6 +1548,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         {
             if (turnGeneration != _conversationGeneration) return;
             ShowActivityTerminal("error");
+            if (turnMode == AiServiceMode.Custom && resume is null && diagnostic is null && turnAttachments.Length == 0)
+                _lastFailedPrompt = text;
             ShowErrorInfoBar("error", ex.Message, null);
             if (string.IsNullOrWhiteSpace(assistantBubbleText.Text))
                 assistantBubbleText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
@@ -1413,10 +1565,12 @@ public sealed partial class AiChatDrawerPane : UserControl
                 previewTimer.Tick -= RenderPreview;
                 // A committed import survives an empty answer, cancellation or an upstream failure.
                 if (revision == _turnRevision && turnGeneration == _conversationGeneration && IsLoaded &&
-                    actionStack.Children.Count == 0 && imports.HasResults)
+                    actionStack.Children.Count == 0 && (imports.HasResults || _orchestrator.SettingsUndo.Available(_orchestrator.SessionId) || _dataMigrationPendingRestart))
                 {
-                    CleanAssistantTextAndRenderActions("", actionStack, imports: imports);
-                    if (actionStack.Parent is StackPanel receiptBubble) receiptBubble.Visibility = Visibility.Visible;
+                    if (imports.HasResults) CleanAssistantTextAndRenderActions("", actionStack, imports: imports);
+                    AttachLocalUndoIfAvailable(actionStack);
+                    AttachDataMigrationRestartIfPending(actionStack);
+                    if (actionStack.Children.Count > 0 && actionStack.Parent is StackPanel receiptBubble) receiptBubble.Visibility = Visibility.Visible;
                 }
                 timeline.Finish(_suppressActivityTerminal ? ActivityText("aiActivityStopped") : ActivityLabel.Text);
                 StopActivity();
@@ -1477,13 +1631,36 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private void ShowErrorInfoBar(string code, string message, AiQuotaStatus? quota)
     {
-        InlineStatusActionButton.Visibility = code == "attachment_invalid" ? Visibility.Collapsed : Visibility.Visible;
+        InlineStatusActionButton.Visibility = code is "attachment_invalid" or "undo_info" ? Visibility.Collapsed : Visibility.Visible;
         if (code == "attachment_invalid")
         {
             _statusActionKind = "attachment";
             InlineStatusInfoBar.Severity = InfoBarSeverity.Warning;
             InlineStatusInfoBar.Title = T("aiAttachmentFailed", "未添加文件");
             InlineStatusInfoBar.Message = message;
+        }
+        else if (code == "undo_info")
+        {
+            _statusActionKind = "undo";
+            InlineStatusInfoBar.Severity = InfoBarSeverity.Informational;
+            InlineStatusInfoBar.Title = T("aiUndoSettingsApply", "备份并撤销");
+            InlineStatusInfoBar.Message = message;
+        }
+        else if (code == "data_restart")
+        {
+            _statusActionKind = "restart";
+            InlineStatusInfoBar.Severity = InfoBarSeverity.Informational;
+            InlineStatusInfoBar.Title = T("aiDataRestartTitle", "需要重启启动器");
+            InlineStatusInfoBar.Message = message;
+            InlineStatusActionButton.Content = T("aiRestartNow", "立即重启启动器");
+        }
+        else if (code == "ip_direct_paused")
+        {
+            _statusActionKind = "connection";
+            InlineStatusInfoBar.Severity = InfoBarSeverity.Warning;
+            InlineStatusInfoBar.Title = T("aiPaused", "已暂停");
+            InlineStatusInfoBar.Message = message;
+            InlineStatusActionButton.Content = T("aiOpenConnectionSettings", "前往连接设置");
         }
         else if (code == "auth_required")
         {
@@ -1505,6 +1682,18 @@ public sealed partial class AiChatDrawerPane : UserControl
             };
             InlineStatusInfoBar.Message = message;
             InlineStatusActionButton.Content = T("aiQuotaSwitchCustom", "去配置自定义 API");
+        }
+        else if (_settings.Mode == AiServiceMode.Custom)
+        {
+            bool configError = code is "missing_model" or "invalid_base_url" or "unauthorized" or "forbidden" or "invalid_api_key";
+            bool canRetry = !configError && !string.IsNullOrWhiteSpace(_lastFailedPrompt) && _pendingAttachments.Count == 0;
+            _statusActionKind = canRetry ? "retry" : "settings";
+            InlineStatusInfoBar.Severity = InfoBarSeverity.Warning;
+            InlineStatusInfoBar.Title = T("aiRequestError", "AI 请求未完成");
+            InlineStatusInfoBar.Message = message;
+            InlineStatusActionButton.Content = canRetry
+                ? T("aiRetryRequest", "重试")
+                : T("aiCheckAiSettings", "检查 AI 设置");
         }
         else
         {
@@ -1833,8 +2022,9 @@ public sealed partial class AiChatDrawerPane : UserControl
         ? [OpenSettingsButton, CloseButton, AcceptNoticeButton] : new Control[]
     {
         ConversationSessionsButton, NewChatButton, OpenSettingsButton, CloseButton,
+        ModerationConnectionButton, ModerationSwitchCustomButton,
         ModerationCloseButton, ResumeErrorDiagnoseButton, InlineStatusActionButton,
-        QuickPrompt1, QuickPrompt2, QuickPrompt3, QuickPrompt4,
+        QuickPrompt1, QuickPrompt2, QuickPrompt3, QuickPrompt4, ScrollToBottomButton,
         ComposerReasoningButton, AttachButton, MemeButton, InputBox, SendOrStopButton, ComposerQuotaButton
     }.Concat(ActivityButtons).Concat(AttachmentItems.Children.OfType<Button>()).Where(control => control.Visibility == Visibility.Visible && control.IsEnabled && control.IsTabStop).ToList();
 
@@ -1902,6 +2092,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (IsConversationSessionsOpen) UpdateMemoryButton();
         UpdateAttachmentButton();
         UpdateComposerStatus();
+        UpdateLocalUndoButtonState();
         SendOrStopIcon.Glyph = streaming ? "\uE71A" : "\uE724";
         ToolTipService.SetToolTip(SendOrStopButton, streaming ? T("aiStop", "停止生成") : T("aiSend", "发送"));
         AutomationProperties.SetName(SendOrStopButton, streaming ? T("aiStop", "停止生成") : T("aiSend", "发送"));
@@ -1921,7 +2112,13 @@ public sealed partial class AiChatDrawerPane : UserControl
     private void ScrollToBottom()
     {
         var follow = _transcriptFollow;
-        if (!follow.Following || follow.ScrollQueued) return;
+        if (!follow.Following)
+        {
+            if (IsLoaded && _isOpen && !_isClosing && ChatScrollViewer.ScrollableHeight - ChatScrollViewer.VerticalOffset > 24)
+                SetScrollToBottomVisible(true);
+            return;
+        }
+        if (follow.ScrollQueued) return;
         if (!_isOpen || _isClosing)
         {
             _scrollOnOpen = true;
@@ -1933,6 +2130,51 @@ public sealed partial class AiChatDrawerPane : UserControl
             if (follow != _transcriptFollow || !follow.Following || !IsLoaded || !_isOpen || _isClosing) return;
             ChatScrollViewer.ChangeView(null, ChatScrollViewer.ScrollableHeight, null, disableAnimation: true);
         });
+    }
+
+    private void ScrollToBottomButton_Click(object sender, RoutedEventArgs e)
+    {
+        SoundRequested?.Invoke(this, "select");
+        _transcriptFollow = new();
+        SetScrollToBottomVisible(false);
+        ChatScrollViewer.ChangeView(null, ChatScrollViewer.ScrollableHeight, null, disableAnimation: _reduceMotion);
+    }
+
+    private void SetScrollToBottomVisible(bool show, bool immediate = false)
+    {
+        bool currentlyVisible = ScrollToBottomButton.Visibility == Visibility.Visible && ScrollToBottomButton.IsHitTestVisible;
+        if (!immediate && currentlyVisible == show) return;
+        _scrollButtonFade?.Stop();
+        _scrollButtonFade = null;
+        ScrollToBottomButton.IsHitTestVisible = show;
+        if (immediate || _reduceMotion || !_isOpen)
+        {
+            ScrollToBottomButton.Opacity = show ? 1 : 0;
+            ScrollToBottomButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            return;
+        }
+        if (show)
+        {
+            ScrollToBottomButton.Opacity = 0;
+            ScrollToBottomButton.Visibility = Visibility.Visible;
+        }
+        var fade = new DoubleAnimation
+        {
+            To = show ? 1 : 0,
+            Duration = TimeSpan.FromMilliseconds(show ? 160 : 120),
+            EasingFunction = new CubicEase { EasingMode = show ? EasingMode.EaseOut : EasingMode.EaseIn }
+        };
+        Storyboard.SetTarget(fade, ScrollToBottomButton);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        var sb = new Storyboard { Children = { fade } };
+        _scrollButtonFade = sb;
+        sb.Completed += (_, _) =>
+        {
+            if (_scrollButtonFade != sb) return;
+            _scrollButtonFade = null;
+            if (!show) ScrollToBottomButton.Visibility = Visibility.Collapsed;
+        };
+        sb.Begin();
     }
 
     private void SetBrush(string key, Brush source)

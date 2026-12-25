@@ -55,6 +55,12 @@ internal sealed class AiSettingsUndo
         }
     }
     internal bool Available(string session) => Confirm is not null && Volatile.Read(ref _last)?.Session == session;
+    internal Plan? CurrentPlan(string session)
+    {
+        var plan = Volatile.Read(ref _last);
+        return plan is not null && plan.Session == session ? plan : null;
+    }
+    internal void ClearIfCurrent(Plan plan) => Interlocked.CompareExchange(ref _last, null, plan);
     internal bool IsCurrent(Plan plan) => ReferenceEquals(Volatile.Read(ref _last), plan);
     internal static string Fingerprint(JsonObject data) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(data)));

@@ -7,6 +7,15 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
 
 本技能随 `LauncherVI.exe` 一并安装在启动器目录的 `.agents/skills/` 下，供 AI Agent 在排查 Launcher VI 启动器、GTA VI 社区 PC 移植端口（VODKA / LARP / MiniXS / Darner / Victory / VIda 等）、着色器预编译、热更新或官网数据接口问题时直接查阅。
 
+## 闪退、黑屏或复测未解决
+
+先用 `get_active_context` 确认仓库、实际构建和本次发生时间。用 `get_diagnostics` 对照最近一次操作。缺日志、日志读失败、没有标准退出码都应注明未知。不要拿上一次游戏的错误解释本次弹窗。
+
+- 启动器窗口退出时看 XAML 或进程异常。若提示缺少 `themeresources.xaml`，从官网启动器页取得完整安装包，覆盖安装到原目录。保留数据和存档。仅有后台任务异常不能断言启动器已退出。
+- 游戏没有拉起时先看预检。工具列表支持时，单独调用 `get_diagnostics({"gameAssetsOnly":true})` 只读检查当前游戏目录，不传路径或日志参数。检查只判断文件是否存在，不保证内容完好，不会自动切换目录。目录无效、归档为空或不全时，对照设置中的游戏程序及同层缺失文件，检查是否多套了一层目录。可选预编译失败后要继续看游戏是否启动。
+- 进程已创建时区分窗口出现前早退、运行中退出和主动停止。官网 `get_star_scout_stats` 的 `section=crashes` 是社区端口退出聚类，不可代替本机堆栈。没有 GPU 或显存信号不能解释成零负载。
+- 复测未解决时记录已试步骤和实际结果。只补查能区分下一个原因的证据，同一轮不重复调用无新增信息的工具。通用弹窗先核对触发动作和脱敏报错，不预设退出码。
+
 ## V2 功能速查（真实工具与权限边界）
 
 **内置 AI vs 外部 MCP**：`get_playability_ranking`、`manage_old_shader_cache`、`scan_local_mods`、`import_local_mods` 等工具仅供启动器内置对话使用。读取榜单无需确认。扫描本地 Mod、导入和删除旧版缓存时会弹出原生确认窗。外部 stdio MCP（`LauncherVI.exe --mcp`）有文件和存档工具；存档导入用独立 Win32 确认窗，其它无法弹窗即拒绝。内置 AI 的 `site_*` 来自官网只读 MCP，需开启官网资料查询。直连官网 `/mcp` 时工具名不带 `site_`，无法读取本机。
@@ -110,7 +119,8 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
   1. `R2`（`dl.ramirinko.top`）
   2. `VI`（`vi.ramirinko.top`）
   3. `VIX`（`vix.ramirinko.top`）
-  4. `GitHub`（`github.com/YunxiRamito/LauncherVI/releases`）
+  4. `VI-CC`（`vi.ramirinko.cc`）
+  5. `GitHub`（`github.com/YunxiRamito/LauncherVI/releases`）
   - 开启自动测速时并发 `HEAD` 测延迟并按最快源优先拉取，依次回退；清单必须通过内置 RSA 公钥验签，压缩包必须通过全量 SHA-256 校验，且仅允许特定 GitHub 资产域名重定向（`github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）。
 - **安装包 vs 热更新包分工**：
   - `LauncherVI-Setup-<ver>.exe`：完整自包含安装包，包含 `.NET 8` + `Windows App SDK` + `LauncherVI` 本体。
@@ -197,7 +207,7 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
   - 端口崩溃日志：`<dataDir>/<titleId>/crashes.log`
   - 临时游戏崩溃日志：`<portDir>/temp/game_*.crash.log`
 - **Mod 覆写原件备份**：`<gameDir>/<target>.pre-mod`（首次被 Mod 覆盖时自动创建，卸载 Mod 执行 `Restore` 后自动还原并清除）。
-- **开发者单副本调试目录**：`%LOCALAPPDATA%\LauncherVI-devtools\app` + `data-<name>`（由 `tools/Update-DevCopy.ps1` 维护）。
+- 调试时按项目规则使用隔离副本和独立数据目录，避免接触真实存档。
 
 ### 3.5 关键环境变量速查表
 

@@ -11,11 +11,13 @@ public sealed partial class WorkshopPane
 {
     private static readonly string[] PresetCategories = ["general", "performance", "graphics", "controls", "other"];
     private readonly List<WorkshopPreset> _presets = [];
+    private readonly Dictionary<string, Button> _presetLikeButtons = [];
+    private readonly HashSet<(string Account, string Id)> _pendingLikes = [];
     private IReadOnlyList<LocalPreset> _localPresets = [];
     private PresetData? _presetTarget;
     private string? _presetAccount, _presetNotice;
     private string _presetScope = "all";
-    private bool _presetBusy, _presetLoading, _presetMcpAllowed, _presetHasMore;
+    private bool _presetBusy, _presetLoading, _presetHasMore;
     private int _presetOffset, _localLimit = 24;
     private CancellationTokenSource? _presetRequest;
     private sealed record PresetFilter(string Repo, string Version, string Endpoint, string? Category, bool Compatible);
@@ -54,13 +56,9 @@ public sealed partial class WorkshopPane
         if (!active && PresetTools.Visibility == Visibility.Collapsed) return;
         if (!active) PresetEmptyPanel.Visibility = Visibility.Collapsed;
         SearchBox.MaxLength = active ? 200 : 0;
-        PresetTools.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
-        InstalledOnlyCheckBox.Visibility = SubmitWebButton.Visibility = DocsWebButton.Visibility =
-            active ? Visibility.Collapsed : Visibility.Visible;
-        McpServiceButton.Visibility = !active && _presetMcpAllowed ? Visibility.Visible : Visibility.Collapsed;
+        PresetTargetText.Visibility = PresetTools.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         SearchBox.PlaceholderText = active ? P("Search") : T("workshopSearchPlaceholder", "");
         ToolTipService.SetToolTip(SearchBox, active ? P("Search") : T("workshopSubtitle", ""));
-        ArrangeToolbar(HeaderGrid.ActualWidth);
         if (!active)
         {
             _presetRequest?.Cancel();
@@ -104,7 +102,7 @@ public sealed partial class WorkshopPane
             {
                 if (scope is "mine" or "favorites" && !PresetSignedIn)
                 {
-                    StatusText.Text = P("Login");
+                    _ = PromptLoginAsync(P("Login"));
                     return;
                 }
                 SoundRequested?.Invoke(this, "select");
@@ -219,6 +217,53 @@ public sealed partial class WorkshopPane
         PresetScopeButton.Focus(FocusState.Programmatic);
     }
 
+    private string LikeLabel(WorkshopPreset row) => P(row.Liked ? "Liked" : "Like") + " " + row.Likes;
+
+    // Keep scroll position, loaded pages and focus. The mutation already returns the
+    // server's count (including concurrent likes), so there is no catalog read here.
+    private async Task ToggleLikeAsync(string id, string? account, Button source)
+    {
+        if (_presetBusy || _kindFilter != "preset" || _lifetime.IsCancellationRequested ||
+            account != _presetAccount || _presetLikeButtons.GetValueOrDefault(id) != source) return;
+        if (account is null || !PresetSignedIn)
+        {
+            _presetNotice = P("Login");
+            await PromptLoginAsync(_presetNotice);
+            return;
+        }
+        var row = _presets.Find(p => p.Id == id);
+        if (row is null || !_pendingLikes.Add((account, id))) return;
+        SoundRequested?.Invoke(this, "selected");
+        source.IsEnabled = false;
+        bool Current() => !_lifetime.IsCancellationRequested && account == _presetAccount && _kindFilter == "preset";
+        try
+        {
+            var result = await WorkshopPresetsClient.LikeAsync(id, !row.Liked, _lifetime);
+            if (!Current()) return;
+            int index = _presets.FindIndex(p => p.Id == id);
+            if (index < 0) return;
+            var updated = _presets[index] with { Liked = result.Liked, Likes = result.Likes };
+            _presets[index] = updated;
+            if (_presetLikeButtons.TryGetValue(id, out var button))
+            {
+                string label = LikeLabel(updated);
+                button.Content = label;
+                AutomationProperties.SetName(button, label);
+            }
+        }
+        catch (Exception error)
+        {
+            if (Current() && _presetLikeButtons.ContainsKey(id))
+                _presetNotice = StatusText.Text = PresetError(error);
+        }
+        finally
+        {
+            _pendingLikes.Remove((account, id));
+            if (Current() && _presetLikeButtons.TryGetValue(id, out var button))
+                button.IsEnabled = !_presetBusy;
+        }
+    }
+
     private void RenderPresets()
     {
         UpdatePresetToolbar();
@@ -306,15 +351,12 @@ public sealed partial class WorkshopPane
         }
         Line($"{PresetEnvironment(data)} · {date.ToLocalTime():g}");
         Line($"{P(PresetCompatibility(data))} · {PF("Settings", data.Settings.Count)}", accent: true);
-        var tools = new LauncherRankBadgeWrapPanel();
-        Grid.SetRow(tools, 1);
-        layout.Children.Add(tools);
+        Button? like = null, more = null;
         string? account = _presetAccount;
         Button ButtonFor(string label, string action, bool primary = false)
         {
             var button = CreateActionButton(label, primary, !_presetBusy, $"WorkshopPreset{action}_{id}");
             if (_animateDetails) LauncherButtonMotion.AttachFade(button);
-            tools.Children.Add(button);
             return button;
         }
         void Run(Func<Task> task, bool accountNeeded)
@@ -337,12 +379,10 @@ public sealed partial class WorkshopPane
         {
             if (item.Status == "published")
             {
-                var like = ButtonFor(P(item.Liked ? "Liked" : "Like") + " " + item.Likes, "Like");
-                like.Click += (_, _) => Run(async () =>
-                {
-                    await WorkshopPresetsClient.LikeAsync(id, !item.Liked, _lifetime);
-                    await LoadPresetsAsync();
-                }, true);
+                like = ButtonFor(LikeLabel(item), "Like");
+                _presetLikeButtons[id] = like;
+                if (account is not null && _pendingLikes.Contains((account, id))) like.IsEnabled = false;
+                like.Click += (_, _) => _ = ToggleLikeAsync(id, account, like);
                 Extra(item.Favorited ? "Unfavorite" : "Favorite", async () =>
                 {
                     await WorkshopPresetsClient.FavoriteAsync(id, !item.Favorited, _lifetime);
@@ -366,11 +406,12 @@ public sealed partial class WorkshopPane
 
         if (menu.Items.Count != 0)
         {
-            var more = ButtonFor(T("more", "更多"), "Actions");
-            ToolTipService.SetToolTip(more, T("more", "更多"));
+            more = CreateMoreButton($"WorkshopPresetActions_{id}", !_presetBusy);
+            if (_animateDetails) LauncherButtonMotion.AttachFade(more);
             menu.Opening += (_, _) => LauncherDialog.ApplyFlyoutPalette(menu, DialogTheme);
             more.Flyout = menu;
         }
+        AddCardActions(layout, preview, more, like);
         LauncherCornerStyle.Sweep(card, _rounded);
         return card;
     }

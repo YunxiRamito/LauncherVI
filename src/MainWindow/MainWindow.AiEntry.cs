@@ -1,3 +1,7 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -7,8 +11,71 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
+    private bool _aiEntryHooksWired;
+
+    private void EnsureAiEntryHooks()
+    {
+        if (_aiEntryHooksWired) return;
+        _aiEntryHooksWired = true;
+        AiChatDrawer.OpenConnectionSettingsRequested += (_, _) =>
+            OpenSettingsCategory(PreferencesPane.SelectConnectionCategory, AiEntry, initialCategory: "connection");
+        AiChatDrawer.RestartLauncherRequested += (_, _) => RestartLauncherForDataMigration();
+        if (PreferencesPane.FindName("AiIntegrationControl") is AiIntegrationPane aiPane)
+            aiPane.OpenConnectionSettingsRequested += (_, _) => PreferencesPane.SelectConnectionCategory();
+        if (PreferencesPane.FindName("WorkshopControl") is WorkshopPane workshopPane)
+            workshopPane.OpenAccountSettingsRequested += (_, _) => PreferencesPane.SelectAccountCategory();
+    }
+
+    private string AiEntryText(string key, string fallback)
+    {
+        string value = _text.Get(key);
+        return string.IsNullOrWhiteSpace(value) || string.Equals(value, key, StringComparison.Ordinal) ? fallback : value;
+    }
+
+    private void RestartLauncherForDataMigration()
+    {
+        if (_closed) return;
+        if (LauncherProcess.IsRunningNoPump(_gameProcess) || LauncherRuntime.Jobs.Active().Count > 0)
+        {
+            ShowLauncherNotice("data.restart",
+                AiEntryText("aiDataRestartTitle", "需要重启启动器"),
+                AiEntryText("aiRestartBlockedBusy", "当前有游戏运行或后台任务进行中，请完成后手动重启启动器。"));
+            return;
+        }
+        string? exePath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        {
+            ExitFromTray();
+            return;
+        }
+        try
+        {
+            var psi = new ProcessStartInfo("powershell.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            };
+            psi.Environment["LAUNCHER_VI_RELAUNCH_PID"] = Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
+            psi.Environment["LAUNCHER_VI_RELAUNCH_EXE"] = exePath;
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-WindowStyle");
+            psi.ArgumentList.Add("Hidden");
+            psi.ArgumentList.Add("-Command");
+            psi.ArgumentList.Add("Wait-Process -Id ([int]$env:LAUNCHER_VI_RELAUNCH_PID) -Timeout 10 -ErrorAction SilentlyContinue; Start-Process -FilePath $env:LAUNCHER_VI_RELAUNCH_EXE");
+            Process.Start(psi);
+        }
+        catch (Exception error)
+        {
+            LauncherLog.Write("ai", $"Failed to schedule launcher relaunch: {error.GetType().Name}");
+        }
+        ExitFromTray();
+    }
+
     private void UpdateAiEntrySweep()
     {
+        EnsureAiEntryHooks();
         bool busy = AiChatDrawer.IsBusy;
         bool animate = !_reduceMotion && !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
         var ink = (SolidColorBrush)Root.Resources["BadgeLabelBrush"];

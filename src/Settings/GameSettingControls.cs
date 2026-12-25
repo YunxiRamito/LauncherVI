@@ -41,15 +41,74 @@ internal static class GameSettingControls
             GameSettingPins.CanPinValue(profile, option, value) ? value : null));
     }
 
+    internal static string TextOr(Func<string, string> text, string key, string locale, string zh, string hant, string en, string ja)
+    {
+        string value = text(key);
+        if (!string.Equals(value, key, StringComparison.Ordinal))
+            return value;
+        return locale switch
+        {
+            "zh-Hant" => hant,
+            "en" => en,
+            "ja" => ja,
+            _ => zh,
+        };
+    }
+
+    internal static (string Label, bool IsOverride, bool IsReadOnly) DescribeControlState(
+        string repo, PortLaunchProfile profile, PortProfileOption option, string locale, Func<string, string> text)
+    {
+        if (ReadOnly(option))
+            return (TextOr(text, "gamePinBadgeReadOnly", locale, "运行中只读", "執行中唯讀", "Read-only", "実行中読取専用"), false, true);
+
+        var settings = LauncherRuntime.Settings;
+        var stored = settings.PortProfileValuesFor(repo);
+        if (GameSettingPins.CanPin(profile, option))
+        {
+            if (GameSettingPins.PinnedValue(profile, option, stored) is not null)
+                return (TextOr(text, "gamePinBadgeLocked", locale, "已锁定", "已鎖定", "Locked", "ロック中"), true, false);
+
+            string envKey = GameSettingPins.EnvKey(profile, option);
+            if (settings.Launch.Rdna4DisableUpscalerRepos.Contains(repo) &&
+                string.Equals(envKey, "LARP_UPSCALER", StringComparison.OrdinalIgnoreCase))
+                return (TextOr(text, "gamePinBadgeCompat", locale, "兼容覆盖", "相容覆蓋", "Compat override", "互換上書き"), true, false);
+
+            var parameters = settings.EffectiveParamsFor(repo);
+            if (parameters.ExtraSets.Any(e => e.Enabled && string.Equals(e.Name.Trim(), envKey, StringComparison.OrdinalIgnoreCase)))
+                return (TextOr(text, "gamePinBadgeExtraSet", locale, "额外开关覆盖", "額外開關覆蓋", "Extra switch", "追加スイッチ上書き"), true, false);
+
+            if (Environment.GetEnvironmentVariable(envKey) is { Length: > 0 })
+                return (TextOr(text, "gamePinBadgeSystemEnv", locale, "系统环境变量", "系統環境變數", "System env", "システム環境変数"), true, false);
+        }
+        return (string.Empty, false, false);
+    }
+
     internal static FrameworkElement Attach(FrameworkElement heading, string repo, PortLaunchProfile profile,
         PortProfileOption option, string label, Func<string, string> text, Func<string> current,
         Style style, Brush accent, Brush muted, bool animate, Func<bool> active, Action<bool> changed,
-        out PinControl control)
+        out PinControl control, string locale = "zh-CN", Action? manageOverrides = null)
     {
-        var grid = new Grid { ColumnSpacing = 3 };
+        var grid = new Grid { ColumnSpacing = 4 };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.Children.Add(heading);
+        var sourceBadge = new Button
+        {
+            Style = style,
+            Padding = new Thickness(6, 2, 6, 2),
+            MinWidth = 0,
+            MinHeight = 22,
+            FontSize = 10.5,
+            BorderThickness = new Thickness(1),
+            BorderBrush = accent,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            Foreground = accent,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+        };
+        Grid.SetColumn(sourceBadge, 1);
+        grid.Children.Add(sourceBadge);
         var button = new Button
         {
             Style = style, Padding = new Thickness(4), MinWidth = 28, MinHeight = 28,
@@ -57,9 +116,13 @@ internal static class GameSettingControls
             VerticalAlignment = VerticalAlignment.Center,
             Content = new FontIcon { FontSize = 14, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") }
         };
-        Grid.SetColumn(button, 1);
+        Grid.SetColumn(button, 2);
         grid.Children.Add(button);
-        if (animate) LauncherButtonMotion.AttachFade(button);
+        if (animate)
+        {
+            LauncherButtonMotion.AttachFade(button);
+            LauncherButtonMotion.AttachFade(sourceBadge);
+        }
         var pin = button;
         void Update()
         {
@@ -76,9 +139,38 @@ internal static class GameSettingControls
             ToolTipService.SetToolTip(pin, tip);
             AutomationProperties.SetName(pin, $"{label} · {tip}");
             AutomationProperties.SetItemStatus(pin, pinned ? text("workshopPresetPinned") : "");
+
+            var (badgeLabel, _, isReadOnly) = DescribeControlState(repo, profile, option, locale, text);
+            sourceBadge.Visibility = badgeLabel.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (badgeLabel.Length > 0)
+            {
+                sourceBadge.Content = badgeLabel;
+                sourceBadge.BorderBrush = isReadOnly ? muted : accent;
+                sourceBadge.Foreground = isReadOnly ? muted : accent;
+                sourceBadge.IsEnabled = !isReadOnly && !GameSettingsSession.IsRunning && (manageOverrides is not null || pinned);
+                string badgeTip = isReadOnly
+                    ? text("gamePinRunning")
+                    : TextOr(text, "gamePinBadgeManageTip", locale,
+                        "点击管理覆盖项或解除锁定", "點擊管理覆蓋項或解除鎖定",
+                        "Click to manage overrides or unlock", "クリックして上書き管理またはロック解除");
+                ToolTipService.SetToolTip(sourceBadge, badgeTip);
+                AutomationProperties.SetName(sourceBadge, $"{label} · {badgeLabel}");
+            }
         }
         control = new PinControl(pin, Update);
         Update();
+        sourceBadge.Click += (_, _) =>
+        {
+            if (!active() || GameSettingsSession.IsRunning || !sourceBadge.IsLoaded) return;
+            if (manageOverrides is not null)
+            {
+                manageOverrides();
+                return;
+            }
+            var settings = LauncherRuntime.Settings;
+            if (GameSettingPins.PinnedValue(profile, option, settings.PortProfileValuesFor(repo)) is not null)
+                changed(Save(repo, () => GameSettingPins.SetPin(settings, repo, profile, option, null)));
+        };
         pin.Click += (_, _) =>
         {
             if (!active() || GameSettingsSession.IsRunning || !pin.IsLoaded) return;
@@ -129,8 +221,11 @@ internal static class GameSettingControls
         return items;
     }
 
+    internal static int ActiveOverrideCount(string repo, PortLaunchProfile profile, string locale, Func<string, string> text) =>
+        Sources(repo, profile, locale, text).Count;
+
     internal static void Summary(TextBlock note, Button manage, TextBlock badge, string repo, PortLaunchProfile profile,
-        string locale, Func<string, string> text)
+        string locale, Func<string, string> text, string? settingsFileName = null)
     {
         int count = Sources(repo, profile, locale, text).Count;
         bool same = GameSettingsSession.IsRunning && string.Equals(repo, GameSettingsSession.Repo, StringComparison.OrdinalIgnoreCase);
@@ -138,6 +233,33 @@ internal static class GameSettingControls
         if (same && GameSettingsSession.SafeMode) lines.Add(text("gamePinSafe"));
         else if (same && GameSettingsSession.Recovery) lines.Add(text("gamePinRecovery"));
         if (GameSettingsSession.IsRunning && profile.Storage.SettingsIni is not null) lines.Add(text("gamePinRunning"));
+        else if (!GameSettingsSession.IsRunning && !string.IsNullOrWhiteSpace(settingsFileName))
+        {
+            string modeSummary = count > 0
+                ? string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                    TextOr(text, "portProfileSummaryIniLocked", locale,
+                        "当前直写 {0} · 已锁定/覆盖 {1} 项（游戏内无法修改）",
+                        "目前直寫 {0} · 已鎖定/覆蓋 {1} 項（遊戲內無法修改）",
+                        "Writing directly to {0} · {1} locked/overridden (cannot be changed in-game)",
+                        "{0} へ直接保存 · {1} 件をロック/上書き中（ゲーム内で変更不可）"),
+                    settingsFileName, count)
+                : string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                    TextOr(text, "portProfileSummaryIniSync", locale,
+                        "当前直写 {0} · 与游戏内设置双向同步",
+                        "目前直寫 {0} · 與遊戲內設定雙向同步",
+                        "Writing directly to {0} · Synced both ways with in-game settings",
+                        "{0} へ直接保存 · ゲーム内設定と双方向同期"),
+                    settingsFileName);
+            lines.Add(modeSummary);
+        }
+        else if (!GameSettingsSession.IsRunning && profile.Storage.SettingsIni is null)
+        {
+            lines.Add(TextOr(text, "portProfileSummaryLauncher", locale,
+                "当前保存至启动器配置 · 下次启动游戏时生效",
+                "目前儲存至啟動器設定 · 下次啟動遊戲時生效",
+                "Saved in launcher settings · Applies on next game launch",
+                "ランチャー設定に保存 · 次回のゲーム起動時に適用"));
+        }
 
         if (same && GameSettingsSession.Overrides.Count > 0 && !GameSettingsSession.SafeMode)
         {

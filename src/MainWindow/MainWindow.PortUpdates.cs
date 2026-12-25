@@ -191,18 +191,13 @@ public sealed partial class MainWindow
         if (_closed || _portUpdateDialogOpen || repos.Count == 0)
             return;
 
-        // Filter out repos that are already updating so concurrent triggers never duplicate work.
-        var freshRepos = repos.Where(r => !LauncherRuntime.UpdateCoordinator.IsRepoUpdating(r)).ToArray();
-        if (freshRepos.Length == 0)
-            return;
-
         Interlocked.Increment(ref _portUpdateApplyCount);
         _portUpdateRunning = true;
         using var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _portUpdateAction = action;
         try
         {
-            await ApplyPortUpdatesCoreAsync(freshRepos, silent, action.Token, checkedResult).ConfigureAwait(true);
+            await ApplyPortUpdatesCoreAsync(repos, silent, action.Token, checkedResult).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (action.IsCancellationRequested)
         {
@@ -230,7 +225,8 @@ public sealed partial class MainWindow
         UpdateCheckResult? checkedResult = null)
     {
         cancellation.ThrowIfCancellationRequested();
-        if (_clearingShaders || LauncherProcess.IsRunningNoPump(_gameProcess))
+        using var updateLease = LauncherRuntime.PortOperation.TryEnterUpdate();
+        if (updateLease is null || _clearingShaders || LauncherProcess.IsRunningNoPump(_gameProcess))
         {
             if (!silent && !_closed)
                 ShowLauncherNotice("ports.failure", _text.Get("portUpdateList"), _text.Get("shaderCleanupBusy"));
@@ -239,8 +235,11 @@ public sealed partial class MainWindow
 
         // Snapshot all targets before the first await, including later rows of Apply All.
         var pending = (checkedResult ?? LauncherRuntime.Settings.Updates.LastResult)?.Updates;
-        var targets = repos.Select(repo => (Repo: repo, Version:
+        var targets = repos.Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(repo => !LauncherRuntime.UpdateCoordinator.IsRepoUpdating(repo))
+            .Select(repo => (Repo: repo, Version:
             pending?.FirstOrDefault(item => LauncherRepositoryInstall.Same(item.Repo, repo))?.LatestVersion)).ToArray();
+        if (targets.Length == 0) return;
         string? skippedReason = null;
         int done = 0;
         var coordinator = LauncherRuntime.UpdateCoordinator;
@@ -279,6 +278,9 @@ public sealed partial class MainWindow
                         return coordinator.AcquireRepoWriteLockAsync(repo, linked.Token);
                     }).ConfigureAwait(true);
 
+                // Component downloads acquire their own slots, even with a limit of one.
+                slot?.Dispose();
+                slot = null;
                 if (!silent && outcome.Ok && outcome.Port is { } port)
                 {
                     var build = LauncherInstalledBuilds.Load().FirstOrDefault(b =>
