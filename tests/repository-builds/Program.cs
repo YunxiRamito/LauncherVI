@@ -4247,6 +4247,26 @@ Check(LauncherPortRegistry.HeadlessCandidates.Any(c => c.Relative == "XSEmu.exe"
     File.WriteAllText(bakCurrent, "{\"v\":2}");
     Check(LauncherSettingsPaths.ForRead(bakFile, "override", () => "legacy") == "legacy",
         "环境变量覆盖时仍然优先（隔离运行不受 .bak 影响）");
+
+    Func<string, bool> validJson = path =>
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    };
+    File.WriteAllText(bakCopy, "{\"v\":3}");
+    File.WriteAllText(bakCurrent, "{ broken");
+    Check(LauncherSettingsPaths.ForRead(bakFile, null, () => "legacy", validJson) == bakCopy,
+        "损坏的 current 会回退到可解析的 .bak");
+    LauncherSettingsPaths.RollBeforeWrite(bakFile, validJson);
+    Check(File.ReadAllText(bakCopy).Contains("\"v\":3"),
+        "损坏的 current 不会覆盖可用的 .bak");
     File.Delete(bakCurrent);
 }
 

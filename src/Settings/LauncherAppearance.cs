@@ -155,7 +155,7 @@ internal static class LauncherAppearanceFile
     }
 
     private static string ReadPath() => LauncherSettingsPaths.ForRead("appearance.json",
-        Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR"), FilePath);
+        Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR"), FilePath, CanRead);
 
     internal static bool Save(LauncherAppearanceSettings settings)
     {
@@ -163,7 +163,7 @@ internal static class LauncherAppearanceFile
         try
         {
             string path = LauncherSettingsPaths.ForWrite("appearance.json",
-                Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR"), FilePath);
+                Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR"), FilePath, CanRead);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
             using (var file = new FileStream(temporaryPath, FileMode.CreateNew))
@@ -184,6 +184,12 @@ internal static class LauncherAppearanceFile
                 catch (Exception error) when (IsPathError(error)) { }
             }
         }
+    }
+
+    private static bool CanRead(string path)
+    {
+        using var file = File.OpenRead(path);
+        return file.Length <= 4096 && JsonSerializer.Deserialize<StoredAppearance>(file, Json) is not null;
     }
 
     internal static string FilePath()

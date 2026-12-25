@@ -138,6 +138,31 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
     Assert(progress.Count >= 2 && progress[0] == (0, zip.LongLength)
         && progress[^1] == (zip.LongLength, zip.LongLength), "download progress must report signed byte totals");
 
+    // The helper acquires the install lock during preflight and passes that same
+    // handle through ApplyZipAsync. The transaction must reuse it instead of
+    // trying to open the already-exclusive path a second time.
+    string lockedInstall = Path.Combine(root, "locked-install");
+    Directory.CreateDirectory(lockedInstall);
+    File.WriteAllText(Path.Combine(lockedInstall, "LauncherVI.exe"), "old");
+    string heldLockPath = Path.Combine(root, UpdateInstallTransaction.LockFileName);
+    using (var heldInstallLock = new FileStream(heldLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+    {
+        Assert(!UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero),
+            "startup wait must observe the helper's held install lock");
+        string heldBackup = await UpdateInstallTransaction.ApplyZipAsync(
+            release, downloaded, lockedInstall, (_, _) => Task.FromResult(true),
+            CancellationToken.None, previousVersion: "0.1.1.0", activeInstallLock: heldInstallLock);
+        Assert(File.ReadAllText(Path.Combine(lockedInstall, "LauncherVI.exe")) == "new"
+            && File.ReadAllText(Path.Combine(heldBackup, "LauncherVI.exe")) == "old",
+            "ApplyZipAsync must apply while reusing the active install lock");
+        Assert(!UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero),
+            "startup wait must remain blocked while the helper still owns the lock");
+    }
+    Assert(UpdateWatchdog.TryPromotePendingUpdate(lockedInstall, release.ComparableVersion),
+        "the lock reuse fixture must promote its completed update before cleanup");
+    Assert(UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero),
+        "startup wait must proceed after the helper releases the install lock");
+
     Assert(new UpdateUiSnapshot(UpdateUiActivity.NotConfigured).StatusKey == "updateSourceNotConfigured"
         && new UpdateUiSnapshot(UpdateUiActivity.Idle).StatusKey == "updateIdle"
         && new UpdateUiSnapshot(UpdateUiActivity.Checking).StatusKey == "updateChecking"

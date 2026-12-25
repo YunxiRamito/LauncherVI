@@ -1015,11 +1015,18 @@ public sealed partial class GameDirectoryPane : UserControl
             return;
         }
         string current = LauncherPaths.DataDir;
+        bool restoringDefault;
         try
         {
-            string normalizedTarget = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
-            string normalizedCurrent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(current));
-            if (string.Equals(normalizedTarget, normalizedCurrent, StringComparison.OrdinalIgnoreCase))
+            static string NormalizeDirectory(string path) =>
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+            string normalizedTarget = NormalizeDirectory(target);
+            bool sameTarget = string.Equals(normalizedTarget, NormalizeDirectory(current), StringComparison.OrdinalIgnoreCase);
+            restoringDefault = string.Equals(normalizedTarget, NormalizeDirectory(LauncherPaths.DefaultDataDir), StringComparison.OrdinalIgnoreCase)
+                && LauncherPaths.Origin != LauncherPaths.DataDirOrigin.Environment
+                && (!sameTarget || LauncherPaths.ConfiguredDataDir.Length > 0 || LauncherPaths.DataDirWarning is not null);
+            if (sameTarget && !restoringDefault)
             {
                 DataDirHint.Text = _loc("gameDirDataSame");
                 return;
@@ -1072,8 +1079,15 @@ public sealed partial class GameDirectoryPane : UserControl
             try
             {
                 int copied = await Task.Run(() => LauncherPaths.MigrateData(target)).ConfigureAwait(true);
-                DataDirHint.Text = copied == 0
-                    ? _loc("gameDirDataSame")
+                if (copied < 0)
+                {
+                    DataDirBox.Text = current;
+                    DataDirHint.Text = string.Format(CultureInfo.CurrentCulture,
+                        _loc("gameDirDataFailed"), LauncherPaths.DataDirWarning ?? _loc("gameDirDataSame"));
+                    return;
+                }
+                DataDirHint.Text = restoringDefault
+                    ? _loc("gameDirDataRestored")
                     : string.Format(CultureInfo.CurrentCulture, _loc("gameDirDataMigrated"), copied);
                 DataDirBox.Text = LauncherPaths.DataDir;
             }
