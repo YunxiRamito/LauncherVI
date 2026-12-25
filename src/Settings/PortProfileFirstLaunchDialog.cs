@@ -38,7 +38,7 @@ internal static class PortProfileFirstLaunchDialog
         DispatcherQueue dispatcher,
         CancellationToken token,
         Action<ContentDialog>? attachBackSound = null,
-        string? installDir = null, string build = "")
+        string? installDir = null, string build = "", bool manualTrigger = false)
     {
         token.ThrowIfCancellationRequested();
 
@@ -90,7 +90,9 @@ internal static class PortProfileFirstLaunchDialog
         var actions = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
         panel.Children.Add(actions);
         var dialog = LauncherDialog.Create(root, theme,
-            T("首次启动 · 建议画质", "首次啟動 · 建議畫質", "First launch · Graphics recommendations", "初回起動 · おすすめの画質"),
+            manualTrigger
+                ? T("建议画质", "建議畫質", "Graphics recommendations", "おすすめの画質")
+                : T("首次启动 · 建议画质", "首次啟動 · 建議畫質", "First launch · Graphics recommendations", "初回起動 · おすすめの画質"),
             panel, defaultButton: ContentDialogButton.None);
         double width = Math.Clamp(root.Size.Width - 56, 240, 660);
         dialog.Resources["ContentDialogMinWidth"] = width;
@@ -98,6 +100,8 @@ internal static class PortProfileFirstLaunchDialog
         AutomationProperties.SetAutomationId(dialog, "PortProfileFirstLaunchDialog");
         attachBackSound?.Invoke(dialog);
         var action = PortProfileFirstLaunchAction.SkipAndLaunch;
+        bool explicitChoice = false;
+        bool hasRecommendation = false;
         Button MakeButton(string id, string caption, bool primary = false)
         {
             var button = new Button
@@ -118,6 +122,7 @@ internal static class PortProfileFirstLaunchDialog
             button.Click += (_, _) =>
             {
                 if (next == PortProfileFirstLaunchAction.AskAi && !LauncherAuth.IsSignedIn) return;
+                explicitChoice = true;
                 action = next;
                 dialog.Hide();
             };
@@ -126,27 +131,33 @@ internal static class PortProfileFirstLaunchDialog
         }
         var apply = ActionButton("GraphicsApply", T("应用建议画质", "套用建議畫質", "Apply settings", "推奨画質を適用"), PortProfileFirstLaunchAction.SaveAndLaunch);
         apply.IsEnabled = false;
-        var ask = ActionButton("GraphicsAskAi", T("询问 AI", "詢問 AI", "Ask AI", "AI に質問"), PortProfileFirstLaunchAction.AskAi);
+        Button? ask = manualTrigger ? null : ActionButton("GraphicsAskAi", T("询问 AI", "詢問 AI", "Ask AI", "AI に質問"), PortProfileFirstLaunchAction.AskAi);
         void RefreshAskAi()
         {
+            if (ask is null) return;
             ask.IsEnabled = LauncherAuth.IsSignedIn;
             AutomationProperties.SetHelpText(ask, LauncherOnlineStatus.AccountsDisabled ? text.Get("aiIpDisabled") :
                 ask.IsEnabled ? string.Empty : T("登录后可用", "登入後可用", "Sign in to ask AI", "ログインが必要です"));
         }
         void RouteChanged() => dispatcher.TryEnqueue(() => RefreshAskAi());
         RefreshAskAi();
-        ActionButton("GraphicsCustomize", T("自行修改", "自行修改", "Customize", "自分で設定"), PortProfileFirstLaunchAction.OpenFullSettings);
-        ActionButton("GraphicsSkip", T("忽略", "忽略", "Ignore", "スキップ"), PortProfileFirstLaunchAction.SkipAndLaunch);
+        if (!manualTrigger)
+            ActionButton("GraphicsCustomize", T("自行修改", "自行修改", "Customize", "自分で設定"), PortProfileFirstLaunchAction.OpenFullSettings);
+        ActionButton("GraphicsSkip",
+            manualTrigger ? T("关闭", "關閉", "Close", "閉じる") : T("忽略", "忽略", "Ignore", "スキップ"),
+            PortProfileFirstLaunchAction.SkipAndLaunch);
+        int buttonCount = actions.Children.Count;
         void Layout(double available)
         {
-            int columns = available < 540 ? 2 : 4;
-            scroll.MaxHeight = Math.Clamp(root.Size.Height - (columns == 2 ? 334 : 285), 80, 320);
+            int columns = available < 540 ? Math.Min(2, buttonCount) : buttonCount;
+            scroll.MaxHeight = Math.Clamp(root.Size.Height - (columns <= 2 ? 334 : 285), 80, 320);
             if (actions.ColumnDefinitions.Count == columns) return;
             actions.ColumnDefinitions.Clear();
             actions.RowDefinitions.Clear();
             for (int i = 0; i < columns; i++) actions.ColumnDefinitions.Add(new ColumnDefinition());
-            for (int i = 0; i < 4 / columns; i++) actions.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            for (int i = 0; i < 4; i++)
+            int rows = (buttonCount + columns - 1) / columns;
+            for (int i = 0; i < rows; i++) actions.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            for (int i = 0; i < buttonCount; i++)
             {
                 var button = (Button)actions.Children[i];
                 Grid.SetColumn(button, i % columns);
@@ -188,6 +199,7 @@ internal static class PortProfileFirstLaunchDialog
                 }
             }
             if (list.Children.Count == 0) { Unavailable(); return; }
+            hasRecommendation = true;
             status.Text = gpu + "  ·  " + string.Format(CultureInfo.CurrentCulture,
                 T("主站估算约 {0:0.#} FPS，目标 {1} FPS。仅列出当前版本支持的设置。",
                   "主站估算約 {0:0.#} FPS，目標 {1} FPS。僅列出目前版本支援的設定。",
@@ -258,19 +270,23 @@ internal static class PortProfileFirstLaunchDialog
             lifetime.Cancel();
         }
         token.ThrowIfCancellationRequested();
-        if (shown is null) return new(PortProfileFirstLaunchAction.SkipAndLaunch, 0);
+        if (shown is null || !explicitChoice) return new(PortProfileFirstLaunchAction.SkipAndLaunch, 0);
         if (action == PortProfileFirstLaunchAction.AskAi) return new(action, 0);
         if (action == PortProfileFirstLaunchAction.SaveAndLaunch)
         {
             if (GameSettingsSession.IsRunning)
                 return new(PortProfileFirstLaunchAction.OpenFullSettings, 0, text.Get("workshopPresetGameRunning"));
             var (saved, warning) = PersistEdits(repo, profile, options, draftValues, editedKeys, settings, installDir);
-            if (warning == null) settings.MarkPortProfilePrompted(repo);
+            if (!manualTrigger && warning == null) settings.MarkPortProfilePrompted(repo);
             LauncherRuntime.Save();
             return new(warning == null ? action : PortProfileFirstLaunchAction.OpenFullSettings, saved, warning);
         }
-        settings.MarkPortProfilePrompted(repo);
-        LauncherRuntime.Save();
+        // Only mark prompted when the user explicitly clicked Ignore while a recommendation was actually available.
+        if (!manualTrigger && action == PortProfileFirstLaunchAction.SkipAndLaunch && hasRecommendation)
+        {
+            settings.MarkPortProfilePrompted(repo);
+            LauncherRuntime.Save();
+        }
         return new(action, 0);
     }
 

@@ -223,6 +223,7 @@ public sealed partial class MainWindow : Window
             ApplySettingsRail();
             RefreshRepositoryList();
             ScheduleAutoPruneShaders("settings");
+            ScheduleAutoCleanCrashDumps("settings");
         };
         // 运行日志二级界面关闭后恢复主界面交互与左侧快捷栏，与设置面板同一套语义。
         void OnOverlayDismissed(object? sender, EventArgs args)
@@ -691,6 +692,7 @@ public sealed partial class MainWindow : Window
             _ = StartupStepAsync("dashboard-cards", RefreshDashboardCardsAsync());
             _ = StartupStepAsync("home", CompleteHomeStartupAsync());
             ScheduleAutoPruneShaders("startup");
+            ScheduleAutoCleanCrashDumps("startup");
             RunUiProbe();
         });
     }
@@ -1270,8 +1272,8 @@ public sealed partial class MainWindow : Window
         if (PreferencesPane.IsOpen)
             return;
         PlayThemeSound("selected");
-        // 没选游戏目录：这个按钮此刻写着「选择游戏目录」，先选目录，绝不进启动流程。
-        if (!LauncherRuntime.HasGameDirectory)
+        // 仅在当前动作真正需要游戏目录时才先引导选择目录；未部署端口（允许先下载）与契约明确无需游戏目录的端口不拦截。
+        if (LaunchButtonNeedsGameDirectory())
         {
             await ChooseGameDirectoryAsync();
             return;

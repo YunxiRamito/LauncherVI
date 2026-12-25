@@ -49,7 +49,7 @@ internal static partial class McpToolExecutor
             "get_local_hardware" => McpToolResult.Ok(await GetLocalHardwareAsync(cancellation).ConfigureAwait(false)),
             "get_all_settings" => GetAllSettings(),
             "list_repositories" => await ListRepositoriesAsync(args, cancellation).ConfigureAwait(false),
-            "get_diagnostics" => GetDiagnostics(args),
+            "get_diagnostics" => GetDiagnostics(args, cancellation),
             "list_saves_and_mods" => ListSavesAndMods(cancellation),
             "scan_saves_directory" => McpSaveTools.Scan(args, cancellation),
             "import_saves_from_directory" => await McpSaveTools.ImportAsync(args, fileSession, cancellation).ConfigureAwait(false),
@@ -407,8 +407,44 @@ internal static partial class McpToolExecutor
 
     // ── 4. get_diagnostics ────────────────────────────────────────────────
 
-    private static McpToolResult GetDiagnostics(JsonObject args)
+    // The official assistant needs a count, never artifact names, log text, or a scan
+    // of every shader cache. Keep this separate from the public get_diagnostics contract.
+    internal static JsonObject CrashEvidence(JsonObject args, CancellationToken cancellation)
     {
+        if (!McpDiagnosticLog.TryParse(args, out var query) || query.Keyword.Length == 0)
+            throw new ArgumentException("Expected a crash log filter.", nameof(args));
+        var settings = LauncherSettingsStore.Reload();
+        query.Read(LauncherPaths.LogFile, 0, line => LauncherDiagnostics.SanitizeText(line, settings.GameDir),
+            out var page, cancellation);
+        return new JsonObject { ["launcherPage"] = page, ["runtimeHealth"] = McpToolHelpers.CheckRuntimeHealth() };
+    }
+
+    private static McpToolResult GetDiagnostics(JsonObject args, CancellationToken cancellation)
+    {
+        if (args.ContainsKey("gameAssetsOnly"))
+        {
+            if (!TryGetBool(args, "gameAssetsOnly", out bool only) || (only && args.Count != 1))
+                return McpToolResult.Fail("invalid_arguments", "Use gameAssetsOnly=true alone, without a path or log filters.");
+            if (only)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var current = LauncherSettingsStore.Reload();
+                string repo = current.Ui.SelectedRepo;
+                string selected = string.IsNullOrWhiteSpace(current.Ui.SelectedVersion)
+                    ? current.FindInstalled(repo)?.Version ?? "" : current.Ui.SelectedVersion;
+                var contract = LauncherRuntime.RepositoryCatalog?.Find(repo)?.Versions.FirstOrDefault(v =>
+                    string.Equals(v.Name, selected, StringComparison.OrdinalIgnoreCase));
+                bool? needsGame = repo == LauncherLocalRepository.Id ? false :
+                    contract is null ? null : LauncherVersionContract.NeedsGamePath(contract);
+                bool disabled = LauncherLaunch.EnabledSets(current.Params.ExtraSets).Any(item =>
+                    item.Name.Equals("DARNER_ARCHIVE_CHECK", StringComparison.OrdinalIgnoreCase) && item.Value.Trim() == "0") ||
+                    current.Params.ExtraArgs.Any(arg => arg.Trim().Equals("DARNER_ARCHIVE_CHECK=0", StringComparison.OrdinalIgnoreCase));
+                var policy = McpLauncherFilePolicy.ProtectedPaths();
+                var assets = McpGameAssets.Inspect(current.GameDir, current.GameExe, needsGame, disabled,
+                    path => policy.Blocks(path) || McpLauncherFilePolicy.IsBroadRoot(path), cancellation);
+                return McpToolResult.Ok(new JsonObject { ["ok"] = true, ["gameAssets"] = assets });
+            }
+        }
         int logLines = 80;
         if (TryGetInt(args, "logLines", out int requestedLines))
             logLines = Math.Clamp(requestedLines, 1, 500);
@@ -418,7 +454,7 @@ internal static partial class McpToolExecutor
 
         if (!McpDiagnosticLog.TryParse(args, out var query))
             return McpToolResult.Fail("invalid_log_filter", "Check keyword, offset and the since/until time range.");
-        var launcherLogTail = query.Read(LauncherPaths.LogFile, logLines, Sanitize, out var launcherPage);
+        var launcherLogTail = query.Read(LauncherPaths.LogFile, logLines, Sanitize, out var launcherPage, cancellation);
 
         // Check watchdog.log or update-helper.log
         string watchdogPath = Path.Combine(LauncherPaths.LogDir, "watchdog.log");
@@ -433,7 +469,7 @@ internal static partial class McpToolExecutor
             }
         }
 
-        var watchdogLogTail = query.Read(watchdogPath, logLines, Sanitize, out var watchdogPage);
+        var watchdogLogTail = query.Read(watchdogPath, logLines, Sanitize, out var watchdogPage, cancellation);
 
         // Crash dumps & crash receipts (filenames only)
         var crashFiles = new JsonArray();

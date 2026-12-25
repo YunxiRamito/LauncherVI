@@ -32,6 +32,8 @@
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.LeonidaSub.cs" Link="LauncherWorkshopStore.LeonidaSub.cs" />
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.XboxTrigger.cs" Link="LauncherWorkshopStore.XboxTrigger.cs" />
     <Compile Include="MinimumChecks.cs" />
+    <Compile Include="../../src/Workshop/LauncherModRollback.cs" Link="LauncherModRollback.cs" />
+    <Compile Include="ModRollbackChecks.cs" />
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.Updates.cs" Link="LauncherWorkshopStore.Updates.cs" />
     <Compile Include="WorkshopModConflictChecks.cs" />
     <Compile Include="../../src/Settings/WorkshopModConflicts.cs" Link="WorkshopModConflicts.cs" />

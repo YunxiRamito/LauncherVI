@@ -562,7 +562,7 @@ public sealed partial class LaunchParamsFlyoutPane
                     LauncherRuntime.Settings.PortProfileValuesFor(repo), _flyoutSettingsIni, _flyoutControlsIni),
                 (Style)Resources["FpActionStyle"], (Brush)Resources["FpAccentStrongBrush"],
                 (Brush)Resources["FpMutedBrush"], animate, () => IsCurrentFlyoutProfile(profile) && repo == _activeFlyoutRepo,
-                PinsChanged, out var pin);
+                PinsChanged, out var pin, locale, () => FlyoutPins_Click(FlyoutPins, new RoutedEventArgs()));
             pin.Button.GotFocus += FocusStop_GotFocus;
             AutomationProperties.SetAutomationId(pin.Button, "ParamsFlyoutPin_" + option.Key);
             _flyoutPins[option.Key] = pin;
@@ -699,7 +699,10 @@ public sealed partial class LaunchParamsFlyoutPane
             return LauncherPortProfiles.ResolveEffectiveValue(profile, opt, stored, _flyoutSettingsIni, _flyoutControlsIni);
         }
 
-        GameSettingControls.Summary(FlyoutPinNote, FlyoutPins, FlyoutPinCount, _activeFlyoutRepo, profile, FlyoutLocale(), Text);
+        string? iniName = profile.Storage.SettingsIni is not null
+            ? System.IO.Path.GetFileName(LauncherPortIniStore.ResolveSettingsIniPath(profile, installDir: _activeFlyoutInstallDir))
+            : null;
+        GameSettingControls.Summary(FlyoutPinNote, FlyoutPins, FlyoutPinCount, _activeFlyoutRepo, profile, FlyoutLocale(), Text, iniName);
         foreach (FlyoutOptionEntry entry in _flyoutBindings)
         {
             bool readOnly = GameSettingControls.ReadOnly(entry.Option) || (GameSettingsSession.IsRunning

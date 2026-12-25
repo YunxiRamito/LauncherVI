@@ -16,6 +16,7 @@ public sealed partial class SettingsPane
     private IReadOnlyList<WorkshopModUpdate> _modUpdates = [];
     private int _repositoryUpdateCount, _workshopChecks;
     private bool _workshopChecked, _applyingContent, _updateMotionAttached;
+    private DateTimeOffset? _lastWorkshopCheckAt;
     private string _workshopFailure = "", _operationMessage = "";
 
     internal event Action<int>? PluginUpdateCountChanged;
@@ -36,13 +37,16 @@ public sealed partial class SettingsPane
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(6));
             button.Click += (_, _) =>
             {
+                if (_contentFilter == filter) return;
                 _contentFilter = filter;
+                NotificationSoundRequested?.Invoke(this, "selected");
                 RefreshUpdateFilters();
             };
             _contentFilters.Add(button);
             ContentFilters.Children.Add(button);
         }
         LayoutContentFilters(4);
+        LauncherCornerStyle.Apply(PortOptionsButton, Control.CornerRadiusProperty, new CornerRadius(8));
         PluginsControl.UpdatesRequested += SelectPluginUpdates;
         WorkshopControl.CatalogChecked += (catalog, mods) =>
         {
@@ -54,6 +58,7 @@ public sealed partial class SettingsPane
             _pluginUpdates = plugins;
             PluginsControl.SetUpdates(plugins);
             _workshopChecked = true;
+            _lastWorkshopCheckAt = DateTimeOffset.Now;
             _workshopFailure = "";
             PluginUpdateCountChanged?.Invoke(plugins.Count);
             RenderUpdateCenter();
@@ -93,7 +98,7 @@ public sealed partial class SettingsPane
         LayoutContentFilters(FilterColumns(args.NewSize.Width));
 
     private int FilterColumns(double width) =>
-        width > 0 && width < (_launcherText?.Language is "ja" or "en" ? 455 : 335) ? 2 : 4;
+        width > 0 && width < (_launcherText?.Language is "ja" or "en" ? 410 : 292) ? 2 : 4;
 
     private void LayoutContentFilters(int columns)
     {
@@ -115,7 +120,8 @@ public sealed partial class SettingsPane
     {
         if (!reduceMotion && !_updateMotionAttached)
         {
-            foreach (var section in new UIElement[] { RepositorySection, PluginSection, ModSection, WorkshopUpdateStatus, PortUpdateListCard, PortUpdateOptionsCard })
+            foreach (var section in new UIElement[] { RepositorySection, PluginSection, ModSection, WorkshopUpdateFeedback,
+                PluginUpdateProgressBar, ContentEmpty, PortUpdateListCard, PortOptionsButton, PortUpdateOptionsCard })
                 LauncherButtonMotion.AttachFade(section);
             _updateMotionAttached = true;
         }
@@ -123,6 +129,30 @@ public sealed partial class SettingsPane
         if (!_workshopChecked && _workshopChecks == 0 && !LauncherOnlineStatus.ManualOffline &&
             LauncherRuntime.Settings.Updates.AutoCheck)
             _ = CheckModUpdatesAsync(CancellationToken.None);
+    }
+
+    private void PortOptionsButton_Click(object sender, RoutedEventArgs args)
+    {
+        bool expand = PortUpdateOptionsCard.Visibility != Visibility.Visible;
+        PortUpdateOptionsCard.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+        UpdatePortOptionsLabel();
+        NotificationSoundRequested?.Invoke(this, "toggle");
+        if (expand)
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (PortUpdateOptionsCard.Visibility != Visibility.Visible || UpdatesPageScrollViewer.Visibility != Visibility.Visible)
+                    return;
+                UpdatesPageScrollViewer.UpdateLayout();
+                PortUpdateOptionsCard.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 1, AnimationDesired = !_reduceMotion });
+            });
+    }
+
+    private void UpdatePortOptionsLabel()
+    {
+        bool expanded = PortUpdateOptionsCard.Visibility == Visibility.Visible;
+        PortOptionsChevron.Glyph = expanded ? "\uE70E" : "\uE70D";
+        AutomationProperties.SetName(PortOptionsButton, _text("portUpdateOptions"));
+        AutomationProperties.SetHelpText(PortOptionsButton, _text(expanded ? "repositoryPickerCollapse" : "repositoryPickerExpand"));
     }
 
     private void SetUpdateCheckActivity()
@@ -151,15 +181,67 @@ public sealed partial class SettingsPane
             button.Foreground = (Brush)Resources[selected ? "OnAccentSoftBrush" : "MutedBrush"];
             button.BorderBrush = (Brush)Resources[selected ? "AccentStrongBrush" : "LineBrush"];
         }
-        RepositorySection.Visibility = VisibleFor(ContentFilter.Repositories);
-        PluginSection.Visibility = VisibleFor(ContentFilter.Plugins);
-        ModSection.Visibility = VisibleFor(ContentFilter.Mods);
-        Visibility VisibleFor(ContentFilter filter)
+        bool all = _contentFilter == ContentFilter.All;
+        bool includeRepo = all || _contentFilter == ContentFilter.Repositories;
+        RepositorySection.Visibility = includeRepo && (_repositoryUpdateCount > 0 || _portUpdatesWorking ||
+            (!all && PortUpdateEmptyText.Visibility == Visibility.Visible))
+            ? Visibility.Visible : Visibility.Collapsed;
+        PluginSection.Visibility = plugins > 0 && (all || _contentFilter == ContentFilter.Plugins)
+            ? Visibility.Visible : Visibility.Collapsed;
+        ModSection.Visibility = mods > 0 && (all || _contentFilter == ContentFilter.Mods)
+            ? Visibility.Visible : Visibility.Collapsed;
+        RepositoryHeading.Visibility = all ? Visibility.Visible : Visibility.Collapsed;
+        bool empty = counts[(int)_contentFilter] == 0 && RepositorySection.Visibility == Visibility.Collapsed &&
+            _workshopChecks == 0 && _workshopFailure.Length == 0 && _operationMessage.Length == 0;
+        ContentEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        if (empty)
         {
-            bool show = _contentFilter == filter || (_contentFilter == ContentFilter.All &&
-                (counts[0] == 0 || counts[(int)filter] != 0 || (filter == ContentFilter.Repositories && _portUpdatesWorking)));
-            return show ? Visibility.Visible : Visibility.Collapsed;
+            string message = _contentFilter == ContentFilter.Repositories
+                ? _text("portUpdateNeverChecked")
+                : _text(_workshopChecked ? "updatesNoCompatible" : "updatesCheckHint");
+            if (all)
+            {
+                string summaryLines = BuildAllLastCheckedSummary();
+                var parts = new List<string> { message };
+                if (PortUpdateSummaryText.Text.Length != 0) parts.Add(PortUpdateSummaryText.Text);
+                if (summaryLines.Length != 0) parts.Add(summaryLines);
+                ContentEmpty.Text = string.Join("\n", parts);
+            }
+            else
+            {
+                ContentEmpty.Text = message;
+            }
         }
+    }
+
+    private string BuildAllLastCheckedSummary()
+    {
+        string lang = _launcherText?.Language ?? "zh-CN";
+        string never = _text("updatesNeverCheckedShort");
+        if (string.Equals(never, "updatesNeverCheckedShort", StringComparison.Ordinal))
+            never = lang switch { "zh-Hant" => "尚未檢查", "en" => "Not checked", "ja" => "未確認", _ => "尚未检查" };
+
+        string FormatTime(DateTimeOffset? dt) =>
+            dt is { } value ? value.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.CurrentCulture) : never;
+
+        string launcherTime = FormatTime(_lastLauncherCheckAt);
+        string repoRaw = LauncherRuntime.Settings.Updates.LastResult?.CheckedAt
+            ?? LauncherRuntime.Settings.Updates.LastCheckAt;
+        string repoTime = string.IsNullOrWhiteSpace(repoRaw) ? never : DescribeCheckedAt(repoRaw);
+        string workshopTime = FormatTime(_lastWorkshopCheckAt);
+
+        string format = _text("updatesLastCheckedSummaryFormat");
+        if (string.Equals(format, "updatesLastCheckedSummaryFormat", StringComparison.Ordinal))
+        {
+            format = lang switch
+            {
+                "zh-Hant" => "上次檢查 · 啟動器：{0} · 倉庫：{1} · 創意工坊：{2}",
+                "en" => "Last checked · Launcher: {0} · Repositories: {1} · Workshop: {2}",
+                "ja" => "最終確認 · ランチャー：{0} · リポジトリ：{1} · ワークショップ：{2}",
+                _ => "上次检查 · 启动器：{0} · 仓库：{1} · 创意工坊：{2}",
+            };
+        }
+        return string.Format(System.Globalization.CultureInfo.CurrentCulture, format, launcherTime, repoTime, workshopTime);
     }
 
     private void RenderUpdateCenter()
@@ -171,23 +253,14 @@ public sealed partial class SettingsPane
         RepositoryHeading.Text = _text("updatesRepositories");
         string status = string.Join("\n", new[] { _workshopFailure, _operationMessage }.Where(s => !string.IsNullOrWhiteSpace(s)));
         WorkshopUpdateStatus.Text = status;
-        WorkshopUpdateStatus.Visibility = status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        WorkshopUpdateFeedback.Visibility = status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
-        void Section(StackPanel panel, string label, int count)
+        void Section(StackPanel panel, string label)
         {
             panel.Children.Clear();
-            panel.Children.Add(new Border
-            {
-                Height = 1, Margin = new Thickness(0, 3, 0, 6), Background = (Brush)Resources["LineBrush"], Opacity = 0.65
-            });
             var heading = new TextBlock { Text = _text(label), Style = (Style)Resources["AppearanceLabelStyle"] };
+            AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level3);
             panel.Children.Add(heading);
-            if (count == 0 && _workshopFailure.Length == 0)
-                panel.Children.Add(new TextBlock
-                {
-                    Text = _text(_workshopChecked ? "updatesNoCompatible" : "portUpdateNeverChecked"),
-                    TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = (Brush)Resources["MutedBrush"]
-                });
         }
 
         string CompanionNote(WorkshopItem item)
@@ -199,7 +272,7 @@ public sealed partial class SettingsPane
                 : string.Format(_text("updatesRelatedContent"), link.Other.LocalizedTitle(language))));
         }
 
-        Section(PluginSection, "workshopFilterPlugin", _pluginUpdates.Count);
+        Section(PluginSection, "workshopFilterPlugin");
         foreach (var plugin in _pluginUpdates)
         {
             var item = plugin.Item;
@@ -210,7 +283,7 @@ public sealed partial class SettingsPane
             PluginSection.Children.Add(row);
         }
 
-        Section(ModSection, "workshopFilterMod", _modUpdates.Count);
+        Section(ModSection, "workshopFilterMod");
         if (_modUpdates.Count > 1)
         {
             var batch = new Button
@@ -235,6 +308,31 @@ public sealed partial class SettingsPane
         }
     }
 
+    private void SetPluginUpdateProgress(string title, double ratio)
+    {
+        bool starting = PluginUpdateProgressBar.Visibility != Visibility.Visible;
+        int percent = (int)Math.Clamp(ratio * 100, 0, 100);
+        _operationMessage = string.Format(_text(percent == 100 ? "updatesFinishingPlugin" : "updatesPluginProgress"), title, percent);
+        WorkshopUpdateStatus.Text = _operationMessage;
+        PluginUpdateProgressBar.IsIndeterminate = ratio <= 0 || percent == 100;
+        PluginUpdateProgressBar.Value = percent;
+        PluginUpdateProgressBar.Visibility = Visibility.Visible;
+        if (starting)
+        {
+            AutomationProperties.SetName(PluginUpdateProgressBar, title);
+            RenderUpdateCenter();
+            RevealUpdateFeedback();
+        }
+    }
+
+    private void RevealUpdateFeedback() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (UpdatesPageScrollViewer.Visibility != Visibility.Visible || WorkshopUpdateFeedback.Visibility != Visibility.Visible)
+            return;
+        UpdatesPageScrollViewer.UpdateLayout();
+        WorkshopUpdateFeedback.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = !_reduceMotion });
+    });
+
     private async void ApplyWorkshopContentAsync(WorkshopPluginUpdate? plugin, WorkshopModUpdate? mod)
     {
         if (_applyingContent || XamlRoot is not { } root) return;
@@ -242,14 +340,16 @@ public sealed partial class SettingsPane
         // Keep the invoking button mounted while WinUI transfers focus to the dialog.
         _operationMessage = _text("updatesPreparing");
         WorkshopUpdateStatus.Text = _operationMessage;
-        WorkshopUpdateStatus.Visibility = Visibility.Visible;
+        WorkshopUpdateFeedback.Visibility = Visibility.Visible;
         SetUpdateCheckActivity();
         try
         {
             if (plugin is not null)
             {
-                var result = await WorkshopControl.ApplyPluginUpdateAsync(plugin, root);
-                _operationMessage = result.Message;
+                string title = plugin.Item.LocalizedTitle(_launcherText?.Language ?? "zh-CN");
+                var result = await WorkshopControl.ApplyPluginUpdateAsync(plugin, root, ratio => SetPluginUpdateProgress(title, ratio));
+                string message = string.IsNullOrWhiteSpace(result.Message) && !result.Ok ? _text("updatesActionFailed") : result.Message;
+                _operationMessage = string.IsNullOrWhiteSpace(message) ? "" : $"{title} · {message}";
             }
             else
             {
@@ -266,7 +366,10 @@ public sealed partial class SettingsPane
         finally
         {
             _applyingContent = false;
+            PluginUpdateProgressBar.Visibility = Visibility.Collapsed;
+            PluginUpdateProgressBar.IsIndeterminate = false;
             RenderUpdateCenter();
+            if (_operationMessage.Length != 0) RevealUpdateFeedback();
         }
     }
 }

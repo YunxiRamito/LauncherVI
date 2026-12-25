@@ -5,7 +5,6 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using LauncherVI.Engine;
-using Microsoft.Win32;
 
 namespace LauncherVI.Mcp;
 
@@ -333,7 +332,7 @@ internal static class McpToolHelpers
             File.Exists(Path.Combine(sys32, "vcruntime140.dll")) &&
             File.Exists(Path.Combine(sys32, "msvcp140.dll"));
 
-        string? webView2Version = TryReadWebView2Version();
+        string? webView2Version = LauncherThemeSupport.RuntimeVersion;
         bool selfContainedWinAppRuntime = File.Exists(Path.Combine(AppContext.BaseDirectory, "Microsoft.WindowsAppRuntime.dll"));
 
         return new JsonObject
@@ -348,33 +347,6 @@ internal static class McpToolHelpers
             ["webView2Version"] = webView2Version,
             ["windowsAppRuntimeBundled"] = selfContainedWinAppRuntime
         };
-    }
-
-    private static string? TryReadWebView2Version()
-    {
-        const string clientGuid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
-        string[] subKeys =
-        [
-            @"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\" + clientGuid,
-            @"SOFTWARE\Microsoft\EdgeUpdate\Clients\" + clientGuid,
-        ];
-
-        foreach (RegistryKey hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
-        {
-            foreach (string keyPath in subKeys)
-            {
-                try
-                {
-                    using var key = hive.OpenSubKey(keyPath, writable: false);
-                    if (key?.GetValue("pv") is string pv && !string.IsNullOrWhiteSpace(pv) && pv != "0.0.0.0")
-                        return pv;
-                }
-                catch
-                {
-                }
-            }
-        }
-        return null;
     }
 
     private static string? TryGetProcessPath(Process proc)

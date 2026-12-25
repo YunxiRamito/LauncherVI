@@ -93,7 +93,8 @@ internal static class LauncherCrashCard
         return line;
     }
 
-    internal static Button CreateButton(LauncherCrashCardButton descriptor, LauncherPalette palette)
+    internal static Button CreateButton(LauncherCrashCardButton descriptor, LauncherPalette palette,
+        bool rounded = true)
     {
         Windows.UI.Color background = descriptor.Accent ? palette.AccentStrong : palette.Surface;
         Windows.UI.Color foreground = descriptor.Accent ? palette.AccentText : palette.Text;
@@ -105,7 +106,7 @@ internal static class LauncherCrashCard
             Content = descriptor.Text,
             MinWidth = 104,
             Padding = new Thickness(14, 6, 14, 7),
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(rounded ? 6 : 0),
             Background = new SolidColorBrush(background),
             Foreground = new SolidColorBrush(foreground),
             BorderBrush = new SolidColorBrush(border),

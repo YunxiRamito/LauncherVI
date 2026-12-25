@@ -45,16 +45,96 @@ public sealed partial class AiChatDrawerPane
         return result.Task;
     }
 
-    private async Task<string> ShowSettingsUndoAsync(AiSettingsUndo.Plan plan, CancellationToken ct)
+    private void AttachLocalUndoIfAvailable(Panel actionStack)
+    {
+        if (_localUndoButton is { Parent: Panel oldParent })
+            oldParent.Children.Remove(_localUndoButton);
+        _localUndoButton = null;
+        if (!_orchestrator.SettingsUndo.Available(_orchestrator.SessionId))
+            return;
+        string label = T("aiUndoSettingsButton", "撤销上次设置修改");
+        var button = new Button
+        {
+            Content = new TextBlock { Text = label, FontSize = 12.5, TextWrapping = TextWrapping.Wrap },
+            MinHeight = 30, HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 6, 0, 0), Padding = new Thickness(9, 4, 9, 4),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Resources["AiAccentSoftBrush"],
+            Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["AiOnAccentSoftBrush"],
+            CornerRadius = ComposerBar.CornerRadius,
+            IsEnabled = !_isStreaming
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(button, "AiLocalUndoSettingsButton");
+        button.Click += async (_, _) => await TriggerLocalSettingsUndoAsync();
+        _localUndoButton = button;
+        actionStack.Children.Add(button);
+        AnimateMessageEntry(button);
+    }
+
+    private void UpdateLocalUndoButtonState()
+    {
+        if (_localUndoButton is null) return;
+        bool available = _orchestrator.SettingsUndo.Available(_orchestrator.SessionId);
+        if (!available)
+        {
+            if (_localUndoButton.Parent is Panel parent) parent.Children.Remove(_localUndoButton);
+            _localUndoButton = null;
+            return;
+        }
+        _localUndoButton.IsEnabled = !_isStreaming && !_managedActionBusy;
+    }
+
+    private async Task TriggerLocalSettingsUndoAsync()
+    {
+        if (_isStreaming || _isResettingConversation || _managedActionBusy ||
+            _fileApprovalDialog is not null || _issueDialogOpen || _deleteConversationDialog is not null)
+            return;
+        if (_orchestrator.SettingsUndo.CurrentPlan(_orchestrator.SessionId) is not { } plan)
+        {
+            UpdateLocalUndoButtonState();
+            return;
+        }
+        SoundRequested?.Invoke(this, "selected");
+        _managedActionBusy = true;
+        UpdateLocalUndoButtonState();
+        string status;
+        try
+        {
+            status = await ShowSettingsUndoAsync(plan, CancellationToken.None, localTrigger: true);
+        }
+        catch (OperationCanceledException) { status = "cancelled"; }
+        catch (Exception) { status = "restore_failed"; }
+        finally
+        {
+            _fileApprovalDialog = null;
+            _managedActionBusy = false;
+        }
+        if (status is "completed" or "target_changed")
+            _orchestrator.SettingsUndo.ClearIfCurrent(plan);
+        UpdateLocalUndoButtonState();
+        if (status == "cancelled") return;
+        string notice = status switch
+        {
+            "completed" => T("aiUndoSettingsDone", "已备份当前设置并撤销上次修改。"),
+            "game_running" => T("aiUndoSettingsGameRunning", "请先关闭正在运行的游戏，再撤销设置修改。"),
+            "target_changed" => T("aiUndoSettingsChanged", "相关设置已被手动更改，已取消撤销。"),
+            _ => T("aiUndoSettingsFailed", "未能确认撤销结果，请检查设置页。")
+        };
+        ShowErrorInfoBar("undo_info", notice, null);
+    }
+
+    private async Task<string> ShowSettingsUndoAsync(AiSettingsUndo.Plan plan, CancellationToken ct, bool localTrigger = false)
     {
         int generation = _conversationGeneration;
         bool Active()
         {
             var persisted = LauncherAiSettingsStore.Load();
-            return _turnCts?.Token == ct && !ct.IsCancellationRequested && _orchestrator.SessionId == plan.Session &&
+            bool baseOk = !ct.IsCancellationRequested && _orchestrator.SessionId == plan.Session &&
                 generation == _conversationGeneration && _orchestrator.SettingsUndo.IsCurrent(plan) &&
-                IsLoaded && _isOpen && !_isClosing && !NeedsAcknowledgement && _turnDrawerGeneration == _animationGeneration &&
-                !ConversationScopeChanged(_settings) && !ConversationScopeChanged(persisted) &&
+                IsLoaded && _isOpen && !_isClosing && !ConversationScopeChanged(_settings) && !ConversationScopeChanged(persisted);
+            if (localTrigger)
+                return baseOk && !_isStreaming && !_isResettingConversation;
+            return baseOk && _turnCts?.Token == ct && !NeedsAcknowledgement && _turnDrawerGeneration == _animationGeneration &&
                 (persisted.Mode != AiServiceMode.Official || _officialConversationUid is > 0 && LauncherAuth.IsSignedIn) &&
                 AiManagedAction.Allowed(_settings) && AiManagedAction.Allowed(persisted);
         }
@@ -70,7 +150,11 @@ public sealed partial class AiChatDrawerPane
         var dialog = new ContentDialog
         {
             XamlRoot = root, Title = T("aiUndoSettingsTitle", "撤销本次对话中鲸鲸上次的设置修改？"),
-            Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+            Content = new ScrollViewer
+            {
+                MaxHeight = 320, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }
+            },
             PrimaryButtonText = T("aiUndoSettingsApply", "备份并撤销"),
             CloseButtonText = T("cancel", "取消"), DefaultButton = ContentDialogButton.Close
         };

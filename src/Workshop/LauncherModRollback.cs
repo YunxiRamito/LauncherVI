@@ -33,6 +33,9 @@ internal sealed class ModRollbackSnapshot
     [JsonPropertyName("previousRecord")]
     public WorkshopInstalledRecord? PreviousRecord { get; set; }
 
+    [JsonPropertyName("hashes")]
+    public Dictionary<string, string> Hashes { get; set; } = [];
+
     [JsonPropertyName("backedUpFiles")]
     public List<string> BackedUpFiles { get; set; } = [];
 }
@@ -64,52 +67,29 @@ internal static class LauncherModRollback
 
     internal static string SnapshotDirFor(string key) => Path.Combine(RootDir, key);
 
+    private static bool StorageSafe(string path) =>
+        !LauncherPaths.HasReparsePoint(LauncherPaths.DataDir, path);
+
+    private static bool SnapshotError(Exception error) =>
+        error is IOException or UnauthorizedAccessException or ArgumentException or JsonException
+            or InvalidDataException or NotSupportedException or InvalidOperationException;
+
     internal static bool CaptureBeforeUpdate(WorkshopInstalledRecord installed, string nextVersion)
     {
+        string? tempDir = null;
         try
         {
-            if (string.IsNullOrWhiteSpace(installed.Id) ||
-                string.IsNullOrWhiteSpace(installed.InstalledPath) ||
-                installed.Files.Count == 0 ||
-                !Directory.Exists(installed.InstalledPath))
+            if (installed is not { Kind: "mod", SourceType: "workshop", Files.Count: > 0 } ||
+                string.IsNullOrWhiteSpace(installed.Id) || !Directory.Exists(installed.InstalledPath) ||
+                !StorageSafe(RootDir) || LauncherWorkshopStore.GetModHealth(installed) != ModHealth.Ready)
                 return false;
 
             string key = ComputeKey(installed.Id, installed.TargetRepo, installed.InstalledPath);
             string dir = SnapshotDirFor(key);
-            string tempDir = dir + ".tmp-" + Guid.NewGuid().ToString("N")[..8];
+            if (!StorageSafe(dir)) return false;
+            tempDir = dir + ".tmp-" + Guid.NewGuid().ToString("N");
             string filesDir = Path.Combine(tempDir, FilesFolderName);
             Directory.CreateDirectory(filesDir);
-
-            var backedUp = new List<string>(installed.Files.Count);
-            foreach (string rel in installed.Files)
-            {
-                if (!LauncherPaths.TryResolveInside(installed.InstalledPath, rel, out string source))
-                    continue;
-                string actualSource = source;
-                if (!File.Exists(actualSource))
-                {
-                    string disabled = source + LauncherWorkshopStore.DisabledSuffix;
-                    if (File.Exists(disabled))
-                        actualSource = disabled;
-                    else
-                        continue;
-                }
-                if ((File.GetAttributes(actualSource) & FileAttributes.ReparsePoint) != 0)
-                    continue;
-                string targetRel = Path.GetRelativePath(installed.InstalledPath, actualSource);
-                if (!LauncherPaths.TryResolveInside(filesDir, targetRel, out string dest))
-                    continue;
-                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                File.Copy(actualSource, dest, overwrite: true);
-                backedUp.Add(targetRel);
-            }
-
-            if (backedUp.Count == 0)
-            {
-                TryDeleteDirectory(tempDir);
-                return false;
-            }
-
             var snapshot = new ModRollbackSnapshot
             {
                 Key = key,
@@ -120,128 +100,233 @@ internal static class LauncherModRollback
                 UpdatedToVersion = nextVersion,
                 CreatedAt = DateTime.UtcNow.ToString("o"),
                 PreviousRecord = installed,
-                BackedUpFiles = backedUp,
             };
+            foreach (string rel in installed.Files)
+            {
+                string actual = RecordedPath(installed, rel);
+                if (!LauncherPaths.TryResolveFileInside(installed.InstalledPath, actual, out var source) ||
+                    !LauncherPaths.TryResolveInside(filesDir, actual, out var dest))
+                    return false;
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                File.Copy(source, dest, overwrite: false);
+                string digest = LauncherWorkshopStore.ComputeFileSha256(dest);
+                if (!string.Equals(installed.FileHashes.GetValueOrDefault(rel), digest, StringComparison.OrdinalIgnoreCase) &&
+                    !IsConfig(rel)) return false;
+                snapshot.BackedUpFiles.Add(actual);
+                snapshot.Hashes.Add(actual, digest);
+            }
+
             File.WriteAllText(Path.Combine(tempDir, SnapshotFileName),
                 JsonSerializer.Serialize(snapshot, JsonOptions), Encoding.UTF8);
-
             TryDeleteDirectory(dir);
-            Directory.CreateDirectory(RootDir);
             Directory.Move(tempDir, dir);
-            LauncherLog.Write("workshop", $"已为 {installed.Id} 备份旧版本 {installed.Version}（{backedUp.Count} 个文件）");
             return true;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or JsonException)
+        catch (Exception error) when (SnapshotError(error))
         {
             LauncherLog.Write("workshop", $"备份旧版本失败（不影响更新）：{error.Message}");
             return false;
         }
+        finally
+        {
+            if (tempDir != null) TryDeleteDirectory(tempDir);
+        }
     }
+
+    internal static bool IsConfig(string rel) =>
+        Path.GetExtension(rel).ToLowerInvariant() is ".ini" or ".txt" or ".json" or ".toml" or ".cfg" or ".xml" or ".yaml" or ".yml";
+
+    internal static string RecordedPath(WorkshopInstalledRecord record, string rel) =>
+        record.DisabledFiles.Contains(rel + LauncherWorkshopStore.DisabledSuffix, StringComparer.OrdinalIgnoreCase)
+            ? rel + LauncherWorkshopStore.DisabledSuffix : rel;
 
     internal static ModRollbackSnapshot? FindSnapshot(WorkshopInstalledRecord current)
     {
         try
         {
+            if (current is not { Kind: "mod", SourceType: "workshop" }) return null;
             string key = ComputeKey(current.Id, current.TargetRepo, current.InstalledPath);
-            string jsonPath = Path.Combine(SnapshotDirFor(key), SnapshotFileName);
-            if (!File.Exists(jsonPath))
+            string dir = SnapshotDirFor(key);
+            if (!StorageSafe(dir) || !LauncherPaths.TryResolveFileInside(dir, SnapshotFileName, out string jsonPath))
                 return null;
             var snapshot = JsonSerializer.Deserialize<ModRollbackSnapshot>(File.ReadAllText(jsonPath, Encoding.UTF8));
-            if (snapshot is null || snapshot.PreviousRecord is null || snapshot.BackedUpFiles.Count == 0)
-                return null;
-            if (string.Equals(snapshot.PreviousVersion, current.Version, StringComparison.OrdinalIgnoreCase))
+            if (snapshot?.PreviousRecord is not { Kind: "mod", SourceType: "workshop", Files.Count: > 0,
+                    DisabledFiles: not null, FileHashes: not null, ProxyFiles: not null } previous ||
+                snapshot.Key != key || snapshot.BackedUpFiles?.Count != previous.Files.Count ||
+                snapshot.Hashes?.Count != previous.Files.Count || snapshot.UpdatedToVersion != current.Version ||
+                previous.Version == current.Version || previous.Version != snapshot.PreviousVersion ||
+                !string.Equals(previous.Id, current.Id, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(previous.TargetRepo, current.TargetRepo, StringComparison.OrdinalIgnoreCase) ||
+                !LauncherWorkshopRegistry.SameNormalizedPath(previous.InstalledPath, current.InstalledPath) ||
+                previous.TargetVersion != current.TargetVersion || previous.TargetBuildId != current.TargetBuildId ||
+                previous.InstallLayout != current.InstallLayout)
                 return null;
             return snapshot;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
-        {
-            return null;
-        }
+        catch (Exception error) when (SnapshotError(error)) { return null; }
     }
 
     internal static async Task<ModRollbackResult> RollbackAsync(WorkshopInstalledRecord current,
         CancellationToken cancellation = default)
     {
-        var snapshot = FindSnapshot(current);
-        if (snapshot is null || snapshot.PreviousRecord is not { } previous)
-            return new ModRollbackResult(false, "未找到可用的历史版本备份。");
-
-        string dir = SnapshotDirFor(snapshot.Key);
-        string filesDir = Path.Combine(dir, FilesFolderName);
-        if (!Directory.Exists(filesDir))
-            return new ModRollbackResult(false, "备份文件已缺失。");
-
         using var writeLock = LauncherWorkshopStore.AcquireRepoWriteLock is null
             ? null
             : await LauncherWorkshopStore.AcquireRepoWriteLock(current.TargetRepo, cancellation).ConfigureAwait(false);
-
         try
         {
             return await Task.Run(() =>
             {
-                // Remove files owned exclusively by the current (problematic) version.
-                foreach (string rel in current.Files)
-                {
-                    if (!LauncherPaths.TryResolveInside(current.InstalledPath, rel, out string target))
-                        continue;
-                    if (File.Exists(target)) File.Delete(target);
-                    string disabled = target + LauncherWorkshopStore.DisabledSuffix;
-                    if (File.Exists(disabled)) File.Delete(disabled);
-                }
-
-                // Restore backed-up files from the previous version.
-                foreach (string rel in snapshot.BackedUpFiles)
-                {
-                    if (!LauncherPaths.TryResolveInside(filesDir, rel, out string source) || !File.Exists(source))
-                        continue;
-                    if (!LauncherPaths.TryResolveInside(current.InstalledPath, rel, out string dest))
-                        continue;
-                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                    File.Copy(source, dest, overwrite: true);
-                }
-
-                // Restore previous ledger record in place of the current one.
-                var registry = LauncherWorkshopRegistry.Default();
+                if (LauncherWorkshopStore.FindRunningProcessLockingRepo(current.InstalledPath) != null)
+                    return new ModRollbackResult(false, "请先关闭游戏。");
                 lock (LauncherWorkshopRegistry.MutationGate)
                 {
-                    var all = registry.Load().ToList();
-                    all.RemoveAll(r =>
-                        r.Id.Equals(current.Id, StringComparison.OrdinalIgnoreCase) &&
-                        LauncherWorkshopRegistry.SameNormalizedPath(r.InstalledPath, current.InstalledPath) &&
-                        string.Equals(r.TargetRepo, current.TargetRepo, StringComparison.OrdinalIgnoreCase));
-                    all.Add(previous);
-                    registry.Save(all);
-                }
+                    var snapshot = FindSnapshot(current);
+                    if (snapshot?.PreviousRecord is not { } previous)
+                        return new ModRollbackResult(false, "未找到可用的历史版本备份。");
 
-                // Record the rolled-back version so update checks skip it until a newer release ships.
-                string skippedVersion = snapshot.UpdatedToVersion.Length > 0 ? snapshot.UpdatedToVersion : current.Version;
-                if (!string.IsNullOrWhiteSpace(skippedVersion))
-                {
-                    LauncherRuntime.Settings.Updates.SkippedModVersions[current.Id] = skippedVersion;
+                    string dir = SnapshotDirFor(ComputeKey(current.Id, current.TargetRepo, current.InstalledPath));
+                    string filesDir = Path.Combine(dir, FilesFolderName);
+                    if (!StorageSafe(filesDir) || !Directory.Exists(filesDir))
+                        return new ModRollbackResult(false, "备份文件已缺失。");
+
+                    LauncherWorkshopStore.RestoreModSnapshot(current, previous, filesDir, snapshot.Hashes, cancellation);
+                    TryDeleteDirectory(dir);
+                    LauncherRuntime.Settings.Updates.SkippedModVersions[current.Id] = current.Version;
                     LauncherRuntime.Save();
+                    return new ModRollbackResult(true, string.Empty, previous.Version, current.Version);
                 }
-
-                TryDeleteDirectory(dir);
-                LauncherLog.Write("workshop", $"已回滚 {current.Id}：{current.Version} → {snapshot.PreviousVersion}，并跳过版本 {skippedVersion}");
-                return new ModRollbackResult(true, string.Empty, snapshot.PreviousVersion, skippedVersion);
             }, cancellation).ConfigureAwait(false);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception error) when (SnapshotError(error))
         {
             LauncherLog.Write("workshop", $"回滚 {current.Id} 失败：{error.Message}");
             return new ModRollbackResult(false, error.Message);
         }
     }
 
-    private static void TryDeleteDirectory(string path)
+    internal static void TryDeleteDirectory(string path)
     {
+        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+}
+
+internal static partial class LauncherWorkshopStore
+{
+    // Called under the same repository and ledger locks used for deployment.
+    internal static void RestoreModSnapshot(WorkshopInstalledRecord expected, WorkshopInstalledRecord previous,
+        string filesDir, Dictionary<string, string> hashes, CancellationToken cancellation)
+    {
+        var registry = LauncherWorkshopRegistry.Default();
+        var records = registry.ReadInventory();
+        var matches = records.Where(r => LauncherWorkshopRegistry.MatchesModTarget(
+            r, "mod", expected.Id, expected.TargetRepo, expected.InstalledPath)).ToArray();
+        if (matches is not [var current] || !SameInstall(current, expected) ||
+            ModInstallId(current) != ModInstallId(expected) || current.SourceType != "workshop" ||
+            GetModHealth(current) != ModHealth.Ready)
+            throw new InvalidDataException("安装状态已改变，请刷新后重试。");
+
+        records.Remove(current);
+        string root = current.InstalledPath;
+        var retained = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var other in records.Where(r => r.Kind == "mod"))
+            foreach (string rel in other.Files)
+                if (LauncherPaths.TryResolveInside(other.InstalledPath, rel, out var path))
+                    retained.Add(path);
+
+        var keep = ModMenu.ModifiedConfigs(current);
+        var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string rel in current.Files)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string actual = LauncherModRollback.RecordedPath(current, rel);
+            if (!LauncherPaths.TryResolveFileInside(root, actual, out string path) ||
+                retained.Contains(Path.Combine(root, rel)))
+                throw new InvalidDataException($"文件归属已改变：{rel}");
+            if (keep.Contains(rel)) continue;
+            if (!ViseFileMatches(current, rel, path))
+            {
+                if (!LauncherModRollback.IsConfig(rel)) throw new InvalidDataException($"文件已修改：{rel}");
+                keep.Add(rel);
+                continue;
+            }
+            owned.Add(path);
+        }
+
+        var restore = new List<(string Source, string Target, string Digest)>();
+        var planned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var disabled = new List<string>();
+        foreach (string rel in previous.Files)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(rel) || !LocalModMigration.SafeRelative(rel) ||
+                rel.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) ||
+                !LauncherPaths.TryResolveInside(root, rel, out string path) || !planned.Add(path) ||
+                LauncherPaths.HasReparsePoint(root, Path.GetDirectoryName(path)!) || retained.Contains(path))
+                throw new InvalidDataException("备份目录或文件归属已改变。");
+            string backup = LauncherModRollback.RecordedPath(previous, rel);
+            if (!hashes.TryGetValue(backup, out var hash) ||
+                !LauncherPaths.TryResolveFileInside(filesDir, backup, out var source) ||
+                !string.Equals(ComputeFileSha256(source), hash, StringComparison.OrdinalIgnoreCase) ||
+                (!LauncherModRollback.IsConfig(rel) && !string.Equals(previous.FileHashes.GetValueOrDefault(rel),
+                    hash, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException($"备份文件缺失或已修改：{rel}");
+            if (keep.Contains(rel)) continue;
+            if ((Occupied(path) && !owned.Contains(path)) || (IsToggleablePlugin(rel) &&
+                Occupied(path + DisabledSuffix) && !owned.Contains(path + DisabledSuffix)))
+                throw new InvalidDataException($"目标文件已存在：{rel}");
+            if (!current.Enabled && IsToggleablePlugin(rel))
+            {
+                path += DisabledSuffix;
+                disabled.Add(rel + DisabledSuffix);
+            }
+            restore.Add((source, path, hash));
+        }
+
+        previous.Enabled = current.Enabled;
+        previous.DisabledFiles = disabled;
+        previous.PlayerConfigs = previous.Files.Where(keep.Contains).ToList();
+        records.Add(previous);
+        string stage = Path.Combine(root, ".vi-rollback-" + Guid.NewGuid().ToString("N"));
+        var moved = new List<(string From, string To)>();
+        var created = new List<string>();
+        Directory.CreateDirectory(stage);
         try
         {
-            if (Directory.Exists(path))
-                Directory.Delete(path, recursive: true);
+            foreach (var path in owned)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                string backup = Path.Combine(stage, moved.Count.ToString());
+                File.Move(path, backup);
+                moved.Add((path, backup));
+            }
+            foreach (var (source, target, digest) in restore)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                using (var input = File.OpenRead(source))
+                using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    created.Add(target);
+                    input.CopyTo(output);
+                }
+                if (!string.Equals(ComputeFileSha256(target), digest, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("恢复的文件与备份不一致。");
+            }
+            cancellation.ThrowIfCancellationRequested();
+            registry.Save(records);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch
         {
+            foreach (var path in created)
+                try { File.Delete(path); }
+                catch (Exception e) when (InventoryError(e)) { }
+            RollbackMoves(moved);
+            if (moved.Any(pair => File.Exists(pair.To)))
+                throw new IOException($"回滚未完成，已保留原文件：{stage}");
+            LauncherModRollback.TryDeleteDirectory(stage);
+            throw;
         }
+        LauncherModRollback.TryDeleteDirectory(stage);
     }
 }

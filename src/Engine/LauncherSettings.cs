@@ -254,6 +254,8 @@ internal sealed class LaunchSettings
     public Dictionary<string, SilentOverride> SilentOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool SingleInstance { get; set; } = true;
     public bool CleanMemoryBeforeGame { get; set; } = true;
+    /// <summary>开启后，首次部署或更新完端口会自动衔接着色器预编译并启动游戏；关闭（默认）时安装与启动分离。</summary>
+    public bool OneClickLaunch { get; set; }
     public bool AutoRetrySeriesS { get; set; } = true;
     /// <summary>用户勾选「不再提醒」后，启动前不再主动弹出 NVIDIA 着色器缓存配置提醒（设置页与 0x887A0005 崩溃弹窗仍可手动应用）。</summary>
     public bool DismissNvidiaProfilePrompt { get; set; }
@@ -458,6 +460,25 @@ internal sealed class LaunchStats
     internal string? LastLaunchedDirectory(string repo) => LastLaunchedDirectories.GetValueOrDefault(repo);
 }
 
+internal sealed class CrashDumpSettings
+{
+    internal const int DefaultRetentionDays = 14;
+    internal const int MinRetentionDays = 1;
+    internal const int MaxRetentionDays = 365;
+    internal const int DefaultMaxTotalMb = 512;
+    internal const int MinMaxTotalMb = 64;
+    internal const int MaxMaxTotalMb = 10240;
+
+    /// <summary>是否在启动与游戏退出后自动清理旧崩溃转储；默认开启（始终保留最近 24 小时与最新份数）。</summary>
+    public bool AutoClean { get; set; } = true;
+
+    /// <summary>自动清理保留天数，默认 14 天（范围 1–365）。</summary>
+    public int RetentionDays { get; set; } = DefaultRetentionDays;
+
+    /// <summary>自动清理总体积上限（MB），默认 512 MB（范围 64–10240）。</summary>
+    public int MaxTotalMb { get; set; } = DefaultMaxTotalMb;
+}
+
 internal sealed class TelemetrySettings
 {
     /// <summary>Privacy consent state: "unset" | "accepted" | "declined".</summary>
@@ -509,6 +530,7 @@ internal sealed class LauncherSettings
     public Dictionary<string, string> SeenVersions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public LaunchStats Stats { get; set; } = new();
     public NotificationSettings Notifications { get; set; } = new();
+    public CrashDumpSettings CrashDumps { get; set; } = new();
     public TelemetrySettings Telemetry { get; set; } = new();
 
     /// <summary>
@@ -1298,6 +1320,13 @@ internal sealed class LauncherSettings
         Notifications ??= new();
         Notifications.Switches ??= new();
         Notifications.Volume = Math.Clamp(Notifications.Volume, 0, 100);
+        CrashDumps ??= new CrashDumpSettings();
+        CrashDumps.RetentionDays = Math.Clamp(
+            CrashDumps.RetentionDays <= 0 ? CrashDumpSettings.DefaultRetentionDays : CrashDumps.RetentionDays,
+            CrashDumpSettings.MinRetentionDays, CrashDumpSettings.MaxRetentionDays);
+        CrashDumps.MaxTotalMb = Math.Clamp(
+            CrashDumps.MaxTotalMb <= 0 ? CrashDumpSettings.DefaultMaxTotalMb : CrashDumps.MaxTotalMb,
+            CrashDumpSettings.MinMaxTotalMb, CrashDumpSettings.MaxMaxTotalMb);
         Telemetry ??= new TelemetrySettings();
         WelcomeSeen ??= new();
         string consent = Clean(Telemetry.ConsentState).ToLowerInvariant();
@@ -1377,7 +1406,7 @@ internal static class LauncherSettingsStore
                     // Normalize 里挂着 v1/v2/v3 的迁移。以前它只改内存、不落盘，
                     // 于是「只迁一次」实际是「每次启动都重跑」——v3 那次会清 Compiled 标记，
                     // 只要中间任何一次 Save 失败，用户就永久回到「每次启动重新编译着色器」。
-                    int defaultsVersionBefore = parsed.Precompile.DefaultsVersion;
+                    int defaultsVersionBefore = parsed.Precompile?.DefaultsVersion ?? 0;
                     var settings = parsed.Normalize();
                     if (persistMigration && settings.Precompile.DefaultsVersion != defaultsVersionBefore
                         && LauncherSettingsStore.Save(settings))

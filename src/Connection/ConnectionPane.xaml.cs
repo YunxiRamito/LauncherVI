@@ -30,12 +30,14 @@ public sealed partial class ConnectionPane : UserControl
     private bool _siteProbeFailed;
     private string[]? _catalogStatusKeys;
 
+    internal event EventHandler? OpenUpdateSourcesRequested;
+
     public ConnectionPane()
     {
         InitializeComponent();
         _settings = LauncherConnectionRuntime.Settings;
         _allStops = [SiteSourceSelector, SiteLatencyButton, SiteAutomaticToggle,
-            SourceSelector, LatencyButton, DirectRadio, SystemRadio, CustomRadio,
+            SourceSelector, LatencyButton, OpenUpdateSourcesButton, DirectRadio, SystemRadio, CustomRadio,
             ProtocolSelector, HostBox, PortBox, DownloadToggle, WebsiteToggle];
         Loaded += Pane_Loaded;
         Unloaded += Pane_Unloaded;
@@ -91,6 +93,8 @@ public sealed partial class ConnectionPane : UserControl
             SetSaveStatus(Get("saveError"));
         RefreshSiteSourceOptions();
         RefreshSourceOptions();
+        RefreshUpdateSourceSummary();
+        UpdateProxyRouteSummary();
         UpdateSiteTestStatus();
         UpdateTestStatus();
     }
@@ -120,6 +124,8 @@ public sealed partial class ConnectionPane : UserControl
         WebsiteToggle.IsOn = _settings.ProxyWebsite;
         RefreshSiteSourceOptions();
         RefreshSourceOptions();
+        RefreshUpdateSourceSummary();
+        UpdateProxyRouteSummary();
         UpdateCustomPanel(animated: false);
         _loading = false;
         UpdateSiteTestStatus();
@@ -131,12 +137,14 @@ public sealed partial class ConnectionPane : UserControl
         _reduceMotion = reduceMotion;
         _quotaActive = true;
         RefreshSourceOptions();
+        RefreshUpdateSourceSummary();
+        UpdateProxyRouteSummary();
         _entranceStoryboard?.Stop();
         if (reduceMotion)
         {
             PaneBody.Opacity = 1;
             PaneMotion.Y = 0;
-            foreach (Border card in new[] { SiteSourceCard, SourceCard, ProxyCard })
+            foreach (Border card in new[] { SiteSourceCard, SourceCard, LauncherUpdateSourceCard, ProxyCard })
                 card.Opacity = 1;
             return;
         }
@@ -148,7 +156,8 @@ public sealed partial class ConnectionPane : UserControl
         AddEntrance(storyboard, PaneMotion, "Y", 8, 0, 0, 300);
         AddEntrance(storyboard, SiteSourceCard, "Opacity", 0, 1, 30, 210);
         AddEntrance(storyboard, SourceCard, "Opacity", 0, 1, 65, 210);
-        AddEntrance(storyboard, ProxyCard, "Opacity", 0, 1, 100, 210);
+        AddEntrance(storyboard, LauncherUpdateSourceCard, "Opacity", 0, 1, 85, 210);
+        AddEntrance(storyboard, ProxyCard, "Opacity", 0, 1, 105, 210);
         _entranceStoryboard = storyboard;
         storyboard.Begin();
     }
@@ -693,9 +702,90 @@ public sealed partial class ConnectionPane : UserControl
         UpdateCustomPanel(animated: true);
         RefreshSiteSourceOptions();
         RefreshSourceOptions();
+        UpdateProxyRouteSummary();
         UpdateSiteTestStatus();
         UpdateTestStatus();
     }
+
+    private string UiTextOr(string key, string zh, string hant, string en, string ja)
+    {
+        if (_text is not null)
+        {
+            string value = _text.Get(key);
+            if (!string.Equals(value, key, StringComparison.Ordinal))
+                return value;
+        }
+        return (_text?.Language ?? "zh-CN") switch
+        {
+            "zh-Hant" => hant,
+            "en" => en,
+            "ja" => ja,
+            _ => zh,
+        };
+    }
+
+    internal void RefreshUpdateSourceSummary()
+    {
+        if (UpdateSourceTitle is null || UpdateSourceSummary is null || OpenUpdateSourcesButton is null)
+            return;
+        UpdateSourceTitle.Text = UiTextOr("connectionUpdateSourceTitle",
+            "启动器更新源（8 源测速）", "啟動器更新來源（8 源測速）",
+            "Launcher update sources (8 mirrors)", "ランチャー更新ソース（8 ミラー測速）");
+        string buttonLabel = UiTextOr("connectionOpenUpdateSources",
+            "配置更新源", "設定更新來源", "Configure sources", "更新ソースを設定");
+        OpenUpdateSourcesButton.Content = buttonLabel;
+        AutomationProperties.SetName(OpenUpdateSourcesButton, buttonLabel);
+
+        var updates = Engine.LauncherRuntime.Settings.Updates;
+        if (updates.AutoProbeSource)
+        {
+            UpdateSourceSummary.Text = UiTextOr("connectionUpdateSourceAutoSummary",
+                "当前模式：智能并发测速（从 8 个官方/镜像源自动选择最快源）。",
+                "目前模式：智慧併發測速（從 8 個官方/鏡像源自動選擇最快來源）。",
+                "Current mode: automatic probe (picks the fastest of 8 official/mirror sources).",
+                "現在のモード：自動測速（8 つの公式・ミラーから最速を自動選択）。");
+        }
+        else
+        {
+            string preferred = string.IsNullOrWhiteSpace(updates.PreferredSource)
+                ? Engine.UpdateSettings.SourceLabels[0]
+                : updates.PreferredSource;
+            if (string.Equals(preferred, "IP", StringComparison.OrdinalIgnoreCase))
+                preferred = UiTextOr("updateSourceIpDirect", "IP直连", "IP直連", "Direct IP", "IP直接接続");
+            UpdateSourceSummary.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                UiTextOr("connectionUpdateSourceFixedSummary",
+                    "当前模式：固定首选 {0}（不可用时自动回退其他源）。",
+                    "目前模式：固定首選 {0}（無法使用時自動回退其他來源）。",
+                    "Current mode: pinned to {0} (falls back automatically if unreachable).",
+                    "現在のモード：{0} に固定（接続不可時は自動でフォールバック）。"),
+                preferred);
+        }
+    }
+
+    private void UpdateProxyRouteSummary()
+    {
+        if (ProxyRouteSummaryTitle is null || ProxyRouteSummaryText is null)
+            return;
+        ProxyRouteSummaryTitle.Text = UiTextOr("connectionProxyRouteSummaryTitle",
+            "当前生效路线摘要", "目前生效路線摘要", "Active routing summary", "現在の通信ルート概要");
+        bool proxyActive = _settings.ProxyMode != LauncherProxyMode.Disabled;
+        string viaProxy = UiTextOr("connectionRouteViaProxy", "走代理", "經由 Proxy", "Proxy", "プロキシ経由");
+        string direct = UiTextOr("connectionRouteDirect", "直连", "直連", "Direct", "直接接続");
+        string alwaysDirect = UiTextOr("connectionRouteAlwaysDirect", "始终直连", "一律直連", "Always direct", "常に直接接続");
+
+        string siteRoute = proxyActive && _settings.ProxyWebsite ? viaProxy : direct;
+        string downloadRoute = proxyActive && _settings.ProxyDownloads ? viaProxy : direct;
+        ProxyRouteSummaryText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
+            UiTextOr("connectionProxyRouteSummaryFormat",
+                "官网/账号/AI：{0} · R2/工坊/主题：{1} · CC 仓库：{2} · 启动器更新：{1}",
+                "官網/帳號/AI：{0} · R2/工作坊/主題：{1} · CC 儲存庫：{2} · 啟動器更新：{1}",
+                "Website/Account/AI: {0} · R2/Workshop/Themes: {1} · CC repo: {2} · Launcher updates: {1}",
+                "公式サイト/アカウント/AI：{0} · R2/ワークショップ/テーマ：{1} · CC リポジトリ：{2} · ランチャー更新：{1}"),
+            siteRoute, downloadRoute, alwaysDirect);
+    }
+
+    private void OpenUpdateSources_Click(object sender, RoutedEventArgs args) =>
+        OpenUpdateSourcesRequested?.Invoke(this, EventArgs.Empty);
 
     private void SetSaveStatus(string value)
     {

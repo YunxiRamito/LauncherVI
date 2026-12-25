@@ -3,8 +3,39 @@ using LauncherVI.Mcp;
 
 internal static class PresetChecks
 {
+    private static void CheckPages(Action<bool, string> check)
+    {
+        var rows = Enumerable.Range(0, 74).Select(i => new PresetChange($"key{i}",
+            i < 21 ? "graphics" : "controls", $"Option {i}", "old", "new", true, true)).ToArray();
+        var model = new PresetSelection(rows, _ => true, 8);
+        check(model.PageCount == 10 && !model.Move(-1) && model.Selected.Count == 74, "initial page and total");
+        model.Selected.Remove("key0");
+        check(model.Move(1) && model.GroupState("graphics") == null && model.Visible.First().Key == "key8",
+            "one excluded checkbox is reflected on another page of its group");
+        model.SetGroup("graphics", false);
+        check(model.Selected.Count == 53 && model.GroupState("controls") == true &&
+            model.GroupState("graphics") == false, "group clear spans all pages and only its own rows");
+        model.SetGroup("graphics", true);
+        model.Selected.Remove("key9");
+        check(model.Move(-1) && model.Move(1) && !model.Selected.Contains("key9") && model.Selected.Count == 73,
+            "round trip preserves choices across pages");
+        check(model.Resize(3) && model.Visible.Any(c => c.Key == "key8") && !model.Selected.Contains("key9"),
+            "resize retains first visible row and selections");
+        model.Move(-model.PageCount);
+        var visited = new List<string>();
+        do { visited.AddRange(model.Visible.Select(c => c.Key)); } while (model.Move(1));
+        check(visited.SequenceEqual(rows.Select(r => r.Key)) && model.Visible.Count() == 2 && !model.Move(1),
+            "all 74 rows appear in order once, last page is bounded");
+        var restored = new PresetSelection(rows.Skip(8), c => model.Selected.Contains(c.Key), 6);
+        check(!restored.Selected.Contains("key9") && restored.Selected.Count == 65 &&
+            restored.GroupState("graphics") == null, "rebuilding after a mode change respects explicit exclusions");
+        var empty = new PresetSelection([], _ => true, 4);
+        check(!empty.Move(1) && empty.Selected.Count == 0 && !empty.Visible.Any(), "no eligible rows");
+    }
+
     internal static void Run(Action<bool, string> check)
     {
+        CheckPages(check);
         static bool Rejected(Action action)
         {
             try { action(); return false; }

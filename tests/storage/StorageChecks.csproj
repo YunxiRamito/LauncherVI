@@ -9,6 +9,7 @@
     <Compile Include="../../src/Engine/DownloadPackageCache.cs" Link="DownloadPackageCache.cs" />
     <Compile Include="../../src/Engine/LauncherInstalledBuilds.cs" Link="LauncherInstalledBuilds.cs" />
     <Compile Include="../../src/Engine/LauncherPaths.cs" Link="LauncherPaths.cs" />
+    <Compile Include="../../src/Engine/LauncherCrashDumpCleanup.cs" Link="LauncherCrashDumpCleanup.cs" />
     <Compile Include="../../src/Engine/LauncherStorage.cs" Link="LauncherStorage.cs" />
     <Compile Include="../../src/Engine/LauncherShaderCleanup.cs" Link="LauncherShaderCleanup.cs" />
     <Compile Include="../../src/Engine/LauncherPrecompile.Caches.cs" Link="LauncherPrecompile.Caches.cs" />

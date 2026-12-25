@@ -11,6 +11,37 @@ namespace LauncherVI;
 
 public sealed partial class AiChatDrawerPane
 {
+    private bool _dataMigrationPendingRestart;
+    private Button? _restartLauncherButton;
+
+    private void AttachDataMigrationRestartIfPending(Panel actionStack)
+    {
+        if (!_dataMigrationPendingRestart) return;
+        if (_restartLauncherButton is { Parent: Panel oldParent })
+            oldParent.Children.Remove(_restartLauncherButton);
+        string label = T("aiRestartNow", "立即重启启动器");
+        var button = new Button
+        {
+            Content = new TextBlock { Text = label, FontSize = 12.5, TextWrapping = TextWrapping.Wrap },
+            MinHeight = 30, HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 6, 0, 0), Padding = new Thickness(10, 4, 10, 4),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Resources["AiAccentBrush"],
+            Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["AiAccentTextBrush"],
+            CornerRadius = ComposerBar.CornerRadius,
+            BorderThickness = new Thickness(0)
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(button, "AiRestartLauncherButton");
+        button.Click += (_, _) =>
+        {
+            SoundRequested?.Invoke(this, "selected");
+            RestartLauncherRequested?.Invoke(this, EventArgs.Empty);
+        };
+        _restartLauncherButton = button;
+        actionStack.Children.Add(button);
+        AnimateMessageEntry(button);
+    }
+
     private Task<(bool Ok, string ResultJson, string Summary)> RequestDataMigrationAsync(JsonObject args, CancellationToken ct)
     {
         var result = new TaskCompletionSource<(bool, string, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -70,7 +101,9 @@ public sealed partial class AiChatDrawerPane
                         MaxHeight = 320, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                         Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }
                     },
-                    PrimaryButtonText = T("aiFileOnce", "仅允许本次"),
+                    PrimaryButtonText = rollback
+                        ? T("aiDataUndoConfirm", "切回并重启")
+                        : T("aiDataMoveConfirm", "迁移并重启"),
                     CloseButtonText = T("cancel", "取消"), DefaultButton = ContentDialogButton.Close
                 };
                 _fileApprovalDialog = dialog;
@@ -104,6 +137,8 @@ public sealed partial class AiChatDrawerPane
                     partialCopyPossible = !rollback;
                     AiDataMigration.Execute(plan, McpLauncherFilePolicy.Load(), Current, Switch, ct);
                 }, ct);
+                _dataMigrationPendingRestart = true;
+                ShowErrorInfoBar("data_restart", T("aiDataSwitched", "请立即手动重启以切换数据目录。重启前的更改仍写入当前目录。"), null);
                 result.TrySetResult((true, JsonSerializer.Serialize(new
                 {
                     ok = true, status = rollback ? "rollback_on_restart" : "copied_switch_on_restart", files = plan.Files, bytes = plan.Bytes,

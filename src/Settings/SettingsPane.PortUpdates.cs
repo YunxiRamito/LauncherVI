@@ -72,7 +72,6 @@ public sealed partial class SettingsPane
 
         int count = result?.Updates.Count ?? 0;
         _repositoryUpdateCount = count;
-        RefreshUpdateFilters();
         PortUpdateAllButton.Visibility = count > 1 && !working ? Visibility.Visible : Visibility.Collapsed;
         PortUpdateAllButton.IsEnabled = count > 0 && !working;
 
@@ -83,7 +82,7 @@ public sealed partial class SettingsPane
         PortUpdateSummaryText.Text = summary;
 
         PortUpdatesPanel.Children.Clear();
-        PortUpdateEmptyText.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PortUpdateEmptyText.Visibility = count == 0 && (!working || summary.Length == 0) ? Visibility.Visible : Visibility.Collapsed;
         if (count == 0)
         {
             PortUpdateEmptyText.Text = working
@@ -91,11 +90,13 @@ public sealed partial class SettingsPane
                 : result is null
                     ? _text("portUpdateNeverChecked")
                     : result.EmptySummary(_text);
-            return;
         }
-
-        foreach (var update in result!.Updates)
-            PortUpdatesPanel.Children.Add(BuildPortUpdateRow(update, working));
+        else
+        {
+            foreach (var update in result!.Updates)
+                PortUpdatesPanel.Children.Add(BuildPortUpdateRow(update, working));
+        }
+        RefreshUpdateFilters();
     }
 
     /// <summary>Show live progress while a silent update pass is redeploying ports.</summary>
@@ -265,8 +266,20 @@ public sealed partial class SettingsPane
         PortAutoApplyLabel.Text = _text("portAutoApply");
         PortIntervalLabel.Text = _text("portCheckInterval");
         PortConcurrencyLabel.Text = _text("portUpdateConcurrency");
-        PortUpdateListLabel.Text = _text("updatesContentTitle");
-        PortCheckNowText.Text = _text("portCheckNow");
+        AutomationProperties.SetName(ContentFilters, _text("updatesContentTitle"));
+        UpdatePortOptionsLabel();
+        string checkContentLabel = _text("portCheckContentScope");
+        if (string.Equals(checkContentLabel, "portCheckContentScope", StringComparison.Ordinal))
+        {
+            checkContentLabel = (_launcherText?.Language ?? "zh-CN") switch
+            {
+                "zh-Hant" => "檢查倉庫與工坊",
+                "en" => "Check repos & workshop",
+                "ja" => "リポジトリ・工坊を確認",
+                _ => "检查仓库与工坊",
+            };
+        }
+        PortCheckNowText.Text = checkContentLabel;
         PortUpdateAllText.Text = _text("portUpdateAll");
         for (int i = 0; i < PortIntervalComboBox.Items.Count; i++)
         {
@@ -286,7 +299,8 @@ public sealed partial class SettingsPane
         AutomationProperties.SetName(PortAutoApplyToggle, _text("portAutoApply"));
         AutomationProperties.SetName(PortIntervalComboBox, _text("portCheckInterval"));
         AutomationProperties.SetName(PortConcurrencyComboBox, _text("portUpdateConcurrency"));
-        AutomationProperties.SetName(PortCheckNowButton, _text("portCheckNow"));
+        AutomationProperties.SetName(PortCheckNowButton, checkContentLabel);
+        ToolTipService.SetToolTip(PortCheckNowButton, _text("updatesCheckHint"));
         AutomationProperties.SetName(PortUpdateAllButton, _text("portUpdateAll"));
     }
 
@@ -320,8 +334,13 @@ public sealed partial class SettingsPane
         PortMaxConcurrencyChanged?.Invoke(count);
     }
 
-    private void PortCheckNowButton_Click(object sender, RoutedEventArgs args) =>
+    private void PortCheckNowButton_Click(object sender, RoutedEventArgs args)
+    {
+        _operationMessage = "";
+        _workshopFailure = "";
+        RenderUpdateCenter();
         PortUpdateCheckRequested?.Invoke(this, EventArgs.Empty);
+    }
 
     private void PortUpdateAllButton_Click(object sender, RoutedEventArgs args) =>
         PortUpdateApplyAllRequested?.Invoke(this, EventArgs.Empty);

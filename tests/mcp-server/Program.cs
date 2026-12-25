@@ -5,6 +5,76 @@ using System.Text.Json.Nodes;
 using LauncherVI;
 using LauncherVI.Mcp;
 
+if (args is ["--game-assets-only"])
+{
+    string root = Directory.CreateTempSubdirectory("launcher-game-probe-").FullName;
+    const string exe = LauncherVI.Engine.LauncherGameAssets.ScarlettExecutable;
+    var archives = LauncherVI.Engine.LauncherGameAssets.Archives;
+    var dlls = LauncherVI.Engine.LauncherGameAssets.TitleDlls;
+    int checks = 0;
+    var protection = McpLauncherFilePolicy.ProtectedPaths();
+    void Expect(bool ok, string reason)
+    {
+        if (!ok) throw new InvalidOperationException(reason);
+        checks++;
+    }
+    JsonObject Probe(string folder, string expected, string executable = "", bool? required = true, bool disabled = false)
+    {
+        var result = McpGameAssets.Inspect(folder, executable, required, disabled,
+            path => protection.Blocks(path) || McpLauncherFilePolicy.IsBroadRoot(path), default);
+        Expect(result["state"]?.ToString() == expected, $"Expected {expected}, received {result["state"]}");
+        string encoded = result.ToJsonString();
+        Expect(!encoded.Contains("launcher-game-probe-") && !encoded.Contains("PRIVATE") && !encoded.Contains('\\'),
+            "Only fixed asset names may be emitted");
+        return result;
+    }
+    void Touch(string parent, string name) => File.WriteAllText(Path.Combine(parent, name), "PRIVATE");
+    try
+    {
+        Probe("", "unset");
+        Probe(Path.Combine(root, "gone"), "invalid_directory");
+        Probe(@"\\server\share", "invalid_directory");
+        Probe(Path.GetPathRoot(root)!, "invalid_directory");
+        Probe(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "blocked");
+        Probe(Path.Combine(root, ".ssh", "game"), "blocked");
+        Probe(root, "not_applicable", required: false);
+        Probe(root, "custom_layout", "PRIVATE.exe");
+        Probe(root, "check_disabled", disabled: true);
+        Probe(root, "executable_missing");
+        Touch(root, exe);
+        var empty = Probe(root, "archives_empty");
+        Expect(empty["missingArchives"]!.AsArray().Count == 12 && empty["missingTitleDlls"]!.AsArray().Count == 4,
+            "The full manifest is checked");
+        string nested = Directory.CreateDirectory(Path.Combine(root, "PRIVATE", "two")).FullName;
+        foreach (string asset in archives) Touch(nested, asset);
+        Probe(root, "archives_nested");
+        string blockedChild = Directory.CreateDirectory(Path.Combine(root, ".git")).FullName;
+        Expect(Probe(root, "archives_empty")["scanIncomplete"]?.GetValue<bool>() == true,
+            "An excluded subtree prevents a unique recommendation even with one observed match");
+        Directory.Delete(blockedChild);
+        Touch(root, archives[0]);
+        Expect(Probe(root, "archives_partial")["missingArchives"]!.AsArray().Count == 11, "Partial set");
+        foreach (string asset in archives) Touch(root, asset);
+        Probe(root, "dll_missing");
+        foreach (string dll in dlls) Touch(root, dll);
+        Expect(Probe(root, "present", required: null)["requiredByContract"] is null, "Do not invent a contract requirement");
+        File.Delete(Path.Combine(root, exe));
+        Touch(nested, exe);
+        Expect(Probe(root, "nested")["missingTitleDlls"]!.AsArray().Count == 4, "DLLs are checked beside the nested executable");
+        Touch(Directory.CreateDirectory(Path.Combine(root, "other")).FullName, exe);
+        Probe(root, "ambiguous");
+        try
+        {
+            McpGameAssets.Inspect(root, "", true, false, _ => false, new CancellationToken(true));
+            Expect(false, "Expected cancellation");
+        }
+        catch (OperationCanceledException) { checks++; }
+        Console.WriteLine($"Game assets: {checks} checks passed.");
+        return 0;
+    }
+    finally { Directory.Delete(root, recursive: true); }
+}
+
 if (args is ["--hardware-only"])
 {
     await LocalHardwareChecks.RunAsync((ok, description) =>
@@ -614,4 +684,14 @@ finally
     catch
     {
     }
+}
+
+// The probe only uses the pinned policy. Loading real launcher settings is forbidden here.
+namespace LauncherVI.Engine
+{
+    internal static class LauncherPaths
+    {
+        internal static string DefaultDataDir => throw new InvalidOperationException("Unexpected settings access");
+    }
+    internal static class LauncherScan { internal const string GameExeName = LauncherGameAssets.ScarlettExecutable; }
 }

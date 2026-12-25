@@ -93,7 +93,8 @@ public sealed partial class WorkshopPane
             PluginUpdateSource(latest, ReadUpdateInventory())?.Version == update.InstalledVersion;
     }
 
-    internal async Task<(bool Ok, string Message)> ApplyPluginUpdateAsync(WorkshopPluginUpdate update, XamlRoot root)
+    internal async Task<(bool Ok, string Message)> ApplyPluginUpdateAsync(WorkshopPluginUpdate update, XamlRoot root,
+        Action<double>? reportProgress = null)
     {
         var item = update.Item;
         string changed = T("workshopModUpdateChanged", "安装状态已改变，请重新检查更新。");
@@ -119,7 +120,7 @@ public sealed partial class WorkshopPane
                 !Enumerable.SequenceEqual(installed ?? [], PluginsPane.InstalledCapabilities(item.Id) ?? [],
                     StringComparer.OrdinalIgnoreCase))
                 return (false, changed);
-            return await InstallItemAsync(item);
+            return await InstallItemAsync(item, reportProgress);
         }
         catch (OperationCanceledException) { return (false, T("consoleStateCancelled", "已取消")); }
         catch (Exception error)

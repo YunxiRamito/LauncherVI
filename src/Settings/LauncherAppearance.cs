@@ -36,16 +36,15 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
     internal static readonly string[] DefaultPinnedSettingsPages = ["general", "account", "personalization", "widgets", "connection", "updates", "about"];
 
     /// <summary>
-    /// Canonical order of the first-level settings pages: basics / game / deploy / look.
+    /// Canonical order of the first-level settings pages: basics / game / launcher.
     /// The category menu, the rail list, the rail page check boxes and the keyboard order
     /// all read this one list so a reorder never drifts between them.
-    /// 「repositorySection」已移除（仓库选择回到主页）；「updates」保留，排在「关于」上方。
     /// </summary>
     internal static readonly string[] SettingsRailPageOrder =
     [
-        "general", "account", "personalization", "widgets", "connection",
-        "gameDirectory", "launchParams", "savesSection", "precompile", "modsSection",
-        "updates", "workshopSection", "about",
+        "general", "notifications", "account", "personalization", "widgets", "connection",
+        "gameDirectory", "launchParams", "savesSection", "repositorySection", "precompile", "modsSection",
+        "updates", "workshopSection", "pluginsSection", "aiIntegration", "about",
     ];
     internal static LauncherAppearanceSettings Defaults { get; } = new(AppearanceTheme.Dark,
         OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? AppearanceWindowStyle.Windows11 : AppearanceWindowStyle.Windows10,
@@ -156,7 +155,7 @@ internal static class LauncherAppearanceFile
     }
 
     private static string ReadPath() => LauncherSettingsPaths.ForRead("appearance.json",
-        Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR"), FilePath);
+        Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR"), FilePath, CanRead);
 
     internal static bool Save(LauncherAppearanceSettings settings)
     {
@@ -164,7 +163,7 @@ internal static class LauncherAppearanceFile
         try
         {
             string path = LauncherSettingsPaths.ForWrite("appearance.json",
-                Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR"), FilePath);
+                Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR"), FilePath, CanRead);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
             using (var file = new FileStream(temporaryPath, FileMode.CreateNew))
@@ -185,6 +184,12 @@ internal static class LauncherAppearanceFile
                 catch (Exception error) when (IsPathError(error)) { }
             }
         }
+    }
+
+    private static bool CanRead(string path)
+    {
+        using var file = File.OpenRead(path);
+        return file.Length <= 4096 && JsonSerializer.Deserialize<StoredAppearance>(file, Json) is not null;
     }
 
     internal static string FilePath()

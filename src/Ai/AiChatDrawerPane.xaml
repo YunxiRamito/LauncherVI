@@ -211,17 +211,21 @@
 
                 <!-- Inline Status / Quota / Auth / Ban InfoBar -->
                 <StackPanel x:Name="ChatAlerts" Grid.Row="1" Spacing="6" Margin="12,0">
-                    <Grid x:Name="ModerationStrip" Visibility="Collapsed" Margin="0,8,0,0" Padding="10,3,4,3"
-                          ColumnSpacing="8" Background="{StaticResource AiCardBrush}" CornerRadius="8"
+                    <Grid x:Name="ModerationStrip" Visibility="Collapsed" Margin="0,8,0,0" Padding="10,5,6,5"
+                          ColumnSpacing="8" RowSpacing="6" Background="{StaticResource AiCardBrush}" CornerRadius="8"
                           BorderBrush="{StaticResource AiLineBrush}" BorderThickness="1">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <FontIcon x:Name="ModerationWarningIcon" Glyph="&#xE7BA;" FontSize="14"
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <FontIcon x:Name="ModerationWarningIcon" Glyph="&#xE7BA;" FontSize="14" VerticalAlignment="Center"
                                   Foreground="{ThemeResource SystemFillColorCautionBrush}" />
-                        <FontIcon x:Name="ModerationLockIcon" Glyph="&#xE72E;" FontSize="14"
+                        <FontIcon x:Name="ModerationLockIcon" Glyph="&#xE72E;" FontSize="14" VerticalAlignment="Center"
                                   Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
                         <TextBlock x:Name="ModerationText" Grid.Column="1" FontSize="12.5" TextWrapping="Wrap"
                                    VerticalAlignment="Center" Foreground="{StaticResource AiTextBrush}"
@@ -231,6 +235,18 @@
                                 AutomationProperties.AutomationId="AiDrawerModerationCloseButton">
                             <FontIcon Glyph="&#xE8BB;" FontSize="11" />
                         </Button>
+                        <local:LauncherRankBadgeWrapPanel x:Name="ModerationActionsRow" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
+                                                          Visibility="Collapsed">
+                            <Button x:Name="ModerationConnectionButton" Padding="9,4" MinHeight="26" FontSize="11.5"
+                                    Background="{StaticResource AiAccentSoftBrush}" Foreground="{StaticResource AiOnAccentSoftBrush}"
+                                    BorderThickness="0" Click="ModerationConnectionButton_Click"
+                                    AutomationProperties.AutomationId="AiDrawerConnectionSettingsButton" />
+                            <Button x:Name="ModerationSwitchCustomButton" Padding="9,4" MinHeight="26" FontSize="11.5"
+                                    Background="Transparent" Foreground="{StaticResource AiTextBrush}"
+                                    BorderBrush="{StaticResource AiLineBrush}" BorderThickness="1"
+                                    Click="ModerationSwitchCustomButton_Click"
+                                    AutomationProperties.AutomationId="AiDrawerSwitchCustomButton" />
+                        </local:LauncherRankBadgeWrapPanel>
                     </Grid>
                     <InfoBar x:Name="InlineStatusInfoBar" AutomationProperties.LiveSetting="Polite" IsOpen="False" IsClosable="True" Severity="Warning">
                         <InfoBar.ActionButton>
@@ -249,7 +265,8 @@
                 </StackPanel>
 
                 <!-- Body: Empty State or Scrollable Chat Feed -->
-                <ScrollViewer x:Name="ChatScrollViewer" Grid.Row="2"
+                <Grid Grid.Row="2">
+                <ScrollViewer x:Name="ChatScrollViewer"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               IsTabStop="False" Padding="13,12,13,10">
                     <Grid>
@@ -324,6 +341,20 @@
                         </StackPanel>
                     </Grid>
                 </ScrollViewer>
+                <Button x:Name="ScrollToBottomButton" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                        Margin="0,0,0,10" Padding="12,5" MinHeight="30" CornerRadius="16"
+                        Background="{StaticResource AiCardBrush}" Foreground="{StaticResource AiTextBrush}"
+                        BorderBrush="{StaticResource AiLineBrush}" BorderThickness="1"
+                        Visibility="Collapsed" Opacity="0" IsHitTestVisible="False"
+                        Click="ScrollToBottomButton_Click"
+                        AutomationProperties.AutomationId="AiScrollToBottomButton">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <FontIcon Glyph="&#xE74B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11"
+                                  Foreground="{StaticResource AiAccentStrongBrush}" />
+                        <TextBlock x:Name="ScrollToBottomText" FontSize="12" FontWeight="SemiBold" Text="回到底部" />
+                    </StackPanel>
+                </Button>
+                </Grid>
 
                 <!-- Footer: Multi-line Input + Send/Stop -->
                 <StackPanel x:Name="ChatFooter" Grid.Row="3" Spacing="5">
@@ -374,7 +405,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <StackPanel Orientation="Horizontal" Spacing="6">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Bottom">
                                 <Button x:Name="AttachButton" Background="Transparent" BorderThickness="0" Foreground="{StaticResource AiOnAccentSoftBrush}" Width="38" Height="38" Padding="0"
                                         Click="AttachButton_Click" AutomationProperties.AutomationId="AiDrawerAttachButton">
                                     <FontIcon Glyph="&#xE723;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" />
@@ -385,14 +416,14 @@
                                     <FontIcon Glyph="&#xE8D2;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
                                 </Button>
                             </StackPanel>
-                            <TextBox x:Name="InputBox" Grid.Column="1" Height="38" Padding="4,7,4,7" Background="Transparent" BorderThickness="0" FontSize="13"
+                            <TextBox x:Name="InputBox" Grid.Column="1" MinHeight="38" MaxHeight="140" Padding="4,7,4,7" Background="Transparent" BorderThickness="0" FontSize="13"
                                      AcceptsReturn="True" TextWrapping="Wrap" ScrollViewer.VerticalScrollBarVisibility="Auto"
                                      PreviewKeyDown="InputBox_PreviewKeyDown"
                                      AutomationProperties.AutomationId="AiDrawerInputBox" />
                             <TextBlock x:Name="InputHint" Grid.Column="1" Margin="5,0,8,0" VerticalAlignment="Center"
                                        IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"
                                        Foreground="{StaticResource AiMutedBrush}" FontSize="13" TextTrimming="CharacterEllipsis" />
-                            <Button x:Name="SendOrStopButton" Grid.Column="2" Width="38" Height="38" Padding="0"
+                            <Button x:Name="SendOrStopButton" Grid.Column="2" Width="38" Height="38" Padding="0" VerticalAlignment="Bottom"
                                     Background="{StaticResource AiAccentBrush}"
                                     Foreground="{StaticResource AiAccentTextBrush}"
                                     BorderThickness="0" Click="SendOrStopButton_Click"

@@ -9,7 +9,11 @@ namespace LauncherVI
 }
 namespace LauncherVI.Engine
 {
-    internal static class LauncherPaths { internal static string DataDir => throw new InvalidOperationException("Use an isolated settings path."); }
+    internal static class LauncherPaths
+    {
+        internal static string? TestDataDir { get; set; }
+        internal static string DataDir => TestDataDir ?? throw new InvalidOperationException("Use an isolated settings path.");
+    }
     internal sealed record AiCheckUi(string Language = "en", string SelectedRepo = "test/repo", string SelectedVersion = "test");
     internal sealed record AiCheckSettings { internal AiCheckUi Ui { get; } = new(); }
     internal static class LauncherSettingsStore { internal static AiCheckSettings Reload() => new(); }
@@ -21,6 +25,8 @@ namespace LauncherVI.Mcp
     internal sealed record McpToolResult(JsonObject Payload, bool IsError = false);
     internal static class McpToolExecutor
     {
+        internal static JsonObject CrashEvidence(JsonObject args, CancellationToken cancellation) =>
+            throw new InvalidOperationException("Unexpected real crash diagnostics in an AI snapshot test.");
         internal static Func<JsonObject, McpToolResult>? ImportSaveTest { get; set; }
         internal static Func<JsonObject, McpToolResult>? ScanSaveTest { get; set; }
         internal static Func<McpToolResult>? SaveInventoryTest { get; set; }

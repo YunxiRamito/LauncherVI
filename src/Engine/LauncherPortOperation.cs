@@ -1,23 +1,54 @@
 namespace LauncherVI.Engine;
 
 /// <summary>
-/// Only one launch or port mutation may own the shared installation at a time.
+/// Launches and other port mutations are exclusive. Update batches can share the
+/// installation with other update batches, using per-repository locks for writes.
 /// Never queue a stale UI request or transfer ownership on cancellation or timeout.
 /// </summary>
 internal sealed class LauncherPortOperation
 {
-    private Lease? _current;
+    private readonly object _gate = new();
+    private bool _exclusive;
+    private int _updates;
 
-    internal bool IsBusy => Volatile.Read(ref _current) != null;
+    internal bool IsBusy
+    {
+        get { lock (_gate) return _exclusive || _updates != 0; }
+    }
 
     internal IDisposable? TryEnter()
     {
-        var lease = new Lease(this);
-        return Interlocked.CompareExchange(ref _current, lease, null) is null ? lease : null;
+        lock (_gate)
+        {
+            if (_exclusive || _updates != 0) return null;
+            _exclusive = true;
+            return new Lease(this, update: false);
+        }
     }
 
-    private sealed class Lease(LauncherPortOperation owner) : IDisposable
+    internal IDisposable? TryEnterUpdate()
     {
-        public void Dispose() => Interlocked.CompareExchange(ref owner._current, null, this);
+        lock (_gate)
+        {
+            if (_exclusive) return null;
+            _updates++;
+            return new Lease(this, update: true);
+        }
+    }
+
+    private sealed class Lease(LauncherPortOperation owner, bool update) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            lock (owner._gate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                if (update) owner._updates--;
+                else owner._exclusive = false;
+            }
+        }
     }
 }

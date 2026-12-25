@@ -11,12 +11,18 @@ public sealed partial class SettingsPane
     /// 设置页原样转交「更新」面板。面板自己决定文案、进度、日志预览与按钮可用性，
     /// 这里不再另存一份状态，避免两处各说一套。
     /// </summary>
+    private DateTimeOffset? _lastLauncherCheckAt;
+
     internal void SetUpdateSnapshot(UpdateUiSnapshot snapshot, Func<string, string> text)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(text);
 
+        if (snapshot.Activity is UpdateUiActivity.UpToDate or UpdateUiActivity.Available or UpdateUiActivity.ReadyToInstall or UpdateUiActivity.Failed)
+            _lastLauncherCheckAt = DateTimeOffset.Now;
         UpdateControl.SetState(snapshot);
+        if (_contentFilters.Count > 0)
+            RefreshUpdateFilters();
     }
 
     private Control[] UpdateFocusStops()
@@ -34,8 +40,9 @@ public sealed partial class SettingsPane
             }
         }
 
-        var stops = new List<Control>(UpdateControl.FocusStops()) { PortCheckNowButton };
+        var stops = new List<Control>(UpdateControl.FocusStops());
         stops.AddRange(_contentFilters);
+        stops.Add(PortCheckNowButton);
         if (RepositorySection.Visibility == Visibility.Visible)
         {
             stops.Add(PortUpdateAllButton);
@@ -43,7 +50,9 @@ public sealed partial class SettingsPane
         }
         stops.AddRange(Actions(PluginSection));
         stops.AddRange(Actions(ModSection));
-        stops.AddRange([PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox]);
+        stops.Add(PortOptionsButton);
+        if (PortUpdateOptionsCard.Visibility == Visibility.Visible)
+            stops.AddRange([PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox]);
         return stops.Where(c => c.IsEnabled && c.Visibility == Visibility.Visible).ToArray();
     }
 

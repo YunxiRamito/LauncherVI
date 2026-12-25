@@ -305,6 +305,15 @@
                                         <TextBlock x:Name="ProfilePinCount" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
+                                <Button x:Name="ProfileRecommendButton" Padding="8,5" Background="Transparent" BorderThickness="0"
+                                        Style="{StaticResource PaneSecondaryButtonStyle}" Click="ProfileRecommend_Click"
+                                        AutomationProperties.AutomationId="PortProfileRecommendButton">
+                                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE734;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                  FontSize="12" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="ProfileRecommendText" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
                                 <Button x:Name="ProfileReloadButton" Padding="8,5" Background="Transparent" BorderThickness="0" Style="{StaticResource PaneSecondaryButtonStyle}"
                                         Click="ProfileReload_Click"
                                         AutomationProperties.AutomationId="PortProfileReloadButton">

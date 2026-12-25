@@ -38,6 +38,7 @@
     <Compile Include="AiToolProjectionChecks.cs" />
     <Compile Include="../../src/Ai/AiToolProjection.cs" Link="AiToolProjection.cs" />
     <Compile Include="AiHarnessTestDoubles.cs" />
+    <Compile Include="../../src/Mcp/McpDiagnosticLog.cs" Link="McpDiagnosticLog.cs" />
     <Compile Include="../../src/Mcp/McpFileSession.cs" Link="McpFileSession.cs" />
     <Compile Include="../../src/Ai/AiOfficialMemes.cs" Link="AiOfficialMemes.cs" />
     <Compile Include="../../src/Ai/AiComposerAttachments.cs" Link="AiComposerAttachments.cs" />

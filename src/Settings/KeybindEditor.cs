@@ -282,10 +282,25 @@ internal sealed class KeybindEditor
         _sound("selected");
         UpdateRow(row);
         var prompt = Label(Format("keybindsCapturePromptFormat", row.Action.Label(_locale)), "Text", 12);
+        string rulesKey = "keybindsCaptureRulesHint";
+        string rulesText = _text(rulesKey);
+        if (string.Equals(rulesText, rulesKey, StringComparison.Ordinal))
+        {
+            rulesText = _locale switch
+            {
+                "zh-Hant" => "按 Backspace 清空目前槽位 · Esc 取消 · 滑鼠按鍵與滾輪須在此框內觸發 · 暫不支援手把按鍵",
+                "en" => "Press Backspace to clear · Esc to cancel · Click mouse or scroll inside this box · Gamepad buttons are not supported yet",
+                "ja" => "Backspace でクリア · Esc でキャンセル · マウス操作はこの枠内で入力 · コントローラーは未対応",
+                _ => "按 Backspace 清空当前槽位 · Esc 取消 · 鼠标按键与滚轮需在此框内触发 · 暂不支持手柄按键",
+            };
+        }
+        var padContent = new StackPanel { Spacing = 4 };
+        padContent.Children.Add(prompt);
+        padContent.Children.Add(Label(rulesText, "Muted", 11));
         var pad = new Border
         {
             Background = Color("Surface"), BorderBrush = Color("Accent"), BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6), Padding = new Thickness(9), Child = prompt,
+            CornerRadius = new CornerRadius(6), Padding = new Thickness(9), Child = padContent,
         };
         AutomationProperties.SetAutomationId(pad, $"KeybindCapturePad_{row.Action.Key}");
         pad.PointerPressed += (_, args) =>

@@ -126,6 +126,12 @@ public sealed partial class ModsPane
         if (await LauncherDialog.ShowSerializedAsync(dialog, "mods") != ContentDialogResult.Primary)
             return;
 
+        using var operation = LauncherRuntime.PortOperation.TryEnter();
+        if (operation is null)
+        {
+            StatusText.Text = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
+            return;
+        }
         var result = await LauncherModRollback.RollbackAsync(mod);
         if (result.Ok)
         {
@@ -133,7 +139,7 @@ public sealed partial class ModsPane
                 T("modsRollbackSuccess", "已回滚到 {0}，并跳过版本 {1}。"),
                 result.RestoredVersion ?? snapshot.PreviousVersion,
                 result.SkippedVersion ?? skipped);
-            RefreshView(resetScope: false);
+            Refresh();
             ModsChanged?.Invoke(this, EventArgs.Empty);
         }
         else
@@ -325,10 +331,12 @@ public sealed partial class ModsPane
         var warning = LauncherDialog.Text("", theme);
         warning.Visibility = Visibility.Collapsed;
         AutomationProperties.SetAutomationId(warning, "ModMenuWarning");
+        Action? clearConfirmStates = null;
         void Navigate(StackPanel destination, Control? focus = null)
         {
             if (_menuPickingPath || destination == activePage) return;
             _cancelMenuRecording?.Invoke();
+            clearConfirmStates?.Invoke();
             warning.Visibility = Visibility.Collapsed;
             var previous = activePage;
             activePage = destination;
@@ -343,9 +351,16 @@ public sealed partial class ModsPane
         }
         panel.Children.Add(LauncherDialog.Text(T("modsMenuShared", "此 Mod 的所有仓库和版本共用以下设置。"), theme));
         if (menu.HasBindings)
-            panel.Children.Add(LauncherDialog.Text(menu.MissingConfig
+        {
+            string bindingNote = !menu.HasWritableTargets
                 ? T("modsConfigMissing", "部分配置尚未生成。请在相关仓库启动一次游戏，退出后重新打开菜单。")
-                : T("modsConfigApply", "保存时将同步修改各安装目录中的对应配置。请先退出游戏。"), theme));
+                : menu.MissingConfig && menu.MissingConfigBuilds.Count > 0
+                    ? string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                        T("modsConfigPartialMissing", "以下仓库尚未生成配置，本次保存将跳过它们（请先启动一次游戏生成配置）：{0}"),
+                        string.Join(" / ", menu.MissingConfigBuilds))
+                    : T("modsConfigApply", "保存时将同步修改各安装目录中的对应配置。请先退出游戏。");
+            panel.Children.Add(LauncherDialog.Text(bindingNote, theme));
+        }
         var readers = new Dictionary<string, Func<JsonElement>>();
         var inputs = new Dictionary<string, (Control Control, StackPanel Page, Expander? Group, string Label)>();
         var resets = new Dictionary<string, Action>();
@@ -359,6 +374,7 @@ public sealed partial class ModsPane
         void RefreshConditions()
         {
             if (!ready) return;
+            clearConfirmStates?.Invoke();
             warning.Visibility = Visibility.Collapsed;
             hidden.Clear();
             void Apply(ModMenu.Field field, bool parentVisible)
@@ -522,7 +538,16 @@ public sealed partial class ModsPane
                     control = expander;
                     break;
                 case "number":
-                    var format = new DecimalFormatter { IntegerDigits = 1, FractionDigits = 0, IsGrouped = false };
+                    int fractionDigits = StepFractionDigits(field.Step);
+                    var format = new DecimalFormatter { IntegerDigits = 1, FractionDigits = fractionDigits, IsGrouped = false };
+                    if (fractionDigits > 0)
+                    {
+                        format.NumberRounder = new IncrementNumberRounder
+                        {
+                            Increment = Math.Pow(10, -fractionDigits),
+                            RoundingAlgorithm = RoundingAlgorithm.RoundHalfUp,
+                        };
+                    }
                     var number = new NumberBox
                     {
                         Header = Header(label), NumberFormatter = format, Minimum = field.Min, Maximum = field.Max,
@@ -611,6 +636,7 @@ public sealed partial class ModsPane
             {
                 if (_menuPickingPath) return;
                 _cancelMenuRecording?.Invoke();
+                clearConfirmStates?.Invoke();
                 resets[field.Key]();
                 warning.Visibility = Visibility.Collapsed;
                 SoundRequested?.Invoke(this, "selected");
@@ -626,6 +652,25 @@ public sealed partial class ModsPane
         panel.Children.Add(BuildFields(menu.Fields, panel));
         ready = true;
         RefreshConditions();
+        var initialValues = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var field in menu.Inputs)
+        {
+            var initial = readers[field.Key]();
+            initialValues[field.Key] = initial.ValueKind == JsonValueKind.Undefined ? "" : initial.GetRawText();
+        }
+        bool HasUnsavedChanges()
+        {
+            foreach (var field in menu.Inputs)
+            {
+                var current = readers[field.Key]();
+                string raw = current.ValueKind == JsonValueKind.Undefined ? "" : current.GetRawText();
+                if (hidden.Contains(field.Key) && !field.Accepts(current))
+                    continue;
+                if (raw != initialValues[field.Key])
+                    return true;
+            }
+            return false;
+        }
         LauncherCornerStyle.Sweep(pages, _rounded);
         var scroll = LauncherDialog.Scroll(pages, 380);
         scroll.Padding = new Thickness(0, 0, 12, 0);
@@ -634,7 +679,7 @@ public sealed partial class ModsPane
             primaryButtonText: T("modsMenuSave", "保存"), secondaryButtonText: T("modsMenuDefaults", "恢复默认"),
             closeButtonText: T("cancel", "取消"), defaultButton: ContentDialogButton.Close);
         AutomationProperties.SetAutomationId(dialog, "ModSettingsDialog");
-        dialog.IsPrimaryButtonEnabled = !menu.MissingConfig;
+        dialog.IsPrimaryButtonEnabled = menu.HasWritableTargets;
         dialog.Resources["ContentDialogMaxWidth"] = 600d;
         // The intrinsic width of a short label can otherwise keep a two-column page
         // below the breakpoint even when the launcher window is maximized.
@@ -654,10 +699,23 @@ public sealed partial class ModsPane
         body.Children.Add(reviewScroll);
         ModMenu.Field? pending = null;
         Button? origin = null;
+        bool confirmReset = false;
+        bool confirmDiscard = false;
         var heading = (TextBlock)dialog.Title;
+        void ClearConfirmStates()
+        {
+            confirmReset = false;
+            confirmDiscard = false;
+            if (pending == null)
+                dialog.SecondaryButtonText = T("modsMenuDefaults", "恢复默认");
+            warning.Visibility = Visibility.Collapsed;
+        }
+        clearConfirmStates = ClearConfirmStates;
         void EndReview()
         {
             pending = null;
+            confirmReset = false;
+            confirmDiscard = false;
             reviewScroll.Visibility = Visibility.Collapsed;
             scroll.Visibility = Visibility.Visible;
             heading.Text = title;
@@ -737,13 +795,36 @@ public sealed partial class ModsPane
                 e.Cancel = true;
                 cancel();
             }
+            else if (e.Result == ContentDialogResult.None && confirmReset)
+            {
+                e.Cancel = true;
+                ClearConfirmStates();
+            }
+            else if (e.Result == ContentDialogResult.None && HasUnsavedChanges() && !confirmDiscard)
+            {
+                e.Cancel = true;
+                confirmDiscard = true;
+                warning.Text = T("modsMenuDiscardConfirm", "有未保存的更改，再次点击取消或按 Esc 将放弃修改。");
+                warning.Visibility = Visibility.Visible;
+            }
         };
         dialog.SecondaryButtonClick += (_, e) =>
         {
             e.Cancel = true;
             if (_menuPickingPath || pending != null) return;
-            warning.Visibility = Visibility.Collapsed;
+            if (!confirmReset)
+            {
+                confirmReset = true;
+                confirmDiscard = false;
+                dialog.SecondaryButtonText = T("modsMenuResetConfirmAction", "确认重置");
+                warning.Text = T("modsMenuResetConfirmHint", "将重置全部分页（含子菜单与隐藏项）为默认值，再次点击「确认重置」执行，或按取消放弃重置。");
+                warning.Visibility = Visibility.Visible;
+                return;
+            }
+            ClearConfirmStates();
             foreach (var reset in resets.Values) reset();
+            RefreshConditions();
+            SoundRequested?.Invoke(this, "selected");
         };
         dialog.PrimaryButtonClick += (sender, e) =>
         {
@@ -755,6 +836,7 @@ public sealed partial class ModsPane
                 _ = RunScriptAsync(script);
                 return;
             }
+            ClearConfirmStates();
             _cancelMenuRecording?.Invoke();
             var edited = new Dictionary<string, JsonElement>();
             foreach (var field in menu.Inputs)
@@ -795,12 +877,24 @@ public sealed partial class ModsPane
         try
         {
             if (await LauncherDialog.ShowSerializedAsync(dialog, "mods") == ContentDialogResult.Primary)
-                StatusText.Text = T("modsMenuSaved", "已保存此 Mod 的共享设置。");
+                StatusText.Text = menu.MissingConfig && menu.MissingConfigBuilds.Count > 0
+                    ? string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                        T("modsMenuSavedPartial", "已保存就绪仓库的设置；以下仓库需先启动一次游戏生成配置：{0}"),
+                        string.Join(" / ", menu.MissingConfigBuilds))
+                    : T("modsMenuSaved", "已保存此 Mod 的共享设置。");
         }
         finally
         {
             _cancelMenuRecording?.Invoke();
             _menuImages.Remove(menu);
         }
+    }
+
+    private static int StepFractionDigits(double step)
+    {
+        if (!double.IsFinite(step) || step <= 0) return 0;
+        string text = Math.Round(step, 6).ToString("0.######", System.Globalization.CultureInfo.InvariantCulture);
+        int dot = text.IndexOf('.');
+        return dot < 0 ? 0 : text.Length - dot - 1;
     }
 }

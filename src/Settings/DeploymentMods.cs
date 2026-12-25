@@ -132,24 +132,25 @@ internal sealed class DeploymentMods
         var coordinator = LauncherRuntime.UpdateCoordinator;
         var preQueued = new Dictionary<string, LauncherUpdateCoordinator.UpdateTaskHandle>(StringComparer.OrdinalIgnoreCase);
 
-        // Pre-enqueue every mod/plugin to be downloaded so all items appear immediately in the
-        // top bar list instead of showing up batch by batch as dependencies finish.
-        foreach (var pendingItem in remaining.Where(p => !p.Migrate && _new.ContainsKey(p.ModId!)))
-        {
-            var item = _new[pendingItem.ModId!];
-            if (preQueued.ContainsKey(item.Id)) continue;
-            var handle = coordinator.Track(
-                string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase) ? "plugin" : "mod",
-                item.LocalizedTitle(_text.Language),
-                _target.Repo,
-                _target.Repo,
-                isUpdate: false);
-            handle.ReportStatus(_text.Get("updatesQueued"));
-            preQueued[item.Id] = handle;
-        }
-
         try
         {
+            // Pre-enqueue every mod/plugin to be downloaded so all items appear immediately in the
+            // top bar list instead of showing up batch by batch as dependencies finish.
+            foreach (var pendingItem in remaining.Where(p => !p.Migrate && _new.ContainsKey(p.ModId!)))
+            {
+                token.ThrowIfCancellationRequested();
+                var item = _new[pendingItem.ModId!];
+                if (preQueued.ContainsKey(item.Id)) continue;
+                var handle = coordinator.Track(
+                    string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase) ? "plugin" : "mod",
+                    item.LocalizedTitle(_text.Language),
+                    _target.Repo,
+                    _target.Repo,
+                    isUpdate: false);
+                preQueued[item.Id] = handle;
+                handle.ReportStatus(_text.Get("updatesQueued"));
+            }
+
             while (remaining.Count > 0)
             {
                 token.ThrowIfCancellationRequested();
@@ -179,6 +180,7 @@ internal sealed class DeploymentMods
                 if (copies.Count > 0)
                 {
                     status(_text.Get("modsFromOther"));
+                    using var writeLease = await coordinator.AcquireRepoWriteLockAsync(_target.Repo, token);
                     var copy = await Task.Run(() => LauncherWorkshopStore.MigrateModsOnRepoUpgrade(_build,
                         selectedIds: copies, sources: _copies), token);
                     Transfers.Add(copy);

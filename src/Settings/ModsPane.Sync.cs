@@ -11,6 +11,11 @@ public sealed partial class ModsPane
     internal Func<WorkshopPane.Transfer>? StartTransfer { get; set; }
     private WorkshopTransferCard? _syncCard;
 
+    internal void ShowTransferResult(string message)
+    {
+        if (Visibility == Visibility.Visible) StatusText.Text = message.Split('\n')[0];
+    }
+
     internal void ShowTransfer(WorkshopPane.Transfer? transfer)
     {
         if (_syncCard == null)
@@ -146,6 +151,11 @@ public sealed partial class ModsPane
                 string summary = string.Format(T("modsBulkSummary", "已完成 {0} 项，跳过 {1} 项，失败 {2} 项。"),
                     results.Count - errors.Count, plan.Count - results.Count, errors.Count);
                 if (cancelled) summary = T("modsSyncCancelled", "同步已取消。") + " " + summary;
+                if (!cancelled && errors.Count == 0 && results.Count == plan.Count)
+                {
+                    StatusText.Text = summary;
+                    return;
+                }
                 await Report(string.Join("\n", new[] { summary }.Concat(errors.Select(e =>
                     $"{BuildLabel(e.Step.Target)} · {e.Step.Title} — {e.Message}"))));
                 return;

@@ -42,7 +42,11 @@ internal sealed class LauncherUpdateCoordinator
         UpdateSettings.NormalizeMaxConcurrency(LauncherRuntime.Settings.Updates.MaxConcurrency);
 
     /// <summary>Called when the user changes MaxConcurrency so queued waiters start immediately.</summary>
-    internal void NotifyConcurrencyChanged() => ReleaseNextWaitersLocked();
+    internal void NotifyConcurrencyChanged()
+    {
+        lock (_slotGate)
+            ReleaseNextWaitersLocked();
+    }
 
     internal Task<IDisposable> AcquireSlotAsync(CancellationToken cancellation)
     {
@@ -359,10 +363,8 @@ internal sealed class LauncherUpdateCoordinator
         internal bool TryGrant(IDisposable lease)
         {
             Registration.Dispose();
-            if (_tcs.TrySetResult(lease))
-                return true;
-            lease.Dispose();
-            return false;
+            // A cancelled waiter never owned a slot. Only a granted lease releases one.
+            return _tcs.TrySetResult(lease);
         }
 
         internal void TryCancel()

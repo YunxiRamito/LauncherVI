@@ -389,6 +389,79 @@ public sealed partial class LauncherRepositoryPane
             }
             if (!CanWriteSaveArchive(settings, target))
                 return;
+
+            var backupInfo = await Task.Run(() => LauncherSaves.InspectBackup(archive)).ConfigureAwait(true);
+            if (!StillCurrent())
+            {
+                ShowSavesNotice("savesFolderChanged");
+                return;
+            }
+            if (PortInUse?.Invoke() == true)
+            {
+                ShowSavesNotice("shaderCleanupBusy");
+                return;
+            }
+            if (backupInfo.Status is "invalid_zip" or "unreadable")
+            {
+                ShowSavesNoticeText(Loc(
+                    backupInfo.Status == "invalid_zip" ? "savesRestoreInvalidArchive" : "savesRestoreUnreadableArchive",
+                    backupInfo.Status == "invalid_zip"
+                        ? "该备份压缩包已损坏或包含不安全路径，已取消还原。"
+                        : "无法读取所选备份压缩包，请确认文件未被占用或有读取权限。"));
+                return;
+            }
+
+            var theme = DialogTheme();
+            var confirmBody = new StackPanel { Spacing = 8 };
+            confirmBody.Children.Add(LauncherDialog.Text(
+                string.Format(CultureInfo.CurrentCulture,
+                    Loc("savesRestoreConfirmArchive", "备份文件：{0}"), Path.GetFileName(archive)),
+                theme));
+            confirmBody.Children.Add(LauncherDialog.Text(
+                string.Format(CultureInfo.CurrentCulture,
+                    Loc("savesRestoreConfirmTarget", "目标目录：{0}"), target),
+                theme, fontSize: 12, monospace: true));
+            confirmBody.Children.Add(LauncherDialog.Text(
+                string.Format(CultureInfo.CurrentCulture,
+                    Loc("savesRestoreConfirmStats", "包内内容：{0} 个有效存档槽位，共 {1} 个文件（解压约 {2}）"),
+                    backupInfo.SlotCount,
+                    backupInfo.FileCount,
+                    LauncherPaths.FormatBytes(backupInfo.TotalUncompressedBytes)),
+                theme));
+            if (backupInfo.SuspiciouslyEmpty)
+            {
+                confirmBody.Children.Add(LauncherDialog.Text(
+                    Loc("savesRestoreConfirmEmptyWarning", "警告：该压缩包内未检测到有效存档槽位，继续还原可能清空或覆盖现有存档。"),
+                    theme with { Text = (_dangerBrush as SolidColorBrush)?.Color ?? theme.Accent }));
+            }
+            confirmBody.Children.Add(LauncherDialog.Text(
+                Loc("savesRestoreConfirmBackupNote", "还原前启动器会自动备份当前目录中的现有存档，确定要继续吗？"),
+                theme with { Text = theme.Muted }, fontSize: 12));
+
+            var confirmDialog = LauncherDialog.Create(
+                XamlRoot,
+                theme,
+                Loc("savesRestoreConfirmTitle", "确认还原存档备份"),
+                LauncherDialog.Scroll(confirmBody, 280),
+                primaryButtonText: Loc("savesRestoreConfirmAction", "备份并还原"),
+                closeButtonText: Get("cancel"),
+                defaultButton: ContentDialogButton.Close);
+            ApplySaveDialogPalette(confirmDialog);
+            AutomationProperties.SetAutomationId(confirmDialog, "SavesRestoreConfirmDialog");
+
+            if (await LauncherDialog.ShowSerializedAsync(confirmDialog, "saves") != ContentDialogResult.Primary)
+                return;
+            if (!StillCurrent())
+            {
+                ShowSavesNotice("savesFolderChanged");
+                return;
+            }
+            if (PortInUse?.Invoke() == true)
+            {
+                ShowSavesNotice("shaderCleanupBusy");
+                return;
+            }
+
             ShowSavesNotice("savesRestoreWorking");
             var result = await LauncherSaves.RestoreBackupAsync(settings, archive, target, null, CancellationToken.None,
                 StillCurrent).ConfigureAwait(true);
@@ -441,7 +514,17 @@ public sealed partial class LauncherRepositoryPane
         try
         {
             string title = Get("savesDeleteTitle");
-            string body = string.Format(Get("savesDeleteBody"), slotId);
+            string slotLabel = slotId;
+            if (_selectedSaveView is { } view && string.Equals(view.SlotId, slotId, StringComparison.OrdinalIgnoreCase))
+            {
+                var parts = new List<string>(3);
+                if (!string.IsNullOrWhiteSpace(view.DisplayTitle)) parts.Add(view.DisplayTitle);
+                if (!string.IsNullOrWhiteSpace(view.SlotBadgeText)) parts.Add(view.SlotBadgeText);
+                if (!string.IsNullOrWhiteSpace(view.MetaText.Text)) parts.Add(view.MetaText.Text);
+                if (parts.Count > 0)
+                    slotLabel = $"{string.Join(" · ", parts)} ({slotId})";
+            }
+            string body = string.Format(Get("savesDeleteBody"), slotLabel);
             string confirm = Get("savesDeleteConfirm");
             string cancel = Get("cancel");
             ContentDialog dialog;

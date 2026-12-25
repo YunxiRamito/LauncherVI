@@ -81,7 +81,12 @@
                                     </VisualState>
                                     <VisualState x:Name="Disabled">
                                         <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.48" Duration="0" />
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneSurfaceBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Foreground">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneMutedBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
                                         </Storyboard>
                                     </VisualState>
                                 </VisualStateGroup>
@@ -214,10 +219,10 @@
             <StackPanel.RenderTransform><TranslateTransform x:Name="PaneMotion" /></StackPanel.RenderTransform>
 
             <!-- 一、启动器更新主卡：版本/渠道、实时状态与操作、更新源延迟测速栏、完整性说明统一收口。 -->
-            <Border x:Name="HeroCard" Style="{StaticResource PaneCardStyle}">
-                <StackPanel Spacing="12">
-                    <!-- 顶行：图标徽章 + Launcher VI 版本/渠道 + 实时状态徽章 | 右侧主操作按钮 -->
-                    <Grid x:Name="HeroHeaderGrid" ColumnSpacing="14" RowSpacing="10">
+            <Border x:Name="HeroCard" Style="{StaticResource PaneCardStyle}" Padding="14,12">
+                <StackPanel Spacing="8">
+                    <!-- 左侧仅显示版本与状态。右侧保留当前操作与更新设置，窄屏下换行。 -->
+                    <Grid x:Name="HeroHeaderGrid" ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition x:Name="HeroCol0" Width="*" />
                             <ColumnDefinition x:Name="HeroCol1" Width="Auto" />
@@ -227,65 +232,41 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <Grid Grid.Row="0" Grid.Column="0" ColumnSpacing="12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-
-                            <Border x:Name="HeroIconBadge" Width="44" Height="44" CornerRadius="10"
-                                    Background="{StaticResource PaneAccentSoftBrush}"
-                                    BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
-                                    VerticalAlignment="Center">
-                                <FontIcon x:Name="HeroStatusIcon" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                          Glyph="&#xE895;" FontSize="19"
-                                          Foreground="{StaticResource PaneOnAccentSoftBrush}"
-                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-
-                            <StackPanel Grid.Column="1" Spacing="5" VerticalAlignment="Center" MinWidth="0">
-                                <StackPanel Orientation="Horizontal" Spacing="7">
+                        <StackPanel Spacing="4" VerticalAlignment="Center">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Orientation="Horizontal" Spacing="6">
                                     <TextBlock x:Name="VersionTitle" Text="Launcher VI" FontSize="16" FontWeight="SemiBold"
                                                Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
                                                AutomationProperties.HeadingLevel="Level2" />
-                                    <Border x:Name="VersionPill" Background="{StaticResource PaneAccentSoftBrush}"
-                                            CornerRadius="5" Padding="7,2" VerticalAlignment="Center">
-                                        <TextBlock x:Name="CurrentVersionValue" FontSize="12" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource PaneOnAccentSoftBrush}"
-                                                   AutomationProperties.AutomationId="UpdateCurrentVersionValue" />
-                                    </Border>
-                                    <Border x:Name="ChannelPill" Background="{StaticResource PaneSurfaceBrush}"
-                                            BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
-                                            CornerRadius="5" Padding="7,2" VerticalAlignment="Center">
-                                        <TextBlock x:Name="ChannelValue" FontSize="11.5"
-                                                   Foreground="{StaticResource PaneMutedBrush}"
-                                                   AutomationProperties.AutomationId="UpdateChannelValue" />
-                                    </Border>
+                                    <TextBlock x:Name="CurrentVersionValue" FontSize="16" FontWeight="SemiBold"
+                                               Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
+                                               AutomationProperties.AutomationId="UpdateCurrentVersionValue" />
                                 </StackPanel>
+                                <TextBlock x:Name="ChannelValue" Grid.Column="1" FontSize="12" VerticalAlignment="Center"
+                                           Foreground="{StaticResource PaneMutedBrush}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="UpdateChannelValue" />
+                            </Grid>
+                            <Grid x:Name="StatusLine" ColumnSpacing="7">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Ellipse x:Name="StatusDot" Width="6" Height="6" VerticalAlignment="Center"
+                                         Fill="{StaticResource PaneMutedBrush}" AutomationProperties.AccessibilityView="Raw" />
+                                <ProgressRing x:Name="StatusRing" Width="13" Height="13"
+                                              IsActive="False" Visibility="Collapsed" VerticalAlignment="Center" />
+                                <TextBlock x:Name="StatusValue" Grid.Column="1" Style="{StaticResource PaneHintStyle}"
+                                           VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"
+                                           AutomationProperties.AutomationId="UpdateStatusValue" />
+                            </Grid>
+                        </StackPanel>
 
-                                <Border x:Name="StatusBadge" HorizontalAlignment="Left" Background="{StaticResource PaneSurfaceBrush}"
-                                        BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
-                                        CornerRadius="5" Padding="8,3" VerticalAlignment="Center">
-                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                        <Ellipse x:Name="StatusDot" Width="6" Height="6" VerticalAlignment="Center"
-                                                 Fill="{StaticResource PaneMutedBrush}"
-                                                 AutomationProperties.AccessibilityView="Raw" />
-                                        <ProgressRing x:Name="StatusRing" Width="13" Height="13"
-                                                      IsActive="False" Visibility="Collapsed" VerticalAlignment="Center" />
-                                        <TextBlock x:Name="StatusValue" FontSize="12.5" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
-                                                   AutomationProperties.LiveSetting="Polite"
-                                                   AutomationProperties.AutomationId="UpdateStatusValue" />
-                                    </StackPanel>
-                                </Border>
-                                <TextBlock x:Name="StatusDetail" Style="{StaticResource PaneHintStyle}"
-                                           VerticalAlignment="Center" TextWrapping="Wrap" Visibility="Collapsed"
-                                           AutomationProperties.AutomationId="UpdateStatusDetail" />
-                            </StackPanel>
-                        </Grid>
-
-                        <StackPanel x:Name="HeroActionPanel" Grid.Row="0" Grid.Column="1" Orientation="Horizontal"
-                                    Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <local:LauncherRankBadgeWrapPanel x:Name="HeroActionPanel" Grid.Column="1"
+                                                         VerticalAlignment="Center" HorizontalAlignment="Right">
                             <Button x:Name="CheckButton" Style="{StaticResource PanePrimaryButtonStyle}"
                                     Click="Check_Click" AutomationProperties.AutomationId="CheckUpdatesButton">
                                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -303,14 +284,17 @@
                                     <TextBlock x:Name="InstallButtonText" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="OptionsButton" Style="{StaticResource PaneSecondaryButtonStyle}" Padding="9,6" MinWidth="34"
+                            <Button x:Name="OptionsButton" Style="{StaticResource PaneSecondaryButtonStyle}"
+                                    Width="36" Height="36" MinWidth="0" Padding="0"
+                                    VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
                                     Click="Options_Click" AutomationProperties.AutomationId="LauncherUpdateOptions">
-                                <FontIcon x:Name="OptionsIcon" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                          Glyph="&#xE70D;" FontSize="12"/>
+                                <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE713;" FontSize="16" />
                             </Button>
-                        </StackPanel>
+                        </local:LauncherRankBadgeWrapPanel>
                     </Grid>
 
+                    <TextBlock x:Name="StatusDetail" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed"
+                               AutomationProperties.AutomationId="UpdateStatusDetail" />
                     <ProgressBar x:Name="ProgressBar" Minimum="0" Maximum="100" Value="0" Height="4" Visibility="Collapsed" />
 
                     <!-- 用户点过「该版本不再提醒」时的可见提示 + 仍然安装。 -->
@@ -335,15 +319,20 @@
                         <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.55" />
 
                         <!-- 更新方式：默认静默下载并在退出时自动应用（启动时兜底） -->
-                        <Grid ColumnSpacing="12">
+                        <Grid x:Name="ModeLayout" ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
                             <StackPanel Spacing="2" VerticalAlignment="Center">
                                 <TextBlock x:Name="UpdateModeLabel" FontSize="12.5" FontWeight="SemiBold"
                                            Foreground="{StaticResource PaneTextBrush}" />
-                                <TextBlock x:Name="UpdateModeHint" Style="{StaticResource PaneHintStyle}" />
+                                <TextBlock x:Name="UpdateModeSummaryText" Style="{StaticResource PaneHintStyle}"
+                                           AutomationProperties.AutomationId="UpdateModeSummaryText" />
                             </StackPanel>
                             <local:LauncherComboBox x:Name="UpdateModeComboBox" Grid.Column="1" MinWidth="220"
                                       VerticalAlignment="Center" SelectionChanged="UpdateModeComboBox_SelectionChanged"

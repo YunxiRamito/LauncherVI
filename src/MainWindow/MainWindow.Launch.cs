@@ -968,6 +968,7 @@ public sealed partial class MainWindow
 
             // 启动前预检游戏路径（issue #39 / #43）：只查这份契约真的用到的路径。
             // 缺了当场提示去「设置 → 游戏目录」，绝不先把端口拉起来让它在终端里喊找不到游戏。
+            bool oneClickLaunch = settings.Launch.OneClickLaunch;
             if (installAction is null && !await PreflightGamePathAsync(job, repo, adapter, requestedVersion).ConfigureAwait(true))
             {
                 job.Finish(LauncherJobState.Failed, null, _launchHintOverride);
@@ -987,9 +988,30 @@ public sealed partial class MainWindow
             if (installAction is not null)
             {
                 token.ThrowIfCancellationRequested();
-                job.Finish(LauncherJobState.Done, installed);
                 RenderRepositorySelection();
-                return;
+                if (!oneClickLaunch)
+                {
+                    job.Finish(LauncherJobState.Done, installed);
+                    await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
+                    UpdateLaunchAvailability();
+                    bool needsCompileAfterDeploy = SupportsLaunchPrecompile(VersionFor(repo, installed.Version), adapter,
+                        settings, repo, installed.Version) && settings.Precompile.OnLaunch && !ShadersReady(repo, installed.Version);
+                    string deployNextText = needsCompileAfterDeploy
+                        ? TextOrFallback("launchDeployCompleteCompileHint", "部署完成，请再次点击「编译着色器」")
+                        : TextOrFallback("launchDeployCompleteLaunchHint", "部署完成，请再次点击「启动游戏」");
+                    SetLaunchHintSticky(deployNextText);
+                    ShowLauncherNotice("launch.nextStep", _text.Get("launchDeployNow"), deployNextText);
+                    return;
+                }
+
+                // 一键启动开启：部署完成后自动校验游戏路径并继续预编译/启动流程。
+                installAction = null;
+                if (!await PreflightGamePathAsync(job, repo, adapter, installed.Version).ConfigureAwait(true))
+                {
+                    job.Finish(LauncherJobState.Failed, null, _launchHintOverride);
+                    return;
+                }
+                StartStage(_text.Get("launchStarting"));
             }
 
             RepositoryVersion? installedContract = VersionFor(repo, installed.Version);
@@ -1049,9 +1071,9 @@ public sealed partial class MainWindow
                 if (precompileOutcome == PrecompileOutcome.Aborted)
                     return;
 
-                // 按钮写着「编译着色器」且本次预编译真的成功完成时，才停在这里等待用户点「启动游戏」；
-                // 若可选预编译失败或被跳过，继续进入启动流程，避免按钮永远卡在「编译着色器」的静默死循环里。
-                if (precompileOutcome == PrecompileOutcome.Succeeded && !shadersTranslated)
+                // 默认（未开启一键启动）时，按钮写着「编译着色器」且本次预编译真的成功完成，
+                // 停在这里等待用户点「启动游戏」并给出明确提示；若开启一键启动或可选预编译失败/被跳过，则继续启动游戏。
+                if (precompileOutcome == PrecompileOutcome.Succeeded && !shadersTranslated && !oneClickLaunch)
                 {
                     job.Finish(LauncherJobState.Done);
                     await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
@@ -1059,6 +1081,9 @@ public sealed partial class MainWindow
                     // 缺游戏路径导致预热被跳过时，这里就不会再冒出「已就绪」（issue #43 第 4 条）。
                     UpdateLaunchHint();
                     UpdateLaunchAvailability();
+                    string compileNextText = TextOrFallback("launchCompileCompleteLaunchHint", "着色器预编译完成，请再次点击「启动游戏」");
+                    SetLaunchHintSticky(compileNextText);
+                    ShowLauncherNotice("launch.nextStep", _text.Get("launchCompileShaders"), compileNextText);
                     return;
                 }
             }
@@ -1620,6 +1645,11 @@ public sealed partial class MainWindow
         }
         LauncherRuntime.Save();
 
+        // 装完立刻对齐选择并落盘：即使后续用户取消可选组件安装，主按钮与副标题也与磁盘实际装好的版本保持一致。
+        RepositoryPickerPanel.AdoptSelection(repo, port.Version);
+        PersistSelectedRepository();
+        UpdateLaunchAvailability();
+
         // 部署登记已完成。取消补装只结束本次启动，保留已安装的端口供下次修复。
         if (!await EnsureExtrasAsync(job, port, repo, requiredExtras, token, local == null ? result.Build : null).ConfigureAwait(true))
         {
@@ -1627,11 +1657,6 @@ public sealed partial class MainWindow
             return null;
         }
 
-        // 装完就把选择对齐到实际这个版本，并落盘：否则下次打开仍然拿着旧版本名，
-        // 按钮会一直显示「更新仓库」。
-        RepositoryPickerPanel.AdoptSelection(repo, port.Version);
-        PersistSelectedRepository();
-        UpdateLaunchAvailability();
         return port;
     }
 
@@ -1919,14 +1944,28 @@ public sealed partial class MainWindow
         settings.LaunchProfileFor(repo).TryGetValue(key, out string? value) ? value ?? string.Empty : string.Empty;
 
     /// <summary>把「记住我的选择」连同这次的勾选一起写进仓库配置档。</summary>
-    private static void RememberExtraChoice(LauncherSettings settings, string repo,
+    private static bool RememberExtraChoice(LauncherSettings settings, string repo,
         IReadOnlyList<PendingRepositoryExtra> selected, IReadOnlyList<PendingRepositoryExtra> unselected)
     {
-        var values = new Dictionary<string, string>(settings.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase);
+        var previous = new Dictionary<string, string>(settings.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase);
+        var values = new Dictionary<string, string>(previous, StringComparer.OrdinalIgnoreCase);
         RequiredExtraPolicy.MergeChoices(values, selected.Select(item => item.Extra.Id),
             unselected.Select(item => item.Extra.Id));
         settings.SaveLaunchProfile(repo, values);
-        LauncherRuntime.Save();
+        if (LauncherRuntime.Save())
+            return true;
+        settings.SaveLaunchProfile(repo, previous);
+        return false;
+    }
+
+    private static bool ClearRememberedExtraChoice(LauncherSettings settings, string repo)
+    {
+        var values = new Dictionary<string, string>(settings.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase);
+        values.Remove(RepositoryExtras.RememberKey);
+        values.Remove(RepositoryExtras.ChosenKey);
+        values.Remove(RepositoryExtras.UnchosenKey);
+        settings.SaveLaunchProfile(repo, values);
+        return LauncherRuntime.Save();
     }
 
     private static void MarkExtraState(LauncherSettings settings, string repo, string id, string state) =>
@@ -2004,13 +2043,37 @@ public sealed partial class MainWindow
         var context = BuildContractContext(installed, version);
         var required = version.Extras.Where(item => item.Required)
             .Select(item => (Extra: item, Target: LauncherVersionContract.Expand(item.Target, context))).ToArray();
-        if (version.InvalidRequiredExtras || (required.Length > 0 &&
-            !await RepositoryExtras.RequiredTargetsValidAsync(required, installed.PortDir, token)))
+        if (version.InvalidRequiredExtras)
         {
-            job.Log("必需运行库清单无效，已停止本次启动", "error");
+            job.Log("必需运行库清单无效（目录解析失败），已停止本次启动", "error");
             using (EnterPreLaunchDialogScope())
                 await ShowErrorDialogAsync(_text.Get("requiredExtraTitle"), _text.Get("requiredExtraInvalid"));
             return false;
+        }
+        if (required.Length > 0)
+        {
+            var validation = await RepositoryExtras.ValidateRequiredTargetsAsync(required, installed.PortDir, token);
+            if (!validation.Valid)
+            {
+                string reasonKey = validation.Failure switch
+                {
+                    RepositoryExtras.RequiredTargetFailure.Link => "requiredExtraReasonLink",
+                    RepositoryExtras.RequiredTargetFailure.TypeConflict => "requiredExtraReasonTypeConflict",
+                    RepositoryExtras.RequiredTargetFailure.Access => "requiredExtraReasonAccess",
+                    RepositoryExtras.RequiredTargetFailure.Io => "requiredExtraReasonIo",
+                    _ => "requiredExtraReasonManifest",
+                };
+                string reason = _text.Get(reasonKey);
+                var matched = required.FirstOrDefault(item => item.Extra.Id == validation.ExtraId).Extra;
+                string component = matched is not null ? Localized(matched.Titles, matched.Id) : validation.ExtraId;
+                string rel = validation.RelativePath.Length > 0 ? validation.RelativePath : ".";
+                job.Log($"必需运行库校验失败：extra={validation.ExtraId}, reason={validation.Failure}, path={rel}", "error");
+                string detail = string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                    _text.Get("requiredExtraInvalidDetail"), component, rel, reason);
+                using (EnterPreLaunchDialogScope())
+                    await ShowErrorDialogAsync(_text.Get("requiredExtraTitle"), detail);
+                return false;
+            }
         }
         if (installed.IsAdopted)
         {
@@ -2249,6 +2312,8 @@ public sealed partial class MainWindow
 
         IReadOnlyList<PendingRepositoryExtra>? selectedMods = null;
         IReadOnlyList<PendingRepositoryExtra> toInstall = [];
+        IReadOnlyList<PendingRepositoryExtra>? rememberSelected = null;
+        IReadOnlyList<PendingRepositoryExtra>? rememberUnselected = null;
         bool rememberChoice = string.Equals(ProfileValue(settings, repo, RepositoryExtras.RememberKey), "1",
             StringComparison.OrdinalIgnoreCase);
         if (rememberChoice)
@@ -2327,8 +2392,8 @@ public sealed partial class MainWindow
 
             if (selection.RememberChoice)
             {
-                RememberExtraChoice(settings, repo, selection.Selected, selection.Unselected);
-                job.Log("可选组件：已记住这次勾选，下次启动不再询问", "info");
+                rememberSelected = selection.Selected;
+                rememberUnselected = selection.Unselected;
             }
         }
 
@@ -2343,7 +2408,50 @@ public sealed partial class MainWindow
             }
         }
         if (toInstall.Count == 0 && selectedMods == null)
+        {
+            if (rememberSelected is not null && rememberUnselected is not null)
+            {
+                if (RememberExtraChoice(settings, repo, rememberSelected, rememberUnselected))
+                    job.Log("可选组件：已记住这次勾选，下次启动不再询问", "info");
+                else
+                    job.Log("可选组件：保存记住的勾选失败，下次启动仍会询问", "warn");
+            }
             return true;
+        }
+
+        if (toInstall.Count > 0)
+        {
+            var requiredTargets = version.Extras.Where(item => item.Required)
+                .Select(item => (Extra: item, Target: LauncherVersionContract.Expand(item.Target, context)))
+                .ToArray();
+            var optionalFileTargets = toInstall
+                .Where(item => item.Extra.Source is { Files.Count: > 0 })
+                .Select(item => (Extra: item.Extra, Target: item.Target))
+                .ToArray();
+            if (optionalFileTargets.Length > 0
+                && !await RepositoryExtras.FileTargetsValidAsync(requiredTargets, optionalFileTargets,
+                    installed.PortDir, token))
+            {
+                job.Log("可选文件目标与必需文件目标冲突，已停止安装以避免覆盖文件", "error");
+                if (rememberChoice)
+                {
+                    bool cleared = ClearRememberedExtraChoice(settings, repo);
+                    job.Log(cleared
+                        ? "已清除这组记住的勾选，下次启动会重新询问可选组件"
+                        : "当前会话已清除这组记住的勾选，但无法保存清除结果；请在设置里恢复询问后重试",
+                        "warn");
+                }
+                return false;
+            }
+        }
+
+        if (rememberSelected is not null && rememberUnselected is not null)
+        {
+            if (RememberExtraChoice(settings, repo, rememberSelected, rememberUnselected))
+                job.Log("可选组件：已记住这次勾选，下次启动不再询问", "info");
+            else
+                job.Log("可选组件：保存记住的勾选失败，下次启动仍会询问", "warn");
+        }
 
         using var unifiedBatch = BeginUnifiedDownloadBatch();
         var coordinator = LauncherRuntime.UpdateCoordinator;
@@ -2858,6 +2966,7 @@ public sealed partial class MainWindow
             var titleDumps = await Task.Run(() => LauncherTitleDumps.Collect(startedUtc, LauncherPaths.DataDir, LauncherPaths.LogDir)).ConfigureAwait(true);
             if (titleDumps is { } dumps)
                 detail += $"\n{dumps.Report}";
+            ScheduleAutoCleanCrashDumps("crash-collect");
             if (evidence is { Error.Length: > 0 } found)
                 detail += $"\n{found.Name}: {found.Error}";
             // 变量名别叫 crash：上面端口日志那一块已经用过这个模式变量名。
@@ -3142,6 +3251,32 @@ public sealed partial class MainWindow
         (contract is not { ShaderCache.Supported: false } && !settings.IsPrecompileUnsupported(repo, version)
             && adapter is not null && LauncherPrecompile.Support(adapter).Supported);
 
+    private bool LaunchButtonNeedsGameDirectory()
+    {
+        if (LauncherRuntime.HasGameDirectory)
+            return false;
+
+        var settings = LauncherRuntime.Settings;
+        string? repo = SelectedRepository;
+        if (repo is null)
+            return true;
+        if (repo == CustomRepositoryId)
+            return false;
+
+        var installed = LauncherRuntime.InstalledFor(repo);
+        string wanted = RepositoryPickerPanel.SelectedVersion;
+        bool hasDeployRoot = !string.IsNullOrWhiteSpace(settings.EffectivePortsDir);
+        if (RepositoryInstallAction(installed, wanted) is not null)
+        {
+            // 未配游戏目录但用户已显式配置了「仓库位置」时，允许先部署/切换版本，不提前卡死。
+            return !hasDeployRoot;
+        }
+
+        string version = wanted.Length > 0 ? wanted : installed?.Version ?? string.Empty;
+        bool? needsGame = ContractNeedsGamePath(repo, version, LauncherRuntime.AdapterFor(repo));
+        return needsGame != false;
+    }
+
     private void UpdateLaunchAvailability()
     {
         if (LaunchLabel is null)
@@ -3151,8 +3286,8 @@ public sealed partial class MainWindow
         if (_launchInFlight)
             return;
 
-        // 没选游戏目录：这个按钮不负责启动，负责把目录选出来。判断只走 LauncherRuntime.HasGameDirectory。
-        if (!LauncherRuntime.HasGameDirectory)
+        // 仅在当前动作需要游戏目录时把按钮切为「选择游戏目录」；无需游戏路径的端口或已配置独立仓库目录时的部署动作不被全局劫持。
+        if (LaunchButtonNeedsGameDirectory())
         {
             LaunchButton.IsEnabled = true;
             LaunchLabel.Text = _text.Get("launchChooseGameDir");
