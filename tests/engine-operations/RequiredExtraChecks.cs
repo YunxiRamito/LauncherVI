@@ -24,9 +24,42 @@ internal static class RequiredExtraChecks
         var extra = version.Extras.Single();
         check(extra.Required && !version.InvalidRequiredExtras, "explicit file runtime is mandatory");
         var other = Parse(spec.Replace("runtime", "other")).Extras.Single();
-        check(!await RepositoryExtras.RequiredTargetsValidAsync([(extra, directory), (other, directory)], directory, default)
+        var duplicate = await RepositoryExtras.ValidateRequiredTargetsAsync([(extra, directory), (other, directory)], directory, default);
+        check(!duplicate.Valid && duplicate.Failure == RepositoryExtras.RequiredTargetFailure.Manifest
+            && duplicate.RelativePath == "run.dll"
             && await RepositoryExtras.RequiredTargetsValidAsync([(extra, directory), (other, Path.Combine(directory, "bin"))],
                 directory, default), "distinct components cannot overwrite the same required DLL");
+        string typeConflictFile = Path.Combine(directory, "bin-as-file");
+        File.WriteAllBytes(typeConflictFile, [1]);
+        var typeConflict = await RepositoryExtras.ValidateRequiredTargetsAsync([(extra, typeConflictFile)], directory, default);
+        check(!typeConflict.Valid && typeConflict.Failure == RepositoryExtras.RequiredTargetFailure.TypeConflict
+            && typeConflict.RelativePath == "bin-as-file", "file where target directory expected reports TypeConflict");
+        string runAsDir = Path.Combine(directory, "run.dll");
+        Directory.CreateDirectory(runAsDir);
+        var fileDirConflict = await RepositoryExtras.ValidateRequiredTargetsAsync([(extra, directory)], directory, default);
+        check(!fileDirConflict.Valid && fileDirConflict.Failure == RepositoryExtras.RequiredTargetFailure.TypeConflict
+            && fileDirConflict.RelativePath == "run.dll", "directory where required file expected reports TypeConflict");
+        Directory.Delete(runAsDir);
+        File.Delete(typeConflictFile);
+        if (OperatingSystem.IsWindows())
+        {
+            string linkTarget = Directory.CreateDirectory(Path.Combine(directory, "real-target")).FullName;
+            string junction = Path.Combine(directory, "junction-target");
+            var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junction}\" \"{linkTarget}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            mklink?.WaitForExit();
+            if (mklink?.ExitCode == 0 && Directory.Exists(junction))
+            {
+                var linkCheck = await RepositoryExtras.ValidateRequiredTargetsAsync([(extra, junction)], directory, default);
+                check(!linkCheck.Valid && linkCheck.Failure == RepositoryExtras.RequiredTargetFailure.Link
+                    && linkCheck.RelativePath == "junction-target", "junction target reports Link failure");
+                Directory.Delete(junction);
+            }
+            Directory.Delete(linkTarget);
+        }
         check(!Parse(spec.Replace("\"required\":true,", "")).Extras.Single().Required
             && !Parse(spec.Replace("true", "false")).Extras.Single().Required
             && !Parse(spec.Replace("true", "\"true\"")).Extras.Single().Required, "old and non-boolean flags stay optional");
@@ -42,6 +75,17 @@ internal static class RequiredExtraChecks
         var optional = Parse(optionalSpec).Extras.Single();
         check(!await RepositoryExtras.FileTargetsValidAsync([(extra, directory)], [(optional, directory)], directory, default),
             "required and optional file extras cannot claim the same destination");
+        var mixed = await RepositoryExtras.ValidateFileTargetsAsync(
+            [(extra, directory)], [(optional, directory)], directory, default);
+        check(!mixed.Valid && mixed.ExtraId == optional.Id && mixed.RelativePath == "run.dll"
+            && mixed.Failure == RepositoryExtras.RequiredTargetFailure.Manifest,
+            "mixed validation identifies the colliding optional file without exposing its absolute path");
+        check(await RepositoryExtras.FileTargetsValidAsync([(extra, directory)],
+            [(optional, Path.Combine(directory, "other"))], directory, default),
+            "the same file name in distinct destinations is allowed");
+        check(!await RepositoryExtras.FileTargetsValidAsync([(extra, directory)],
+            [(optional, Path.Combine(directory, "RUN.DLL"))], directory, default),
+            "a required file cannot become a selected optional file's parent directory");
         var profile = new Dictionary<string, string>
         {
             [RepositoryExtras.ChosenKey] = "a,b", [RepositoryExtras.UnchosenKey] = "c,d,runtime"
