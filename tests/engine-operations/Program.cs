@@ -466,8 +466,19 @@ try
             }
         }
         catch (OperationCanceledException) { }
+        using (var update = gate.TryEnterUpdate())
+        {
+            using var peer = gate.TryEnterUpdate();
+            Check(update != null && peer != null && gate.IsBusy, "updates share the installation");
+            Check(gate.TryEnter() is null, "exclusive migration cannot overlap updates");
+            peer!.Dispose();
+            peer.Dispose();
+            Check(gate.TryEnter() is null, "duplicate disposal does not release a parallel update");
+        }
+        Check(!gate.IsBusy, "last update releases the installation");
         using var afterCancel = gate.TryEnter();
         Check(afterCancel is not null, "unwound cancellation releases installation");
+        Check(gate.TryEnterUpdate() is null, "updates cannot overlap an exclusive operation");
         if (portOnly)
         {
             Console.WriteLine($"PASS: {passed} port operation checks");

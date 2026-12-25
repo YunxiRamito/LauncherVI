@@ -341,9 +341,23 @@ internal sealed class UpdateSettings
     public bool AutoCheck { get; set; } = true;
     public int IntervalMinutes { get; set; } = 60;
     public bool AutoApply { get; set; }
+    /// <summary>仓库与模组并发更新上限（1-8，默认 4）。</summary>
+    public int MaxConcurrency { get; set; } = 4;
+
+    internal static int NormalizeMaxConcurrency(int value) =>
+        value <= 0 ? 4 : Math.Clamp(value, 1, 8);
 
     /// <summary>用户点了「稍后」的版本号；同一版本不再自动弹窗，设置页手动检查仍能看到。</summary>
     public string SkippedTag { get; set; } = string.Empty;
+
+    /// <summary>用户回滚后跳过的 Mod 问题版本（modId -> 已跳过的版本号）。</summary>
+    public Dictionary<string, string> SkippedModVersions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    internal bool IsModVersionSkipped(string modId, string? version) =>
+        !string.IsNullOrWhiteSpace(modId) &&
+        !string.IsNullOrWhiteSpace(version) &&
+        SkippedModVersions.TryGetValue(modId, out string? skipped) &&
+        string.Equals(skipped?.Trim(), version.Trim(), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>更新日志从哪个 GitHub 仓库取；默认是启动器自己的发布仓库。</summary>
     public string NotesRepo { get; set; } = "YunxiRamito/LauncherVI";

@@ -15,6 +15,7 @@ internal static class LauncherRuntime
     private static readonly object Gate = new();
 
     internal static LauncherPortOperation PortOperation { get; } = new();
+    internal static LauncherUpdateCoordinator UpdateCoordinator { get; } = new();
 
     // Keep the launch settings in sync with the build registered in launcher-builds.json.
     internal static InstalledPort RegisterInstalledPort(LauncherSettings settings, string repo,
@@ -109,6 +110,9 @@ internal static class LauncherRuntime
                 return;
             _started = true;
         }
+        LauncherWorkshopStore.AcquireRepoWriteLock = UpdateCoordinator.AcquireRepoWriteLockAsync;
+        LauncherWorkshopStore.IsModVersionSkipped = (id, version) => Settings.Updates.IsModVersionSkipped(id, version);
+        LauncherWorkshopStore.CaptureRollbackSnapshot = LauncherModRollback.CaptureBeforeUpdate;
 
         try
         {

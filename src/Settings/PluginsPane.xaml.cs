@@ -125,11 +125,35 @@ public sealed partial class PluginsPane : UserControl
         Refresh();
     }
 
+    private string? _lastRenderedSignature;
+
+    private string ComputeRenderSignature()
+    {
+        var plugins = _host?.Plugins.Where(p => !p.IsDanmakuWidget)
+            .Select(p => $"{p.Manifest.Id}:{p.Manifest.Version}:{p.Enabled}:{p.UserDisabled}:{p.Error}")
+            ?? [];
+        return string.Join("|", plugins) + "||"
+               + string.Join(",", _updateIds.OrderBy(id => id, StringComparer.OrdinalIgnoreCase)) + "||"
+               + string.Join(",", _expanded.OrderBy(id => id, StringComparer.OrdinalIgnoreCase)) + "||"
+               + (_host?.Plugins.Count ?? 0);
+    }
+
+    /// <summary>Skip full DOM clear/rebuild when nothing relevant changed since the last render.</summary>
+    internal void RefreshIfChanged()
+    {
+        if (PluginList is null)
+            return;
+        if (PluginList.Children.Count > 0 && _lastRenderedSignature == ComputeRenderSignature())
+            return;
+        Refresh();
+    }
+
     /// <summary>Rebuild the list from the host's current state.</summary>
     internal void Refresh()
     {
         if (PluginList is null)
             return;
+        _lastRenderedSignature = ComputeRenderSignature();
 
         string? restore = XamlRoot is { } root && Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root) is Control focused &&
             _focusStops.Contains(focused) ? AutomationProperties.GetAutomationId(focused) : null;

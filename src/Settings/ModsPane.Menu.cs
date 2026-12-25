@@ -84,6 +84,9 @@ public sealed partial class ModsPane
             Add(T("aiCheckUpdate", "检查更新"), "Check", () => RunModActionAsync("Check", () => check(mod)));
         Add(T("modsVerify", "校验文件"), "Verify", () => ApplySelectionAsync([mod], "verify"));
         Add(T("modsRedeployRepair", "重新部署 / 一键修复"), "Redeploy", () => RunModActionAsync("Redeploy", () => RedeployModAsync(mod)));
+        if (LauncherModRollback.FindSnapshot(mod) is { } rollbackSnapshot)
+            Add(string.Format(T("modsRollbackAction", "回滚到 {0}"), rollbackSnapshot.PreviousVersion),
+                "Rollback", () => RunModActionAsync("Rollback", () => RollbackModAsync(mod, rollbackSnapshot)));
         flyout.Items.Add(new MenuFlyoutSeparator());
         Add(T("workshopUninstall", "卸载"), "Uninstall", () => RunModActionAsync("Uninstall", () => RemoveTrackedModAsync(mod)));
         flyout.Opening += (_, _) => LauncherDialog.ApplyFlyoutPalette(flyout, DialogTheme);
@@ -103,6 +106,46 @@ public sealed partial class ModsPane
         ToolTipService.SetToolTip(more, T("more", "更多"));
         more.Flyout = flyout;
         return actions;
+    }
+
+    private async Task RollbackModAsync(WorkshopInstalledRecord mod, ModRollbackSnapshot snapshot)
+    {
+        if (XamlRoot is not { } root)
+            return;
+        string title = ModTitle(mod);
+        string skipped = string.IsNullOrWhiteSpace(snapshot.UpdatedToVersion) ? mod.Version : snapshot.UpdatedToVersion;
+        string body = string.Format(
+            T("modsRollbackConfirm", "确定将此 Mod 回滚到 {0}，并跳过问题版本 {1} 吗？用户配置会保留。"),
+            snapshot.PreviousVersion, skipped);
+        var dialog = LauncherDialog.Create(root, DialogTheme, title,
+            LauncherDialog.Scroll(new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap }),
+            primaryButtonText: string.Format(T("modsRollbackAction", "回滚到 {0}"), snapshot.PreviousVersion),
+            closeButtonText: T("cancel", "取消"),
+            defaultButton: ContentDialogButton.Close,
+            useNativeTitle: true);
+        if (await LauncherDialog.ShowSerializedAsync(dialog, "mods") != ContentDialogResult.Primary)
+            return;
+
+        using var operation = LauncherRuntime.PortOperation.TryEnter();
+        if (operation is null)
+        {
+            StatusText.Text = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
+            return;
+        }
+        var result = await LauncherModRollback.RollbackAsync(mod);
+        if (result.Ok)
+        {
+            StatusText.Text = string.Format(
+                T("modsRollbackSuccess", "已回滚到 {0}，并跳过版本 {1}。"),
+                result.RestoredVersion ?? snapshot.PreviousVersion,
+                result.SkippedVersion ?? skipped);
+            Refresh();
+            ModsChanged?.Invoke(this, EventArgs.Empty);
+        }
+        else
+        {
+            StatusText.Text = string.Format(T("modsRollbackFailed", "回滚失败：{0}"), result.Message);
+        }
     }
 
     private async Task RedeployModAsync(WorkshopInstalledRecord mod)

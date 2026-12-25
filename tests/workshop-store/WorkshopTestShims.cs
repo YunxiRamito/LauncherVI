@@ -2,6 +2,19 @@ using System.Net.Http;
 
 namespace LauncherVI.Engine
 {
+    internal static class LauncherRuntime
+    {
+        internal static class Settings
+        {
+            internal static class Updates
+            {
+                internal static readonly Dictionary<string, string> SkippedModVersions = new(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
+        internal static void Save() { }
+    }
+
     internal static class LauncherLog
     {
         internal static void Write(string area, string message) { }

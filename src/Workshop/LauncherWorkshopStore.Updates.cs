@@ -68,7 +68,8 @@ internal static partial class LauncherWorkshopStore
                 item.PackageSha256 is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit) ||
                 item.SizeBytes > MaxPackageBytes || IsXboxTrigger(item.Id) ||
                 (IsViseRuntime(item.Id) && !IsViseRuntimePackage(item)) ||
-                (item.Id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase) && !IsLeonidaPackage(item)))
+                (item.Id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase) && !IsLeonidaPackage(item)) ||
+                IsModVersionSkipped?.Invoke(item.Id, item.Version) == true)
                 continue;
 
             foreach (var record in records)
@@ -95,38 +96,80 @@ internal static partial class LauncherWorkshopStore
         LauncherWorkshopRegistry.Default().Load().Any(r => update.Matches(r) && IsRecordPresentOnDisk(r));
 
     // Only selected installations are scheduled. A selected dependency runs before its
-    // dependents in the same build, while an unselected installed version stays in place.
+    // dependents in the same build, while independent items and builds run concurrently.
     internal static async Task<IReadOnlyList<(WorkshopModUpdate Update, bool Ok, string Message)>> RunModUpdatesAsync(
         IReadOnlyList<WorkshopModUpdate> selected, string dependencyFailure,
         Func<WorkshopModUpdate, int, Task<(bool Ok, string Message)>> apply, CancellationToken cancellation)
     {
         var results = new List<(WorkshopModUpdate Update, bool Ok, string Message)>();
-        foreach (var group in selected.GroupBy(u => u.Build))
+        int startedIndex = 0;
+
+        async Task<(bool Ok, string Message)> ApplyAsync(WorkshopModUpdate update)
         {
-            var pending = group.DistinctBy(u => u.Item.Id, StringComparer.OrdinalIgnoreCase).ToList();
+            try { return await apply(update, Interlocked.Increment(ref startedIndex)); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
+            catch (Exception error) { return (false, error.Message); }
+        }
+
+        async Task RunBuildGroupAsync(IEnumerable<WorkshopModUpdate> items)
+        {
+            var pending = items.DistinctBy(u => u.Item.Id, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(u => u.Item.Id, StringComparer.OrdinalIgnoreCase);
+            var running = new Dictionary<string, Task<(bool Ok, string Message)>>(StringComparer.OrdinalIgnoreCase);
             var failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            while (pending.Count > 0 && !cancellation.IsCancellationRequested)
+            void Finish(WorkshopModUpdate update, bool ok, string message)
             {
-                var next = pending.FirstOrDefault(u => !u.Item.EffectiveDependencies.Any(id =>
-                    pending.Any(other => other.Item.Id.Equals(id, StringComparison.OrdinalIgnoreCase))));
-                if (next is null)
+                string id = update.Item.Id;
+                pending.Remove(id);
+                running.Remove(id);
+                if (!ok) failed.Add(id);
+                lock (results) results.Add((update, ok, message));
+            }
+
+            // Keep running items in pending until their result is known. Only this loop mutates
+            // the group state. Resume on the caller's context because apply can update WinUI.
+            while (pending.Count > 0)
+            {
+                bool skipped = false;
+                foreach (var update in pending.Values.ToArray())
                 {
-                    foreach (var cycle in pending) results.Add((cycle, false, dependencyFailure));
+                    if (cancellation.IsCancellationRequested) break;
+                    string id = update.Item.Id;
+                    if (running.ContainsKey(id)) continue;
+                    var dependencies = update.Item.EffectiveDependencies;
+                    if (dependencies.Any(failed.Contains))
+                    {
+                        Finish(update, false, dependencyFailure);
+                        skipped = true;
+                    }
+                    else if (!dependencies.Any(pending.ContainsKey))
+                        running.Add(id, ApplyAsync(update));
+                }
+
+                if (running.Count == 0)
+                {
+                    if (cancellation.IsCancellationRequested) break;
+                    if (skipped) continue;
+                    // All remaining items are in or depend on a cycle.
+                    foreach (var update in pending.Values.ToArray()) Finish(update, false, dependencyFailure);
                     break;
                 }
-                pending.Remove(next);
-                (bool Ok, string Message) result;
-                try
+                await Task.WhenAny(running.Values);
+                foreach (var (id, task) in running.Where(pair => pair.Value.IsCompleted).ToArray())
                 {
-                    result = next.Item.EffectiveDependencies.Any(failed.Contains)
-                        ? (false, dependencyFailure) : await apply(next, results.Count + 1);
+                    if (task.IsCanceled && cancellation.IsCancellationRequested)
+                    {
+                        running.Remove(id);
+                        pending.Remove(id);
+                        continue;
+                    }
+                    var outcome = await task;
+                    Finish(pending[id], outcome.Ok, outcome.Message);
                 }
-                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return results; }
-                catch (Exception error) { result = (false, error.Message); }
-                if (!result.Ok) failed.Add(next.Item.Id);
-                results.Add((next, result.Ok, result.Message));
             }
         }
+
+        await Task.WhenAll(selected.GroupBy(u => u.Build).Select(RunBuildGroupAsync));
         return results;
     }
 }

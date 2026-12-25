@@ -58,13 +58,9 @@ public sealed partial class ModsPane : UserControl
         LocalFilesExpander.Expanding += (_, _) => { if (!_syncingCombo) _userToggledLocalExpander = true; };
         LocalFilesExpander.Collapsed += (_, _) => { if (!_syncingCombo) _userToggledLocalExpander = true; };
         if (ModMotionEnabled) LauncherButtonMotion.AttachFade(SafeModeNote);
-        if (ModMotionEnabled)
-            WorkshopModsHost.ChildrenTransitions = new TransitionCollection
-            {
-                new EntranceThemeTransition { FromVerticalOffset = 6 },
-                new RepositionThemeTransition(),
-                new AddDeleteThemeTransition(),
-            };
+        // Avoid AddDelete/Reposition/Entrance transitions on the dynamic mod row list:
+        // rapid refreshes or tab switches otherwise leave overlapping toggle ghost rows.
+        WorkshopModsHost.ChildrenTransitions = null;
         _cardBrush = (Brush)Resources["ModsCardBrush"];
         _lineBrush = (Brush)Resources["ModsLineBrush"];
         _textBrush = (Brush)Resources["ModsTextBrush"];
@@ -184,12 +180,13 @@ public sealed partial class ModsPane : UserControl
         {
             _hasOpenedOnce = true;
             _filter = FilterAll;
+            _syncingCombo = true;
+            ModSearch.Text = "";
+            if (!_userToggledLocalExpander)
+                LocalFilesExpander.IsExpanded = false;
+            _syncingCombo = false;
         }
-        _syncingCombo = true;
-        ModSearch.Text = "";
-        if (!_userToggledLocalExpander)
-            LocalFilesExpander.IsExpanded = false;
-        _syncingCombo = false;
+        // Keep the current view while the low-priority refresh checks external changes.
         QueueRefresh(resetScope: !_userSelectedScope);
     }
 

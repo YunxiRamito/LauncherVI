@@ -15,6 +15,20 @@ internal static class LauncherWorkshopClient
 
     private static string ExtensionsCacheFile => Path.Combine(LauncherPaths.CacheDir, "workshop-extensions.json");
 
+    internal static bool TryReadCachedExtensions(out IReadOnlyList<WorkshopItem> items, out string updatedAt)
+    {
+        if (LauncherWorkshopCatalogTransport.TryReadExtensionsCache(ExtensionsCacheFile, out var cachedItems, out _, out var cachedUpdatedAt)
+            && cachedItems.Count > 0)
+        {
+            items = cachedItems;
+            updatedAt = cachedUpdatedAt;
+            return true;
+        }
+        items = [];
+        updatedAt = string.Empty;
+        return false;
+    }
+
     private static HttpClient CreateWebsiteClient(TimeSpan timeout)
     {
         var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);

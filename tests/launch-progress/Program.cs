@@ -118,7 +118,8 @@ Assert(workshopTransfers.Contains("TransferHost.Child = _transferCard.Card") &&
     "Workshop progress must ignore stale callbacks, support cancellation and reset after a transfer");
 Assert(workshop.Contains("state.Activity?.Update(state.Progress)") &&
     workshopBatch.Contains("transfer.StartStep(") && workshopBatch.Contains("offset + index, count") &&
-    workshopUpdates.Contains("batchToken: transfer.Token") && !workshopUpdates.Contains("DialogProgress"),
+    workshopUpdates.Contains("CreateLinkedTokenSource(transfer.Token, taskHandle.Token)") &&
+    workshopUpdates.Contains("batchToken: modCts.Token") && !workshopUpdates.Contains("DialogProgress"),
     "Single installs, multi-build batches and updates must share non-modal progress");
 Assert(themesCs.Contains("if (_launchLoadingScreenOpen)") && themesCs.Contains("BeginInlineLaunchProgress()") && themesCs.Contains("EndInlineLaunchProgress()"),
     "Themes.cs must keep theme loading screen separate and wire inline lifecycle");

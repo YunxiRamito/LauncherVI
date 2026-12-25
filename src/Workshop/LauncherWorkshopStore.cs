@@ -930,6 +930,10 @@ internal static partial class LauncherWorkshopStore
     /// and cleanly uninstalls any unselected existing repos — preserving proxy protection
     /// and process-lock checks on every target.
     /// </summary>
+    internal static Func<string, CancellationToken, Task<IDisposable>>? AcquireRepoWriteLock { get; set; }
+    internal static Func<string, string, bool>? IsModVersionSkipped { get; set; }
+    internal static Func<WorkshopInstalledRecord, string, bool>? CaptureRollbackSnapshot { get; set; }
+
     internal static async Task<ModBatchOperationResult> SyncModAcrossReposAsync(
         WorkshopItem item,
         IReadOnlyList<ModTargetBuild> installTargets,
@@ -1041,6 +1045,11 @@ internal static partial class LauncherWorkshopStore
                     foreach (var target in unlockedTargets)
                     {
                         cancellation.ThrowIfCancellationRequested();
+                        using var repoWriteLock = AcquireRepoWriteLock is null
+                            ? null
+                            : await AcquireRepoWriteLock(target.Repo, cancellation).ConfigureAwait(false);
+                        if (update is not null)
+                            CaptureRollbackSnapshot?.Invoke(update.Installed, item.Version);
                         var res = DeployModPackageToTarget(
                             packagePath: downloadedFile,
                             packageFileName: fileName,
@@ -1074,6 +1083,9 @@ internal static partial class LauncherWorkshopStore
             foreach (var rec in removeRecords)
             {
                 cancellation.ThrowIfCancellationRequested();
+                using var repoWriteLock = AcquireRepoWriteLock is null
+                    ? null
+                    : await AcquireRepoWriteLock(rec.TargetRepo, cancellation).ConfigureAwait(false);
                 var res = UninstallModRecord(rec, reg, runningProcessChecker, language, approvedDependents);
                 if (res.Ok)
                     uninstalledCount++;

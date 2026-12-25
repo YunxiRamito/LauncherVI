@@ -920,6 +920,8 @@ try
     }
     if (args.Length == 0 || args is ["--mod-updates"])
     {
+        Check("Mod rollback ownership, integrity and recovery", () => ModRollbackChecks.Run(testRoot));
+        Check("Mod dependency scheduling and cancellation", () => ModRollbackChecks.ScheduleAsync().GetAwaiter().GetResult());
         Check("Mod version direction and source", () =>
         {
             var record = new WorkshopInstalledRecord { Kind = "mod" };

@@ -920,6 +920,20 @@ internal static partial class LauncherWorkshopStore
         }
     }
 
+    private static readonly AsyncLocal<Action<long, long>?> CurrentByteProgress = new();
+
+    internal static IDisposable PushByteProgress(Action<long, long> report)
+    {
+        var previous = CurrentByteProgress.Value;
+        CurrentByteProgress.Value = report;
+        return new ByteProgressScope(previous);
+    }
+
+    private sealed class ByteProgressScope(Action<long, long>? previous) : IDisposable
+    {
+        public void Dispose() => CurrentByteProgress.Value = previous;
+    }
+
     private static async Task<(bool Ok, string Error, string Sha256)> DownloadAndVerifyAsync(
         Uri uri,
         string tempFile,
@@ -936,8 +950,11 @@ internal static partial class LauncherWorkshopStore
             throw new InvalidDataException(Loc(language, "安装包地址或大小无效。", "安裝包網址或大小無效。",
                 "Invalid package URL or size.", "パッケージの URL またはサイズが無効です。"));
         double completed = 0;
+        var byteSink = CurrentByteProgress.Value;
         void Report(long received, long totalBytes)
         {
+            if (totalBytes > 0)
+                byteSink?.Invoke(received, totalBytes);
             if (totalBytes <= 0) return;
             double next = Math.Clamp((double)received / totalBytes, 0, 0.90);
             if (next <= completed) return;

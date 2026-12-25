@@ -91,6 +91,8 @@ public sealed partial class SettingsPane : UserControl
     private bool _isOpen;
     private bool _isClosing;
     private int _pageTransitionGeneration;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _tabRefreshTimer;
+    private Action? _pendingTabRefresh;
     private bool _pageCompositionPrepared;
     private (double Width, double Height, bool NavigationOnly)? _lastResponsiveLayout;
     private (double Width, double Height)? _lastDetailResponsiveLayout;
@@ -1593,13 +1595,46 @@ public sealed partial class SettingsPane : UserControl
             EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
         _focusDetailAfterTransition = focusDetail;
         CategoryHeading.Text = _text((string)_categories[index].Tag);
-        UpdateCategoryContent(suppressChildEntrance: !_reduceMotion);
+        UpdateCategoryVisibility();
         UpdateSelectionVisuals();
         DetailHost.Visibility = Visibility.Visible;
         DetailPane.Visibility = Visibility.Visible;
         UpdateResponsiveLayout();
         AutomationProperties.SetName(BackButton, _text("back"));
         AnimatePageTransition(show: true, switchingTab: switchingTab, direction: previousIndex >= 0 && index < previousIndex ? -1 : 1);
+        int deferredGeneration = _pageTransitionGeneration;
+        bool suppressEntrance = !_reduceMotion;
+        bool enteringWorkshop = _categories[index] == WorkshopButton && previousIndex != index;
+        // Let the frame presenting the active nav highlight and switched page commit first,
+        // then run heavier page content refresh on the next dispatch tick.
+        if (switchingTab)
+        {
+            _pendingTabRefresh = () =>
+            {
+                if (_isOpen && !_isClosing && _selectedIndex == index && _pageTransitionGeneration == deferredGeneration)
+                    UpdateCategoryContent(suppressChildEntrance: suppressEntrance, enteringWorkshop: enteringWorkshop);
+            };
+            if (_tabRefreshTimer is null)
+            {
+                _tabRefreshTimer = DispatcherQueue.CreateTimer();
+                _tabRefreshTimer.Interval = TimeSpan.FromMilliseconds(60);
+                _tabRefreshTimer.IsRepeating = false;
+                _tabRefreshTimer.Tick += (_, _) =>
+                {
+                    var action = _pendingTabRefresh;
+                    _pendingTabRefresh = null;
+                    action?.Invoke();
+                };
+            }
+            _tabRefreshTimer.Stop();
+            _tabRefreshTimer.Start();
+        }
+        else
+        {
+            _tabRefreshTimer?.Stop();
+            _pendingTabRefresh = null;
+            UpdateCategoryContent(suppressChildEntrance: suppressEntrance, enteringWorkshop: enteringWorkshop);
+        }
     }
 
     private Control? FirstCategoryFocusStop(int index) =>
@@ -1753,8 +1788,10 @@ public sealed partial class SettingsPane : UserControl
 
         var detailVisual = ElementCompositionPreview.GetElementVisual(DetailPane);
         var contentVisual = ElementCompositionPreview.GetElementVisual(ContentArea);
-        if (_reduceMotion)
+        if (_reduceMotion || (show && switchingTab))
         {
+            // Switch tabs immediately on the compositor: avoids ghost frames from overlapping
+            // fade/translate animations and eliminates perceived tab-switching latency.
             ResetDetailComposition();
             CompletePageTransition(show, generation);
             return;
@@ -1937,19 +1974,12 @@ public sealed partial class SettingsPane : UserControl
         PrecompileControl.Visibility = precompile ? Visibility.Visible : Visibility.Collapsed;
         ModsControl.Visibility = mods ? Visibility.Visible : Visibility.Collapsed;
         UpdatesPageScrollViewer.Visibility = updates ? Visibility.Visible : Visibility.Collapsed;
-        bool enteringWorkshop = workshop && WorkshopControl.Visibility != Visibility.Visible;
         WorkshopControl.Visibility = workshop ? Visibility.Visible : Visibility.Collapsed;
-        if (enteringWorkshop) WorkshopControl.SetKindFilter("mod");
-        else if (workshop) WorkshopControl.OnOpened();
         PluginsControl.Visibility = plugins ? Visibility.Visible : Visibility.Collapsed;
-        if (plugins)
-            PluginsControl.Refresh();
         AiIntegrationControl.Visibility = aiIntegration ? Visibility.Visible : Visibility.Collapsed;
-        if (aiIntegration)
-            AiIntegrationControl.Refresh();
     }
 
-    private void UpdateCategoryContent(bool suppressChildEntrance = false)
+    private void UpdateCategoryContent(bool suppressChildEntrance = false, bool enteringWorkshop = false)
     {
         // 先切换各分类页的可见性（纯属性赋值，零 IO、零重建），再按分类填内容。
         UpdateCategoryVisibility();
@@ -1967,6 +1997,9 @@ public sealed partial class SettingsPane : UserControl
         var precompile = _selectedIndex == Array.IndexOf(_categories, PrecompileButton);
         var mods = _selectedIndex == Array.IndexOf(_categories, ModsButton);
         var updates = _selectedIndex == Array.IndexOf(_categories, UpdatesButton);
+        var workshop = _selectedIndex == Array.IndexOf(_categories, WorkshopButton);
+        var plugins = _selectedIndex == Array.IndexOf(_categories, PluginsButton);
+        var aiIntegration = _selectedIndex == Array.IndexOf(_categories, AiIntegrationButton);
 
         // 「存档」显示存档段；「仓库」显示本地仓库管理（重扫占用 + 播进场动画）。
         if (saves)
@@ -1975,6 +2008,14 @@ public sealed partial class SettingsPane : UserControl
             RepositoryManageControl.Activate(childReduceMotion);
         else if (mods)
             RefreshModsCategory();
+        else if (workshop)
+        {
+            WorkshopControl.OnOpened();
+        }
+        else if (plugins)
+            PluginsControl.RefreshIfChanged();
+        else if (aiIntegration)
+            AiIntegrationControl.Refresh();
         EmptySectionMessage.Text = string.Empty;
         EmptySectionIcon.Glyph = "\uE839";
         if (!connection)
@@ -2255,25 +2296,11 @@ public sealed partial class SettingsPane : UserControl
                 if (!_markerInitialized[i])
                 {
                     _markerInitialized[i] = true;
-                    markerVisual.Opacity = 0f;
                     marker.Opacity = 1;
                 }
-                if (_reduceMotion)
-                {
-                    markerVisual.StopAnimation("Opacity");
-                    markerVisual.Opacity = targetOpacity;
-                    continue;
-                }
-
-                if (Math.Abs(markerVisual.Opacity - targetOpacity) < 0.01f)
-                    continue;
-
-                var compositor = markerVisual.Compositor;
-                var anim = compositor.CreateScalarKeyFrameAnimation();
-                anim.InsertKeyFrame(0f, markerVisual.Opacity);
-                anim.InsertKeyFrame(1f, targetOpacity, compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 1.0f), new Vector2(0.30f, 1.0f)));
-                anim.Duration = TimeSpan.FromMilliseconds(150);
-                markerVisual.StartAnimation("Opacity", anim);
+                // Snap active/inactive markers immediately so two nav items never appear highlighted together.
+                markerVisual.StopAnimation("Opacity");
+                markerVisual.Opacity = targetOpacity;
             }
             catch (Exception ex) when (ex is ObjectDisposedException or System.Runtime.InteropServices.COMException or InvalidOperationException)
             {

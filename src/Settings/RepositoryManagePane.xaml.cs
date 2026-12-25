@@ -293,10 +293,15 @@ public sealed partial class RepositoryManagePane : UserControl
     }
 
     /// <summary>页面被切到前台：重新扫一遍本地状态并播进场动画。</summary>
+    private bool _activatedOnce;
+
     internal void Activate(bool reduceMotion)
     {
         _reduceMotion = reduceMotion;
         ApplyCornerStyle(LauncherDialogTheme.RoundedFromResources(), rebuild: false);
+        if (_activatedOnce && _repositories.Count > 0)
+            return;
+        _activatedOnce = true;
         Reload();
         AnimateEntrance(reduceMotion);
         // 站点目录只用来补标题 / 图标 / "有更新"，拿不到照常显示仓库 id；失败下次进页再试一次。

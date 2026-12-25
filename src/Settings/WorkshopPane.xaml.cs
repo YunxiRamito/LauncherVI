@@ -40,7 +40,7 @@ public sealed partial class WorkshopPane : UserControl
     private Dictionary<string, RecordedInstall> _themeRecordMap = new(StringComparer.OrdinalIgnoreCase);
     private string? _activeThemeId;
 
-    private string _kindFilter = "mod";
+    private string _kindFilter = "all";
     private string _searchQuery = string.Empty;
     private bool _installedOnly;
     private bool _loading;
@@ -80,12 +80,10 @@ public sealed partial class WorkshopPane : UserControl
             LauncherButtonMotion.AttachFade(ShareSaveButton);
             LauncherButtonMotion.AttachFade(PresetTargetText);
             LauncherButtonMotion.AttachFade(InstalledOnlyCheckBox);
-            ItemsHost.ChildrenTransitions = new TransitionCollection
-            {
-                new EntranceThemeTransition { FromVerticalOffset = 8, IsStaggeringEnabled = false },
-                new RepositionThemeTransition(), new AddDeleteThemeTransition()
-            };
         }
+        // Keep the workshop card grid transition-free so switching tabs/filters never
+        // leaves overlapping ghost cards or stalls layout with per-card animation batches.
+        ItemsHost.ChildrenTransitions = null;
         StatusText.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
         {
             ToolTipService.SetToolTip(StatusText, StatusText.Text);
@@ -417,7 +415,18 @@ public sealed partial class WorkshopPane : UserControl
 
     internal void SetKindFilter(string kind)
     {
-        _kindFilter = string.IsNullOrWhiteSpace(kind) ? "mod" : kind.ToLowerInvariant();
+        string next = string.IsNullOrWhiteSpace(kind) ? "all" : kind.ToLowerInvariant();
+        bool unchanged = string.Equals(_kindFilter, next, StringComparison.OrdinalIgnoreCase)
+            && string.IsNullOrEmpty(_searchQuery)
+            && !_installedOnly
+            && _highlightedKey is null
+            && ItemsHost.Children.Count > 0;
+        if (unchanged)
+        {
+            OnOpened();
+            return;
+        }
+        _kindFilter = next;
         _highlightedKey = null;
         _scrollToHighlighted = false;
         _searchQuery = SearchBox.Text = "";
@@ -585,6 +594,22 @@ public sealed partial class WorkshopPane : UserControl
         StatusText.Text = T("workshopLoading", "正在加载创意工坊目录…");
         try
         {
+            bool showedCache = false;
+            if (!_loadedOnce)
+            {
+                var cachedItems = await Task.Run(() =>
+                    LauncherWorkshopClient.TryReadCachedExtensions(out var items, out _) ? items : null, _lifetime);
+                if (cachedItems != null && await ReloadInventoryAsync())
+                {
+                    _items = cachedItems;
+                    _modUpdateCatalog = cachedItems;
+                    _extensionsUnavailable = false;
+                    _loadedOnce = true;
+                    showedCache = true;
+                    if (Visibility == Visibility.Visible && _kindFilter is not ("preset" or "save"))
+                        RenderList();
+                }
+            }
             var snapshot = await LauncherWorkshopClient.FetchCatalogAsync(_lifetime).ConfigureAwait(true);
             if (snapshot.ExtensionsError is null)
                 await Task.Run(() => LauncherWorkshopRegistry.Default().UpgradeDependencies(snapshot.Items), _lifetime);
@@ -600,7 +625,7 @@ public sealed partial class WorkshopPane : UserControl
             _loadedOnce = true;
             _themesUnavailable = snapshot.ThemesError is not null;
             if (_extensionsUnavailable)
-                _catalogNotice = snapshot.ExtensionsFromCache
+                _catalogNotice = (snapshot.ExtensionsFromCache || showedCache)
                     ? T("workshopLoadFailedCached", "无法刷新 Mod 和插件目录，当前显示缓存内容。")
                     : T("workshopExtensionsLoadFailed", "无法加载 Mod 和插件目录，请检查网络或代理设置后重试。");
         }

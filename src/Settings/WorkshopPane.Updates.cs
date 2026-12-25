@@ -128,40 +128,74 @@ public sealed partial class WorkshopPane
                 await Notice(T("workshopModUpdateChanged", "安装状态已改变，请重新检查更新。"));
                 return;
             }
-            // Keep one operation lease for every selected build, but release it before the result is dismissed.
+            using var updateLease = LauncherRuntime.PortOperation.TryEnterUpdate();
+            if (updateLease is null)
+            {
+                await Notice(T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
+                return;
+            }
+            // Run mod updates without blocking or being blocked by repository updates.
+            // Shared concurrency slots and per-repo write locks prevent conflicts.
             using var cacheBatch = DownloadPackageCache.BeginBatch();
+            var coordinator = LauncherRuntime.UpdateCoordinator;
             string summary;
             bool complete;
-            using (var operation = LauncherRuntime.PortOperation.TryEnter())
+            using (var transfer = StartTransfer())
             {
-                if (operation == null)
-                {
-                    await Notice(T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
-                    return;
-                }
-                using var transfer = StartTransfer();
                 var pending = selected.ToHashSet();
                 async Task<(bool Ok, string Message)> ApplyOne(WorkshopModUpdate update, int index)
                 {
                     string key = ItemKey("mod", update.Item.Id);
                     if (_states.TryGetValue(key, out var row) && row.Busy)
                         return (false, T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
-                    ReloadLocalState();
+                    string titleText = update.Item.LocalizedTitle(_language);
+                    using var taskHandle = coordinator.Track("mod", titleText, update.Build.Repo, update.Build.Repo);
+                    using var modCts = CancellationTokenSource.CreateLinkedTokenSource(transfer.Token, taskHandle.Token);
+                    taskHandle.ReportStatus(T("updatesQueued", "排队中"));
+                    IDisposable? slot = null;
                     var state = new RowState { Activity = transfer };
                     try
                     {
+                        slot = await coordinator.AcquireSlotAsync(modCts.Token).ConfigureAwait(true);
+                        modCts.Token.ThrowIfCancellationRequested();
+                        ReloadLocalState();
+                        taskHandle.ReportStatus(T("workshopDownloading", "正在下载并校验安装包…"));
                         transfer.ActiveUpdate = update;
-                        transfer.Stage($"{update.Item.LocalizedTitle(_language)} · {update.Build.Repo}", index, selected.Length);
+                        transfer.Stage($"{titleText} · {update.Build.Repo}", index, selected.Length);
                         var picker = new ModRepoPickerResult(true, false, [update.Build], []);
-                        await ApplyModSelectionAsync(update.Item, picker, state, catalog, root, theme,
-                            update: update, approvedDependencies: approved[update], batchToken: transfer.Token);
+                        using (LauncherWorkshopStore.PushByteProgress((received, total) => taskHandle.ReportBytes(received, total)))
+                        {
+                            await ApplyModSelectionAsync(update.Item, picker, state, catalog, root, theme,
+                                update: update, approvedDependencies: approved[update], batchToken: modCts.Token);
+                        }
                         pending.Remove(update);
                         ReportUpdate(update, state.IsError ? ModUpdatePhase.Failed : ModUpdatePhase.Done, message: state.Message);
+                        taskHandle.Complete(!state.IsError,
+                            state.IsError ? state.Message : T("updatesDone", "已完成"));
                         return (!state.IsError, state.Message);
+                    }
+                    catch (OperationCanceledException) when (taskHandle.Token.IsCancellationRequested && !transfer.Token.IsCancellationRequested)
+                    {
+                        pending.Remove(update);
+                        ReportUpdate(update, ModUpdatePhase.Idle);
+                        taskHandle.Complete(false, T("consoleStateCancelled", "已取消"));
+                        return (false, T("consoleStateCancelled", "已取消"));
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        taskHandle.Complete(false, T("consoleStateCancelled", "已取消"));
+                        throw;
+                    }
+                    catch (Exception error)
+                    {
+                        taskHandle.Complete(false, error.Message);
+                        throw;
                     }
                     finally
                     {
-                        transfer.ActiveUpdate = null;
+                        slot?.Dispose();
+                        if (ReferenceEquals(transfer.ActiveUpdate, update))
+                            transfer.ActiveUpdate = null;
                         state.Activity = null;
                     }
                 }

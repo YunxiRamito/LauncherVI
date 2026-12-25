@@ -157,10 +157,10 @@ public sealed partial class SettingsPane
         {
             placeholder = lang switch
             {
-                "zh-Hant" => "搜尋設定（代理、快取、改鍵、權限…）",
-                "en" => "Search settings (proxy, cache, keys…)",
-                "ja" => "設定を検索（プロキシ、キャッシュ、キー…）",
-                _ => "搜索设置（代理、缓存、改键、权限…）",
+                "zh-Hant" => "搜尋設定",
+                "en" => "Search settings",
+                "ja" => "設定を検索",
+                _ => "搜索设置",
             };
         }
         string empty = _text("settingsNavSearchEmpty");
