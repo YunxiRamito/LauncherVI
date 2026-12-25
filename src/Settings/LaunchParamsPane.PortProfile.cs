@@ -1307,8 +1307,12 @@ public sealed partial class LaunchParamsPane
             ok &= LauncherPortIniStore.SaveSettings(profile, _settingsIni, out saveError, installDir: installDir);
         if (touchedControls && _controlsIni is not null)
             ok &= LauncherControlsIni.Save(profile, _controlsIni, out saveError, installDir: installDir);
-        if (touchedSettings)
-            LauncherRuntime.Save();
+        if (touchedSettings && !LauncherRuntime.Save())
+        {
+            ok = false;
+            if (string.IsNullOrWhiteSpace(saveError))
+                saveError = "无法写入启动配置文件";
+        }
 
         SetProfileSyncStatus(ok
             ? TextOr("portProfileResetPageDone", "已将该页全部参数恢复为默认值")

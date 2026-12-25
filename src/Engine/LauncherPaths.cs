@@ -208,20 +208,22 @@ internal static class LauncherPaths
         EnsureDataOutsideInstallation(root);
 
         string current = DataDir;
-        if (string.Equals(root.TrimEnd(Path.DirectorySeparatorChar), current.TrimEnd(Path.DirectorySeparatorChar),
-                StringComparison.OrdinalIgnoreCase))
-            return 0;
-
         // 选中的就是默认目录：等于"恢复默认位置"，把指针撤掉而不是报错 —— 用户从别的盘搬回来
         // 走的正是这一条，不能因为"目标是默认目录"就把人挡在门外。
-        if (string.Equals(root.TrimEnd(Path.DirectorySeparatorChar),
-                DefaultDataDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+        bool isDefaultTarget = string.Equals(root.TrimEnd(Path.DirectorySeparatorChar),
+            DefaultDataDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+        bool needsDefaultRestore = isDefaultTarget && _origin != DataDirOrigin.Environment
+            && (!string.Equals(current.TrimEnd(Path.DirectorySeparatorChar),
+                    DefaultDataDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+                || !string.IsNullOrEmpty(_configuredDataDir) || DataDirWarning is not null);
+        if (needsDefaultRestore)
         {
             if (deferUntilRestart)
             {
                 try { File.Delete(DataRootAnchorFile); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
+                    DataDirWarning = $"无法删除数据目录指针文件：{error.Message}";
                     LauncherLog.Write("paths", $"删除数据目录指针失败：{error.Message}");
                     return -1;
                 }
@@ -232,6 +234,10 @@ internal static class LauncherPaths
             }
             return 0;
         }
+
+        if (string.Equals(root.TrimEnd(Path.DirectorySeparatorChar), current.TrimEnd(Path.DirectorySeparatorChar),
+                StringComparison.OrdinalIgnoreCase))
+            return 0;
 
         if (IsInside(DefaultDataDir, root))
             throw new InvalidOperationException("不能设在默认数据目录里面：默认目录只放指向自定义位置的指针文件。");
@@ -296,6 +302,7 @@ internal static class LauncherPaths
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+            DataDirWarning = $"无法删除数据目录指针文件：{error.Message}";
             LauncherLog.Write("paths", $"删除数据目录指针失败：{error.Message}");
             return false;
         }

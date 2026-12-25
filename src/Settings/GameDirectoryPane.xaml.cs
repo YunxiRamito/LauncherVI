@@ -948,22 +948,27 @@ public sealed partial class GameDirectoryPane : UserControl
         string current = LauncherPaths.DataDir;
         try
         {
-            bool restoringDefault = string.Equals(Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar),
+            string fullTarget = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar);
+            string currentPath = current.TrimEnd(Path.DirectorySeparatorChar);
+            bool sameTarget = string.Equals(fullTarget, currentPath, StringComparison.OrdinalIgnoreCase);
+            bool restoringDefault = string.Equals(fullTarget,
                 LauncherPaths.DefaultDataDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(current.TrimEnd(Path.DirectorySeparatorChar),
-                    LauncherPaths.DefaultDataDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+                && LauncherPaths.Origin != LauncherPaths.DataDirOrigin.Environment
+                && (!string.Equals(currentPath,
+                        LauncherPaths.DefaultDataDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+                    || LauncherPaths.ConfiguredDataDir.Length > 0 || LauncherPaths.DataDirWarning is not null);
             int copied = LauncherPaths.MigrateData(target);
             if (copied < 0)
             {
                 DataDirBox.Text = current;
                 DataDirHint.Text = string.Format(CultureInfo.CurrentCulture,
-                    _loc("gameDirDataFailed"), "无法删除数据目录指针文件");
+                    _loc("gameDirDataFailed"), LauncherPaths.DataDirWarning ?? "数据目录未更改");
             }
             else
             {
                 DataDirHint.Text = restoringDefault
                     ? _loc("gameDirDataRestored")
-                    : copied == 0
+                    : sameTarget
                         ? _loc("gameDirDataSame")
                         : string.Format(CultureInfo.CurrentCulture, _loc("gameDirDataMigrated"), copied);
                 DataDirBox.Text = LauncherPaths.DataDir;
