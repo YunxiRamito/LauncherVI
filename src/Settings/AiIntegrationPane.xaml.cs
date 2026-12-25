@@ -26,6 +26,7 @@ public sealed partial class AiIntegrationPane : UserControl
 
 
     internal event EventHandler? AccountLoginRequested;
+    internal event EventHandler? OpenConnectionSettingsRequested;
     internal event EventHandler<LauncherAiSettings>? SettingsChanged;
 
     public AiIntegrationPane()
@@ -70,6 +71,8 @@ public sealed partial class AiIntegrationPane : UserControl
         List<Control> stops = [OfficialModeRadio, CustomModeRadio];
         if (OfficialPanel.Visibility == Visibility.Visible)
         {
+            if (OfficialIpPausedCard.Visibility == Visibility.Visible)
+                stops.AddRange([GoConnectionSettingsButton, SwitchToCustomFromPausedButton]);
             if (OfficialAuthInfoBar.IsOpen) stops.Add(GoLoginButton);
             if (OfficialBannedInfoBar.IsOpen) stops.Add(SwitchToCustomFromBanButton);
             stops.Add(RefreshQuotaButton);
@@ -105,9 +108,11 @@ public sealed partial class AiIntegrationPane : UserControl
         var cardRadius = new CornerRadius(rounded ? 10 : 0);
         foreach (var border in new[] { ModeCard, GuardrailsCard, McpCard })
             border.CornerRadius = cardRadius;
+        OfficialIpPausedCard.CornerRadius = new CornerRadius(rounded ? 8 : 0);
         foreach (Control c in new Control[]
         {
             RefreshQuotaButton, GoLoginButton, SwitchToCustomFromBanButton,
+            GoConnectionSettingsButton, SwitchToCustomFromPausedButton,
             PresetDeepSeekButton, PresetOpenAiButton, PresetAnthropicButton, PresetGeminiButton, PresetOllamaButton,
             ProtocolComboBox, BaseUrlBox, ApiKeyBox, ClearApiKeyButton, ModelComboBox, FetchModelsButton,
             SaveCustomButton, TestConnectionButton,
@@ -140,6 +145,9 @@ public sealed partial class AiIntegrationPane : UserControl
         RefreshQuotaButton.Content = T("aiRefreshQuota", "刷新额度");
         GoLoginButton.Content = T("aiGoLogin", "前往账号登录");
         SwitchToCustomFromBanButton.Content = T("aiSwitchToCustom", "切换为自定义 API");
+        GoConnectionSettingsButton.Content = T("aiOpenConnectionSettings", "前往连接设置");
+        SwitchToCustomFromPausedButton.Content = T("aiSwitchToCustom", "切换为自定义 API");
+        OfficialIpPausedText.Text = T("aiIpDisabled", "IP 直连时官方 AI 不可用，请切换到域名线路。");
 
         PresetsLabel.Text = T("aiPresetsLabel", "快速预设");
         ProtocolLabel.Text = T("aiProtocolLabel", "接口协议");
@@ -310,11 +318,12 @@ public sealed partial class AiIntegrationPane : UserControl
         OfficialAuthInfoBar.IsOpen = false;
         OfficialBannedInfoBar.IsOpen = false;
         OfficialStreakInfoBar.IsOpen = false;
+        OfficialIpPausedCard.Visibility = LauncherOnlineStatus.AccountsDisabled ? Visibility.Visible : Visibility.Collapsed;
         if (LauncherOnlineStatus.AccountsDisabled)
         {
             OfficialModelLockIcon.Glyph = "\uE72E";
             OfficialModelTitleText.Text = T("aiQuotaLocked", "官方模型 · 哦鲸鲸（已锁定）");
-            OfficialModelStatusText.Text = T("aiIpDisabled", "IP 直连时官方 AI 不可用，请切换到域名线路。");
+            OfficialModelStatusText.Text = OfficialIpPausedText.Text = T("aiIpDisabled", "IP 直连时官方 AI 不可用，请切换到域名线路。");
             OfficialModelBadgeText.Text = OfficialQuotaSummaryText.Text = T("aiPaused", "已暂停");
             OfficialModelRow.Opacity = 0.78;
             OfficialQuotaProgress.Visibility = Visibility.Collapsed;
@@ -436,6 +445,23 @@ public sealed partial class AiIntegrationPane : UserControl
     private void GoLoginButton_Click(object sender, RoutedEventArgs e) =>
         AccountLoginRequested?.Invoke(this, EventArgs.Empty);
 
+    private void GoConnectionSettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (OpenConnectionSettingsRequested is not null)
+        {
+            OpenConnectionSettingsRequested.Invoke(this, EventArgs.Empty);
+            return;
+        }
+        for (DependencyObject? node = this; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is SettingsPane pane)
+            {
+                pane.SelectConnectionCategory();
+                return;
+            }
+        }
+    }
+
     private void RefreshQuotaButton_Click(object sender, RoutedEventArgs e) =>
         _ = RefreshOfficialQuotaAsync();
 
@@ -506,17 +532,57 @@ public sealed partial class AiIntegrationPane : UserControl
     {
         var updated = BuildDraftFromUi();
         bool endpointChanged = updated.CustomBaseUrl != _settings.CustomBaseUrl || updated.CustomProtocol != _settings.CustomProtocol;
+        bool hadFetchedModels = ModelComboBox.Items.Count > 0;
         if (endpointChanged)
-        {
             CancelPendingOp();
-            ModelComboBox.Items.Clear();
-            CustomStatusText.Visibility = Visibility.Collapsed;
-        }
         CommitSettings(updated);
         if (endpointChanged || !string.IsNullOrEmpty(ApiKeyBox.Password))
             SyncControlsFromSettings();
         if (showStatus && !string.IsNullOrWhiteSpace(statusMessage))
             ShowCustomStatus(statusMessage);
+        else if (endpointChanged && hadFetchedModels)
+            ShowCustomStatus(T("aiEndpointChangedHint", "接口地址或协议已变更，建议点击「拉取模型」刷新列表。"));
+    }
+
+    private string DescribeAiException(Exception ex, string context)
+    {
+        LauncherLog.Write("ai", $"{context} failed: {ex.GetType().Name}");
+        if (ex is AiApiException api)
+        {
+            if (api.StatusCode is 401 or 403)
+                return T("aiErrorAuth", "认证失败（401/403），请检查 API Key 是否有效或有对应权限。");
+            if (api.StatusCode == 404)
+                return T("aiErrorNotFound", "接口地址不存在（404），请检查 Base URL 与接口协议是否匹配。");
+            if (api.StatusCode == 429)
+                return T("aiErrorRateLimit", "请求过于频繁或额度不足（429），请稍后重试或检查账户余额。");
+            if (api.StatusCode >= 500)
+                return T("aiErrorServer", "服务端暂时异常（5xx），请稍后重试。");
+            if (api.ErrorCode == "invalid_base_url")
+                return T("aiErrorInvalidUrl", "Base URL 格式无效，请填写完整的 http(s) 地址。");
+            if (api.ErrorCode == "missing_model")
+                return T("aiErrorMissingModel", "请先填写或选择一个模型名称。");
+            return !string.IsNullOrWhiteSpace(api.Message) ? api.Message
+                : T("aiErrorUnknown", "请求未能完成，请检查网络、代理和配置后重试。");
+        }
+        if (ex is TaskCanceledException or TimeoutException)
+            return T("aiErrorTimeout", "连接超时，请检查网络或代理设置后重试。");
+        if (ex is System.Net.Http.HttpRequestException http)
+        {
+            if (http.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+                return T("aiErrorAuth", "认证失败（401/403），请检查 API Key 是否有效或有对应权限。");
+            if (http.StatusCode == System.Net.HttpStatusCode.NotFound)
+                return T("aiErrorNotFound", "接口地址不存在（404），请检查 Base URL 与接口协议是否匹配。");
+            if (http.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+                return T("aiErrorRateLimit", "请求过于频繁或额度不足（429），请稍后重试或检查账户余额。");
+            if (http.InnerException is System.Security.Authentication.AuthenticationException)
+                return T("aiErrorTls", "SSL/TLS 安全连接校验失败，请检查系统时间或代理证书。");
+            return T("aiErrorNetwork", "无法连接到服务器（DNS 解析或网络受阻），请检查地址与代理。");
+        }
+        if (ex is JsonException or InvalidDataException)
+            return T("aiErrorInvalidResponse", "服务器返回格式异常，请确认接口协议与 Base URL 是否匹配。");
+        if (ex is System.ComponentModel.Win32Exception or FileNotFoundException or UnauthorizedAccessException)
+            return T("aiErrorMcpStart", "无法启动本地 MCP 进程，请检查启动器安装目录完整性与权限。");
+        return T("aiErrorUnknown", "请求未能完成，请检查网络、代理和配置后重试。");
     }
 
     private async void FetchModelsButton_Click(object sender, RoutedEventArgs e)
@@ -553,7 +619,7 @@ public sealed partial class AiIntegrationPane : UserControl
         }
         catch (Exception ex)
         {
-            if (Current(ct)) ShowCustomStatus(F("aiFetchFailed", "获取模型失败：{0}", ex.GetType().Name));
+            if (Current(ct)) ShowCustomStatus(F("aiFetchFailed", "获取模型失败：{0}", DescribeAiException(ex, "fetch_models")));
         }
         finally
         {
@@ -584,7 +650,7 @@ public sealed partial class AiIntegrationPane : UserControl
         }
         catch (Exception ex)
         {
-            if (Current(ct)) ShowCustomStatus(F("aiConnectFailed", "连接失败（{0} ms）：{1}", 0, ex.GetType().Name));
+            if (Current(ct)) ShowCustomStatus(F("aiConnectFailed", "连接失败（{0} ms）：{1}", 0, DescribeAiException(ex, "test_connection")));
         }
         finally
         {
@@ -649,7 +715,7 @@ public sealed partial class AiIntegrationPane : UserControl
         }
         catch (Exception ex)
         {
-            if (Current(page)) ShowMcpStatus(F("aiHandshakeFailed", "MCP 握手失败：{0}", ex.GetType().Name));
+            if (Current(page)) ShowMcpStatus(F("aiHandshakeFailed", "MCP 握手失败：{0}", DescribeAiException(ex, "mcp_handshake")));
         }
         finally
         {

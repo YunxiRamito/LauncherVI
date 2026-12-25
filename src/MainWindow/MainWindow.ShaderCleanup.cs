@@ -65,16 +65,16 @@ public sealed partial class MainWindow
         });
     }
 
-    private Task<string> ClearShadersAsync() => ClearShadersCoreAsync(null, null, null);
+    private Task<string> ClearShadersAsync() => ClearShadersCoreAsync(null, null, null, skipConfirm: true);
 
     private async Task<string> ConfirmAiShaderCleanupAsync(string repo, Func<bool> allowed)
     {
         string outcome = "operation_failed";
-        var message = await ClearShadersCoreAsync(repo, allowed, status => outcome = status);
+        var message = await ClearShadersCoreAsync(repo, allowed, status => outcome = status, skipConfirm: false);
         return message.Length == 0 ? "cancelled" : outcome;
     }
 
-    private async Task<string> ClearShadersCoreAsync(string? expectedRepo, Func<bool>? allowed, Action<string>? report)
+    private async Task<string> ClearShadersCoreAsync(string? expectedRepo, Func<bool>? allowed, Action<string>? report, bool skipConfirm = false)
     {
         using var operation = LauncherRuntime.PortOperation.TryEnter();
         if (operation is null || _closed || _clearingShaders || Volatile.Read(ref _autoPruningShaders) != 0 || ShaderCacheInUse())
@@ -102,16 +102,19 @@ public sealed partial class MainWindow
             string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
             bool larp = LauncherPipelineWarmup.IsLarpRepo(repo);
             string version = LauncherPrecompile.InstalledVersionOf(settings, repo);
-            string scope = settings.Precompile.CacheMode == "perPort"
-                ? (version.Length == 0 ? repo : repo + " · " + version)
-                : repo + " · " + _text.Get("shaderCleanupShared");
-            var theme = LauncherDialogTheme.FromPalette(_palette, _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-            var dialog = LauncherDialog.Create(Root.XamlRoot, theme, _text.Get("precompileClearCache"),
-                LauncherDialog.Text($"{scope}\n{path}\n\n{_text.Get("shaderCleanupConfirm")}", theme),
-                primaryButtonText: _text.Get("precompileClearCache"), closeButtonText: _text.Get("cancel"),
-                defaultButton: ContentDialogButton.Close);
-            if (await LauncherDialog.ShowSerializedAsync(dialog, "precompile") != ContentDialogResult.Primary || _closed)
-                return string.Empty;
+            if (!skipConfirm)
+            {
+                string scope = settings.Precompile.CacheMode == "perPort"
+                    ? (version.Length == 0 ? repo : repo + " · " + version)
+                    : repo + " · " + _text.Get("shaderCleanupShared");
+                var theme = LauncherDialogTheme.FromPalette(_palette, _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+                var dialog = LauncherDialog.Create(Root.XamlRoot, theme, _text.Get("precompileClearCache"),
+                    LauncherDialog.Text($"{scope}\n{path}\n\n{_text.Get("shaderCleanupConfirm")}", theme),
+                    primaryButtonText: _text.Get("precompileClearCache"), closeButtonText: _text.Get("cancel"),
+                    defaultButton: ContentDialogButton.Close);
+                if (await LauncherDialog.ShowSerializedAsync(dialog, "precompile") != ContentDialogResult.Primary || _closed)
+                    return string.Empty;
+            }
             if (allowed is not null && !allowed()) return string.Empty;
             if (ShaderCacheInUse() || settings != LauncherRuntime.Settings || repo != settings.Ui.SelectedRepo ||
                 version != LauncherPrecompile.InstalledVersionOf(settings, repo) ||

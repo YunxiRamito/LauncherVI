@@ -105,6 +105,23 @@
                             </Grid>
                         </Border>
 
+                        <Border x:Name="OfficialIpPausedCard" Visibility="Collapsed" Padding="11,9" CornerRadius="8"
+                                Background="{StaticResource PaneSurfaceBrush}"
+                                BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1">
+                            <StackPanel Spacing="8">
+                                <TextBlock x:Name="OfficialIpPausedText" Style="{StaticResource PaneHintStyle}"
+                                           AutomationProperties.LiveSetting="Polite" />
+                                <local:LauncherRankBadgeWrapPanel>
+                                    <Button x:Name="GoConnectionSettingsButton" Style="{StaticResource PaneChipButtonStyle}"
+                                            Click="GoConnectionSettingsButton_Click"
+                                            AutomationProperties.AutomationId="AiGoConnectionSettingsButton" />
+                                    <Button x:Name="SwitchToCustomFromPausedButton" MinHeight="30" Padding="10,4" FontSize="12"
+                                            Click="SwitchToCustom_Click"
+                                            AutomationProperties.AutomationId="AiSwitchToCustomFromPausedButton" />
+                                </local:LauncherRankBadgeWrapPanel>
+                            </StackPanel>
+                        </Border>
+
                         <InfoBar x:Name="OfficialAuthInfoBar" AutomationProperties.LiveSetting="Polite" IsOpen="False" IsClosable="False" Severity="Informational">
                             <InfoBar.ActionButton>
                                 <Button x:Name="GoLoginButton" Click="GoLoginButton_Click"
@@ -155,13 +172,13 @@
                         <!-- Quick Presets -->
                         <StackPanel Spacing="6">
                             <TextBlock x:Name="PresetsLabel" Style="{StaticResource PaneSubLabelStyle}" />
-                            <StackPanel Orientation="Horizontal" Spacing="6">
+                            <local:LauncherRankBadgeWrapPanel>
                                 <Button x:Name="PresetDeepSeekButton" Tag="deepseek" Content="DeepSeek" Style="{StaticResource PaneChipButtonStyle}" Click="PresetButton_Click" />
                                 <Button x:Name="PresetOpenAiButton" Tag="openai" Content="OpenAI" Style="{StaticResource PaneChipButtonStyle}" Click="PresetButton_Click" />
                                 <Button x:Name="PresetAnthropicButton" Tag="anthropic" Content="Anthropic" Style="{StaticResource PaneChipButtonStyle}" Click="PresetButton_Click" />
                                 <Button x:Name="PresetGeminiButton" Tag="gemini" Content="Gemini" Style="{StaticResource PaneChipButtonStyle}" Click="PresetButton_Click" />
                                 <Button x:Name="PresetOllamaButton" Tag="ollama" Content="Ollama 本地" Style="{StaticResource PaneChipButtonStyle}" Click="PresetButton_Click" />
-                            </StackPanel>
+                            </local:LauncherRankBadgeWrapPanel>
                         </StackPanel>
 
                         <!-- Protocol -->

@@ -69,14 +69,25 @@ public sealed partial class AiChatDrawerPane
             }
             content.Children.Add(title);
             content.Children.Add(body);
+            var copyDraft = new Button { Content = T("aiIssueCopyDraft", "复制草稿") };
+            AutomationProperties.SetAutomationId(copyDraft, "AiIssueCopyDraft");
             var export = new Button { Content = T("aiExportSummary", "另存脱敏诊断包") };
+            var toolRow = new LauncherRankBadgeWrapPanel();
+            toolRow.Children.Add(copyDraft);
+            if (_settings.AllowLauncherTools)
+                toolRow.Children.Add(export);
+            var validationHint = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap, FontSize = 12, Visibility = Visibility.Collapsed,
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["AiAccentStrongBrush"]
+            };
+            AutomationProperties.SetLiveSetting(validationHint, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+            AutomationProperties.SetAutomationId(validationHint, "AiIssueValidationHint");
             var status = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Visibility = Visibility.Collapsed };
             AutomationProperties.SetLiveSetting(status, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
-            if (_settings.AllowLauncherTools)
-            {
-                content.Children.Add(export);
-                content.Children.Add(status);
-            }
+            content.Children.Add(toolRow);
+            content.Children.Add(validationHint);
+            content.Children.Add(status);
             var dialog = new ContentDialog
             {
                 XamlRoot = root, RequestedTheme = ActualTheme, Title = T("aiReportIssue", "上报问题"),
@@ -87,10 +98,42 @@ public sealed partial class AiChatDrawerPane
             AutomationProperties.SetAutomationId(dialog, "AiIssueDraft");
             void Validate()
             {
-                bool ready = export.IsEnabled && title.Text.Trim().Length >= 3 && !string.IsNullOrWhiteSpace(body.Text) &&
-                    body.Text.Trim() != version;
+                string trimmedTitle = title.Text.Trim();
+                string trimmedBody = body.Text.Trim();
+                bool ready = export.IsEnabled && trimmedTitle.Length >= 3 && !string.IsNullOrWhiteSpace(body.Text) &&
+                    trimmedBody != version;
                 dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = ready;
+                copyDraft.IsEnabled = trimmedTitle.Length > 0 || trimmedBody.Length > 0;
+                string hint = !export.IsEnabled ? T("aiIssueExporting", "正在生成脱敏诊断包，请稍候…")
+                    : trimmedTitle.Length < 3 ? T("aiIssueTitleTooShort", "标题至少需要 3 个字符，才可提交到 GitHub 或官网 QA。")
+                    : string.IsNullOrWhiteSpace(body.Text) || trimmedBody == version
+                        ? T("aiIssueBodyRequired", "请补充具体问题描述（不能仅保留版本号），才可提交。")
+                        : "";
+                validationHint.Text = hint;
+                validationHint.Visibility = hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             }
+            copyDraft.Click += (_, _) =>
+            {
+                try
+                {
+                    string safeTitle = Sanitize(title.Text).Trim();
+                    string safeBody = Sanitize(body.Text).Trim();
+                    string combined = string.IsNullOrEmpty(safeTitle) ? safeBody
+                        : string.IsNullOrEmpty(safeBody) ? safeTitle
+                        : safeTitle + Environment.NewLine + Environment.NewLine + safeBody;
+                    var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                    dp.SetText(combined);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                    SoundRequested?.Invoke(this, "selected");
+                    status.Text = T("aiIssueDraftCopied", "已复制标题与正文到剪贴板，可直接粘贴到 GitHub 或官网 QA。");
+                    status.Visibility = Visibility.Visible;
+                }
+                catch (Exception)
+                {
+                    status.Text = T("aiActionFailed", "操作未完成，请重试");
+                    status.Visibility = Visibility.Visible;
+                }
+            };
             title.TextChanged += (_, _) => Validate();
             body.TextChanged += (_, _) => Validate();
             using var cancellation = new CancellationTokenSource();

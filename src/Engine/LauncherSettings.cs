@@ -254,6 +254,8 @@ internal sealed class LaunchSettings
     public Dictionary<string, SilentOverride> SilentOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool SingleInstance { get; set; } = true;
     public bool CleanMemoryBeforeGame { get; set; } = true;
+    /// <summary>开启后，首次部署或更新完端口会自动衔接着色器预编译并启动游戏；关闭（默认）时安装与启动分离。</summary>
+    public bool OneClickLaunch { get; set; }
     public bool AutoRetrySeriesS { get; set; } = true;
     /// <summary>用户勾选「不再提醒」后，启动前不再主动弹出 NVIDIA 着色器缓存配置提醒（设置页与 0x887A0005 崩溃弹窗仍可手动应用）。</summary>
     public bool DismissNvidiaProfilePrompt { get; set; }

@@ -286,6 +286,9 @@
                                 <TextBlock x:Name="StatusDetail" Style="{StaticResource PaneHintStyle}"
                                            VerticalAlignment="Center" TextWrapping="Wrap" Visibility="Collapsed"
                                            AutomationProperties.AutomationId="UpdateStatusDetail" />
+                                <TextBlock x:Name="UpdateModeSummaryText" Style="{StaticResource PaneHintStyle}"
+                                           FontSize="11.5" Opacity="0.88" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="UpdateModeSummaryText" />
                             </StackPanel>
                         </Grid>
 
@@ -308,10 +311,13 @@
                                     <TextBlock x:Name="InstallButtonText" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="OptionsButton" Style="{StaticResource PaneSecondaryButtonStyle}" Padding="9,6" MinWidth="34"
+                            <Button x:Name="OptionsButton" Style="{StaticResource PaneSecondaryButtonStyle}" Padding="10,6" MinWidth="34"
                                     Click="Options_Click" AutomationProperties.AutomationId="LauncherUpdateOptions">
-                                <FontIcon x:Name="OptionsIcon" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                          Glyph="&#xE70D;" FontSize="12"/>
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <TextBlock x:Name="OptionsButtonText" FontSize="12.5" VerticalAlignment="Center" />
+                                    <FontIcon x:Name="OptionsIcon" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                              Glyph="&#xE70D;" FontSize="11.5" VerticalAlignment="Center"/>
+                                </StackPanel>
                             </Button>
                         </StackPanel>
                     </Grid>

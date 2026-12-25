@@ -196,8 +196,8 @@ Assert(!playback.Contains("LauncherThemePreview.Open(") && !playback.Contains("S
 
 Assert(launchCs.Contains("() => installAction ??= \"launchDeployNow\"") &&
     Regex.IsMatch(launchCs, @"installed!\.IsAdopted[\s\S]*?wanted = targetVersion;\s*needsInstall = true;[\s\S]*?onDeployment\(\);[\s\S]*?StartStage\(action\);") &&
-    Regex.IsMatch(launchCs, @"if \(installAction is not null\)[\s\S]*?job\.Finish\(LauncherJobState.Done, installed\);\s*RenderRepositorySelection\(\);\s*return;"),
-    "Repairing a damaged import must pin the chosen version and stop after deployment");
+    Regex.IsMatch(launchCs, @"if \(installAction is not null\)[\s\S]*?RenderRepositorySelection\(\);[\s\S]*?if \(!oneClickLaunch\)[\s\S]*?job\.Finish\(LauncherJobState\.Done, installed\);[\s\S]*?return;"),
+    "Repairing a damaged import must pin the chosen version and stop after deployment by default");
 Assert(Regex.Matches(launchCs, @"!string\.Equals\(installed\.Source, verified\.Source, StringComparison\.OrdinalIgnoreCase\)").Count >= 2,
     "Both adopted and retired installs must recheck the verified source before choosing dependency policy");
 Console.WriteLine("LaunchProgressChecks: ALL PASSED");

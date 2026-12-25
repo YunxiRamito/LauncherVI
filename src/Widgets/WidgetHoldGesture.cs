@@ -15,6 +15,7 @@ namespace LauncherVI;
 internal sealed class WidgetHoldGesture
 {
     private const int HoldMs = 300;
+    private const int MouseBlankHoldMs = 160;
     private const double Slop = 5;
     private readonly FrameworkElement _target;
     private readonly UIElement _space;
@@ -29,6 +30,7 @@ internal sealed class WidgetHoldGesture
     private uint? _pointer;
     private Point _origin;
     private bool _mouse;
+    private int _holdMs = HoldMs;
     private NativePoint _screenOrigin;
     private NativePoint _lastScreen;
 
@@ -99,6 +101,11 @@ internal sealed class WidgetHoldGesture
             GetCursorPos(out _screenOrigin);
         _lastScreen = _screenOrigin;
         _timestamp = point.Timestamp;
+        // 鼠标在卡片非交互空白区（无 tap 动作）按下时缩短触发阈值并提供蓄力微缩放提示。
+        _holdMs = _mouse && _tap is null ? MouseBlankHoldMs : HoldMs;
+        _timer.Interval = TimeSpan.FromMilliseconds(_holdMs);
+        if (_mouse && _tap is null)
+            ArmingFeedback(true);
         _timer.Start();
     }
 
@@ -140,7 +147,7 @@ internal sealed class WidgetHoldGesture
     {
         var point = e.GetCurrentPoint(_space);
         // Preserve the distinction on busy frames and on coalesced pointer moves.
-        if (point.Timestamp >= _timestamp + HoldMs * 1000UL) Hold();
+        if (point.Timestamp >= _timestamp + (ulong)_holdMs * 1000UL) Hold();
         ApplyDelta(point.Position.X - _origin.X, point.Position.Y - _origin.Y);
         if (_moved) e.Handled = true;
     }
@@ -177,12 +184,35 @@ internal sealed class WidgetHoldGesture
             Feedback(false);
             _end(commit && moved);
         }
+        else if (_mouse && _tap is null)
+        {
+            ArmingFeedback(false);
+        }
         if (_ignoreClick || !commit)
         {
             _ignoreClick = true;
             _target.DispatcherQueue.TryEnqueue(() => { if (_pointer is null) _ignoreClick = false; });
         }
         else if (click) _tap?.Invoke();
+    }
+
+    private void ArmingFeedback(bool arming)
+    {
+        var visual = ElementCompositionPreview.GetElementVisual(_target);
+        if (!_target.IsLoaded || !_animate())
+        {
+            visual.StopAnimation("Scale");
+            visual.Scale = Vector3.One;
+            return;
+        }
+        var size = new Vector3((float)_target.ActualWidth, (float)_target.ActualHeight, 0);
+        visual.CenterPoint = size / 2;
+        float scale = arming ? 0.99f : 1f;
+        var animation = visual.Compositor.CreateVector3KeyFrameAnimation();
+        animation.InsertKeyFrame(1, new Vector3(scale, scale, 1),
+            visual.Compositor.CreateCubicBezierEasingFunction(new Vector2(.2f, .8f), new Vector2(.25f, 1f)));
+        animation.Duration = TimeSpan.FromMilliseconds(arming ? _holdMs : 90);
+        visual.StartAnimation("Scale", animation);
     }
 
     private void Feedback(bool held)

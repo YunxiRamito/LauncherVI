@@ -18,7 +18,8 @@ public sealed partial class WorkshopPane
         if (_presetBusy || _kindFilter != "preset" || _lifetime.IsCancellationRequested) return;
         if (accountNeeded && !PresetSignedIn)
         {
-            _presetNotice = StatusText.Text = P("Login");
+            _presetNotice = P("Login");
+            await PromptLoginAsync(_presetNotice);
             return;
         }
         _presetBusy = true;

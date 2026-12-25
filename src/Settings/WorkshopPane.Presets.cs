@@ -102,7 +102,7 @@ public sealed partial class WorkshopPane
             {
                 if (scope is "mine" or "favorites" && !PresetSignedIn)
                 {
-                    StatusText.Text = P("Login");
+                    _ = PromptLoginAsync(P("Login"));
                     return;
                 }
                 SoundRequested?.Invoke(this, "select");
@@ -227,7 +227,8 @@ public sealed partial class WorkshopPane
             account != _presetAccount || _presetLikeButtons.GetValueOrDefault(id) != source) return;
         if (account is null || !PresetSignedIn)
         {
-            _presetNotice = StatusText.Text = P("Login");
+            _presetNotice = P("Login");
+            await PromptLoginAsync(_presetNotice);
             return;
         }
         var row = _presets.Find(p => p.Id == id);

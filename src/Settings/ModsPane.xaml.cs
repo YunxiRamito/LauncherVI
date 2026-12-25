@@ -29,6 +29,9 @@ public sealed partial class ModsPane : UserControl
     private readonly List<Control> _dynamicToggles = [];
     private readonly List<ModFolderOption> _folders = [];
     private bool _syncingCombo;
+    private bool _hasOpenedOnce;
+    private bool _userSelectedScope;
+    private bool _userToggledLocalExpander;
     internal LauncherDialogTheme DialogTheme { get; set; }
     private bool _rounded = true;
     private LauncherText? _text;
@@ -52,6 +55,8 @@ public sealed partial class ModsPane : UserControl
             _refreshGeneration++;
             _filesGeneration++;
         };
+        LocalFilesExpander.Expanding += (_, _) => { if (!_syncingCombo) _userToggledLocalExpander = true; };
+        LocalFilesExpander.Collapsed += (_, _) => { if (!_syncingCombo) _userToggledLocalExpander = true; };
         if (ModMotionEnabled) LauncherButtonMotion.AttachFade(SafeModeNote);
         if (ModMotionEnabled)
             WorkshopModsHost.ChildrenTransitions = new TransitionCollection
@@ -175,12 +180,17 @@ public sealed partial class ModsPane : UserControl
 
     internal void OnOpened()
     {
-        _filter = FilterAll;
+        if (!_hasOpenedOnce)
+        {
+            _hasOpenedOnce = true;
+            _filter = FilterAll;
+        }
         _syncingCombo = true;
         ModSearch.Text = "";
-        LocalFilesExpander.IsExpanded = false;
+        if (!_userToggledLocalExpander)
+            LocalFilesExpander.IsExpanded = false;
         _syncingCombo = false;
-        QueueRefresh(resetScope: true);
+        QueueRefresh(resetScope: !_userSelectedScope);
     }
 
     private int _refreshGeneration, _filesGeneration;
@@ -415,6 +425,44 @@ public sealed partial class ModsPane : UserControl
         var mods = FilterInventory(allMods);
         if (mods.Count == 0)
         {
+            int otherBuildsCount = !_showAllBuilds && _scope.Length == 0 && string.IsNullOrWhiteSpace(ModSearch.Text)
+                ? allMods.Count : 0;
+            FrameworkElement emptyContent;
+            if (otherBuildsCount > 0)
+            {
+                var emptyStack = new StackPanel { Spacing = 8 };
+                emptyStack.Children.Add(new TextBlock
+                {
+                    Text = string.Format(CultureInfo.CurrentCulture,
+                        T("modsOtherBuildsEmptyFormat", "当前所选仓库暂无已装 Mod；其他仓库/版本另有 {0} 个已装 Mod。"),
+                        otherBuildsCount),
+                    FontSize = 12,
+                    Foreground = _mutedBrush,
+                    TextWrapping = TextWrapping.Wrap,
+                });
+                var switchAll = CreateActionButton(T("modsSwitchToAllBuilds", "切换到全部仓库"),
+                    "ModsSwitchToAllBuildsButton", accent: true);
+                switchAll.HorizontalAlignment = HorizontalAlignment.Left;
+                switchAll.Click += (_, _) =>
+                {
+                    int allIdx = _folders.FindIndex(f => f.Path.Length == 0);
+                    if (allIdx < 0) return;
+                    _userSelectedScope = true;
+                    FolderComboBox.SelectedIndex = allIdx;
+                };
+                emptyStack.Children.Add(switchAll);
+                emptyContent = emptyStack;
+            }
+            else
+            {
+                emptyContent = new TextBlock
+                {
+                    Text = (_scope.Length > 0 || !string.IsNullOrWhiteSpace(ModSearch.Text)) ? T("modsNoMatches", "没有符合筛选条件的 Mod。") : T("modsWorkshopEmpty", "未发现已安装的 Mod。可导入本地 Mod 或前往创意工坊获取。"),
+                    FontSize = 12,
+                    Foreground = _mutedBrush,
+                    TextWrapping = TextWrapping.Wrap,
+                };
+            }
             var emptyCard = new Border
             {
                 Background = _cardBrush,
@@ -422,13 +470,7 @@ public sealed partial class ModsPane : UserControl
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(14, 12, 14, 12),
-                Child = new TextBlock
-                {
-                    Text = (_scope.Length > 0 || !string.IsNullOrWhiteSpace(ModSearch.Text)) ? T("modsNoMatches", "没有符合筛选条件的 Mod。") : T("modsWorkshopEmpty", "未发现已安装的 Mod。可导入本地 Mod 或前往创意工坊获取。"),
-                    FontSize = 12,
-                    Foreground = _mutedBrush,
-                    TextWrapping = TextWrapping.Wrap,
-                },
+                Child = emptyContent,
             };
             LauncherCornerStyle.Sweep(emptyCard, _rounded);
             WorkshopModsHost.Children.Add(emptyCard);
@@ -1314,8 +1356,11 @@ public sealed partial class ModsPane : UserControl
         storyboard.Begin();
     }
 
+    private bool _importingLocal;
+
     private async void ImportLocalButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_importingLocal) return;
         SoundRequested?.Invoke(this, "selected");
         try
         {
@@ -1329,7 +1374,7 @@ public sealed partial class ModsPane : UserControl
 
     private async Task ImportLocalModAsync()
     {
-        if (XamlRoot is null)
+        if (_importingLocal || XamlRoot is null)
             return;
 
         IntPtr hwnd = App.MainWindowHandle();
@@ -1370,15 +1415,29 @@ public sealed partial class ModsPane : UserControl
         if (!picker.Confirmed || picker.InstallTargets.Count == 0)
             return;
 
-        var result = LauncherWorkshopStore.ImportLocalModToRepos(
-            filePath,
-            picker.InstallTargets,
-            language: _language);
-        StatusText.Text = result.Summary;
-        if (result.InstalledCount > 0)
+        _importingLocal = true;
+        ImportLocalButton.IsEnabled = false;
+        StatusText.Text = string.Format(CultureInfo.CurrentCulture,
+            T("modsImportingLocal", "正在导入「{0}」…"), fileName);
+        try
         {
-            ModsChanged?.Invoke(this, EventArgs.Empty);
-            Refresh();
+            var targets = picker.InstallTargets;
+            string language = _language;
+            var result = await Task.Run(() => LauncherWorkshopStore.ImportLocalModToRepos(
+                filePath,
+                targets,
+                language: language)).ConfigureAwait(true);
+            StatusText.Text = result.Summary;
+            if (result.InstalledCount > 0)
+            {
+                ModsChanged?.Invoke(this, EventArgs.Empty);
+                Refresh();
+            }
+        }
+        finally
+        {
+            _importingLocal = false;
+            ImportLocalButton.IsEnabled = true;
         }
     }
 
@@ -1386,6 +1445,7 @@ public sealed partial class ModsPane : UserControl
     {
         if (_syncingCombo)
             return;
+        _userSelectedScope = true;
         SoundRequested?.Invoke(this, "select");
         StatusText.Text = "";
         RenderScope();

@@ -16,6 +16,7 @@ public sealed partial class SettingsPane
     private IReadOnlyList<WorkshopModUpdate> _modUpdates = [];
     private int _repositoryUpdateCount, _workshopChecks;
     private bool _workshopChecked, _applyingContent, _updateMotionAttached;
+    private DateTimeOffset? _lastWorkshopCheckAt;
     private string _workshopFailure = "", _operationMessage = "";
 
     internal event Action<int>? PluginUpdateCountChanged;
@@ -57,6 +58,7 @@ public sealed partial class SettingsPane
             _pluginUpdates = plugins;
             PluginsControl.SetUpdates(plugins);
             _workshopChecked = true;
+            _lastWorkshopCheckAt = DateTimeOffset.Now;
             _workshopFailure = "";
             PluginUpdateCountChanged?.Invoke(plugins.Count);
             RenderUpdateCenter();
@@ -197,9 +199,49 @@ public sealed partial class SettingsPane
             string message = _contentFilter == ContentFilter.Repositories
                 ? _text("portUpdateNeverChecked")
                 : _text(_workshopChecked ? "updatesNoCompatible" : "updatesCheckHint");
-            ContentEmpty.Text = all && PortUpdateSummaryText.Text.Length != 0
-                ? $"{message}\n{PortUpdateSummaryText.Text}" : message;
+            if (all)
+            {
+                string summaryLines = BuildAllLastCheckedSummary();
+                var parts = new List<string> { message };
+                if (PortUpdateSummaryText.Text.Length != 0) parts.Add(PortUpdateSummaryText.Text);
+                if (summaryLines.Length != 0) parts.Add(summaryLines);
+                ContentEmpty.Text = string.Join("\n", parts);
+            }
+            else
+            {
+                ContentEmpty.Text = message;
+            }
         }
+    }
+
+    private string BuildAllLastCheckedSummary()
+    {
+        string lang = _launcherText?.Language ?? "zh-CN";
+        string never = _text("updatesNeverCheckedShort");
+        if (string.Equals(never, "updatesNeverCheckedShort", StringComparison.Ordinal))
+            never = lang switch { "zh-Hant" => "尚未檢查", "en" => "Not checked", "ja" => "未確認", _ => "尚未检查" };
+
+        string FormatTime(DateTimeOffset? dt) =>
+            dt is { } value ? value.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.CurrentCulture) : never;
+
+        string launcherTime = FormatTime(_lastLauncherCheckAt);
+        string repoRaw = LauncherRuntime.Settings.Updates.LastResult?.CheckedAt
+            ?? LauncherRuntime.Settings.Updates.LastCheckAt;
+        string repoTime = string.IsNullOrWhiteSpace(repoRaw) ? never : DescribeCheckedAt(repoRaw);
+        string workshopTime = FormatTime(_lastWorkshopCheckAt);
+
+        string format = _text("updatesLastCheckedSummaryFormat");
+        if (string.Equals(format, "updatesLastCheckedSummaryFormat", StringComparison.Ordinal))
+        {
+            format = lang switch
+            {
+                "zh-Hant" => "上次檢查 · 啟動器：{0} · 倉庫：{1} · 創意工坊：{2}",
+                "en" => "Last checked · Launcher: {0} · Repositories: {1} · Workshop: {2}",
+                "ja" => "最終確認 · ランチャー：{0} · リポジトリ：{1} · ワークショップ：{2}",
+                _ => "上次检查 · 启动器：{0} · 仓库：{1} · 创意工坊：{2}",
+            };
+        }
+        return string.Format(System.Globalization.CultureInfo.CurrentCulture, format, launcherTime, repoTime, workshopTime);
     }
 
     private void RenderUpdateCenter()

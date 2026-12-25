@@ -87,7 +87,12 @@ public sealed partial class WorkshopPane : UserControl
             };
         }
         StatusText.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
-            ToolTipService.SetToolTip(StatusText, StatusText.Text));
+        {
+            ToolTipService.SetToolTip(StatusText, StatusText.Text);
+            _statusExpanded = false;
+            StatusText.MaxLines = 2;
+            UpdateStatusExpandButton();
+        });
         ItemsHost.SizeChanged += (_, args) => ArrangeTiles(args.NewSize.Width);
         if (_animateDetails)
         {
@@ -113,7 +118,89 @@ public sealed partial class WorkshopPane : UserControl
     internal event EventHandler? ThemePackInstalled;
     internal event Action<string>? ThemeSetActiveRequested;
     internal event EventHandler? OpenPluginsRequested;
+    internal event EventHandler? OpenAccountSettingsRequested;
     internal event Action<string?>? OpenRepositoryPickerRequested;
+
+    private bool _loginPromptOpen;
+    private bool _statusExpanded;
+
+    private void StatusText_IsTextTrimmedChanged(TextBlock sender, IsTextTrimmedChangedEventArgs args) =>
+        UpdateStatusExpandButton();
+
+    private void StatusText_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
+    {
+        if (StatusExpandButton.Visibility != Visibility.Visible) return;
+        ToggleStatusExpanded();
+    }
+
+    private void StatusExpandButton_Click(object sender, RoutedEventArgs e) => ToggleStatusExpanded();
+
+    private void ToggleStatusExpanded()
+    {
+        _statusExpanded = !_statusExpanded;
+        StatusText.MaxLines = _statusExpanded ? 0 : 2;
+        SoundRequested?.Invoke(this, "select");
+        UpdateStatusExpandButton();
+    }
+
+    private void UpdateStatusExpandButton()
+    {
+        bool hasOverflow = _statusExpanded || StatusText.IsTextTrimmed ||
+            (StatusText.Text is { Length: > 0 } text && text.Count(c => c == '\n') >= 2);
+        StatusExpandButton.Visibility = hasOverflow ? Visibility.Visible : Visibility.Collapsed;
+        string label = _statusExpanded
+            ? T("workshopStatusCollapse", "收起")
+            : T("workshopStatusExpand", "展开详情");
+        StatusExpandButton.Content = label;
+        AutomationProperties.SetName(StatusExpandButton, label);
+    }
+
+    private async Task PromptLoginAsync(string message)
+    {
+        StatusText.Text = message;
+        if (_loginPromptOpen || _lifetime.IsCancellationRequested || XamlRoot is not { } root)
+            return;
+        _loginPromptOpen = true;
+        try
+        {
+            var dialog = LauncherDialog.Create(
+                root,
+                DialogTheme,
+                T("aiSignInTitle", "需要登录账号"),
+                LauncherDialog.Text(message, DialogTheme),
+                primaryButtonText: T("workshopGoLogin", "前往登录"),
+                closeButtonText: T("cancel", "取消"),
+                defaultButton: ContentDialogButton.Primary);
+            AutomationProperties.SetAutomationId(dialog, "WorkshopLoginPromptDialog");
+            var res = await LauncherDialog.ShowSerializedAsync(dialog, "workshop").ConfigureAwait(true);
+            if (res != ContentDialogResult.Primary || _lifetime.IsCancellationRequested)
+            {
+                SoundRequested?.Invoke(this, "back");
+                return;
+            }
+            SoundRequested?.Invoke(this, "selected");
+            if (OpenAccountSettingsRequested is not null)
+            {
+                OpenAccountSettingsRequested.Invoke(this, EventArgs.Empty);
+                return;
+            }
+            for (DependencyObject? node = this; node is not null; node = VisualTreeHelper.GetParent(node))
+            {
+                if (node is SettingsPane pane)
+                {
+                    pane.SelectAccountCategory();
+                    return;
+                }
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+        }
+        finally
+        {
+            _loginPromptOpen = false;
+        }
+    }
     internal event EventHandler<string>? SoundRequested;
     internal event Action<Button>? FocusButtonCreated;
     internal event Action<Button>? FocusButtonRemoved;
@@ -212,6 +299,7 @@ public sealed partial class WorkshopPane : UserControl
         AutomationProperties.SetName(RefreshButton, RefreshButtonText.Text);
         ToolTipService.SetToolTip(RefreshButton, RefreshButtonText.Text);
         AutomationProperties.SetName(SubmitWebButton, SubmitWebButtonText.Text);
+        UpdateStatusExpandButton();
         RenderList();
     }
 
@@ -238,7 +326,7 @@ public sealed partial class WorkshopPane : UserControl
         LauncherCornerStyle.Apply(HeaderCard, Border.CornerRadiusProperty, cardDesign, _rounded);
         foreach (var button in new[]
                  {
-                     RefreshButton, SubmitWebButton,
+                     RefreshButton, SubmitWebButton, StatusExpandButton,
                      FilterAllButton, FilterPluginButton, FilterModButton, FilterThemeButton,
                      FilterSaveButton, ShareSaveButton, MySavesButton, SaveFilterButton,
                  })
@@ -270,7 +358,7 @@ public sealed partial class WorkshopPane : UserControl
 
     internal Control[] FocusStops()
     {
-        var stops = new List<Control> { SearchBox, RefreshButton, PublishAction };
+        var stops = new List<Control> { StatusExpandButton, SearchBox, RefreshButton, PublishAction };
         stops.AddRange(CategoryButtons);
         stops.AddRange(SecondaryControls);
         if (_kindFilter == "preset" && PresetEmptyPanel.Visibility == Visibility.Visible)

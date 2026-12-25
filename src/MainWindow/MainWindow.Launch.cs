@@ -968,6 +968,7 @@ public sealed partial class MainWindow
 
             // 启动前预检游戏路径（issue #39 / #43）：只查这份契约真的用到的路径。
             // 缺了当场提示去「设置 → 游戏目录」，绝不先把端口拉起来让它在终端里喊找不到游戏。
+            bool oneClickLaunch = settings.Launch.OneClickLaunch;
             if (installAction is null && !await PreflightGamePathAsync(job, repo, adapter, requestedVersion).ConfigureAwait(true))
             {
                 job.Finish(LauncherJobState.Failed, null, _launchHintOverride);
@@ -987,9 +988,30 @@ public sealed partial class MainWindow
             if (installAction is not null)
             {
                 token.ThrowIfCancellationRequested();
-                job.Finish(LauncherJobState.Done, installed);
                 RenderRepositorySelection();
-                return;
+                if (!oneClickLaunch)
+                {
+                    job.Finish(LauncherJobState.Done, installed);
+                    await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
+                    UpdateLaunchAvailability();
+                    bool needsCompileAfterDeploy = SupportsLaunchPrecompile(VersionFor(repo, installed.Version), adapter,
+                        settings, repo, installed.Version) && settings.Precompile.OnLaunch && !ShadersReady(repo, installed.Version);
+                    string deployNextText = needsCompileAfterDeploy
+                        ? TextOrFallback("launchDeployCompleteCompileHint", "部署完成，请再次点击「编译着色器」")
+                        : TextOrFallback("launchDeployCompleteLaunchHint", "部署完成，请再次点击「启动游戏」");
+                    SetLaunchHintSticky(deployNextText);
+                    ShowLauncherNotice("launch.nextStep", _text.Get("launchDeployNow"), deployNextText);
+                    return;
+                }
+
+                // 一键启动开启：部署完成后自动校验游戏路径并继续预编译/启动流程。
+                installAction = null;
+                if (!await PreflightGamePathAsync(job, repo, adapter, installed.Version).ConfigureAwait(true))
+                {
+                    job.Finish(LauncherJobState.Failed, null, _launchHintOverride);
+                    return;
+                }
+                StartStage(_text.Get("launchStarting"));
             }
 
             RepositoryVersion? installedContract = VersionFor(repo, installed.Version);
@@ -1049,9 +1071,9 @@ public sealed partial class MainWindow
                 if (precompileOutcome == PrecompileOutcome.Aborted)
                     return;
 
-                // 按钮写着「编译着色器」且本次预编译真的成功完成时，才停在这里等待用户点「启动游戏」；
-                // 若可选预编译失败或被跳过，继续进入启动流程，避免按钮永远卡在「编译着色器」的静默死循环里。
-                if (precompileOutcome == PrecompileOutcome.Succeeded && !shadersTranslated)
+                // 默认（未开启一键启动）时，按钮写着「编译着色器」且本次预编译真的成功完成，
+                // 停在这里等待用户点「启动游戏」并给出明确提示；若开启一键启动或可选预编译失败/被跳过，则继续启动游戏。
+                if (precompileOutcome == PrecompileOutcome.Succeeded && !shadersTranslated && !oneClickLaunch)
                 {
                     job.Finish(LauncherJobState.Done);
                     await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
@@ -1059,6 +1081,9 @@ public sealed partial class MainWindow
                     // 缺游戏路径导致预热被跳过时，这里就不会再冒出「已就绪」（issue #43 第 4 条）。
                     UpdateLaunchHint();
                     UpdateLaunchAvailability();
+                    string compileNextText = TextOrFallback("launchCompileCompleteLaunchHint", "着色器预编译完成，请再次点击「启动游戏」");
+                    SetLaunchHintSticky(compileNextText);
+                    ShowLauncherNotice("launch.nextStep", _text.Get("launchCompileShaders"), compileNextText);
                     return;
                 }
             }
@@ -1592,6 +1617,11 @@ public sealed partial class MainWindow
         }
         LauncherRuntime.Save();
 
+        // 装完立刻对齐选择并落盘：即使后续用户取消可选组件安装，主按钮与副标题也与磁盘实际装好的版本保持一致。
+        RepositoryPickerPanel.AdoptSelection(repo, port.Version);
+        PersistSelectedRepository();
+        UpdateLaunchAvailability();
+
         // 部署登记已完成。取消补装只结束本次启动，保留已安装的端口供下次修复。
         if (!await EnsureExtrasAsync(job, port, repo, requiredExtras, token, local == null ? result.Build : null).ConfigureAwait(true))
         {
@@ -1599,11 +1629,6 @@ public sealed partial class MainWindow
             return null;
         }
 
-        // 装完就把选择对齐到实际这个版本，并落盘：否则下次打开仍然拿着旧版本名，
-        // 按钮会一直显示「更新仓库」。
-        RepositoryPickerPanel.AdoptSelection(repo, port.Version);
-        PersistSelectedRepository();
-        UpdateLaunchAvailability();
         return port;
     }
 
@@ -3091,6 +3116,32 @@ public sealed partial class MainWindow
         (contract is not { ShaderCache.Supported: false } && !settings.IsPrecompileUnsupported(repo, version)
             && adapter is not null && LauncherPrecompile.Support(adapter).Supported);
 
+    private bool LaunchButtonNeedsGameDirectory()
+    {
+        if (LauncherRuntime.HasGameDirectory)
+            return false;
+
+        var settings = LauncherRuntime.Settings;
+        string? repo = SelectedRepository;
+        if (repo is null)
+            return true;
+        if (repo == CustomRepositoryId)
+            return false;
+
+        var installed = LauncherRuntime.InstalledFor(repo);
+        string wanted = RepositoryPickerPanel.SelectedVersion;
+        bool hasDeployRoot = !string.IsNullOrWhiteSpace(settings.EffectivePortsDir);
+        if (RepositoryInstallAction(installed, wanted) is not null)
+        {
+            // 未配游戏目录但用户已显式配置了「仓库位置」时，允许先部署/切换版本，不提前卡死。
+            return !hasDeployRoot;
+        }
+
+        string version = wanted.Length > 0 ? wanted : installed?.Version ?? string.Empty;
+        bool? needsGame = ContractNeedsGamePath(repo, version, LauncherRuntime.AdapterFor(repo));
+        return needsGame != false;
+    }
+
     private void UpdateLaunchAvailability()
     {
         if (LaunchLabel is null)
@@ -3100,8 +3151,8 @@ public sealed partial class MainWindow
         if (_launchInFlight)
             return;
 
-        // 没选游戏目录：这个按钮不负责启动，负责把目录选出来。判断只走 LauncherRuntime.HasGameDirectory。
-        if (!LauncherRuntime.HasGameDirectory)
+        // 仅在当前动作需要游戏目录时把按钮切为「选择游戏目录」；无需游戏路径的端口或已配置独立仓库目录时的部署动作不被全局劫持。
+        if (LaunchButtonNeedsGameDirectory())
         {
             LaunchButton.IsEnabled = true;
             LaunchLabel.Text = _text.Get("launchChooseGameDir");

@@ -317,10 +317,10 @@
                                                            Style="{StaticResource PickerItemMeta}"
                                                            Opacity="0.92" VerticalAlignment="Center"
                                                            Visibility="{x:Bind BrandsVisibility, Mode=OneTime}" />
-                                                <!-- 仅鼠标交互，不进键盘焦点链也不抢走 ListView 焦点。 -->
+                                                <!-- 支持键盘 Tab 或列表行 I / Alt+Down 展开与收起简介。 -->
                                                 <Button Padding="5,1" MinHeight="20" MinWidth="0"
                                                         VerticalAlignment="Center"
-                                                        IsTabStop="False" AllowFocusOnInteraction="False"
+                                                        AllowFocusOnInteraction="False"
                                                         Background="Transparent" BorderThickness="0"
                                                         CornerRadius="{x:Bind ChipCornerRadius, Mode=OneTime}"
                                                         Visibility="{x:Bind SummaryToggleVisibility, Mode=OneTime}"
@@ -428,7 +428,7 @@
                                                            VerticalAlignment="Center" />
                                                 <Button Grid.Column="1" Padding="6,2" MinHeight="22" MinWidth="0"
                                                         Margin="0,-2,-6,-2" VerticalAlignment="Center"
-                                                        IsTabStop="False" AllowFocusOnInteraction="False"
+                                                        AllowFocusOnInteraction="False"
                                                         Background="Transparent" BorderThickness="0"
                                                         CornerRadius="{x:Bind ChipCornerRadius, Mode=OneTime}"
                                                         Visibility="{x:Bind NotesToggleVisibility, Mode=OneTime}"

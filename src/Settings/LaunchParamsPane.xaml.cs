@@ -51,9 +51,18 @@ public sealed partial class LaunchParamsPane : UserControl
         return string.Equals(value, key, StringComparison.Ordinal) ? fallback : value;
     }
 
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _textSaveTimer;
+    private LaunchParamsSettings? _dirtyParamsTarget;
+    private bool _extraArgsDirty;
+    private readonly List<(LaunchSetEntry Entry, string Value)> _pendingSetEdits = [];
+
     public LaunchParamsPane()
     {
         InitializeComponent();
+        _textSaveTimer = DispatcherQueue.CreateTimer();
+        _textSaveTimer.Interval = TimeSpan.FromMilliseconds(450);
+        _textSaveTimer.IsRepeating = false;
+        _textSaveTimer.Tick += (_, _) => FlushPendingTextEdits();
         if (new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
         {
             LauncherButtonMotion.AttachFade(ProfilePinNote);
@@ -67,6 +76,7 @@ public sealed partial class LaunchParamsPane : UserControl
         Loaded += (_, _) => { GameSettingsSession.Changed += SessionChanged; Refresh(); };
         Unloaded += (_, _) =>
         {
+            FlushPendingTextEdits();
             GameSettingsSession.Changed -= SessionChanged;
             CancelPendingProfileRows();
             CancelKeybindCapture(playSound: false);
@@ -228,7 +238,7 @@ public sealed partial class LaunchParamsPane : UserControl
         var navPill = new CornerRadius(_rounded ? 7 : 0);
 
         ProfileHeaderCard.CornerRadius = card;
-        ProfilePins.CornerRadius = ProfileShareButton.CornerRadius = radius;
+        ProfilePins.CornerRadius = ProfileRecommendButton.CornerRadius = ProfileShareButton.CornerRadius = radius;
         ProfileQuickButton.CornerRadius = radius;
         ProfileReloadButton.CornerRadius = radius;
         ProfileOpenDirButton.CornerRadius = radius;
@@ -270,6 +280,7 @@ public sealed partial class LaunchParamsPane : UserControl
         // The settings host localizes and loads every category. It calls Refresh
         // again after making this category visible, with the current selection.
         if (Visibility != Visibility.Visible) return;
+        FlushPendingTextEdits();
         UpdateRepositoryOptionsState();
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
@@ -383,23 +394,33 @@ public sealed partial class LaunchParamsPane : UserControl
             {
                 if (_loading)
                     return;
-                entry.Value = value.Text;
-                SaveParams();
+                QueueSetValueEdit(entry, value.Text);
             };
             value.LostFocus += (_, _) =>
             {
-                entry.Value = value.Text;
-                SaveParams();
+                if (_loading)
+                    return;
+                QueueSetValueEdit(entry, value.Text);
+                FlushPendingTextEdits();
             };
             remove.Click += (_, _) =>
             {
+                FlushPendingTextEdits();
                 CurrentParams.ExtraSets.Remove(entry);
                 SaveParams();
                 RebuildSets();
                 UpdateProfileExtrasBadge();
             };
+            string deleteLabel = TextOr("delete", CurrentLocale switch
+            {
+                "zh-Hant" => "刪除",
+                "en" => "Delete",
+                "ja" => "削除",
+                _ => "删除",
+            });
             AutomationProperties.SetName(toggle, entry.Name);
-            AutomationProperties.SetName(remove, _loc("close"));
+            AutomationProperties.SetName(remove, $"{entry.Name} · {deleteLabel}");
+            ToolTipService.SetToolTip(remove, deleteLabel);
             Grid.SetColumn(name, 1);
             Grid.SetColumn(value, 2);
             Grid.SetColumn(remove, 3);
@@ -542,23 +563,62 @@ public sealed partial class LaunchParamsPane : UserControl
         SaveParams();
     }
 
+    private void QueueSetValueEdit(LaunchSetEntry entry, string newValue)
+    {
+        _dirtyParamsTarget ??= CurrentParams;
+        entry.Value = newValue;
+        int idx = _pendingSetEdits.FindIndex(item => ReferenceEquals(item.Entry, entry));
+        if (idx >= 0) _pendingSetEdits[idx] = (entry, newValue);
+        else _pendingSetEdits.Add((entry, newValue));
+        RestartTextSaveTimer();
+    }
+
+    private void RestartTextSaveTimer()
+    {
+        _textSaveTimer.Stop();
+        _textSaveTimer.Start();
+    }
+
     private void ExtraArgs_Changed(object sender, TextChangedEventArgs args)
     {
         if (_loading)
             return;
-        CommitExtraArgs();
+        _dirtyParamsTarget ??= CurrentParams;
+        _extraArgsDirty = true;
+        RestartTextSaveTimer();
     }
 
-    private void ExtraArgs_LostFocus(object sender, RoutedEventArgs args) =>
-        CommitExtraArgs();
-
-    private void CommitExtraArgs()
+    private void ExtraArgs_LostFocus(object sender, RoutedEventArgs args)
     {
-        var lines = (ExtraArgsBox.Text ?? string.Empty)
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .ToList();
-        CurrentParams.ExtraArgs = lines;
-        UpdateProfileExtrasBadge();
+        if (_loading || !_extraArgsDirty)
+            return;
+        FlushPendingTextEdits();
+    }
+
+    private void FlushPendingTextEdits()
+    {
+        _textSaveTimer.Stop();
+        bool hasSetEdits = _pendingSetEdits.Count > 0;
+        bool hasArgsEdit = _extraArgsDirty;
+        if (!hasSetEdits && !hasArgsEdit)
+            return;
+
+        var target = _dirtyParamsTarget ?? CurrentParams;
+        _dirtyParamsTarget = null;
+        _extraArgsDirty = false;
+        foreach (var (entry, val) in _pendingSetEdits)
+            entry.Value = val;
+        _pendingSetEdits.Clear();
+
+        if (hasArgsEdit)
+        {
+            var lines = (ExtraArgsBox.Text ?? string.Empty)
+                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToList();
+            target.ExtraArgs = lines;
+            UpdateProfileExtrasBadge();
+        }
+
         SaveParams();
     }
 
@@ -566,17 +626,29 @@ public sealed partial class LaunchParamsPane : UserControl
     {
         LauncherRuntime.Settings.SyncParamsToLaunchProfile();
         LauncherRuntime.Save();
-        if (_activeProfile is { } profile)
-            GameSettingControls.Summary(ProfilePinNote, ProfilePins, ProfilePinCount, _activeRepo, profile, CurrentLocale, _loc);
+        UpdateProfileSummary();
         UpdatePreview();
     }
 
     private void AddSet_Click(object sender, RoutedEventArgs args)
     {
+        FlushPendingTextEdits();
         string name = (NewSetName.Text ?? string.Empty).Trim();
         if (name.Length == 0)
         {
             PreviewStatus.Text = _loc("launchParamsSetNameRequired");
+            return;
+        }
+        if (CurrentParams.ExtraSets.Any(entry => string.Equals(entry.Name.Trim(), name, StringComparison.OrdinalIgnoreCase)))
+        {
+            string duplicateFormat = TextOr("launchParamsSetDuplicateFormat", CurrentLocale switch
+            {
+                "zh-Hant" => "開關「{0}」已存在，請在上方清單中直接修改。",
+                "en" => "Switch \"{0}\" already exists. Edit it in the list above.",
+                "ja" => "スイッチ「{0}」はすでに存在します。上の一覧で直接編集してください。",
+                _ => "开关「{0}」已存在，请在上方列表中直接修改。",
+            });
+            PreviewStatus.Text = string.Format(CultureInfo.CurrentCulture, duplicateFormat, name);
             return;
         }
         string value = (NewSetValue.Text ?? string.Empty).Trim();
@@ -586,13 +658,12 @@ public sealed partial class LaunchParamsPane : UserControl
             Value = value.Length > 0 ? value : "1",
             Enabled = true,
         });
-        LauncherRuntime.Save();
         NewSetName.Text = string.Empty;
         NewSetValue.Text = string.Empty;
         PreviewStatus.Text = string.Empty;
         RebuildSets();
         UpdateProfileExtrasBadge();
-        UpdatePreview();
+        SaveParams();
     }
 
     private bool _fetchingPreviewCatalog;
