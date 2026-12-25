@@ -129,40 +129,82 @@ internal sealed class DeploymentMods
     {
         var remaining = selected.Where(p => p.ModId != null).ToList();
         var warnings = new List<string>();
-        while (remaining.Count > 0)
+        var coordinator = LauncherRuntime.UpdateCoordinator;
+        var preQueued = new Dictionary<string, LauncherUpdateCoordinator.UpdateTaskHandle>(StringComparer.OrdinalIgnoreCase);
+
+        try
         {
-            token.ThrowIfCancellationRequested();
-            var active = LauncherWorkshopRegistry.Default().Load()
-                .Where(r => LauncherWorkshopStore.MatchesTargetBuild(r, _target) && LauncherWorkshopStore.DependencyActive(r))
-                .Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (LauncherWorkshopStore.VisePrefix(_target.Directory) != null)
-                active.Add(LauncherWorkshopCatalogParser.ViseRuntimeId);
-            var ready = remaining.Where(p => (p.Requires ?? []).All(active.Contains)).ToList();
-            if (ready.Count == 0)
+            // Pre-enqueue every mod/plugin to be downloaded so all items appear immediately in the
+            // top bar list instead of showing up batch by batch as dependencies finish.
+            foreach (var pendingItem in remaining.Where(p => !p.Migrate && _new.ContainsKey(p.ModId!)))
             {
-                int blocked = remaining.Count(p => p.Migrate);
-                if (blocked > 0) Transfers.Add(new(0, blocked, [], [_text.Get("workshopModUpdateDependency")]));
-                warnings.Add(_text.Get("workshopModUpdateDependency") + " " +
-                    string.Join(", ", remaining.Select(p => p.Title)));
-                break;
+                token.ThrowIfCancellationRequested();
+                var item = _new[pendingItem.ModId!];
+                if (preQueued.ContainsKey(item.Id)) continue;
+                var handle = coordinator.Track(
+                    string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase) ? "plugin" : "mod",
+                    item.LocalizedTitle(_text.Language),
+                    _target.Repo,
+                    _target.Repo,
+                    isUpdate: false);
+                preQueued[item.Id] = handle;
+                handle.ReportStatus(_text.Get("updatesQueued"));
             }
-            var copies = ready.Where(p => p.Migrate).Select(p => p.ModId!).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (copies.Count > 0)
+
+            while (remaining.Count > 0)
             {
-                status(_text.Get("modsFromOther"));
-                var copy = await Task.Run(() => LauncherWorkshopStore.MigrateModsOnRepoUpgrade(_build,
-                    selectedIds: copies, sources: _copies), token);
-                Transfers.Add(copy);
-                foreach (string warning in copy.Warnings) LauncherLog.Write("workshop", warning);
+                token.ThrowIfCancellationRequested();
+                var active = LauncherWorkshopRegistry.Default().Load()
+                    .Where(r => LauncherWorkshopStore.MatchesTargetBuild(r, _target) && LauncherWorkshopStore.DependencyActive(r))
+                    .Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (LauncherWorkshopStore.VisePrefix(_target.Directory) != null)
+                    active.Add(LauncherWorkshopCatalogParser.ViseRuntimeId);
+                var ready = remaining.Where(p => (p.Requires ?? []).All(active.Contains)).ToList();
+                if (ready.Count == 0)
+                {
+                    int blocked = remaining.Count(p => p.Migrate);
+                    if (blocked > 0) Transfers.Add(new(0, blocked, [], [_text.Get("workshopModUpdateDependency")]));
+                    string depMsg = _text.Get("workshopModUpdateDependency");
+                    foreach (var blockedItem in remaining)
+                    {
+                        if (blockedItem.ModId != null && preQueued.Remove(blockedItem.ModId, out var blockedHandle))
+                        {
+                            blockedHandle.Complete(false, depMsg);
+                            blockedHandle.Dispose();
+                        }
+                    }
+                    warnings.Add(depMsg + " " + string.Join(", ", remaining.Select(p => p.Title)));
+                    break;
+                }
+                var copies = ready.Where(p => p.Migrate).Select(p => p.ModId!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (copies.Count > 0)
+                {
+                    status(_text.Get("modsFromOther"));
+                    using var writeLease = await coordinator.AcquireRepoWriteLockAsync(_target.Repo, token);
+                    var copy = await Task.Run(() => LauncherWorkshopStore.MigrateModsOnRepoUpgrade(_build,
+                        selectedIds: copies, sources: _copies), token);
+                    Transfers.Add(copy);
+                    foreach (string warning in copy.Warnings) LauncherLog.Write("workshop", warning);
+                }
+                var incoming = ready.Where(p => !p.Migrate).Select(p => _new[p.ModId!]).ToArray();
+                if (incoming.Length > 0)
+                {
+                    string result = await WorkshopBatch.InstallAsync(incoming, _target, _catalog, _text, status, token,
+                        preQueuedHandles: preQueued);
+                    LauncherLog.Write("workshop", result);
+                    if (result.Contains('\n')) warnings.Add(result);
+                }
+                remaining.RemoveAll(ready.Contains);
             }
-            var incoming = ready.Where(p => !p.Migrate).Select(p => _new[p.ModId!]).ToArray();
-            if (incoming.Length > 0)
+        }
+        finally
+        {
+            foreach (var leftover in preQueued.Values)
             {
-                string result = await WorkshopBatch.InstallAsync(incoming, _target, _catalog, _text, status, token);
-                LauncherLog.Write("workshop", result);
-                if (result.Contains('\n')) warnings.Add(result);
+                leftover.Complete(false, _text.Get("consoleStateCancelled"));
+                leftover.Dispose();
             }
-            remaining.RemoveAll(ready.Contains);
+            preQueued.Clear();
         }
         return warnings.Count == 0 ? null : string.Join("\n", warnings);
     }

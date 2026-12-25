@@ -13,6 +13,8 @@ public sealed partial class SettingsPane
     /// </summary>
     private DateTimeOffset? _lastLauncherCheckAt;
 
+    internal void ShowLauncherCheckHint(string hint) => UpdateControl.ShowCheckHint(hint);
+
     internal void SetUpdateSnapshot(UpdateUiSnapshot snapshot, Func<string, string> text)
     {
         ArgumentNullException.ThrowIfNull(snapshot);

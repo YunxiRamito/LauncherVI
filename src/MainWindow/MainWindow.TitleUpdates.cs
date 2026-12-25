@@ -87,6 +87,8 @@ public sealed partial class MainWindow
         });
     }
 
+    private int _lastActiveTaskCount;
+
     private void RefreshUpdateActivity()
     {
         if (_closed) return;
@@ -94,6 +96,9 @@ public sealed partial class MainWindow
         var tasks = coordinator.GetSnapshots();
         var (active, _, avg, speed) = coordinator.GetSummary();
         _titleUpdates.RefreshActivity(_text, tasks, active, avg, speed);
+        if (active > _lastActiveTaskCount && !_titleUpdates.IsActivityFlyoutOpen)
+            _titleUpdates.PulseAttention();
+        _lastActiveTaskCount = active;
         ShowWorkshopProgress();
     }
 

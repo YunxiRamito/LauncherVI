@@ -770,15 +770,29 @@ public sealed partial class LauncherRepositoryPane : UserControl
                     elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds, download: download);
         }
 
+        string repoLabel = repository.Repo.Contains('/') ? repository.Repo.Split('/')[^1] : repository.Repo;
+        using var coordTask = LauncherRuntime.UpdateCoordinator.Track("repo", repoLabel, version.Name, repository.Repo, isUpdate: false);
+        coordTask.ReportStatus(Get("workshopDownloading"));
+        using var coordCts = CancellationTokenSource.CreateLinkedTokenSource(token, coordTask.Token);
+        var coordProgress = new Progress<(long Received, long Total)>(p =>
+        {
+            coordTask.ReportBytes(p.Received, p.Total);
+            progress.Report(p);
+        });
+
         try
         {
             string directory = LauncherRuntime.Settings.RepoDirFor(repository.Repo, version.Name, build.Id);
             stage = "deploy-download";
-            var outcome = await _downloader.DownloadAsync(build.Asset, directory, AccessToken(), progress,
-                token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir, trace: download, reusePackage: true).ConfigureAwait(true);
+            var outcome = await _downloader.DownloadAsync(build.Asset, directory, AccessToken(), coordProgress,
+                coordCts.Token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir, trace: download, reusePackage: true).ConfigureAwait(true);
             if (!ReferenceEquals(_job, job))
+            {
+                coordTask.Complete(false, Get("consoleStateCancelled"));
                 return;
-            token.ThrowIfCancellationRequested();
+            }
+            coordCts.Token.ThrowIfCancellationRequested();
+            coordTask.ReportStatus(Get("updatesInstalling"));
             stage = "deploy-install";
             var installedRecord = LauncherRepositoryContractCache.RecordInstalled(version, new InstalledBuild
             {
@@ -817,6 +831,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 LauncherLog.Write("repository", $"自动迁移 Mod 时发生异常（不影响仓库部署）：{migrateError.Message}");
             }
             installed = true;
+            coordTask.Complete(true, Get("updatesDone"));
             job.SetProgress(100, "完成", outcome.File);
             row.DemoStatus.Text = string.Format(Get("repositoryDownloadDoneFormat"), version.DisplayName);
             row.InstallIcon.Glyph = "\uE73C";

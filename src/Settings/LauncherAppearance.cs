@@ -320,6 +320,9 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
         var line = hasThemeAccent
             ? (dark ? Rgb(0x3F454D) : Rgb(0xDDE1E6))
             : (dark ? Rgb(0x3E3147) : Rgb(0xE8D6E1));
+        // Soften 1px card/button stroke alpha (matching Win11 Fluent CardStrokeColorDefault)
+        // to eliminate harsh stair-stepping on rounded corners against dark/light surfaces.
+        line = WithAlpha(line, dark ? (byte)0x9E : (byte)0xB8);
         bool hasLauncherAccent = TryGetAccentPresetColor(launcherAccentId, out var launcherAccent);
         // Default accent: GTA Vice City Pink (vibrant rose-magenta with crisp white text in Light >=4.5:1, neon pink in Dark).
         var defaultVicePink = dark ? Rgb(0xFF5C9D) : Rgb(0xD62B6C);

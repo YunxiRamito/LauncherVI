@@ -15,6 +15,7 @@ internal sealed record UpdateTaskSnapshot(
     bool IsActive,
     bool IsError,
     bool IsCancelling,
+    bool IsUpdate,
     DateTime StartedAt);
 
 /// <summary>
@@ -101,14 +102,14 @@ internal sealed class LauncherUpdateCoordinator
         return key.Length > 0 && _activeRepos.TryGetValue(key, out int count) && count > 0;
     }
 
-    internal UpdateTaskHandle Track(string kind, string title, string subtitle = "", string repo = "")
+    internal UpdateTaskHandle Track(string kind, string title, string subtitle = "", string repo = "", bool isUpdate = true)
     {
         int id = Interlocked.Increment(ref _counter);
         string key = $"{kind}-{id}";
         string repoKey = NormalizeRepoKey(repo);
         if (repoKey.Length > 0)
             _activeRepos.AddOrUpdate(repoKey, 1, (_, c) => c + 1);
-        var entry = new TaskEntry(key, kind, title, subtitle, repoKey);
+        var entry = new TaskEntry(key, kind, title, subtitle, repoKey, isUpdate);
         _tasks[key] = entry;
         Changed?.Invoke();
         return new UpdateTaskHandle(this, entry);
@@ -125,10 +126,7 @@ internal sealed class LauncherUpdateCoordinator
     {
         int active = 0;
         int total = 0;
-        long totalBytesSum = 0;
-        long receivedBytesSum = 0;
-        double noSizePercentSum = 0;
-        int noSizeCount = 0;
+        double percentSum = 0;
         double speedSum = 0;
         foreach (var entry in _tasks.Values)
         {
@@ -138,32 +136,16 @@ internal sealed class LauncherUpdateCoordinator
             {
                 active++;
                 speedSum += snap.SpeedBytesPerSecond;
-                if (snap.TotalBytes > 0)
-                {
-                    totalBytesSum += snap.TotalBytes;
-                    receivedBytesSum += Math.Clamp(snap.BytesReceived, 0, snap.TotalBytes);
-                }
-                else
-                {
-                    noSizePercentSum += snap.Percent;
-                    noSizeCount++;
-                }
+                percentSum += Math.Clamp(snap.Percent, 0, 100);
+            }
+            else if (!snap.IsError)
+            {
+                percentSum += 100;
             }
         }
-        double avg;
-        if (active == 0)
-            avg = total > 0 ? 100 : 0;
-        else if (totalBytesSum > 0 && noSizeCount == 0)
-            avg = Math.Clamp((double)receivedBytesSum / totalBytesSum * 100d, 0, 100);
-        else if (totalBytesSum > 0)
-        {
-            double bytePct = Math.Clamp((double)receivedBytesSum / totalBytesSum * 100d, 0, 100);
-            double noSizePct = noSizePercentSum / noSizeCount;
-            avg = (bytePct * (active - noSizeCount) + noSizePct * noSizeCount) / active;
-        }
-        else
-            avg = noSizePercentSum / active;
-        return (active, total, avg, speedSum);
+        // Always reflect overall batch progress across all visible tasks (queued + active + completed).
+        double overall = total > 0 ? Math.Clamp(percentSum / total, 0, 100) : 0;
+        return (active, total, overall, speedSum);
     }
 
     internal bool Cancel(string taskId)
@@ -252,7 +234,7 @@ internal sealed class LauncherUpdateCoordinator
         }
     }
 
-    internal sealed class TaskEntry(string id, string kind, string title, string subtitle, string repoKey)
+    internal sealed class TaskEntry(string id, string kind, string title, string subtitle, string repoKey, bool isUpdate)
     {
         private readonly object _gate = new();
         private readonly DateTime _startedAt = DateTime.UtcNow;
@@ -290,17 +272,22 @@ internal sealed class LauncherUpdateCoordinator
             lock (_gate)
             {
                 if (!_isActive || _isCancelling) return;
+                bool largerFileStarted = total > 0 && total > _total && received < total;
                 if (total > 0) _total = total;
-                // Keep progress monotonic during retries/source switches so the bar never snaps backwards.
-                long effectiveReceived = received >= 0 ? Math.Max(_received, received) : _received;
+                long effectiveReceived = largerFileStarted
+                    ? Math.Max(0, received)
+                    : (received >= 0 ? Math.Max(_received, received) : _received);
                 if (_total > 0)
                 {
                     effectiveReceived = Math.Min(effectiveReceived, _total);
                     double nextPercent = Math.Clamp((double)effectiveReceived / _total * 100d, 0, 100);
-                    if (nextPercent > _percent) _percent = nextPercent;
+                    if (largerFileStarted || nextPercent > _percent)
+                        _percent = nextPercent;
                 }
                 _received = effectiveReceived;
 
+                if (largerFileStarted)
+                    _samples.Clear();
                 _samples.Enqueue((now, _received));
                 while (_samples.Count > 2 && now - _samples.Peek().TickMs > 2500)
                     _samples.Dequeue();
@@ -362,7 +349,7 @@ internal sealed class LauncherUpdateCoordinator
                     id, kind, title, subtitle,
                     _percent, _received, _total,
                     _isActive && !_isCancelling ? _speedBps : 0,
-                    _status, _isActive, _isError, _isCancelling, _startedAt);
+                    _status, _isActive, _isError, _isCancelling, isUpdate, _startedAt);
             }
         }
     }

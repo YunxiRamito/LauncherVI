@@ -284,7 +284,7 @@ public sealed partial class UpdatePane : UserControl
 
         // 动作层级：可安装时「立即安装」为主按钮，「检查更新」降为次按钮；平时「检查更新」为主按钮。
         bool showInstall = snapshot.CanInstall && version is not null;
-        CheckButton.IsEnabled = snapshot.SourceConfigured && !working;
+        CheckButton.IsEnabled = !working;
         CheckButton.Style = (Style)Resources[showInstall ? "PaneSecondaryButtonStyle" : "PanePrimaryButtonStyle"];
         InstallButton.Visibility = showInstall ? Visibility.Visible : Visibility.Collapsed;
         InstallButton.IsEnabled = showInstall && !working;
@@ -835,6 +835,12 @@ public sealed partial class UpdatePane : UserControl
         string hint = _loc(expanded ? "updatesHideSources" : "updatesShowSources");
         AutomationProperties.SetName(OptionsButton, hint);
         ToolTipService.SetToolTip(OptionsButton, hint);
+    }
+
+    internal void ShowCheckHint(string hint)
+    {
+        StatusDetail.Text = hint;
+        StatusDetail.Visibility = Visibility.Visible;
     }
 
     private void Check_Click(object sender, RoutedEventArgs args) => CheckRequested?.Invoke(this, EventArgs.Empty);

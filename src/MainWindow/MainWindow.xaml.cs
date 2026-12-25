@@ -516,9 +516,16 @@ public sealed partial class MainWindow : Window
         // WinUI already follows the monitor DPI. An explicit percentage replaces
         // that factor rather than multiplying it (125% on a 150% monitor is 125%).
         double scale = _appearance.UiScale is int percent ? percent / 100d : 1d;
+        // Render 1:1 with native window DIPs when following system DPI so Viewbox never
+        // introduces subpixel stretching or jagged rounded corners.
+        var targetStretch = Math.Abs(scale - 1d) < 0.001
+            ? Microsoft.UI.Xaml.Media.Stretch.None
+            : Microsoft.UI.Xaml.Media.Stretch.Fill;
+        if (ScaledViewport.Stretch != targetStretch)
+            ScaledViewport.Stretch = targetStretch;
 
-        ScaledContent.Width = width / scale;
-        ScaledContent.Height = height / scale;
+        ScaledContent.Width = Math.Round(width / scale);
+        ScaledContent.Height = Math.Round(height / scale);
         UpdateLayoutWidth(ScaledContent.Width);
         QueueSyncOverlayGeometry();
     }

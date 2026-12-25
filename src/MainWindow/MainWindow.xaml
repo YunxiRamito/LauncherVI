@@ -302,8 +302,8 @@
               </Viewbox>
           </Grid>
           <!-- 首屏主内容直接随窗口首次绘制显示，避免启动时先闪出一帧纯白空窗再加载。 -->
-          <Viewbox x:Name="ScaledViewport" Stretch="Fill" StretchDirection="Both">
-            <Grid x:Name="ScaledContent" Width="1280" Height="720" UseLayoutRounding="True"
+          <Viewbox x:Name="ScaledViewport" Stretch="None" StretchDirection="Both">
+            <Grid x:Name="ScaledContent" Width="1280" Height="720" UseLayoutRounding="False"
                   SizeChanged="DashboardCardsViewport_SizeChanged" Loaded="DashboardCards_Loaded">
               <Grid x:Name="Stage">
 

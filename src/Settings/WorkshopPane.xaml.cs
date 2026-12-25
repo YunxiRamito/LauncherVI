@@ -1748,9 +1748,24 @@ public sealed partial class WorkshopPane : UserControl
         RenderList();
 
         using var ownTransfer = update == null && picker.InstallTargets.Count > 0 ? StartTransfer() : null;
+        using var ownCoordTask = update == null && picker.InstallTargets.Count > 0
+            ? LauncherRuntime.UpdateCoordinator.Track(
+                "mod",
+                item.LocalizedTitle(_language),
+                string.Join(", ", picker.InstallTargets.Select(t => t.Repo).Distinct()),
+                picker.InstallTargets[0].Repo,
+                isUpdate: false)
+            : null;
+        ownCoordTask?.ReportStatus(T("workshopDownloading", "正在下载并校验安装包…"));
+        using var ownCoordCts = ownCoordTask is null
+            ? null
+            : CancellationTokenSource.CreateLinkedTokenSource(batchToken ?? ownTransfer?.Token ?? _lifetime, ownCoordTask.Token);
+        using var byteProgressScope = ownCoordTask is null
+            ? null
+            : LauncherWorkshopStore.PushByteProgress((r, t) => ownCoordTask.ReportBytes(r, t));
         state.Activity = ownTransfer ?? state.Activity;
         state.Activity?.Stage(item.LocalizedTitle(_language));
-        var cancellation = batchToken ?? ownTransfer?.Token ?? _lifetime;
+        var cancellation = ownCoordCts?.Token ?? batchToken ?? ownTransfer?.Token ?? _lifetime;
         IReadOnlyDictionary<string, IReadOnlyList<string>> removedModCompanionMap = picker.RemoveRecords.Count > 0
             ? LauncherWorkshopStore.CaptureModCompanionMap(picker.RemoveRecords, catalog)
             : new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
@@ -1929,6 +1944,8 @@ public sealed partial class WorkshopPane : UserControl
                 dependencyCatalog: catalog).ConfigureAwait(true);
 
             state.IsError = !batchResult.Ok;
+            ownCoordTask?.Complete(batchResult.Ok,
+                batchResult.Ok ? T("updatesDone", "已完成") : batchResult.Summary);
             string message = batchResult.Summary;
             if (batchResult.ShowBackupNotice)
             {

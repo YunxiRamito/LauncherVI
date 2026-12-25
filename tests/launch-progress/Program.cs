@@ -130,8 +130,15 @@ Assert(launchCs.Contains("UpdateStageCaption(text, stagePercent)") && launchCs.C
     launchCs.Contains("StartStage(_text.Get(\"launchVerifying\"))"), "stage percentages must reach card and reset on verification");
 Assert(launchCs.Contains("gameGeneration == _stageGeneration") && launchCs.Contains("_inlineLaunchLoading ? measured : overall"),
     "game output must remain in the same launch and keep estimated theme percentages off the card");
-foreach (string source in new[] { "download", "shader", "extra" })
+foreach (string source in new[] { "download", "shader" })
     Assert(launchCs.Contains(source + "Generation != _stageGeneration"), "late " + source + " callback must not overwrite next stage");
+
+// Required and optional extra callbacks now belong to individual download tasks.
+string coordinator = File.ReadAllText(Path.Combine(repoRoot, "src", "Engine", "LauncherUpdateCoordinator.cs"));
+Assert(launchCs.Contains("extraTask.ReportStatus(RepositoryExtras.LocalizeProgress") &&
+    launchCs.Contains("extraTask.ReportStatus(localized, percent)") &&
+    Regex.IsMatch(coordinator, @"internal void ReportStatus\(string status, double\? percent = null\)\s*\{\s*lock \(_gate\)\s*\{\s*if \(!_isActive\) return;"),
+    "late extra callbacks must only target the original task and ignore completed tasks");
 
 // 7. WinUI 接线约束。目前测试项目不加载 Windows App SDK，按方法限定检查范围。
 static string MethodBody(string source, string signature)

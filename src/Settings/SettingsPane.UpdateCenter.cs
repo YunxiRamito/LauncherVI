@@ -155,6 +155,24 @@ public sealed partial class SettingsPane
         AutomationProperties.SetHelpText(PortOptionsButton, _text(expanded ? "repositoryPickerCollapse" : "repositoryPickerExpand"));
     }
 
+    internal void ShowContentCheckStatus(string message)
+    {
+        if (_applyingContent) return;
+        _operationMessage = message;
+        RefreshUpdateFilters();
+        RefreshUpdateFeedback();
+    }
+
+    internal void ShowContentCheckResult(UpdateCheckResult result)
+    {
+        string time = DateTime.Now.ToString("HH:mm:ss", System.Globalization.CultureInfo.CurrentCulture);
+        ShowContentCheckStatus(_workshopFailure.Length == 0
+            ? result.WithSkipped(string.Format(_text("contentCheckResult"), time, result.Updates.Count,
+                _pluginUpdates.Count, WorkshopModUpdate.ModCount(_modUpdates)), _text)
+            : result.WithSkipped(string.Format(_text("portUpdateSummaryFormat"), result.Updates.Count,
+                result.CheckedCount, time), _text));
+    }
+
     private void SetUpdateCheckActivity()
     {
         bool checking = _portUpdatesWorking || _workshopChecks != 0;
@@ -244,6 +262,13 @@ public sealed partial class SettingsPane
         return string.Format(System.Globalization.CultureInfo.CurrentCulture, format, launcherTime, repoTime, workshopTime);
     }
 
+    private void RefreshUpdateFeedback()
+    {
+        string status = string.Join("\n", new[] { _workshopFailure, _operationMessage }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        WorkshopUpdateStatus.Text = status;
+        WorkshopUpdateFeedback.Visibility = status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void RenderUpdateCenter()
     {
         LayoutContentFilters(FilterColumns(ContentFilters.ActualWidth));
@@ -251,9 +276,7 @@ public sealed partial class SettingsPane
         SetUpdateCheckActivity();
         string language = _launcherText?.Language ?? "zh-CN";
         RepositoryHeading.Text = _text("updatesRepositories");
-        string status = string.Join("\n", new[] { _workshopFailure, _operationMessage }.Where(s => !string.IsNullOrWhiteSpace(s)));
-        WorkshopUpdateStatus.Text = status;
-        WorkshopUpdateFeedback.Visibility = status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        RefreshUpdateFeedback();
 
         void Section(StackPanel panel, string label)
         {
