@@ -159,6 +159,30 @@ internal static class RepositoryExtras
     private static bool AcceptFileHash(RepositoryExtraFile file) =>
         CacheKeyOf(file.Sha256).Length > 0 || (AllowUnverifiedExtras && string.IsNullOrWhiteSpace(file.Sha256));
 
+    internal enum RequiredTargetFailure
+    {
+        None,
+        Manifest,
+        Link,
+        TypeConflict,
+        Access,
+        Io,
+    }
+
+    internal readonly record struct RequiredTargetValidation(
+        bool Valid,
+        string ExtraId = "",
+        string RelativePath = "",
+        RequiredTargetFailure Failure = RequiredTargetFailure.None);
+
+    private static InvalidDataException RequiredError(RequiredTargetFailure failure, string path, string message)
+    {
+        var error = new InvalidDataException(message);
+        error.Data["requiredFailure"] = failure;
+        error.Data["requiredPath"] = path;
+        return error;
+    }
+
     internal readonly record struct RequiredFile(RepositoryExtraFile File, string Path, string Hash);
 
     // GetAttributes 区分「缺文件」与「无权读取」，不把后者误当成允许离线继续的普通缺失。
@@ -167,9 +191,10 @@ internal static class RepositoryExtras
         FileAttributes attributes;
         try { attributes = File.GetAttributes(path); }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return false; }
-        if ((attributes & FileAttributes.ReparsePoint) != 0
-            || ((attributes & FileAttributes.Directory) != 0) != directory)
-            throw new InvalidDataException("必需组件路径包含链接，或文件与目录类型不符");
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+            throw RequiredError(RequiredTargetFailure.Link, path, "必需组件路径包含链接");
+        if (((attributes & FileAttributes.Directory) != 0) != directory)
+            throw RequiredError(RequiredTargetFailure.TypeConflict, path, "必需组件路径的文件与目录类型不符");
         return true;
     }
 
@@ -183,7 +208,7 @@ internal static class RepositoryExtras
     {
         if (!Path.IsPathFullyQualified(root) || !Path.IsPathFullyQualified(directory)
             || !LauncherPaths.IsInside(root, directory))
-            throw new InvalidDataException("必需组件目标不在端口目录内");
+            throw RequiredError(RequiredTargetFailure.Manifest, directory, "必需组件目标不在端口目录内");
         RequiredPathExists(root, directory: true);
         string relative = Path.GetRelativePath(root, directory);
         if (relative == ".")
@@ -191,7 +216,7 @@ internal static class RepositoryExtras
         foreach (string segment in relative.Split(Path.DirectorySeparatorChar))
         {
             if (!ValidSegment(segment))
-                throw new InvalidDataException("必需组件目录名无效");
+                throw RequiredError(RequiredTargetFailure.Manifest, directory, "必需组件目录名无效");
             root = Path.Combine(root, segment);
             RequiredPathExists(root, directory: true);
         }
@@ -203,7 +228,7 @@ internal static class RepositoryExtras
         token.ThrowIfCancellationRequested();
         if (extra.IsMod || extra.Source is not { Files.Count: > 0 } source
             || !source.Kind.Equals("files", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("必需组件缺少有效的逐文件下载清单");
+            throw RequiredError(RequiredTargetFailure.Manifest, target, "必需组件缺少有效的逐文件下载清单");
         CheckDirectories(portDir ?? target, target);
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var manifest = new List<RequiredFile>();
@@ -211,21 +236,21 @@ internal static class RepositoryExtras
         {
             token.ThrowIfCancellationRequested();
             if (!RepositoryCatalog.IsAllowedExtraFileUrl(file.Url))
-                throw new InvalidDataException("必需组件下载地址无效");
+                throw RequiredError(RequiredTargetFailure.Manifest, file.FileName, "必需组件下载地址无效");
             string hash = CacheKeyOf(file.Sha256);
             if (hash.Length == 0)
-                throw new InvalidDataException("必需组件缺少有效的 SHA-256");
+                throw RequiredError(RequiredTargetFailure.Manifest, file.FileName, "必需组件缺少有效的 SHA-256");
             if (!ValidSegment(file.FileName) || !ValidDirectory(source.Dir) || !ValidDirectory(file.Dir))
-                throw new InvalidDataException("必需组件相对路径无效");
+                throw RequiredError(RequiredTargetFailure.Manifest, file.FileName, "必需组件相对路径无效");
             string path = FileDestination(target, source, file, static (_, _) => { });
             if (path.Length == 0 || !paths.Add(path))
-                throw new InvalidDataException("必需组件目标路径无效或重复");
+                throw RequiredError(RequiredTargetFailure.Manifest, path.Length > 0 ? path : file.FileName, "必需组件目标路径无效或重复");
             CheckDirectories(target, Path.GetDirectoryName(path)!);
             RequiredPathExists(path, directory: false);
             manifest.Add(new(file, path, hash));
         }
         if (HasDirectoryConflict(paths))
-            throw new InvalidDataException("必需组件清单中的文件与目录冲突");
+            throw RequiredError(RequiredTargetFailure.Manifest, target, "必需组件清单中的文件与目录冲突");
         return manifest;
 
         static bool ValidDirectory(string dir) => dir.Length == 0 || dir.Split('/', '\\').All(ValidSegment);
@@ -240,24 +265,74 @@ internal static class RepositoryExtras
         return false;
     }
 
+    private static string SafeRelativePath(string portDir, string candidate)
+    {
+        if (string.IsNullOrWhiteSpace(candidate))
+            return ".";
+        if (Path.IsPathFullyQualified(portDir) && Path.IsPathFullyQualified(candidate)
+            && LauncherPaths.IsInside(portDir, candidate))
+        {
+            string rel = Path.GetRelativePath(portDir, candidate).Replace('\\', '/');
+            return rel.Length > 0 ? rel : ".";
+        }
+        return candidate.Contains('\\') || candidate.Contains(':') ? Path.GetFileName(candidate) : candidate;
+    }
+
     // Different IDs may resolve to the same DLL. Reject the version before installing either one.
-    internal static Task<bool> RequiredTargetsValidAsync(IReadOnlyList<(RepositoryExtra Extra, string Target)> items,
+    internal static Task<RequiredTargetValidation> ValidateRequiredTargetsAsync(
+        IReadOnlyList<(RepositoryExtra Extra, string Target)> items,
         string portDir, CancellationToken token) => Task.Run(() =>
     {
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string currentId = "";
+        string currentPath = "";
         try
         {
             foreach (var item in items)
+            {
+                currentId = item.Extra.Id;
+                currentPath = item.Target;
                 foreach (var entry in RequiredManifest(item.Extra, item.Target, portDir, token))
-                    if (!paths.Add(entry.Path)) return false;
-            return !HasDirectoryConflict(paths);
+                {
+                    currentPath = entry.Path;
+                    if (!paths.Add(entry.Path))
+                        return new RequiredTargetValidation(false, currentId,
+                            SafeRelativePath(portDir, entry.Path), RequiredTargetFailure.Manifest);
+                }
+            }
+            if (HasDirectoryConflict(paths))
+                return new RequiredTargetValidation(false, currentId, ".", RequiredTargetFailure.Manifest);
+            return new RequiredTargetValidation(true);
+        }
+        catch (InvalidDataException error) when (error.Data["requiredFailure"] is RequiredTargetFailure failure)
+        {
+            string badPath = error.Data["requiredPath"] as string ?? currentPath;
+            return new RequiredTargetValidation(false, currentId,
+                SafeRelativePath(portDir, badPath), failure);
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            token.ThrowIfCancellationRequested();
+            return new RequiredTargetValidation(false, currentId,
+                SafeRelativePath(portDir, currentPath), RequiredTargetFailure.Access);
+        }
+        catch (IOException)
+        {
+            token.ThrowIfCancellationRequested();
+            return new RequiredTargetValidation(false, currentId,
+                SafeRelativePath(portDir, currentPath), RequiredTargetFailure.Io);
         }
         catch (Exception error) when (IsFileCheckError(error))
         {
             token.ThrowIfCancellationRequested();
-            return false;
+            return new RequiredTargetValidation(false, currentId,
+                SafeRelativePath(portDir, currentPath), RequiredTargetFailure.Manifest);
         }
     }, token);
+
+    internal static async Task<bool> RequiredTargetsValidAsync(IReadOnlyList<(RepositoryExtra Extra, string Target)> items,
+        string portDir, CancellationToken token) =>
+        (await ValidateRequiredTargetsAsync(items, portDir, token).ConfigureAwait(false)).Valid;
 
     internal static bool IsFileCheckError(Exception error) =>
         error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException

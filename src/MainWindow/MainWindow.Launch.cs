@@ -1976,13 +1976,37 @@ public sealed partial class MainWindow
         var context = BuildContractContext(installed, version);
         var required = version.Extras.Where(item => item.Required)
             .Select(item => (Extra: item, Target: LauncherVersionContract.Expand(item.Target, context))).ToArray();
-        if (version.InvalidRequiredExtras || (required.Length > 0 &&
-            !await RepositoryExtras.RequiredTargetsValidAsync(required, installed.PortDir, token)))
+        if (version.InvalidRequiredExtras)
         {
-            job.Log("必需运行库清单无效，已停止本次启动", "error");
+            job.Log("必需运行库清单无效（目录解析失败），已停止本次启动", "error");
             using (EnterPreLaunchDialogScope())
                 await ShowErrorDialogAsync(_text.Get("requiredExtraTitle"), _text.Get("requiredExtraInvalid"));
             return false;
+        }
+        if (required.Length > 0)
+        {
+            var validation = await RepositoryExtras.ValidateRequiredTargetsAsync(required, installed.PortDir, token);
+            if (!validation.Valid)
+            {
+                string reasonKey = validation.Failure switch
+                {
+                    RepositoryExtras.RequiredTargetFailure.Link => "requiredExtraReasonLink",
+                    RepositoryExtras.RequiredTargetFailure.TypeConflict => "requiredExtraReasonTypeConflict",
+                    RepositoryExtras.RequiredTargetFailure.Access => "requiredExtraReasonAccess",
+                    RepositoryExtras.RequiredTargetFailure.Io => "requiredExtraReasonIo",
+                    _ => "requiredExtraReasonManifest",
+                };
+                string reason = _text.Get(reasonKey);
+                var matched = required.FirstOrDefault(item => item.Extra.Id == validation.ExtraId).Extra;
+                string component = matched is not null ? Localized(matched.Titles, matched.Id) : validation.ExtraId;
+                string rel = validation.RelativePath.Length > 0 ? validation.RelativePath : ".";
+                job.Log($"必需运行库校验失败：extra={validation.ExtraId}, reason={validation.Failure}, path={rel}", "error");
+                string detail = string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                    _text.Get("requiredExtraInvalidDetail"), component, rel, reason);
+                using (EnterPreLaunchDialogScope())
+                    await ShowErrorDialogAsync(_text.Get("requiredExtraTitle"), detail);
+                return false;
+            }
         }
         if (installed.IsAdopted)
         {
