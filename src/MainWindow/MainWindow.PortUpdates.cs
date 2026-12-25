@@ -101,26 +101,38 @@ public sealed partial class MainWindow
 
     private async Task RunPortUpdateCheckAsync(bool automatic)
     {
-        if (_closed || _portUpdateRunning || _portUpdateDialogOpen || (automatic && !LauncherRuntime.Settings.Updates.AutoCheck))
+        if (_closed || (automatic && !LauncherRuntime.Settings.Updates.AutoCheck)) return;
+        if (_portUpdateRunning || _portUpdateDialogOpen)
+        {
+            if (!automatic)
+                PreferencesPane.ShowContentCheckStatus(_text.Get(_portUpdateChecking ? "contentChecking" : "updatesInProgress"));
             return;
+        }
+        if (!automatic && LauncherOnlineStatus.ManualOffline)
+        {
+            PreferencesPane.ShowContentCheckStatus(_text.Get("contentCheckOffline"));
+            return;
+        }
 
-        _ = CheckWorkshopUpdatesAsync();
         _portUpdateChecking = true;
         _portUpdateRunning = true;
         using var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _portUpdateAction = action;
         try
         {
-            if (!automatic)
-                PreferencesPane.SetPortUpdateState(LauncherRuntime.Settings.Updates.LastResult,
-                    LauncherRuntime.Settings.Updates, true, _text.Get("portUpdateChecking"), null);
+            PreferencesPane.SetPortUpdateState(LauncherRuntime.Settings.Updates.LastResult,
+                LauncherRuntime.Settings.Updates, true, _text.Get("portUpdateChecking"), null);
+            if (!automatic) PreferencesPane.ShowContentCheckStatus(_text.Get("contentChecking"));
 
             bool includeSourceBuilds = !automatic || LauncherRuntime.Settings.Build.AutoUpdate;
-            var result = await LauncherUpdates.CheckAsync(action.Token, LogPortUpdate, includeSourceBuilds)
-                .ConfigureAwait(true);
+            var workshop = automatic ? CheckWorkshopUpdatesAsync() : PreferencesPane.CheckModUpdatesAsync(action.Token);
+            var repositories = LauncherUpdates.CheckAsync(action.Token, LogPortUpdate, includeSourceBuilds);
+            await Task.WhenAll(repositories, workshop).ConfigureAwait(true);
+            var result = await repositories.ConfigureAwait(true);
             if (_closed || action.IsCancellationRequested)
                 return;
 
+            if (!automatic) PreferencesPane.ShowContentCheckResult(result);
             UpdatePortUpdateChip(result);
             RefreshPortUpdateNotice(result);
 
@@ -131,14 +143,16 @@ public sealed partial class MainWindow
         }
         catch (OperationCanceledException) when (action.IsCancellationRequested)
         {
+            if (!automatic && !_closed) PreferencesPane.ShowContentCheckStatus(_text.Get("consoleStateCancelled"));
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
                                           or ArgumentException or JsonException or InvalidOperationException
-                                          or UnauthorizedAccessException or OperationCanceledException)
+                                          or UnauthorizedAccessException or OperationCanceledException
+                                          or System.Runtime.InteropServices.COMException)
         {
             LogPortUpdate($"检查失败：{error.Message}");
             if (!automatic && !_closed)
-                ShowLauncherNotice("ports.check", _text.Get("portUpdateList"), string.Format(_text.Get("portUpdateFailed"), error.Message));
+                PreferencesPane.ShowContentCheckStatus(string.Format(_text.Get("portUpdateFailed"), error.Message));
         }
         finally
         {
@@ -197,6 +211,7 @@ public sealed partial class MainWindow
         _portUpdateAction = action;
         try
         {
+            RefreshPortUpdatePanel();
             await ApplyPortUpdatesCoreAsync(repos, silent, action.Token, checkedResult).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (action.IsCancellationRequested)
@@ -330,7 +345,8 @@ public sealed partial class MainWindow
                 slot?.Dispose();
                 int finished = Interlocked.Increment(ref done);
                 string note = string.Format(_text.Get("portUpdateWorking"), finished, targets.Length, repo);
-                DispatcherQueue.TryEnqueue(() => PreferencesPane.SetPortUpdateProgress(targets.Length, finished, note));
+                if (!_closed && _portUpdateRunning)
+                    PreferencesPane.SetPortUpdateProgress(targets.Length, finished, note);
             }
         }).ToArray();
 

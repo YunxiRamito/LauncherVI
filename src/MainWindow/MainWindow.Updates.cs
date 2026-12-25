@@ -398,13 +398,22 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task CheckForUpdatesAsync(bool interactive)
     {
-        if (_closed || _updateAction is not null || LauncherOnlineStatus.ManualOffline)
+        if (_closed || _updateAction is not null)
             return;
+        if (LauncherOnlineStatus.ManualOffline)
+        {
+            if (interactive)
+                PreferencesPane.ShowLauncherCheckHint(_text.Get("updateCheckOfflineHint"));
+            return;
+        }
 
         if (_updateFeed is null || !UpdateTrustConfiguration.Compiled.IsConfigured)
         {
             if (interactive)
+            {
                 PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.NotConfigured));
+                PreferencesPane.ShowLauncherCheckHint(_text.Get("updateNotConfiguredHint"));
+            }
             return;
         }
 

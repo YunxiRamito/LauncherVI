@@ -336,10 +336,13 @@ public sealed partial class SettingsPane
 
     private void PortCheckNowButton_Click(object sender, RoutedEventArgs args)
     {
-        _operationMessage = "";
+        if (PortUpdateCheckRequested is null)
+        {
+            ShowContentCheckStatus(_text("contentCheckStarting"));
+            return;
+        }
         _workshopFailure = "";
-        RenderUpdateCenter();
-        PortUpdateCheckRequested?.Invoke(this, EventArgs.Empty);
+        PortUpdateCheckRequested.Invoke(this, EventArgs.Empty);
     }
 
     private void PortUpdateAllButton_Click(object sender, RoutedEventArgs args) =>
