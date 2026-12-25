@@ -30,7 +30,7 @@ public sealed partial class GameDirectoryPane : UserControl
     {
         _cacheClearing = busy;
         ClearCacheButton.IsEnabled = !busy;
-        StorageAnalysisButton.IsEnabled = !busy && !_managingDownloads && !_analyzing;
+        StorageAnalysisButton.IsEnabled = !busy && !_managingDownloads && !_managingCrashDumps && !_analyzing;
         if (!busy && Visibility == Visibility.Visible)
             UpdateCacheSize();
     }
@@ -53,6 +53,7 @@ public sealed partial class GameDirectoryPane : UserControl
         foreach (var button in new[] { StorageAnalysisButton, RevealButton, GameManage, BrowseButton, ScanButton,
                      OpenVersionButton, RepoManage, PortsBrowseButton, PortsOpenButton, ClearCacheButton, ShaderManage,
                      ShaderBrowseButton, ShaderOpenButton, DownloadsClear, DownloadManage, DownloadsMove, DownloadsReset,
+                     CrashDumpsClear, CrashDumpsManage, CrashDumpsOpenArchive, CrashDumpsOpenSystem,
                      OpenDataButton, DataManage, DataDirBrowseButton, DataDirApplyButton })
             RegisterButtonCorners(button);
         CacheScope.DropDownOpened += (_, _) =>
@@ -71,6 +72,7 @@ public sealed partial class GameDirectoryPane : UserControl
         {
             _cacheSizeGeneration++;
             _downloadsGeneration++;
+            _crashDumpsGeneration++;
             _gameDirGeneration++;
         };
     }
@@ -107,7 +109,7 @@ public sealed partial class GameDirectoryPane : UserControl
         CacheScope.Header = _loc("gameDirVersionIsolation");
         VersionScope.Content = _loc("gameDirVersionIsolationOn");
         SharedScope.Content = _loc("gameDirVersionIsolationOff");
-        ClearCacheButton.Content = DownloadsClear.Content = _loc("gameDirClean");
+        ClearCacheButton.Content = DownloadsClear.Content = CrashDumpsClear.Content = _loc("gameDirClean");
         AutoPruneShadersToggle.Header = _loc("gameDirAutoPruneShaders");
         AutoPruneShadersToggle.OnContent = _loc("gameDirAutoPruneOn");
         AutoPruneShadersToggle.OffContent = _loc("gameDirAutoPruneOff");
@@ -116,9 +118,24 @@ public sealed partial class GameDirectoryPane : UserControl
         DownloadsHint.Text = _loc("gameDirDownloadsHint");
         DownloadsMove.Content = _loc("gameDirDownloadsMove");
         DownloadsReset.Content = _loc("gameDirDownloadsReset");
+        CrashDumpsTitle.Text = _loc("gameDirCrashDumpsTitle");
+        AutoCleanCrashDumpsToggle.Header = _loc("gameDirCrashDumpsAuto");
+        AutoCleanCrashDumpsToggle.OnContent = _loc("gameDirAutoPruneOn");
+        AutoCleanCrashDumpsToggle.OffContent = _loc("gameDirAutoPruneOff");
+        CrashDumpsDaysLabel.Text = _loc("gameDirCrashDumpsDaysLabel");
+        CrashDumpsDaysUnit.Text = _loc("gameDirCrashDumpsDaysUnit");
+        CrashDumpsLimitLabel.Text = _loc("gameDirCrashDumpsLimitLabel");
+        CrashDumpsOpenArchive.Content = _loc("gameDirCrashDumpsOpenArchive");
+        CrashDumpsOpenSystem.Content = _loc("gameDirCrashDumpsOpenSystem");
         AutomationProperties.SetName(DownloadsClear, $"{DownloadsTitle.Text} · {DownloadsClear.Content}");
         AutomationProperties.SetName(ClearCacheButton, $"{ShaderTitle.Text} · {ClearCacheButton.Content}");
+        AutomationProperties.SetName(CrashDumpsClear, $"{CrashDumpsTitle.Text} · {CrashDumpsClear.Content}");
         AutomationProperties.SetName(DownloadsPath, DownloadsTitle.Text);
+        AutomationProperties.SetName(AutoCleanCrashDumpsToggle, AutoCleanCrashDumpsToggle.Header?.ToString() ?? string.Empty);
+        AutomationProperties.SetName(CrashDumpsDaysBox, CrashDumpsDaysLabel.Text);
+        AutomationProperties.SetName(CrashDumpsLimitBox, $"{CrashDumpsLimitLabel.Text} (MB)");
+        AutomationProperties.SetName(CrashDumpsOpenArchive, $"{CrashDumpsTitle.Text} · {CrashDumpsOpenArchive.Content}");
+        AutomationProperties.SetName(CrashDumpsOpenSystem, $"{CrashDumpsTitle.Text} · {CrashDumpsOpenSystem.Content}");
         DataDirLabel.Text = _loc("gameDirDataLabel");
         DataDirHint.Text = _loc("gameDirDataHint");
         ShaderBrowseButton.Content = _loc("gameDirBrowse");
@@ -165,6 +182,7 @@ public sealed partial class GameDirectoryPane : UserControl
         (RepoManage, RepoDetails, CurrentRepoLabel.Text, "gameDirManage"),
         (ShaderManage, ShaderDetails, ShaderTitle.Text, "gameDirManage"),
         (DownloadManage, DownloadDetails, DownloadsTitle.Text, "gameDirManage"),
+        (CrashDumpsManage, CrashDumpsDetails, CrashDumpsTitle.Text, "gameDirManage"),
         (DataManage, DataDetails, DataTitle.Text, "gameDirMove")
     ];
 
@@ -256,6 +274,9 @@ public sealed partial class GameDirectoryPane : UserControl
         stops.AddRange([DownloadsClear, DownloadManage]);
         if (DownloadDetails.Visibility == Visibility.Visible)
             stops.AddRange([DownloadsPath, DownloadsMove, DownloadsReset]);
+        stops.AddRange([CrashDumpsClear, CrashDumpsManage]);
+        if (CrashDumpsDetails.Visibility == Visibility.Visible)
+            stops.AddRange([AutoCleanCrashDumpsToggle, CrashDumpsDaysBox, CrashDumpsLimitBox, CrashDumpsOpenArchive, CrashDumpsOpenSystem]);
         stops.AddRange([OpenDataButton, DataManage]);
         if (DataDetails.Visibility == Visibility.Visible)
             stops.AddRange([DataDirBox, DataDirBrowseButton, DataDirApplyButton]);
@@ -278,13 +299,24 @@ public sealed partial class GameDirectoryPane : UserControl
         AutoPruneShadersToggle.IsOn = settings.Precompile.AutoPruneCache;
         int limitGb = Math.Clamp(settings.Precompile.AutoPruneMaxGb <= 0 ? 10 : settings.Precompile.AutoPruneMaxGb, 1, 200);
         AutoPruneLimitBox.Value = limitGb;
+        AutoCleanCrashDumpsToggle.IsOn = settings.CrashDumps.AutoClean;
+        int dumpDays = Math.Clamp(
+            settings.CrashDumps.RetentionDays <= 0 ? LauncherCrashDumpCleanup.DefaultRetentionDays : settings.CrashDumps.RetentionDays,
+            LauncherCrashDumpCleanup.MinRetentionDays, LauncherCrashDumpCleanup.MaxRetentionDays);
+        int dumpLimitMb = Math.Clamp(
+            settings.CrashDumps.MaxTotalMb <= 0 ? LauncherCrashDumpCleanup.DefaultMaxTotalMb : settings.CrashDumps.MaxTotalMb,
+            LauncherCrashDumpCleanup.MinMaxTotalMb, LauncherCrashDumpCleanup.MaxMaxTotalMb);
+        CrashDumpsDaysBox.Value = dumpDays;
+        CrashDumpsLimitBox.Value = dumpLimitMb;
         DataDirBox.Text = LauncherPaths.DataDir;
         _loading = false;
         UpdateAutoPruneUi(limitGb);
+        UpdateCrashDumpsPolicyUi(dumpDays, dumpLimitMb);
         UpdateStorageAvailability();
         UpdateDetected();
         UpdateCacheSize();
         _ = RefreshDownloadsAsync();
+        _ = RefreshCrashDumpsAsync();
         // 每次真正显示目录页（打开设置 / 导航回来 / 换语言）都把已保存的目录复检一遍：
         // 目录被移动、主程序被删、归档被解到别的层，都该在这里看到，而不是等点了启动才发现。
         // 落盘流程自己会写检查结果，用 _applyingGameDir 防止一次操作出两套文案。
@@ -468,7 +500,7 @@ public sealed partial class GameDirectoryPane : UserControl
         finally
         {
             _managingDownloads = false;
-            StorageAnalysisButton.IsEnabled = !_cacheClearing && !_analyzing;
+            StorageAnalysisButton.IsEnabled = !_cacheClearing && !_managingCrashDumps && !_analyzing;
             DownloadsMove.IsEnabled = DownloadsReset.IsEnabled = DownloadsClear.IsEnabled = true;
         }
         await RefreshDownloadsAsync();
@@ -504,6 +536,210 @@ public sealed partial class GameDirectoryPane : UserControl
             !path.Equals(DownloadPackageCache.Location, StringComparison.OrdinalIgnoreCase)) return;
         await ManageDownloadsAsync(() => Task.FromResult(DownloadPackageCache.Clean(all: true)));
     }
+
+    private bool _managingCrashDumps;
+    private int _crashDumpsGeneration;
+    private CrashDumpUsage _lastCrashDumpUsage = new(0, 0, 0, 0);
+
+    internal void RefreshCrashDumps()
+    {
+        if (IsLoaded && Visibility == Visibility.Visible)
+            _ = RefreshCrashDumpsAsync();
+    }
+
+    private static string[] CollectCrashDumpPortExecutables(LauncherSettings settings) =>
+        LauncherInstalledBuilds.Load().Select(b => b.FileName)
+            .Concat(settings.Installed.Values.Select(port => port.Exe))
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    private void UpdateCrashDumpsPolicyUi(int retentionDays, int maxTotalMb)
+    {
+        CrashDumpsDaysBox.IsEnabled = AutoCleanCrashDumpsToggle.IsOn;
+        CrashDumpsLimitBox.IsEnabled = AutoCleanCrashDumpsToggle.IsOn;
+        CrashDumpsHint.Text = string.Format(CultureInfo.CurrentCulture, _loc("gameDirCrashDumpsHint"), retentionDays, maxTotalMb);
+        UpdateCrashDumpsSummaryText(retentionDays, maxTotalMb);
+    }
+
+    private void UpdateCrashDumpsSummaryText(int retentionDays, int maxTotalMb)
+    {
+        string countPart = string.Format(CultureInfo.CurrentCulture, _loc("gameDirCrashDumpsCount"), _lastCrashDumpUsage.Count);
+        string policyPart = AutoCleanCrashDumpsToggle.IsOn
+            ? string.Format(CultureInfo.CurrentCulture, _loc("gameDirCrashDumpsAutoSummary"), retentionDays, maxTotalMb)
+            : _loc("gameDirPruneDisabled");
+        CrashDumpsSummary.Text = $"{countPart} · {policyPart}";
+    }
+
+    private async Task RefreshCrashDumpsAsync()
+    {
+        if (!IsLoaded || Visibility != Visibility.Visible || _managingCrashDumps) return;
+        int generation = ++_crashDumpsGeneration;
+        CrashDumpsStatus.Visibility = Visibility.Collapsed;
+        CrashDumpsBytes.Text = "…";
+        CrashDumpsClear.IsEnabled = false;
+        var settings = LauncherRuntime.Settings;
+        string archiveDir = LauncherCrashDumpCleanup.ArchiveRootDir(LauncherPaths.LogDir);
+        string? systemDir = LauncherCrashDumpCleanup.ResolveSystemCrashDumpsDir();
+        CrashDumpsOpenArchive.IsEnabled = Directory.Exists(archiveDir);
+        CrashDumpsOpenSystem.IsEnabled = !string.IsNullOrWhiteSpace(systemDir) && Directory.Exists(systemDir);
+        try
+        {
+            string[] portExes = CollectCrashDumpPortExecutables(settings);
+            var usage = await Task.Run(() => LauncherCrashDumpCleanup.Measure(
+                LauncherPaths.DataDir, LauncherPaths.LogDir, systemDir, portExes)).ConfigureAwait(true);
+            if (generation != _crashDumpsGeneration) return;
+            _lastCrashDumpUsage = usage;
+            CrashDumpsBytes.Text = LauncherPaths.FormatBytes(usage.Bytes);
+            CrashDumpsClear.IsEnabled = usage.CleanableCount > 0;
+            CrashDumpsOpenArchive.IsEnabled = Directory.Exists(archiveDir);
+            CrashDumpsOpenSystem.IsEnabled = !string.IsNullOrWhiteSpace(systemDir) && Directory.Exists(systemDir);
+            UpdateCrashDumpsSummaryText(settings.CrashDumps.RetentionDays, settings.CrashDumps.MaxTotalMb);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            if (generation != _crashDumpsGeneration) return;
+            CrashDumpsBytes.Text = "—";
+            CrashDumpsSummary.Text = _loc("gameDirCrashDumpsFailure");
+        }
+    }
+
+    private async void CrashDumpsConfirm_Click(object sender, RoutedEventArgs args)
+    {
+        if (_managingCrashDumps || _managingDownloads || _cacheClearing || _analyzing || XamlRoot is not { } root)
+            return;
+        var settings = LauncherRuntime.Settings;
+        string? systemDir = LauncherCrashDumpCleanup.ResolveSystemCrashDumpsDir();
+        string[] portExes = CollectCrashDumpPortExecutables(settings);
+        var usage = await Task.Run(() => LauncherCrashDumpCleanup.Measure(
+            LauncherPaths.DataDir, LauncherPaths.LogDir, systemDir, portExes)).ConfigureAwait(true);
+        if (!IsLoaded || XamlRoot != root) return;
+        if (usage.CleanableCount == 0)
+        {
+            await RefreshCrashDumpsAsync();
+            CrashDumpsStatus.Text = _loc("gameDirCrashDumpsEmpty");
+            CrashDumpsStatus.Visibility = Visibility.Visible;
+            return;
+        }
+
+        var theme = StorageDialogTheme();
+        string prompt = string.Format(CultureInfo.CurrentCulture, _loc("gameDirCrashDumpsConfirm"),
+            usage.CleanableCount, LauncherPaths.FormatBytes(usage.CleanableBytes));
+        var dialog = LauncherDialog.Create(root, theme, _loc("gameDirCrashDumpsClearTitle"),
+            LauncherDialog.Scroll(LauncherDialog.Text(prompt, theme)),
+            primaryButtonText: _loc("gameDirClean"), closeButtonText: _loc("cancel"),
+            defaultButton: ContentDialogButton.Close);
+        AutomationProperties.SetAutomationId(dialog, "CrashDumpsClearDialog");
+        if (await LauncherDialog.ShowSerializedAsync(dialog, "storage") != ContentDialogResult.Primary)
+            return;
+
+        _managingCrashDumps = true;
+        _crashDumpsGeneration++;
+        StorageAnalysisButton.IsEnabled = false;
+        CrashDumpsClear.IsEnabled = false;
+        CrashDumpsStatus.Text = _loc("gameDirCrashDumpsWorking");
+        CrashDumpsStatus.Visibility = Visibility.Visible;
+        bool skipTitleTemp = StorageInUse?.Invoke() == true;
+        CrashDumpCleanupResult result;
+        try
+        {
+            result = await Task.Run(() => LauncherCrashDumpCleanup.CleanAll(
+                LauncherPaths.DataDir, LauncherPaths.LogDir, systemDir, portExes, skipTitleTemp: skipTitleTemp)).ConfigureAwait(true);
+        }
+        finally
+        {
+            _managingCrashDumps = false;
+            StorageAnalysisButton.IsEnabled = !_cacheClearing && !_managingDownloads && !_analyzing;
+        }
+        if (result.Deleted > 0 || result.Failed > 0)
+            LauncherLog.Write("cleanup",
+                $"手动清理崩溃转储：删除 {result.Deleted} 份（{LauncherPaths.FormatBytes(result.FreedBytes)}），剩余 {result.RemainingCount} 份，失败 {result.Failed} 份");
+        await RefreshCrashDumpsAsync();
+        CrashDumpsStatus.Text = result.Deleted == 0 && result.Failed == 0
+            ? _loc("gameDirCrashDumpsEmpty")
+            : result.Failed > 0
+                ? string.Format(CultureInfo.CurrentCulture, _loc("gameDirCrashDumpsPartial"),
+                    result.Deleted, LauncherPaths.FormatBytes(result.FreedBytes), result.Failed)
+                : string.Format(CultureInfo.CurrentCulture, _loc("gameDirCrashDumpsDone"),
+                    result.Deleted, LauncherPaths.FormatBytes(result.FreedBytes));
+        CrashDumpsStatus.Visibility = Visibility.Visible;
+    }
+
+    private void AutoCleanCrashDumps_Toggled(object sender, RoutedEventArgs args)
+    {
+        if (_loading)
+            return;
+        var dumps = LauncherRuntime.Settings.CrashDumps;
+        dumps.AutoClean = AutoCleanCrashDumpsToggle.IsOn;
+        LauncherRuntime.Save();
+        UpdateCrashDumpsPolicyUi(dumps.RetentionDays, dumps.MaxTotalMb);
+    }
+
+    private void CrashDumpsDays_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_loading)
+            return;
+        var dumps = LauncherRuntime.Settings.CrashDumps;
+        if (double.IsNaN(args.NewValue) || !double.IsFinite(args.NewValue))
+        {
+            int fallback = Math.Clamp(dumps.RetentionDays, LauncherCrashDumpCleanup.MinRetentionDays, LauncherCrashDumpCleanup.MaxRetentionDays);
+            _loading = true;
+            CrashDumpsDaysBox.Value = fallback;
+            _loading = false;
+            UpdateCrashDumpsPolicyUi(fallback, dumps.MaxTotalMb);
+            return;
+        }
+        int clamped = Math.Clamp((int)Math.Round(args.NewValue),
+            LauncherCrashDumpCleanup.MinRetentionDays, LauncherCrashDumpCleanup.MaxRetentionDays);
+        if (Math.Abs(CrashDumpsDaysBox.Value - clamped) > 0.001)
+        {
+            _loading = true;
+            CrashDumpsDaysBox.Value = clamped;
+            _loading = false;
+        }
+        if (dumps.RetentionDays != clamped)
+        {
+            dumps.RetentionDays = clamped;
+            LauncherRuntime.Save();
+        }
+        UpdateCrashDumpsPolicyUi(clamped, dumps.MaxTotalMb);
+    }
+
+    private void CrashDumpsLimit_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_loading)
+            return;
+        var dumps = LauncherRuntime.Settings.CrashDumps;
+        if (double.IsNaN(args.NewValue) || !double.IsFinite(args.NewValue))
+        {
+            int fallback = Math.Clamp(dumps.MaxTotalMb, LauncherCrashDumpCleanup.MinMaxTotalMb, LauncherCrashDumpCleanup.MaxMaxTotalMb);
+            _loading = true;
+            CrashDumpsLimitBox.Value = fallback;
+            _loading = false;
+            UpdateCrashDumpsPolicyUi(dumps.RetentionDays, fallback);
+            return;
+        }
+        int clamped = Math.Clamp((int)Math.Round(args.NewValue),
+            LauncherCrashDumpCleanup.MinMaxTotalMb, LauncherCrashDumpCleanup.MaxMaxTotalMb);
+        if (Math.Abs(CrashDumpsLimitBox.Value - clamped) > 0.001)
+        {
+            _loading = true;
+            CrashDumpsLimitBox.Value = clamped;
+            _loading = false;
+        }
+        if (dumps.MaxTotalMb != clamped)
+        {
+            dumps.MaxTotalMb = clamped;
+            LauncherRuntime.Save();
+        }
+        UpdateCrashDumpsPolicyUi(dumps.RetentionDays, clamped);
+    }
+
+    private void CrashDumpsOpenArchive_Click(object sender, RoutedEventArgs args) =>
+        OpenDirectory(LauncherCrashDumpCleanup.ArchiveRootDir(LauncherPaths.LogDir));
+
+    private void CrashDumpsOpenSystem_Click(object sender, RoutedEventArgs args) =>
+        OpenDirectory(LauncherCrashDumpCleanup.ResolveSystemCrashDumpsDir());
 
     private void UpdateAutoPruneUi(int limitGb)
     {

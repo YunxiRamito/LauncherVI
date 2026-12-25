@@ -446,6 +446,25 @@ internal sealed class LaunchStats
     internal string? LastLaunchedDirectory(string repo) => LastLaunchedDirectories.GetValueOrDefault(repo);
 }
 
+internal sealed class CrashDumpSettings
+{
+    internal const int DefaultRetentionDays = 14;
+    internal const int MinRetentionDays = 1;
+    internal const int MaxRetentionDays = 365;
+    internal const int DefaultMaxTotalMb = 512;
+    internal const int MinMaxTotalMb = 64;
+    internal const int MaxMaxTotalMb = 10240;
+
+    /// <summary>是否在启动与游戏退出后自动清理旧崩溃转储；默认开启（始终保留最近 24 小时与最新份数）。</summary>
+    public bool AutoClean { get; set; } = true;
+
+    /// <summary>自动清理保留天数，默认 14 天（范围 1–365）。</summary>
+    public int RetentionDays { get; set; } = DefaultRetentionDays;
+
+    /// <summary>自动清理总体积上限（MB），默认 512 MB（范围 64–10240）。</summary>
+    public int MaxTotalMb { get; set; } = DefaultMaxTotalMb;
+}
+
 internal sealed class TelemetrySettings
 {
     /// <summary>Privacy consent state: "unset" | "accepted" | "declined".</summary>
@@ -497,6 +516,7 @@ internal sealed class LauncherSettings
     public Dictionary<string, string> SeenVersions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public LaunchStats Stats { get; set; } = new();
     public NotificationSettings Notifications { get; set; } = new();
+    public CrashDumpSettings CrashDumps { get; set; } = new();
     public TelemetrySettings Telemetry { get; set; } = new();
 
     /// <summary>
@@ -1286,6 +1306,13 @@ internal sealed class LauncherSettings
         Notifications ??= new();
         Notifications.Switches ??= new();
         Notifications.Volume = Math.Clamp(Notifications.Volume, 0, 100);
+        CrashDumps ??= new CrashDumpSettings();
+        CrashDumps.RetentionDays = Math.Clamp(
+            CrashDumps.RetentionDays <= 0 ? CrashDumpSettings.DefaultRetentionDays : CrashDumps.RetentionDays,
+            CrashDumpSettings.MinRetentionDays, CrashDumpSettings.MaxRetentionDays);
+        CrashDumps.MaxTotalMb = Math.Clamp(
+            CrashDumps.MaxTotalMb <= 0 ? CrashDumpSettings.DefaultMaxTotalMb : CrashDumps.MaxTotalMb,
+            CrashDumpSettings.MinMaxTotalMb, CrashDumpSettings.MaxMaxTotalMb);
         Telemetry ??= new TelemetrySettings();
         WelcomeSeen ??= new();
         string consent = Clean(Telemetry.ConsentState).ToLowerInvariant();

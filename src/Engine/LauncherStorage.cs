@@ -2,7 +2,7 @@ using System.IO;
 
 namespace LauncherVI.Engine;
 
-internal enum StorageKind { Repository, Shader, Download }
+internal enum StorageKind { Repository, Shader, Download, CrashDump }
 
 internal sealed record StorageEntry(StorageKind Kind, string Title, string Repo, string Version,
     string Path, IReadOnlyList<string> Directories, long Bytes, bool CanClean,
@@ -10,6 +10,9 @@ internal sealed record StorageEntry(StorageKind Kind, string Title, string Repo,
 {
     internal DateTime LastUsed { get; init; }
     internal int FileCount { get; init; }
+    internal CrashDumpSource? DumpSource { get; init; }
+    internal bool IsDirectory { get; init; }
+    internal bool IsFreshDump { get; init; }
     internal IReadOnlyList<(string Id, string InstalledAt, string Name, string Hash)> Builds { get; init; } = [];
 }
 
@@ -83,6 +86,23 @@ internal static class LauncherStorage
             rows.Add(new(StorageKind.Download, title, "", "", file.Path, [], file.Bytes, true,
                 ExpiresUtc: file.LastUsed < DateTime.MaxValue.AddDays(-30) ? file.LastUsed.AddDays(30) : null)
                 { LastUsed = file.LastUsed });
+        }
+
+        var portExes = builds.Select(b => b.FileName);
+        foreach (var dump in LauncherCrashDumpCleanup.Scan(
+            LauncherPaths.DataDir, LauncherPaths.LogDir, LauncherCrashDumpCleanup.ResolveSystemCrashDumpsDir(),
+            portExes, token: token))
+        {
+            token.ThrowIfCancellationRequested();
+            rows.Add(new(StorageKind.CrashDump, dump.Title, "", "", dump.Path,
+                dump.IsDirectory ? [dump.Path] : [], dump.Bytes, dump.CanClean)
+            {
+                LastUsed = dump.LastWriteUtc,
+                FileCount = dump.FileCount,
+                DumpSource = dump.Source,
+                IsDirectory = dump.IsDirectory,
+                IsFreshDump = dump.ProtectedFresh,
+            });
         }
         return rows;
     }
@@ -236,6 +256,18 @@ internal static class LauncherStorage
         var downloads = requested.Where(e => e.Kind == StorageKind.Download)
             .ToDictionary(e => e.Path, e => (e.Bytes, e.LastUsed), Same);
         var (count, bytes) = DownloadPackageCache.RemoveSelected(downloads, token);
+        var dumps = requested.Where(e => e.Kind == StorageKind.CrashDump)
+            .ToDictionary(e => e.Path, e => (e.Bytes, e.LastUsed, e.IsDirectory), Same);
+        if (dumps.Count != 0)
+        {
+            var dumpBuilds = LauncherInstalledBuilds.Load();
+            var (dumpDeleted, dumpBytes) = LauncherCrashDumpCleanup.DeleteSelected(
+                dumps, LauncherPaths.DataDir, LauncherPaths.LogDir,
+                LauncherCrashDumpCleanup.ResolveSystemCrashDumpsDir(),
+                dumpBuilds.Select(b => b.FileName), token: token);
+            count += dumpDeleted;
+            bytes += dumpBytes;
+        }
         var shaders = requested.Where(e => e.Kind == StorageKind.Shader).ToDictionary(e => e.Path, Same);
         if (shaders.Count != 0)
         {
