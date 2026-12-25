@@ -39,9 +39,10 @@ public sealed partial class WorkshopPane
         AutomationProperties.SetAutomationId(dialog, "WorkshopModUpdateDialog");
 
         CompanionSelectionSection? companionSection = null;
-        WorkshopModUpdate[] Selected() => choices.Where(c => c.Box.IsChecked == true).Select(c => c.Update).ToArray();
+        WorkshopModUpdate[] Selected() => choices.Where(c => c.Box.IsEnabled && c.Box.IsChecked == true).Select(c => c.Update).ToArray();
         void RefreshSelection()
         {
+            var selectable = choices.Where(c => c.Box.IsEnabled).ToArray();
             var selected = Selected();
             if (companionSection is not null)
             {
@@ -62,15 +63,18 @@ public sealed partial class WorkshopPane
             }
             dialog.IsPrimaryButtonEnabled = selected.Length > 0;
             if (single) return;
-            all.IsChecked = selected.Length == 0 ? false : selected.Length == choices.Count ? true : null;
-            all.Content = string.Format(T("extraBatchSelectAllFormat", "全选 ({0}/{1})"), selected.Length, choices.Count);
+            all.IsEnabled = selectable.Length > 0;
+            all.IsChecked = selectable.Length == 0 || selected.Length == 0 ? false : selected.Length == selectable.Length ? true : null;
+            all.Content = string.Format(T("extraBatchSelectAllFormat", "全选 ({0}/{1})"), selected.Length, selectable.Length);
             dialog.PrimaryButtonText = string.Format(T("workshopModUpdateSelected", "更新所选（{0}）"), selected.Length);
         }
         all.Click += (_, _) =>
         {
+            var selectable = choices.Where(c => c.Box.IsEnabled).ToArray();
+            if (selectable.Length == 0) return;
             // Clicking a mixed selection should select the remaining installations.
-            bool select = choices.Any(c => c.Box.IsChecked != true);
-            foreach (var choice in choices) choice.Box.IsChecked = select;
+            bool select = selectable.Any(c => c.Box.IsChecked != true);
+            foreach (var choice in selectable) choice.Box.IsChecked = select;
             SoundRequested?.Invoke(this, "toggle");
             RefreshSelection();
         };
@@ -101,8 +105,14 @@ public sealed partial class WorkshopPane
                 if (plan.MissingDependencies.Count > 0)
                     details.Add(T("workshopModUpdateRequires", "同时安装前置依赖：") +
                         string.Join(_language == "en" ? ", " : "、", plan.MissingDependencies.Select(dep => dep.LocalizedTitle(_language))));
-                if (plan.UnresolvedDependencyIds.Count > 0 || plan.CycleDetected)
-                    details.Add(T("workshopModUpdateDependency", "前置依赖缺失或已变更，请在创意工坊中核对。"));
+                bool depBlocked = plan.UnresolvedDependencyIds.Count > 0 || plan.CycleDetected;
+                if (depBlocked)
+                {
+                    string blockedReason = T("workshopModUpdateBlockedDep", "暂无法自动更新：前置依赖缺失或存在循环依赖，请先在创意工坊核对。");
+                    if (plan.UnresolvedDependencyIds.Count > 0)
+                        blockedReason += " (" + string.Join(", ", plan.UnresolvedDependencyIds) + ")";
+                    details.Add(blockedReason);
+                }
 
                 string name = item.LocalizedTitle(_language);
                 string from = "v" + installed.Version.TrimStart('v', 'V');
@@ -110,10 +120,14 @@ public sealed partial class WorkshopPane
                 var content = new StackPanel { Spacing = 3 };
                 content.Children.Add(UpdateVersionRow(name, from, to, highContrast, muted, accent));
                 if (details.Count > 0)
-                    content.Children.Add(new TextBlock { Text = string.Join("\n", details), FontSize = 12, TextWrapping = TextWrapping.Wrap });
+                {
+                    var detailText = new TextBlock { Text = string.Join("\n", details), FontSize = 12, TextWrapping = TextWrapping.Wrap };
+                    if (depBlocked && !highContrast) detailText.Foreground = accent;
+                    content.Children.Add(detailText);
+                }
                 var option = new CheckBox
                 {
-                    IsChecked = true, MinWidth = 0, Content = content,
+                    IsChecked = !depBlocked, IsEnabled = !depBlocked, MinWidth = 0, Content = content,
                     HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     VerticalContentAlignment = VerticalAlignment.Center,
                 };
@@ -146,7 +160,11 @@ public sealed partial class WorkshopPane
         }
         RefreshSelection();
         LauncherCornerStyle.Sweep(panel, theme.Rounded);
-        dialog.Opened += (_, _) => (single ? choices[0].Box : all).Focus(FocusState.Programmatic);
+        dialog.Opened += (_, _) =>
+        {
+            Control target = single ? choices[0].Box : all;
+            if (target.IsEnabled) target.Focus(FocusState.Programmatic);
+        };
         if (await LauncherDialog.ShowSerializedAsync(dialog, "workshop") != ContentDialogResult.Primary ||
             _lifetime.IsCancellationRequested) return [];
         var chosenUpdates = Selected();

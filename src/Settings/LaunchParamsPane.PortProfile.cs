@@ -146,6 +146,22 @@ public sealed partial class LaunchParamsPane
         ProfileQuickText.Text = TextOr("paramsFlyoutOpenQuick", "打开快调");
         ToolTipService.SetToolTip(ProfileQuickButton, ProfileQuickText.Text);
         AutomationProperties.SetName(ProfileQuickButton, ProfileQuickText.Text);
+        string recommendLabel = TextOr("portProfileRecommendGraphics", CurrentLocale switch
+        {
+            "zh-Hant" => "推薦畫質",
+            "en" => "Graphics advice",
+            "ja" => "推奨画質",
+            _ => "推荐画质",
+        });
+        ProfileRecommendText.Text = recommendLabel;
+        ToolTipService.SetToolTip(ProfileRecommendButton, TextOr("portProfileRecommendGraphicsTooltip", CurrentLocale switch
+        {
+            "zh-Hant" => "依本機顯示卡向主站查詢建議畫質設定",
+            "en" => "Check recommended graphics settings for your GPU",
+            "ja" => "お使いの GPU におすすめの画質設定を確認",
+            _ => "按本机显卡向主站查询建议画质设置",
+        }));
+        AutomationProperties.SetName(ProfileRecommendButton, recommendLabel);
         ProfileReloadText.Text = TextOr("portProfileReload", "刷新配置");
         ProfileOpenDirText.Text = TextOr("portProfileOpenDir", "配置目录");
         ProfileShareText.Text = TextOr("workshopPresetShare", "分享至创意工坊");
@@ -290,10 +306,11 @@ public sealed partial class LaunchParamsPane
         double width = ActualWidth;
         ProfileQuickText.Visibility = width >= 465 ? Visibility.Visible : Visibility.Collapsed;
         ProfileShareText.Visibility = width >= 625 ? Visibility.Visible : Visibility.Collapsed;
+        ProfileRecommendText.Visibility = width >= 760 ? Visibility.Visible : Visibility.Collapsed;
         ProfileReloadText.Visibility = ProfileOpenDirText.Visibility =
-            width >= 885 ? Visibility.Visible : Visibility.Collapsed;
+            width >= 960 ? Visibility.Visible : Visibility.Collapsed;
         if (_filterBar is null || _filterSearch is null) return;
-        bool narrow = width is > 0 and < 398;
+        bool narrow = width is > 0 and < 470;
         Grid.SetRow(_filterSearch, narrow ? 1 : 0);
         Grid.SetColumnSpan(_filterSearch, narrow ? 3 : 1);
         _filterBar.RowSpacing = narrow ? 6 : 0;
@@ -525,7 +542,7 @@ public sealed partial class LaunchParamsPane
                 (Style)Resources["PaneSecondaryButtonStyle"], (Brush)Resources["PaneAccentBrush"],
                 (Brush)Resources["PaneMutedBrush"], _profileMotion,
                 () => profile == _activeProfile && repo == LauncherRuntime.Settings.Ui.SelectedRepo,
-                PinsChanged, out var pin);
+                PinsChanged, out var pin, CurrentLocale, () => ProfilePins_Click(ProfilePins, new RoutedEventArgs()));
             AutomationProperties.SetAutomationId(pin.Button, "PortOptionPin_" + option.Key);
             _pinButtons[option.Key] = pin;
             _subPageFocusStops.Add(pin.Button);
@@ -1190,14 +1207,27 @@ public sealed partial class LaunchParamsPane
         else
         {
             var settings = LauncherRuntime.Settings;
+            string? previousValue = settings.GetPortProfileValue(_activeRepo, option.Key);
             bool isDefault = LauncherPortProfiles.IsBooleanKind(option.Kind)
                 ? LauncherPortProfiles.IsTruthy(newValue) == LauncherPortProfiles.IsTruthy(option.DefaultValue)
                 : string.Equals(newValue, option.DefaultValue, StringComparison.OrdinalIgnoreCase)
                   || (option.Nullable && string.IsNullOrWhiteSpace(newValue));
             settings.SetPortProfileValue(_activeRepo, option.Key, isDefault ? null : newValue);
-            LauncherRuntime.Save();
+            saveOk = LauncherRuntime.Save();
+            if (!saveOk)
+            {
+                settings.SetPortProfileValue(_activeRepo, option.Key, previousValue);
+                _profileLoading = true;
+                try
+                {
+                    binding.SyncControl(LauncherPortProfiles.ResolveEffectiveValue(profile, option,
+                        settings.PortProfileValuesFor(_activeRepo), _settingsIni, _controlsIni));
+                }
+                finally { _profileLoading = false; }
+                saveError = TextOr("portProfileSaveFailed", "无法写入启动配置文件");
+            }
 
-            if (target == "sidecar-ini")
+            if (saveOk && target == "sidecar-ini")
             {
                 var installed = LauncherRuntime.InstalledFor(_activeRepo);
                 if (installed is not null)
@@ -1206,7 +1236,9 @@ public sealed partial class LaunchParamsPane
                         installed.PortDir, LauncherPaths.DataDir, settings.GameDir);
                 }
             }
-            SetProfileSyncStatus(TextOr("portProfileSavedSettings", "已自动保存启动配置"));
+            SetProfileSyncStatus(saveOk
+                ? TextOr("portProfileSavedSettings", "已自动保存启动配置")
+                : string.Format(CultureInfo.CurrentCulture, TextOr("portProfileSaveFailedFormat", "保存失败：{0}"), saveError));
         }
 
         UpdateBindingModifiedVisual(profile, binding);
@@ -1230,6 +1262,75 @@ public sealed partial class LaunchParamsPane
             _profileLoading = false;
         }
         CommitOptionValue(profile, binding, defaultVal);
+    }
+
+    private bool _resetPageDialogOpen;
+
+    private async void ConfirmResetSearchablePageAsync(PortLaunchProfile profile)
+    {
+        if (_resetPageDialogOpen || _pendingProfileRows is not null) return;
+        if (GameSettingsSession.IsRunning || profile != _activeProfile || _activeRepo != LauncherRuntime.Settings.Ui.SelectedRepo) return;
+        if (XamlRoot is not { } root) return;
+
+        var stored = LauncherRuntime.Settings.PortProfileValuesFor(_activeRepo);
+        int modifiedCount = _activeOptionBindings.Count(binding =>
+            LauncherPortProfiles.IsModified(profile, binding.Option, stored, _settingsIni, _controlsIni));
+        if (modifiedCount == 0)
+        {
+            SetProfileSyncStatus(TextOr("portProfileResetPageNone", CurrentLocale switch
+            {
+                "zh-Hant" => "目前頁面沒有可重設的修改項",
+                "en" => "No modified settings to reset on this page",
+                "ja" => "このページにリセット対象の変更はありません",
+                _ => "当前页面没有可重置的修改项",
+            }));
+            return;
+        }
+
+        string title = TextOr("portProfileResetPage", "全部恢复默认");
+        string bodyTemplate = TextOr("portProfileResetPageConfirmFormat", CurrentLocale switch
+        {
+            "zh-Hant" => "確定將本頁的 {0} 項修改全部恢復為預設值嗎？此操作會立即寫入設定檔且無法復原。",
+            "en" => "Reset all {0} modified settings on this page to defaults? This immediately updates the config files and cannot be undone.",
+            "ja" => "このページの {0} 件の変更をすべて既定値に戻しますか？設定ファイルへ即座に書き込まれ、元に戻せません。",
+            _ => "确定将本页的 {0} 项修改全部恢复为默认值吗？此操作会立即写入配置文件且无法撤销。",
+        });
+        string confirmLabel = TextOr("portProfileResetPageConfirm", CurrentLocale switch
+        {
+            "zh-Hant" => "確認重設",
+            "en" => "Reset all",
+            "ja" => "リセット",
+            _ => "确认重置",
+        });
+
+        _resetPageDialogOpen = true;
+        try
+        {
+            SoundRequested?.Invoke(this, "selected");
+            string repo = _activeRepo;
+            var dialog = LauncherDialog.Create(
+                root,
+                DialogTheme,
+                title,
+                LauncherDialog.Text(string.Format(CultureInfo.CurrentCulture, bodyTemplate, modifiedCount), DialogTheme),
+                primaryButtonText: confirmLabel,
+                closeButtonText: _loc("cancel"),
+                defaultButton: ContentDialogButton.Close);
+            var choice = await LauncherDialog.ShowSerializedAsync(dialog, "launch-params");
+            if (choice != ContentDialogResult.Primary)
+            {
+                SoundRequested?.Invoke(this, "back");
+                return;
+            }
+            if (!IsLoaded || _pendingProfileRows is not null || GameSettingsSession.IsRunning
+                || profile != _activeProfile || repo != _activeRepo || repo != LauncherRuntime.Settings.Ui.SelectedRepo)
+                return;
+            ResetSearchablePageToDefaults(profile);
+        }
+        finally
+        {
+            _resetPageDialogOpen = false;
+        }
     }
 
     private void ResetSearchablePageToDefaults(PortLaunchProfile profile)
@@ -1292,8 +1393,12 @@ public sealed partial class LaunchParamsPane
             ok &= LauncherPortIniStore.SaveSettings(profile, _settingsIni, out saveError, installDir: installDir);
         if (touchedControls && _controlsIni is not null)
             ok &= LauncherControlsIni.Save(profile, _controlsIni, out saveError, installDir: installDir);
-        if (touchedSettings)
-            LauncherRuntime.Save();
+        if (touchedSettings && !LauncherRuntime.Save())
+        {
+            ok = false;
+            if (string.IsNullOrWhiteSpace(saveError))
+                saveError = "无法写入启动配置文件";
+        }
 
         SetProfileSyncStatus(ok
             ? TextOr("portProfileResetPageDone", "已将该页全部参数恢复为默认值")
@@ -1315,11 +1420,20 @@ public sealed partial class LaunchParamsPane
             binding.ResetButton.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    private void UpdateProfileSummary()
+    {
+        if (_activeProfile is not { } profile) return;
+        string? fileName = profile.Storage.SettingsIni is not null
+            ? ResolveSettingsIniFileName(profile, CurrentProfileInstallDir())
+            : null;
+        GameSettingControls.Summary(ProfilePinNote, ProfilePins, ProfilePinCount, _activeRepo, profile, CurrentLocale, _loc, fileName);
+    }
+
     private void RefreshDependsOnStates(int first = 0)
     {
         if (_activeProfile is null) return;
         if (first == 0)
-            GameSettingControls.Summary(ProfilePinNote, ProfilePins, ProfilePinCount, _activeRepo, _activeProfile, CurrentLocale, _loc);
+            UpdateProfileSummary();
 
         var stored = LauncherRuntime.Settings.PortProfileValuesFor(_activeRepo);
         string Lookup(string key)
@@ -1401,6 +1515,51 @@ public sealed partial class LaunchParamsPane
         finally
         {
             System.Threading.Interlocked.Exchange(ref _cloudProfileRefreshInFlight, 0);
+        }
+    }
+
+    private bool _recommendDialogOpen;
+
+    private async void ProfileRecommend_Click(object sender, RoutedEventArgs args)
+    {
+        if (_recommendDialogOpen || _activeProfile is not { } profile || _text is null || XamlRoot is not { } root)
+            return;
+        string repo = _activeRepo;
+        if (string.IsNullOrWhiteSpace(repo))
+            return;
+        _recommendDialogOpen = true;
+        try
+        {
+            SoundRequested?.Invoke(this, "selected");
+            var installed = LauncherRuntime.InstalledFor(repo);
+            string build = LauncherRuntime.Settings.Ui.SelectedVersion.Length > 0
+                ? LauncherRuntime.Settings.Ui.SelectedVersion
+                : installed?.Version ?? string.Empty;
+            var result = await PortProfileFirstLaunchDialog.ShowAsync(
+                root, repo, profile, LauncherRuntime.Settings, _text, DialogTheme,
+                DispatcherQueue, CancellationToken.None,
+                installDir: installed?.PortDir, build: build, manualTrigger: true);
+            if (!IsLoaded || profile != _activeProfile || repo != _activeRepo)
+                return;
+            if (result.Action == PortProfileFirstLaunchAction.SaveAndLaunch)
+            {
+                Refresh();
+                string status = result.SaveWarning is { Length: > 0 } warn
+                    ? string.Format(CultureInfo.CurrentCulture, TextOr("portProfileSaveFailedFormat", "保存失败：{0}"), warn)
+                    : string.Format(CultureInfo.CurrentCulture, TextOr("portProfileRecommendAppliedFormat", CurrentLocale switch
+                    {
+                        "zh-Hant" => "已套用建議畫質（共 {0} 項修改）",
+                        "en" => "Applied recommended graphics settings ({0} changed)",
+                        "ja" => "推奨画質を適用しました（{0} 件変更）",
+                        _ => "已应用建议画质（共 {0} 项修改）",
+                    }), result.SavedCount);
+                SetProfileSyncStatus(status);
+                SoundRequested?.Invoke(this, "selected");
+            }
+        }
+        finally
+        {
+            _recommendDialogOpen = false;
         }
     }
 
@@ -1519,6 +1678,7 @@ public sealed partial class LaunchParamsPane
         var stops = new List<Control>
         {
             ProfilePins,
+            ProfileRecommendButton,
             ProfileReloadButton,
             ProfileOpenDirButton,
             ProfileShareButton,
@@ -1548,7 +1708,7 @@ public sealed partial class LaunchParamsPane
 
     private Control? FindPortProfileHorizontalStop(Control focused, int direction)
     {
-        Control[] headerRow = [ProfilePins, ProfileReloadButton, ProfileOpenDirButton, ProfileShareButton, ProfileQuickButton];
+        Control[] headerRow = [ProfilePins, ProfileRecommendButton, ProfileReloadButton, ProfileOpenDirButton, ProfileShareButton, ProfileQuickButton];
         int headerIdx = Array.IndexOf(headerRow, focused);
         if (headerIdx >= 0)
         {

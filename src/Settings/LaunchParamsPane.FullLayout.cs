@@ -300,15 +300,22 @@ public sealed partial class LaunchParamsPane
         if (page.Searchable)
         {
             string resetLabel = TextOr("portProfileResetPage", "全部恢复默认");
+            string resetShort = TextOr("portProfileResetPageShort", CurrentLocale switch
+            {
+                "zh-Hant" => "重設本頁",
+                "en" => "Reset page",
+                "ja" => "ページ初期化",
+                _ => "重置本页",
+            });
             var reset = _searchableResetAllButton = new Button
             {
-                Style = (Style)Resources["PaneSecondaryButtonStyle"], Padding = new Thickness(9, 5, 9, 5),
-                Content = new FontIcon { Glyph = "\uE777", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 14 },
+                Style = (Style)Resources["PaneSecondaryButtonStyle"], MinHeight = 32, Padding = new Thickness(9, 5, 9, 5),
+                Content = CreateIconTextContent("\uE777", resetShort),
             };
             AutomationProperties.SetAutomationId(reset, "PortProfileResetPageButton");
             AutomationProperties.SetName(reset, resetLabel);
             ToolTipService.SetToolTip(reset, resetLabel);
-            reset.Click += (_, _) => ResetSearchablePageToDefaults(profile);
+            reset.Click += (_, _) => ConfirmResetSearchablePageAsync(profile);
         }
         AddProfileFilterBar(TextOr("portProfileFilterPlaceholder", "搜索参数或值"), ApplyAdvancedFilter, _searchableResetAllButton);
 

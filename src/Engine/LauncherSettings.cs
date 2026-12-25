@@ -254,6 +254,8 @@ internal sealed class LaunchSettings
     public Dictionary<string, SilentOverride> SilentOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool SingleInstance { get; set; } = true;
     public bool CleanMemoryBeforeGame { get; set; } = true;
+    /// <summary>开启后，首次部署或更新完端口会自动衔接着色器预编译并启动游戏；关闭（默认）时安装与启动分离。</summary>
+    public bool OneClickLaunch { get; set; }
     public bool AutoRetrySeriesS { get; set; } = true;
     /// <summary>用户勾选「不再提醒」后，启动前不再主动弹出 NVIDIA 着色器缓存配置提醒（设置页与 0x887A0005 崩溃弹窗仍可手动应用）。</summary>
     public bool DismissNvidiaProfilePrompt { get; set; }
@@ -1390,7 +1392,7 @@ internal static class LauncherSettingsStore
                     // Normalize 里挂着 v1/v2/v3 的迁移。以前它只改内存、不落盘，
                     // 于是「只迁一次」实际是「每次启动都重跑」——v3 那次会清 Compiled 标记，
                     // 只要中间任何一次 Save 失败，用户就永久回到「每次启动重新编译着色器」。
-                    int defaultsVersionBefore = parsed.Precompile.DefaultsVersion;
+                    int defaultsVersionBefore = parsed.Precompile?.DefaultsVersion ?? 0;
                     var settings = parsed.Normalize();
                     if (persistMigration && settings.Precompile.DefaultsVersion != defaultsVersionBefore
                         && LauncherSettingsStore.Save(settings))

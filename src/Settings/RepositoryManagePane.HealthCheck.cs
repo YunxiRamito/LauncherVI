@@ -381,7 +381,7 @@ public sealed partial class RepositoryManagePane
             return;
         }
 
-        var summary = RepositoryHealthCheckModel.BuildSummary(_healthTracker.Items, _loc);
+        var summary = RepositoryHealthCheckModel.BuildSummary(_healthTracker.Items, _loc, _launcherText?.Language ?? "zh-CN");
         ApplyHealthBannerTone(summaryBanner, summaryIcon, summary.OverallLevel);
         summaryText.Text = string.Format(
             CultureInfo.CurrentCulture,
@@ -560,9 +560,77 @@ public sealed partial class RepositoryManagePane
             });
         }
 
+        if (item.ActionKind != HealthCheckActionKind.None && item.ActionLocKey is { Length: > 0 } actionKey)
+        {
+            string actionLabel = ResolveHealthActionLabel(actionKey);
+            var actionButton = new Button
+            {
+                Content = actionLabel,
+                MinHeight = 28,
+                MinWidth = 0,
+                Padding = new Thickness(9, 3, 9, 3),
+                Margin = new Thickness(0, 3, 0, 0),
+                FontSize = 11.5,
+                CornerRadius = new CornerRadius(_rounded ? 5 : 0),
+                BorderThickness = new Thickness(1),
+                BorderBrush = lineBrush,
+                Background = (Brush)Resources["RepoAccentSoftBrush"],
+                Foreground = (Brush)Resources["RepoOnAccentSoftBrush"],
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            AutomationProperties.SetAutomationId(actionButton, $"RepositoryManageHealthAction_{item.AreaKey}_{index}");
+            AutomationProperties.SetName(actionButton, $"{item.Message} · {actionLabel}");
+            actionButton.Click += (_, _) => ExecuteHealthAction(item.ActionKind);
+            textStack.Children.Add(actionButton);
+        }
+
         grid.Children.Add(textStack);
         rowBorder.Child = grid;
         return rowBorder;
+    }
+
+    private string ResolveHealthActionLabel(string key)
+    {
+        string value = _loc(key);
+        if (!string.Equals(value, key, StringComparison.Ordinal))
+            return value;
+        string lang = _launcherText?.Language ?? "zh-CN";
+        return key switch
+        {
+            "healthActionOpenGameDirSettings" => lang switch { "zh-Hant" => "前往目錄與儲存", "en" => "Open Storage & paths", "ja" => "ストレージとパスを開く", _ => "前往目录与存储" },
+            "healthActionOpenGameFolder" => lang switch { "zh-Hant" => "開啟遊戲目錄", "en" => "Open game folder", "ja" => "ゲームフォルダーを開く", _ => "打开游戏目录" },
+            "healthActionOpenPortFolder" => lang switch { "zh-Hant" => "開啟端口目錄", "en" => "Open port folder", "ja" => "ポートフォルダーを開く", _ => "打开端口目录" },
+            "healthActionOpenRepositoryPicker" => lang switch { "zh-Hant" => "前往重新部署 / 補齊", "en" => "Redeploy or repair", "ja" => "再展開・修復へ", _ => "前往重新部署 / 补齐" },
+            "healthActionOpenStorage" => lang switch { "zh-Hant" => "前往清理儲存空間", "en" => "Clean up storage", "ja" => "ストレージを整理", _ => "前往清理存储空间" },
+            _ => key,
+        };
+    }
+
+    private void ExecuteHealthAction(HealthCheckActionKind kind)
+    {
+        switch (kind)
+        {
+            case HealthCheckActionKind.OpenGameDirSettings:
+                GameDirectorySettingsRequested?.Invoke(this, EventArgs.Empty);
+                break;
+            case HealthCheckActionKind.OpenGameDirFolder:
+                string gameDir = LauncherRuntime.Settings.GameDir;
+                if (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
+                    LauncherPaths.RevealInExplorer(gameDir);
+                else
+                    GameDirectorySettingsRequested?.Invoke(this, EventArgs.Empty);
+                break;
+            case HealthCheckActionKind.OpenPortDirFolder:
+                var repo = _repositories.FirstOrDefault(r => Same(r.Repo, _focusRepo));
+                if (repo is not null && !string.IsNullOrWhiteSpace(repo.PrimaryDirectory) && Directory.Exists(repo.PrimaryDirectory))
+                    LauncherPaths.RevealInExplorer(repo.PrimaryDirectory);
+                else
+                    RepositoryPickerRequested?.Invoke(this, EventArgs.Empty);
+                break;
+            case HealthCheckActionKind.OpenRepositoryPicker:
+                RepositoryPickerRequested?.Invoke(this, EventArgs.Empty);
+                break;
+        }
     }
 
     private Border CreateHealthLevelPill(LauncherHealthLevel level)

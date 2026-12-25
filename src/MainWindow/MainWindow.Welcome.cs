@@ -205,8 +205,7 @@ public sealed partial class MainWindow
             }
             back.Visibility = index == 0 ? Visibility.Collapsed : Visibility.Visible;
             UpdateNextLabel();
-            if (visited.Add(steps[index].Id))
-                MarkWelcomePageSeen(steps[index].Id);
+            visited.Add(steps[index].Id);
             DispatcherQueue.TryEnqueue(() =>
             {
                 if (!_closed && !completion.Task.IsCompleted && incoming.IsLoaded && incoming.Visibility == Visibility.Visible)
@@ -251,12 +250,15 @@ public sealed partial class MainWindow
             animation.Begin();
         }
 
+        bool skipConfirming = false;
         void Next()
         {
-            if (_welcomeDirectoryBusy || completion.Task.IsCompleted)
+            if (_welcomeDirectoryBusy || skipConfirming || completion.Task.IsCompleted)
                 return;
             if (steps[index].Id == "scout" && (transition is not null || !scoutChoice.TryContinue(Environment.TickCount64)))
                 return;
+            // 仅在用户主动推进离开当前页或完成向导时才标记该页已看，避免误关窗/误操作直接永久消掉未看页。
+            MarkWelcomePageSeen(steps[index].Id);
             PlayThemeSound("selected");
             if (index == pages.Length - 1)
                 completion.TrySetResult(true);
@@ -265,22 +267,49 @@ public sealed partial class MainWindow
         }
         void Previous()
         {
-            if (_welcomeDirectoryBusy || completion.Task.IsCompleted || index == 0)
+            if (_welcomeDirectoryBusy || skipConfirming || completion.Task.IsCompleted || index == 0)
                 return;
             PlayThemeSound("back");
             ShowPage(index - 1);
         }
-        void Skip()
+        async Task SkipAsync()
         {
-            if (!_welcomeDirectoryBusy && completion.TrySetResult(false))
+            if (_welcomeDirectoryBusy || skipConfirming || completion.Task.IsCompleted)
+                return;
+            bool hasUnseenImportant = index < pages.Length - 1 || steps[index].Id == "directory";
+            if (hasUnseenImportant && Root.XamlRoot is { } dialogRoot)
+            {
+                skipConfirming = true;
+                try
+                {
+                    var confirm = LauncherDialog.Create(
+                        dialogRoot,
+                        theme,
+                        TextOrFallback("welcomeSkipConfirmTitle", "跳过首次引导？"),
+                        LauncherDialog.Text(
+                            TextOrFallback("welcomeSkipConfirmBody", "仍有未完成的引导步骤（如游戏目录或主题选择）。确定跳过并直接进入主页吗？后续仍可在「设置」中配置。"),
+                            theme),
+                        primaryButtonText: TextOrFallback("welcomeSkipConfirmAction", "跳过引导"),
+                        closeButtonText: _text.Get("cancel"),
+                        defaultButton: ContentDialogButton.Close);
+                    AttachDialogBackSound(confirm);
+                    if (await LauncherDialog.ShowSerializedAsync(confirm, "ui") != ContentDialogResult.Primary)
+                        return;
+                }
+                finally
+                {
+                    skipConfirming = false;
+                }
+            }
+            if (!_closed && !_welcomeDirectoryBusy && completion.TrySetResult(false))
                 PlayThemeSound("back");
         }
         nextButton.Click += (_, _) => Next();
         back.Click += (_, _) => Previous();
-        skip.Click += (_, _) => Skip();
+        skip.Click += (_, _) => _ = SkipAsync();
         content.PreviewKeyDown += (_, args) =>
         {
-            if (args.Handled || args.Key is not (VirtualKey.Escape or VirtualKey.Back or VirtualKey.Enter))
+            if (args.Handled || skipConfirming || args.Key is not (VirtualKey.Escape or VirtualKey.Back or VirtualKey.Enter))
                 return;
             if (args.KeyStatus.WasKeyDown)
             {
@@ -290,13 +319,23 @@ public sealed partial class MainWindow
             if (args.Key == VirtualKey.Enter &&
                 (JoiningScout() || FocusManager.GetFocusedElement(content.XamlRoot) is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase))
                 return; // Joining requires activation of the explicitly labelled button.
+            if (args.Key == VirtualKey.Back)
+            {
+                // 退格键仅用于回退上一页，首页不再误触发跳过整套向导。
+                if (index > 0)
+                {
+                    args.Handled = true;
+                    Previous();
+                }
+                return;
+            }
             args.Handled = true;
             if (args.Key == VirtualKey.Enter)
                 Next();
             else if (index > 0)
                 Previous();
             else
-                Skip();
+                _ = SkipAsync();
         };
         AutomationProperties.SetName(content, _text.Get("welcomeTitle"));
         WelcomeHost.Children.Add(content);

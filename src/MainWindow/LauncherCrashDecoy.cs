@@ -20,7 +20,9 @@ internal readonly record struct LauncherCrashDecoyContent(
     string AdviceSuffix,
     string ViewLogText,
     string CopyReportText,
-    string OkText);
+    string OkText,
+    string RemoteNotice = "",
+    string DismissDecoyText = "");
 
 /// <summary>
 /// 崩溃弹窗的「截图诱饵」。
@@ -53,16 +55,18 @@ internal sealed class LauncherCrashDecoy : IDisposable
     private readonly nint _ownerHwnd;
     private readonly nint _decoyHwnd;
     private readonly DispatcherQueueTimer _syncTimer;
+    private Button? _dismissButton;
     private bool _decoyVisible;
     private bool _armed;
     private bool _disposed;
 
-    private LauncherCrashDecoy(Window owner, Window decoy, nint ownerHwnd, nint decoyHwnd)
+    private LauncherCrashDecoy(Window owner, Window decoy, nint ownerHwnd, nint decoyHwnd, Button? dismissButton)
     {
         _owner = owner;
         _window = decoy;
         _ownerHwnd = ownerHwnd;
         _decoyHwnd = decoyHwnd;
+        _dismissButton = dismissButton;
 
         // 窗口挪动 / 缩放 / 换显示器（DPI 变了物理尺寸就变）都要跟上：客户区在物理像素里的
         // 矩形由 GetClientRect + ClientToScreen 现算，所以 DPI 变化不需要单独换算。
@@ -104,14 +108,15 @@ internal sealed class LauncherCrashDecoy : IDisposable
                 presenter.IsMinimizable = false;
             }
 
-            decoy.Content = BuildContent(content, palette, rounded, backdrop);
+            var built = BuildContent(content, palette, rounded, backdrop);
+            decoy.Content = built.Root;
 
             nint decoyHwnd = LauncherCrashWindowInterop.HandleOf(decoy);
             if (decoyHwnd == 0)
                 throw new InvalidOperationException("诱饵窗口没有 HWND。");
             LauncherCrashWindowInterop.MakeOverlay(decoyHwnd);
 
-            instance = new LauncherCrashDecoy(owner, decoy, ownerHwnd, decoyHwnd);
+            instance = new LauncherCrashDecoy(owner, decoy, ownerHwnd, decoyHwnd, built.DismissButton);
             instance.SyncBounds();
             decoy.AppWindow.Show(activateWindow: false);
             instance._decoyVisible = true;
@@ -181,6 +186,27 @@ internal sealed class LauncherCrashDecoy : IDisposable
         LauncherCrashWindowInterop.PlaceBelow(_decoyHwnd, _ownerHwnd, rect);
     }
 
+    /// <summary>
+    /// 将诱饵窗口上的「我已知晓，本次启动不再弹窗」按钮像素级对齐到主窗口真弹窗内同名按钮的位置，
+    /// 便于远程控制/录屏用户在看到诱饵画面时也能精准点中下方穿透的真按钮并立即解除诱饵。
+    /// </summary>
+    internal void AlignDismissButton(Windows.Foundation.Rect clientDipRect, double ownerScale = 1.0)
+    {
+        if (_disposed || _dismissButton is null || clientDipRect.Width <= 1 || clientDipRect.Height <= 1)
+            return;
+        double decoyScale = _window.Content?.XamlRoot?.RasterizationScale ?? ownerScale;
+        double ratio = decoyScale > 0 && ownerScale > 0 ? ownerScale / decoyScale : 1.0;
+        double left = clientDipRect.X * ratio;
+        double top = clientDipRect.Y * ratio;
+        double width = clientDipRect.Width * ratio;
+        double height = clientDipRect.Height * ratio;
+        Canvas.SetLeft(_dismissButton, left);
+        Canvas.SetTop(_dismissButton, top);
+        _dismissButton.Width = width;
+        _dismissButton.Height = height;
+        _dismissButton.Visibility = Visibility.Visible;
+    }
+
     private string BoundsText() =>
         LauncherCrashWindowInterop.TryGetClientRectOnScreen(_ownerHwnd, out RectInt32 rect)
             ? $"{rect.X},{rect.Y} {rect.Width}x{rect.Height}"
@@ -226,8 +252,8 @@ internal sealed class LauncherCrashDecoy : IDisposable
         }
     }
 
-    private static UIElement BuildContent(LauncherCrashDecoyContent content, LauncherPalette palette, bool rounded,
-        ImageSource? backdrop)
+    private static (UIElement Root, Button? DismissButton) BuildContent(LauncherCrashDecoyContent content,
+        LauncherPalette palette, bool rounded, ImageSource? backdrop)
     {
         var lines = new List<UIElement>
         {
@@ -239,9 +265,11 @@ internal sealed class LauncherCrashDecoy : IDisposable
             LauncherCrashCard.Emphasis(content.AdvicePrefix, content.AdviceStrong, content.AdviceSuffix, 13,
                 palette.Text),
         };
+        if (!string.IsNullOrWhiteSpace(content.RemoteNotice))
+            lines.Add(LauncherCrashCard.Line(content.RemoteNotice, 12, palette.Muted, Microsoft.UI.Text.FontWeights.Normal));
         var buttons = new List<Button>();
         foreach (LauncherCrashCardButton descriptor in Buttons(content))
-            buttons.Add(LauncherCrashCard.CreateButton(descriptor, palette));
+            buttons.Add(LauncherCrashCard.CreateButton(descriptor, palette, rounded));
 
         Border card = LauncherCrashCard.Build(lines, buttons, palette, rounded);
         // 弹窗在客户区里是居中的：诱饵上的这张卡也居中，截图里它正好压在弹窗原来的位置上。
@@ -272,7 +300,21 @@ internal sealed class LauncherCrashDecoy : IDisposable
         }
 
         root.Children.Add(card);
-        return root;
+
+        Button? dismissButton = null;
+        if (!string.IsNullOrWhiteSpace(content.DismissDecoyText))
+        {
+            dismissButton = LauncherCrashCard.CreateButton(
+                new(content.DismissDecoyText, "GameCrashDismissDecoyButton", false, null), palette, rounded);
+            dismissButton.MinWidth = 0;
+            dismissButton.Padding = new Thickness(12, 5, 12, 5);
+            dismissButton.FontSize = 12;
+            dismissButton.Visibility = Visibility.Collapsed;
+            var overlay = new Canvas { IsHitTestVisible = false };
+            overlay.Children.Add(dismissButton);
+            root.Children.Add(overlay);
+        }
+        return (root, dismissButton);
     }
 
     private static List<LauncherCrashCardButton> Buttons(LauncherCrashDecoyContent content) => new()

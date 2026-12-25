@@ -185,6 +185,22 @@ public sealed partial class PluginsPane
                 update.Content = width < 420 ? PluginIcon("\uE895", 14, _accentBrush) : _text("workshopUpdate");
         };
         body.Children.Add(header);
+        if (pending != PendingPluginOperation.None)
+        {
+            string pendingText = _text(pending switch
+            {
+                PendingPluginOperation.Update => "workshopPluginPendingUpdate",
+                PendingPluginOperation.Remove => "workshopPluginPendingRemove",
+                _ => "workshopPluginPendingRollback",
+            });
+            body.Children.Add(BuildRestartActionNotice($"{pendingText} · {_text("workshopPluginRestartHint")}", urgent: true));
+        }
+        else if (HasUnprotectedRevokeFailure(id))
+        {
+            body.Children.Add(BuildRestartActionNotice(_text("pluginsCapRevokeUnprotectedInline"),
+                PluginTextOr("pluginsRestartAfterPermissionFix", "检查权限后重启", "檢查權限後重啟", "Restart launcher", "ランチャーを再起動"),
+                urgent: true));
+        }
         var details = BuildDetails(plugin, name, pending);
         details.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         if (_motion) LauncherButtonMotion.AttachFade(details);

@@ -123,6 +123,8 @@ public sealed partial class PluginsPane
             });
             if (pending == PendingPluginOperation.None)
                 body.Children.Add(BuildRollbackButton(record.Id, name, record.Version, previous, null, record.Enabled));
+            else
+                body.Children.Add(BuildRestartActionNotice(_text("workshopPluginRestartHint"), urgent: true));
             var card = new Border { Style = (Style)Resources["PluginCardStyle"], Child = body };
             AutomationProperties.SetAutomationId(card, $"PluginRecovery_{record.Id}");
             if (new Windows.UI.ViewManagement.UISettings().AnimationsEnabled) LauncherButtonMotion.AttachFade(card);

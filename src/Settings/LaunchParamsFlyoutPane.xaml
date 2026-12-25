@@ -126,7 +126,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Spacing="3" VerticalAlignment="Center">
-                        <TextBlock x:Name="PaneHeading" Text="画面参数" TextTrimming="CharacterEllipsis" FontSize="18" FontWeight="SemiBold"
+                        <TextBlock x:Name="PaneHeading" TextTrimming="CharacterEllipsis" FontSize="18" FontWeight="SemiBold"
                                    Foreground="{StaticResource FpTitleBrush}" />
                         <TextBlock x:Name="FlyoutMeta" Visibility="Collapsed" FontSize="12" TextTrimming="CharacterEllipsis"
                                    Foreground="{StaticResource FpMutedBrush}" AutomationProperties.AutomationId="ParamsFlyoutMeta" />

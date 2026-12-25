@@ -18,7 +18,9 @@ public sealed partial class PrecompilePane : UserControl
 {
     private Storyboard? _entranceStoryboard;
     internal Func<Task<string>>? ClearShadersAsync { get; set; }
+    internal event EventHandler? ManageStorageRequested;
     internal bool CleaningShaders { get; private set; }
+    private string _currentCachePath = string.Empty;
 
     internal void SetCleanupBusy(bool busy)
     {
@@ -30,16 +32,87 @@ public sealed partial class PrecompilePane : UserControl
             UpdateSupport();
     }
 
+    private string PrecompileTextOr(string key, string zh, string hant, string en, string ja)
+    {
+        string value = _loc(key);
+        if (!string.Equals(value, key, StringComparison.Ordinal))
+            return value;
+        return _locale switch
+        {
+            "zh-TW" or "zh-Hant" => hant,
+            "en" => en,
+            "ja" => ja,
+            _ => zh,
+        };
+    }
+
+    private LauncherDialogTheme PrecompileDialogTheme() =>
+        LauncherDialogTheme.FromBrushes((Brush)Resources["PaneCardBrush"], (Brush)Resources["PaneLineBrush"],
+            (Brush)Resources["PaneTextBrush"], (Brush)Resources["PaneTextBrush"],
+            (Brush)Resources["PaneMutedBrush"], (Brush)Resources["PaneAccentBrush"],
+            LauncherDialogTheme.RoundedFromResources());
+
     private async void ClearShaders_Click(object sender, RoutedEventArgs args)
     {
         if (ClearShadersAsync is null || CleaningShaders || _job is not null)
             return;
+        if (XamlRoot is { } root)
+        {
+            var settings = LauncherRuntime.Settings;
+            bool perPort = settings.Precompile.CacheMode == "perPort";
+            string repo = settings.Ui.SelectedRepo;
+            string dir = repo.Length > 0 && repo != LauncherLocalRepository.Id
+                ? LauncherPrecompile.PortCacheDir(settings, repo)
+                : LauncherPrecompile.ResolveCacheDir(settings);
+            int affectedCount = perPort ? 1 : Math.Max(1, settings.Installed.Count);
+            string scopeDesc = perPort
+                ? PrecompileTextOr("shaderCleanupScopePerPort",
+                    "当前为「仅当前版本独立缓存」模式，清理后仅当前版本下次启动需要重新编译着色器，不影响其他已装版本。",
+                    "目前為「僅目前版本獨立快取」模式，清理後僅目前版本下次啟動需要重新編譯著色器，不影響其他已裝版本。",
+                    "Cache mode is per-version isolated. Only the current version will need to recompile shaders; other installed versions are unaffected.",
+                    "現在は「バージョン別キャッシュ」モードです。現在のバージョンのみ再コンパイルが必要になり、他のバージョンには影響しません。")
+                : string.Format(CultureInfo.CurrentCulture, PrecompileTextOr("shaderCleanupScopeSharedFormat",
+                    "当前为「全局共享缓存」模式，清理将波及所有共用此目录的已安装版本（当前共 {0} 个已装仓库），下次启动均需重新编译着色器。",
+                    "目前為「全域共用快取」模式，清理將波及所有共用此目錄的已安裝版本（目前共 {0} 個已裝倉庫），下次啟動皆需重新編譯著色器。",
+                    "Cache mode is globally shared. Clearing affects all installed versions sharing this folder ({0} installed repositories); each will need to recompile shaders.",
+                    "現在は「グローバル共有キャッシュ」モードです。このフォルダーを共有するすべての導入済みバージョン（{0} 件）に影響し、次回起動時に再コンパイルが必要です。"),
+                    affectedCount);
+            var theme = PrecompileDialogTheme();
+            var dialog = LauncherDialog.Create(
+                root,
+                theme,
+                _loc("precompileClearCache"),
+                LauncherDialog.Scroll(LauncherDialog.Text($"{scopeDesc}\n\n{dir}", theme)),
+                primaryButtonText: PrecompileTextOr("shaderCleanupContinue", "继续清理", "繼續清理", "Continue", "続行"),
+                closeButtonText: _loc("cancel"),
+                defaultButton: ContentDialogButton.Close);
+            if (await LauncherDialog.ShowSerializedAsync(dialog, "precompile") != ContentDialogResult.Primary)
+                return;
+        }
         CleanupStatus.Visibility = Visibility.Visible;
         CleanupStatus.Text = _loc("precompileClearing");
         CleanupStatus.Text = await ClearShadersAsync();
         if (CleanupStatus.Text.Length == 0)
             CleanupStatus.Visibility = Visibility.Collapsed;
     }
+
+    private void OpenCacheDir_Click(object sender, RoutedEventArgs args)
+    {
+        if (!string.IsNullOrWhiteSpace(_currentCachePath) && Directory.Exists(_currentCachePath))
+        {
+            LauncherPaths.RevealInExplorer(_currentCachePath);
+            return;
+        }
+        CleanupStatus.Visibility = Visibility.Visible;
+        CleanupStatus.Text = PrecompileTextOr("precompileCacheNotCreatedYet",
+            "着色器缓存目录尚未生成，将在首次预编译或启动游戏后自动创建。",
+            "著色器快取目錄尚未產生，將在首次預編譯或啟動遊戲後自動建立。",
+            "Shader cache folder does not exist yet; it will be created on first precompile or launch.",
+            "シェーダーキャッシュフォルダーはまだ作成されていません。初回プリコンパイルまたは起動時に自動生成されます。");
+    }
+
+    private void ManageCacheDir_Click(object sender, RoutedEventArgs args) =>
+        ManageStorageRequested?.Invoke(this, EventArgs.Empty);
 
     private static readonly (string Key, string Value)[] Modes = LauncherOptionSets.PrecompileModes;
 
@@ -86,6 +159,10 @@ public sealed partial class PrecompilePane : UserControl
         RunHint.Text = _loc("precompileRunHint");
         RunButton.Content = _loc("precompileRun");
         ClearShadersButton.Content = _loc("precompileClearCache");
+        OpenCacheDirButton.Content = PrecompileTextOr("precompileOpenCacheDir", "打开缓存目录", "開啟快取目錄", "Open cache folder", "キャッシュを開く");
+        ManageCacheDirButton.Content = PrecompileTextOr("precompileManageCacheDir", "前往目录与存储", "前往目錄與儲存", "Storage & paths", "ストレージとパス");
+        AutomationProperties.SetName(OpenCacheDirButton, OpenCacheDirButton.Content?.ToString() ?? string.Empty);
+        AutomationProperties.SetName(ManageCacheDirButton, ManageCacheDirButton.Content?.ToString() ?? string.Empty);
         ArgsTitle.Text = _loc("precompileArgsTitle");
         ArgsHint.Text = _loc("precompileArgsHint");
         NvidiaProfileTitle.Text = _loc("nvidiaProfileTitle");
@@ -118,7 +195,7 @@ public sealed partial class PrecompilePane : UserControl
 
     internal Control[] FocusStops()
     {
-        Control[] stops = [OnLaunchToggle, ModeSelector, JobsBox, ClearShadersButton, RunButton, NvidiaProfileApplyButton, NvidiaProfileRecheckButton, ArgsBox];
+        Control[] stops = [OnLaunchToggle, ModeSelector, JobsBox, ClearShadersButton, OpenCacheDirButton, ManageCacheDirButton, RunButton, NvidiaProfileApplyButton, NvidiaProfileRecheckButton, ArgsBox];
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 
@@ -136,7 +213,12 @@ public sealed partial class PrecompilePane : UserControl
         string cachePath = repo.Length > 0 && repo != LauncherLocalRepository.Id
             ? LauncherPrecompile.PortCacheDir(settings, repo)
             : LauncherPrecompile.ResolveCacheDir(settings);
-        CacheLocationHint.Text = $"{_loc("gameDirShaderLabel")} · {cachePath}";
+        _currentCachePath = cachePath;
+        string modeScope = _loc(settings.Precompile.CacheMode == "perPort"
+            ? "gameDirVersionIsolationOn"
+            : "gameDirVersionIsolationOff");
+        CacheLocationHint.Text = $"{_loc("gameDirShaderLabel")}（{modeScope}）· {cachePath}";
+        OpenCacheDirButton.IsEnabled = !string.IsNullOrWhiteSpace(cachePath);
         UpdateSupport();
         if (Visibility == Visibility.Visible)
             _ = RefreshNvidiaProfileAsync();

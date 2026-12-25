@@ -124,7 +124,7 @@
                         <TextBlock x:Name="RepoDirLabel" Style="{StaticResource PaneHintStyle}" />
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                            <TextBox x:Name="PortsDirBox" AutomationProperties.AutomationId="GameDirectoryPortsBox" XYFocusKeyboardNavigation="Disabled" LostFocus="PortsDirBox_LostFocus" />
+                            <TextBox x:Name="PortsDirBox" AutomationProperties.AutomationId="GameDirectoryPortsBox" XYFocusKeyboardNavigation="Disabled" LostFocus="PortsDirBox_LostFocus" KeyDown="PortsDirBox_KeyDown" />
                             <Button x:Name="PortsBrowseButton" Click="PortsBrowse_Click" AutomationProperties.AutomationId="GameDirectoryPortsBrowseButton" Grid.Column="1" />
                         </Grid>
                         <Button x:Name="PortsOpenButton" Click="PortsOpen_Click" AutomationProperties.AutomationId="GameDirectoryPortsOpenButton" />
@@ -156,7 +156,7 @@
                         <TextBlock x:Name="ShaderDirLabel" Style="{StaticResource PaneHintStyle}" />
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                            <TextBox x:Name="ShaderDirBox" AutomationProperties.AutomationId="GameDirectoryShaderBox" XYFocusKeyboardNavigation="Disabled" LostFocus="ShaderDirBox_LostFocus" />
+                            <TextBox x:Name="ShaderDirBox" AutomationProperties.AutomationId="GameDirectoryShaderBox" XYFocusKeyboardNavigation="Disabled" LostFocus="ShaderDirBox_LostFocus" KeyDown="ShaderDirBox_KeyDown" />
                             <Button x:Name="ShaderBrowseButton" Click="ShaderBrowse_Click" AutomationProperties.AutomationId="GameDirectoryShaderBrowseButton" Grid.Column="1" />
                         </Grid>
                         <Button x:Name="ShaderOpenButton" Click="ShaderOpen_Click" AutomationProperties.AutomationId="GameDirectoryShaderOpenButton" />

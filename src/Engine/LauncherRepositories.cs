@@ -701,8 +701,28 @@ internal sealed class RepositoryCatalog
                 SkipWhen = Strings(item["skipWhen"]),
             });
         }
-        invalidRequired |= extras.GroupBy(extra => extra.Id, StringComparer.OrdinalIgnoreCase)
-            .Any(group => group.Count() > 1 && group.Any(extra => extra.Required));
+        var duplicateIds = extras
+            .GroupBy(extra => extra.Id, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1)
+            .ToArray();
+        invalidRequired |= duplicateIds.Any(group => group.Any(extra => extra.Required));
+
+        // Required duplicates invalidate the version because a mandatory state or
+        // file contract would otherwise be ambiguous. Optional duplicates are
+        // dropped as a group so the surviving version never exposes two entries
+        // that share one state, choice, or remembered-selection key.
+        if (duplicateIds.Length > 0)
+        {
+            var optionalDuplicateIds = duplicateIds
+                .Where(group => group.All(extra => !extra.Required))
+                .Select(group => group.Key)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (optionalDuplicateIds.Count > 0)
+                extras = extras
+                    .Where(extra => !optionalDuplicateIds.Contains(extra.Id))
+                    .ToList();
+        }
+
         return extras;
     }
 

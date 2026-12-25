@@ -245,7 +245,18 @@ public sealed partial class SettingsPane
         PortIntervalLabel.Text = _text("portCheckInterval");
         AutomationProperties.SetName(ContentFilters, _text("updatesContentTitle"));
         UpdatePortOptionsLabel();
-        PortCheckNowText.Text = _text("portCheckNow");
+        string checkContentLabel = _text("portCheckContentScope");
+        if (string.Equals(checkContentLabel, "portCheckContentScope", StringComparison.Ordinal))
+        {
+            checkContentLabel = (_launcherText?.Language ?? "zh-CN") switch
+            {
+                "zh-Hant" => "檢查倉庫與工坊",
+                "en" => "Check repos & workshop",
+                "ja" => "リポジトリ・工坊を確認",
+                _ => "检查仓库与工坊",
+            };
+        }
+        PortCheckNowText.Text = checkContentLabel;
         PortUpdateAllText.Text = _text("portUpdateAll");
         for (int i = 0; i < PortIntervalComboBox.Items.Count; i++)
         {
@@ -257,7 +268,8 @@ public sealed partial class SettingsPane
         AutomationProperties.SetName(PortAutoCheckToggle, _text("portAutoCheck"));
         AutomationProperties.SetName(PortAutoApplyToggle, _text("portAutoApply"));
         AutomationProperties.SetName(PortIntervalComboBox, _text("portCheckInterval"));
-        AutomationProperties.SetName(PortCheckNowButton, _text("portCheckNow"));
+        AutomationProperties.SetName(PortCheckNowButton, checkContentLabel);
+        ToolTipService.SetToolTip(PortCheckNowButton, _text("updatesCheckHint"));
         AutomationProperties.SetName(PortUpdateAllButton, _text("portUpdateAll"));
     }
 

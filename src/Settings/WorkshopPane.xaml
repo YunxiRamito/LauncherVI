@@ -178,9 +178,18 @@
     <Border x:Name="TransferHost" Visibility="Collapsed" Margin="3,0,30,4"/>
 
     <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="6,0,30,4" ColumnSpacing="8">
-        <TextBlock x:Name="StatusText" MinHeight="28" Padding="0,5,0,0" MaxLines="2" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center"
-                   Foreground="{StaticResource WorkshopMutedBrush}" TextWrapping="Wrap"
-                   AutomationProperties.AutomationId="WorkshopStatusText" />
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
+            <TextBlock x:Name="StatusText" MinHeight="28" Padding="0,5,0,0" MaxLines="2" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center"
+                       Foreground="{StaticResource WorkshopMutedBrush}" TextWrapping="Wrap"
+                       IsTextTrimmedChanged="StatusText_IsTextTrimmedChanged"
+                       Tapped="StatusText_Tapped"
+                       AutomationProperties.AutomationId="WorkshopStatusText" />
+            <Button x:Name="StatusExpandButton" Grid.Column="1" Visibility="Collapsed"
+                    Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                    MinHeight="24" Padding="8,2" FontSize="11.5" VerticalAlignment="Top" Margin="0,2,0,0"
+                    Click="StatusExpandButton_Click"
+                    AutomationProperties.AutomationId="WorkshopStatusExpandButton" />
+        </Grid>
         <Border Grid.Column="1" x:Name="BatchHost" />
     </Grid>
     <ScrollViewer Grid.Row="2" x:Name="WorkshopScrollViewer"

@@ -8,7 +8,6 @@ public sealed partial class MainWindow
 {
     private bool _clearingShaders;
     private int _autoPruningShaders;
-    private int _autoCleaningCrashDumps;
 
     private bool ShaderCacheInUse() => _launchInFlight || _inlineLaunchLoading ||
         LauncherProcess.IsRunningNoPump(_gameProcess) || LauncherRuntime.Jobs.Active().Count != 0;
@@ -66,72 +65,16 @@ public sealed partial class MainWindow
         });
     }
 
-    /// <summary>
-    /// 后台按保守策略清理旧崩溃转储（始终保留最近 24 小时与各来源最新份数，仅清理白名单目录）。
-    /// </summary>
-    private void ScheduleAutoCleanCrashDumps(string trigger)
-    {
-        if (_closed)
-            return;
-        var settings = LauncherRuntime.Settings;
-        if (!settings.CrashDumps.AutoClean)
-            return;
-        if (Interlocked.Exchange(ref _autoCleaningCrashDumps, 1) != 0)
-            return;
-
-        int retentionDays = settings.CrashDumps.RetentionDays;
-        int maxTotalMb = settings.CrashDumps.MaxTotalMb;
-        string[] portExes = LauncherInstalledBuilds.Load().Select(b => b.FileName)
-            .Concat(settings.Installed.Values.Select(port => port.Exe))
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        string? systemDir = LauncherCrashDumpCleanup.ResolveSystemCrashDumpsDir();
-
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                if (_closed)
-                    return;
-                bool skipTemp = ShaderCacheInUse();
-                var result = LauncherCrashDumpCleanup.PruneAuto(
-                    LauncherPaths.DataDir, LauncherPaths.LogDir, systemDir, portExes,
-                    retentionDays: retentionDays, maxTotalMb: maxTotalMb,
-                    skipTitleTemp: skipTemp, shouldStop: () => _closed);
-                if (result.Deleted > 0 || result.Failed > 0)
-                {
-                    LauncherLog.Write("cleanup",
-                        $"自动清理旧崩溃转储（{trigger}，{retentionDays} 天 / {maxTotalMb} MB）：清理 {result.Deleted} 份，释放 {LauncherPaths.FormatBytes(result.FreedBytes)}，剩余 {result.RemainingCount} 份（{LauncherPaths.FormatBytes(result.RemainingBytes)}），失败 {result.Failed} 份");
-                    if (!_closed)
-                        DispatcherQueue.TryEnqueue(() =>
-                        {
-                            if (!_closed)
-                                PreferencesPane.RefreshCrashDumps();
-                        });
-                }
-            }
-            catch (Exception error)
-            {
-                LauncherLog.Write("cleanup", $"自动清理旧崩溃转储（{trigger}）跳过：{error.Message}");
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _autoCleaningCrashDumps, 0);
-            }
-        });
-    }
-
-    private Task<string> ClearShadersAsync() => ClearShadersCoreAsync(null, null, null);
+    private Task<string> ClearShadersAsync() => ClearShadersCoreAsync(null, null, null, skipConfirm: true);
 
     private async Task<string> ConfirmAiShaderCleanupAsync(string repo, Func<bool> allowed)
     {
         string outcome = "operation_failed";
-        var message = await ClearShadersCoreAsync(repo, allowed, status => outcome = status);
+        var message = await ClearShadersCoreAsync(repo, allowed, status => outcome = status, skipConfirm: false);
         return message.Length == 0 ? "cancelled" : outcome;
     }
 
-    private async Task<string> ClearShadersCoreAsync(string? expectedRepo, Func<bool>? allowed, Action<string>? report)
+    private async Task<string> ClearShadersCoreAsync(string? expectedRepo, Func<bool>? allowed, Action<string>? report, bool skipConfirm = false)
     {
         using var operation = LauncherRuntime.PortOperation.TryEnter();
         if (operation is null || _closed || _clearingShaders || Volatile.Read(ref _autoPruningShaders) != 0 || ShaderCacheInUse())
@@ -159,16 +102,19 @@ public sealed partial class MainWindow
             string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
             bool larp = LauncherPipelineWarmup.IsLarpRepo(repo);
             string version = LauncherPrecompile.InstalledVersionOf(settings, repo);
-            string scope = settings.Precompile.CacheMode == "perPort"
-                ? (version.Length == 0 ? repo : repo + " · " + version)
-                : repo + " · " + _text.Get("shaderCleanupShared");
-            var theme = LauncherDialogTheme.FromPalette(_palette, _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-            var dialog = LauncherDialog.Create(Root.XamlRoot, theme, _text.Get("precompileClearCache"),
-                LauncherDialog.Text($"{scope}\n{path}\n\n{_text.Get("shaderCleanupConfirm")}", theme),
-                primaryButtonText: _text.Get("precompileClearCache"), closeButtonText: _text.Get("cancel"),
-                defaultButton: ContentDialogButton.Close);
-            if (await LauncherDialog.ShowSerializedAsync(dialog, "precompile") != ContentDialogResult.Primary || _closed)
-                return string.Empty;
+            if (!skipConfirm)
+            {
+                string scope = settings.Precompile.CacheMode == "perPort"
+                    ? (version.Length == 0 ? repo : repo + " · " + version)
+                    : repo + " · " + _text.Get("shaderCleanupShared");
+                var theme = LauncherDialogTheme.FromPalette(_palette, _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+                var dialog = LauncherDialog.Create(Root.XamlRoot, theme, _text.Get("precompileClearCache"),
+                    LauncherDialog.Text($"{scope}\n{path}\n\n{_text.Get("shaderCleanupConfirm")}", theme),
+                    primaryButtonText: _text.Get("precompileClearCache"), closeButtonText: _text.Get("cancel"),
+                    defaultButton: ContentDialogButton.Close);
+                if (await LauncherDialog.ShowSerializedAsync(dialog, "precompile") != ContentDialogResult.Primary || _closed)
+                    return string.Empty;
+            }
             if (allowed is not null && !allowed()) return string.Empty;
             if (ShaderCacheInUse() || settings != LauncherRuntime.Settings || repo != settings.Ui.SelectedRepo ||
                 version != LauncherPrecompile.InstalledVersionOf(settings, repo) ||

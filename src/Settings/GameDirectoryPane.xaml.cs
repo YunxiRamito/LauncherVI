@@ -403,8 +403,41 @@ public sealed partial class GameDirectoryPane : UserControl
 
     private async void ClearCache_Click(object sender, RoutedEventArgs args)
     {
-        if (_cacheClearing || _analyzing || ClearShadersAsync is null)
+        if (_cacheClearing || _analyzing || _migratingData || ClearShadersAsync is null)
             return;
+        if (XamlRoot is { } root)
+        {
+            var settings = LauncherRuntime.Settings;
+            bool perPort = settings.Precompile.CacheMode == "perPort";
+            string repo = settings.Ui.SelectedRepo;
+            string dir = repo.Length > 0 && repo != LauncherLocalRepository.Id
+                ? LauncherPrecompile.PortCacheDir(settings, repo)
+                : LauncherPrecompile.ResolveCacheDir(settings);
+            int affectedCount = perPort ? 1 : Math.Max(1, settings.Installed.Count);
+            string scopeDesc = perPort
+                ? DataDirTextOr("shaderCleanupScopePerPort",
+                    "当前为「仅当前版本独立缓存」模式，清理后仅当前版本下次启动需要重新编译着色器，不影响其他已装版本。",
+                    "目前為「僅目前版本獨立快取」模式，清理後僅目前版本下次啟動需要重新編譯著色器，不影響其他已裝版本。",
+                    "Cache mode is per-version isolated. Only the current version will need to recompile shaders; other installed versions are unaffected.",
+                    "現在は「バージョン別キャッシュ」モードです。現在のバージョンのみ再コンパイルが必要になり、他のバージョンには影響しません。")
+                : string.Format(CultureInfo.CurrentCulture, DataDirTextOr("shaderCleanupScopeSharedFormat",
+                    "当前为「全局共享缓存」模式，清理将波及所有共用此目录的已安装版本（当前共 {0} 个已装仓库），下次启动均需重新编译着色器。",
+                    "目前為「全域共用快取」模式，清理將波及所有共用此目錄的已安裝版本（目前共 {0} 個已裝倉庫），下次啟動皆需重新編譯著色器。",
+                    "Cache mode is globally shared. Clearing affects all installed versions sharing this folder ({0} installed repositories); each will need to recompile shaders.",
+                    "現在は「グローバル共有キャッシュ」モードです。このフォルダーを共有するすべての導入済みバージョン（{0} 件）に影響し、次回起動時に再コンパイルが必要です。"),
+                    affectedCount);
+            var theme = StorageDialogTheme();
+            var dialog = LauncherDialog.Create(
+                root,
+                theme,
+                _loc("precompileClearCache"),
+                LauncherDialog.Scroll(LauncherDialog.Text($"{scopeDesc}\n\n{dir}", theme)),
+                primaryButtonText: DataDirTextOr("shaderCleanupContinue", "继续清理", "繼續清理", "Continue", "続行"),
+                closeButtonText: _loc("cancel"),
+                defaultButton: ContentDialogButton.Close);
+            if (await LauncherDialog.ShowSerializedAsync(dialog, "storage") != ContentDialogResult.Primary)
+                return;
+        }
         CacheStatus.Visibility = Visibility.Visible;
         CacheStatus.Text = _loc("precompileClearing");
         CacheStatus.Text = await ClearShadersAsync();
@@ -1081,6 +1114,14 @@ public sealed partial class GameDirectoryPane : UserControl
         return (Brush)Resources["PaneMutedBrush"];
     }
 
+    private void PortsDirBox_KeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key is not (VirtualKey.Enter or VirtualKey.GamepadA))
+            return;
+        args.Handled = true;
+        PortsDirBox_LostFocus(sender, new RoutedEventArgs());
+    }
+
     private void PortsDirBox_LostFocus(object sender, RoutedEventArgs args)
     {
         // 没选游戏目录时这一项是禁用的：值本来就是空，别去建目录、也别报错。
@@ -1118,6 +1159,14 @@ public sealed partial class GameDirectoryPane : UserControl
             return;
         PortsDirBox.Text = picked;
         PortsDirBox_LostFocus(PortsDirBox, new RoutedEventArgs());
+    }
+
+    private void ShaderDirBox_KeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key is not (VirtualKey.Enter or VirtualKey.GamepadA))
+            return;
+        args.Handled = true;
+        ShaderDirBox_LostFocus(sender, new RoutedEventArgs());
     }
 
     private void ShaderDirBox_LostFocus(object sender, RoutedEventArgs args)
@@ -1173,8 +1222,28 @@ public sealed partial class GameDirectoryPane : UserControl
             DataDirBox.Text = picked;
     }
 
-    private void DataDirApply_Click(object sender, RoutedEventArgs args)
+    private bool _migratingData;
+
+    private string DataDirTextOr(string key, string zh, string hant, string en, string ja)
     {
+        string value = _loc(key);
+        if (!string.Equals(value, key, StringComparison.Ordinal))
+            return value;
+        string lang = string.IsNullOrWhiteSpace(LauncherRuntime.Settings.Ui.Language)
+            ? CultureInfo.CurrentUICulture.Name
+            : LauncherRuntime.Settings.Ui.Language;
+        if (lang.StartsWith("en", StringComparison.OrdinalIgnoreCase)) return en;
+        if (lang.StartsWith("ja", StringComparison.OrdinalIgnoreCase)) return ja;
+        if (lang.StartsWith("zh-Hant", StringComparison.OrdinalIgnoreCase)
+            || lang.StartsWith("zh-TW", StringComparison.OrdinalIgnoreCase)
+            || lang.StartsWith("zh-HK", StringComparison.OrdinalIgnoreCase)) return hant;
+        return zh;
+    }
+
+    private async void DataDirApply_Click(object sender, RoutedEventArgs args)
+    {
+        if (_migratingData || _analyzing || _cacheClearing || _managingDownloads)
+            return;
         string target = (DataDirBox.Text ?? string.Empty).Trim();
         if (target.Length == 0)
         {
@@ -1182,23 +1251,98 @@ public sealed partial class GameDirectoryPane : UserControl
             return;
         }
         string current = LauncherPaths.DataDir;
+        bool restoringDefault;
         try
         {
-            int copied = LauncherPaths.MigrateData(target);
-            DataDirHint.Text = copied == 0
-                ? _loc("gameDirDataSame")
-                : string.Format(CultureInfo.CurrentCulture, _loc("gameDirDataMigrated"), copied);
-            DataDirBox.Text = LauncherPaths.DataDir;
+            static string NormalizeDirectory(string path) =>
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+            string normalizedTarget = NormalizeDirectory(target);
+            bool sameTarget = string.Equals(normalizedTarget, NormalizeDirectory(current), StringComparison.OrdinalIgnoreCase);
+            restoringDefault = string.Equals(normalizedTarget, NormalizeDirectory(LauncherPaths.DefaultDataDir), StringComparison.OrdinalIgnoreCase)
+                && LauncherPaths.Origin != LauncherPaths.DataDirOrigin.Environment
+                && (!sameTarget || LauncherPaths.ConfiguredDataDir.Length > 0 || LauncherPaths.DataDirWarning is not null);
+            if (sameTarget && !restoringDefault)
+            {
+                DataDirHint.Text = _loc("gameDirDataSame");
+                return;
+            }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
-                                          or InvalidOperationException or NotSupportedException)
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            // A failed probe or validation must never make the pending target
-            // look like the active data directory.
             DataDirBox.Text = current;
             DataDirHint.Text = string.Format(CultureInfo.CurrentCulture, _loc("gameDirDataFailed"), error.Message);
+            return;
         }
-        UpdateStorageAvailability();
+
+        if (XamlRoot is not { } root)
+            return;
+
+        _migratingData = true;
+        try
+        {
+            var theme = StorageDialogTheme();
+            string body = string.Format(CultureInfo.CurrentCulture,
+                DataDirTextOr("gameDirDataConfirmFormat",
+                    "将把启动器设置和本地记录复制到以下目录：\n{0}\n\n迁移在后台进行，重启启动器后生效，原目录会保留（可确认无误后自行删除）。",
+                    "將把啟動器設定與本機記錄複製到以下目錄：\n{0}\n\n遷移會在背景進行，重新啟動啟動器後生效，原目錄會保留（確認無誤後可自行刪除）。",
+                    "Launcher settings and local records will be copied to:\n{0}\n\nMigration runs in the background and takes effect after restarting the launcher. The old folder is kept.",
+                    "ランチャーの設定とローカル記録を次のフォルダーへコピーします：\n{0}\n\n移行はバックグラウンドで行われ、再起動後に有効になります。元のフォルダーは残ります。"),
+                target);
+            var dialog = LauncherDialog.Create(
+                root,
+                theme,
+                _loc("gameDirDataTitle"),
+                LauncherDialog.Scroll(LauncherDialog.Text(body, theme)),
+                primaryButtonText: _loc("gameDirDataApply"),
+                closeButtonText: _loc("cancel"),
+                defaultButton: ContentDialogButton.Close);
+            var choice = await LauncherDialog.ShowSerializedAsync(dialog, "storage");
+            if (choice != ContentDialogResult.Primary)
+                return;
+
+            using var lease = LauncherRuntime.PortOperation.TryEnter();
+            if (lease is null || StorageInUse?.Invoke() == true)
+            {
+                DataDirHint.Text = _loc("shaderCleanupBusy");
+                return;
+            }
+
+            DataDirBox.IsEnabled = DataDirBrowseButton.IsEnabled = DataDirApplyButton.IsEnabled = false;
+            StorageAnalysisButton.IsEnabled = false;
+            DataDirHint.Text = DataDirTextOr("gameDirDataMigrating",
+                "正在迁移数据…", "正在遷移資料…", "Migrating data…", "データを移行中…");
+            try
+            {
+                int copied = await Task.Run(() => LauncherPaths.MigrateData(target)).ConfigureAwait(true);
+                if (copied < 0)
+                {
+                    DataDirBox.Text = current;
+                    DataDirHint.Text = string.Format(CultureInfo.CurrentCulture,
+                        _loc("gameDirDataFailed"), LauncherPaths.DataDirWarning ?? _loc("gameDirDataSame"));
+                    return;
+                }
+                DataDirHint.Text = restoringDefault
+                    ? _loc("gameDirDataRestored")
+                    : string.Format(CultureInfo.CurrentCulture, _loc("gameDirDataMigrated"), copied);
+                DataDirBox.Text = LauncherPaths.DataDir;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                              or InvalidOperationException or NotSupportedException)
+            {
+                // A failed probe or validation must never make the pending target
+                // look like the active data directory.
+                DataDirBox.Text = current;
+                DataDirHint.Text = string.Format(CultureInfo.CurrentCulture, _loc("gameDirDataFailed"), error.Message);
+            }
+            UpdateStorageAvailability();
+        }
+        finally
+        {
+            _migratingData = false;
+            DataDirBox.IsEnabled = DataDirBrowseButton.IsEnabled = DataDirApplyButton.IsEnabled = true;
+            StorageAnalysisButton.IsEnabled = !_cacheClearing && !_managingDownloads && !_analyzing;
+        }
     }
     private void Reveal_Click(object sender, RoutedEventArgs args)
     {

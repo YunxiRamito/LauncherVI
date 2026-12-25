@@ -55,8 +55,14 @@
                     </StackPanel>
                     <TextBlock x:Name="CacheLocationHint" Style="{StaticResource PaneHintStyle}"
                                AutomationProperties.AutomationId="PrecompileCacheLocationHint" />
-                    <Button x:Name="ClearShadersButton" MinHeight="34" Padding="12,6" Click="ClearShaders_Click"
-                            AutomationProperties.AutomationId="PrecompileClearShadersButton" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="ClearShadersButton" MinHeight="34" Padding="12,6" Click="ClearShaders_Click"
+                                AutomationProperties.AutomationId="PrecompileClearShadersButton" />
+                        <Button x:Name="OpenCacheDirButton" MinHeight="34" Padding="12,6" Click="OpenCacheDir_Click"
+                                AutomationProperties.AutomationId="PrecompileOpenCacheDirButton" />
+                        <Button x:Name="ManageCacheDirButton" MinHeight="34" Padding="12,6" Click="ManageCacheDir_Click"
+                                AutomationProperties.AutomationId="PrecompileManageCacheDirButton" />
+                    </StackPanel>
                     <TextBlock x:Name="CleanupStatus" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed"
                                TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>

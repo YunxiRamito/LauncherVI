@@ -12,6 +12,7 @@ public sealed partial class MainWindow
 {
     private readonly LauncherInfoWindowClient _infoWindowClient = new();
     private bool _errorDialogOpen;
+    private bool _suppressCrashDecoyForSession;
 
     private void ShowLauncherNotice(string id, string title, string detail) =>
         _infoWindowClient.Enqueue(id, title, detail);
@@ -263,11 +264,10 @@ public sealed partial class MainWindow
         }
 
         AiErrorContext? crashAskAiContext = null;
+        bool openRepoSettingsAfterClose = false;
+        bool decoyActive = decoys && !_suppressCrashDecoyForSession;
         var crashOuterStack = new StackPanel { Spacing = 12 };
         crashOuterStack.Children.Add(dialogContent);
-        var crashAskAiButton = new AskAiShimmerButton { HorizontalAlignment = HorizontalAlignment.Left };
-        crashAskAiButton.ApplyCornerStyle(theme.Rounded);
-        crashOuterStack.Children.Add(crashAskAiButton);
 
         var dialog = LauncherDialog.Create(xamlRoot, theme, _text.Get("gameCrashTitle"),
             crashOuterStack,
@@ -275,6 +275,106 @@ public sealed partial class MainWindow
             secondaryButtonText: _text.Get("gameCrashCopyReport"),
             closeButtonText: _text.Get("gameCrashOk"),
             defaultButton: ContentDialogButton.Close);
+
+        if (exitCode == unchecked((int)0xC0000135))
+        {
+            var missingDllHint = new TextBlock
+            {
+                Text = TextOrFallback("gameCrashMissingDllHint", "检测到缺少运行库 DLL（0xC0000135），建议前往「仓库」页面重新部署或校验当前版本文件完整性。"),
+                FontSize = 12.5,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = new SolidColorBrush(theme.Text),
+            };
+            var repairButton = new Button
+            {
+                Content = TextOrFallback("gameCrashOpenRepository", "前往仓库修复"),
+                MinHeight = 30,
+                Padding = new Thickness(12, 4, 12, 5),
+                CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
+                Background = new SolidColorBrush(_palette.Surface),
+                Foreground = new SolidColorBrush(_palette.Text),
+                BorderBrush = new SolidColorBrush(_palette.Line),
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(repairButton, "GameCrashOpenRepositoryButton");
+            repairButton.Click += (_, _) =>
+            {
+                openRepoSettingsAfterClose = true;
+                dialog.Hide();
+            };
+            crashOuterStack.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(_palette.AccentSoft),
+                BorderBrush = new SolidColorBrush(_palette.AccentStrong),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
+                Padding = new Thickness(12, 10, 12, 10),
+                Child = new StackPanel { Spacing = 8, Children = { missingDllHint, repairButton } },
+            });
+        }
+
+        var actionRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var crashAskAiButton = new AskAiShimmerButton { HorizontalAlignment = HorizontalAlignment.Left };
+        crashAskAiButton.ApplyCornerStyle(theme.Rounded);
+        actionRow.Children.Add(crashAskAiButton);
+
+        var openLogDirButton = new Button
+        {
+            Content = TextOrFallback("gameCrashOpenLogDir", "打开日志目录"),
+            MinHeight = 32,
+            Padding = new Thickness(12, 5, 12, 5),
+            CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
+            Background = new SolidColorBrush(theme.Surface),
+            Foreground = new SolidColorBrush(theme.Text),
+            BorderBrush = new SolidColorBrush(theme.Line),
+            BorderThickness = new Thickness(1),
+            FontSize = 12,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(openLogDirButton, "GameCrashOpenLogDirButton");
+        openLogDirButton.Click += (_, _) => LauncherPaths.RevealInExplorer(LauncherPaths.LogDir);
+        actionRow.Children.Add(openLogDirButton);
+
+        string dismissDecoyText = TextOrFallback("gameCrashDismissDecoy", "我已知晓，本次启动不再弹窗");
+        Button? dismissDecoyButton = null;
+        TextBlock? screenshotHintText = null;
+        if (decoyActive)
+        {
+            dismissDecoyButton = new Button
+            {
+                Content = dismissDecoyText,
+                MinHeight = 32,
+                Padding = new Thickness(12, 5, 12, 5),
+                CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
+                Background = new SolidColorBrush(theme.Surface),
+                Foreground = new SolidColorBrush(theme.Text),
+                BorderBrush = new SolidColorBrush(theme.Line),
+                BorderThickness = new Thickness(1),
+                FontSize = 12,
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(dismissDecoyButton, "GameCrashDismissDecoyButton");
+
+            screenshotHintText = new TextBlock
+            {
+                Text = TextOrFallback("gameCrashScreenshotHint", "求助请点「复制错误报告」而非截图（截图将仅显示提示页）"),
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = new SolidColorBrush(theme.Muted),
+            };
+        }
+
+        crashOuterStack.Children.Add(actionRow);
+        if (dismissDecoyButton is not null)
+            crashOuterStack.Children.Add(dismissDecoyButton);
+        if (screenshotHintText is not null)
+            crashOuterStack.Children.Add(screenshotHintText);
+
         crashAskAiButton.Click += (_, _) =>
         {
             crashAskAiContext = new AiErrorContext(
@@ -294,11 +394,44 @@ public sealed partial class MainWindow
         AttachDialogBackSound(dialog);
 
         LauncherCrashDecoy? decoy = null;
+        void AlignDecoyButton()
+        {
+            if (_closed || decoy is null || dismissDecoyButton is null ||
+                dismissDecoyButton.Visibility != Visibility.Visible ||
+                dismissDecoyButton.ActualWidth <= 1 || dismissDecoyButton.ActualHeight <= 1)
+                return;
+            try
+            {
+                var bounds = dismissDecoyButton.TransformToVisual(Root).TransformBounds(
+                    new Windows.Foundation.Rect(0, 0, dismissDecoyButton.ActualWidth, dismissDecoyButton.ActualHeight));
+                decoy.AlignDismissButton(bounds, Root.XamlRoot?.RasterizationScale ?? 1.0);
+            }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException
+                or System.Runtime.InteropServices.COMException)
+            {
+            }
+        }
+        if (dismissDecoyButton is not null)
+        {
+            dismissDecoyButton.Click += (_, _) =>
+            {
+                _suppressCrashDecoyForSession = true;
+                decoy?.Dispose();
+                decoy = null;
+                dismissDecoyButton.Visibility = Visibility.Collapsed;
+                if (screenshotHintText is not null)
+                    screenshotHintText.Visibility = Visibility.Collapsed;
+            };
+            dismissDecoyButton.LayoutUpdated += (_, _) => AlignDecoyButton();
+            dialog.Opened += (_, _) =>
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, AlignDecoyButton);
+        }
+
         _errorDialogOpen = true;
         try
         {
             // 诱饵是可选效果，初始化期间也要保证能释放弹窗占用标记。
-            if (decoys)
+            if (decoyActive)
             {
                 decoy = await LauncherCrashDecoy.TryShowAsync(this, new LauncherCrashDecoyContent(
                     _text.Get("gameCrashDecoyTitle"),
@@ -309,16 +442,18 @@ public sealed partial class MainWindow
                     _text.Get("gameCrashDecoyAdviceSuffix"),
                     _text.Get("gameCrashViewLog"),
                     _text.Get("gameCrashCopyReport"),
-                    _text.Get("gameCrashOk")), _palette, theme.Rounded).ConfigureAwait(true);
+                    _text.Get("gameCrashOk"),
+                    TextOrFallback("gameCrashDecoyRemoteNotice", "如因远程控制/录屏看到此页，点击下方「我已知晓，本次启动不再弹窗」即可恢复显示"),
+                    dismissDecoyText), _palette, theme.Rounded).ConfigureAwait(true);
                 if (_closed || Root.XamlRoot is null)
                     return;
             }
 
             var result = await LauncherDialog.ShowSerializedAsync(dialog, "ui");
-            if (crashAskAiContext is null)
+            if (crashAskAiContext is null && !openRepoSettingsAfterClose)
             {
                 if (result == ContentDialogResult.Primary)
-                    LauncherPaths.RevealInExplorer(LauncherPaths.LogDir);
+                    OpenConsolePane();
                 else if (result == ContentDialogResult.Secondary)
                     CopyToClipboard(diagnosticReport);
             }
@@ -337,6 +472,8 @@ public sealed partial class MainWindow
             decoy?.Dispose();
             if (!_closed && crashAskAiContext is not null)
                 _ = AiChatDrawer.OpenWithErrorContextAsync(crashAskAiContext, LaunchButton, _reduceMotion);
+            else if (!_closed && openRepoSettingsAfterClose)
+                OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory, LaunchButton, "repository");
             else if (!_closed && LaunchButton.XamlRoot is not null)
                 LaunchButton.Focus(FocusState.Keyboard);
         }
