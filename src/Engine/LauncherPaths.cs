@@ -217,8 +217,19 @@ internal static class LauncherPaths
         if (string.Equals(root.TrimEnd(Path.DirectorySeparatorChar),
                 DefaultDataDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
         {
-            if (deferUntilRestart) File.Delete(DataRootAnchorFile);
-            else RestoreDefaultDataDir();
+            if (deferUntilRestart)
+            {
+                try { File.Delete(DataRootAnchorFile); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    LauncherLog.Write("paths", $"删除数据目录指针失败：{error.Message}");
+                    return -1;
+                }
+            }
+            else if (!RestoreDefaultDataDir())
+            {
+                return -1;
+            }
             return 0;
         }
 
@@ -274,22 +285,19 @@ internal static class LauncherPaths
 
     /// <summary>
     /// 撤掉锚点文件，回到免管理员的默认目录 <c>%LOCALAPPDATA%\LauncherVI</c>。
-    /// 返回是否删掉了指针（本来就在默认目录时是 false）。同样要重启才全生效。
+    /// 返回操作是否成功。同样要重启才全生效。
     /// </summary>
     internal static bool RestoreDefaultDataDir()
     {
-        bool removed = false;
         try
         {
             if (File.Exists(DataRootAnchorFile))
-            {
                 File.Delete(DataRootAnchorFile);
-                removed = true;
-            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             LauncherLog.Write("paths", $"删除数据目录指针失败：{error.Message}");
+            return false;
         }
 
         string previous = DataDir;
@@ -299,7 +307,7 @@ internal static class LauncherPaths
         DataDirWarning = null;
         LauncherLog.Write("paths",
             $"数据目录恢复默认 {DefaultDataDir}（原来 {previous}）；重启启动器后才完全生效。");
-        return removed;
+        return true;
     }
 
     /// <summary>建目录 + 真写一个文件再删掉：权限不足要在选目录那一刻就说清楚，而不是启动后才炸。</summary>

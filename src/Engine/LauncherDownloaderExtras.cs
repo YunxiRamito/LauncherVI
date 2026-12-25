@@ -161,6 +161,9 @@ internal static class RepositoryExtras
 
     internal readonly record struct RequiredFile(RepositoryExtraFile File, string Path, string Hash);
 
+    private static bool ValidDirectory(string dir) =>
+        dir.Length == 0 || dir.Split('/', '\\').All(ValidSegment);
+
     // GetAttributes 区分「缺文件」与「无权读取」，不把后者误当成允许离线继续的普通缺失。
     internal static bool RequiredPathExists(string path, bool directory)
     {
@@ -227,8 +230,6 @@ internal static class RepositoryExtras
         if (HasDirectoryConflict(paths))
             throw new InvalidDataException("必需组件清单中的文件与目录冲突");
         return manifest;
-
-        static bool ValidDirectory(string dir) => dir.Length == 0 || dir.Split('/', '\\').All(ValidSegment);
     }
 
     // 文件尚未落盘时，目录属性检查无法发现清单把同一路径同时当成文件和另一个文件的父目录。
@@ -242,14 +243,45 @@ internal static class RepositoryExtras
 
     // Different IDs may resolve to the same DLL. Reject the version before installing either one.
     internal static Task<bool> RequiredTargetsValidAsync(IReadOnlyList<(RepositoryExtra Extra, string Target)> items,
+        string portDir, CancellationToken token) =>
+        FileTargetsValidAsync(items, [], portDir, token);
+
+    /// <summary>
+    /// Checks declared file destinations across required and selected optional
+    /// extras. Archive entries are intentionally excluded because their final
+    /// paths depend on the downloaded ZIP contents. A files extra must pass this
+    /// check before any selected optional extra is written.
+    /// </summary>
+    internal static Task<bool> FileTargetsValidAsync(
+        IReadOnlyList<(RepositoryExtra Extra, string Target)> required,
+        IReadOnlyList<(RepositoryExtra Extra, string Target)> optional,
         string portDir, CancellationToken token) => Task.Run(() =>
     {
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            foreach (var item in items)
+            foreach (var item in required)
                 foreach (var entry in RequiredManifest(item.Extra, item.Target, portDir, token))
                     if (!paths.Add(entry.Path)) return false;
+
+            foreach (var item in optional)
+            {
+                token.ThrowIfCancellationRequested();
+                if (item.Extra.Source is not { Files.Count: > 0 } source)
+                    continue;
+
+                var ownPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (RepositoryExtraFile file in source.Files)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!ValidSegment(file.FileName) || !ValidDirectory(source.Dir) || !ValidDirectory(file.Dir))
+                        return false;
+                    string path = FileDestination(item.Target, source, file, static (_, _) => { });
+                    if (path.Length == 0 || !ownPaths.Add(path) || !paths.Add(path))
+                        return false;
+                }
+            }
+
             return !HasDirectoryConflict(paths);
         }
         catch (Exception error) when (IsFileCheckError(error))
@@ -287,6 +319,40 @@ internal static class RepositoryExtras
         }
     }, token);
 
+    private static Task<bool> CheckDeclaredFilesAsync(RepositoryExtra extra, string target, CancellationToken token) =>
+        Task.Run(async () =>
+        {
+            try
+            {
+                if (extra.Source is not { Files.Count: > 0 } source
+                    || !string.Equals(source.Kind, "files", StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (RepositoryExtraFile file in source.Files)
+                {
+                    token.ThrowIfCancellationRequested();
+                    string hash = CacheKeyOf(file.Sha256);
+                    string path = FileDestination(target, source, file, static (_, _) => { });
+                    if (!AcceptFileHash(file) || path.Length == 0 || !paths.Add(path)
+                        || !RequiredPathExists(path, directory: false))
+                        return false;
+                    // Pipeline seed files are merged with user generated entries, so
+                    // their final bytes intentionally differ from the catalog digest.
+                    if (hash.Length > 0 && !IsPipelineSeedFile(file.FileName)
+                        && !string.Equals(hash, await LauncherNet.Sha256Async(path, token).ConfigureAwait(false),
+                            StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+                return !HasDirectoryConflict(paths);
+            }
+            catch (Exception error) when (IsFileCheckError(error))
+            {
+                token.ThrowIfCancellationRequested();
+                return false;
+            }
+        }, token);
+
     /// <summary>按仓库保存的成功记录需要区分目标版本、文件清单和种子更新。</summary>
     internal static string InstalledState(RepositoryExtra extra, string target)
     {
@@ -313,6 +379,13 @@ internal static class RepositoryExtras
         RepositoryExtra extra, string portDir, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (extra.Source is { Files.Count: > 0 } source
+            && string.Equals(source.Kind, "files", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(state, InstalledState(extra, target), StringComparison.OrdinalIgnoreCase))
+                return false;
+            return await CheckDeclaredFilesAsync(extra, target, token).ConfigureAwait(false);
+        }
         if (!IsMinGwFiles(extra)) return IsInstalled(state, target, extra);
         if (!string.Equals(state, InstalledState(extra, target), StringComparison.OrdinalIgnoreCase))
             return false;
@@ -560,6 +633,7 @@ internal static class RepositoryExtras
     {
         try
         {
+            EnsureSafeOptionalDirectory(target);
             LauncherPaths.EnsureDir(target);
             return source.Files.Count > 0
                 ? await InstallFilesAsync(extra, source, target, log, report, token).ConfigureAwait(false)
@@ -616,6 +690,8 @@ internal static class RepositoryExtras
             string downloadPath = mergeSeed ? destination + $".seed-{Guid.NewGuid():N}.tmp" : destination;
             try
             {
+                EnsureSafeOptionalPath(downloadPath);
+                EnsureSafeOptionalPath(downloadPath + ".part");
                 var outcome = await DownloadWithFallbackAsync(extra, file.Url, downloadPath, sha, file.SizeBytes,
                     log, report, token, name).ConfigureAwait(false);
                 if (!outcome.Ok)
@@ -653,6 +729,8 @@ internal static class RepositoryExtras
             throw new InvalidDataException("可选组件暂存目录不安全");
         using var lease = await DownloadPackageCache.AcquireAsync(cacheKey, token).ConfigureAwait(false);
         string archivePath = Path.Combine(staging, (lease == null ? Guid.NewGuid().ToString("N") : cacheKey) + ".zip");
+        EnsureSafeOptionalPath(archivePath);
+        EnsureSafeOptionalPath(archivePath + ".part");
         try
         {
             if (lease != null) report($"正在校验 {extra.Id}", null);
@@ -1337,6 +1415,35 @@ internal static class RepositoryExtras
     private static string JoinForDisplay(string root, string relative) =>
         relative.Length == 0 ? root : Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
 
+    private static void EnsureSafeOptionalDirectory(string target)
+    {
+        EnsureSafeOptionalPath(target);
+    }
+
+    private static void EnsureSafeOptionalPath(string path)
+    {
+        string full = Path.GetFullPath(path);
+        string root = Path.GetPathRoot(full) ?? throw new InvalidDataException("可选组件目标路径无效");
+        if (LauncherPaths.HasReparsePoint(root, full) || IsReparsePointPath(full))
+            throw new InvalidDataException("可选组件目标路径包含链接，拒绝写入");
+    }
+
+    private static bool IsReparsePointPath(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return true;
+        }
+    }
+
     /// <summary>
     /// 把相对路径接到目标目录下，并挡住归档里的 <c>..\</c>（zip-slip）：跳出去就直接判死，不写任何文件。
     /// </summary>
@@ -1357,6 +1464,13 @@ internal static class RepositoryExtras
         if (!full.StartsWith(rootWithSeparator, StringComparison.OrdinalIgnoreCase))
         {
             log($"跳过跳出目标目录的条目：{relative}", "warn");
+            return string.Empty;
+        }
+
+        string pathRoot = Path.GetPathRoot(rootFull) ?? rootFull;
+        if (LauncherPaths.HasReparsePoint(pathRoot, full) || IsReparsePointPath(full))
+        {
+            log($"跳过包含链接的可选组件路径：{relative}", "warn");
             return string.Empty;
         }
         return full;

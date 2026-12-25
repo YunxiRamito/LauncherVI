@@ -948,11 +948,26 @@ public sealed partial class GameDirectoryPane : UserControl
         string current = LauncherPaths.DataDir;
         try
         {
+            bool restoringDefault = string.Equals(Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar),
+                LauncherPaths.DefaultDataDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(current.TrimEnd(Path.DirectorySeparatorChar),
+                    LauncherPaths.DefaultDataDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
             int copied = LauncherPaths.MigrateData(target);
-            DataDirHint.Text = copied == 0
-                ? _loc("gameDirDataSame")
-                : string.Format(CultureInfo.CurrentCulture, _loc("gameDirDataMigrated"), copied);
-            DataDirBox.Text = LauncherPaths.DataDir;
+            if (copied < 0)
+            {
+                DataDirBox.Text = current;
+                DataDirHint.Text = string.Format(CultureInfo.CurrentCulture,
+                    _loc("gameDirDataFailed"), "无法删除数据目录指针文件");
+            }
+            else
+            {
+                DataDirHint.Text = restoringDefault
+                    ? _loc("gameDirDataRestored")
+                    : copied == 0
+                        ? _loc("gameDirDataSame")
+                        : string.Format(CultureInfo.CurrentCulture, _loc("gameDirDataMigrated"), copied);
+                DataDirBox.Text = LauncherPaths.DataDir;
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
                                           or InvalidOperationException or NotSupportedException)

@@ -2312,6 +2312,24 @@ public sealed partial class MainWindow
         if (toInstall.Count == 0 && selectedMods == null)
             return true;
 
+        if (toInstall.Count > 0)
+        {
+            var requiredTargets = version.Extras.Where(item => item.Required)
+                .Select(item => (Extra: item, Target: LauncherVersionContract.Expand(item.Target, context)))
+                .ToArray();
+            var optionalFileTargets = toInstall
+                .Where(item => item.Extra.Source is { Files.Count: > 0 })
+                .Select(item => (Extra: item.Extra, Target: item.Target))
+                .ToArray();
+            if (optionalFileTargets.Length > 0
+                && !await RepositoryExtras.FileTargetsValidAsync(requiredTargets, optionalFileTargets,
+                    installed.PortDir, token))
+            {
+                job.Log("可选文件目标与必需文件目标冲突，已停止安装以避免覆盖文件", "error");
+                return false;
+            }
+        }
+
         for (int index = 0; index < toInstall.Count; index++)
         {
             token.ThrowIfCancellationRequested();

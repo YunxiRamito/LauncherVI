@@ -1190,14 +1190,27 @@ public sealed partial class LaunchParamsPane
         else
         {
             var settings = LauncherRuntime.Settings;
+            string? previousValue = settings.GetPortProfileValue(_activeRepo, option.Key);
             bool isDefault = LauncherPortProfiles.IsBooleanKind(option.Kind)
                 ? LauncherPortProfiles.IsTruthy(newValue) == LauncherPortProfiles.IsTruthy(option.DefaultValue)
                 : string.Equals(newValue, option.DefaultValue, StringComparison.OrdinalIgnoreCase)
                   || (option.Nullable && string.IsNullOrWhiteSpace(newValue));
             settings.SetPortProfileValue(_activeRepo, option.Key, isDefault ? null : newValue);
-            LauncherRuntime.Save();
+            saveOk = LauncherRuntime.Save();
+            if (!saveOk)
+            {
+                settings.SetPortProfileValue(_activeRepo, option.Key, previousValue);
+                _profileLoading = true;
+                try
+                {
+                    binding.SyncControl(LauncherPortProfiles.ResolveEffectiveValue(profile, option,
+                        settings.PortProfileValuesFor(_activeRepo), _settingsIni, _controlsIni));
+                }
+                finally { _profileLoading = false; }
+                saveError = TextOr("portProfileSaveFailed", "无法写入启动配置文件");
+            }
 
-            if (target == "sidecar-ini")
+            if (saveOk && target == "sidecar-ini")
             {
                 var installed = LauncherRuntime.InstalledFor(_activeRepo);
                 if (installed is not null)
@@ -1206,7 +1219,9 @@ public sealed partial class LaunchParamsPane
                         installed.PortDir, LauncherPaths.DataDir, settings.GameDir);
                 }
             }
-            SetProfileSyncStatus(TextOr("portProfileSavedSettings", "已自动保存启动配置"));
+            SetProfileSyncStatus(saveOk
+                ? TextOr("portProfileSavedSettings", "已自动保存启动配置")
+                : string.Format(CultureInfo.CurrentCulture, TextOr("portProfileSaveFailedFormat", "保存失败：{0}"), saveError));
         }
 
         UpdateBindingModifiedVisual(profile, binding);
