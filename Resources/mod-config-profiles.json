@@ -217,7 +217,32 @@
             "ja": "設定を開く"
           },
           "default": "F2",
-          "choices": ["F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12","F13","F14","F15","F16","F17","F18","F19","F20","F21","F22","F23","F24"],
+          "choices": [
+            "F1",
+            "F2",
+            "F3",
+            "F4",
+            "F5",
+            "F6",
+            "F7",
+            "F8",
+            "F9",
+            "F10",
+            "F11",
+            "F12",
+            "F13",
+            "F14",
+            "F15",
+            "F16",
+            "F17",
+            "F18",
+            "F19",
+            "F20",
+            "F21",
+            "F22",
+            "F23",
+            "F24"
+          ],
           "binding": {
             "file": "native-input/native-input.ini",
             "format": "ini",
@@ -263,7 +288,31 @@
             "ja": "キャラクター編集を開く"
           },
           "default": "F5",
-          "choices": ["F1","F2","F3","F5","F6","F7","F8","F9","F10","F11","F12","F13","F14","F15","F16","F17","F18","F19","F20","F21","F22","F23","F24"],
+          "choices": [
+            "F1",
+            "F2",
+            "F3",
+            "F5",
+            "F6",
+            "F7",
+            "F8",
+            "F9",
+            "F10",
+            "F11",
+            "F12",
+            "F13",
+            "F14",
+            "F15",
+            "F16",
+            "F17",
+            "F18",
+            "F19",
+            "F20",
+            "F21",
+            "F22",
+            "F23",
+            "F24"
+          ],
           "binding": {
             "file": "modmee.ini",
             "format": "ini",
@@ -549,7 +598,34 @@
             "ja": "エモートホイールのキー"
           },
           "default": "B",
-          "choices": ["A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z"],
+          "choices": [
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z"
+          ],
           "binding": {
             "file": ".data/vi_emotes.json",
             "format": "json",
@@ -943,6 +1019,504 @@
             "en": "These settings affect all VISE mods. Use debug for troubleshooting and return to info when finished.",
             "ja": "設定はすべての VISE Mod に適用されます。問題の調査時は debug を選択し、終了後に info に戻してください。"
           }
+        }
+      ]
+    }
+  },
+  {
+    "id": "community.kerosene",
+    "version": "0.14.5-alpha",
+    "sha256": "499cdbd3e5a0d3d32eba5689a3531c4bdc996dbf641d42320f0de3c4d23463ea",
+    "anchor": "Kerosene.asi",
+    "menu": {
+      "schema": 1,
+      "fields": [
+        {
+          "key": "language",
+          "type": "choice",
+          "label": {
+            "zh-CN": "菜单语言（重启游戏或重载插件生效）",
+            "zh-Hant": "選單語言（重啟遊戲或重載外掛生效）",
+            "en": "Menu language (restart or reload plugin)",
+            "ja": "メニュー言語（再起動または再読み込みで反映）"
+          },
+          "choices": [
+            "en-US",
+            "zh-CN",
+            "ko-KR",
+            "fr-FR",
+            "de-DE",
+            "it-IT",
+            "pl-PL",
+            "es-MX",
+            "pt-BR",
+            "ru-RU",
+            "tr-TR"
+          ],
+          "default": "en-US",
+          "binding": {
+            "format": "ini",
+            "file": "Kerosene/settings.ini",
+            "key": "language"
+          },
+          "layout": {
+            "row": 1,
+            "column": 1,
+            "span": 2
+          }
+        },
+        {
+          "key": "pad_input",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "手柄控制修改器（关=仅键盘）",
+            "zh-Hant": "手把控制修改器（關=僅鍵盤）",
+            "en": "Controller menu input",
+            "ja": "コントローラー操作"
+          },
+          "default": true,
+          "binding": {
+            "format": "ini",
+            "file": "Kerosene/settings.ini",
+            "key": "pad_input",
+            "trueValue": "1",
+            "falseValue": "0"
+          },
+          "layout": {
+            "row": 2,
+            "column": 1,
+            "span": 1
+          }
+        },
+        {
+          "key": "experimental",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "启用实验性选项（EXP）",
+            "zh-Hant": "啟用實驗性選項（EXP）",
+            "en": "Experimental options (EXP)",
+            "ja": "実験的機能を有効化（EXP）"
+          },
+          "default": true,
+          "binding": {
+            "format": "ini",
+            "file": "Kerosene/settings.ini",
+            "key": "experimental",
+            "trueValue": "1",
+            "falseValue": "0"
+          },
+          "layout": {
+            "row": 2,
+            "column": 2,
+            "span": 1
+          }
+        },
+        {
+          "key": "update_check",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "启动时检查修改器更新",
+            "zh-Hant": "啟動時檢查修改器更新",
+            "en": "Check for Kerosene updates",
+            "ja": "起動時に更新を確認"
+          },
+          "default": true,
+          "binding": {
+            "format": "ini",
+            "file": "Kerosene/settings.ini",
+            "key": "update_check",
+            "trueValue": "1",
+            "falseValue": "0"
+          },
+          "layout": {
+            "row": 3,
+            "column": 1,
+            "span": 1
+          }
+        },
+        {
+          "key": "new_tags",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "显示新功能标记（NEW）",
+            "zh-Hant": "顯示新功能標記（NEW）",
+            "en": "Show NEW tags",
+            "ja": "NEW バッジを表示"
+          },
+          "default": true,
+          "binding": {
+            "format": "ini",
+            "file": "Kerosene/settings.ini",
+            "key": "new_tags",
+            "trueValue": "1",
+            "falseValue": "0"
+          },
+          "layout": {
+            "row": 3,
+            "column": 2,
+            "span": 1
+          }
+        },
+        {
+          "key": "appearance",
+          "type": "group",
+          "expanded": true,
+          "label": {
+            "zh-CN": "外观与预览",
+            "zh-Hant": "外觀與預覽",
+            "en": "Appearance & previews",
+            "ja": "外観とプレビュー"
+          },
+          "layout": {
+            "row": 4,
+            "column": 1,
+            "span": 2
+          },
+          "fields": [
+            {
+              "key": "show_logo",
+              "type": "toggle",
+              "label": {
+                "zh-CN": "显示横幅 Logo",
+                "zh-Hant": "顯示橫幅 Logo",
+                "en": "Show banner logo",
+                "ja": "バナーロゴを表示"
+              },
+              "default": true,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "show_logo",
+                "trueValue": "1",
+                "falseValue": "0"
+              },
+              "layout": {
+                "row": 1,
+                "column": 1,
+                "span": 1
+              }
+            },
+            {
+              "key": "pricedown_headings",
+              "type": "toggle",
+              "label": {
+                "zh-CN": "Pricedown 标题字体",
+                "zh-Hant": "Pricedown 標題字體",
+                "en": "Pricedown headings",
+                "ja": "Pricedown 見出し"
+              },
+              "default": true,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "pricedown_headings",
+                "trueValue": "1",
+                "falseValue": "0"
+              },
+              "layout": {
+                "row": 1,
+                "column": 2,
+                "span": 1
+              }
+            },
+            {
+              "key": "picture_previews",
+              "type": "toggle",
+              "label": {
+                "zh-CN": "菜单图片预览卡片",
+                "zh-Hant": "選單圖片預覽卡片",
+                "en": "Menu picture previews",
+                "ja": "メニュー画像プレビュー"
+              },
+              "default": true,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "picture_previews",
+                "trueValue": "1",
+                "falseValue": "0"
+              },
+              "layout": {
+                "row": 2,
+                "column": 1,
+                "span": 1
+              }
+            },
+            {
+              "key": "scooterbros_preview",
+              "type": "toggle",
+              "label": {
+                "zh-CN": "ScooterBros 应用车图",
+                "zh-Hant": "ScooterBros 應用車圖",
+                "en": "ScooterBros app previews",
+                "ja": "ScooterBros 車画像"
+              },
+              "default": true,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "scooterbros_preview",
+                "trueValue": "1",
+                "falseValue": "0"
+              },
+              "layout": {
+                "row": 2,
+                "column": 2,
+                "span": 1
+              }
+            },
+            {
+              "key": "show_hints",
+              "type": "toggle",
+              "label": {
+                "zh-CN": "显示底部按键提示",
+                "zh-Hant": "顯示底部按鍵提示",
+                "en": "Show footer key hints",
+                "ja": "操作ヒントを表示"
+              },
+              "default": true,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "show_hints",
+                "trueValue": "1",
+                "falseValue": "0"
+              },
+              "layout": {
+                "row": 3,
+                "column": 1,
+                "span": 1
+              }
+            },
+            {
+              "key": "theme_animations",
+              "type": "toggle",
+              "label": {
+                "zh-CN": "主题动画效果",
+                "zh-Hant": "主題動畫效果",
+                "en": "Theme animations",
+                "ja": "テーマアニメーション"
+              },
+              "default": true,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "theme_animations",
+                "trueValue": "1",
+                "falseValue": "0"
+              },
+              "layout": {
+                "row": 3,
+                "column": 2,
+                "span": 1
+              }
+            },
+            {
+              "key": "snow2",
+              "type": "toggle",
+              "label": {
+                "zh-CN": "横幅飘雪特效",
+                "zh-Hant": "橫幅飄雪特效",
+                "en": "Banner falling snow",
+                "ja": "バナーの降雪演出"
+              },
+              "default": false,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "snow2",
+                "trueValue": "1",
+                "falseValue": "0"
+              },
+              "layout": {
+                "row": 4,
+                "column": 1,
+                "span": 1
+              }
+            },
+            {
+              "key": "warning_notifications",
+              "type": "toggle",
+              "label": {
+                "zh-CN": "屏幕上显示警告通知",
+                "zh-Hant": "螢幕上顯示警告通知",
+                "en": "On-screen warning notices",
+                "ja": "警告通知を画面表示"
+              },
+              "default": false,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "warning_notifications",
+                "trueValue": "1",
+                "falseValue": "0"
+              },
+              "layout": {
+                "row": 4,
+                "column": 2,
+                "span": 1
+              }
+            }
+          ]
+        },
+        {
+          "key": "sound_and_layout",
+          "type": "group",
+          "expanded": false,
+          "label": {
+            "zh-CN": "声音、尺寸与位置",
+            "zh-Hant": "聲音、尺寸與位置",
+            "en": "Sound, size & position",
+            "ja": "音量・サイズ・位置"
+          },
+          "layout": {
+            "row": 5,
+            "column": 1,
+            "span": 2
+          },
+          "fields": [
+            {
+              "key": "menu_sounds",
+              "type": "toggle",
+              "label": {
+                "zh-CN": "主题提示音效",
+                "zh-Hant": "主題提示音效",
+                "en": "Theme menu sounds",
+                "ja": "メニュー効果音"
+              },
+              "default": true,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "menu_sounds",
+                "trueValue": "1",
+                "falseValue": "0"
+              },
+              "layout": {
+                "row": 1,
+                "column": 1,
+                "span": 1
+              }
+            },
+            {
+              "key": "menu_sound_volume",
+              "type": "slider",
+              "label": {
+                "zh-CN": "菜单音效音量（%）",
+                "zh-Hant": "選單音效音量（%）",
+                "en": "Menu sound volume (%)",
+                "ja": "効果音の音量（%）"
+              },
+              "min": 0,
+              "max": 100,
+              "default": 80,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "menu_sound_volume"
+              },
+              "layout": {
+                "row": 1,
+                "column": 2,
+                "span": 1
+              }
+            },
+            {
+              "key": "menu_width",
+              "type": "number",
+              "label": {
+                "zh-CN": "菜单宽度比例",
+                "zh-Hant": "選單寬度比例",
+                "en": "Menu width ratio",
+                "ja": "メニュー幅の割合"
+              },
+              "min": 0.2,
+              "max": 0.34,
+              "step": 0.01,
+              "default": 0.25,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "menu_width"
+              },
+              "layout": {
+                "row": 2,
+                "column": 1,
+                "span": 1
+              }
+            },
+            {
+              "key": "menu_x",
+              "type": "number",
+              "label": {
+                "zh-CN": "菜单水平位置 X",
+                "zh-Hant": "選單水平位置 X",
+                "en": "Horizontal position X",
+                "ja": "横位置 X"
+              },
+              "min": 0.0,
+              "max": 0.75,
+              "step": 0.01,
+              "default": 0.03,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "menu_x"
+              },
+              "layout": {
+                "row": 2,
+                "column": 2,
+                "span": 1
+              }
+            },
+            {
+              "key": "menu_y",
+              "type": "number",
+              "label": {
+                "zh-CN": "菜单垂直位置 Y",
+                "zh-Hant": "選單垂直位置 Y",
+                "en": "Vertical position Y",
+                "ja": "縦位置 Y"
+              },
+              "min": 0.0,
+              "max": 0.4,
+              "step": 0.01,
+              "default": 0.07,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "menu_y"
+              },
+              "layout": {
+                "row": 3,
+                "column": 1,
+                "span": 1
+              }
+            },
+            {
+              "key": "pad_combo_window",
+              "type": "slider",
+              "label": {
+                "zh-CN": "手柄组合键窗口（毫秒）",
+                "zh-Hant": "手把組合鍵視窗（毫秒）",
+                "en": "Pad combo window (ms)",
+                "ja": "パッド同時押し判定（ms）"
+              },
+              "min": 0,
+              "max": 400,
+              "default": 150,
+              "binding": {
+                "format": "ini",
+                "file": "Kerosene/settings.ini",
+                "key": "pad_combo_window"
+              },
+              "layout": {
+                "row": 3,
+                "column": 2,
+                "span": 1
+              }
+            }
+          ]
         }
       ]
     }
