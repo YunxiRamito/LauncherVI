@@ -1891,14 +1891,28 @@ public sealed partial class MainWindow
         settings.LaunchProfileFor(repo).TryGetValue(key, out string? value) ? value ?? string.Empty : string.Empty;
 
     /// <summary>把「记住我的选择」连同这次的勾选一起写进仓库配置档。</summary>
-    private static void RememberExtraChoice(LauncherSettings settings, string repo,
+    private static bool RememberExtraChoice(LauncherSettings settings, string repo,
         IReadOnlyList<PendingRepositoryExtra> selected, IReadOnlyList<PendingRepositoryExtra> unselected)
     {
-        var values = new Dictionary<string, string>(settings.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase);
+        var previous = new Dictionary<string, string>(settings.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase);
+        var values = new Dictionary<string, string>(previous, StringComparer.OrdinalIgnoreCase);
         RequiredExtraPolicy.MergeChoices(values, selected.Select(item => item.Extra.Id),
             unselected.Select(item => item.Extra.Id));
         settings.SaveLaunchProfile(repo, values);
-        LauncherRuntime.Save();
+        if (LauncherRuntime.Save())
+            return true;
+        settings.SaveLaunchProfile(repo, previous);
+        return false;
+    }
+
+    private static bool ClearRememberedExtraChoice(LauncherSettings settings, string repo)
+    {
+        var values = new Dictionary<string, string>(settings.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase);
+        values.Remove(RepositoryExtras.RememberKey);
+        values.Remove(RepositoryExtras.ChosenKey);
+        values.Remove(RepositoryExtras.UnchosenKey);
+        settings.SaveLaunchProfile(repo, values);
+        return LauncherRuntime.Save();
     }
 
     private static void MarkExtraState(LauncherSettings settings, string repo, string id, string state) =>
@@ -2216,6 +2230,8 @@ public sealed partial class MainWindow
 
         IReadOnlyList<PendingRepositoryExtra>? selectedMods = null;
         IReadOnlyList<PendingRepositoryExtra> toInstall = [];
+        IReadOnlyList<PendingRepositoryExtra>? rememberSelected = null;
+        IReadOnlyList<PendingRepositoryExtra>? rememberUnselected = null;
         bool rememberChoice = string.Equals(ProfileValue(settings, repo, RepositoryExtras.RememberKey), "1",
             StringComparison.OrdinalIgnoreCase);
         if (rememberChoice)
@@ -2294,8 +2310,8 @@ public sealed partial class MainWindow
 
             if (selection.RememberChoice)
             {
-                RememberExtraChoice(settings, repo, selection.Selected, selection.Unselected);
-                job.Log("可选组件：已记住这次勾选，下次启动不再询问", "info");
+                rememberSelected = selection.Selected;
+                rememberUnselected = selection.Unselected;
             }
         }
 
@@ -2310,7 +2326,50 @@ public sealed partial class MainWindow
             }
         }
         if (toInstall.Count == 0 && selectedMods == null)
+        {
+            if (rememberSelected is not null && rememberUnselected is not null)
+            {
+                if (RememberExtraChoice(settings, repo, rememberSelected, rememberUnselected))
+                    job.Log("可选组件：已记住这次勾选，下次启动不再询问", "info");
+                else
+                    job.Log("可选组件：保存记住的勾选失败，下次启动仍会询问", "warn");
+            }
             return true;
+        }
+
+        if (toInstall.Count > 0)
+        {
+            var requiredTargets = version.Extras.Where(item => item.Required)
+                .Select(item => (Extra: item, Target: LauncherVersionContract.Expand(item.Target, context)))
+                .ToArray();
+            var optionalFileTargets = toInstall
+                .Where(item => item.Extra.Source is { Files.Count: > 0 })
+                .Select(item => (Extra: item.Extra, Target: item.Target))
+                .ToArray();
+            if (optionalFileTargets.Length > 0
+                && !await RepositoryExtras.FileTargetsValidAsync(requiredTargets, optionalFileTargets,
+                    installed.PortDir, token))
+            {
+                job.Log("可选文件目标与必需文件目标冲突，已停止安装以避免覆盖文件", "error");
+                if (rememberChoice)
+                {
+                    bool cleared = ClearRememberedExtraChoice(settings, repo);
+                    job.Log(cleared
+                        ? "已清除这组记住的勾选，下次启动会重新询问可选组件"
+                        : "当前会话已清除这组记住的勾选，但无法保存清除结果；请在设置里恢复询问后重试",
+                        "warn");
+                }
+                return false;
+            }
+        }
+
+        if (rememberSelected is not null && rememberUnselected is not null)
+        {
+            if (RememberExtraChoice(settings, repo, rememberSelected, rememberUnselected))
+                job.Log("可选组件：已记住这次勾选，下次启动不再询问", "info");
+            else
+                job.Log("可选组件：保存记住的勾选失败，下次启动仍会询问", "warn");
+        }
 
         for (int index = 0; index < toInstall.Count; index++)
         {

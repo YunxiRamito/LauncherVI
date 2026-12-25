@@ -948,11 +948,31 @@ public sealed partial class GameDirectoryPane : UserControl
         string current = LauncherPaths.DataDir;
         try
         {
+            string fullTarget = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar);
+            string currentPath = current.TrimEnd(Path.DirectorySeparatorChar);
+            bool sameTarget = string.Equals(fullTarget, currentPath, StringComparison.OrdinalIgnoreCase);
+            bool restoringDefault = string.Equals(fullTarget,
+                LauncherPaths.DefaultDataDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+                && LauncherPaths.Origin != LauncherPaths.DataDirOrigin.Environment
+                && (!string.Equals(currentPath,
+                        LauncherPaths.DefaultDataDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+                    || LauncherPaths.ConfiguredDataDir.Length > 0 || LauncherPaths.DataDirWarning is not null);
             int copied = LauncherPaths.MigrateData(target);
-            DataDirHint.Text = copied == 0
-                ? _loc("gameDirDataSame")
-                : string.Format(CultureInfo.CurrentCulture, _loc("gameDirDataMigrated"), copied);
-            DataDirBox.Text = LauncherPaths.DataDir;
+            if (copied < 0)
+            {
+                DataDirBox.Text = current;
+                DataDirHint.Text = string.Format(CultureInfo.CurrentCulture,
+                    _loc("gameDirDataFailed"), LauncherPaths.DataDirWarning ?? "数据目录未更改");
+            }
+            else
+            {
+                DataDirHint.Text = restoringDefault
+                    ? _loc("gameDirDataRestored")
+                    : sameTarget
+                        ? _loc("gameDirDataSame")
+                        : string.Format(CultureInfo.CurrentCulture, _loc("gameDirDataMigrated"), copied);
+                DataDirBox.Text = LauncherPaths.DataDir;
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
                                           or InvalidOperationException or NotSupportedException)

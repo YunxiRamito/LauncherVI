@@ -1363,7 +1363,7 @@ internal static class LauncherSettingsStore
                     // Normalize 里挂着 v1/v2/v3 的迁移。以前它只改内存、不落盘，
                     // 于是「只迁一次」实际是「每次启动都重跑」——v3 那次会清 Compiled 标记，
                     // 只要中间任何一次 Save 失败，用户就永久回到「每次启动重新编译着色器」。
-                    int defaultsVersionBefore = parsed.Precompile.DefaultsVersion;
+                    int defaultsVersionBefore = parsed.Precompile?.DefaultsVersion ?? 0;
                     var settings = parsed.Normalize();
                     if (persistMigration && settings.Precompile.DefaultsVersion != defaultsVersionBefore
                         && LauncherSettingsStore.Save(settings))

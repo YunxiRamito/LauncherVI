@@ -297,7 +297,7 @@ internal static class LauncherConnectionFile
     }
 
     private static string ReadPath() => LauncherSettingsPaths.ForRead("connection.json",
-        Environment.GetEnvironmentVariable("LAUNCHER_CONNECTION_DIR"), FilePath);
+        Environment.GetEnvironmentVariable("LAUNCHER_CONNECTION_DIR"), FilePath, CanRead);
 
     internal static bool Save(LauncherConnectionSettings settings)
     {
@@ -305,7 +305,7 @@ internal static class LauncherConnectionFile
         try
         {
             string path = LauncherSettingsPaths.ForWrite("connection.json",
-                Environment.GetEnvironmentVariable("LAUNCHER_CONNECTION_DIR"), FilePath);
+                Environment.GetEnvironmentVariable("LAUNCHER_CONNECTION_DIR"), FilePath, CanRead);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             using (var file = new FileStream($"{path}.{Guid.NewGuid():N}.tmp", FileMode.CreateNew))
             {
@@ -326,6 +326,13 @@ internal static class LauncherConnectionFile
                 try { File.Delete(temporary); }
                 catch (Exception error) when (IsFileError(error)) { }
         }
+    }
+
+    private static bool CanRead(string path)
+    {
+        using var file = File.OpenRead(path);
+        return file.Length <= 4096
+            && JsonSerializer.Deserialize<LauncherConnectionSettings>(file, Json)?.Normalize() is not null;
     }
 
     private static string FilePath()
