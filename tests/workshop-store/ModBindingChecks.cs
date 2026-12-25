@@ -94,6 +94,32 @@ internal static class ModBindingChecks
         Require(File.ReadAllText(viseConfig) ==
             "[vise]\ntick_hz = 60\ngame_tick = frame\nlog_level = debug\nenable_luau_watch = false\n", "VISE settings");
 
+        var kerosene = Install("community.kerosene", "kerosene", "plugins/Kerosene.asi");
+        var keroseneConfig = Path.Combine(kerosene.InstalledPath, "plugins/Kerosene/settings.ini");
+        menu = Resolve(kerosene);
+        values = Values(menu);
+        Require(menu.HasBindings && menu.MissingConfig && !File.Exists(keroseneConfig), "kerosene created missing config");
+        var keroseneWrongHash = Install("community.kerosene", "kerosene-bad", "plugins/Kerosene.asi");
+        keroseneWrongHash.Sha256 = new string('0', 64);
+        Require(ModMenu.Resolve([keroseneWrongHash]) == null, "kerosene accepted unreviewed digest");
+        Put(keroseneConfig, "language=en-US\npad_input=1\nmenu_sound_volume=80\nmenu_width=0.250\ncustom_key=keep\n");
+        values = Values(menu);
+        Require(!menu.MissingConfig && values["language"].GetString() == "en-US" &&
+            values["pad_input"].GetBoolean() && values["menu_sound_volume"].GetInt32() == 80, "kerosene first read");
+        values["language"] = JsonSerializer.SerializeToElement("zh-CN");
+        values["pad_input"] = JsonSerializer.SerializeToElement(false);
+        values["menu_sound_volume"] = JsonSerializer.SerializeToElement(65);
+        values["menu_width"] = JsonSerializer.SerializeToElement(0.28);
+        menu.Save(values);
+        var savedKerosene = File.ReadAllText(keroseneConfig);
+        Require(savedKerosene.Contains("language=zh-CN") &&
+            savedKerosene.Contains("pad_input=0") &&
+            savedKerosene.Contains("menu_sound_volume=65") &&
+            savedKerosene.Contains("menu_width=0.28") &&
+            savedKerosene.Contains("experimental=1") &&
+            savedKerosene.Contains("snow2=0") &&
+            savedKerosene.Contains("custom_key=keep"), "kerosene settings: " + savedKerosene);
+
         var honor = Install("community.no-honor", "honor", "scripts/no_honor.luau");
         var store = Path.Combine(honor.InstalledPath, "scripts/.data/no_honor.json");
         menu = Resolve(honor);
