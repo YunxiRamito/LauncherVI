@@ -68,6 +68,24 @@ internal static class RequiredExtraChecks
             && Parse(spec.Replace("https://example.invalid/run.dll", "ftp://example.invalid/run.dll")).InvalidRequiredExtras
             && Parse(spec.Replace("\"id\"", "\"kind\":\"mod\",\"id\"")).InvalidRequiredExtras
             && Parse(spec + "," + spec).InvalidRequiredExtras, "bad or ambiguous mandatory declaration blocks only its version");
+        var optionalSpec = spec.Replace("\"required\":true,", "").Replace("runtime", "optional");
+        var duplicateOptional = Parse(optionalSpec + "," + optionalSpec);
+        check(!duplicateOptional.InvalidRequiredExtras && duplicateOptional.Extras.Count == 0,
+            "duplicate optional IDs are removed instead of sharing one state key");
+        var optional = Parse(optionalSpec).Extras.Single();
+        check(!await RepositoryExtras.FileTargetsValidAsync([(extra, directory)], [(optional, directory)], directory, default),
+            "required and optional file extras cannot claim the same destination");
+        var mixed = await RepositoryExtras.ValidateFileTargetsAsync(
+            [(extra, directory)], [(optional, directory)], directory, default);
+        check(!mixed.Valid && mixed.ExtraId == optional.Id && mixed.RelativePath == "run.dll"
+            && mixed.Failure == RepositoryExtras.RequiredTargetFailure.Manifest,
+            "mixed validation identifies the colliding optional file without exposing its absolute path");
+        check(await RepositoryExtras.FileTargetsValidAsync([(extra, directory)],
+            [(optional, Path.Combine(directory, "other"))], directory, default),
+            "the same file name in distinct destinations is allowed");
+        check(!await RepositoryExtras.FileTargetsValidAsync([(extra, directory)],
+            [(optional, Path.Combine(directory, "RUN.DLL"))], directory, default),
+            "a required file cannot become a selected optional file's parent directory");
         var profile = new Dictionary<string, string>
         {
             [RepositoryExtras.ChosenKey] = "a,b", [RepositoryExtras.UnchosenKey] = "c,d,runtime"
@@ -166,5 +184,15 @@ internal static class RequiredExtraChecks
         }, _ => RequiredExtraChoice.Install) == RequiredExtraResult.Ready && attempts == 2, "retry verifies installed bytes");
         check(await Ensure(new(), Offline, _ => throw new Exception("unexpected prompt")) == RequiredExtraResult.Ready,
             "valid files require no prompt or state record");
+
+        string ordinaryPath = path;
+        var ordinary = Parse(spec.Replace("runtime", "ordinary").Replace("\"required\":true,", "")).Extras.Single();
+        string ordinaryState = RepositoryExtras.InstalledState(ordinary, directory);
+        File.WriteAllBytes(ordinaryPath, contents);
+        check(await RepositoryExtras.IsOptionalInstalledForLaunchAsync(ordinaryState, directory, ordinary, directory, default),
+            "ordinary optional files report ready only after a matching SHA-256 check");
+        File.WriteAllBytes(ordinaryPath, [9, 8, 7]);
+        check(!await RepositoryExtras.IsOptionalInstalledForLaunchAsync(ordinaryState, directory, ordinary, directory, default),
+            "ordinary optional file corruption invalidates a matching saved state");
     }
 }
