@@ -48,13 +48,9 @@ public sealed partial class ModsPane : UserControl
         Loaded += (_, _) => { GameSettingsSession.Changed += ShowSessionMode; ShowSessionMode(); };
         Unloaded += (_, _) => GameSettingsSession.Changed -= ShowSessionMode;
         if (ModMotionEnabled) LauncherButtonMotion.AttachFade(SafeModeNote);
-        if (ModMotionEnabled)
-            WorkshopModsHost.ChildrenTransitions = new TransitionCollection
-            {
-                new EntranceThemeTransition { FromVerticalOffset = 6 },
-                new RepositionThemeTransition(),
-                new AddDeleteThemeTransition(),
-            };
+        // Avoid AddDelete/Reposition/Entrance transitions on the dynamic mod row list:
+        // rapid refreshes or tab switches otherwise leave overlapping toggle ghost rows.
+        WorkshopModsHost.ChildrenTransitions = null;
         _cardBrush = (Brush)Resources["ModsCardBrush"];
         _lineBrush = (Brush)Resources["ModsLineBrush"];
         _textBrush = (Brush)Resources["ModsTextBrush"];
@@ -168,8 +164,13 @@ public sealed partial class ModsPane : UserControl
         }
     }
 
+    private bool _openedOnce;
+
     internal void OnOpened()
     {
+        if (_openedOnce && WorkshopModsHost.Children.Count > 0)
+            return;
+        _openedOnce = true;
         _filter = FilterAll;
         _syncingCombo = true;
         ModSearch.Text = "";

@@ -306,6 +306,7 @@
                                                 <TextBlock x:Name="RememberWindowBoundsDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
                                             </StackPanel>
                                             <ToggleSwitch x:Name="RememberWindowBoundsToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                                          HorizontalAlignment="Right" VerticalAlignment="Center"
                                                           Toggled="RememberWindowBoundsToggle_Toggled" AutomationProperties.AutomationId="RememberWindowBoundsToggle"/>
                                         </Grid>
                                     </StackPanel>
@@ -318,6 +319,7 @@
                                             <TextBlock x:Name="MemoryCleanupDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
                                         </StackPanel>
                                         <ToggleSwitch x:Name="MemoryCleanupToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                                      HorizontalAlignment="Right" VerticalAlignment="Center"
                                                       Toggled="MemoryCleanupToggle_Toggled" AutomationProperties.AutomationId="MemoryCleanupToggle"/>
                                     </Grid>
                                 </Border>
@@ -643,6 +645,15 @@
                                             <local:LauncherComboBox x:Name="PortIntervalComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
                                                       SelectionChanged="PortIntervalComboBox_SelectionChanged" AutomationProperties.AutomationId="PortIntervalComboBox">
                                                 <ComboBoxItem Tag="15"/><ComboBoxItem Tag="60"/><ComboBoxItem Tag="180"/><ComboBoxItem Tag="720"/>
+                                            </local:LauncherComboBox>
+                                        </Grid>
+                                        <Border Height="1" Background="{StaticResource LineBrush}" Opacity="0.45" />
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="PortConcurrencyLabel" FontSize="13" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                            <local:LauncherComboBox x:Name="PortConcurrencyComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                      SelectionChanged="PortConcurrencyComboBox_SelectionChanged" AutomationProperties.AutomationId="PortConcurrencyComboBox">
+                                                <ComboBoxItem Tag="1"/><ComboBoxItem Tag="2"/><ComboBoxItem Tag="3"/><ComboBoxItem Tag="4"/><ComboBoxItem Tag="6"/><ComboBoxItem Tag="8"/>
                                             </local:LauncherComboBox>
                                         </Grid>
                                     </StackPanel>

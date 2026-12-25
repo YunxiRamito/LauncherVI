@@ -13,7 +13,9 @@ public sealed partial class MainWindow
 {
     private LauncherTitleUpdates _titleUpdates = null!;
     private int _pendingPorts, _pendingMods, _pendingPlugins;
-    private bool _titleUpdateBusy;
+    private readonly HashSet<TitleUpdateKind> _activeTitleDialogs = [];
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _activityTimer;
+    private bool _activityDirty;
 
     private void InitializeTitleUpdates()
     {
@@ -23,6 +25,31 @@ public sealed partial class MainWindow
             (Microsoft.UI.Xaml.Media.Brush)Root.Resources["BadgeLabelBrush"],
             _reduceMotion);
         _titleUpdates.Requested += OnTitleUpdateRequested;
+        _titleUpdates.ClearCompletedRequested += () =>
+        {
+            LauncherRuntime.UpdateCoordinator.ClearCompleted();
+            RefreshUpdateActivity();
+        };
+        _titleUpdates.CancelTaskRequested += taskId =>
+        {
+            LauncherRuntime.UpdateCoordinator.Cancel(taskId);
+            RefreshUpdateActivity();
+        };
+        LauncherRuntime.UpdateCoordinator.Changed += OnUpdateCoordinatorChanged;
+        _activityTimer = DispatcherQueue.CreateTimer();
+        _activityTimer.Interval = TimeSpan.FromMilliseconds(250);
+        _activityTimer.IsRepeating = true;
+        _activityTimer.Tick += (_, _) =>
+        {
+            if (_closed) { _activityTimer.Stop(); return; }
+            if (!_activityDirty && !_titleUpdates.IsActivityFlyoutOpen)
+            {
+                var summary = LauncherRuntime.UpdateCoordinator.GetSummary();
+                if (summary.ActiveCount == 0) { _activityTimer.Stop(); return; }
+            }
+            _activityDirty = false;
+            RefreshUpdateActivity();
+        };
         TitleBarContent.SizeChanged += (_, _) => Resize();
         TitleBrand.SizeChanged += (_, _) => Resize();
         TitleUpdateHost.SizeChanged += (_, _) => UpdateTitleHitRegions();
@@ -43,6 +70,31 @@ public sealed partial class MainWindow
             _pendingMods = count;
             RefreshTitleUpdates();
         };
+    }
+
+    private void OnUpdateCoordinatorChanged()
+    {
+        _activityDirty = true;
+        if (_closed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed) return;
+            if (_activityTimer is { IsRunning: false })
+            {
+                RefreshUpdateActivity();
+                _activityTimer.Start();
+            }
+        });
+    }
+
+    private void RefreshUpdateActivity()
+    {
+        if (_closed) return;
+        var coordinator = LauncherRuntime.UpdateCoordinator;
+        var tasks = coordinator.GetSnapshots();
+        var (active, _, avg, speed) = coordinator.GetSummary();
+        _titleUpdates.RefreshActivity(_text, tasks, active, avg, speed);
+        ShowWorkshopProgress();
     }
 
     // SetTitleBar owns the drag area. Only pass the two command groups through to XAML.
@@ -112,9 +164,9 @@ public sealed partial class MainWindow
 
     private async void OnTitleUpdateRequested(TitleUpdateKind kind)
     {
-        if (MainInteractionBlocked || _titleUpdateBusy || _updateDialogOpen || Root.XamlRoot is not { } root)
+        if (MainInteractionBlocked || _activeTitleDialogs.Contains(kind) || _updateDialogOpen || Root.XamlRoot is not { } root)
             return;
-        _titleUpdateBusy = true;
+        _activeTitleDialogs.Add(kind);
         try
         {
             PlayThemeSound("selected");
@@ -159,6 +211,6 @@ public sealed partial class MainWindow
             LauncherLog.Write("updates", $"标题栏更新失败：{error.Message}");
             if (!_closed) ShowLauncherNotice("updates.failure", _text.Get("updates"), _text.Get("updateFailed"));
         }
-        finally { _titleUpdateBusy = false; }
+        finally { _activeTitleDialogs.Remove(kind); }
     }
 }

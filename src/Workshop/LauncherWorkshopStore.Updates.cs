@@ -68,7 +68,8 @@ internal static partial class LauncherWorkshopStore
                 item.PackageSha256 is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit) ||
                 item.SizeBytes > MaxPackageBytes || IsXboxTrigger(item.Id) ||
                 (IsViseRuntime(item.Id) && !IsViseRuntimePackage(item)) ||
-                (item.Id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase) && !IsLeonidaPackage(item)))
+                (item.Id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase) && !IsLeonidaPackage(item)) ||
+                IsModVersionSkipped?.Invoke(item.Id, item.Version) == true)
                 continue;
 
             foreach (var record in records)
@@ -95,38 +96,152 @@ internal static partial class LauncherWorkshopStore
         LauncherWorkshopRegistry.Default().Load().Any(r => update.Matches(r) && IsRecordPresentOnDisk(r));
 
     // Only selected installations are scheduled. A selected dependency runs before its
-    // dependents in the same build, while an unselected installed version stays in place.
+    // dependents in the same build, while independent items and builds run concurrently.
     internal static async Task<IReadOnlyList<(WorkshopModUpdate Update, bool Ok, string Message)>> RunModUpdatesAsync(
         IReadOnlyList<WorkshopModUpdate> selected, string dependencyFailure,
         Func<WorkshopModUpdate, int, Task<(bool Ok, string Message)>> apply, CancellationToken cancellation)
     {
         var results = new List<(WorkshopModUpdate Update, bool Ok, string Message)>();
-        foreach (var group in selected.GroupBy(u => u.Build))
+        var gate = new object();
+        int startedIndex = 0;
+
+        async Task RunBuildGroupAsync(IEnumerable<WorkshopModUpdate> items)
         {
-            var pending = group.DistinctBy(u => u.Item.Id, StringComparer.OrdinalIgnoreCase).ToList();
+            var remaining = items.DistinctBy(u => u.Item.Id, StringComparer.OrdinalIgnoreCase).ToList();
+            var running = new Dictionary<string, Task>(StringComparer.OrdinalIgnoreCase);
+            var completed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            while (pending.Count > 0 && !cancellation.IsCancellationRequested)
+            var finishedSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            while (!cancellation.IsCancellationRequested)
             {
-                var next = pending.FirstOrDefault(u => !u.Item.EffectiveDependencies.Any(id =>
-                    pending.Any(other => other.Item.Id.Equals(id, StringComparison.OrdinalIgnoreCase))));
-                if (next is null)
+                List<WorkshopModUpdate> toLaunch = [];
+                List<WorkshopModUpdate> blockedByFailure = [];
+                bool cycleDetected = false;
+                Task waitFor = finishedSignal.Task;
+
+                lock (gate)
                 {
-                    foreach (var cycle in pending) results.Add((cycle, false, dependencyFailure));
-                    break;
+                    // Drop items whose dependencies already failed.
+                    for (int i = remaining.Count - 1; i >= 0; i--)
+                    {
+                        var candidate = remaining[i];
+                        if (candidate.Item.EffectiveDependencies.Any(failed.Contains))
+                        {
+                            remaining.RemoveAt(i);
+                            blockedByFailure.Add(candidate);
+                        }
+                    }
+
+                    // Launch any item whose selected dependencies have all completed (preserve input order).
+                    for (int i = 0; i < remaining.Count; )
+                    {
+                        var candidate = remaining[i];
+                        bool waiting = candidate.Item.EffectiveDependencies.Any(dep =>
+                            remaining.Any(other => other.Item.Id.Equals(dep, StringComparison.OrdinalIgnoreCase)) ||
+                            running.ContainsKey(dep));
+                        if (!waiting)
+                        {
+                            remaining.RemoveAt(i);
+                            toLaunch.Add(candidate);
+                        }
+                        else i++;
+                    }
+
+                    foreach (var item in blockedByFailure)
+                    {
+                        failed.Add(item.Item.Id);
+                        results.Add((item, false, dependencyFailure));
+                    }
+
+                    if (toLaunch.Count == 0 && running.Count == 0)
+                    {
+                        if (remaining.Count > 0)
+                        {
+                            cycleDetected = true;
+                            foreach (var cycle in remaining)
+                                results.Add((cycle, false, dependencyFailure));
+                            remaining.Clear();
+                        }
+                        break;
+                    }
+
+                    var launched = new List<(WorkshopModUpdate Next, int Index)>(toLaunch.Count);
+                    foreach (var next in toLaunch)
+                    {
+                        int idx = ++startedIndex;
+                        running[next.Item.Id] = Task.CompletedTask;
+                        launched.Add((next, idx));
+                    }
+
+                    waitFor = finishedSignal.Task;
+                    if (cycleDetected) break;
+                    toLaunch.Clear();
+                    foreach (var (next, idx) in launched)
+                        toLaunch.Add(next);
                 }
-                pending.Remove(next);
-                (bool Ok, string Message) result;
+
+                // Start tasks only after releasing the lock so synchronous completions
+                // cannot overwrite finishedSignal before we capture waitFor.
+                int offset = startedIndex - toLaunch.Count;
+                for (int i = 0; i < toLaunch.Count; i++)
+                {
+                    var next = toLaunch[i];
+                    var task = InvokeOneAsync(next, offset + i + 1);
+                    lock (gate)
+                    {
+                        if (running.ContainsKey(next.Item.Id))
+                            running[next.Item.Id] = task;
+                    }
+                }
+                try { await waitFor.ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+            }
+
+            Task[] left;
+            lock (gate) left = [.. running.Values];
+            if (left.Length > 0)
+            {
+                try { await Task.WhenAll(left).ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+            }
+
+            async Task InvokeOneAsync(WorkshopModUpdate next, int idx)
+            {
+                (bool Ok, string Message) outcome;
+                bool cancelled = false;
                 try
                 {
-                    result = next.Item.EffectiveDependencies.Any(failed.Contains)
-                        ? (false, dependencyFailure) : await apply(next, results.Count + 1);
+                    outcome = await apply(next, idx);
                 }
-                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return results; }
-                catch (Exception error) { result = (false, error.Message); }
-                if (!result.Ok) failed.Add(next.Item.Id);
-                results.Add((next, result.Ok, result.Message));
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+                {
+                    cancelled = true;
+                    outcome = (false, string.Empty);
+                }
+                catch (Exception error)
+                {
+                    outcome = (false, error.Message);
+                }
+
+                TaskCompletionSource nextSignal;
+                lock (gate)
+                {
+                    running.Remove(next.Item.Id);
+                    if (!cancelled)
+                    {
+                        if (outcome.Ok) completed.Add(next.Item.Id);
+                        else failed.Add(next.Item.Id);
+                        results.Add((next, outcome.Ok, outcome.Message));
+                    }
+                    nextSignal = finishedSignal;
+                    finishedSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
+                nextSignal.TrySetResult();
             }
         }
+
+        await Task.WhenAll(selected.GroupBy(u => u.Build).Select(RunBuildGroupAsync)).ConfigureAwait(false);
         return results;
     }
 }

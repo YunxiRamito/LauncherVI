@@ -29,11 +29,8 @@ public sealed partial class PluginsPane
         foreach (var element in new UIElement[] { PluginHeader, StatusText, PolicyAlertBanner, PluginListFrame,
                      PermissionsCard, PolicyBody, EmptyText, InstallLabel, OpenFolderLabel })
             LauncherButtonMotion.AttachFade(element);
-        PluginList.ChildrenTransitions = new TransitionCollection
-        {
-            new EntranceThemeTransition { FromVerticalOffset = 6, IsStaggeringEnabled = false },
-            new RepositionThemeTransition(), new AddDeleteThemeTransition(),
-        };
+        // Disable list child transitions to avoid cross-tab ghosting and rebuild stalls.
+        PluginList.ChildrenTransitions = null;
     }
 
     private static bool IsFocusable(Control control)

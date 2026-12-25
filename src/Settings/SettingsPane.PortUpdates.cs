@@ -21,6 +21,7 @@ public sealed partial class SettingsPane
     internal event Action<bool>? PortAutoCheckChanged;
     internal event Action<bool>? PortAutoApplyChanged;
     internal event Action<int>? PortIntervalChanged;
+    internal event Action<int>? PortMaxConcurrencyChanged;
 
     private bool _portUpdateReady;
     private bool _portUpdatesWorking;
@@ -61,6 +62,7 @@ public sealed partial class SettingsPane
         PortAutoCheckToggle.IsOn = settings.AutoCheck;
         PortAutoApplyToggle.IsOn = settings.AutoApply;
         SelectInterval(settings.IntervalMinutes);
+        SelectConcurrency(UpdateSettings.NormalizeMaxConcurrency(settings.MaxConcurrency));
         _portUpdateReady = true;
 
         SetUpdateCheckActivity();
@@ -225,6 +227,26 @@ public sealed partial class SettingsPane
         }
     }
 
+    private void SelectConcurrency(int count)
+    {
+        int normalized = UpdateSettings.NormalizeMaxConcurrency(count);
+        int best = 4;
+        foreach (var item in PortConcurrencyComboBox.Items)
+        {
+            if (item is ComboBoxItem { Tag: string tag } && int.TryParse(tag, out int value) &&
+                (value == normalized || Math.Abs(value - normalized) < Math.Abs(best - normalized)))
+                best = value;
+        }
+        foreach (var item in PortConcurrencyComboBox.Items)
+        {
+            if (item is ComboBoxItem { Tag: string tag } && int.TryParse(tag, out int value) && value == best)
+            {
+                PortConcurrencyComboBox.SelectedItem = item;
+                return;
+            }
+        }
+    }
+
     private static string DescribeCheckedAt(string value)
     {
         if (value.Length == 0)
@@ -242,6 +264,7 @@ public sealed partial class SettingsPane
         PortAutoCheckLabel.Text = _text("portAutoCheck");
         PortAutoApplyLabel.Text = _text("portAutoApply");
         PortIntervalLabel.Text = _text("portCheckInterval");
+        PortConcurrencyLabel.Text = _text("portUpdateConcurrency");
         PortUpdateListLabel.Text = _text("updatesContentTitle");
         PortCheckNowText.Text = _text("portCheckNow");
         PortUpdateAllText.Text = _text("portUpdateAll");
@@ -252,9 +275,17 @@ public sealed partial class SettingsPane
             string minutes = item.Tag as string ?? string.Empty;
             item.Content = string.Format(_text("portIntervalFormat"), minutes);
         }
+        for (int i = 0; i < PortConcurrencyComboBox.Items.Count; i++)
+        {
+            if (PortConcurrencyComboBox.Items[i] is not ComboBoxItem item)
+                continue;
+            string count = item.Tag as string ?? string.Empty;
+            item.Content = string.Format(_text("portConcurrencyFormat"), count);
+        }
         AutomationProperties.SetName(PortAutoCheckToggle, _text("portAutoCheck"));
         AutomationProperties.SetName(PortAutoApplyToggle, _text("portAutoApply"));
         AutomationProperties.SetName(PortIntervalComboBox, _text("portCheckInterval"));
+        AutomationProperties.SetName(PortConcurrencyComboBox, _text("portUpdateConcurrency"));
         AutomationProperties.SetName(PortCheckNowButton, _text("portCheckNow"));
         AutomationProperties.SetName(PortUpdateAllButton, _text("portUpdateAll"));
     }
@@ -279,6 +310,14 @@ public sealed partial class SettingsPane
             !int.TryParse(tag, out int minutes))
             return;
         PortIntervalChanged?.Invoke(minutes);
+    }
+
+    private void PortConcurrencyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (!_portUpdateReady || PortConcurrencyComboBox.SelectedItem is not ComboBoxItem { Tag: string tag } ||
+            !int.TryParse(tag, out int count))
+            return;
+        PortMaxConcurrencyChanged?.Invoke(count);
     }
 
     private void PortCheckNowButton_Click(object sender, RoutedEventArgs args) =>

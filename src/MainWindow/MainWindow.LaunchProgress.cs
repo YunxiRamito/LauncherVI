@@ -39,7 +39,8 @@ public sealed partial class MainWindow
     private void ShowWorkshopProgress()
     {
         if (_closed || _homeTransfer == null) return;
-        bool available = LaunchProgressCard.Visibility != Visibility.Visible;
+        bool titlebarUpdating = Engine.LauncherRuntime.UpdateCoordinator.GetSummary().ActiveCount > 0;
+        bool available = LaunchProgressCard.Visibility != Visibility.Visible && !titlebarUpdating;
         _homeTransfer.Show(available ? _workshopTransfer : null, available && !_reduceMotion,
             _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
     }
