@@ -2807,6 +2807,7 @@ public sealed partial class MainWindow
             var titleDumps = await Task.Run(() => LauncherTitleDumps.Collect(startedUtc, LauncherPaths.DataDir, LauncherPaths.LogDir)).ConfigureAwait(true);
             if (titleDumps is { } dumps)
                 detail += $"\n{dumps.Report}";
+            ScheduleAutoCleanCrashDumps("crash-collect");
             if (evidence is { Error.Length: > 0 } found)
                 detail += $"\n{found.Name}: {found.Error}";
             // 变量名别叫 crash：上面端口日志那一块已经用过这个模式变量名。

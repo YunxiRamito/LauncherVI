@@ -201,6 +201,42 @@
                             <Button x:Name="DownloadsReset" Click="DownloadsReset_Click" AutomationProperties.AutomationId="DownloadsCacheReset" />
                         </local:LauncherRankBadgeWrapPanel>
                     </StackPanel>
+                    <Border Height="1" Background="{StaticResource PaneLineBrush}" />
+                    <Grid x:Name="CrashDumpsRow" ColumnSpacing="12" SizeChanged="SummaryRow_SizeChanged">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="20" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17" Foreground="{StaticResource PaneAccentBrush}" />
+                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="CrashDumpsTitle" Style="{StaticResource PaneLabelStyle}" />
+                            <TextBlock x:Name="CrashDumpsSummary" Style="{StaticResource PaneHintStyle}" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <TextBlock x:Name="CrashDumpsBytes" Style="{StaticResource PaneLabelStyle}" Grid.Column="2" VerticalAlignment="Center" />
+                        <local:LauncherRankBadgeWrapPanel x:Name="CrashDumpsActions" Grid.Column="3" VerticalAlignment="Center">
+                            <Button x:Name="CrashDumpsClear" Click="CrashDumpsConfirm_Click" AutomationProperties.AutomationId="CrashDumpsClearButton" />
+                            <Button x:Name="CrashDumpsManage" Click="Manage_Click" AutomationProperties.AutomationId="CrashDumpsManage" />
+                        </local:LauncherRankBadgeWrapPanel>
+                    </Grid>
+                    <TextBlock x:Name="CrashDumpsStatus" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                    <StackPanel x:Name="CrashDumpsDetails" Spacing="8" Margin="32,0,0,0" Visibility="Collapsed">
+                        <ToggleSwitch x:Name="AutoCleanCrashDumpsToggle" Toggled="AutoCleanCrashDumps_Toggled" AutomationProperties.AutomationId="GameDirectoryAutoCleanCrashDumpsToggle" />
+                        <local:LauncherRankBadgeWrapPanel>
+                            <TextBlock x:Name="CrashDumpsDaysLabel" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" />
+                            <NumberBox x:Name="CrashDumpsDaysBox" Minimum="1" Maximum="365" SmallChange="1" LargeChange="7" Value="14" SpinButtonPlacementMode="Compact" MinWidth="104"
+                                ValueChanged="CrashDumpsDays_ValueChanged" AutomationProperties.AutomationId="GameDirectoryCrashDumpsDaysBox" />
+                            <TextBlock x:Name="CrashDumpsDaysUnit" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="CrashDumpsLimitLabel" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                            <NumberBox x:Name="CrashDumpsLimitBox" Minimum="64" Maximum="10240" SmallChange="64" LargeChange="256" Value="512" SpinButtonPlacementMode="Compact" MinWidth="116"
+                                ValueChanged="CrashDumpsLimit_ValueChanged" AutomationProperties.AutomationId="GameDirectoryCrashDumpsLimitBox" />
+                            <TextBlock Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" Text="MB" />
+                        </local:LauncherRankBadgeWrapPanel>
+                        <TextBlock x:Name="CrashDumpsHint" Style="{StaticResource PaneHintStyle}" />
+                        <local:LauncherRankBadgeWrapPanel>
+                            <Button x:Name="CrashDumpsOpenArchive" Click="CrashDumpsOpenArchive_Click" AutomationProperties.AutomationId="CrashDumpsOpenArchiveButton" />
+                            <Button x:Name="CrashDumpsOpenSystem" Click="CrashDumpsOpenSystem_Click" AutomationProperties.AutomationId="CrashDumpsOpenSystemButton" />
+                        </local:LauncherRankBadgeWrapPanel>
+                    </StackPanel>
                 </StackPanel>
             </Border>
             <TextBlock x:Name="DataSectionTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" Margin="0,6,0,0" />

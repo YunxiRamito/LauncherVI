@@ -156,6 +156,8 @@ public sealed partial class SettingsPane : UserControl
         PrecompileControl.SetCleanupBusy(busy);
     }
 
+    internal void RefreshCrashDumps() => GameDirectoryControl.RefreshCrashDumps();
+
     public SettingsPane()
     {
         InitializeComponent();

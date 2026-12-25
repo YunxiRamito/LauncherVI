@@ -132,6 +132,109 @@ try
     Check(LauncherStorage.Clean(settings, [selected, legacy]) == (2, 17L, 0), "package selection");
     Check(!File.Exists(package) && !File.Exists(extra) && !File.Exists(meta) && File.Exists(keep) && File.Exists(custom),
         "only selected archives");
+
+    // Crash dump cleanup & StorageKind.CrashDump integration
+    string sysDumps = Directory.CreateDirectory(Path.Combine(root, "sys-crashdumps")).FullName;
+    Environment.SetEnvironmentVariable(LauncherCrashDumpCleanup.SystemCrashDumpsEnvVar, sysDumps);
+    var now = new DateTime(2026, 12, 25, 12, 0, 0, DateTimeKind.Utc);
+    string WriteAt(string directory, string name, int size, DateTime utc)
+    {
+        string path = Write(directory, name, size);
+        File.SetLastWriteTimeUtc(path, utc);
+        return path;
+    }
+
+    // 1. Archive folders: valid timestamped vs foreign non-dump file inside archive
+    string archOld = Path.Combine(LauncherPaths.LogDir, "crashes", "20261201-010000");
+    WriteAt(archOld, "12345678-old.dmp", 100, now.AddDays(-20));
+    Directory.SetLastWriteTimeUtc(archOld, now.AddDays(-20));
+    string archFresh = Path.Combine(LauncherPaths.LogDir, "crashes", "20261225-060000");
+    WriteAt(archFresh, "12345678-fresh.dmp", 200, now.AddHours(-6));
+    Directory.SetLastWriteTimeUtc(archFresh, now.AddHours(-6));
+    string archForeign = Path.Combine(LauncherPaths.LogDir, "crashes", "20261202-010000");
+    WriteAt(archForeign, "notes.txt", 50, now.AddDays(-18));
+    Directory.SetLastWriteTimeUtc(archForeign, now.AddDays(-18));
+
+    // 2. Title temp dumps (legacy + direct layout) while preserving crashes.log & non-dumps
+    string legacyTemp = Path.Combine(LauncherPaths.DataDir, "data", "12345678", "temp");
+    string tempOld = WriteAt(legacyTemp, "stale.dmp", 120, now.AddDays(-16));
+    string tempRecent = WriteAt(legacyTemp, "recent.crash.log", 80, now.AddHours(-2));
+    string tempKeepOther = WriteAt(legacyTemp, "state.dat", 40, now.AddDays(-30));
+    string directTitle = Path.Combine(LauncherPaths.DataDir, "abcdef01");
+    string directCrashesLog = WriteAt(directTitle, "crashes.log", 64, now.AddDays(-30));
+    string directTempOld = WriteAt(Path.Combine(directTitle, "temp"), "direct.dmp", 90, now.AddDays(-10));
+
+    // 3. System CrashDumps: strict allowlist, current PID guard, active-write (<5m) guard
+    string sysExpired = WriteAt(sysDumps, "LauncherVI.exe.1001.dmp", 300, now.AddDays(-20));
+    string sysPortOk = WriteAt(sysDumps, "darner.exe.2002.dmp", 250, now.AddDays(-3));
+    string sysCustomPort = WriteAt(sysDumps, "sample.exe.3003.dmp", 150, now.AddDays(-2));
+    string sysOwnPid = WriteAt(sysDumps, "LauncherVI.exe.9999.dmp", 180, now.AddDays(-3));
+    string sysActiveWrite = WriteAt(sysDumps, "LauncherVI.exe.4004.dmp", 160, now.AddMinutes(-2));
+    string sysUnrelated = WriteAt(sysDumps, "notepad.exe.5005.dmp", 400, now.AddDays(-30));
+    string sysWrongPattern = WriteAt(sysDumps, "LauncherVI.exe.dmp", 400, now.AddDays(-30));
+
+    var scannedDumps = LauncherCrashDumpCleanup.Scan(
+        LauncherPaths.DataDir, LauncherPaths.LogDir, sysDumps,
+        extraPortExeNames: ["sample.exe", "notepad.exe"], nowUtc: now, currentPid: 9999);
+    Check(scannedDumps.Any(d => d.Path == archOld && d.Source == CrashDumpSource.Archive && d.CanClean && !d.ProtectedFresh), "archive old");
+    Check(scannedDumps.Any(d => d.Path == archFresh && d.ProtectedFresh && d.CanClean), "archive 24h shield");
+    Check(scannedDumps.All(d => d.Path != archForeign), "archive foreign file skipped");
+    Check(scannedDumps.Any(d => d.Path == tempOld && d.Source == CrashDumpSource.TitleTemp), "legacy temp dump");
+    Check(scannedDumps.Any(d => d.Path == directTempOld && d.Source == CrashDumpSource.TitleTemp), "direct temp dump");
+    Check(scannedDumps.All(d => d.Path != tempKeepOther && d.Path != directCrashesLog), "preserve non-dump and crashes.log");
+    Check(scannedDumps.Any(d => d.Path == sysExpired && d.CanClean), "system launcher dump");
+    Check(scannedDumps.Any(d => d.Path == sysPortOk && d.CanClean), "system known port dump");
+    Check(scannedDumps.Any(d => d.Path == sysCustomPort && d.CanClean), "system registered port dump");
+    Check(scannedDumps.Any(d => d.Path == sysOwnPid && !d.CanClean), "system own pid blocked");
+    Check(scannedDumps.Any(d => d.Path == sysActiveWrite && !d.CanClean), "active write blocked");
+    Check(scannedDumps.All(d => d.Path != sysUnrelated && d.Path != sysWrongPattern), "unrelated and invalid system dumps ignored");
+
+    // 4. Auto-prune respects 24h shield, age cutoff, skipTitleTemp, and never touches unrelated files
+    var pruneSkippedTemp = LauncherCrashDumpCleanup.PruneAuto(
+        LauncherPaths.DataDir, LauncherPaths.LogDir, sysDumps,
+        extraPortExeNames: ["sample.exe"], retentionDays: 14, maxTotalMb: 512,
+        skipTitleTemp: true, nowUtc: now, currentPid: 9999);
+    Check(pruneSkippedTemp.Deleted == 2 && !Directory.Exists(archOld) && !File.Exists(sysExpired), "prune expired archive and system");
+    Check(File.Exists(tempOld), "skipTitleTemp kept temp dump while game active");
+    Check(Directory.Exists(archFresh) && File.Exists(tempRecent) && File.Exists(sysPortOk) &&
+        File.Exists(sysCustomPort) && File.Exists(sysOwnPid) && File.Exists(sysActiveWrite) &&
+        File.Exists(sysUnrelated) && File.Exists(directCrashesLog) && File.Exists(tempKeepOther) && Directory.Exists(archForeign),
+        "protected and unrelated files untouched");
+
+    // 5. Auto-prune with skipTitleTemp=false removes expired tempOld, and per-source cap removes excess system dumps
+    string sysExtra1 = WriteAt(sysDumps, "LauncherVI.exe.6001.dmp", 100, now.AddDays(-6));
+    string sysExtra2 = WriteAt(sysDumps, "LauncherVI.exe.6002.dmp", 100, now.AddDays(-5));
+    string sysExtra3 = WriteAt(sysDumps, "LauncherVI.exe.6003.dmp", 100, now.AddDays(-4));
+    var pruneCaps = LauncherCrashDumpCleanup.PruneAuto(
+        LauncherPaths.DataDir, LauncherPaths.LogDir, sysDumps,
+        extraPortExeNames: ["sample.exe"], retentionDays: 14, maxTotalMb: 512,
+        skipTitleTemp: false, nowUtc: now, currentPid: 9999);
+    Check(!File.Exists(tempOld) && !File.Exists(sysExtra1) && !File.Exists(sysExtra2) && !File.Exists(sysExtra3),
+        "expired temp and excess system dumps pruned");
+    Check(File.Exists(sysActiveWrite) && File.Exists(sysCustomPort) && File.Exists(sysOwnPid),
+        "newest system dumps kept under cap");
+
+    // 6. LauncherStorage.Scan + Clean TOCTOU protection for StorageKind.CrashDump
+    var storageDumps = LauncherStorage.Scan(settings).Where(e => e.Kind == StorageKind.CrashDump).ToArray();
+    var targetDump = storageDumps.Single(e => e.Path == directTempOld);
+    File.WriteAllBytes(directTempOld, new byte[91]);
+    File.SetLastWriteTimeUtc(directTempOld, DateTime.UtcNow.AddDays(-10));
+    Check(LauncherStorage.Clean(settings, [targetDump]).Count == 0 && File.Exists(directTempOld), "dump TOCTOU size guard");
+    targetDump = LauncherStorage.Scan(settings).Single(e => e.Path == directTempOld);
+    var storageClean = LauncherStorage.Clean(settings, [targetDump]);
+    Check(storageClean == (1, 91L, 0) && !File.Exists(directTempOld), "storage clean crash dump");
+
+    // 7. Size budget keeps at least 1 newest surviving dump within retention window
+    string bigRoot = Directory.CreateDirectory(Path.Combine(root, "budget-test")).FullName;
+    string bigSys = Directory.CreateDirectory(Path.Combine(bigRoot, "sys")).FullName;
+    string bigOld = WriteAt(bigSys, "LauncherVI.exe.7001.dmp", 40 * 1024 * 1024, now.AddDays(-5));
+    string bigNew = WriteAt(bigSys, "LauncherVI.exe.7002.dmp", 40 * 1024 * 1024, now.AddDays(-2));
+    var budgetPrune = LauncherCrashDumpCleanup.PruneAuto(
+        bigRoot, Path.Combine(bigRoot, "logs"), bigSys,
+        retentionDays: 14, maxTotalMb: 64, nowUtc: now, currentPid: 9999);
+    Check(budgetPrune.Deleted == 1 && !File.Exists(bigOld) && File.Exists(bigNew), "size budget evicts oldest and keeps newest");
+
+    Environment.SetEnvironmentVariable(LauncherCrashDumpCleanup.SystemCrashDumpsEnvVar, null);
     Console.WriteLine($"Storage checks passed: {checks}");
 }
 finally

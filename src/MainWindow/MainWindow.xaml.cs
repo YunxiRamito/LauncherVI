@@ -223,6 +223,7 @@ public sealed partial class MainWindow : Window
             ApplySettingsRail();
             RefreshRepositoryList();
             ScheduleAutoPruneShaders("settings");
+            ScheduleAutoCleanCrashDumps("settings");
         };
         // 运行日志二级界面关闭后恢复主界面交互与左侧快捷栏，与设置面板同一套语义。
         void OnOverlayDismissed(object? sender, EventArgs args)
@@ -684,6 +685,7 @@ public sealed partial class MainWindow : Window
             _ = StartupStepAsync("dashboard-cards", RefreshDashboardCardsAsync());
             _ = StartupStepAsync("home", CompleteHomeStartupAsync());
             ScheduleAutoPruneShaders("startup");
+            ScheduleAutoCleanCrashDumps("startup");
             RunUiProbe();
         });
     }

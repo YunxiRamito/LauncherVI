@@ -25,11 +25,24 @@ public sealed partial class GameDirectoryPane
     {
         StorageKind.Repository => "diskVersions",
         StorageKind.Shader => "gameDirShaderTitle",
+        StorageKind.CrashDump => "gameDirCrashDumpsTitle",
         _ => "gameDirDownloadsTitle",
     });
 
     private string StorageDetail(StorageEntry item)
     {
+        if (item.Kind == StorageKind.CrashDump)
+        {
+            string source = _loc(item.DumpSource switch
+            {
+                CrashDumpSource.Archive => "diskDumpArchive",
+                CrashDumpSource.TitleTemp => "diskDumpTitleTemp",
+                _ => "diskDumpSystem",
+            });
+            if (!item.CanClean) return $"{source} · {_loc("diskDumpBusy")}";
+            if (item.IsFreshDump) return $"{source} · {_loc("diskDumpFresh")}";
+            return source;
+        }
         if (item.IsCurrent) return _loc("diskActive");
         if (item.IsLatest) return _loc("diskRecent");
         if (!item.CanClean) return _loc("diskProtected");
@@ -102,7 +115,7 @@ public sealed partial class GameDirectoryPane
 
     private async void StorageAnalysis_Click(object sender, RoutedEventArgs args)
     {
-        if (_analyzing || _cacheClearing || _managingDownloads || XamlRoot is not { } root) return;
+        if (_analyzing || _cacheClearing || _managingDownloads || _managingCrashDumps || XamlRoot is not { } root) return;
         var oldContent = StorageAnalysisButton.Content;
         _analyzing = true;
         StorageAnalysisButton.IsEnabled = false;
@@ -186,6 +199,7 @@ public sealed partial class GameDirectoryPane
                     {
                         StorageKind.Repository => "diskRepoWarning",
                         StorageKind.Shader => "diskShaderWarning",
+                        StorageKind.CrashDump => "diskCrashDumpWarning",
                         _ => "diskPackageWarning",
                     };
                     review.Children.Add(StorageText(_loc(warning), theme));
@@ -212,7 +226,7 @@ public sealed partial class GameDirectoryPane
             using (var lease = LauncherRuntime.PortOperation.TryEnter())
             {
                 busy = lease == null || StorageInUse?.Invoke() != false || _cacheClearing || _managingDownloads ||
-                    settings != LauncherRuntime.Settings;
+                    _managingCrashDumps || settings != LauncherRuntime.Settings;
                 if (!busy)
                 {
                     IsEnabled = false;
@@ -245,7 +259,7 @@ public sealed partial class GameDirectoryPane
             _analyzing = false;
             IsEnabled = true;
             StorageAnalysisButton.Content = oldContent;
-            StorageAnalysisButton.IsEnabled = !_cacheClearing && !_managingDownloads;
+            StorageAnalysisButton.IsEnabled = !_cacheClearing && !_managingDownloads && !_managingCrashDumps;
         }
     }
 }
