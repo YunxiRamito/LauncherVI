@@ -119,6 +119,9 @@ public sealed partial class SettingsPane
             dialog.Opened += (_, _) =>
             {
                 panel.UpdateLayout();
+                // The recycled SelectorBar can retain its previous ItemsView selection while
+                // detached. Reapply it once after attachment, without reloading the gallery.
+                if (background) SyncBackgroundSourceSelection(_backgroundSource, reattached: true);
                 if (tileKey is not null)
                     target = _launcherWallpaperTiles.FirstOrDefault(t => (t.Material?.ToString() ?? "City") == tileKey)?.Button;
                 if (target is Control { IsEnabled: true, IsTabStop: true } field && IsAppearanceStop(field) &&
@@ -198,15 +201,12 @@ public sealed partial class SettingsPane
         if (source != _backgroundSource) ShowBackgroundSource(source);
     }
 
-    // Browsing a source never changes the active wallpaper or removes an import.
-    private void ShowBackgroundSource(BackgroundSource source)
+    private void SyncBackgroundSourceSelection(BackgroundSource source, bool reattached = false)
     {
-        if (_backgroundSource != source) WallpaperImportGeneration++;
-        _backgroundSource = source;
-        ActiveWallpaperRow.IsExpanded = source == BackgroundSource.Custom;
         _syncingSources = true;
         try
         {
+            if (reattached) BackgroundSources.SelectedItem = null;
             BackgroundSources.SelectedItem = source switch
             {
                 BackgroundSource.Engine => EngineSource,
@@ -216,6 +216,15 @@ public sealed partial class SettingsPane
             CompactBackgroundSources.SelectedIndex = (int)source;
         }
         finally { _syncingSources = false; }
+    }
+
+    // Browsing a source never changes the active wallpaper or removes an import.
+    private void ShowBackgroundSource(BackgroundSource source)
+    {
+        if (_backgroundSource != source) WallpaperImportGeneration++;
+        _backgroundSource = source;
+        ActiveWallpaperRow.IsExpanded = source == BackgroundSource.Custom;
+        SyncBackgroundSourceSelection(source);
         SetWallpaperStatus(string.Empty);
         RefreshWallpaperGalleryVisibility();
         if (!_reduceMotion)
