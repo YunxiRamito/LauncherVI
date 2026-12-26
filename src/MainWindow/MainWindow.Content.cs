@@ -62,15 +62,6 @@ public sealed partial class MainWindow
         string paramsLabel = _text.Get("homePortParams");
         AutomationProperties.SetName(ParamsButton, paramsLabel);
         ToolTipService.SetToolTip(ParamsButton, paramsLabel);
-        // The process integrity level is stable for this session. Unknown is not a warning.
-        if (Engine.LauncherIntegrity.IsLow)
-        {
-            InstallWarningText.Text = _text.Get("launchStatusLowIntegrity");
-            string label = $"{InstallWarningText.Text} · {_text.Get("homeMoveGuide")}";
-            AutomationProperties.SetName(InstallWarningButton, label);
-            ToolTipService.SetToolTip(InstallWarningButton, label);
-            InstallWarningButton.Visibility = Visibility.Visible;
-        }
         string consoleLabel = _text.Get("consoleHeading");
         AutomationProperties.SetName(ConsoleButton, consoleLabel);
         ToolTipService.SetToolTip(ConsoleButton, consoleLabel);

@@ -212,7 +212,11 @@ public sealed partial class SettingsPane
     private void OpenSettingResult(SettingSearchResult result)
     {
         NavSearchBox.Text = string.Empty;
-        OpenCategoryPage(result.Category, focusDetail: result.Reveal is null, fromSearch: true);
+        OpenCategoryPage(result.Category, focusDetail: result.Reveal is null, search: result);
+    }
+
+    private void QueueSettingReveal(SettingSearchResult result)
+    {
         if (result.Reveal is null) return;
         int generation = _pageTransitionGeneration;
         DispatcherQueue.TryEnqueue(() =>

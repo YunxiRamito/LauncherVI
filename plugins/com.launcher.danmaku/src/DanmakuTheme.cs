@@ -213,7 +213,7 @@ internal sealed class DanmakuTheme : IDisposable
             baseSurface = surface;
             border = line;
             hoverBorder = hostAccent;
-            stripe = isDefault ? null : hostAccent;
+            stripe = isDefault || history ? null : hostAccent;
             nameInk = text;
             bodyInk = text;
             quoteBorder = hostAccent;

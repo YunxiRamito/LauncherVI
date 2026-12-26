@@ -7,7 +7,6 @@
     mc:Ignorable="d" Visibility="Collapsed" IsTabStop="True"
     PreviewKeyDown="Pane_PreviewKeyDown" PreviewKeyUp="Pane_PreviewKeyUp" SizeChanged="Pane_SizeChanged">
     <UserControl.Resources>
-        <SolidColorBrush x:Key="CategoryButtonBrush" Color="Transparent" />
         <SolidColorBrush x:Key="CategoryHoverBrush" Color="#24FF5C9D" />
         <SolidColorBrush x:Key="CategoryPressedBrush" Color="#38FF5C9D" />
         <SolidColorBrush x:Key="SelectedCategoryBrush" Color="#1AFF7AA3" />
@@ -38,7 +37,7 @@
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Padding" Value="11,0" />
-            <Setter Property="Background" Value="{StaticResource CategoryButtonBrush}" />
+            <Setter Property="Background" Value="{StaticResource TransparentBrush}" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Foreground" Value="{StaticResource CategoryTextBrush}" />
             <Setter Property="FontSize" Value="14" />
@@ -106,7 +105,7 @@
         <Style x:Key="AppearanceCardStyle" TargetType="Border">
             <Setter Property="Padding" Value="18,14" />
             <Setter Property="MinHeight" Value="60" />
-            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Background" Value="{StaticResource TransparentBrush}" />
             <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
             <Setter Property="BorderThickness" Value="0,0,0,1" />
             <Setter Property="CornerRadius" Value="0" />
@@ -146,8 +145,8 @@
         <Grid x:Name="DrawerHost" Canvas.ZIndex="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
             <Grid.RenderTransform><TranslateTransform x:Name="DrawerTranslation" X="-264" /></Grid.RenderTransform>
 
-        <!-- Layer 1: Stage 2 GTA 6 frosted sub-page gliding out from behind the left parent drawer
-             and filling the full remaining width cleanly (no back button inside Stage 2). -->
+        <!-- The reading surface stays still while the navigation and detail content zoom together. -->
+        <Grid x:Name="SettingsPages">
         <Grid x:Name="DetailHost" Canvas.ZIndex="1" Margin="264,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Stretch"
               Visibility="Collapsed" SizeChanged="DetailHost_SizeChanged">
             <Grid.Clip><RectangleGeometry x:Name="DetailPaneClip" /></Grid.Clip>
@@ -156,7 +155,6 @@
                 <Border.Background>
                     <AcrylicBrush x:Name="DetailPaneAcrylic" TintColor="#FF16121A" TintOpacity="0.88" TintLuminosityOpacity="0.92" FallbackColor="#F216121A" />
                 </Border.Background>
-                <Border.RenderTransform><TranslateTransform x:Name="PageTranslation" /></Border.RenderTransform>
                 <Grid>
                     <Grid x:Name="ContentArea" Margin="32,30,72,30" MinWidth="0" HorizontalAlignment="Stretch">
                         <Grid.Resources>
@@ -270,7 +268,7 @@
                                         <StackPanel Spacing="4" VerticalAlignment="Center">
                                             <TextBlock x:Name="TrayCloseLabel" Style="{StaticResource AppearanceLabelStyle}" />
                                         </StackPanel>
-                                        <local:LauncherComboBox x:Name="TrayCloseComboBox" Grid.Column="1" MinWidth="168"
+                                        <local:LauncherComboBox x:Name="TrayCloseComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
                                                   SelectionChanged="TrayCloseSelection_Changed"
                                                   AutomationProperties.AutomationId="TrayCloseComboBox">
                                             <ComboBoxItem x:Name="TrayCloseOptionAsk" Tag="ask" />
@@ -322,6 +320,7 @@
                                 <Border x:Name="OneClickLaunchCard" Style="{StaticResource AppearanceCardStyle}">
                                     <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                         <StackPanel Spacing="3" VerticalAlignment="Center">
                                             <TextBlock x:Name="OneClickLaunchLabel" Style="{StaticResource AppearanceLabelStyle}" TextWrapping="Wrap"/>
                                             <TextBlock x:Name="OneClickLaunchDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
@@ -1478,12 +1477,15 @@
                             </Button>
                             </StackPanel>
                             <Grid x:Name="OverviewTiles" Grid.RowSpan="3" Grid.ColumnSpan="3" Visibility="Collapsed"
-                                  MaxWidth="1000" ColumnSpacing="12" RowSpacing="6" />
+                                  ColumnSpacing="12" />
                         </Grid>
                     </ScrollViewer>
                 </Grid>
             </Grid>
         </Border>
+        </Grid>
+        <Grid x:Name="PreviousSettingsPage" IsHitTestVisible="False" Visibility="Collapsed"
+              AutomationProperties.AccessibilityView="Raw" />
         </Grid>
     </Grid>
 </UserControl>

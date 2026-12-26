@@ -16,6 +16,7 @@ public sealed partial class MainWindow
     private readonly HashSet<TitleUpdateKind> _activeTitleDialogs = [];
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _activityTimer;
     private bool _activityDirty;
+    private bool _titleRefreshQueued;
 
     private void ApplyTitleUpdatesAppearance() =>
         _titleUpdates?.ApplyAppearance(_shellPalette, _highContrast,
@@ -58,6 +59,23 @@ public sealed partial class MainWindow
         TitleBrand.SizeChanged += (_, _) => Resize();
         TitleUpdateHost.SizeChanged += (_, _) => UpdateTitleHitRegions();
         TitleBarRight.SizeChanged += (_, _) => UpdateTitleHitRegions();
+        // Restoring can move the tools without changing their size. The inset callback
+        // runs before Arrange, so read the new positions after that layout pass.
+        CaptionInset.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.ColumnDefinition.WidthProperty,
+            (_, _) =>
+            {
+                TitleBar.LayoutUpdated -= TitleBar_AfterInsetChange;
+                TitleBar.LayoutUpdated += TitleBar_AfterInsetChange;
+            });
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated)
+                QueueTitleRefresh();
+        };
+        VisibilityChanged += (_, args) =>
+        {
+            if (args.Visible) QueueTitleRefresh();
+        };
         // Leave a drag target between the last update and the window commands.
         void Resize()
         {
@@ -106,20 +124,44 @@ public sealed partial class MainWindow
         ShowWorkshopProgress();
     }
 
+    private void TitleBar_AfterInsetChange(object? sender, object args)
+    {
+        TitleBar.LayoutUpdated -= TitleBar_AfterInsetChange;
+        UpdateTitleHitRegions();
+    }
+
+    private void QueueTitleRefresh()
+    {
+        if (_closed || _titleRefreshQueued) return;
+        _titleRefreshQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _titleRefreshQueued = false;
+            if (!_closed && _customTitleBarRegistered && !IsWindowMinimized())
+                UpdateCaptionInset();
+        });
+    }
+
     // SetTitleBar owns the drag area. Pass the page links and both command groups through to XAML.
     private void UpdateTitleHitRegions()
     {
-        if (_closed || !_customTitleBarRegistered || TitleBar.XamlRoot is not { } root) return;
+        if (_closed || !_customTitleBarRegistered || TitleBar.XamlRoot is not { } root || IsWindowMinimized()) return;
         try
         {
             double scale = root.RasterizationScale;
+            // Never let a stale XAML position mask native caption buttons during restore.
+            int inset = AppWindow.TitleBar.RightInset;
+            int limit = AppWindow.ClientSize.Width - inset;
+            if (inset <= 0 || limit <= 0) return;
             var regions = new List<RectInt32>(3);
             foreach (var group in new FrameworkElement[] { TitleUpdateHost, TitleBarRight, ShellNav })
             {
                 if (group.ActualWidth <= 0 || group.ActualHeight <= 0) continue;
                 var pos = group.TransformToVisual(Root).TransformPoint(new(0, 0));
-                regions.Add(new RectInt32((int)Math.Floor(pos.X * scale), (int)Math.Floor(pos.Y * scale),
-                    (int)Math.Ceiling(group.ActualWidth * scale), (int)Math.Ceiling(group.ActualHeight * scale)));
+                int left = Math.Max(0, (int)Math.Floor(pos.X * scale));
+                int right = Math.Min(limit, (int)Math.Ceiling((pos.X + group.ActualWidth) * scale));
+                if (right <= left) continue;
+                regions.Add(new RectInt32(left, (int)Math.Floor(pos.Y * scale),
+                    right - left, (int)Math.Ceiling(group.ActualHeight * scale)));
             }
             InputNonClientPointerSource.GetForWindowId(AppWindow.Id)
                 .SetRegionRects(NonClientRegionKind.Passthrough, regions.ToArray());

@@ -15,6 +15,51 @@ void Assert(bool condition, string message)
     passed++;
 }
 
+if (args is [] or ["--history"])
+{
+    var first = new DanmakuMessage("a", "one", "Alice", "sky", false)
+        { Uid = 42, Member = true, RankTags = ["creator"], CreatedAt = "2026-12-26T08:52:00Z" };
+    var second = first with { Id = "b", Text = "two", CreatedAt = "2026-12-26T16:53:00+08:00", ReplyTo = "a", Likes = 2 };
+    var third = second with { Id = "c", Uid = 43, CreatedAt = "2026-12-26T08:53:01Z" };
+    DanmakuMessage[] cache = [third, second, first];
+    var rows = DanmakuHistoryRow.FromCache(cache).ToArray();
+    Assert(rows.Select(x => x.Message.Id).SequenceEqual(["a", "b", "c"]) && cache[0] == third,
+        "display oldest first without changing the shared live archive");
+    Assert(rows.Select(x => x.Continuation).SequenceEqual([false, true, false]) &&
+        rows[1].Message is { ReplyTo: "a", Likes: 2 }, "distinct messages share only their author header");
+    Assert(!DanmakuHistoryRow.FromCache([third, second]).First().Continuation, "restore header when the oldest row expires");
+    Assert(!DanmakuHistoryRow.FromCache([second, third, first]).Last().Continuation, "another sender interrupts a group");
+    Assert(!first.ContinuesHistoryOf(second), "out-of-order timestamps");
+    Assert(!DanmakuHistoryRow.FromCache([]).Any(), "empty cache");
+    foreach (var other in new[] {
+        second with { CreatedAt = "2026-12-26T08:53:01Z" }, second with { CreatedAt = "" },
+        second with { Color = "rose" }, second with { RankTags = [] }, second with { Nickname = "Bob" },
+        second with { GroupTag = 3 }, second with { Kind = "moderation" }, second with { Kind = "ai" },
+        second with { IsGuest = true }, second with { Anonymous = true }, second with { Uid = 0 } })
+        Assert(!other.ContinuesHistoryOf(first), "do not hide a changed or unknown identity");
+    var guest = first with { Uid = -1, Member = false, IsGuest = true };
+    Assert(!guest.ContinuesHistoryOf(guest), "two unnamed guests never share a header");
+    const string avatar = "0123456789abcdef0123456789abcdef";
+    var publicFirst = first with { Uid = -1, Avatar = avatar };
+    var publicNext = second with { Uid = -1, Avatar = avatar };
+    Assert(publicNext.ContinuesHistoryOf(publicFirst), "public member messages without uid");
+    Assert(!(publicNext with { Avatar = new string('a', 32) }).ContinuesHistoryOf(publicFirst) &&
+        !(publicNext with { Avatar = "" }).ContinuesHistoryOf(publicFirst with { Avatar = "" }),
+        "nickname alone is insufficient");
+    var known = new HashSet<string> { first.Id };
+    Assert(DanmakuHistoryRow.WithArrivals(cache, known, [first]).SequenceEqual(cache), "preserve live messages during reload");
+    Assert(DanmakuHistoryRow.WithArrivals(cache, known, [second, first]).SequenceEqual(cache), "no duplicate live messages");
+    Assert(DanmakuHistoryRow.WithArrivals(cache, known, [second], partial: true).SequenceEqual(cache),
+        "a partial archive does not replace older cached rows or move them below recent arrivals");
+    Assert(DanmakuHistoryRow.AtBottom(0, 0) && DanmakuHistoryRow.AtBottom(300, 299.5) &&
+        !DanmakuHistoryRow.AtBottom(300, 270), "only follow incoming messages when already at the bottom");
+    if (args.Length != 0)
+    {
+        Console.WriteLine($"PASS: {passed} history checks");
+        return;
+    }
+}
+
 if (args is [] or ["--rank-styles"])
 {
     DanmakuMessage ParseRank(string json)

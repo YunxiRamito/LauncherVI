@@ -861,9 +861,10 @@ public sealed partial class MainWindow
         return _text.Get("launchStatusWarmPending");
     }
 
-    private async void InstallWarningButton_Click(object sender, RoutedEventArgs args)
+    private async void MoveGuideButton_Click(object sender, RoutedEventArgs args)
     {
         if (_closed || Root.XamlRoot is not { } root) return;
+        OnlineStatusFlyout.Hide();
         var theme = LauncherDialogTheme.FromPalette(GetShellPalette(),
             _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
         string userFolder = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);

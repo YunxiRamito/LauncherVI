@@ -17,12 +17,8 @@ namespace LauncherVI;
 /// 那是画布插件的地盘；弹幕、录制指示这类东西要盖在整窗上，又不能把画布挤掉，所以走这里。
 /// 浮层可以同时挂多个，不参与主页布局，尺寸跟着窗口走。
 ///
-/// 层级：<c>PluginOverlayHost</c> 在 <c>Canvas.ZIndex="25"</c>，高于主题播放层（20）——
-/// 后者是一整块盖满窗口的 WebView2 画面，浮层低于它就会被主题视频吞掉。设置 / 控制台 /
-/// 仓库选择器这几个面板在自己的 <c>ScaledContent</c> 里（本地 z 7–9），全局 z 比浮层低，
-/// 所以「浮层在面板之下」不靠 z 序实现，而是面板一露头就把浮层压下去（见
-/// <see cref="ApplyOverlayVisibility"/>）：用户打开设置时必须能看清设置，弹幕不该压在
-/// 上面。
+/// 浮层与缩放视口共用 PageMotionHost，按原生尺寸跟随首页切换，位于主题播放层下方。
+/// 设置、控制台等面板打开时由 <see cref="ApplyOverlayVisibility"/> 隐藏浮层。
 ///
 /// 事件全部收敛到 UI 线程；任何一个插件抛错都只影响它自己那一条挂载。
 /// </summary>
@@ -272,7 +268,7 @@ public sealed partial class MainWindow
             mount.Element.Width = width;
             mount.Element.Height = height;
             mount.Context.UpdateGeometry(width, height, scale, anchorRect);
-            if (mount.Plugin.IsDanmakuWidget)
+            if (mount.Plugin.IsDanmakuWidget && !OnLaunchPage && HomeProfile.Visibility == Visibility.Visible)
                 mount.Context.UpdateWidgetLayout(true, null, ComputeDanmakuBounds(anchorRect, 1, besideAccount: true));
         }
     }

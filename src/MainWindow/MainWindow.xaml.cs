@@ -573,52 +573,49 @@ public sealed partial class MainWindow : Window
         double progress = (avatar - 34) / 12;
         GreetingAvatar.Width = GreetingAvatar.Height = avatar;
         bool small = width < 820 || height < 420;
-        double actionHeight = small ? 48 : 52;
+        double actionHeight = small ? 54 : 60;
         HomeProfile.MinHeight = Math.Max(actionHeight, (toggleHeight + 6) / uiScale);
-        GreetingAvatarButton.MinHeight = actionHeight - 4;
+        GreetingAvatarButton.MinHeight = small ? 44 : 48;
         ProfileContents.ColumnSpacing = 7 + Math.Round(3 * progress);
         ProfileWords.Spacing = 1 + Math.Round(2 * progress);
         NicknameText.FontSize = GreetingSignedOutText.FontSize = 14 + 2 * progress;
         GreetingPresenceText.FontSize = 11.5 + progress;
-        double status = OnlineStatusButton.Visibility == Visibility.Visible
-            ? OnlineStatusButton.Width + OnlineStatusButton.Margin.Left : 0;
         double budget = Math.Max(0, space - BottomDock.ColumnSpacing - inset - 4);
         bool showAi = AiAssistantButton.Visibility == Visibility.Visible;
         double minPanel = showAi ? 246 : 208;
         double desiredProfile = _greetingProfileHasIdentity ? 220 : 192;
-        double profile = Math.Clamp(budget - minPanel, avatar + 27 + status, desiredProfile + status);
+        double profile = Math.Clamp(budget - minPanel, avatar + 27, desiredProfile);
         // Keep two fixed control sizes. A wide monitor should not enlarge the
         // launch command, and an optional AI button needs its own column.
         double preferred = (small ? 248 : 304) + (showAi ? 48 : 0);
         double panel = Math.Min(preferred, Math.Max(0, budget - profile));
         ControlPanel.Width = ControlPanel.MaxWidth = Math.Floor(panel);
         double divider = danmaku ? 7 : 0;
-        double contentWidth = Math.Min(GreetingAvatarButton.MaxWidth + status + divider, budget - ControlPanel.Width);
+        double contentWidth = Math.Min(GreetingAvatarButton.MaxWidth + divider, budget - ControlPanel.Width);
         HomeProfile.MaxWidth = contentWidth + inset + 4;
         GreetingProfileRow.MaxWidth = contentWidth;
-        double words = Math.Max(0, contentWidth - status - divider - avatar - ProfileContents.ColumnSpacing - 15);
+        double words = Math.Max(0, contentWidth - divider - avatar - ProfileContents.ColumnSpacing - 15);
         ProfileWords.MaxWidth = words;
         ProfileWords.Visibility = words >= 46 ? Visibility.Visible : Visibility.Collapsed;
         FitGreetingBadge();
         ControlPanel.RowDefinitions[1].Height = new GridLength(small ? 38 : 42);
         ControlPanel.RowDefinitions[2].Height = new GridLength(actionHeight);
-        BottomDock.RowSpacing = small ? 5 : 9;
+        BottomDock.RowSpacing = small ? 4 : 7;
     }
 
     private void FitGreetingBadge()
     {
         // Reserve the full nickname before offering spare space to a single title.
-        bool show = GreetingRankLabel.Text.Length != 0 && ProfileWords.Visibility == Visibility.Visible;
+        bool show = GreetingRankBadge.DataContext is LauncherRankBadgeData && ProfileWords.Visibility == Visibility.Visible;
         if (show)
         {
             var unbounded = new Size(double.PositiveInfinity, double.PositiveInfinity);
             NicknameText.Measure(unbounded);
-            GreetingRankLabel.Measure(unbounded);
-            double badge = GreetingRankLabel.DesiredSize.Width + GreetingRankBadge.Margin.Left
-                + GreetingRankBadge.Padding.Left + GreetingRankBadge.Padding.Right;
+            GreetingRankBadge.Measure(unbounded);
+            double badge = GreetingRankBadge.DesiredSize.Width + GreetingRankSlot.Margin.Left;
             show = Math.Ceiling(NicknameText.DesiredSize.Width + badge) <= ProfileWords.MaxWidth;
         }
-        GreetingRankBadge.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        GreetingRankSlot.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateLayoutWidth(double width)
@@ -677,6 +674,8 @@ public sealed partial class MainWindow : Window
         ParamsButton.Height = parameterSize;
         ParamsGlyph.FontSize = OnLaunchPage ? 21 : compactDock ? 17 : 18;
         RepositoryStatusRow.Margin = new Thickness(0, 0, 0, OnLaunchPage ? 8 : 6);
+        double statusWidth = ControlPanel.Width - parameterSize - ControlPanel.ColumnSpacing;
+        InstallWarningText.Visibility = statusWidth >= 196 ? Visibility.Visible : Visibility.Collapsed;
         RepositoryPicker.SetCompactLayout(compactDock);
         FitHomeIdentity(space, height, compact);
         int slots = space >= 514 ? 3 : space >= 333 ? 2 : 1;
@@ -747,6 +746,7 @@ public sealed partial class MainWindow : Window
             {
                 _greetingTimer.Stop();
                 _accountTimer.Stop();
+                ShowGreetingPresence(null);
                 RefreshRepositoryList();
                 InitializeHomeCanvas();
                 if (companionProbe == "companion-mod")
@@ -1174,16 +1174,14 @@ public sealed partial class MainWindow : Window
     private Control? FindSpatialNeighbor(Control source, FocusNavigationDirection direction)
     {
         bool profileVisible = HomeProfile.Visibility == Visibility.Visible;
-        bool showStatus = profileVisible && OnlineStatusButton is { Visibility: Visibility.Visible, IsEnabled: true, IsLoaded: true };
         Control? avatar = profileVisible && GreetingAvatarButton.IsEnabled ? GreetingAvatarButton : null;
-        Control? profileEnd = showStatus ? OnlineStatusButton : avatar;
         if (source is Button command && command.Parent == HomeMenu)
         {
             if (direction == FocusNavigationDirection.Down) return FirstBuildButton() ?? RepositoryPicker.FocusTargetButton;
             if (direction == FocusNavigationDirection.Up) return NavLaunch;
             if (direction == FocusNavigationDirection.Left && command == HomeGraphics) return CurrentShelfButton();
         }
-        if (InstallWarningButton.Visibility == Visibility.Visible && !RepositoryPicker.IsOpen)
+        if (InstallWarningButton is { Visibility: Visibility.Visible, IsEnabled: true } && !RepositoryPicker.IsOpen)
         {
             if (source == RepositoryPicker.FocusTargetButton && direction == FocusNavigationDirection.Right)
                 return InstallWarningButton;
@@ -1198,20 +1196,15 @@ public sealed partial class MainWindow : Window
             return OnLaunchPage ? FirstBuildButton() ?? HomeGraphics : NavHome;
         if (source == RepositoryPicker.FocusTargetButton && direction == FocusNavigationDirection.Left && OnLaunchPage)
             return CurrentShelfButton();
-        if (source == GreetingAvatarButton || source == OnlineStatusButton)
-        {
-            if (direction == FocusNavigationDirection.Left)
-                return source == OnlineStatusButton ? avatar : ParamsButton;
-            if (direction == FocusNavigationDirection.Right && showStatus && source == GreetingAvatarButton)
-                return OnlineStatusButton;
-        }
+        if (source == GreetingAvatarButton && direction == FocusNavigationDirection.Left)
+            return ParamsButton;
         if (source == ParamsButton && direction == FocusNavigationDirection.Right && profileVisible)
             return avatar;
 
         if (ReferenceEquals(source, AiAssistantButton))
         {
             if (direction == FocusNavigationDirection.Left)
-                return profileEnd;
+                return avatar;
             if (direction == FocusNavigationDirection.Right)
             {
                 return LaunchButton.Visibility == Visibility.Visible && LaunchButton.IsEnabled ? LaunchButton : null;
@@ -1248,7 +1241,6 @@ public sealed partial class MainWindow : Window
         double bestScore = double.MaxValue;
         foreach (Control candidate in _spatialControls)
         {
-            if (!profileVisible && (candidate == GreetingAvatarButton || candidate == OnlineStatusButton)) continue;
             if (!OnLaunchPage && candidate.Parent == HomeMenu) continue;
             if (ReferenceEquals(candidate, source) || ReferenceEquals(candidate, GreetingAvatarButton) || !candidate.IsEnabled || !candidate.IsLoaded || candidate.Visibility != Visibility.Visible)
                 continue;

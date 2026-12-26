@@ -19,6 +19,40 @@ internal static class ShellPageHeader
     internal static double Top(bool shortPane) => shortPane ? 4 : 7;
 }
 
+// Both navigation levels reuse their live controls. Keep only the departing
+// frame and never queue captures behind a slow graphics device.
+internal sealed class PageFrameCapture
+{
+    private bool _capturingPage;
+    internal async Task<RenderTargetBitmap?> CaptureAsync(FrameworkElement viewport, int timeoutMs = 36)
+    {
+        if (_capturingPage || viewport.ActualWidth < 1 ||
+            viewport.ActualHeight < 1) return null;
+        _capturingPage = true;
+        var capture = RenderPageAsync();
+        return await Task.WhenAny(capture, Task.Delay(timeoutMs)) == capture ? await capture : null;
+
+        async Task<RenderTargetBitmap?> RenderPageAsync()
+        {
+            try
+            {
+                double width = viewport.ActualWidth, height = viewport.ActualHeight;
+                double scale = Math.Min(viewport.XamlRoot?.RasterizationScale ?? 1,
+                    Math.Min(1920 / width, 1200 / height));
+                var frame = new RenderTargetBitmap();
+                await frame.RenderAsync(viewport, Math.Max(1, (int)(width * scale)), Math.Max(1, (int)(height * scale)));
+                return frame.PixelWidth > 0 && frame.PixelHeight > 0 ? frame : null;
+            }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException or
+                System.Runtime.InteropServices.COMException or OperationCanceledException or OutOfMemoryException)
+            {
+                return null;
+            }
+            finally { _capturingPage = false; }
+        }
+    }
+}
+
 public sealed partial class MainWindow
 {
     private ShellPage _basePage, _visiblePage;
@@ -26,7 +60,7 @@ public sealed partial class MainWindow
     private int _navigationGeneration;
     private Storyboard? _navMotion, _pageMotion;
     private Image? _outgoingPage;
-    private bool _capturingPage;
+    private readonly PageFrameCapture _pageCapture = new();
     private Button[] _links = [];
     private bool ShellMotion => AnimateHome && !_highContrast && !_startupHomePending
         && !_hiddenInTray && !_themeSurfaceSuspended && Root.IsLoaded;
@@ -255,6 +289,10 @@ public sealed partial class MainWindow
     {
         bool move = page != _visiblePage;
         _visiblePage = page;
+        // WinUI can apply the parent fade to each child separately. Keep the
+        // underlying page arranged for a fast return, but out of the blend.
+        Stage.Opacity = page == ShellPage.Home ? 1 : 0;
+        DatabaseHost.Opacity = page == ShellPage.Launch ? 1 : 0;
         SyncServerPolling();
         SyncShellTitleSurface();
         HideFramePreview();
@@ -304,10 +342,17 @@ public sealed partial class MainWindow
         if (ParamsFlyout.IsOpen) ParamsFlyout.Dismiss();
         ShellPage previous = _visiblePage;
         int direction = ((int)page).CompareTo((int)previous);
-        if (direction == 0 && PreferencesPane.IsOpenAndActive &&
-            (page == ShellPage.Workshop || (page == ShellPage.Settings && PreferencesPane.IsSettingsOverview)))
+        if (direction == 0 && PreferencesPane.IsOpenAndActive && page is ShellPage.Workshop or ShellPage.Settings)
+        {
+            if (page == ShellPage.Workshop || PreferencesPane.IsSettingsOverview) return;
+            FinishPageMotion();
+            PreferencesPane.ShowCategoryList();
             return;
-        var outgoing = direction != 0 && ShellMotion ? await CaptureOutgoingPageAsync() : null;
+        }
+        bool betweenSections = previous != ShellPage.Home && page != ShellPage.Home;
+        // A rapid second click must not capture the previous home snapshot again.
+        if (betweenSections) FinishPageMotion();
+        var outgoing = direction != 0 && ShellMotion ? await _pageCapture.CaptureAsync(ContentViewport) : null;
         if (ticket != _navigationGeneration || _closed || previous != _visiblePage || _startupHomePending ||
             _themePlaybackHidesCaption || _launchLoadingScreenOpen || _customRepositoryDialogOpen ||
             PreferencesPane.HasOpenTransientPopup) return;
@@ -319,7 +364,7 @@ public sealed partial class MainWindow
             SetSettingsRailVisible(false, animate: false);
             PreferencesPane.Open(_links[(int)page], !ShellMotion, _text.Get,
                 page == ShellPage.Workshop ? "workshopSection" : null, shellTransition: true);
-            AnimatePage(direction, outgoing);
+            AnimatePage(direction, outgoing, betweenSections);
             return;
         }
         // Prepare the destination under the outgoing surface before it fades.
@@ -345,7 +390,7 @@ public sealed partial class MainWindow
         if (ticket != _navigationGeneration || _closed || _themePlaybackHidesCaption || _launchLoadingScreenOpen) return;
         RefreshMainInteractive();
         _links[(int)page].Focus(FocusState.Programmatic);
-        AnimatePage(direction, outgoing);
+        AnimatePage(direction, outgoing, betweenSections);
     }
 
     private static void ShellTween(Storyboard story, DependencyObject target, string property,
@@ -361,43 +406,16 @@ public sealed partial class MainWindow
         story.Children.Add(animation);
     }
 
-    // Both library sections reuse SettingsPane. Keep the previous frame only
-    // for the transition, and never queue captures behind a slow graphics device.
-    private async Task<RenderTargetBitmap?> CaptureOutgoingPageAsync()
-    {
-        if (_capturingPage || ContentViewport.ActualWidth < 1 ||
-            ContentViewport.ActualHeight < 1) return null;
-        _capturingPage = true;
-        var capture = RenderPageAsync();
-        return await Task.WhenAny(capture, Task.Delay(36)) == capture ? await capture : null;
-
-        async Task<RenderTargetBitmap?> RenderPageAsync()
-        {
-            try
-            {
-                double width = ContentViewport.ActualWidth, height = ContentViewport.ActualHeight;
-                double scale = Math.Min(ContentViewport.XamlRoot?.RasterizationScale ?? 1,
-                    Math.Min(1920 / width, 1200 / height));
-                var frame = new RenderTargetBitmap();
-                await frame.RenderAsync(ContentViewport, Math.Max(1, (int)(width * scale)), Math.Max(1, (int)(height * scale)));
-                return frame.PixelWidth > 0 && frame.PixelHeight > 0 ? frame : null;
-            }
-            catch (Exception error) when (error is InvalidOperationException or ArgumentException or
-                System.Runtime.InteropServices.COMException or OperationCanceledException or OutOfMemoryException)
-            {
-                return null;
-            }
-            finally { _capturingPage = false; }
-        }
-    }
-
-    private void AnimatePage(int direction, RenderTargetBitmap? outgoing)
+    private void AnimatePage(int direction, RenderTargetBitmap? outgoing, bool betweenSections)
     {
         if (direction == 0 || !ShellMotion) return;
-        var story = new Storyboard { FillBehavior = FillBehavior.Stop };
+        var story = new Storyboard { FillBehavior = FillBehavior.HoldEnd };
         _pageMotion = story;
         try
         {
+            if (betweenSections)
+                PageTransitionSurface.Background = _readingSurface ?? (Brush)new SolidColorBrush(
+                    LauncherPalette.WithAlpha(_shellPalette.Background, 255));
             double distance = direction * Math.Clamp(ContentViewport.ActualWidth * .08, 44, 112);
             if (outgoing is not null)
             {
@@ -414,9 +432,9 @@ public sealed partial class MainWindow
                 ShellTween(story, _outgoingPage, "Opacity", 1, 0, 210);
             }
             var incoming = new TranslateTransform();
-            ScaledViewport.RenderTransform = incoming;
+            PageMotionHost.RenderTransform = incoming;
             ShellTween(story, incoming, "X", distance, 0, 320);
-            ShellTween(story, ScaledViewport, "Opacity", outgoing is null ? .48 : .12, 1, 230);
+            ShellTween(story, PageMotionHost, "Opacity", outgoing is null ? .48 : .12, 1, 230);
             story.Completed += (_, _) =>
             {
                 if (ReferenceEquals(_pageMotion, story)) FinishPageMotion();
@@ -433,13 +451,14 @@ public sealed partial class MainWindow
     {
         if (_pageMotion is not { } motion) return;
         _pageMotion = null;
-        StopHomeStoryboard(motion);
-        if (_visiblePage == ShellPage.Home) QueueSyncOverlayGeometry();
         if (_outgoingPage is { } outgoing)
         {
             _outgoingPage = null;
             ContentViewport.Children.Remove(outgoing);
             outgoing.Source = null;
         }
+        StopHomeStoryboard(motion);
+        PageTransitionSurface.Background = null;
+        if (_visiblePage == ShellPage.Home) QueueSyncOverlayGeometry();
     }
 }

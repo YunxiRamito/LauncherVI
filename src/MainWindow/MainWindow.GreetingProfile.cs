@@ -86,7 +86,7 @@ public sealed partial class MainWindow
     private Uri? _preferredTrafficOrigin;
 
 #if DEBUG
-    private static void PublishStatusFixture(bool recovered)
+    private void PublishStatusFixture(bool recovered)
     {
         bool limited = Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE") == "limited";
         var results = LauncherSiteRoutes.All.ToDictionary(route => route.Source, route =>
@@ -97,6 +97,7 @@ public sealed partial class MainWindow
         if (!limited && !recovered)
             LauncherConnectionRuntime.PublishSiteProbeResults(LauncherConnectionRuntime.Settings,
                 new Dictionary<LauncherSiteSource, LauncherProbeResult>(results));
+        ShowGreetingPresence(limited || recovered ? 539 : null);
     }
 #endif
 
@@ -204,14 +205,30 @@ public sealed partial class MainWindow
 
     private void ShowGreetingPresence(int? online, bool loading = false)
     {
+        if (LauncherOnlineStatus.Current.Mode == OnlineMode.Offline)
+        {
+            online = null;
+            loading = false;
+        }
         _lastGreetingPresence = (online, loading);
         string? formatted = online?.ToString("N0", CultureInfo.CurrentCulture);
         var description = formatted is null ? _text.Get(loading ? "greetingOnlineLoading" : "greetingOnlineUnavailable")
             : string.Format(CultureInfo.CurrentCulture, _text.Get("greetingOnlineDescription"), formatted);
-        GreetingPresenceText.Text = $"{_text.Get("homeSiteOnline")} {formatted ?? "—"}";
+        GreetingPresenceText.Text = formatted ?? (loading ? "…" : _text.Get("greetingPresenceOffline"));
+        UpdatePresenceDot(LauncherOnlineStatus.Current.Mode);
         GreetingPresenceText.Foreground = (Brush)Root.Resources[online.HasValue ? "GreetingOnlineBrush" : "MutedBrush"];
         AutomationProperties.SetName(GreetingPresenceText, description);
         ToolTipService.SetToolTip(GreetingPresenceRow, description);
+    }
+
+    private void UpdatePresenceDot(OnlineMode mode)
+    {
+        bool green = mode == OnlineMode.Normal && _lastGreetingPresence.Online.HasValue;
+        if (green == (PresenceGreen.Visibility == Visibility.Visible)) return;
+        PresenceGreen.Visibility = green ? Visibility.Visible : Visibility.Collapsed;
+        PresenceYellow.Visibility = green ? Visibility.Collapsed : Visibility.Visible;
+        if (PresenceDot.IsLoaded && !_reduceMotion && !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full)
+            AnimateEntrance(PresenceDot, TimeSpan.Zero, .45);
     }
 
     private sealed record LauncherTraffic(int? Online);

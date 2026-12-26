@@ -189,6 +189,18 @@ internal static class DanmakuChip
         private DanmakuTheme.CardAppearance _appearance;
         private bool _pointerOver;
         internal TextBlock? ReceiptLine { get; init; }
+        internal bool ContinuesHistory { get; init; }
+        private bool _hasFollowUp;
+
+        internal void SetHistoryCorners(DanmakuTheme theme, bool hasFollowUp, bool refresh = false)
+        {
+            if (!refresh && _hasFollowUp == hasFollowUp) return;
+            _hasFollowUp = hasFollowUp;
+            double radius = theme.SmallRadius(_zoom).TopLeft;
+            double top = ContinuesHistory ? 0 : radius;
+            double bottom = hasFollowUp ? 0 : radius;
+            _card.CornerRadius = new CornerRadius(top, top, bottom, bottom);
+        }
 
         internal ChipVisual(
             Border card,
@@ -297,7 +309,10 @@ internal static class DanmakuChip
 
             _card.Background = _isHistory ? HistoryBackground(next, _pointerOver) : new SolidColorBrush(next.Background);
             _card.BorderBrush = new SolidColorBrush(_pointerOver ? next.HoverBorder : next.Border);
-            _card.CornerRadius = _isHistory ? new CornerRadius(0) : theme.CardRadius(_zoom);
+            if (_isHistory)
+                SetHistoryCorners(theme, _hasFollowUp, refresh: true);
+            else
+                _card.CornerRadius = theme.CardRadius(_zoom);
 
             if (_stripe is not null)
             {
@@ -479,22 +494,32 @@ internal static class DanmakuChip
             history: false, timeText: string.Empty, onQuote: null);
     }
 
-    private static SolidColorBrush HistoryBackground(DanmakuTheme.CardAppearance appearance, bool hover)
+    private static Brush HistoryBackground(DanmakuTheme.CardAppearance appearance, bool hover)
     {
         Color background = appearance.Background;
-        if (hover && background.A == 0)
-            background = DanmakuTheme.WithAlpha(appearance.BodyInk, 16);
-        else if (hover && appearance.Stripe is not null && appearance.NameInk != appearance.BodyInk)
-            background = DanmakuTheme.Mix(background, appearance.BodyInk, .045);
-        return new SolidColorBrush(background);
+        if (appearance.Stripe is null)
+            return new SolidColorBrush(hover && background.A == 0
+                ? DanmakuTheme.WithAlpha(appearance.BodyInk, 16) : background);
+
+        // Fade the existing theme-adjusted tint into the flyout's reading surface.
+        return new LinearGradientBrush
+        {
+            StartPoint = new Point(0, .5),
+            EndPoint = new Point(1, .5),
+            GradientStops =
+            {
+                new GradientStop { Offset = 0, Color = hover ? DanmakuTheme.Mix(background, appearance.BodyInk, .045) : background },
+                new GradientStop { Offset = 1, Color = DanmakuTheme.WithAlpha(background, hover ? (byte)85 : (byte)0) },
+            },
+        };
     }
 
     /// <summary>历史记录使用扁平行，保留实时弹幕的链接、回执和上下文操作。</summary>
     internal static ChipVisual BuildHistoryItem(DanmakuMessage message, DanmakuPalette palette, ChipStyle style,
-        string quoteText, Action<DanmakuMessage>? onQuote = null)
+        string quoteText, Action<DanmakuMessage>? onQuote = null, bool continuation = false)
     {
         return Compose(message, palette, style, style.HistoryWidth > 0 ? style.HistoryWidth : double.PositiveInfinity, wrap: true, quoteText,
-            history: true, timeText: FormatTime(message.CreatedAt), onQuote: onQuote);
+            history: true, timeText: FormatTime(message.CreatedAt, continuation), onQuote: onQuote, continuation: continuation);
     }
 
     internal static string InitialOf(string text)
@@ -537,7 +562,7 @@ internal static class DanmakuChip
         string quoteText,
         bool history,
         string timeText,
-        Action<DanmakuMessage>? onQuote)
+        Action<DanmakuMessage>? onQuote, bool continuation = false)
     {
         DanmakuTheme theme = style.Theme;
         DanmakuTheme.CardAppearance appearance = theme.ResolveCard(palette, style.Opacity, history);
@@ -552,9 +577,11 @@ internal static class DanmakuChip
         var bodyLinks = new List<Hyperlink>();
 
         // —— 头行（普通游客也显示「游客」与右侧点赞数）——
-        HeadParts headParts = BuildHead(message, palette, style, appearance, maxWidth, anonymous, history,
+        HeadParts headParts = BuildHead(message, palette, style, appearance, maxWidth, anonymous || continuation, history,
             timeText, onQuote, rankBadges);
-        if (headParts.HasContent)
+        // At large text scales leave enough room to read a follow-up without wrapping every few characters.
+        bool inlineActions = continuation && maxWidth >= 210 * style.Zoom;
+        if (headParts.HasContent && !inlineActions)
         {
             rows.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             Grid.SetRow(headParts.Root, row++);
@@ -574,9 +601,24 @@ internal static class DanmakuChip
 
         // —— 正文 ——
         FrameworkElement body = BuildBody(message, style, appearance, wrap, history, bodyLinks);
+        if (history && !anonymous && style.ShowAvatars && (message.Member || message.IsAi))
+            body.Margin = new Thickness(style.Avatar + style.HeadGap, 0, 0, 0);
+        FrameworkElement bodyRow = body;
+        if (inlineActions)
+        {
+            // A follow-up keeps its own reply, like and timestamp beside the body.
+            var line = new Grid { ColumnSpacing = style.HeadGap };
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(headParts.Root, 1);
+            headParts.Root.VerticalAlignment = VerticalAlignment.Top;
+            line.Children.Add(body);
+            line.Children.Add(headParts.Root);
+            bodyRow = line;
+        }
         rows.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetRow(body, row++);
-        rows.Children.Add(body);
+        Grid.SetRow(bodyRow, row++);
+        rows.Children.Add(bodyRow);
 
         TextBlock? receiptLine = null;
         if (message.MentionAll && style.Receipts is not null)
@@ -634,14 +676,14 @@ internal static class DanmakuChip
         // —— WinUI 卡片外框 + 可选左侧 3px 语义色强调条 ——
         Border? stripe = null;
         FrameworkElement innerContent;
-        if (appearance.Stripe is { } stripeColor)
+        if (!history && appearance.Stripe is { } stripeColor)
         {
             stripe = new Border
             {
                 Width = 3,
                 Background = new SolidColorBrush(stripeColor),
                 CornerRadius = style.SquareCorners ? new CornerRadius(0) : new CornerRadius(1.5),
-                Margin = new Thickness(0, 1, Math.Round((history ? 5 : 8) * style.Zoom, 1), 1),
+                Margin = new Thickness(0, 1, Math.Round(8 * style.Zoom, 1), 1),
                 VerticalAlignment = VerticalAlignment.Stretch,
             };
             var shellGrid = new Grid();
@@ -662,9 +704,10 @@ internal static class DanmakuChip
         double padY = history ? style.CardPadY : style.PadY;
         var card = new Border
         {
-            Background = new SolidColorBrush(appearance.Background),
+            Background = history ? HistoryBackground(appearance, false) : new SolidColorBrush(appearance.Background),
             BorderBrush = new SolidColorBrush(appearance.Border),
-            BorderThickness = history ? new Thickness(0, 0, 0, 1) : new Thickness(1),
+            BorderThickness = history ? new Thickness(0) : new Thickness(1),
+            Margin = new Thickness(0, history && !continuation ? 2 : 0, 0, 0),
             CornerRadius = history ? new CornerRadius(0) : theme.CardRadius(style.Zoom),
             Padding = new Thickness(padX, padY, padX, padY),
             IsHitTestVisible = likeable,
@@ -703,12 +746,13 @@ internal static class DanmakuChip
             appearance,
             style.Zoom,
             history,
-            hasHead: !anonymous,
+            hasHead: !anonymous && !continuation,
             likeable,
             message.Likes,
             headParts.AvatarKind,
             headParts.BadgeText,
-            quoteText) { ReceiptLine = receiptLine };
+            quoteText) { ReceiptLine = receiptLine, ContinuesHistory = continuation };
+        if (history) visual.SetHistoryCorners(theme, false, refresh: true);
         if (receiptLine is not null && style.Receipts!.TryGetValue(message.Id, out var receipt))
             visual.UpdateReceipt(receipt, style.Language);
         return visual;
@@ -825,7 +869,7 @@ internal static class DanmakuChip
             }
         }
 
-        if (style.ShowBadges && message.GroupTag is >= 1 and <= 8 && !message.IsAi && !message.IsModeration)
+        if (!anonymous && style.ShowBadges && message.GroupTag is >= 1 and <= 8 && !message.IsAi && !message.IsModeration)
         {
             Color rawColor = GroupTagColors[Math.Clamp(message.GroupTag - 1, 0, GroupTagColors.Length - 1)];
             (Border groupPill, TextBlock groupLabel) = BuildGroupTagBadge(message.GroupTag, rawColor, style);
@@ -910,7 +954,7 @@ internal static class DanmakuChip
 
         if (name is not null && double.IsFinite(maxWidth))
         {
-            double stripeBudget = appearance.Stripe.HasValue ? 11 * style.Zoom : 0;
+            double stripeBudget = !history && appearance.Stripe.HasValue ? 11 * style.Zoom : 0;
             double gaps = Math.Max(0, items - 1) * style.HeadGap + style.HeadGap;
             double budget = maxWidth - style.PadX * 2 - stripeBudget - fixedWidth - gaps;
             if (panel is not null)
@@ -1734,11 +1778,11 @@ internal static class DanmakuChip
         }
     }
 
-    private static string FormatTime(string createdAt)
+    private static string FormatTime(string createdAt, bool compact)
     {
         if (!DateTimeOffset.TryParse(createdAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind,
                 out DateTimeOffset when))
             return string.Empty;
-        return when.ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
+        return when.ToOffset(TimeSpan.FromHours(8)).ToString(compact ? "HH:mm" : "MM-dd HH:mm", CultureInfo.InvariantCulture);
     }
 }

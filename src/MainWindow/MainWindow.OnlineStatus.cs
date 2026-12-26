@@ -13,16 +13,32 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private Storyboard? _onlineStatusMotion;
-    private OnlineMode _shownOnlineMode;
+    private OnlineMode? _shownOnlineMode;
+    // Integrity is fixed for the lifetime of the process. Only the isolated UI
+    // fixture can override the display, never the actual permission checks.
+    private readonly bool _showPermissionWarning = ReadPermissionWarning();
+
+    private static bool ReadPermissionWarning()
+    {
+#if DEBUG
+        if (LauncherSingleInstance.NotificationProbe)
+        {
+            switch (Environment.GetEnvironmentVariable("LAUNCHER_VI_PERMISSION_PROBE"))
+            {
+                case "low": return true;
+                case "normal": return false;
+            }
+        }
+#endif
+        return Engine.LauncherIntegrity.IsLow;
+    }
+
     private bool _onlineRechecking;
     private long _shownAccountRouteVersion;
     private LauncherConnectionRuntime.SiteSnapshot? _displayedSiteRoutes;
 
     private void InitializeOnlineStatusUi()
     {
-        _spatialControls.Add(OnlineStatusButton);
-        OnlineStatusButton.GotFocus += FocusControl_GotFocus;
-        OnlineStatusButton.LostFocus += FocusControl_LostFocus;
         _shownAccountRouteVersion = LauncherOnlineStatus.AccountRouting.AccountRouteVersion;
         LauncherOnlineStatus.Changed += OnlineStatusChanged;
         ApplyOnlineStatusUi();
@@ -40,7 +56,7 @@ public sealed partial class MainWindow
         acrylic.AlwaysUseFallback = _highContrast || _appearance.MotionEffects == AppearanceMotionEffects.Speed;
         OnlineStatusFlyout.AreOpenCloseAnimationsEnabled = !_reduceMotion && !_highContrast &&
             _appearance.MotionEffects == AppearanceMotionEffects.Full;
-        foreach (var button in new[] { OnlineRecheckButton, OnlineStayOfflineButton, OnlineConnectionButton })
+        foreach (var button in new[] { MoveGuideButton, OnlineRecheckButton, OnlineStayOfflineButton, OnlineConnectionButton })
         {
             ApplyDesignCornerRadius(button, Control.CornerRadiusProperty, ControlDesignCornerRadius, rounded);
             button.FocusVisualPrimaryBrush = (Brush)Root.Resources["FocusBrush"];
@@ -99,32 +115,63 @@ public sealed partial class MainWindow
             if (!status.AccountsDisabled && !status.ManualOffline)
                 AccountRenewalTick();
         }
+        bool network = status.Mode != OnlineMode.Normal;
+        bool offline = status.Mode == OnlineMode.Offline;
+        bool show = network || _showPermissionWarning;
         if (status.Mode != _shownOnlineMode)
         {
             _shownOnlineMode = status.Mode;
-            TransitionOnlineStatus(status.Mode);
+            if (offline) ShowGreetingPresence(null);
+            else UpdatePresenceDot(status.Mode);
+            TransitionHomeWarning(show);
         }
-        if (status.Mode == OnlineMode.Normal) return;
+        if (!show) return;
 
-        bool offline = status.Mode == OnlineMode.Offline;
-        string title = offline
-            ? OnlineText("离线模式", "離線模式", "Offline mode", "オフラインモード")
-            : OnlineText("受限模式", "受限模式", "Limited mode", "制限モード");
-        string reason = OnlineStatusDescription(status);
-        OnlineStatusTitle.Text = title;
-        OnlineStatusReason.Text = reason;
+        PermissionSection.Visibility = _showPermissionWarning ? Visibility.Visible : Visibility.Collapsed;
+        NetworkActions.Visibility = NetworkSection.Visibility = network ? Visibility.Visible : Visibility.Collapsed;
+        PermissionTitle.Text = _text.Get("launchStatusLowIntegrity");
+        PermissionReason.Text = OnlineText("请将启动器移到用户目录后重新打开，无需管理员权限。",
+            "請將啟動器移到使用者目錄後重新開啟，無需系統管理員權限。",
+            "Move Launcher VI to your user folder and reopen it. No administrator rights are needed.",
+            "ランチャーをユーザーフォルダーに移動し、開き直してください。管理者権限は不要です。");
+        MoveGuideLabel.Text = _text.Get("homeMoveGuide");
+        AutomationProperties.SetName(MoveGuideButton, MoveGuideLabel.Text);
+        if (network)
+        {
+            OnlineStatusTitle.Text = offline
+                ? OnlineText("离线模式", "離線模式", "Offline mode", "オフラインモード")
+                : OnlineText("受限模式", "受限模式", "Limited mode", "制限モード");
+            OnlineStatusReason.Text = OnlineStatusDescription(status);
+        }
+
+        bool both = network && _showPermissionWarning;
+        string title = network ? OnlineStatusTitle.Text : PermissionTitle.Text;
+        string reason = network ? OnlineStatusReason.Text : PermissionReason.Text;
+        InstallWarningText.Text = both ? OnlineText("2 项异常", "2 項異常", "2 issues", "問題 2 件") : title;
+        if (both)
+        {
+            title = $"{PermissionTitle.Text} · {title}";
+            reason = $"{PermissionReason.Text}\n{reason}";
+        }
+        AutomationProperties.SetName(InstallWarningButton, title);
+        AutomationProperties.SetName(OnlineStatusDetails, title);
+        AutomationProperties.SetHelpText(InstallWarningButton, reason);
+        if (ToolTipService.GetToolTip(InstallWarningButton) is not TextBlock tip)
+        {
+            tip = new TextBlock { MaxWidth = 282, TextWrapping = TextWrapping.Wrap };
+            ToolTipService.SetToolTip(InstallWarningButton, tip);
+        }
+        tip.Text = title + "\n" + reason;
+        if (!network)
+        {
+            if (OnlineStatusFlyout.IsOpen && MoveGuideButton.IsLoaded)
+                MoveGuideButton.Focus(FocusState.Programmatic);
+            return;
+        }
+
         OnlineStatusRoutes.Visibility = status.ManualOffline ? Visibility.Collapsed : Visibility.Visible;
         _displayedSiteRoutes = status.ManualOffline ? null : LauncherConnectionRuntime.SiteRouting;
         OnlineStatusRoutes.Text = _displayedSiteRoutes is null ? string.Empty : OnlineRouteSummary(_displayedSiteRoutes);
-        AutomationProperties.SetName(OnlineStatusButton, title);
-        AutomationProperties.SetName(OnlineStatusDetails, title);
-        AutomationProperties.SetHelpText(OnlineStatusButton, reason);
-        if (ToolTipService.GetToolTip(OnlineStatusButton) is not TextBlock tip)
-        {
-            tip = new TextBlock { MaxWidth = 282, TextWrapping = TextWrapping.Wrap };
-            ToolTipService.SetToolTip(OnlineStatusButton, tip);
-        }
-        tip.Text = title + "\n" + reason;
         OnlineRecheckButton.IsEnabled = !_onlineRechecking;
         OnlineRecheckLabel.Text = _onlineRechecking
             ? OnlineText("正在检测…", "正在檢測…", "Checking…", "確認中…")
@@ -171,7 +218,7 @@ public sealed partial class MainWindow
 
     private string OnlineRouteSummary(LauncherConnectionRuntime.SiteSnapshot routes)
     {
-        List<string> lines = [];
+        List<(string Label, string Detail)> lines = [];
         foreach (var route in LauncherSiteRoutes.All)
         {
             string label = route.Source switch
@@ -194,9 +241,10 @@ public sealed partial class MainWindow
                 label += " · " + (routes.Decision.Automatic
                     ? OnlineText("自动选择", "自動選擇", "Auto", "自動選択")
                     : OnlineText("手动首选", "手動首選", "Preferred", "手動設定"));
-            lines.Add($"{label}  ·  {detail}");
+            lines.Add((label, detail));
         }
-        return string.Join("\n", lines);
+        return string.Join("\n", lines.GroupBy(line => line.Detail)
+            .Select(group => $"{string.Join(" / ", group.Select(line => line.Label))}  ·  {group.Key}"));
     }
 
     private string OnlineFeatureName(OnlineFeature feature) => feature switch
@@ -218,19 +266,19 @@ public sealed partial class MainWindow
     private string OnlineText(string zh, string hant, string en, string ja) =>
         _text.Language switch { "zh-Hant" => hant, "en" => en, "ja" => ja, _ => zh };
 
-    private void OnlineStatusButton_KeyDown(object sender, KeyRoutedEventArgs args)
+    private void HomeWarning_KeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (args.Handled || args.Key != VirtualKey.Enter) return;
         args.Handled = true;
-        if (!args.KeyStatus.WasKeyDown && !OnlineStatusFlyout.IsOpen) OnlineStatusFlyout.ShowAt(OnlineStatusButton);
+        if (!args.KeyStatus.WasKeyDown && !OnlineStatusFlyout.IsOpen) OnlineStatusFlyout.ShowAt(InstallWarningButton);
     }
 
     private void FitOnlineStatusPanel()
     {
         // Flyout content is measured in window DIPs, outside the scaled homepage.
         // Leave room for the presenter padding and the anchor above the bottom edge.
-        OnlineStatusPanel.Width = Math.Clamp(Root.ActualWidth - 64, 160, 282);
-        OnlineStatusPanel.MaxHeight = Math.Clamp(Root.ActualHeight - 132, 244, 410);
+        OnlineStatusPanel.Width = Math.Clamp(Root.ActualWidth - 64, 160, 288);
+        OnlineStatusPanel.MaxHeight = Math.Clamp(Root.ActualHeight - 64, 160, 440);
     }
 
     private void OnlineStatusRoot_SizeChanged(object sender, SizeChangedEventArgs args) => FitOnlineStatusPanel();
@@ -241,7 +289,7 @@ public sealed partial class MainWindow
     {
         // A fresh measurement need not change the mode. Reuse the shell timer and
         // the published snapshot only, without issuing new probes from the UI.
-        if (_closed || !OnlineStatusFlyout.IsOpen || LauncherOnlineStatus.ManualOffline) return;
+        if (_closed || !OnlineStatusFlyout.IsOpen || _shownOnlineMode == OnlineMode.Normal || LauncherOnlineStatus.ManualOffline) return;
         var routes = LauncherConnectionRuntime.SiteRouting;
         if (ReferenceEquals(_displayedSiteRoutes, routes)) return;
         _displayedSiteRoutes = routes;
@@ -258,7 +306,7 @@ public sealed partial class MainWindow
 
     private void OnlineStatusFlyout_Opened(object? sender, object args)
     {
-        if (_closed || LauncherOnlineStatus.Current.Mode == OnlineMode.Normal)
+        if (_closed || (!_showPermissionWarning && LauncherOnlineStatus.Current.Mode == OnlineMode.Normal))
         {
             OnlineStatusFlyout.Hide();
             return;
@@ -272,7 +320,9 @@ public sealed partial class MainWindow
         {
             if (_closed || !OnlineStatusFlyout.IsOpen || !OnlineStatusPanel.IsLoaded) return;
             OnlineStatusDetails.ChangeView(null, 0, null, true);
-            (OnlineRecheckButton.IsEnabled ? OnlineRecheckButton : OnlineConnectionButton).Focus(FocusState.Programmatic);
+            var first = _showPermissionWarning ? MoveGuideButton :
+                OnlineRecheckButton.IsEnabled ? OnlineRecheckButton : OnlineConnectionButton;
+            first.Focus(FocusState.Programmatic);
         });
     }
 
@@ -281,8 +331,8 @@ public sealed partial class MainWindow
         _onlineStatusTimer.Tick -= UpdateVisibleOnlineRoutes;
         Root.SizeChanged -= OnlineStatusRoot_SizeChanged;
         Root.ActualThemeChanged -= OnlineStatusRoot_ActualThemeChanged;
-        if (!_closed && _shownOnlineMode == OnlineMode.Normal && !MainInteractionBlocked)
-            GreetingAvatarButton.Focus(FocusState.Programmatic);
+        if (!_closed && !_showPermissionWarning && _shownOnlineMode == OnlineMode.Normal && !MainInteractionBlocked)
+            RepositoryPicker.FocusTargetButton.Focus(FocusState.Programmatic);
     }
 
     private async void OnlineRecheck_Click(object sender, RoutedEventArgs args)
@@ -322,38 +372,35 @@ public sealed partial class MainWindow
         {
             if (!_closed && !PreferencesPane.IsOpen)
                 OpenSettingsCategory(PreferencesPane.SelectConnectionCategory,
-                    OnlineStatusButton.Visibility == Visibility.Visible ? OnlineStatusButton : GreetingAvatarButton, "connection");
+                    InstallWarningButton.IsEnabled ? InstallWarningButton : RepositoryPicker.FocusTargetButton, "connection");
         });
     }
 
-    private void TransitionOnlineStatus(OnlineMode mode)
+    private void TransitionHomeWarning(bool show)
     {
-        bool show = mode != OnlineMode.Normal;
-        bool wasVisible = OnlineStatusButton.Visibility == Visibility.Visible;
+        bool wasVisible = InstallWarningButton.Visibility == Visibility.Visible;
         _onlineStatusMotion?.Stop();
         _onlineStatusMotion = null;
         if (show)
         {
-            OnlineLimitedIcon.Visibility = mode == OnlineMode.Limited ? Visibility.Visible : Visibility.Collapsed;
-            OnlineOfflineIcon.Visibility = mode == OnlineMode.Offline ? Visibility.Visible : Visibility.Collapsed;
-            OnlineStatusButton.Visibility = Visibility.Visible;
-            if (!wasVisible && !OnLaunchPage) UpdateLayoutWidth(ScaledContent.Width);
+            Grid.SetColumnSpan(RepositoryStatusRow, 2);
+            InstallWarningButton.Visibility = Visibility.Visible;
         }
         else
         {
-            bool restore = !OnlineStatusFlyout.IsOpen && OnlineStatusButton.FocusState != FocusState.Unfocused;
-            OnlineStatusFlyout.Hide();
-            if (restore && !MainInteractionBlocked) GreetingAvatarButton.Focus(FocusState.Programmatic);
+            bool restore = !OnlineStatusFlyout.IsOpen && InstallWarningButton.FocusState != FocusState.Unfocused;
+            if (OnlineStatusFlyout.IsOpen) OnlineStatusFlyout.Hide();
+            if (restore && !MainInteractionBlocked) RepositoryPicker.FocusTargetButton.Focus(FocusState.Programmatic);
         }
-        OnlineStatusButton.IsEnabled = show && GreetingAvatarButton.IsEnabled;
+        InstallWarningButton.IsEnabled = show;
         void Finish()
         {
-            OnlineStatusButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            if (!show && wasVisible && !OnLaunchPage) UpdateLayoutWidth(ScaledContent.Width);
-            OnlineStatusButton.Opacity = 1;
+            InstallWarningButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (!show) Grid.SetColumnSpan(RepositoryStatusRow, 3);
+            InstallWarningButton.Opacity = 1;
             UpdateFocusTargets();
         }
-        if (_reduceMotion || _highContrast || _appearance.MotionEffects == AppearanceMotionEffects.Speed || !GreetingProfileRow.IsLoaded)
+        if (_reduceMotion || _highContrast || _appearance.MotionEffects == AppearanceMotionEffects.Speed || !RepositoryStatusRow.IsLoaded)
         {
             Finish();
             return;
@@ -366,7 +413,7 @@ public sealed partial class MainWindow
             KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(show ? 200 : 145)),
             KeySpline = new KeySpline { ControlPoint1 = new Point(.22, .8), ControlPoint2 = new Point(.28, 1) }
         });
-        Storyboard.SetTarget(fade, OnlineStatusButton);
+        Storyboard.SetTarget(fade, InstallWarningButton);
         Storyboard.SetTargetProperty(fade, "Opacity");
         var motion = _onlineStatusMotion = new Storyboard();
         motion.Children.Add(fade);

@@ -1,6 +1,34 @@
+using System.Globalization;
 using Windows.Foundation;
 
 namespace LauncherV.Danmaku;
+
+internal readonly record struct DanmakuHistoryRow(DanmakuMessage Message, bool Continuation)
+{
+    // The archive and the live board share a newest-first cache. Only the flyout reverses it.
+    internal static IEnumerable<DanmakuHistoryRow> FromCache(IReadOnlyList<DanmakuMessage> newestFirst)
+    {
+        DanmakuMessage? previous = null;
+        for (int i = newestFirst.Count - 1; i >= 0; i--)
+        {
+            var current = newestFirst[i];
+            yield return new(current, previous is not null && current.ContinuesHistoryOf(previous));
+            previous = current;
+        }
+    }
+
+    internal static bool AtBottom(double scrollableHeight, double offset) => scrollableHeight - offset <= 2;
+
+    internal static IEnumerable<DanmakuMessage> WithArrivals(IReadOnlyList<DanmakuMessage> current,
+        IReadOnlySet<string> beforeFetch, IReadOnlyList<DanmakuMessage> archive, bool partial = false)
+    {
+        // An in-flight history response can predate messages already delivered by the stream.
+        var arrivals = partial ? current : current.Where(m => !beforeFetch.Contains(m.Id));
+        return archive.Concat(arrivals).DistinctBy(m => m.Id)
+            .OrderByDescending(m => DateTimeOffset.TryParse(m.CreatedAt, CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind, out var when) ? when : DateTimeOffset.MinValue);
+    }
+}
 
 /// <summary>The toggle stays beside the account. Only the editor above it expands.</summary>
 internal readonly record struct DanmakuDockLayout(Rect Button, Rect Editor)

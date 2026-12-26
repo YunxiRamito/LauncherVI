@@ -64,6 +64,7 @@ internal sealed class DanmakuOverlay : IDisposable
     private readonly DanmakuActions _actions;
 
     private readonly Canvas _root = new();
+    private readonly long _visibilityToken;
     private readonly Canvas _boardWindow = new();
     // Anchor history to the live column, independently of the length of the repository name.
     private readonly Border _feedAnchor = new() { Width = 1, Height = 1, IsHitTestVisible = false };
@@ -107,6 +108,7 @@ internal sealed class DanmakuOverlay : IDisposable
     private int _dockAnimGen;
 
     private DispatcherQueueTimer? _mentionDebounce;
+    private int _mentionGeneration;
     private DispatcherQueueTimer? _lockTimer;
     private DispatcherQueueTimer? _presenceTimer;
     private IDisposable? _muteWatch;
@@ -168,6 +170,7 @@ internal sealed class DanmakuOverlay : IDisposable
     private TextBlock? _historyStatus;
     private Button? _historyRetryButton;
     private bool _historyOpen;
+    private bool _historyStartAtBottom;
     private readonly List<DanmakuMessage> _historyCache = [];
 
     private Popup? _mentionPopup;
@@ -279,7 +282,6 @@ internal sealed class DanmakuOverlay : IDisposable
     private int _presenceStatusTick;
 
     private readonly Dictionary<string, DanmakuChip.ChipVisual> _historyVisuals = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, FrameworkElement> _historyRows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string Nickname, string Text)> _historyQuotes = new(StringComparer.Ordinal);
 
     internal DanmakuOverlay(IOverlayContext context, DanmakuTheme theme, DanmakuCanvas board,
@@ -302,6 +304,7 @@ internal sealed class DanmakuOverlay : IDisposable
         // 展开是本次输入的临时状态，旧版 dockExpanded 不再决定下次启动时的布局。
         _windowPress = (_, args) => OnWindowPress(args.OriginalSource as DependencyObject);
         _root.Loaded += (_, _) => WatchOutsidePress(_dockExpanded);
+        _visibilityToken = _root.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnRootVisibilityChanged);
         _root.Unloaded += (_, _) =>
         {
             WatchOutsidePress(false);
@@ -359,10 +362,32 @@ internal sealed class DanmakuOverlay : IDisposable
     internal FrameworkElement Root => _root;
     internal bool DockExpanded => _dockExpanded;
 
+    // Keyboard navigation can hide the overlay without a pointer press. Flyouts
+    // and @ suggestions have their own popup trees outside the page transition.
+    private void OnRootVisibilityChanged(DependencyObject sender, DependencyProperty property)
+    {
+        if (_disposed || _root.Visibility == Visibility.Visible) return;
+        _historyFlyout?.Hide();
+        if (_dockExpanded)
+            SetDockExpanded(false);
+        else
+        {
+            // A collapse may still have a completion callback waiting to restore focus.
+            if (_dock.Visibility == Visibility.Visible)
+            {
+                CancelDockAnimation();
+                ApplyDockVisualState(false);
+            }
+            // The context menu can open these even with the editor closed.
+            _styleFlyout?.Hide();
+            _adminFlyout?.Hide();
+        }
+    }
+
     /// <summary>展开 / 收起输入栏（带 Composition 贝塞尔曲线动效；绝不隐藏、暂停或重放上方弹幕流）。</summary>
     internal void SetDockExpanded(bool expanded, bool playSound = false, bool moveFocus = false)
     {
-        if (_disposed || _dockExpanded == expanded)
+        if (_disposed || _dockExpanded == expanded || (expanded && _root.Visibility != Visibility.Visible))
             return;
 
         _dockExpanded = expanded;
@@ -375,14 +400,13 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             // 文本、引用和已选 @ 与输入栏一起隐藏，重新展开后可以继续编辑。
             _quoteBar.Visibility = Visibility.Collapsed;
-            _mentionDebounce?.Stop();
             CloseMentionPopup();
             HideNoticePopup();
             _styleFlyout?.Hide();
             _adminFlyout?.Hide();
         }
 
-        bool animate = _context.Settings.GetFlag(DanmakuCanvas.EffectsSettingKey, true) &&
+        bool animate = _root.Visibility == Visibility.Visible && _context.Settings.GetFlag(DanmakuCanvas.EffectsSettingKey, true) &&
             DanmakuWhaleAnimation.SystemAnimationsEnabled && _toggleButton.IsLoaded;
         if (!animate)
         {
@@ -435,7 +459,7 @@ internal sealed class DanmakuOverlay : IDisposable
     {
         TryPostToUi(() =>
         {
-            if (_disposed || _dockExpanded != expanded)
+            if (_disposed || _root.Visibility != Visibility.Visible || _dockExpanded != expanded)
                 return;
             Control target = expanded
                 ? (_inlineSend.IsEnabled ? (Control)_inlineSend : _toggleButton)
@@ -3575,7 +3599,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private void ShowHistory(bool reload = true)
     {
-        if (_disposed)
+        if (_disposed || _root.Visibility != Visibility.Visible)
             return;
         try
         {
@@ -3589,9 +3613,10 @@ internal sealed class DanmakuOverlay : IDisposable
                 // 上一次右键菜单若被异常打断，这里兜底把滚动恢复回来。
                 _historyScroll.IsHitTestVisible = true;
             }
+            _historyStartAtBottom = reload;
             OpenHistoryFlyout(_historyFlyout);
             if (reload)
-                LoadHistoryAsync();
+                LoadHistoryAsync(opening: true);
         }
         catch (Exception error)
         {
@@ -3610,7 +3635,7 @@ internal sealed class DanmakuOverlay : IDisposable
     /// </summary>
     private void RestoreHistoryPanel()
     {
-        if (_disposed || _historyFlyout is null)
+        if (_disposed || _root.Visibility != Visibility.Visible || _historyFlyout is null)
             return;
         try
         {
@@ -3803,7 +3828,13 @@ internal sealed class DanmakuOverlay : IDisposable
             },
             Content = new StackPanel { Spacing = 4, Children = { header, scroll } },
         };
-        flyout.Opened += (_, _) => SetHistoryVisible(true);
+        flyout.Opened += (_, _) =>
+        {
+            SetHistoryVisible(true);
+            if (_historyStartAtBottom)
+                RestoreHistoryPosition(null);
+            _historyStartAtBottom = false;
+        };
         flyout.Closed += (_, _) => SetHistoryVisible(false);
 
         _historyList = list;
@@ -3855,13 +3886,13 @@ internal sealed class DanmakuOverlay : IDisposable
             _historyCache.RemoveAt(_historyCache.Count - 1);
     }
 
-    private FrameworkElement CreateHistoryRow(DanmakuMessage message, DanmakuChip.ChipStyle style)
+    private DanmakuChip.ChipVisual CreateHistoryRow(DanmakuMessage message, DanmakuChip.ChipStyle style, bool continuation)
     {
         string quote = message.ReplyTo.Length == 0 ? string.Empty :
             _historyQuotes.TryGetValue(message.ReplyTo, out var origin)
                 ? $"{origin.Nickname}：{origin.Text}" : DanmakuLocale.UnavailableQuote(_context.Language);
         var visual = DanmakuChip.BuildHistoryItem(message, DanmakuColors.Resolve(message), style, quote,
-            CanQuoteFromHistory(message) ? OnQuoteFromHistory : null);
+            CanQuoteFromHistory(message) ? OnQuoteFromHistory : null, continuation);
         var item = visual.Root;
         item.ContextFlyout = BuildHistoryItemContextMenu(message, visual);
         if (visual.Likeable)
@@ -3872,29 +3903,82 @@ internal sealed class DanmakuOverlay : IDisposable
                 OnBubbleTapped(this, message);
             };
         }
-        _historyVisuals[message.Id] = visual;
-        _historyRows[message.Id] = item;
-        return item;
+        return visual;
     }
 
-    private void RenderHistoryMessages(IReadOnlyList<DanmakuMessage> messages)
+    // Keep the same message under the reader even when the oldest row expires or gains a header.
+    private (string Id, double Inset)? CaptureHistoryPosition()
+    {
+        if (_historyScroll is not { IsLoaded: true } scroll ||
+            DanmakuHistoryRow.AtBottom(scroll.ScrollableHeight, scroll.VerticalOffset))
+            return null;
+        double offset = scroll.VerticalOffset;
+        foreach (var pair in _historyVisuals)
+        {
+            var row = pair.Value.Root;
+            if (row.ActualOffset.Y + row.ActualHeight > offset && row.ActualOffset.Y < offset + scroll.ViewportHeight)
+                return (pair.Key, offset - row.ActualOffset.Y);
+        }
+        return (string.Empty, offset);
+    }
+
+    private void RestoreHistoryPosition((string Id, double Inset)? anchor)
+    {
+        if (_historyScroll is not { IsLoaded: true } scroll) return;
+        scroll.UpdateLayout();
+        double target = scroll.ScrollableHeight;
+        if (anchor is { } saved)
+            target = _historyVisuals.TryGetValue(saved.Id, out var row)
+                ? row.Root.ActualOffset.Y + saved.Inset : Math.Max(0, saved.Inset);
+        scroll.ChangeView(null, Math.Clamp(target, 0, scroll.ScrollableHeight), null, disableAnimation: true);
+    }
+
+    private void RenderHistoryMessages(IReadOnlyList<DanmakuMessage> messages, bool incremental = false, bool opening = false)
     {
         if (_historyList is null)
             return;
 
-        _historyList.Children.Clear();
-        _historyVisuals.Clear();
-        _historyRows.Clear();
+        var anchor = opening ? null : CaptureHistoryPosition();
+        var children = _historyList.Children;
         _historyQuotes.Clear();
-
-        Dictionary<string, (string Nickname, string Text)> quotes = BuildHistoryQuotes(messages);
-        foreach (var pair in quotes)
-            _historyQuotes[pair.Key] = pair.Value;
+        foreach (var message in messages)
+            _historyQuotes[message.Id] = (DanmakuChip.DisplayName(message, _context.Language), message.Text);
+        foreach (string id in _historyVisuals.Keys.Where(id => !_historyQuotes.ContainsKey(id)).ToArray())
+        {
+            children.Remove(_historyVisuals[id].Root);
+            _historyVisuals.Remove(id);
+        }
 
         DanmakuChip.ChipStyle style = HistoryStyle();
-        _ = RefreshReceiptsAsync(messages);
-        foreach (DanmakuMessage message in messages)
-            _historyList.Children.Add(CreateHistoryRow(message, style));
+        if (!incremental) _ = RefreshReceiptsAsync(messages);
+        int index = 0;
+        DanmakuChip.ChipVisual? previous = null;
+        foreach (var (message, continuation) in DanmakuHistoryRow.FromCache(messages))
+        {
+            _historyVisuals.TryGetValue(message.Id, out var visual);
+            if (!incremental || visual is null || visual.ContinuesHistory != continuation ||
+                (visual.HasQuote && !_historyQuotes.ContainsKey(message.ReplyTo) &&
+                    visual.QuoteText != DanmakuLocale.UnavailableQuote(_context.Language)))
+            {
+                var next = CreateHistoryRow(message, style, continuation);
+                if (visual is not null)
+                {
+                    children.Remove(visual.Root);
+                    if (visual.IsLiked) next.UpdateLike(Math.Max(next.Likes, visual.Likes), liked: true);
+                }
+                visual = _historyVisuals[message.Id] = next;
+            }
+            if (index >= children.Count || children[index] != visual.Root)
+            {
+                if (visual.Root.Parent is not null) children.Remove(visual.Root);
+                children.Insert(index, visual.Root);
+            }
+            previous?.SetHistoryCorners(_theme, continuation);
+            previous = visual;
+            index++;
+        }
+        previous?.SetHistoryCorners(_theme, false);
+        RestoreHistoryPosition(anchor);
     }
 
     internal void ApplyLikeFromStream(string messageId, int count)
@@ -3930,10 +4014,8 @@ internal sealed class DanmakuOverlay : IDisposable
 
             _historyCache.RemoveAll(m => string.Equals(m.Id, messageId, StringComparison.Ordinal));
             _receipts.Remove(messageId);
-            if (_historyRows.Remove(messageId, out FrameworkElement? row) && _historyList is not null)
-                _historyList.Children.Remove(row);
-            _historyVisuals.Remove(messageId);
-            _historyQuotes.Remove(messageId);
+            if (_historyVisuals.ContainsKey(messageId))
+                RefreshHistoryRows();
         });
     }
 
@@ -3949,39 +4031,17 @@ internal sealed class DanmakuOverlay : IDisposable
             if (!_historyOpen || _historyList is null || _historyVisuals.ContainsKey(message.Id))
                 return;
 
-            _historyQuotes[message.Id] = (DanmakuChip.DisplayName(message, _context.Language), message.Text);
-            _historyList.Children.Insert(0, CreateHistoryRow(message, HistoryStyle()));
-            if (_historyStatus is not null && _historyRetryButton?.Visibility != Visibility.Visible)
-                _historyStatus.Text = $"{DanmakuLocale.HistoryTitle(_context.Language)}  ·  {_historyCache.Count}";
-
-            while (_historyList.Children.Count > DanmakuActions.MaxHistory)
-            {
-                int last = _historyList.Children.Count - 1;
-                if (_historyList.Children[last] is FrameworkElement tail)
-                {
-                    _historyList.Children.RemoveAt(last);
-                    string? removedKey = null;
-                    foreach (var pair in _historyRows)
-                    {
-                        if (ReferenceEquals(pair.Value, tail))
-                        {
-                            removedKey = pair.Key;
-                            break;
-                        }
-                    }
-                    if (removedKey is not null)
-                    {
-                        _historyRows.Remove(removedKey);
-                        _historyVisuals.Remove(removedKey);
-                        _historyQuotes.Remove(removedKey);
-                    }
-                }
-                else
-                {
-                    _historyList.Children.RemoveAt(last);
-                }
-            }
+            RefreshHistoryRows();
         });
+    }
+
+    private void RefreshHistoryRows()
+    {
+        RenderHistoryMessages(_historyCache, incremental: true);
+        if (_historyStatus is not null && _historyRetryButton?.Visibility != Visibility.Visible)
+            _historyStatus.Text = _historyCache.Count == 0
+                ? Text("pluginsDanmakuHistoryEmpty", "还没有历史弹幕。")
+                : $"{DanmakuLocale.HistoryTitle(_context.Language)}  ·  {_historyCache.Count}";
     }
 
     private static bool IsTransientHistoryFailure(string detail) =>
@@ -3992,18 +4052,19 @@ internal sealed class DanmakuOverlay : IDisposable
         detail.Contains("超时", StringComparison.Ordinal) ||
         detail.Contains("连接", StringComparison.Ordinal);
 
-    private async void LoadHistoryAsync()
+    private async void LoadHistoryAsync(bool opening = false)
     {
         if (_disposed || _actions is null)
             return;
         int gen = ++_historyLoadGen;
+        var beforeFetch = _historyCache.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
 
         if (_historyRetryButton is not null)
             _historyRetryButton.Visibility = Visibility.Collapsed;
 
         // 若本地已有缓存的历史/实时记录，立即先渲染出来避免空白闪烁，再后台刷新。
-        if (_historyCache.Count > 0 && _historyList is not null && _historyList.Children.Count == 0)
-            RenderHistoryMessages(_historyCache);
+        if (opening)
+            RenderHistoryMessages(_historyCache, opening: true);
 
         if (_historyStatus is not null)
             _historyStatus.Text = Text("pluginsDanmakuLoading", "正在读取历史弹幕…");
@@ -4034,12 +4095,12 @@ internal sealed class DanmakuOverlay : IDisposable
 
             if (result.Ok)
             {
-                MergeHistoryCache(result.Messages, replaceAll: !result.Partial);
+                var combined = DanmakuHistoryRow.WithArrivals(_historyCache, beforeFetch, result.Messages, result.Partial).ToArray();
+                MergeHistoryCache(combined, replaceAll: true);
                 RenderHistoryMessages(_historyCache);
                 _historyStatus.Text = _historyCache.Count == 0
                     ? Text("pluginsDanmakuHistoryEmpty", "还没有历史弹幕。")
                     : $"{DanmakuLocale.HistoryTitle(_context.Language)}  ·  {_historyCache.Count}";
-                _historyScroll?.ChangeView(null, 0, null, disableAnimation: true);
                 return;
             }
 
@@ -4049,7 +4110,8 @@ internal sealed class DanmakuOverlay : IDisposable
                 return;
 
             if (recent.Ok && recent.Messages.Count > 0)
-                MergeHistoryCache(recent.Messages, replaceAll: false);
+                MergeHistoryCache(DanmakuHistoryRow.WithArrivals(_historyCache, beforeFetch, recent.Messages, partial: true).ToArray(),
+                    replaceAll: true);
 
             if (_historyCache.Count > 0)
             {
@@ -4076,14 +4138,6 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             _context.Log.Error("加载历史弹幕失败", error);
         }
-    }
-
-    private Dictionary<string, (string Nickname, string Text)> BuildHistoryQuotes(IReadOnlyList<DanmakuMessage> messages)
-    {
-        var map = new Dictionary<string, (string Nickname, string Text)>(StringComparer.Ordinal);
-        foreach (DanmakuMessage message in messages)
-            map[message.Id] = (DanmakuChip.DisplayName(message, _context.Language), message.Text);
-        return map;
     }
 
     private DanmakuChip.ChipStyle HistoryStyle()
@@ -4309,7 +4363,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private void SetReplyTarget(DanmakuMessage message)
     {
-        if (_disposed || message.IsModeration || string.IsNullOrEmpty(message.Id))
+        if (_disposed || _root.Visibility != Visibility.Visible || message.IsModeration || string.IsNullOrEmpty(message.Id))
             return;
 
         _replyTarget = message;
@@ -5019,6 +5073,7 @@ internal sealed class DanmakuOverlay : IDisposable
             CloseMentionPopup();
             return;
         }
+        _mentionGeneration++;
         _mentionDebounce.Stop();
         _mentionDebounce.Start();
     }
@@ -5071,7 +5126,8 @@ internal sealed class DanmakuOverlay : IDisposable
     {
         if (_disposed || !_dockExpanded || _actions is null)
             return;
-        int generation = _dockAnimGen;
+        // Finishing an entrance animation must not invalidate an in-flight search.
+        int generation = _mentionGeneration;
         try
         {
             string text = _inlineSend.Text ?? string.Empty;
@@ -5088,7 +5144,7 @@ internal sealed class DanmakuOverlay : IDisposable
             ShowMentionLoading();
 
             DanmakuMentionsResult result = await _actions.SearchMentionsAsync(query, _cancel).ConfigureAwait(true);
-            if (_disposed || !_dockExpanded || generation != _dockAnimGen || result.Outcome is DanmakuMentionsOutcome.Superseded)
+            if (_disposed || !_dockExpanded || generation != _mentionGeneration || result.Outcome is DanmakuMentionsOutcome.Superseded)
                 return;
             string current = _inlineSend.Text ?? string.Empty;
             if (MentionAnchor(current, Math.Clamp(_inlineSend.SelectionStart, 0, current.Length)) < 0)
@@ -5118,7 +5174,7 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             _context.Log.Error("@ 补全查询失败", error);
             // 任何异常都要把「拉取中」收掉，否则弹窗会永久停在加载提示上。
-            if (!_disposed && _dockExpanded && generation == _dockAnimGen && _mentionLoading)
+            if (!_disposed && _dockExpanded && generation == _mentionGeneration && _mentionLoading)
                 ShowMentionUnavailable(DanmakuLocale.MentionUnavailable(_context.Language));
         }
     }
@@ -5379,7 +5435,7 @@ internal sealed class DanmakuOverlay : IDisposable
         };
 
         if (entry.IsBot)
-            content.Children.Add(BuildMentionRoleBadge());
+            content.Children.Add(_rankBadges?.Create("ai", null, 9.5) ?? BuildMentionRoleBadge());
         else if (entry.RoleBadge is ("owner" or "admin" or "moderator") &&
                  _rankBadges?.Create(entry.RoleBadge, null, 10.5) is { } badge)
         {
@@ -5525,6 +5581,8 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private void CloseMentionPopup()
     {
+        _mentionDebounce?.Stop();
+        _mentionGeneration++;
         _mentionIndex = -1;
         _mentionLoading = false;
         _mentionPointerInside = false;
@@ -5609,6 +5667,7 @@ internal sealed class DanmakuOverlay : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        _root.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, _visibilityToken);
         if (_widget is not null) _widget.WidgetLayoutChanged -= OnWidgetLayoutChanged;
         WatchOutsidePress(false);
         CancelDockAnimation();
@@ -5763,7 +5822,6 @@ internal sealed class DanmakuOverlay : IDisposable
             _historyScroll.IsHitTestVisible = true;
 
         _historyVisuals.Clear();
-        _historyRows.Clear();
         _historyQuotes.Clear();
 
         _context.SetHitTestVisible(false);

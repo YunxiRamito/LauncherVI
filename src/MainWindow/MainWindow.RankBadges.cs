@@ -79,7 +79,7 @@ public sealed partial class MainWindow
         if (_nicknameRankBadges.SequenceEqual(badges)) return false;
 
         _nicknameRankBadges = badges;
-        GreetingRankLabel.Text = badges.FirstOrDefault()?.Label ?? string.Empty;
+        GreetingRankBadge.DataContext = badges.FirstOrDefault();
         FitGreetingBadge();
         PreferencesPane.SetWornRankBadges(badges);
         UpdateAccountIdentityDescription(_account?.Nickname);

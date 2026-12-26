@@ -336,6 +336,9 @@ public sealed partial class MainWindow
         if (label.Length == 0) label = placeholder;
         if (RepositoryHeadline.Text != label)
         {
+            // All-caps wordmarks have no descenders. Preserve the full line box for other scripts and mixed case.
+            RepositoryHeadline.TextLineBounds = label.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c) || c == ' ')
+                ? TextLineBounds.TrimToBaseline : TextLineBounds.Full;
             RepositoryHeadline.Text = label;
             ToolTipService.SetToolTip(RepositoryHeadline, label);
         }
