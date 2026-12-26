@@ -120,6 +120,10 @@ internal static class LauncherLaunch
     internal static LaunchPlan? BuildContractLaunchPlan(RepositoryVersion version, LauncherSettings settings,
         InstalledPort installed, LauncherAdapter? adapter, out string error, bool applySidecars = true)
     {
+        if (LauncherPortRegistry.IsNerrNative(installed.Repo, installed.Version))
+            return LauncherNerrNative.Launch(version, BuildContractContext(installed, settings, version),
+                applySidecars, out error);
+
         var activeParams = settings.EffectiveParamsFor(installed.Repo);
         var record = LauncherRuntime.RepositoryCatalog?.Find(installed.Repo);
         var portProfile = LauncherPortProfiles.ResolveForRepo(installed.Repo, version, record, installed.PortDir);
@@ -178,6 +182,9 @@ internal static class LauncherLaunch
         InstalledPort installed, LauncherAdapter? adapter, out string error,
         IReadOnlyList<GpuAdapter>? detectedGpus = null)
     {
+        if (LauncherPortRegistry.IsNerrNative(installed.Repo, installed.Version))
+            return LauncherNerrNative.Precompile(version, BuildContractContext(installed, settings, version), out error);
+
         var activeParams = settings.EffectiveParamsFor(installed.Repo);
         var record = LauncherRuntime.RepositoryCatalog?.Find(installed.Repo);
         var portProfile = LauncherPortProfiles.ResolveForRepo(installed.Repo, version, record, installed.PortDir);

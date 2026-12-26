@@ -7,7 +7,7 @@ internal static partial class LauncherWorkshopStore
 {
     private const string QuitId = "community.native-quit";
     private const string FirstPersonId = "community.native-first-person";
-    private const string KeroseneId = "community.kerosene";
+    internal const string KeroseneId = "community.kerosene";
     private const string ViceHookId = "community.vicehook";
 
     private static string? NativePlugin(string id) => id switch
@@ -60,9 +60,8 @@ internal static partial class LauncherWorkshopStore
         {
             ViceHookId => mode == ResolvedModDeployMode.NativeModsDir && version == "0.31.0" &&
                 digest == "f28c4b142b94ff1127463a40ebeed7840bb9ad4f5985aed4bb51d05098b0f367",
-            // VISE v0.9.8 packaging/kerosene.json pins the LARP archive.
-            KeroseneId => mode == ResolvedModDeployMode.VisePlugins && version == "0.14.5-alpha" &&
-                digest == "499cdbd3e5a0d3d32eba5689a3531c4bdc996dbf641d42320f0de3c4d23463ea",
+            KeroseneId => mode == ResolvedModDeployMode.VisePlugins &&
+                ModMenu.IsReviewedKeroseneRelease(version, digest),
             _ => true
         };
 
@@ -87,8 +86,14 @@ internal static partial class LauncherWorkshopStore
             files.RemoveAll(f => f.NormName != "mods/Kerosene.asi" &&
                 (!f.NormName.StartsWith("mods/Kerosene/", StringComparison.Ordinal) ||
                  f.NormName.Split('/').Any(part => part is ".data" or "updater" or "update.bat" or "update.sh")));
-            if (files.Count != 239 || !files.Any(f => f.NormName == "mods/Kerosene.asi"))
-                throw new InvalidDataException("Incomplete Kerosene package.");
+            // 0.15 uses the game's Pricedown font. Check the plugin and resource layout instead
+            // of counting glyphs. Never install bundled loaders, updaters or player settings.
+            if (files.Count(f => f.NormName == "mods/Kerosene.asi") != 1 ||
+                !files.Any(f => f.NormName == "mods/Kerosene/locales/en-US.ini") ||
+                files.Any(f => f.NormName != "mods/Kerosene.asi" &&
+                    (Path.GetExtension(f.NormName) is not (".png" or ".txt" or ".ini" or ".json") ||
+                     f.NormName.Equals("mods/Kerosene/settings.ini", StringComparison.OrdinalIgnoreCase))))
+                throw new InvalidDataException("Invalid Kerosene package layout.");
             for (int i = 0; i < files.Count; i++)
                 files[i] = (files[i].Entry, "plugins/" + files[i].NormName["mods/".Length..]);
         }

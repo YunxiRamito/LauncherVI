@@ -220,7 +220,10 @@ internal static class ModConfigFiles
     private static SafeFileHandle Open(string path, bool directory)
     {
         const uint read = 0x80000000, backupSemantics = 0x02000000, openReparsePoint = 0x00200000;
-        var handle = CreateFileW(path, read, directory ? FileShare.ReadWrite : FileShare.Read,
+        // Resolve has already normalized the absolute drive path. Native CreateFileW needs
+        // the extended form even when only the generated .tmp.bak name crosses MAX_PATH.
+        string nativePath = path.Length >= 260 ? @"\\?\" + path : path;
+        var handle = CreateFileW(nativePath, read, directory ? FileShare.ReadWrite : FileShare.Read,
             IntPtr.Zero, FileMode.Open, openReparsePoint | (directory ? backupSemantics : 0), IntPtr.Zero);
         if (handle.IsInvalid)
             throw new IOException("Cannot open mod configuration.", new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));

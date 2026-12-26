@@ -232,6 +232,69 @@ public sealed partial class MainWindow
         Report(text, shown, counts is { } c ? LaunchProgressPresentation.StagePercent(c.Current, c.Total) : null);
     }
 
+    // Capture ownership while the parent is still alive. Nerr can leave immediately
+    // after showing the game window, before the next poll completes.
+    private static Task<Process?> ObserveNerrGameAsync(Process wrapper, string root, CancellationToken token) =>
+        Task.Run<Process?>(async () =>
+        {
+            Process? pending = null;
+            try
+            {
+                int pid = wrapper.Id;
+                long start = wrapper.StartTime.ToUniversalTime().Ticks;
+                // First-run preparation can be lengthy. A launcher left idle on its
+                // own error screen must not keep our loading overlay open forever.
+                var elapsed = Stopwatch.StartNew();
+                while (elapsed.Elapsed < TimeSpan.FromMinutes(30))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (pending is not null)
+                    {
+                        pending.Refresh();
+                        if (pending.HasExited)
+                        {
+                            pending.Dispose();
+                            pending = null;
+                        }
+                        else if (pending.MainWindowHandle != IntPtr.Zero)
+                        {
+                            var game = pending;
+                            pending = null;
+                            return game;
+                        }
+                    }
+                    if (wrapper.HasExited)
+                        return null;
+                    if (pending is null)
+                    {
+                        foreach (var child in Process.GetProcessesByName("larp"))
+                        {
+                            try
+                            {
+                                if (pending is not null || child.HasExited)
+                                    continue;
+                                bool owned = ProcessOwnershipProbe.Probe(pid, start, child.Id) == ForegroundOwnership.OwnedChild;
+                                if (LauncherNerrNative.IsGameImage(root, owned ? child.MainModule?.FileName : null, owned))
+                                    pending = child;
+                            }
+                            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+                            {
+                                // The temporary compiler may already have exited.
+                            }
+                            finally { if (!ReferenceEquals(child, pending)) child.Dispose(); }
+                        }
+                    }
+                    await Task.Delay(350, token).ConfigureAwait(false);
+                }
+                return null;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                return null;
+            }
+            finally { pending?.Dispose(); }
+        }, token);
+
     /// <summary>等游戏窗口出现（最久 120 秒）；进程先退出就直接返回，交给退出监控处理。</summary>
     private static Task<StartupWindowObservation> ObserveStartupWindowAsync(Process process, CancellationToken token) =>
         Task.Run(async () =>
@@ -1142,7 +1205,8 @@ public sealed partial class MainWindow
             if (contractVersion is not null)
                 plan = LauncherLaunch.BuildContractLaunchPlan(contractVersion, settings, installed, adapter, out contractError);
 
-            plan ??= adapter is not null
+            // A failed native preparation must never fall back to an older larp.exe template.
+            plan ??= adapter is not null && !LauncherPortRegistry.IsNerrNative(repo, installed.Version)
                 ? LauncherLaunch.BuildLaunch(adapter, settings, installed, gameExe, cacheDir)
                 : null;
 
@@ -1170,10 +1234,14 @@ public sealed partial class MainWindow
                 await FailAsync(_text.Get("launchFailedTitle"), _text.Get("launchXboxTitleAsPort")).ConfigureAwait(true);
                 return;
             }
-            bool isLarpFamily = LauncherLarpLaunch.IsPackage(plan.Exe) || LauncherPortRegistry.IsLarpFamily(repo);
+            bool nerrNative = LauncherPortRegistry.IsNerrNative(repo, installed.Version);
+            bool isLarpFamily = !nerrNative && (LauncherLarpLaunch.IsPackage(plan.Exe) || LauncherPortRegistry.IsLarpFamily(repo));
             var larpGpu = isLarpFamily ? LauncherLarpLaunch.SelectGpu(LauncherGpuInventory.Detect()) : null;
-            plan = LauncherLarpLaunch.Prepare(plan, larpGpu, gameExe, LauncherPaths.DataDir);
-            plan = LauncherLarpLaunch.ApplyRdna4Workaround(plan, repo, settings.Launch.Rdna4DisableUpscalerRepos);
+            if (!nerrNative)
+            {
+                plan = LauncherLarpLaunch.Prepare(plan, larpGpu, gameExe, LauncherPaths.DataDir);
+                plan = LauncherLarpLaunch.ApplyRdna4Workaround(plan, repo, settings.Launch.Rdna4DisableUpscalerRepos);
+            }
             var larpOutput = isLarpFamily ? new LauncherLarpLaunch.Output() : null;
             var mode = isLarpFamily ? await ChooseLarpModeAsync(plan, token) : LarpSafeMode.Choice.Automatic;
             if (mode == LarpSafeMode.Choice.Cancel)
@@ -1185,7 +1253,7 @@ public sealed partial class MainWindow
             if (larpOutput is not null || LauncherNvidiaProfile.IsCandidatePort(repo, plan.Exe))
                 await PrepareLarpShaderHeapAsync(plan, larpGpu, token, repo, job, interactive: true).ConfigureAwait(true);
 
-            if (portProfile is null && activeParams.OverrideGameSettings)
+            if (!nerrNative && portProfile is null && activeParams.OverrideGameSettings)
             {
                 var menuSynced = LauncherLaunch.SyncRuntimeMenuSettings(plan, activeParams, LauncherPaths.DataDir);
                 if (menuSynced.Count > 0)
@@ -1269,6 +1337,34 @@ public sealed partial class MainWindow
                     // 游戏自己在启动阶段也会打进度（着色器缓存、管线预热），一起塞进加载动画。
                     ApplyGameStartupLine(line, gameGeneration);
                 }, showConsole);
+            if (nerrNative)
+            {
+                // Nerr.exe may exit or minimize as soon as the game opens. A preparation-only
+                // larp.exe has no game window. Keep the wrapper cancellable during setup.
+                UpdateForceStopButton();
+                var game = await ObserveNerrGameAsync(startedProcess, installed.PortDir, token).ConfigureAwait(true);
+                if (game is null || !ReferenceEquals(_gameProcess, startedProcess) || token.IsCancellationRequested)
+                {
+                    game?.Dispose();
+                    token.ThrowIfCancellationRequested();
+                    if (!_forceStoppedByUser && ReferenceEquals(_gameProcess, startedProcess)
+                        && !_closeRequests.Requested(startedProcess))
+                        throw new IOException(_text.Language switch
+                        {
+                            "en" => "No game window was detected. Check Nerr's preparation log before retrying.",
+                            "ja" => "ゲーム画面を確認できません。Nerr の準備ログを確認してから再試行してください。",
+                            "zh-TW" or "zh-Hant" => "未偵測到遊戲視窗。請檢查 Nerr 的準備記錄後再試。",
+                            _ => "未检测到游戏窗口，请检查 Nerr 的准备日志后重试。"
+                        });
+                    job.Finish(LauncherJobState.Cancelled);
+                    return;
+                }
+                _closeRequests.Clear(startedProcess);
+                startedProcess.Dispose();
+                startedProcess = _gameProcess = game;
+                runStartedAt = DateTimeOffset.UtcNow;
+                job.Log("已识别 Nerr Native 游戏窗口。");
+            }
             settingsRun.Started(startedProcess);
             // 进程一拉起即挂载遥测采集，避免启动期崩溃被记录成 0 秒，同时通过 benchmarkExitTcs 接收真实退出码与脱敏崩溃原因。
             _ = LauncherBenchmarkCollector.TrackGameRunAsync(
@@ -1737,7 +1833,7 @@ public sealed partial class MainWindow
 
         if (contract is null)
         {
-            if (adapter is null)
+            if (adapter is null || LauncherPortRegistry.IsNerrNative(repo, installed.Version))
             {
                 // 注意：这里不能标记「已编译」。
                 // 拿不到契约通常不是因为「这个仓库本来就没有预热」，而是仓库目录还没拉到、

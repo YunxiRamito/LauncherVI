@@ -20,9 +20,14 @@ internal static partial class LauncherWorkshopStore
         var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(File.ReadAllText(catalog)).Items
             .Single(i => i.Id == "community.leonidasub");
         using var file = File.OpenRead(package);
-        if (!IsLeonidaPackage(item) || file.Length != item.SizeBytes ||
+        if (!IsLeonidaPackage(item, out var build) || file.Length != item.SizeBytes ||
             !Convert.ToHexString(SHA256.HashData(file)).Equals(item.PackageSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Unverified LeonidaSub {item.Version} workshop archive or subtitle mapping.");
+        if (build == null) return;
+        file.Position = 0;
+        using var program = new ZipArchive(file, ZipArchiveMode.Read);
+        if (!VerifyLeonidaBuildAsync(program, build, default).GetAwaiter().GetResult())
+            throw new InvalidDataException($"Invalid LeonidaSub {item.Version} payload or subtitle generation.");
     }
 
     private sealed class LibraryMeter : IProgress<double>
@@ -105,6 +110,62 @@ internal static partial class LauncherWorkshopStore
                !IsLeonidaPackage(review with { InstallLayout = "mods-dir" }) &&
                !IsLeonidaPackage(review with { Id = "unrelated" }) &&
                !IsLeonidaPackage(review with { PackageSha256 = null }), "Rejected pairing accepted");
+
+        var current = review with {
+            Version = "1.0.0", PackageSha256 = Digest(program), SizeBytes = program.Length,
+            PackageUrl = "https://dl.ramirinko.top/workshop/mods/community.leonidasub/1.0.0/LeonidaSub-1.0.0-vise.zip"
+        };
+        Expect(IsLeonidaPackage(current, out var reviewed) && reviewed == Leonida100 &&
+            !IsLeonidaPackage(current with { Version = "1.0.1" }) &&
+            !IsLeonidaPackage(current with { PackageUrl = current.PackageUrl + "?other" }) &&
+            !IsLeonidaPackage(current with { PackageHosting = "github" }) &&
+            !IsLeonidaPackage(current with { PackageSha256 = new string('z', 64) }) &&
+            !IsLeonidaPackage(current with { SizeBytes = 0 }) &&
+            !IsLeonidaPackage(current with { InstallLayout = "mods-dir" }), "Bad LeonidaSub catalog preflight");
+        try
+        {
+            await AppendLeonidaSubAsync(current, path, null, default, http, "en");
+            throw new InvalidOperationException("Matching catalog hash authorized an unreviewed program");
+        }
+        catch (InvalidDataException) { }
+        Expect(handler.Requests == 0 && File.ReadAllBytes(path).SequenceEqual(program),
+            "Unverified build changed the original program or requested subtitles");
+
+        // An outer package hash can change without changing the reviewed payload.
+        var fixture = new LeonidaBuild(1, Digest([42]), Digest([43]));
+        static byte[] Repack(string marker, string readme = "README.md", byte asi = 42, byte example = 43,
+            string? link = null, CompressionLevel level = CompressionLevel.Fastest)
+        {
+            using var data = new MemoryStream();
+            using (var zip = new ZipArchive(data, ZipArchiveMode.Create, true))
+            {
+                foreach (var name in new[] { "WORKSHOP.txt", "CHANGELOG.md", "LICENSE", "NOTICE.md", "README.en.md",
+                    readme, "THIRD-PARTY-LICENSES.txt", "plugins/LeonidaSub.asi", "plugins/LeonidaSub.example.toml" })
+                {
+                    var entry = zip.CreateEntry(name, level);
+                    if (link == name) entry.ExternalAttributes = unchecked((int)0xa1ff0000);
+                    using var content = entry.Open();
+                    if (name == "WORKSHOP.txt") content.Write(System.Text.Encoding.UTF8.GetBytes(marker));
+                    else content.WriteByte(name.EndsWith(".asi") ? asi : example);
+                }
+            }
+            return data.ToArray();
+        }
+        async Task<bool> Accept(byte[] packed, LeonidaBuild build)
+        {
+            using var archive = new ZipArchive(new MemoryStream(packed), ZipArchiveMode.Read);
+            return await VerifyLeonidaBuildAsync(archive, build, default);
+        }
+        byte[] valid = Repack(LeonidaManifest);
+        byte[] other = Repack($"Info\r\n{LeonidaManifest}\r\n", level: CompressionLevel.NoCompression);
+        Expect(Digest(valid) != Digest(other) && await Accept(valid, fixture) && await Accept(other, fixture) &&
+            !await Accept(valid, Leonida100), "Only identical reviewed contents may be repacked");
+        foreach (var invalid in new[] { Repack("unknown"), Repack(LeonidaManifest + "\n" + LeonidaManifest),
+            Repack(LeonidaManifest, asi: 99), Repack(LeonidaManifest, example: 99),
+            Repack(LeonidaManifest, "plugins/LeonidaSub.toml"), Repack(LeonidaManifest, "plugins/extra.asi"),
+            Repack(LeonidaManifest, "LICENSE"), Repack(LeonidaManifest, "../README.md"),
+            Repack(LeonidaManifest, link: "plugins/LeonidaSub.asi") })
+            Expect(!await Accept(invalid, fixture), "Invalid repack accepted");
         Expect(ReferenceEquals(LeonidaProgramProgress(item, meter), meter), "Other Mods must keep their progress");
         LeonidaProgramProgress(item with { Id = "community.leonidasub" }, meter)!.Report(1);
         Expect(meter.Values.Single() == 0.01, "Program download should occupy one percent");

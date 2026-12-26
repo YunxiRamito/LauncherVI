@@ -1085,6 +1085,12 @@ try
             () => WorkshopPreviewChecks.RunAsync().GetAwaiter().GetResult());
         return failed == 0 ? 0 : 1;
     }
+    if (args is ["--kerosene", var oldKerosene, var newKerosene])
+    {
+        Check("Kerosene reviewed LARP archives, upgrade and settings", () =>
+            UpstreamBundleChecks.VerifyKerosene(testRoot, oldKerosene, newKerosene));
+        return failed == 0 ? 0 : 1;
+    }
     if (args is ["--upstream-bundles", var archives])
     {
         Check("VISE upstream archives", () => UpstreamBundleChecks.VerifyArchives(testRoot, archives));

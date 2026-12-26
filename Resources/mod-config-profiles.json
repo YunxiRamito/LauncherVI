@@ -1027,6 +1027,9 @@
     "id": "community.kerosene",
     "version": "0.14.5-alpha",
     "sha256": "499cdbd3e5a0d3d32eba5689a3531c4bdc996dbf641d42320f0de3c4d23463ea",
+    "compatibleReleases": {
+      "0.15.0-alpha": "480609eb6048bfa68319c38ed4b0310e8ff0346d68ae27d82520bc67fb3f90bc"
+    },
     "anchor": "Kerosene.asi",
     "menu": {
       "schema": 1,
