@@ -1686,8 +1686,10 @@ internal sealed class RepositoryDownloader
         TimeSpan timeout = idleTimeout ?? TimeSpan.FromSeconds(30);
         var original = github ?? (_consoleBase == ConsoleBase && IsSha256(asset.Sha256) ? asset.PublicR2Url : null);
         bool automatic = original != null && RepositoryDownloadRoutes.Automatic;
+        var session = OnlineOperation.SessionToken;
         bool switched = false;
         bool triedCc = false;
+        bool consoleUnavailable = false;
         Uri route = originUri;
         try
         {
@@ -1720,6 +1722,25 @@ internal sealed class RepositoryDownloader
                     if (switched && trace != null) trace.Fallback = "succeeded";
                     return new RepositoryDownloadOutcome(destination, attempt.Received, false);
                 }
+                catch (Exception error) when (!mirror && !switched && !triedCc && automatic &&
+                    github == null && original != null && IsConsoleOutage(error) &&
+                    !cancellation.IsCancellationRequested && !session.IsCancellationRequested &&
+                    !OnlineOperation.SessionToken.IsCancellationRequested && RepositoryDownloadRoutes.Automatic)
+                {
+                    // Only an explicitly public, hashed R2 asset on the official console
+                    // reaches here. Never construct a mirror path from an asset ID.
+                    ValidatePaths();
+                    start = File.Exists(part) ? new FileInfo(part).Length : 0;
+                    if (start >= asset.SizeBytes) throw;
+                    var next = await RepositoryDownloadRoutes.ResolveAsync(original, asset.SizeBytes - start,
+                        cancellation, forceCc: true, sha256: asset.Sha256).ConfigureAwait(false);
+                    cancellation.ThrowIfCancellationRequested();
+                    session.ThrowIfCancellationRequested();
+                    if (next == original || !RepositoryDownloadRoutes.Automatic) throw;
+                    route = next;
+                    switched = true;
+                    consoleUnavailable = true;
+                }
                 catch (Exception error) when (mirror && !cancellation.IsCancellationRequested &&
                     !OnlineOperation.SessionToken.IsCancellationRequested &&
                     (error is HttpRequestException or RepositoryMirrorQuotaException ||
@@ -1731,9 +1752,10 @@ internal sealed class RepositoryDownloader
                         throw new HttpRequestException("CC 下载失败，请稍后重试或切换到 R2。", null,
                             (error as HttpRequestException)?.StatusCode);
                     }
-                    // Quota can change between preflight and GET. Return to R2 at most
-                    // once, including when a speed-driven switch to CC failed.
                     if (trace != null) trace.MirrorTransferFailed = error is HttpRequestException;
+                    // A slow console can still resume after CC fails. A console
+                    // that already failed this request must not be tried again.
+                    if (consoleUnavailable) throw;
                     ValidatePaths();
                     start = File.Exists(part) ? new FileInfo(part).Length : 0;
                     if (start >= asset.SizeBytes) start = 0;
@@ -1781,6 +1803,17 @@ internal sealed class RepositoryDownloader
             return attempt;
         }
     }
+
+    private sealed class ResponseTimeoutException() : IOException("下载响应超时，请重试。");
+
+    // Leave 503 and its Retry-After policy to the existing same-source retry.
+    // Generic HTTP/IO errors can also mean rejected redirects, TLS or local disk errors.
+    private static bool IsConsoleOutage(Exception error) => error is
+        ResponseTimeoutException or
+        HttpRequestException { StatusCode: null, HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError } or
+        HttpRequestException { StatusCode: HttpStatusCode.RequestTimeout or HttpStatusCode.InternalServerError or
+            HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout or (HttpStatusCode)520 or (HttpStatusCode)521 or
+            (HttpStatusCode)522 or (HttpStatusCode)523 or (HttpStatusCode)524 };
 
     private static TimeSpan? RetryServiceUnavailable(HttpResponseHeaders headers)
     {
@@ -1846,7 +1879,7 @@ internal sealed class RepositoryDownloader
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
             {
                 if (mirror) throw new HttpRequestException("CC 下载响应超时，请重试。");
-                throw new IOException("下载响应超时，请重试。");
+                throw new ResponseTimeoutException();
             }
             catch (IOException) when (mirror) { throw new HttpRequestException("CC 连接中断。"); }
             finally { idle.CancelAfter(Timeout.InfiniteTimeSpan); }

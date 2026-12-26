@@ -56,8 +56,127 @@ internal static class AdaptiveDownloadChecks
         }
     }
 
+    private static async Task CheckConsoleOutageAsync(string root, Action<bool, string> check)
+    {
+        byte[] data = "verified fixture"u8.ToArray();
+        const string key = "sample/v1/fixture.exe";
+        foreach (string mode in new[] { "522", "resume", "digest-resume", "timeout", "connect", "manual-r2", "manual-cc",
+            "local", "mismatch", "no-hash", "custom", "401", "403", "404", "429", "tls", "cancel",
+            "no-quota", "cc-first", "cc-down", "cc-429", "corrupt", "cancel-quota", "pin-r2" })
+        {
+            var executable = new
+            {
+                assetId = "fixture", fileName = "fixture.exe", sizeBytes = data.Length,
+                storage = mode == "local" ? "local" : "r2", objectKey = key,
+                publicUrl = RepositoryDownloadRoutes.R2Root + key + (mode == "mismatch" ? ".other" : ""),
+                sha256 = mode == "no-hash" ? "" : Convert.ToHexString(SHA256.HashData(data)),
+            };
+            var json = JsonSerializer.Serialize(new[] { new { repo = "owner/demo", versions = new[] {
+                new { name = "1", builds = new[] { new { id = "default", executable } } } } } });
+            var asset = RepositoryCatalog.Parse(json).Repositories.Single().Versions.Single().Builds.Single().Asset;
+            string dir = Directory.CreateDirectory(Path.Combine(root, "console-" + mode)).FullName;
+            string file = Path.Combine(dir, asset.FileName);
+            bool byDigest = mode == "digest-resume";
+            int offset = mode == "resume" || byDigest ? 4 : 0;
+            // The 2.0 installer stages builds in a fresh directory but resumes by digest at the deployment root.
+            string part = byDigest ? Path.Combine(root, $".launchervi-{asset.Sha256.ToLowerInvariant()}.part") : file + ".part";
+            if (offset > 0) File.WriteAllBytes(part, data[..offset]);
+            using var cancel = new CancellationTokenSource();
+            var trace = new RepositoryDownloadTrace("1");
+            int console = 0, quota = 0, tickets = 0, gets = 0;
+            string origin = mode == "custom" ? "https://fixture.invalid" : RepositoryDownloader.ConsoleBase;
+            using var client = new HttpClient(new FixtureHttpHandler(async (request, token) =>
+            {
+                console++;
+                check(request.RequestUri!.AbsoluteUri == origin + "/api/launcher/downloads/fixture" &&
+                    request.Headers.Authorization?.Parameter == "test" && !request.Headers.Contains("X-Repository-Ticket"),
+                    mode + " console request");
+                if (mode == "timeout") await Task.Delay(Timeout.Infinite, token);
+                if (mode == "connect") throw new HttpRequestException(HttpRequestError.ConnectionError);
+                if (mode == "tls") throw new HttpRequestException(HttpRequestError.SecureConnectionError);
+                if (mode == "cancel") cancel.Cancel();
+                return new HttpResponseMessage((HttpStatusCode)(int.TryParse(mode, out int status) ? status : 522));
+            }));
+            Task<HttpResponseMessage> Mirror(HttpRequestMessage request, CancellationToken token)
+            {
+                var uri = request.RequestUri!;
+                check(uri.Host == RepositoryDownloadRoutes.EdgeHost && request.Headers.Authorization == null,
+                    mode + " no console credentials on CC");
+                if (uri.AbsolutePath.EndsWith("/quota"))
+                {
+                    quota++;
+                    if (mode == "cancel-quota")
+                    {
+                        cancel.Cancel();
+                        token.ThrowIfCancellationRequested();
+                    }
+                    if (mode == "pin-r2") RepositoryDownloadRoutes.TestRoute = (false, false, () => new FixtureHttpHandler(Mirror));
+                    int remaining = mode == "no-quota" ? 1 : data.Length - offset;
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+                        Content = JsonContent.Create(new { usedBytes = 1500000000 - remaining, limitBytes = 1500000000,
+                            remainingBytes = remaining, resetAt = DateTimeOffset.UtcNow.AddDays(1) }) });
+                }
+                if (uri.AbsolutePath.EndsWith("/ticket"))
+                {
+                    tickets++;
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+                        Content = JsonContent.Create(new { ticket = new string('x', 30) }) });
+                }
+                gets++;
+                check(uri.AbsoluteUri == RepositoryDownloadRoutes.CcRoot + key && request.Headers.Contains("X-Repository-Ticket")
+                    && (request.Headers.Range?.Ranges.Single().From ?? 0) == offset, mode + " ticket and range");
+                if (mode is "cc-down" or "cc-first" or "manual-cc")
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway));
+                if (mode == "cc-429") return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests));
+                var response = new HttpResponseMessage(offset > 0 ? HttpStatusCode.PartialContent : HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(mode == "corrupt" ? new byte[data.Length] : data[offset..]),
+                };
+                if (offset > 0) response.Content.Headers.ContentRange = new ContentRangeHeaderValue(offset, data.Length - 1, data.Length);
+                return Task.FromResult(response);
+            }
+            RepositoryDownloadRoutes.TestRoute = (mode is "cc-first" or "manual-cc", !mode.StartsWith("manual"),
+                () => new FixtureHttpHandler(Mirror));
+            Exception? error = null;
+            try
+            {
+                await new RepositoryDownloader(client, origin).DownloadAsync(asset, dir, "test", null, cancel.Token,
+                    deployRoot: byDigest ? root : null, reusePackage: byDigest, resumeByDigest: byDigest,
+                    idleTimeout: mode == "timeout" ? TimeSpan.FromMilliseconds(100) : null, trace: trace);
+            }
+            catch (Exception ex) { error = ex; }
+            finally { RepositoryDownloadRoutes.TestRoute = null; }
+
+            if (byDigest)
+                check(!File.Exists(part) && DownloadPackageCache.Contains(asset.Sha256), "CC resumes and caches a digest-scoped partial");
+            bool success = mode is "522" or "resume" or "digest-resume" or "timeout" or "connect";
+            bool transfer = success || mode is "cc-down" or "cc-first" or "manual-cc" or "corrupt" or "cc-429";
+            bool preflight = transfer || mode is "no-quota" or "cancel-quota" or "pin-r2";
+            check(console == (mode == "manual-cc" ? 0 : 1) && quota == (preflight ? 1 : 0)
+                && tickets == (transfer ? 1 : 0) && gets == tickets, mode + " bounded attempts and quota");
+            if (success)
+                check(error == null && trace is { Source: "cc", Fallback: "succeeded" }
+                    && File.ReadAllBytes(file).SequenceEqual(data), mode + " verified console fallback");
+            else
+                check(!File.Exists(file) && (mode switch
+                {
+                    "401" => error is RepositoryAuthorizationException,
+                    "429" => error is RepositoryQuotaException,
+                    "cc-429" => error is RepositoryMirrorQuotaException,
+                    "cancel" => cancel.IsCancellationRequested && error != null,
+                    "cancel-quota" => error is OperationCanceledException,
+                    "403" or "404" => error is HttpRequestException http && (int?)http.StatusCode == int.Parse(mode),
+                    "tls" => error is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError },
+                    "cc-down" or "manual-cc" => error is HttpRequestException { StatusCode: HttpStatusCode.BadGateway },
+                    "corrupt" => error is HttpRequestException && !File.Exists(file + ".part"),
+                    _ => error is HttpRequestException { StatusCode: (HttpStatusCode)522 },
+                }), mode + " preserves failure without publishing");
+        }
+    }
+
     internal static async Task RunAsync(string root, Action<bool, string> check)
     {
+        await CheckConsoleOutageAsync(root, check);
         byte[] data = new byte[6 * 1024 * 1024];
         new Random(101).NextBytes(data);
         var original = new Uri("https://dl.ramirinko.top/sample/fixture.exe");
