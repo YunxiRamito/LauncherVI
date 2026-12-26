@@ -21,6 +21,8 @@ try
     Check(active is { Kind: WallpaperMediaKind.Image, DimPercent: 80, Fps: 60, Fit: "stretch" }, "image and bounds");
     Check(Store.ResolveActive(prefs with { WallpaperSource = "../input.png" }) is null, "relative path restricted to imports");
     Check(Store.ResolveActive(prefs with { WallpaperMode = "none" }) is null, "default has no wallpaper");
+    Check(Store.ResolveActive(prefs with { WallpaperMode = "material" }) is null, "material ignores stale imported media");
+    Check(Store.ResolveActive(prefs with { WallpaperMode = "unknown" }) is null, "unknown modes cannot load media");
     string unrelated = Path.Combine(Store.WallpapersDir, "custom-family.jpg");
     File.WriteAllBytes(unrelated, [7]);
     string video = Path.Combine(root, "sample.mp4");

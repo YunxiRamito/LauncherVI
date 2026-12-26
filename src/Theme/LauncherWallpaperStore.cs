@@ -98,7 +98,7 @@ internal static class LauncherWallpaperStore
     {
         string mode = (appearance.WallpaperMode ?? string.Empty).Trim().ToLowerInvariant();
         string source = (appearance.WallpaperSource ?? string.Empty).Trim();
-        if (mode is "" or "none" || source.Length == 0)
+        if (mode is not ("we" or "custom") || source.Length == 0)
             return null;
 
         int dim = Math.Clamp(appearance.WallpaperDimPercent, 0, 80);
@@ -119,6 +119,12 @@ internal static class LauncherWallpaperStore
             bool isImage = LauncherWallpaperEngine.IsImageFile(full);
             if (!isVideo && !isImage)
                 return null;
+            try
+            {
+                long size = new FileInfo(full).Length;
+                if (size <= 0 || size > (isVideo ? MaxVideoBytes : MaxImageBytes)) return null;
+            }
+            catch (Exception error) when (IsIoError(error)) { return null; }
             string title = !string.IsNullOrWhiteSpace(appearance.WallpaperTitle)
                 ? appearance.WallpaperTitle!
                 : Path.GetFileNameWithoutExtension(full);

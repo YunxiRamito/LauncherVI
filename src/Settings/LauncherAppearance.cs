@@ -35,7 +35,7 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
     public int WallpaperDimPercent { get; init; } = 35;
     public int WallpaperFps { get; init; } = 30;
     public string WallpaperFit { get; init; } = "stretch";
-    internal bool HasWallpaper => !string.Equals(WallpaperMode, "none", StringComparison.OrdinalIgnoreCase) &&
+    internal bool HasWallpaper => WallpaperMode is ("we" or "custom") &&
         !string.IsNullOrWhiteSpace(WallpaperSource);
     internal ThemeSoundSelection KeySound => new(SelectedKeySoundProfileId, SelectedKeySoundPackId);
     internal LauncherAppearanceSettings WithKeySound(ThemeSoundSelection sound) =>
@@ -72,11 +72,10 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
         Enum.IsDefined(effects) ? effects : AppearanceMotionEffects.Full;
 
     /// <summary>
-    /// 极速档临时把材质降级成纯色。只影响「生效值」，<see cref="Material"/> 仍是用户真正选的那一项，
-    /// 所以切回完整档时材质会原样恢复，绝不会把 Mica / 亚克力写成 Solid 存进配置。
+    /// 只有启动器壁纸的材质选项使用系统背景。切换来源或启用极速档时保留上次选择。
     /// </summary>
     internal AppearanceMaterial EffectiveMaterial =>
-        MotionEffects == AppearanceMotionEffects.Speed ? AppearanceMaterial.Solid : Material;
+        WallpaperMode == "material" && MotionEffects == AppearanceMotionEffects.Full ? Material : AppearanceMaterial.Solid;
 
     internal static string[] NormalizePinnedSettingsPages(string[]? pages)
     {
@@ -146,8 +145,12 @@ internal static class LauncherAppearanceFile
                 return defaults;
 
             var mode = stored.ScaleMode ?? (stored.UiScale.HasValue ? AppearanceScaleMode.Custom : defaults.ScaleMode);
-            // Legacy account and repository accents never override a background.
-            bool customColor = stored.WallpaperMode == "custom" && stored.WallpaperSource is { Length: > 0 and <= 1024 }
+            string? source = stored.WallpaperMode is ("we" or "custom") &&
+                stored.WallpaperSource is { Length: <= 1024 } pathValue && !string.IsNullOrWhiteSpace(pathValue)
+                ? pathValue : null;
+            string wallpaperMode = stored.WallpaperMode == "material" ? "material"
+                : source is not null ? stored.WallpaperMode! : "none";
+            bool customColor = wallpaperMode == "custom"
                 && stored.AccentMode == "custom" && LauncherPalette.TryGetAccentPresetColor(stored.LauncherAccentId, out _);
             return new LauncherAppearanceSettings(stored.Theme ?? defaults.Theme, stored.WindowStyle ?? defaults.WindowStyle,
                 stored.Material ?? defaults.Material, LauncherAppearanceSettings.NormalizeMotionEffects(stored.MotionEffects),
@@ -168,10 +171,11 @@ internal static class LauncherAppearanceFile
                 SelectedKeySoundPackId = stored.SelectedKeySoundProfileId is { Length: > 0 and <= 64 } &&
                     stored.SelectedKeySoundPackId is { Length: > 0 and <= 64 } packId ? packId : null,
                 AccentMode = customColor ? "custom" : "wallpaper",
-                WallpaperMode = stored.WallpaperMode is "we" or "custom" ? stored.WallpaperMode : "none",
-                WallpaperSource = stored.WallpaperSource is { Length: > 0 and <= 1024 } wpSrc ? wpSrc : null,
-                WallpaperKind = stored.WallpaperKind is "image" or "video" or "scene" or "web" ? stored.WallpaperKind : null,
-                WallpaperTitle = stored.WallpaperTitle is { Length: > 0 and <= 200 } wpTitle ? wpTitle : null,
+                WallpaperMode = wallpaperMode,
+                WallpaperSource = source,
+                WallpaperKind = source is not null && stored.WallpaperKind is ("image" or "video" or "scene" or "web")
+                    ? stored.WallpaperKind : null,
+                WallpaperTitle = source is not null && stored.WallpaperTitle is { Length: > 0 and <= 200 } wpTitle ? wpTitle : null,
                 WallpaperDimPercent = stored.WallpaperDimPercent is >= 0 and <= 80 ? stored.WallpaperDimPercent.Value : defaults.WallpaperDimPercent,
                 WallpaperFps = stored.WallpaperFps is 15 or 30 or 60 ? stored.WallpaperFps.Value : defaults.WallpaperFps,
                 WallpaperFit = stored.WallpaperFit is "cover" or "stretch" or "contain" ? stored.WallpaperFit : defaults.WallpaperFit,

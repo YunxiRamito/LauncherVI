@@ -89,11 +89,10 @@ public sealed partial class MainWindow
             SettingsRailSurface.Background = null;
             return;
         }
-        bool solid = _highContrast || _appearance.EffectiveMaterial == AppearanceMaterial.Solid;
-        bool fullEffects = !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
-        bool hasCustomBackdropImage = !_highContrast && BackdropLayer.Visibility == Visibility.Visible;
+        bool solid = SolidBackground || !_systemColors.AdvancedEffectsEnabled;
+        bool hasImage = WallpaperLayer.HasActiveWallpaper || BackdropLayer.Visibility == Visibility.Visible;
 
-        if (!solid && fullEffects && hasCustomBackdropImage)
+        if (!solid && hasImage)
         {
             _settingsRailAcrylic ??= new AcrylicBrush();
             double targetTintOpacity = _palette.IsDark ? 0.78 : 0.76;

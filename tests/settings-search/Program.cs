@@ -15,6 +15,10 @@ var strings = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, s
 foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
 {
     var text = strings[language];
+    foreach (var key in new[] { "background", "backgroundLauncher", "backgroundWe", "backgroundCustom",
+        "backgroundCity", "backgroundChoose", "backgroundSelected", "backgroundNext", "backgroundPrevious" })
+        Check(!string.IsNullOrWhiteSpace(text[key]), language + " localized " + key);
+    Check(string.Format(text["backgroundPageFormat"], 2, 3).Contains("2 / 3"), language + " background pages");
     string page = text["general"];
     int activations = 0;
     void Activate() => activations++;
@@ -64,6 +68,19 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
 {
     string folder = Path.Combine(root.FullName, "src", pane == "ConnectionPane" ? "Connection" : "Settings");
     var elements = XDocument.Load(Path.Combine(folder, pane + ".xaml")).Descendants().ToArray();
+    if (pane == "SettingsPane")
+    {
+        XElement Named(string id) => elements.Single(e => (string?)e.Attribute(x + "Name") == id);
+        var detail = Named("BackgroundDetailPanel");
+        Check(Named("BackgroundSummaryButton").Ancestors().Contains(Named("PersonalizationMainPanel")) &&
+            (string?)detail.Attribute("Visibility") == "Collapsed", "Personalization starts at background summary");
+        Check(!detail.Descendants().Any(e => e.Name.LocalName == "ScrollViewer"), "Background uses one page scroll");
+        Check(Named("WallpaperGalleryPanel").Ancestors().Contains(Named("WeSourcePanel")) &&
+              Named("WallpaperPager").Ancestors().Contains(Named("WeSourcePanel")), "Gallery and paging belong to WE");
+        Check(Named("ThemeColorComboBox").Ancestors().Contains(Named("CustomSourcePanel")), "Manual accent only in custom");
+        Check(Named("MaterialComboBox").Elements().Select(e => (string?)e.Attribute("Tag")).SequenceEqual(
+            new[] { "city", "Mica", "MicaAlt", "AcrylicThin", "AcrylicBase", "Solid" }), "Built-in background choices");
+    }
     if (pane is "AiIntegrationPane" or "PrecompilePane")
     {
         string fieldName = pane == "PrecompilePane" ? "JobsBox" : "AllowExtraInstallToggle";

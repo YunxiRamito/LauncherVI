@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Media;
 using Windows.UI.ViewManagement;
 using WinRT;
 using Color = Windows.UI.Color;
+using SystemPower = Windows.System.Power.PowerManager;
 
 namespace LauncherVI;
 
@@ -32,7 +33,12 @@ public sealed partial class MainWindow
     private AppearanceWindowStyle? _appliedWindowStyle;
     private ISystemBackdropControllerWithTargets? _backdropController;
     private SystemBackdropConfiguration? _backdropConfiguration;
-    private AppearanceMaterial _appliedMaterial;
+    private bool _energySaver;
+    private bool _powerEventsAttached;
+    private bool SolidBackground => _highContrast || _energySaver || _appearance.MotionEffects == AppearanceMotionEffects.Speed;
+    private ActiveWallpaper? _stageWallpaper;
+    private string? _failedCustomPath;
+    private DateTime _failedCustomWriteTime;
     private AppearanceMotionEffects? _appliedMotionEffects;
     private bool UseCustomWallpaperAccent =>
         _appearance.WallpaperMode == "custom" && _appearance.AccentMode == "custom" &&
@@ -59,6 +65,14 @@ public sealed partial class MainWindow
         PreferencesPane.BindPortInUse(() => _closed || LauncherProcess.IsRunningNoPump(_gameProcess));
         PreferencesPane.AppearanceChanged += AppearanceChanged;
         WallpaperLayer.WallpaperColorExtracted += OnWallpaperColorExtracted;
+        WallpaperLayer.CustomWallpaperFailed += OnCustomWallpaperFailed;
+        _systemColors.AdvancedEffectsEnabledChanged += SystemColorsChanged;
+        try
+        {
+            SystemPower.EnergySaverStatusChanged += EnergySaverChanged;
+            _powerEventsAttached = true;
+        }
+        catch (Exception error) when (error is COMException or NotSupportedException or UnauthorizedAccessException) { }
         GameSettingsSession.Changed += OnGameSessionChangedForWallpaper;
         _systemColors.ColorValuesChanged += SystemColorsChanged;
         ContentViewport.SizeChanged += AdaptiveViewportChanged;
@@ -80,6 +94,9 @@ public sealed partial class MainWindow
         Activated += (_, args) =>
         {
             _windowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+            if (_windowActive && !_closed && _appearance.WallpaperMode == "custom" &&
+                ResolveStageWallpaper() != _stageWallpaper)
+                QueueSystemAppearance();
             if (_backdropConfiguration is not null)
                 _backdropConfiguration.IsInputActive = _windowActive;
         };
@@ -94,6 +111,13 @@ public sealed partial class MainWindow
             RemoveWindowSubclass(_appearanceHwnd, _appearanceSubclass, 1);
         PreferencesPane.AppearanceChanged -= AppearanceChanged;
         WallpaperLayer.WallpaperColorExtracted -= OnWallpaperColorExtracted;
+        WallpaperLayer.CustomWallpaperFailed -= OnCustomWallpaperFailed;
+        _systemColors.AdvancedEffectsEnabledChanged -= SystemColorsChanged;
+        if (_powerEventsAttached)
+        {
+            try { SystemPower.EnergySaverStatusChanged -= EnergySaverChanged; }
+            catch (Exception error) when (error is COMException or NotSupportedException or UnauthorizedAccessException) { }
+        }
         GameSettingsSession.Changed -= OnGameSessionChangedForWallpaper;
         WallpaperLayer.DisposeWallpaper();
         ReleaseBackdrop();
@@ -107,6 +131,9 @@ public sealed partial class MainWindow
             return;
 
         var previous = _appearance;
+        if (settings.WallpaperMode != previous.WallpaperMode ||
+            !string.Equals(settings.WallpaperSource, previous.WallpaperSource, StringComparison.OrdinalIgnoreCase))
+            _failedCustomPath = null;
         bool ratioChanged = settings.WindowRatio != previous.WindowRatio;
         _appearance = settings;
         if (ratioChanged)
@@ -121,6 +148,16 @@ public sealed partial class MainWindow
     }
 
     private void SystemColorsChanged(UISettings sender, object args) => QueueSystemAppearance();
+    private void EnergySaverChanged(object? sender, object args) => QueueSystemAppearance();
+
+    private static bool IsEnergySaverOn()
+    {
+        try { return SystemPower.EnergySaverStatus == Windows.System.Power.EnergySaverStatus.On; }
+        catch (Exception error) when (error is COMException or NotSupportedException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     private void AdaptiveViewportChanged(object sender, SizeChangedEventArgs args)
     {
@@ -168,7 +205,11 @@ public sealed partial class MainWindow
         bool dark = _appearance.Theme == AppearanceTheme.Dark || (_appearance.Theme == AppearanceTheme.System &&
             2 * systemForeground.R + 5 * systemForeground.G + systemForeground.B > 8 * 128);
         _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
-        bool custom = UseCustomWallpaperAccent;
+        _energySaver = IsEnergySaverOn();
+        _stageWallpaper = ResolveStageWallpaper();
+        if (_stageWallpaper is not null) _failedCustomPath = null;
+        SyncWallpaperAccentExtraction(_stageWallpaper);
+        bool custom = _stageWallpaper is not null && UseCustomWallpaperAccent;
         _palette = LauncherPalette.Create(_systemColors, dark, _highContrast,
             custom ? _appearance.LauncherAccentId : null, custom ? "custom" : "wallpaper",
             custom ? null : _wallpaperAccentHex);
@@ -185,7 +226,8 @@ public sealed partial class MainWindow
         }
         Root.RequestedTheme = requestedTheme;
 
-        var effectiveMaterial = _highContrast ? AppearanceMaterial.Solid : _appearance.EffectiveMaterial;
+        var effectiveMaterial = SolidBackground || !_systemColors.AdvancedEffectsEnabled
+            ? AppearanceMaterial.Solid : _appearance.EffectiveMaterial;
         ApplyWindowMaterial(effectiveMaterial);
         bool translucent = _backdropController is not null;
 
@@ -437,54 +479,45 @@ public sealed partial class MainWindow
     private void ApplyWindowMaterial(AppearanceMaterial material)
     {
         var theme = _palette.IsDark ? SystemBackdropTheme.Dark : SystemBackdropTheme.Light;
-        if (_appliedMaterial == material)
-        {
-            if (_backdropController is MicaController existingMica)
-                ConfigureMica(existingMica, material, theme);
-            else if (_backdropController is DesktopAcrylicController existingAcrylic)
-                ConfigureAcrylic(existingAcrylic, material, theme);
-            else if (_backdropConfiguration is not null)
-                _backdropConfiguration.Theme = theme;
-            return;
-        }
-        _appliedMaterial = material;
-
-        if ((material is AppearanceMaterial.Mica or AppearanceMaterial.MicaAlt) && _backdropController is MicaController mica)
-        {
-            ConfigureMica(mica, material, theme);
-            return;
-        }
-        if ((material is AppearanceMaterial.AcrylicThin or AppearanceMaterial.AcrylicBase) && _backdropController is DesktopAcrylicController acrylic)
-        {
-            ConfigureAcrylic(acrylic, material, theme);
-            return;
-        }
-
-        ReleaseBackdrop();
         if (material == AppearanceMaterial.Solid)
+        {
+            ReleaseBackdrop();
             return;
+        }
 
         try
         {
-            DispatcherQueue.EnsureSystemDispatcherQueue();
             bool wantsMica = material is AppearanceMaterial.Mica or AppearanceMaterial.MicaAlt;
-            if (wantsMica && MicaController.IsSupported())
+            if (wantsMica && _backdropController is MicaController mica)
             {
-                var controller = new MicaController();
-                ConfigureMica(controller, material, theme);
-                if (ConnectBackdrop(controller, theme))
-                    return;
+                ConfigureMica(mica, material, theme);
+                return;
             }
-            if (DesktopAcrylicController.IsSupported())
+            if (!wantsMica && _backdropController is DesktopAcrylicController acrylic)
+            {
+                ConfigureAcrylic(acrylic, material, theme);
+                return;
+            }
+
+            ReleaseBackdrop();
+            DispatcherQueue.EnsureSystemDispatcherQueue();
+            // An unavailable material falls back to the opaque root without changing the saved choice.
+            if (wantsMica)
+            {
+                if (!MicaController.IsSupported()) return;
+                var controller = new MicaController();
+                if (ConnectBackdrop(controller, theme)) ConfigureMica(controller, material, theme);
+            }
+            else if (DesktopAcrylicController.IsSupported())
             {
                 var controller = new DesktopAcrylicController();
-                ConfigureAcrylic(controller, material, theme);
-                _ = ConnectBackdrop(controller, theme);
+                if (ConnectBackdrop(controller, theme)) ConfigureAcrylic(controller, material, theme);
             }
         }
-        catch (Exception error) when (error is COMException or InvalidOperationException or NotSupportedException)
+        catch (Exception error) when (error is COMException or InvalidOperationException or NotSupportedException
+            or UnauthorizedAccessException or ArgumentException)
         {
-            ReleaseBackdrop(); // Unsupported environments retain the usable solid palette.
+            ReleaseBackdrop();
         }
     }
 
@@ -543,11 +576,38 @@ public sealed partial class MainWindow
         (controller as IDisposable)?.Dispose();
     }
 
+    private ActiveWallpaper? ResolveStageWallpaper()
+    {
+        if (_highContrast || !_appearance.HasWallpaper) return null;
+        var wallpaper = LauncherWallpaperStore.ResolveActive(_appearance);
+        if (wallpaper is null) return null;
+        if (wallpaper.Mode == "custom" && string.Equals(_failedCustomPath, wallpaper.MainPath, StringComparison.OrdinalIgnoreCase)
+            && _failedCustomWriteTime == CustomWriteTime(wallpaper.MainPath)) return null;
+        if (wallpaper.Kind != WallpaperMediaKind.Image && string.IsNullOrEmpty(wallpaper.PreviewPath)
+            && (SolidBackground || _reduceMotion || !LauncherThemeSupport.IsSupported)) return null;
+        return wallpaper;
+    }
+
+    private static DateTime CustomWriteTime(string path)
+    {
+        try { return File.GetLastWriteTimeUtc(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return default; }
+    }
+
+    private void OnCustomWallpaperFailed(ActiveWallpaper wallpaper)
+    {
+        if (_closed || _stageWallpaper != wallpaper) return;
+        _failedCustomPath = wallpaper.MainPath;
+        _failedCustomWriteTime = CustomWriteTime(wallpaper.MainPath);
+        // Keep the saved source. A replacement file or a fresh selection can recover.
+        QueueSystemAppearance();
+    }
+
     private void ApplyStageAppearance()
     {
         var configured = _configuration.Background.Color;
-        // Keep the default city independent of legacy color preferences.
-        bool useCampaign = !_highContrast && _appearance.WallpaperMode is "we" or "custom";
+        // Only an unavailable WE project can use the existing campaign fallback.
+        bool useCampaign = !SolidBackground && _appearance.WallpaperMode == "we" && _stageWallpaper is null;
         bool hasColor = useCampaign && !string.Equals(configured, "#FFF7FA", StringComparison.OrdinalIgnoreCase) &&
             LauncherPalette.TryParseColor(configured, out _);
         var baseColor = _palette.Background;
@@ -557,22 +617,21 @@ public sealed partial class MainWindow
             baseColor = LauncherPalette.Mix(_palette.Background, color, _palette.IsDark ? 0.22 : 0.4);
         }
 
-        var activeWallpaper = !_highContrast ? LauncherWallpaperStore.ResolveActive(_appearance) : null;
-        bool hasUserWallpaper = activeWallpaper is not null;
-        WallpaperLayer.ApplyWallpaper(activeWallpaper, _palette.IsDark, _highContrast, _reduceMotion);
+        bool hasUserWallpaper = _stageWallpaper is not null;
+        WallpaperLayer.ApplyWallpaper(_stageWallpaper, _palette.IsDark, _highContrast, _reduceMotion || SolidBackground);
         PreferencesPane.SetHasWebWallpaper(WallpaperLayer.HasWebWallpaper);
         UpdateWallpaperPlaybackState();
         UpdateWallpaperFrostState();
-        SyncWallpaperAccentExtraction(activeWallpaper);
 
         Stage.Background = hasUserWallpaper || !hasColor ? null : new SolidColorBrush(_backdropController is null ? baseColor
             : LauncherPalette.WithAlpha(baseColor, 145));
         bool showImage = !hasUserWallpaper && useCampaign && BackdropImage.Source is not null;
         BackdropLayer.Visibility = showImage ? Visibility.Visible : Visibility.Collapsed;
-        bool speedEffects = _appearance.MotionEffects == AppearanceMotionEffects.Speed;
-        if (speedEffects && !hasUserWallpaper)
+        if (SolidBackground && !hasUserWallpaper)
             Stage.Background = new SolidColorBrush(_palette.Background);
-        SetHorizonEnabled(!hasUserWallpaper && !speedEffects && !_highContrast && !showImage && !hasColor);
+        // Never paint the city over a material, including an unsupported material on Win10.
+        SetHorizonEnabled(_appearance.WallpaperMode != "material" && !SolidBackground &&
+            !hasUserWallpaper && !showImage && !hasColor);
         UpdateSettingsRailSurface();
     }
 
@@ -604,7 +663,7 @@ public sealed partial class MainWindow
         if (_closed)
             return;
         bool settingsOpen = opening ?? PreferencesPane.IsOpenAndActive;
-        bool frost = settingsOpen && !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
+        bool frost = settingsOpen && !SolidBackground && _systemColors.AdvancedEffectsEnabled;
         WallpaperLayer.SetFrosted(frost);
     }
 
@@ -618,11 +677,7 @@ public sealed partial class MainWindow
 
         _wallpaperColorKey = key;
         int version = ++_wallpaperColorVersion;
-        if (_wallpaperAccentHex is not null)
-        {
-            _wallpaperAccentHex = null;
-            if (!UseCustomWallpaperAccent) QueueSystemAppearance();
-        }
+        _wallpaperAccentHex = null;
         if (wallpaper is null) return;
 
         var token = _lifetime.Token;

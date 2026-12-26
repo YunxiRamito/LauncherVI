@@ -318,10 +318,11 @@ public sealed partial class SettingsPane : UserControl
         // 个性化页的控件与卡片顺序必须和 SettingsPane.xaml 一致：
         // 外观模式 → 窗口风格 → 动态效果 → 材质 → UI 音效 → 壁纸 → 主题包。
         // Up/Down 与 Tab 都直接读这两个数组，任何一处顺序变化都要同步另一处。
-        _appearanceFields = [ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, MaterialComboBox, ThemeKeySoundComboBox,
-            WallpaperClearButton, WallpaperImportButton, WallpaperScanButton, WallpaperSearchBox,
+        _appearanceFields = [ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, BackgroundSummaryButton, ThemeKeySoundComboBox,
+            WallpaperClearButton, LauncherSourceButton, WeSourceButton, CustomSourceButton, MaterialComboBox,
+            WallpaperScanButton, WallpaperSearchBox,
             WallpaperFilterAllButton, WallpaperFilterSceneButton, WallpaperFilterVideoButton, WallpaperFilterWebButton,
-            ThemeColorComboBox, WallpaperDimSlider, WallpaperFitComboBox, WallpaperFpsComboBox,
+            WallpaperPreviousButton, WallpaperNextButton, WallpaperImportButton, ThemeColorComboBox, WallpaperDimSlider, WallpaperFitComboBox, WallpaperFpsComboBox,
             ActiveThemePackComboBox, ThemeIntroToggle, ThemeColorOverrideToggle, ThemeLoadingToggle, ThemeStatusBarScaleSlider,
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, ThemePackInstallButton, ThemePackRemoveButton,
             ThemePackOpenWorkshopButton];
@@ -881,6 +882,7 @@ public sealed partial class SettingsPane : UserControl
             ApplyPagePalette(current, _highContrast);
         }
         CancelPageTransition();
+        CloseBackgroundPage();
         var wasVisible = _isOpen;
         _animationGeneration++; _returnFocus = returnFocus; _reduceMotion = reduceMotion; _text = text;
         _isClosing = false;
@@ -1008,7 +1010,7 @@ public sealed partial class SettingsPane : UserControl
         LocalizeOverview();
         AutomationProperties.SetName(BackButton, _text(_selectedIndex < 0 ? "close" : "back"));
         if (_selectedIndex >= 0)
-            CategoryHeading.Text = NavigationLabel(_selectedIndex);
+            CategoryHeading.Text = _backgroundOpen ? BackgroundHeading : NavigationLabel(_selectedIndex);
         UsernameLabel.Text = _text("accountUsername"); UidLabel.Text = _text("accountUid"); RankLabel.Text = _text("accountRank");
         AccountDanmakuStyleLabel.Text = _text("accountDanmakuStyle");
         OpenAuthorizationText.Text = _text("accountOpenPage");
@@ -1090,10 +1092,11 @@ public sealed partial class SettingsPane : UserControl
         SetItemText(ThemeComboBox, ["appearanceLight", "appearanceDark", "appearanceSystem"]);
         ApplyPersonalizationDescription();
         SetItemText(WindowStyleComboBox, ["appearanceWindowStyle", "appearanceWindowStyle"], ["Windows 10", "Windows 11"]);
-        SetItemText(MaterialComboBox, ["appearanceMica", "appearanceMicaAlt", "appearanceAcrylicThin", "appearanceAcrylicBase", "appearanceSolid"]);
+        SetItemText(MaterialComboBox, ["backgroundCity", "appearanceMica", "appearanceMicaAlt", "appearanceAcrylicThin", "appearanceAcrylicBase", "appearanceSolid"]);
         SetItemText(MotionEffectsComboBox, ["appearanceMotionFull", "appearanceMotionSpeed"]);
         SetItemText(UiScaleModeComboBox, ["appearanceSystem", "appearanceAdaptive", "appearanceCustom"]);
         ApplyWallpaperLabels();
+        ApplyBackgroundLabels();
         ApplyThemePackLabels();
     }
 
@@ -1281,10 +1284,15 @@ public sealed partial class SettingsPane : UserControl
         _appearanceReady = false;
         ThemeComboBox.SelectedIndex = _appearance.Theme switch { AppearanceTheme.Light => 0, AppearanceTheme.Dark => 1, _ => 2 };
         WindowStyleComboBox.SelectedIndex = _appearance.WindowStyle == AppearanceWindowStyle.Windows10 ? 0 : 1;
-        MaterialComboBox.SelectedIndex = _appearance.Material switch { AppearanceMaterial.Mica => 0, AppearanceMaterial.MicaAlt => 1, AppearanceMaterial.AcrylicThin => 2, AppearanceMaterial.AcrylicBase => 3, _ => 4 };
+        string? tag = _appearance.WallpaperMode switch
+        {
+            "material" => _appearance.Material.ToString(),
+            "we" or "custom" => null,
+            _ => "city"
+        };
+        MaterialComboBox.SelectedItem = MaterialComboBox.Items.OfType<ComboBoxItem>()
+            .FirstOrDefault(item => item.Tag as string == tag);
         MotionEffectsComboBox.SelectedIndex = _appearance.MotionEffects == AppearanceMotionEffects.Speed ? 1 : 0;
-        // 极速档只是临时把「生效材质」压成纯色，用户选的那一项仍然记着；下拉因此只置灰、不改选值。
-        MaterialComboBox.IsEnabled = _appearance.MotionEffects == AppearanceMotionEffects.Full;
         WindowRatioComboBox.SelectedIndex = _appearance.WindowRatio switch
         {
             AppearanceAspectRatio.Ratio16x10 => 1,
@@ -1873,6 +1881,11 @@ public sealed partial class SettingsPane : UserControl
 
         if (_selectedIndex == index)
         {
+            if (_backgroundOpen && search?.Reveal is null)
+            {
+                ChangeSettingsPage(true, () => CloseBackgroundPage(returnFocus: true));
+                return;
+            }
             if (focusDetail && FirstCategoryFocusStop(index) is { } currentFirst)
                 FocusControl(currentFirst);
             if (search?.Reveal is not null) QueueSettingReveal(search);
@@ -1889,6 +1902,7 @@ public sealed partial class SettingsPane : UserControl
 
     private void SelectDetail(int index, bool focusDetail, bool fromSearch)
     {
+        CloseBackgroundPage();
         int previousIndex = _selectedIndex;
         bool switchingTab = previousIndex >= 0 && DetailPane.Visibility == Visibility.Visible;
         _selectedIndex = _lastCategoryIndex = index;
@@ -1945,7 +1959,7 @@ public sealed partial class SettingsPane : UserControl
     }
 
     private Control? FirstCategoryFocusStop(int index) =>
-        index == Array.IndexOf(_categories, PersonalizationButton) ? _appearanceFields.FirstOrDefault(control => control.IsEnabled)
+        index == Array.IndexOf(_categories, PersonalizationButton) ? _appearanceFields.FirstOrDefault(IsAppearanceStop)
             : index == Array.IndexOf(_categories, WidgetsButton) ? WidgetsFocusStops().FirstOrDefault() ?? BackButton
             : index == Array.IndexOf(_categories, NotificationsButton) ? NotificationStops().FirstOrDefault() ?? BackButton
             : index == Array.IndexOf(_categories, AccountButton) ? AccountPreferenceStops().FirstOrDefault() ?? AccountActionButton
@@ -2058,11 +2072,11 @@ public sealed partial class SettingsPane : UserControl
 
     // The same buttons move between the overview and the sidebar. Capture them
     // before reparenting so WinUI can animate both levels without a second tree.
-    private async void ChangeSettingsPage(bool drill, Action change)
+    private async void ChangeSettingsPage(bool drill, Action change, bool enteringDetail = false)
     {
         CancelPageTransition();
         int generation = _pageTransitionGeneration;
-        bool entering = IsSettingsOverview;
+        bool entering = IsSettingsOverview || enteringDetail;
         RenderTargetBitmap? frame = null;
         if (drill && !_reduceMotion && !_highContrast && _appearance.MotionEffects != AppearanceMotionEffects.Speed)
             frame = await _settingsCapture.CaptureAsync(SettingsPages, timeoutMs: 80);
@@ -2098,6 +2112,11 @@ public sealed partial class SettingsPane : UserControl
     internal void ShowCategoryList()
     {
         if (!_isOpen || _isClosing || IsSettingsOverview || InLibrary) return;
+        if (_backgroundOpen)
+        {
+            ChangeSettingsPage(true, () => CloseBackgroundPage(returnFocus: true));
+            return;
+        }
         ChangeSettingsPage(true, () =>
         {
             StopSliderRepeatSound();
@@ -2240,7 +2259,7 @@ public sealed partial class SettingsPane : UserControl
         }
         if (personalization)
         {
-            EnsureWallpaperLibraryScanned();
+            if (_backgroundOpen) RefreshBackgroundPage();
             PersonalizationScrollViewer.ChangeView(null, 0, null, true);
             if (childReduceMotion)
             {
@@ -2878,10 +2897,9 @@ public sealed partial class SettingsPane : UserControl
 
     private Control? FindAdjacentField(Control field, int direction)
     {
-        for (int i = Array.IndexOf(_appearanceFields, field) + direction; i >= 0 && i < _appearanceFields.Length; i += direction)
-            if (IsAppearanceStop(_appearanceFields[i]))
-                return _appearanceFields[i];
-        return null;
+        var stops = AppearanceFocusStops();
+        int next = Array.IndexOf(stops, field) + direction;
+        return next >= 0 && next < stops.Length ? stops[next] : null;
     }
 
     private static bool IsWithin(DependencyObject? element, DependencyObject ancestor)
@@ -2964,7 +2982,6 @@ public sealed partial class SettingsPane : UserControl
 
     private void ThemeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(ThemeComboBox) is string tag && Enum.TryParse<AppearanceTheme>(tag, true, out var value)) Commit(_appearance with { Theme = value }); }
     private void WindowStyleComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(WindowStyleComboBox) is string tag && Enum.TryParse<AppearanceWindowStyle>(tag, true, out var value)) Commit(_appearance with { WindowStyle = value }); }
-    private void MaterialComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(MaterialComboBox) is string tag && Enum.TryParse<AppearanceMaterial>(tag, true, out var value)) Commit(_appearance with { Material = value }); }
     private void MotionEffectsComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
         if (_appearanceReady && GetTag(MotionEffectsComboBox) is string tag &&
