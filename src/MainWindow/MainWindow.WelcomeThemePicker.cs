@@ -20,7 +20,7 @@ public sealed partial class MainWindow
     private readonly SemaphoreSlim _welcomeThemePreviewSlots = new(3);
     private CancellationTokenSource? _welcomeThemePickerCancellation;
     private string? _welcomeApplyThemeId;
-    private bool _welcomeUseThemeSounds = true;
+    private bool _welcomeUseThemeSounds;
     private int _welcomeThemePickerGeneration;
 
     private IReadOnlyList<LauncherThemeCatalogEntry> WelcomeThemeDownloads =>
@@ -44,7 +44,7 @@ public sealed partial class MainWindow
         _welcomeThemeChoices.Clear();
         _welcomeThemeSelected.Clear();
         _welcomeApplyThemeId = null;
-        _welcomeUseThemeSounds = true;
+        _welcomeUseThemeSounds = false;
         _welcomeThemePickerCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var cancellation = _welcomeThemePickerCancellation.Token;
         int generation = _welcomeThemePickerGeneration;
@@ -95,7 +95,7 @@ public sealed partial class MainWindow
         var sounds = new CheckBox
         {
             Content = new TextBlock { Text = _text.Get("welcomeThemeUseSounds"), TextWrapping = TextWrapping.Wrap },
-            IsChecked = true, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsChecked = _welcomeUseThemeSounds, HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
         AutomationProperties.SetAutomationId(sounds, "WelcomeThemesUseSounds");
         sounds.Checked += (_, _) => _welcomeUseThemeSounds = true;

@@ -53,11 +53,12 @@ internal static class LauncherWallpaperColorExtractor
             return null;
         }, cancellation).ConfigureAwait(false);
 
-        if (!cancellation.IsCancellationRequested)
+        if (!cancellation.IsCancellationRequested && result is not null)
         {
             if (Cache.Count > 128)
                 Cache.Clear();
-            Cache[key] = result;
+            // Preserve any actual video frame received while the preview was being decoded.
+            return Cache.GetOrAdd(key, result);
         }
         return result;
     }

@@ -109,6 +109,7 @@ public sealed partial class PluginsPane
         };
         ToolTipService.SetToolTip(version, version.Text);
         metadata.Children.Add(version);
+        bool showState = pending != PendingPluginOperation.None || failed || (!plugin.Enabled && !plugin.UserDisabled);
         var state = new TextBlock
         {
             Text = _text(pending switch
@@ -123,6 +124,7 @@ public sealed partial class PluginsPane
             }),
             Foreground = pending != PendingPluginOperation.None || failed ? _accentBrush : _mutedBrush,
             FontSize = 12, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center,
+            Visibility = showState ? Visibility.Visible : Visibility.Collapsed,
         };
         AutomationProperties.SetAutomationId(state, $"PluginStatus_{id}");
         if (failed) ToolTipService.SetToolTip(state, plugin.Error);

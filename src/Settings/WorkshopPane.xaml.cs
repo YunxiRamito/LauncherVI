@@ -43,6 +43,7 @@ public sealed partial class WorkshopPane : UserControl
     private string _kindFilter = "all";
     private string _searchQuery = string.Empty;
     private bool _installedOnly;
+    private bool _batchSelectMode;
     private bool _loading;
     private Task _catalogRefresh = Task.CompletedTask;
     private bool _extensionsUnavailable;
@@ -427,6 +428,7 @@ public sealed partial class WorkshopPane : UserControl
             return;
         }
         _kindFilter = next;
+        _batchSelectMode = false;
         _highlightedKey = null;
         _scrollToHighlighted = false;
         _searchQuery = SearchBox.Text = "";
@@ -721,6 +723,7 @@ public sealed partial class WorkshopPane : UserControl
         {
             bool changingPresets = (_kindFilter == "preset") != (kind == "preset");
             _kindFilter = kind;
+            _batchSelectMode = false;
             if (changingPresets) _searchQuery = SearchBox.Text = "";
             WorkshopScrollViewer.ChangeView(null, 0, null, true);
             SoundRequested?.Invoke(this, "select");
@@ -1002,12 +1005,26 @@ public sealed partial class WorkshopPane : UserControl
         else
             StatusText.Text = string.Format(CultureInfo.CurrentCulture, T("workshopCount", "共 {0} 项工坊内容"), filtered.Count);
 
-        var selection = new PackageSelection<WorkshopItem>("WorkshopBatch", T, _picks,
-            () => SoundRequested?.Invoke(this, "toggle"));
-        // Register the action before any checkbox can be clicked, but expose
-        // "select all" only when all matching rows have joined this selection.
-        var install = CreateActionButton(T("workshopInstall", "安装"), true, false, "WorkshopBatchInstall");
-        selection.Action(install, InstallSelectedAsync);
+        PackageSelection<WorkshopItem>? selection = null;
+        Button? install = null;
+        bool hasBatchableMods = false;
+        if (_batchSelectMode)
+        {
+            selection = new PackageSelection<WorkshopItem>("WorkshopBatch", T, _picks,
+                () => SoundRequested?.Invoke(this, "toggle"));
+            // Register the action before any checkbox can be clicked, but expose
+            // "select all" only when all matching rows have joined this selection.
+            install = CreateActionButton(T("workshopInstall", "安装"), true, false, "WorkshopBatchInstall");
+            selection.Action(install, InstallSelectedAsync);
+            var exitBatch = CreateActionButton(T("cancel", "取消"), false, true, "WorkshopBatchExit");
+            exitBatch.Click += (_, _) =>
+            {
+                SoundRequested?.Invoke(this, "back");
+                _batchSelectMode = false;
+                RenderList();
+            };
+            selection.Tools.Children.Add(exitBatch);
+        }
         int index = 0;
         void AppendCards()
         {
@@ -1022,6 +1039,9 @@ public sealed partial class WorkshopPane : UserControl
                 if (item.Kind == "plugin" && installState == WorkshopInstallState.UpdateAvailable &&
                     PluginUpdateSource(item, _installedRecords) is null)
                     installState = WorkshopInstallState.Installed;
+                if (string.Equals(item.Kind, "mod", StringComparison.OrdinalIgnoreCase) &&
+                    InstallationBlock(item) is null && item.TryPackage(out _))
+                    hasBatchableMods = true;
                 var card = BuildCard(item, installState, selection, summary);
                 LauncherCornerStyle.Sweep(card, _rounded);
                 ItemsHost.Children.Add(card);
@@ -1036,12 +1056,34 @@ public sealed partial class WorkshopPane : UserControl
                 DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, AppendCards);
                 return;
             }
-            if (selection.Count > 0) BatchHost.Child = selection.Tools;
-            else
+            if (_batchSelectMode && selection is not null)
             {
-                _picks.Clear();
-                _dynamicButtons.Remove(install);
-                FocusButtonRemoved?.Invoke(install);
+                if (selection.Count > 0)
+                {
+                    LauncherCornerStyle.Sweep(selection.Tools, _rounded);
+                    BatchHost.Child = selection.Tools;
+                }
+                else
+                {
+                    _batchSelectMode = false;
+                    _picks.Clear();
+                    if (install is not null)
+                    {
+                        _dynamicButtons.Remove(install);
+                        FocusButtonRemoved?.Invoke(install);
+                    }
+                }
+            }
+            else if (hasBatchableMods)
+            {
+                var enterBatch = CreateActionButton(T("workshopBatchMode", "批量安装"), false, true, "WorkshopBatchEnter");
+                enterBatch.Click += (_, _) =>
+                {
+                    SoundRequested?.Invoke(this, "selected");
+                    _batchSelectMode = true;
+                    RenderList();
+                };
+                BatchHost.Child = enterBatch;
             }
         }
         AppendCards();
@@ -1098,7 +1140,7 @@ public sealed partial class WorkshopPane : UserControl
         }
     }
 
-    private Border BuildCard(WorkshopItem item, WorkshopInstallState state, PackageSelection<WorkshopItem> selection,
+    private Border BuildCard(WorkshopItem item, WorkshopInstallState state, PackageSelection<WorkshopItem>? selection,
         WorkshopModInstallSummary? modSummary)
     {
         string key = ItemKey(item.Kind, item.Id);
@@ -1452,7 +1494,7 @@ public sealed partial class WorkshopPane : UserControl
         var tags = new Grid { ColumnSpacing = 3, VerticalAlignment = VerticalAlignment.Center };
         tags.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         tags.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        if (!busy && isMod && compatible && item.TryPackage(out _))
+        if (selection is not null && !busy && isMod && compatible && item.TryPackage(out _))
             tags.Children.Add(selection.Add(item, item.LocalizedTitle(_language), $"WorkshopSelect_{item.Id}"));
         var status = modSummary is { InstalledRepoCount: > 0 }
             ? T("workshopModRepoInstalled", "已安装") : KindLabel(item.Kind);

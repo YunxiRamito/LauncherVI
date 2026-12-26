@@ -99,7 +99,7 @@
                                 </StackPanel>
                                 <Border x:Name="OfficialModelBadge" Grid.Column="2" Padding="8,3" CornerRadius="5"
                                         VerticalAlignment="Center" Background="{StaticResource PaneAccentSoftBrush}">
-                                    <TextBlock x:Name="OfficialModelBadgeText" Text="🔒 登录后解锁" FontSize="11.5" FontWeight="SemiBold"
+                                    <TextBlock x:Name="OfficialModelBadgeText" Text="登录后解锁" FontSize="12" FontWeight="SemiBold"
                                                Foreground="{StaticResource PaneOnAccentSoftBrush}" />
                                 </Border>
                             </Grid>
@@ -286,19 +286,6 @@
 
                     <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.6" />
 
-                    <Grid x:Name="AllowExtraInstallRow" ColumnSpacing="12">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                            <TextBlock x:Name="AllowExtraInstallLabel" Style="{StaticResource PaneSubLabelStyle}" />
-                            <TextBlock x:Name="AllowExtraInstallHint" Style="{StaticResource PaneHintStyle}" />
-                        </StackPanel>
-                        <ToggleSwitch x:Name="AllowExtraInstallToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
-                                      Toggled="GuardrailToggle_Toggled"
-                                      AutomationProperties.AutomationId="AiAllowExtraInstallToggle" />
-                    </Grid>
-
-                    <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.6" />
-
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                         <StackPanel Spacing="2" VerticalAlignment="Center">
@@ -326,16 +313,40 @@
                             </StackPanel>
                         </Button>
                     </Grid>
+                    <Expander x:Name="AdvancedToolPermissionsExpander" IsExpanded="False"
+                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                              Background="{StaticResource PaneSurfaceBrush}" BorderBrush="{StaticResource PaneLineBrush}"
+                              AutomationProperties.AutomationId="AiAdvancedToolPermissionsExpander">
+                        <Expander.Header>
+                            <TextBlock x:Name="AdvancedToolPermissionsHeader" Style="{StaticResource PaneSubLabelStyle}" />
+                        </Expander.Header>
+                        <Grid x:Name="AllowExtraInstallRow" ColumnSpacing="12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="AllowExtraInstallLabel" Style="{StaticResource PaneSubLabelStyle}" />
+                                <TextBlock x:Name="AllowExtraInstallHint" Style="{StaticResource PaneHintStyle}" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="AllowExtraInstallToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                          Toggled="GuardrailToggle_Toggled"
+                                          AutomationProperties.AutomationId="AiAllowExtraInstallToggle" />
+                        </Grid>
+                    </Expander>
                 </StackPanel>
             </Border>
 
-            <!-- Card 3: External MCP Integration & Built-in Skills -->
-            <Border x:Name="McpCard" Style="{StaticResource PaneCardStyle}">
-                <StackPanel Spacing="12">
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="McpCardTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
-                        <TextBlock x:Name="McpCardHint" Style="{StaticResource PaneHintStyle}" />
-                    </StackPanel>
+            <!-- Card 3: External MCP Integration & Built-in Skills (default collapsed) -->
+            <Border x:Name="McpCard" Style="{StaticResource PaneCardStyle}" Padding="0">
+                <Expander x:Name="McpExpander" IsExpanded="False"
+                          HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                          Background="Transparent" BorderThickness="0"
+                          AutomationProperties.AutomationId="AiMcpExpander">
+                    <Expander.Header>
+                        <StackPanel Spacing="3" Padding="0,6">
+                            <TextBlock x:Name="McpCardTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock x:Name="McpCardHint" Style="{StaticResource PaneHintStyle}" />
+                        </StackPanel>
+                    </Expander.Header>
+                    <StackPanel Spacing="12" Padding="0,4,0,2">
 
                     <!-- Local Launcher MCP -->
                     <StackPanel Spacing="6">
@@ -416,7 +427,8 @@
                             <TextBlock.Transitions><TransitionCollection><EntranceThemeTransition /></TransitionCollection></TextBlock.Transitions>
                         </TextBlock>
                     </StackPanel>
-                </StackPanel>
+                    </StackPanel>
+                </Expander>
             </Border>
         </StackPanel>
     </ScrollViewer>

@@ -10,6 +10,10 @@
         <SolidColorBrush x:Key="PaneMutedBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneAccentBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneAccentSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneSuccessBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneCautionBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneCautionBgBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneCriticalBrush" Color="Transparent" />
         <Style x:Key="PaneCardStyle" TargetType="Border">
             <Setter Property="Padding" Value="14,12" />
             <Setter Property="BorderThickness" Value="1" />
@@ -36,35 +40,30 @@
             <StackPanel.RenderTransform><TranslateTransform x:Name="PaneMotion" /></StackPanel.RenderTransform>
 
             <Border x:Name="ModeCard" Style="{StaticResource PaneCardStyle}">
-                <StackPanel Spacing="9">
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="ModeTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
-                        <TextBlock x:Name="ModeHint" Style="{StaticResource PaneHintStyle}" />
-                    </StackPanel>
-                    <ToggleSwitch x:Name="OnLaunchToggle" Toggled="OnLaunch_Toggled"
-                                  AutomationProperties.AutomationId="PrecompileOnLaunchToggle" />
+                <StackPanel Spacing="10">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <StackPanel Spacing="3" VerticalAlignment="Center">
+                            <TextBlock x:Name="ModeTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock x:Name="ModeHint" Style="{StaticResource PaneHintStyle}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="OnLaunchToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                      HorizontalAlignment="Right" VerticalAlignment="Center" Toggled="OnLaunch_Toggled"
+                                      AutomationProperties.AutomationId="PrecompileOnLaunchToggle" />
+                    </Grid>
                     <StackPanel Spacing="4">
                         <TextBlock x:Name="ModeLabel" Style="{StaticResource PaneHintStyle}" />
                         <local:LauncherComboBox x:Name="ModeSelector" HorizontalAlignment="Stretch" SelectionChanged="Mode_Changed"
                                   AutomationProperties.AutomationId="PrecompileMode" />
                     </StackPanel>
-                    <StackPanel Spacing="4">
-                        <TextBlock x:Name="JobsLabel" Style="{StaticResource PaneHintStyle}" />
-                        <NumberBox x:Name="JobsBox" Minimum="0" Maximum="128" SpinButtonPlacementMode="Compact"
-                                   ValueChanged="Jobs_Changed" AutomationProperties.AutomationId="PrecompileJobs" />
-                    </StackPanel>
                     <TextBlock x:Name="CacheLocationHint" Style="{StaticResource PaneHintStyle}"
                                AutomationProperties.AutomationId="PrecompileCacheLocationHint" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="ClearShadersButton" MinHeight="34" Padding="12,6" Click="ClearShaders_Click"
-                                AutomationProperties.AutomationId="PrecompileClearShadersButton" />
-                        <Button x:Name="OpenCacheDirButton" MinHeight="34" Padding="12,6" Click="OpenCacheDir_Click"
-                                AutomationProperties.AutomationId="PrecompileOpenCacheDirButton" />
-                        <Button x:Name="ManageCacheDirButton" MinHeight="34" Padding="12,6" Click="ManageCacheDir_Click"
+                        <Button x:Name="ManageCacheDirButton" MinHeight="32" Padding="12,5" Click="ManageCacheDir_Click"
                                 AutomationProperties.AutomationId="PrecompileManageCacheDirButton" />
+                        <Button x:Name="OpenCacheDirButton" MinHeight="32" Padding="12,5" Click="OpenCacheDir_Click"
+                                AutomationProperties.AutomationId="PrecompileOpenCacheDirButton" />
                     </StackPanel>
-                    <TextBlock x:Name="CleanupStatus" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed"
-                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
             </Border>
 
@@ -75,9 +74,9 @@
                         <TextBlock x:Name="RunHint" Style="{StaticResource PaneHintStyle}" />
                     </StackPanel>
                     <TextBlock x:Name="SupportStatus" Style="{StaticResource PaneHintStyle}"
-                               Foreground="{StaticResource PaneAccentBrush}" AutomationProperties.LiveSetting="Polite" />
+                               Foreground="{StaticResource PaneMutedBrush}" AutomationProperties.LiveSetting="Polite" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="RunButton" MinHeight="34" Padding="12,6" Click="Run_Click"
+                        <Button x:Name="RunButton" MinHeight="32" Padding="12,5" Click="Run_Click"
                                 AutomationProperties.AutomationId="PrecompileRunButton" />
                     </StackPanel>
                     <ProgressBar x:Name="RunProgress" Minimum="0" Maximum="100" Visibility="Collapsed" Height="4" />
@@ -98,36 +97,58 @@
                             <TextBlock x:Name="NvidiaProfileHint" Style="{StaticResource PaneHintStyle}" />
                         </StackPanel>
                         <Border x:Name="NvidiaProfileBadge" Grid.Column="1" VerticalAlignment="Top"
-                                Background="{StaticResource PaneAccentSoftBrush}" CornerRadius="6" Padding="8,3"
+                                Background="{StaticResource PaneCautionBgBrush}" CornerRadius="6" Padding="8,3"
                                 Visibility="Collapsed">
-                            <TextBlock x:Name="NvidiaProfileBadgeText" FontSize="11.5" FontWeight="SemiBold"
-                                       Foreground="{StaticResource PaneAccentBrush}" />
+                            <TextBlock x:Name="NvidiaProfileBadgeText" FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{StaticResource PaneCautionBrush}" />
                         </Border>
                     </Grid>
                     <TextBlock x:Name="NvidiaProfileStatus" Style="{StaticResource PaneHintStyle}"
-                               Foreground="{StaticResource PaneAccentBrush}" AutomationProperties.LiveSetting="Polite"
+                               Foreground="{StaticResource PaneMutedBrush}" AutomationProperties.LiveSetting="Polite"
                                AutomationProperties.AutomationId="NvidiaProfileStatus" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="NvidiaProfileApplyButton" MinHeight="34" Padding="12,6"
+                        <Button x:Name="NvidiaProfileApplyButton" MinHeight="32" Padding="12,5"
                                 Click="NvidiaProfileApply_Click"
                                 AutomationProperties.AutomationId="NvidiaProfileApplyButton" />
-                        <Button x:Name="NvidiaProfileRecheckButton" MinHeight="34" Padding="12,6"
+                        <Button x:Name="NvidiaProfileRecheckButton" MinHeight="32" Padding="12,5"
                                 Click="NvidiaProfileRecheck_Click"
                                 AutomationProperties.AutomationId="NvidiaProfileRecheckButton" />
                     </StackPanel>
                 </StackPanel>
             </Border>
 
-            <Border x:Name="ArgsCard" Style="{StaticResource PaneCardStyle}">
-                <StackPanel Spacing="9">
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="ArgsTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
-                        <TextBlock x:Name="ArgsHint" Style="{StaticResource PaneHintStyle}" />
+            <Expander x:Name="AdvancedExpander" IsExpanded="False" HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Stretch"
+                      Background="{StaticResource PaneCardBrush}" BorderBrush="{StaticResource PaneLineBrush}"
+                      AutomationProperties.AutomationId="PrecompileAdvancedExpander">
+                <Expander.Header>
+                    <TextBlock x:Name="AdvancedExpanderHeader" Style="{StaticResource PaneLabelStyle}"
+                               AutomationProperties.HeadingLevel="Level2" />
+                </Expander.Header>
+                <StackPanel Spacing="12" Padding="0,4,0,2">
+                    <StackPanel Spacing="4">
+                        <TextBlock x:Name="JobsLabel" Style="{StaticResource PaneHintStyle}" />
+                        <NumberBox x:Name="JobsBox" Minimum="0" Maximum="128" SpinButtonPlacementMode="Compact"
+                                   ValueChanged="Jobs_Changed" AutomationProperties.AutomationId="PrecompileJobs" />
                     </StackPanel>
-                    <TextBox x:Name="ArgsBox" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64"
-                             AutomationProperties.AutomationId="PrecompileExtraArgs" LostFocus="Args_LostFocus" />
+                    <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.55" />
+                    <StackPanel Spacing="6">
+                        <TextBlock x:Name="ArgsTitle" Style="{StaticResource PaneLabelStyle}" FontSize="13" />
+                        <TextBlock x:Name="ArgsHint" Style="{StaticResource PaneHintStyle}" />
+                        <TextBox x:Name="ArgsBox" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64"
+                                 AutomationProperties.AutomationId="PrecompileExtraArgs" LostFocus="Args_LostFocus" />
+                    </StackPanel>
+                    <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.55" />
+                    <StackPanel Spacing="6">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="ClearShadersButton" MinHeight="32" Padding="12,5" Click="ClearShaders_Click"
+                                    AutomationProperties.AutomationId="PrecompileClearShadersButton" />
+                        </StackPanel>
+                        <TextBlock x:Name="CleanupStatus" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed"
+                                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                    </StackPanel>
                 </StackPanel>
-            </Border>
+            </Expander>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

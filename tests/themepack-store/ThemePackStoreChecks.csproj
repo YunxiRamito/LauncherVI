@@ -20,6 +20,5 @@
     <Compile Include="../../src/Theme/LauncherThemePreview.cs" Link="LauncherThemePreview.cs" />
     <EmbeddedResource Include="../../themepack/previews/*.jpg" LogicalName="LauncherVI.ThemePreview.%(Filename)%(Extension)" WithCulture="false" />
     <Compile Include="../../src/Theme/LauncherThemeDefaults.cs" Link="LauncherThemeDefaults.cs" />
-    <None Include="../../assets/sounds/gta-vi/*.mp3" Link="assets/sounds/gta-vi/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

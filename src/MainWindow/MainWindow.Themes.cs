@@ -107,8 +107,7 @@ public sealed partial class MainWindow
         };
         Root.PreviewKeyDown += InlineLaunch_PreviewKeyDown;
         InitializeThemeSounds();
-        ThemePlayback.SetPalette(_palette, _highContrast,
-            _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null);
+        ThemePlayback.SetPalette(_palette, _highContrast);
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
         ApplyAppearance();
         // 第一次按方向键之前就把当前档位的播放器建好，别让那次按键替我们付开文件的钱。
@@ -244,14 +243,30 @@ public sealed partial class MainWindow
         if (MainInteractionBlocked || _inlineLaunchLoading || _activeThemePack is null)
             return;
 
+        // Only previews cover the title row. Ordinary launches keep their existing layout.
+        Grid.SetRow(ThemePlayback, 0);
+        Grid.SetRowSpan(ThemePlayback, 2);
+        try
+        {
+            await PlayThemePreviewAsync(kind, _activeThemePack);
+        }
+        finally
+        {
+            Grid.SetRow(ThemePlayback, 1);
+            Grid.SetRowSpan(ThemePlayback, 1);
+        }
+    }
+
+    private async Task PlayThemePreviewAsync(LauncherThemePreviewKind kind, LauncherThemePack pack)
+    {
         if (kind == LauncherThemePreviewKind.LauncherIntro)
         {
-            if (_activeThemePack.LauncherIntroFrames.Count == 0 && _activeThemePack.LauncherIntroVideo is null && !_activeThemePack.SupportsLayeredScenePlayback)
+            if (pack.LauncherIntroFrames.Count == 0 && pack.LauncherIntroVideo is null && !pack.SupportsLayeredScenePlayback)
                 return;
             SetMainInteractive(false);
             try
             {
-                await ThemePlayback.PlayLauncherIntroAsync(_activeThemePack, _text.Get, reduceMotion: false);
+                await ThemePlayback.PlayLauncherIntroAsync(pack, _text.Get, reduceMotion: false);
             }
             finally
             {
@@ -365,8 +380,6 @@ public sealed partial class MainWindow
             await ReturnFromLaunchLoadingAsync();
     }
 
-    private async void ThemePackUninstallRequested(string id) => await UninstallThemePackAsync(id);
-
     /// <summary>在线主题包已下载并通过校验安装：重新读目录，让已安装列表与当前主题立刻生效。</summary>
     private void ThemePackStoreInstalled(object? sender, EventArgs args)
     {
@@ -397,33 +410,20 @@ public sealed partial class MainWindow
         RequestLauncherThemeRendererSync("主题包存储变更");
     }
 
-    private async Task UninstallThemePackAsync(string id)
+    private void ThemePackUninstallRequested(string id)
     {
-        var theme = LauncherDialogTheme.FromPalette(_palette,
-            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-        var dialog = LauncherDialog.Create(Root.XamlRoot, theme, _text.Get("themePackConfirmRemoveTitle"),
-            LauncherDialog.Text(_text.Get("themePackConfirmRemoveBody"), theme),
-            primaryButtonText: _text.Get("themePackRemove"),
-            closeButtonText: _text.Get("close"),
-            defaultButton: ContentDialogButton.Close);
-        if (await LauncherDialog.ShowSerializedAsync(dialog, "themes") != ContentDialogResult.Primary || _closed)
-            return;
-
-        var store = _themePackStore;
-        if (store is null)
+        if (_closed || _themePackStore is not { } store || !_installedThemePacks.Any(pack => pack.Id == id))
             return;
         try
         {
-            if (!store.Uninstall(id))
-                return;
-
+            bool removed = store.Uninstall(id);
             ApplyThemePackStoreChange();
-            PreferencesPane.SetThemePackStatus(_text.Get("themePackRemoved"));
+            PreferencesPane.SetThemePackStatus(_text.Get(removed ? "themePackRemoved" : "themePackRemoveFailed"), error: !removed);
         }
         catch (Exception error) when (IsThemeStoreError(error) || error is InvalidDataException)
         {
             if (!_closed)
-                PreferencesPane.SetThemePackStatus(_text.Get("themePackInstallFailed"), error: true);
+                PreferencesPane.SetThemePackStatus(_text.Get("themePackRemoveFailed"), error: true);
         }
     }
 
@@ -435,8 +435,7 @@ public sealed partial class MainWindow
             _installedThemePacks = Array.Empty<LauncherThemePack>();
             _activeThemePack = null;
             PreferencesPane.SetThemePacks(_installedThemePacks);
-            ThemePlayback.SetPalette(_palette, _highContrast,
-                _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null);
+            ThemePlayback.SetPalette(_palette, _highContrast);
             return;
         }
 
@@ -445,8 +444,7 @@ public sealed partial class MainWindow
             PreferencesPane.SetThemePackStatus(_text.Get("themePackInvalidInstalled"), error: true);
         _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
         PreferencesPane.SetThemePacks(_installedThemePacks);
-        ThemePlayback.SetPalette(_palette, _highContrast,
-            _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null);
+        ThemePlayback.SetPalette(_palette, _highContrast);
         PreloadThemeSoundPlayers();
     }
 

@@ -383,6 +383,7 @@ public sealed partial class WorkshopPane
                     }
                     finally
                     {
+                        _batchSelectMode = false;
                         ReloadLocalState();
                         RenderList();
                         ModsChanged?.Invoke(this, EventArgs.Empty);

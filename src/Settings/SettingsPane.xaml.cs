@@ -299,6 +299,8 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(AboutLinkGitHubButton);
         _focusFrost.Attach(AboutLinkGtaHubButton);
         _focusFrost.Attach(AboutLinkChangelogButton);
+        _focusFrost.Attach(AboutCopyInfoButton);
+        _focusFrost.Attach(SettingsRailEditButton);
         _focusFrost.Attach(WidgetsResetLayoutButton);
         _focusFrost.Attach(WidgetDanmakuSettingsButton);
         _focusFrost.Attach(ThemePackPreviewIntroButton);
@@ -307,21 +309,22 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(ThemePackRemoveButton);
         _focusFrost.Attach(ThemePackOpenWorkshopButton);
         // 个性化页的控件与卡片顺序必须和 SettingsPane.xaml 一致：
-        // 主题色 → 外观模式 → 窗口风格 → 动态效果 → 材质 → UI 音效 → 主题包。
+        // 外观模式 → 窗口风格 → 动态效果 → 背景 → 主题包。UI 音效位于主题包弹窗。
         // Up/Down 与 Tab 都直接读这两个数组，任何一处顺序变化都要同步另一处。
-        _appearanceFields = [ThemeColorAccountButton, ThemeColorWallpaperButton, ThemeColorComboBox, ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, MaterialComboBox, ThemeKeySoundComboBox,
-            WallpaperImportButton, WallpaperScanButton, WallpaperClearButton, WallpaperDimSlider, WallpaperFitComboBox, WallpaperFpsComboBox,
-            ActiveThemePackComboBox, ThemeIntroToggle, ThemeColorOverrideToggle, ThemeLoadingToggle,
+        _appearanceFields = [ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, BackgroundEntry, ThemePacksEntry, BackgroundSources, CompactBackgroundSources,
+            WallpaperImportButton, WallpaperScanButton, WallpaperClearButton, WallpaperDimSlider, WallpaperAccentComboBox, WallpaperFitComboBox, WallpaperFpsComboBox,
+            ActiveThemePackComboBox, ThemeIntroToggle, ThemeLoadingToggle, ThemeKeySoundComboBox,
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, ThemePackInstallButton, ThemePackRemoveButton,
             ThemePackOpenWorkshopButton, ThemeStatusBarScaleSlider];
-        _appearanceCards = [ThemeColorCard, ThemeCard, WindowStyleCard, MotionEffectsCard, MaterialCard, ThemeSoundCard, WallpaperCard, ThemePacksCard];
+        _appearanceCards = [ThemeCard, WindowStyleCard, MotionEffectsCard, BackgroundEntryCard, ThemePacksCard];
         InitializeSettingsRailCheckBoxes();
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
-        // 语言 → 快捷栏 → 托盘行为 → 窗口比例 → 记住窗口位置 → 内存清理 → 一键启动 → 界面缩放。
-        _generalAppearanceFields = [LanguageSelector, SettingsRailToggle, TrayCloseComboBox, WindowRatioComboBox,
-            RememberWindowBoundsToggle, MemoryCleanupToggle, OneClickLaunchToggle, UiScaleModeComboBox, UiScaleNumberBox,
-            .. _railPageCheckBoxes];
-        _generalAppearanceCards = [LanguageCard, SettingsRailCard, TrayBehaviorCard, WindowRatioCard, RememberWindowBoundsCard, MemoryCleanupCard, OneClickLaunchCard, ScaleCard];
+        // 语言 → 快捷栏 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 内存清理 → 一键启动。
+        _generalAppearanceFields = [LanguageSelector, SettingsRailToggle, SettingsRailEditButton, .. _railPageCheckBoxes,
+            WindowRatioComboBox, RememberWindowBoundsToggle, UiScaleModeComboBox, UiScaleNumberBox,
+            TrayCloseComboBox, MemoryCleanupToggle, OneClickLaunchToggle];
+        _generalAppearanceCards = [LanguageCard, SettingsRailCard, WindowRatioCard, RememberWindowBoundsCard, ScaleCard,
+            TrayBehaviorCard, MemoryCleanupCard, OneClickLaunchCard];
         _sliderRepeatTimer = DispatcherQueue.CreateTimer();
         _sliderRepeatTimer.Interval = TimeSpan.FromMilliseconds(50);
         _sliderRepeatTimer.Tick += (_, _) =>
@@ -513,6 +516,19 @@ public sealed partial class SettingsPane : UserControl
     internal void ApplyAppearance(LauncherAppearanceSettings settings, LauncherPalette palette, LauncherText text,
         bool highContrast, bool signedIn, LauncherDanmakuStyle? style)
     {
+        // Wallpaper selection and the asynchronous accent can arrive back to back. Only update
+        // the visible controls now and refresh the other settings pages once when the dialog closes.
+        if (BackgroundDialogOpen && _highContrast == highContrast && _backdropIsDark == palette.IsDark &&
+            _launcherText?.Language == text.Language && _appearance.WindowStyle == settings.WindowStyle)
+        {
+            _appearance = settings;
+            _pendingAppearance = (settings, palette, text, highContrast, signedIn, style);
+            SetPaletteResources(palette, highContrast);
+            WallpaperAccentSwatch.Fill = Brush(palette.Accent);
+            UpdateWallpaperControls();
+            UpdateRealizedWallpaperTiles();
+            return;
+        }
         _appearance = settings;
         ApplyMotionEffects(settings.MotionEffects, highContrast);
         _highContrast = highContrast;
@@ -580,6 +596,7 @@ public sealed partial class SettingsPane : UserControl
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentSoftBrush"], (Brush)Resources["OnAccentSoftBrush"]);
         var dialogTheme = LauncherDialogTheme.FromPalette(palette, settings.WindowStyle == AppearanceWindowStyle.Windows11);
+        _appearanceDialogTheme = dialogTheme;
         GameDirectoryControl.StorageTheme = () => dialogTheme;
         ModsControl.DialogTheme = dialogTheme;
         WorkshopControl.DialogTheme = dialogTheme;
@@ -674,7 +691,7 @@ public sealed partial class SettingsPane : UserControl
         SetCategoryText();
         UpdateAppearanceLabels();
         UpdateAppearanceControls();
-        ThemeColorSwatch.Fill = Brush(palette.Accent);
+        WallpaperAccentSwatch.Fill = Brush(palette.Accent);
         _accountDanmakuStyle = style;
         UpdateAccountDanmakuStyle();
     }
@@ -682,8 +699,6 @@ public sealed partial class SettingsPane : UserControl
     internal void SetAppearanceSaveFailed(bool failed)
     {
         AppearanceSaveStatus.Text = _text("appearanceSaveUnavailable");
-        AccountLauncherAccentSaveStatus.Text = AppearanceSaveStatus.Text;
-        AccountLauncherAccentSaveStatus.Visibility = failed ? Visibility.Visible : Visibility.Collapsed;
         _saveStatusStoryboard?.Stop();
         _saveStatusStoryboard = null;
         if (_reduceMotion)
@@ -1028,9 +1043,6 @@ public sealed partial class SettingsPane : UserControl
             CategoryHeading.Text = _text((string)_categories[_selectedIndex].Tag);
         UsernameLabel.Text = _text("accountUsername"); UidLabel.Text = _text("accountUid"); RankLabel.Text = _text("accountRank");
         AccountDanmakuStyleLabel.Text = _text("accountDanmakuStyle");
-        AccountLauncherAccentLabel.Text = _text("accountLauncherAccent");
-        AccountLauncherAccentSaveStatus.Text = _text("appearanceSaveUnavailable");
-        AutomationProperties.SetLabeledBy(AccountLauncherAccentComboBox, AccountLauncherAccentLabel);
         OpenAuthorizationText.Text = _text("accountOpenPage");
         AuthorizationPageHint.Text = _text("accountOpenHint");
         AutomationProperties.SetName(OpenAuthorizationButton, OpenAuthorizationText.Text);
@@ -1046,7 +1058,7 @@ public sealed partial class SettingsPane : UserControl
         TrayCloseOptionTray.Content = _text("settingsTrayCloseTray");
         TrayCloseOptionExit.Content = _text("settingsTrayCloseExit");
         AutomationProperties.SetName(TrayCloseComboBox, _text("settingsTrayCloseLabel"));
-        SettingsRailPagesHeading.Text = _text("settingsRailPages");
+        UpdateSettingsRailEditUi();
         foreach (var pageCheckBox in _railPageCheckBoxes)
         {
             string pageId = pageCheckBox.Tag as string ?? string.Empty;
@@ -1062,8 +1074,7 @@ public sealed partial class SettingsPane : UserControl
     }
 
     /// <summary>
-    /// 账号主题色只在账号页展示：个性化页已把「启动器强调色」与「账号主题色」合并成一个主题色入口，
-    /// 账号偏好本身仍由账号页的弹幕颜色控件读写，这里的样式面板只负责如实显示官网给的样式与颜色。
+    /// 这里只显示账号的弹幕样式。启动器界面配色由背景单独决定。
     /// </summary>
     private void UpdateAccountDanmakuStyle()
     {
@@ -1085,27 +1096,20 @@ public sealed partial class SettingsPane : UserControl
 
     private void UpdateAppearanceLabels()
     {
-        ThemeColorLabel.Text = _text("appearanceAccountThemeColor");
+        WallpaperAccentLabel.Text = _text("wallpaperAccentLabel");
         ThemeLabel.Text = _text("appearanceTheme");
         WindowStyleLabel.Text = _text("appearanceWindowStyle");
         MotionEffectsLabel.Text = _text("appearanceMotionEffects");
         MotionEffectsDescription.Text = _text("appearanceMotionEffectsDescription");
-        MaterialLabel.Text = _text("appearanceMaterial");
         ScaleLabel.Text = _text("appearanceScale");
         WindowRatioLabel.Text = _text("appearanceWindowRatio");
         WindowRatioFreeItem.Content = WidgetText("appearanceWindowRatioFree", "自由");
         RememberWindowBoundsLabel.Text = WidgetText("settingsRememberWindowBounds", "记住上次窗口大小与位置");
         RememberWindowBoundsDescription.Text = WidgetText("settingsRememberWindowBoundsDescription", "下次启动时恢复上次关闭前的窗口尺寸与屏幕位置");
-        ThemeColorAccountButton.Content = _text("launcherAccentFollowCurrent");
-        ThemeColorWallpaperButton.Content = _text("themeColorFollowWallpaper");
-        ThemeColorComboBox.PlaceholderText = _text("themeColorCustom");
-        AutomationProperties.SetName(ThemeColorAccountButton, _text("launcherAccentFollowCurrent"));
-        AutomationProperties.SetName(ThemeColorWallpaperButton, _text("themeColorFollowWallpaper"));
-        AutomationProperties.SetLabeledBy(ThemeColorComboBox, ThemeColorLabel);
+        AutomationProperties.SetLabeledBy(WallpaperAccentComboBox, WallpaperAccentLabel);
         AutomationProperties.SetLabeledBy(ThemeComboBox, ThemeLabel);
         AutomationProperties.SetLabeledBy(WindowStyleComboBox, WindowStyleLabel);
         AutomationProperties.SetLabeledBy(MotionEffectsComboBox, MotionEffectsLabel);
-        AutomationProperties.SetLabeledBy(MaterialComboBox, MaterialLabel);
         AutomationProperties.SetLabeledBy(UiScaleModeComboBox, ScaleLabel);
         AutomationProperties.SetName(UiScaleNumberBox, _text("appearanceScalePercent"));
         AutomationProperties.SetLabeledBy(WindowRatioComboBox, WindowRatioLabel);
@@ -1115,10 +1119,8 @@ public sealed partial class SettingsPane : UserControl
         AutomationProperties.SetName(MemoryCleanupToggle, MemoryCleanupLabel.Text);
         AutomationProperties.SetHelpText(MemoryCleanupToggle, MemoryCleanupDescription.Text);
         SetItemText(ThemeComboBox, ["appearanceLight", "appearanceDark", "appearanceSystem"]);
-        ApplyThemeColorOptions();
         ApplyPersonalizationDescription();
         SetItemText(WindowStyleComboBox, ["appearanceWindowStyle", "appearanceWindowStyle"], ["Windows 10", "Windows 11"]);
-        SetItemText(MaterialComboBox, ["appearanceMica", "appearanceMicaAlt", "appearanceAcrylicThin", "appearanceAcrylicBase", "appearanceSolid"]);
         SetItemText(MotionEffectsComboBox, ["appearanceMotionFull", "appearanceMotionSpeed"]);
         SetItemText(UiScaleModeComboBox, ["appearanceSystem", "appearanceAdaptive", "appearanceCustom"]);
         ApplyWallpaperLabels();
@@ -1140,85 +1142,6 @@ public sealed partial class SettingsPane : UserControl
         PersonalizationDescription.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    /// <summary>
-    /// 自定义主题色列表（不含「跟随账号主题色」，后者由独立模式按钮承载）。
-    /// </summary>
-    private LauncherPreferenceOption[] CustomThemeColorOptions() =>
-        LauncherPalette.AccentPresetIds.Select(id => new LauncherPreferenceOption(id, _text(LauncherPreferenceLabels.Color(id)))).ToArray();
-
-    /// <summary>账号页兼容下拉：含跟随账号 / 跟随壁纸 / 全部预设色。</summary>
-    private LauncherPreferenceOption[] AccountThemeColorOptions() =>
-        [new LauncherPreferenceOption(string.Empty, _text("launcherAccentFollowCurrent")),
-            new LauncherPreferenceOption("@wallpaper", _text("themeColorFollowWallpaper")),
-            .. CustomThemeColorOptions()];
-
-    /// <summary>重建主题色列表并回显当前三选一模式与选中项。</summary>
-    private void ApplyThemeColorOptions()
-    {
-        bool ready = _appearanceReady;
-        _appearanceReady = false;
-        try
-        {
-            string mode = _appearance.AccentMode is "account" or "wallpaper" or "custom"
-                ? _appearance.AccentMode
-                : (LauncherPalette.IsValidAccentPreset(_appearance.LauncherAccentId) ? "custom" : "account");
-
-            var customOptions = CustomThemeColorOptions();
-            if (ThemeColorComboBox.ItemsSource is not IReadOnlyList<LauncherPreferenceOption> existingCustom ||
-                !existingCustom.SequenceEqual(customOptions))
-                ThemeColorComboBox.ItemsSource = customOptions;
-
-            if (mode == "custom" && LauncherPalette.IsValidAccentPreset(_appearance.LauncherAccentId))
-            {
-                if (!Equals(ThemeColorComboBox.SelectedValue, _appearance.LauncherAccentId))
-                    ThemeColorComboBox.SelectedValue = _appearance.LauncherAccentId;
-            }
-            else if (ThemeColorComboBox.SelectedIndex != -1)
-            {
-                ThemeColorComboBox.SelectedIndex = -1;
-            }
-
-            var accountOptions = AccountThemeColorOptions();
-            string accountSelected = mode switch
-            {
-                "wallpaper" => "@wallpaper",
-                "custom" => _appearance.LauncherAccentId ?? string.Empty,
-                _ => string.Empty,
-            };
-            SyncComboBoxOptions(AccountLauncherAccentComboBox, accountOptions, accountSelected);
-            UpdateThemeColorModeVisuals(mode);
-        }
-        finally
-        {
-            _appearanceReady = ready;
-        }
-    }
-
-    private void UpdateThemeColorModeVisuals(string mode)
-    {
-        if (ThemeColorAccountButton is null || ThemeColorWallpaperButton is null)
-            return;
-
-        var accentSoft = (Brush)Resources["AccentSoftBrush"];
-        var onAccentSoft = (Brush)Resources["OnAccentSoftBrush"];
-        var surface = (Brush)Resources["SurfaceBrush"];
-        var text = (Brush)Resources["TextBrush"];
-        var accent = (Brush)Resources["AccentBrush"];
-        var line = (Brush)Resources["LineBrush"];
-
-        void StyleModeButton(Button button, bool active)
-        {
-            button.Background = active ? accentSoft : surface;
-            button.Foreground = active ? onAccentSoft : text;
-            button.BorderBrush = active ? accent : line;
-            button.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
-        }
-
-        StyleModeButton(ThemeColorAccountButton, mode == "account");
-        StyleModeButton(ThemeColorWallpaperButton, mode == "wallpaper");
-        ThemeColorComboBox.BorderBrush = mode == "custom" ? accent : line;
-    }
-
     private static void SyncComboBoxOptions<T>(ComboBox comboBox, IReadOnlyList<T> options, string selectedValue)
     {
         if (comboBox.ItemsSource is not IReadOnlyList<T> existing || !existing.SequenceEqual(options))
@@ -1228,6 +1151,39 @@ public sealed partial class SettingsPane : UserControl
     }
 
     private CheckBox[] _railPageCheckBoxes = Array.Empty<CheckBox>();
+    private bool _settingsRailPagesExpanded;
+
+    private void SettingsRailEditButton_Click(object sender, RoutedEventArgs args)
+    {
+        if (!_appearance.EnableSettingsRail)
+            return;
+        _settingsRailPagesExpanded = !_settingsRailPagesExpanded;
+        NotificationSoundRequested?.Invoke(this, "toggle");
+        UpdateSettingsRailEditUi();
+    }
+
+    private void UpdateSettingsRailEditUi()
+    {
+        if (SettingsRailPagesContainer is null || SettingsRailPagesGrid is null)
+            return;
+        bool railEnabled = _appearance.EnableSettingsRail;
+        if (!railEnabled)
+            _settingsRailPagesExpanded = false;
+        SettingsRailPagesContainer.Visibility = railEnabled ? Visibility.Visible : Visibility.Collapsed;
+        SettingsRailPagesGrid.Visibility = railEnabled && _settingsRailPagesExpanded ? Visibility.Visible : Visibility.Collapsed;
+        SettingsRailEditChevron.Glyph = _settingsRailPagesExpanded ? "\uE70E" : "\uE70D";
+        int pinnedCount = _appearance.PinnedSettingsPages?.Length ?? 0;
+        string heading = _text("settingsRailPages");
+        string label = _launcherText?.Language switch
+        {
+            "zh-Hant" => $"{heading} · 已固定 {pinnedCount} 項",
+            "en" => $"{heading} · {pinnedCount} pinned",
+            "ja" => $"{heading} · {pinnedCount} 件固定",
+            _ => $"{heading} · 已固定 {pinnedCount} 项",
+        };
+        SettingsRailPagesHeading.Text = label;
+        AutomationProperties.SetName(SettingsRailEditButton, label);
+    }
 
     private void InitializeSettingsRailCheckBoxes()
     {
@@ -1259,7 +1215,10 @@ public sealed partial class SettingsPane : UserControl
     private void SettingsRailToggle_Toggled(object sender, RoutedEventArgs args)
     {
         if (_appearanceReady)
+        {
             Commit(_appearance with { EnableSettingsRail = SettingsRailToggle.IsOn });
+            UpdateSettingsRailEditUi();
+        }
     }
 
     private void MemoryCleanupToggle_Toggled(object sender, RoutedEventArgs args)
@@ -1339,6 +1298,7 @@ public sealed partial class SettingsPane : UserControl
         if (_appearance.PinnedSettingsPages.SequenceEqual(pages, StringComparer.Ordinal))
             return;
         Commit(_appearance with { PinnedSettingsPages = pages });
+        UpdateSettingsRailEditUi();
     }
 
     private void SetItemText(ComboBox comboBox, string[] keys, string[]? fallback = null)
@@ -1352,11 +1312,7 @@ public sealed partial class SettingsPane : UserControl
         _appearanceReady = false;
         ThemeComboBox.SelectedIndex = _appearance.Theme switch { AppearanceTheme.Light => 0, AppearanceTheme.Dark => 1, _ => 2 };
         WindowStyleComboBox.SelectedIndex = _appearance.WindowStyle == AppearanceWindowStyle.Windows10 ? 0 : 1;
-        ApplyThemeColorOptions();
-        MaterialComboBox.SelectedIndex = _appearance.Material switch { AppearanceMaterial.Mica => 0, AppearanceMaterial.MicaAlt => 1, AppearanceMaterial.AcrylicThin => 2, AppearanceMaterial.AcrylicBase => 3, _ => 4 };
         MotionEffectsComboBox.SelectedIndex = _appearance.MotionEffects == AppearanceMotionEffects.Speed ? 1 : 0;
-        // 极速档只是临时把「生效材质」压成纯色，用户选的那一项仍然记着；下拉因此只置灰、不改选值。
-        MaterialComboBox.IsEnabled = _appearance.MotionEffects == AppearanceMotionEffects.Full;
         WindowRatioComboBox.SelectedIndex = _appearance.WindowRatio switch
         {
             AppearanceAspectRatio.Ratio16x10 => 1,
@@ -1371,6 +1327,7 @@ public sealed partial class SettingsPane : UserControl
         var pinned = _appearance.PinnedSettingsPages.ToHashSet(StringComparer.Ordinal);
         foreach (var pageCheckBox in SettingsRailPageCheckBoxes())
             pageCheckBox.IsChecked = pageCheckBox.Tag is string page && pinned.Contains(page);
+        UpdateSettingsRailEditUi();
         UiScaleModeComboBox.SelectedIndex = _appearance.ScaleMode switch
         {
             AppearanceScaleMode.Adaptive => 1,
@@ -1467,13 +1424,15 @@ public sealed partial class SettingsPane : UserControl
         LauncherCornerStyle.Apply(AboutChannelBadge, Border.CornerRadiusProperty, badgeDesign, rounded);
         foreach (var button in new[] { BackButton, AccountActionButton, OpenAuthorizationButton,
                      AccountPreferencesSaveButton, StarScoutAdviceButton, PortCheckNowButton, PortUpdateAllButton,
-                     AboutLinkWebsiteButton, AboutLinkGitHubButton, AboutLinkGtaHubButton, AboutLinkChangelogButton })
+                     AboutLinkWebsiteButton, AboutLinkGitHubButton, AboutLinkGtaHubButton, AboutLinkChangelogButton,
+                     AboutCopyInfoButton, SettingsRailEditButton })
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, rounded);
         UpdateControl.ApplyCornerRadius(control);
         LaunchParamsControl.ApplyCornerRadius(control);
         ModsControl.ApplyCornerRadius(control);
         WorkshopControl.ApplyCornerRadius(control);
         AiIntegrationControl.ApplyCornerRadius(control);
+        LauncherCornerStyle.Sweep(PrecompileControl, rounded);
         LauncherCornerStyle.Sweep(PluginsControl, rounded);
         LauncherCornerStyle.Sweep(AboutPeopleHost, rounded);
         _focusFrost.SyncAllCornerRadii();
@@ -1614,25 +1573,20 @@ public sealed partial class SettingsPane : UserControl
             // 通用页的两张外观卡片（左侧快捷栏、窗口比例）沿用同样的内边距与窄屏堆叠规则。
             foreach (var card in _appearanceCards.Concat(_generalAppearanceCards))
             {
+                if (card == BackgroundEntryCard || card == ThemePacksCard) continue;
                 card.Padding = shortPane ? new Thickness(16, 9, 16, 9) : new Thickness(16, 13, 16, 13);
                 card.MinHeight = shortPane ? 56 : 64;
                 if (card.Child is not Grid row)
                     continue;
-                bool isThemeColorCard = ReferenceEquals(card, ThemeColorCard);
-                bool stackThisCard = isThemeColorCard ? (stackCards || detailWidth < 560) : stackCards;
-                row.ColumnDefinitions[1].Width = isThemeColorCard
-                    ? (stackThisCard ? new GridLength(0) : GridLength.Auto)
-                    : new GridLength(stackThisCard ? 0 : detailWidth < 540 ? 132 : 168);
-                row.ColumnSpacing = stackThisCard ? 0 : 12;
-                row.RowSpacing = stackThisCard ? 5 : 0;
+                row.ColumnDefinitions[1].Width = new GridLength(stackCards ? 0 : detailWidth < 540 ? 132 : 168);
+                row.ColumnSpacing = stackCards ? 0 : 12;
+                row.RowSpacing = stackCards ? 5 : 0;
                 if (row.Children[0] is FrameworkElement label && row.Children[1] is FrameworkElement field)
                 {
-                    Grid.SetColumnSpan(label, stackThisCard ? 2 : 1);
-                    Grid.SetColumn(field, stackThisCard ? 0 : 1);
-                    Grid.SetColumnSpan(field, stackThisCard ? 2 : 1);
-                    Grid.SetRow(field, stackThisCard ? 1 : 0);
-                    if (isThemeColorCard)
-                        field.HorizontalAlignment = stackThisCard ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+                    Grid.SetColumnSpan(label, stackCards ? 2 : 1);
+                    Grid.SetColumn(field, stackCards ? 0 : 1);
+                    Grid.SetColumnSpan(field, stackCards ? 2 : 1);
+                    Grid.SetRow(field, stackCards ? 1 : 0);
                 }
             }
             Grid.SetColumn(ScaleValuePanel, stackCards ? 0 : 1);
@@ -1730,7 +1684,7 @@ public sealed partial class SettingsPane : UserControl
     }
 
     private Control? FirstCategoryFocusStop(int index) =>
-        index == Array.IndexOf(_categories, PersonalizationButton) ? _appearanceFields.FirstOrDefault(control => control.IsEnabled)
+        index == Array.IndexOf(_categories, PersonalizationButton) ? AppearancePageFocusStops().FirstOrDefault()
             : index == Array.IndexOf(_categories, WidgetsButton) ? WidgetsFocusStops().FirstOrDefault() ?? BackButton
             : index == Array.IndexOf(_categories, NotificationsButton) ? NotificationStops().FirstOrDefault() ?? BackButton
             : index == Array.IndexOf(_categories, AccountButton) ? AccountPreferenceStops().FirstOrDefault() ?? AccountActionButton
@@ -1783,10 +1737,10 @@ public sealed partial class SettingsPane : UserControl
             RequestDismiss();
     }
 
-    internal bool HasOpenTransientPopup => _themeRemovalMenu is not null ||
+    internal bool HasOpenTransientPopup => _appearanceDialog is not null || _themeRemovalMenu is not null ||
         _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
         .Append(PortIntervalComboBox)
-        .Append(AccountLauncherAccentComboBox).Append(AccountColorComboBox).Append(AccountTitleModeComboBox).Append(ConnectionSettingsControl.OpenComboBox)
+        .Append(AccountColorComboBox).Append(AccountTitleModeComboBox).Append(ConnectionSettingsControl.OpenComboBox)
         .Any(combo => combo?.IsDropDownOpen == true) || RepositorySettingsControl.IsMenuOpen;
 
     internal bool IsFocusWithinPane(object? focused)
@@ -2144,7 +2098,6 @@ public sealed partial class SettingsPane : UserControl
         }
         if (personalization)
         {
-            EnsureWallpaperLibraryScanned();
             PersonalizationScrollViewer.ChangeView(null, 0, null, true);
             if (childReduceMotion)
             {
@@ -2326,13 +2279,13 @@ public sealed partial class SettingsPane : UserControl
         AccountExpiresText.Text = _expiresText ?? string.Empty;
         AccountExpiresText.Visibility = _expiresText is null || _nickname is null ? Visibility.Collapsed : Visibility.Visible;
         AuthorizationPageHint.Visibility = canAuthorize ? Visibility.Visible : Visibility.Collapsed;
-        AccountDetails.Visibility = AccountLauncherAccentCard.Visibility = _nickname is null ? Visibility.Collapsed : Visibility.Visible;
+        AccountDetails.Visibility = _nickname is null ? Visibility.Collapsed : Visibility.Visible;
         AccountPreferencesCard.Visibility = _nickname is null || !_accountPreferencesReady ? Visibility.Collapsed : Visibility.Visible;
         UsernameValue.Text = _username ?? string.Empty;
         UidValue.Text = _uid ?? string.Empty;
         RankValue.Text = _text("accountNoRank");
         AccountActionText.Text = _text(_nickname is not null ? "accountSignOut" : _pending ? "accountCancel" : "accountSignIn");
-        AccountActionIcon.Glyph = _pending ? "\uE711" : _nickname is null ? "\uE774" : "\uE8AC";
+        AccountActionIcon.Glyph = _pending ? "\uE711" : _nickname is null ? "\uE774" : "\uF3B1";
         UpdateAccountPreferenceControls();
         AccountActionButton.IsEnabled = !disabled || _nickname is not null || _pending;
         OpenAuthorizationButton.IsEnabled = canAuthorize;
@@ -2433,7 +2386,7 @@ public sealed partial class SettingsPane : UserControl
             return;
         var openCombo = _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
             .Append(PortIntervalComboBox)
-            .Append(AccountLauncherAccentComboBox).Append(AccountColorComboBox).Append(AccountTitleModeComboBox)
+            .Append(AccountColorComboBox).Append(AccountTitleModeComboBox)
             .Append(ConnectionSettingsControl.OpenComboBox)
             .Append(LaunchParamsControl.OpenComboBox)
             .Append(AiIntegrationControl.OpenComboBox).FirstOrDefault(combo => combo?.IsDropDownOpen == true);
@@ -2738,7 +2691,7 @@ public sealed partial class SettingsPane : UserControl
     }
 
     private bool IsAccountPreferenceField(Control control) =>
-        ReferenceEquals(control, AccountLauncherAccentComboBox) || ReferenceEquals(control, AccountColorComboBox) ||
+        ReferenceEquals(control, AccountColorComboBox) ||
         ReferenceEquals(control, AccountTitleModeComboBox) || ReferenceEquals(control, AccountTitleListView) ||
         ReferenceEquals(control, AccountPreferencesSaveButton) || ReferenceEquals(control, OpenAuthorizationButton) ||
         ReferenceEquals(control, AccountActionButton) || ReferenceEquals(control, StarScoutAdviceButton) ||
@@ -2747,11 +2700,10 @@ public sealed partial class SettingsPane : UserControl
     private Control[] AccountPreferenceStops()
     {
         var stops = new List<Control>();
-        if (AccountLauncherAccentCard.Visibility == Visibility.Visible)
-            stops.Add(AccountLauncherAccentComboBox);
+        stops.AddRange([OpenAuthorizationButton, AccountActionButton]);
         if (_accountPreferencesReady && AccountPreferencesCard.Visibility == Visibility.Visible)
             stops.AddRange([AccountColorComboBox, AccountTitleModeComboBox, AccountTitleListView, AccountPreferencesSaveButton]);
-        stops.AddRange([OpenAuthorizationButton, AccountActionButton, StarScoutAdviceButton, StarScoutTelemetryToggle]);
+        stops.AddRange([StarScoutAdviceButton, StarScoutTelemetryToggle]);
         return stops.Where(control => control.Visibility == Visibility.Visible && control.IsEnabled).ToArray();
     }
 
@@ -2764,10 +2716,10 @@ public sealed partial class SettingsPane : UserControl
 
     private Control? FindAdjacentField(Control field, int direction)
     {
-        for (int i = Array.IndexOf(_appearanceFields, field) + direction; i >= 0 && i < _appearanceFields.Length; i += direction)
-            if (_appearanceFields[i].IsEnabled)
-                return _appearanceFields[i];
-        return null;
+        var fields = AppearancePageFocusStops();
+        int index = Array.IndexOf(fields, field);
+        int next = index + direction;
+        return index >= 0 && next >= 0 && next < fields.Length ? fields[next] : null;
     }
 
     private static bool IsWithin(DependencyObject? element, DependencyObject ancestor)
@@ -2793,7 +2745,7 @@ public sealed partial class SettingsPane : UserControl
             : ReferenceEquals(_categories[_selectedIndex], SavesButton) ? RepositorySettingsControl.FocusStops()
             : ReferenceEquals(_categories[_selectedIndex], RepositoryButton) ? RepositoryManageControl.FocusStops()
             : ReferenceEquals(_categories[_selectedIndex], PrecompileButton) ? PrecompileControl.FocusStops()
-            : ReferenceEquals(_categories[_selectedIndex], PersonalizationButton) ? _appearanceFields.ToArray()
+            : ReferenceEquals(_categories[_selectedIndex], PersonalizationButton) ? AppearancePageFocusStops()
             : ReferenceEquals(_categories[_selectedIndex], WidgetsButton) ? WidgetsFocusStops()
             : ReferenceEquals(_categories[_selectedIndex], ConnectionButton) ? ConnectionFocusStops()
             : ReferenceEquals(_categories[_selectedIndex], NotificationsButton) ? NotificationStops()
@@ -2844,48 +2796,7 @@ public sealed partial class SettingsPane : UserControl
     }
 
     private void ThemeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(ThemeComboBox) is string tag && Enum.TryParse<AppearanceTheme>(tag, true, out var value)) Commit(_appearance with { Theme = value }); }
-    private void ThemeColorAccountButton_Click(object sender, RoutedEventArgs args)
-    {
-        if (!_appearanceReady)
-            return;
-        if (string.Equals(_appearance.AccentMode, "account", StringComparison.Ordinal))
-            return;
-        EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
-        Commit(_appearance with { AccentMode = "account" });
-    }
-
-    private void ThemeColorWallpaperButton_Click(object sender, RoutedEventArgs args)
-    {
-        if (!_appearanceReady)
-            return;
-        if (string.Equals(_appearance.AccentMode, "wallpaper", StringComparison.Ordinal))
-            return;
-        EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
-        Commit(_appearance with { AccentMode = "wallpaper" });
-    }
-
-    private void ThemeColorComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
-    {
-        if (!_appearanceReady || sender is not ComboBox { SelectedValue: string id })
-            return;
-        if (ReferenceEquals(sender, ThemeColorComboBox))
-        {
-            if (string.IsNullOrEmpty(id))
-                return;
-            Commit(_appearance with { AccentMode = "custom", LauncherAccentId = id });
-            return;
-        }
-
-        // AccountLauncherAccentComboBox compatibility mapping
-        if (string.IsNullOrEmpty(id))
-            Commit(_appearance with { AccentMode = "account" });
-        else if (id == "@wallpaper")
-            Commit(_appearance with { AccentMode = "wallpaper" });
-        else
-            Commit(_appearance with { AccentMode = "custom", LauncherAccentId = id });
-    }
     private void WindowStyleComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(WindowStyleComboBox) is string tag && Enum.TryParse<AppearanceWindowStyle>(tag, true, out var value)) Commit(_appearance with { WindowStyle = value }); }
-    private void MaterialComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(MaterialComboBox) is string tag && Enum.TryParse<AppearanceMaterial>(tag, true, out var value)) Commit(_appearance with { Material = value }); }
     private void MotionEffectsComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
         if (_appearanceReady && GetTag(MotionEffectsComboBox) is string tag &&
@@ -2948,6 +2859,7 @@ public sealed partial class SettingsPane : UserControl
         _pageTransitionGeneration++;
         ResetDetailComposition();
         _isClosing = true;
+        _appearanceDialog?.Hide();
         Closing?.Invoke(this, EventArgs.Empty);
         // 先取消自检，等抽屉滑出后再折叠子页，避免动画中途露出空白底板。
         AiIntegrationControl.Deactivate();

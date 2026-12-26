@@ -194,7 +194,7 @@
     </Grid>
     <ScrollViewer Grid.Row="2" x:Name="WorkshopScrollViewer"
                   IsTabStop="False"
-                  VerticalScrollBarVisibility="Visible"
+                  VerticalScrollBarVisibility="Auto"
                   HorizontalScrollMode="Disabled"
                   HorizontalScrollBarVisibility="Disabled"
                   Padding="0,0,18,0">

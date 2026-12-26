@@ -7,17 +7,22 @@ namespace LauncherVI;
 public sealed partial class SettingsPane
 {
     /// <summary>
-    /// Focus order for the general page: interface language selector, dashboard card toggles,
-    /// left quick-access rail, tray close behavior, window ratio, remember window bounds,
-    /// pre-launch memory cleanup and interface scale.
+    /// Focus order for the general page: interface language selector, left quick-access rail,
+    /// window ratio, remember window bounds, interface scale, tray close behavior,
+    /// pre-launch memory cleanup, and one-click launch.
     /// 顺序必须与 SettingsPane.xaml 中 GeneralSettingsContent 的视觉顺序一致。
     /// </summary>
     private Control[] GeneralSettingsFocusStops()
     {
-        Control[] controls = [LanguageSelector,
-            SettingsRailToggle, .. SettingsRailPageCheckBoxes(),
-            TrayCloseComboBox, WindowRatioComboBox, RememberWindowBoundsToggle,
-            MemoryCleanupToggle, UiScaleModeComboBox, UiScaleNumberBox];
+        var controls = new List<Control> { LanguageSelector, SettingsRailToggle };
+        if (SettingsRailPagesContainer.Visibility == Visibility.Visible)
+        {
+            controls.Add(SettingsRailEditButton);
+            if (SettingsRailPagesGrid.Visibility == Visibility.Visible)
+                controls.AddRange(SettingsRailPageCheckBoxes());
+        }
+        controls.AddRange([WindowRatioComboBox, RememberWindowBoundsToggle, UiScaleModeComboBox, UiScaleNumberBox,
+            TrayCloseComboBox, MemoryCleanupToggle, OneClickLaunchToggle]);
         return controls.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 

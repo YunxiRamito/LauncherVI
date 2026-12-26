@@ -153,8 +153,16 @@ public sealed partial class PrecompilePane : UserControl
         };
         ModeTitle.Text = _loc("precompileModeTitle");
         ModeHint.Text = _loc("precompileModeHint");
+        AutomationProperties.SetName(OnLaunchToggle, ModeTitle.Text);
+        AutomationProperties.SetLabeledBy(OnLaunchToggle, ModeTitle);
         ModeLabel.Text = _loc("precompileModeLabel");
+        AutomationProperties.SetLabeledBy(ModeSelector, ModeLabel);
         JobsLabel.Text = _loc("precompileJobsLabel");
+        AutomationProperties.SetLabeledBy(JobsBox, JobsLabel);
+        AdvancedExpanderHeader.Text = PrecompileTextOr("precompileAdvancedHeading",
+            "高级选项（线程数、附加参数与手动清理）", "進階選項（執行緒數、附加參數與手動清理）",
+            "Advanced options (jobs, extra arguments & manual cleanup)", "詳細オプション（スレッド数・追加引数・手動クリア）");
+        AutomationProperties.SetName(AdvancedExpander, AdvancedExpanderHeader.Text);
         RunTitle.Text = _loc("precompileRunTitle");
         RunHint.Text = _loc("precompileRunHint");
         RunButton.Content = _loc("precompileRun");
@@ -185,17 +193,49 @@ public sealed partial class PrecompilePane : UserControl
 
     internal void ApplyPalette(Brush surface, Brush line, Brush text, Brush muted, Brush accent, Brush accentSoft)
     {
-        ((SolidColorBrush)Resources["PaneCardBrush"]).Color = ((SolidColorBrush)surface).Color;
+        var cardColor = ((SolidColorBrush)surface).Color;
+        bool isDark = LauncherDialogTheme.Luminance(cardColor) < 0.45;
+        ((SolidColorBrush)Resources["PaneCardBrush"]).Color = cardColor;
         ((SolidColorBrush)Resources["PaneLineBrush"]).Color = ((SolidColorBrush)line).Color;
         ((SolidColorBrush)Resources["PaneTextBrush"]).Color = ((SolidColorBrush)text).Color;
         ((SolidColorBrush)Resources["PaneMutedBrush"]).Color = ((SolidColorBrush)muted).Color;
         ((SolidColorBrush)Resources["PaneAccentBrush"]).Color = ((SolidColorBrush)accent).Color;
         ((SolidColorBrush)Resources["PaneAccentSoftBrush"]).Color = ((SolidColorBrush)accentSoft).Color;
+
+        var successColor = ResolveSemanticColor("SystemFillColorSuccessBrush",
+            isDark ? Windows.UI.Color.FromArgb(0xFF, 0x6C, 0xCB, 0x5F) : Windows.UI.Color.FromArgb(0xFF, 0x0F, 0x7B, 0x0F));
+        var cautionColor = ResolveSemanticColor("SystemFillColorCautionBrush",
+            isDark ? Windows.UI.Color.FromArgb(0xFF, 0xFC, 0xE1, 0x00) : Windows.UI.Color.FromArgb(0xFF, 0x9D, 0x5D, 0x00));
+        var criticalColor = ResolveSemanticColor("SystemFillColorCriticalBrush",
+            isDark ? Windows.UI.Color.FromArgb(0xFF, 0xFF, 0x99, 0xA4) : Windows.UI.Color.FromArgb(0xFF, 0xC4, 0x2B, 0x1C));
+        ((SolidColorBrush)Resources["PaneSuccessBrush"]).Color = successColor;
+        ((SolidColorBrush)Resources["PaneCautionBrush"]).Color = cautionColor;
+        ((SolidColorBrush)Resources["PaneCautionBgBrush"]).Color =
+            Windows.UI.Color.FromArgb(0x22, cautionColor.R, cautionColor.G, cautionColor.B);
+        ((SolidColorBrush)Resources["PaneCriticalBrush"]).Color = criticalColor;
     }
+
+    private static Windows.UI.Color ResolveSemanticColor(string resourceKey, Windows.UI.Color fallback) =>
+        Application.Current.Resources.TryGetValue(resourceKey, out object? value)
+            ? value switch
+            {
+                SolidColorBrush brush => brush.Color,
+                Windows.UI.Color color => color,
+                _ => fallback,
+            }
+            : fallback;
+
+    private Brush SemanticBrush(string key) => (Brush)Resources[key];
 
     internal Control[] FocusStops()
     {
-        Control[] stops = [OnLaunchToggle, ModeSelector, JobsBox, ClearShadersButton, OpenCacheDirButton, ManageCacheDirButton, RunButton, NvidiaProfileApplyButton, NvidiaProfileRecheckButton, ArgsBox];
+        var stops = new List<Control>
+        {
+            OnLaunchToggle, ModeSelector, ManageCacheDirButton, OpenCacheDirButton,
+            RunButton, NvidiaProfileApplyButton, NvidiaProfileRecheckButton, AdvancedExpander,
+        };
+        if (AdvancedExpander.IsExpanded)
+            stops.AddRange([JobsBox, ArgsBox, ClearShadersButton]);
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 
@@ -326,6 +366,7 @@ public sealed partial class PrecompilePane : UserControl
         string repo = settings.Ui.SelectedRepo;
         if (string.IsNullOrWhiteSpace(repo))
         {
+            SupportStatus.Foreground = SemanticBrush("PaneMutedBrush");
             SupportStatus.Text = _loc("precompileNoRepo");
             RunButton.IsEnabled = false;
             return;
@@ -333,6 +374,7 @@ public sealed partial class PrecompilePane : UserControl
 
         if (repo == LauncherLocalRepository.Id)
         {
+            SupportStatus.Foreground = SemanticBrush("PaneMutedBrush");
             SupportStatus.Text = _loc("precompileLocalUnsupported");
             RunButton.IsEnabled = false;
             return;
@@ -343,6 +385,7 @@ public sealed partial class PrecompilePane : UserControl
         var contractVersion = ResolveContractVersion(settings, repo, installed, out var record);
         if (contractVersion is { IsLauncherCompatible: false })
         {
+            SupportStatus.Foreground = SemanticBrush("PaneCautionBrush");
             SupportStatus.Text = contractVersion.LauncherRequirementLabel(_locale);
             RunButton.IsEnabled = false;
             return;
@@ -359,6 +402,7 @@ public sealed partial class PrecompilePane : UserControl
 
         if (!supported)
         {
+            SupportStatus.Foreground = SemanticBrush("PaneMutedBrush");
             if (_catalog is null && !contractExplicitUnsupported)
             {
                 SupportStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("precompileChecking"), displayName);
@@ -376,6 +420,7 @@ public sealed partial class PrecompilePane : UserControl
 
         if (installed is null)
         {
+            SupportStatus.Foreground = SemanticBrush("PaneMutedBrush");
             SupportStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("precompileNotInstalled"), displayName);
             RunButton.IsEnabled = false;
             return;
@@ -383,11 +428,13 @@ public sealed partial class PrecompilePane : UserControl
 
         if (string.IsNullOrWhiteSpace(settings.GameDir))
         {
+            SupportStatus.Foreground = SemanticBrush("PaneCautionBrush");
             SupportStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("precompileNeedGameDir"), displayName);
             RunButton.IsEnabled = false;
             return;
         }
 
+        SupportStatus.Foreground = SemanticBrush("PaneSuccessBrush");
         SupportStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("precompileSupported"), displayName);
         RunButton.IsEnabled = _job is null && !CleaningShaders;
     }
@@ -619,7 +666,9 @@ public sealed partial class PrecompilePane : UserControl
         if (!LauncherGpuInventory.HasVendor("Nvidia", adapters))
         {
             NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+            NvidiaProfileStatus.Foreground = SemanticBrush("PaneMutedBrush");
             NvidiaProfileStatus.Text = _loc("nvidiaProfileNonNvidia");
+            NvidiaProfileApplyButton.Visibility = Visibility.Collapsed;
             NvidiaProfileApplyButton.IsEnabled = false;
             return;
         }
@@ -627,7 +676,9 @@ public sealed partial class PrecompilePane : UserControl
         if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
         {
             NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+            NvidiaProfileStatus.Foreground = SemanticBrush("PaneMutedBrush");
             NvidiaProfileStatus.Text = _loc("nvidiaProfileNoPort");
+            NvidiaProfileApplyButton.Visibility = Visibility.Collapsed;
             NvidiaProfileApplyButton.IsEnabled = false;
             return;
         }
@@ -635,11 +686,14 @@ public sealed partial class PrecompilePane : UserControl
         if (!LauncherNvidiaProfile.IsCandidatePort(repo, exe))
         {
             NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+            NvidiaProfileStatus.Foreground = SemanticBrush("PaneMutedBrush");
             NvidiaProfileStatus.Text = _loc("nvidiaProfileUnsupportedPort");
+            NvidiaProfileApplyButton.Visibility = Visibility.Collapsed;
             NvidiaProfileApplyButton.IsEnabled = false;
             return;
         }
 
+        NvidiaProfileStatus.Foreground = SemanticBrush("PaneMutedBrush");
         NvidiaProfileStatus.Text = _loc("nvidiaProfileChecking");
         NvidiaProfileApplyButton.IsEnabled = false;
         try
@@ -654,22 +708,30 @@ public sealed partial class PrecompilePane : UserControl
             {
                 case Engine.NvidiaProfileStatus.Applied:
                     NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+                    NvidiaProfileStatus.Foreground = SemanticBrush("PaneSuccessBrush");
                     NvidiaProfileStatus.Text = _loc("nvidiaProfileStatusApplied");
+                    NvidiaProfileApplyButton.Visibility = Visibility.Collapsed;
                     NvidiaProfileApplyButton.IsEnabled = false;
                     break;
                 case Engine.NvidiaProfileStatus.NeedsApply:
                     NvidiaProfileBadge.Visibility = Visibility.Visible;
+                    NvidiaProfileStatus.Foreground = SemanticBrush("PaneCautionBrush");
                     NvidiaProfileStatus.Text = _loc("nvidiaProfileStatusDefault512");
+                    NvidiaProfileApplyButton.Visibility = Visibility.Visible;
                     NvidiaProfileApplyButton.IsEnabled = !_nvidiaApplying;
                     break;
                 case Engine.NvidiaProfileStatus.NotApplicable:
                     NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+                    NvidiaProfileStatus.Foreground = SemanticBrush("PaneMutedBrush");
                     NvidiaProfileStatus.Text = _loc("nvidiaProfileNonNvidia");
+                    NvidiaProfileApplyButton.Visibility = Visibility.Collapsed;
                     NvidiaProfileApplyButton.IsEnabled = false;
                     break;
                 default:
                     NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+                    NvidiaProfileStatus.Foreground = SemanticBrush("PaneMutedBrush");
                     NvidiaProfileStatus.Text = _loc("nvidiaProfileUnsupportedPort");
+                    NvidiaProfileApplyButton.Visibility = Visibility.Collapsed;
                     NvidiaProfileApplyButton.IsEnabled = false;
                     break;
             }
@@ -682,7 +744,9 @@ public sealed partial class PrecompilePane : UserControl
             if (ReferenceEquals(_nvidiaProbeCts, cts))
             {
                 NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+                NvidiaProfileStatus.Foreground = SemanticBrush("PaneCriticalBrush");
                 NvidiaProfileStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("nvidiaProfileFailedFormat"), error.Message);
+                NvidiaProfileApplyButton.Visibility = Visibility.Collapsed;
                 NvidiaProfileApplyButton.IsEnabled = false;
             }
         }
@@ -697,6 +761,7 @@ public sealed partial class PrecompilePane : UserControl
         _nvidiaApplying = true;
         NvidiaProfileApplyButton.IsEnabled = false;
         NvidiaProfileRecheckButton.IsEnabled = false;
+        NvidiaProfileStatus.Foreground = SemanticBrush("PaneMutedBrush");
         NvidiaProfileStatus.Text = _loc("nvidiaProfileApplying");
         try
         {
@@ -712,17 +777,23 @@ public sealed partial class PrecompilePane : UserControl
                     LauncherRuntime.Save();
                 }
                 NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+                NvidiaProfileStatus.Foreground = SemanticBrush("PaneSuccessBrush");
                 NvidiaProfileStatus.Text = _loc("nvidiaProfileAppliedNotice");
+                NvidiaProfileApplyButton.Visibility = Visibility.Collapsed;
                 _lastNvidiaProbe = _lastNvidiaProbe with { Status = Engine.NvidiaProfileStatus.Applied };
             }
             else if (outcome.Canceled)
             {
+                NvidiaProfileStatus.Foreground = SemanticBrush("PaneCautionBrush");
                 NvidiaProfileStatus.Text = _loc("nvidiaProfileCanceledNotice");
+                NvidiaProfileApplyButton.Visibility = Visibility.Visible;
                 NvidiaProfileApplyButton.IsEnabled = true;
             }
             else
             {
+                NvidiaProfileStatus.Foreground = SemanticBrush("PaneCriticalBrush");
                 NvidiaProfileStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("nvidiaProfileFailedFormat"), outcome.Detail);
+                NvidiaProfileApplyButton.Visibility = Visibility.Visible;
                 NvidiaProfileApplyButton.IsEnabled = true;
             }
         }
