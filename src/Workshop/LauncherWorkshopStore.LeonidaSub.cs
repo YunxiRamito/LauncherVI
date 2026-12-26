@@ -146,6 +146,8 @@ internal static partial class LauncherWorkshopStore
         try
         {
             cancellation.ThrowIfCancellationRequested();
+            if (libraries.Any(a => !LauncherWorkshopCatalogParser.ValidPackageMetadata(a.Bytes, a.Digest)))
+                throw new InvalidDataException(invalid);
             using (var source = File.OpenRead(tempFile))
             {
                 if (source.Length is <= 0 or > MaxPackageBytes || (build != null && source.Length != programBytes) ||

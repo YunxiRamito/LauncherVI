@@ -91,7 +91,8 @@ internal static class LauncherRepositoryInstall
         var version = repository?.Versions.FirstOrDefault(v => Same(v.Name, wanted));
         if (version is { IsLauncherCompatible: false }) return null;
         var installed = LauncherInstalledBuilds.Load()
-            .Where(item => Same(item.Repo, repo) && Same(item.Version, wanted)).ToList();
+            .Where(item => Same(item.Repo, repo) && Same(item.Version, wanted)
+                && !LauncherInstalledBuilds.HasPendingInstall(item.Directory)).ToList();
 
         // 手工导入保留原目录。退役版本仍需匹配留存的官方构建，不能仅凭本地摘要启动。
         var adopted = installed.Where(item => Same(item.Source, "adopt")).ToList();

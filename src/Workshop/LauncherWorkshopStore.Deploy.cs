@@ -231,11 +231,11 @@ internal static partial class LauncherWorkshopStore
         // owns compensation for the entire selection. Never wait for a lease inside it.
         if (migration != null)
         {
-            lock (LauncherWorkshopRegistry.MutationGate) return Task.FromResult(Publish());
+            lock (LauncherWorkshopRegistry.MutationGate) return Task.FromResult(Publish(false));
         }
         return PublishModAsync(target, cancellation, language, Publish);
 
-        WorkshopOperationResult Publish()
+        WorkshopOperationResult Publish(bool writeLocked)
         {
             if (sync != null && !SyncCurrent(sync, registry.ReadInventory())) return new(false, SyncChanged(language));
             if (LegacyExtraPending(id, target)) return new(false, LegacyExtraNotice(language));
@@ -247,7 +247,7 @@ internal static partial class LauncherWorkshopStore
                 return DependencyMissing(language, missing);
             return DeployChecked(packagePath, packageFileName, packageSha256, id, displayName, version, sourceType,
                 installLayout, proxyFiles, proxyMarker, configPath, target, registry, runningProcessChecker,
-                language, migration, update, required, sync, repair, companions, cancellation);
+                language, migration, update, required, sync, repair, companions, cancellation, writeLocked);
         }
     }
 
@@ -256,7 +256,8 @@ internal static partial class LauncherWorkshopStore
         string sourceType, string installLayout, IReadOnlyList<string> proxyFiles, string proxyMarker, string configPath,
         ModTargetBuild target, LauncherWorkshopRegistry registry, Func<string, string?>? runningProcessChecker,
         string language, LocalModMigration? migration, WorkshopModUpdate? update, IReadOnlyList<string> dependencies, ModSyncStep? sync,
-        WorkshopInstalledRecord? repair, IReadOnlyList<WorkshopCompanionPlugin>? companions, CancellationToken cancellation)
+        WorkshopInstalledRecord? repair, IReadOnlyList<WorkshopCompanionPlugin>? companions, CancellationToken cancellation,
+        bool writeLocked)
     {
         string layout = LauncherWorkshopCatalogParser.NormalizeInstallLayout(installLayout);
         bool isAppDataMods = string.Equals(layout, LauncherWorkshopCatalogParser.LayoutAppDataMods, StringComparison.OrdinalIgnoreCase);
@@ -280,8 +281,12 @@ internal static partial class LauncherWorkshopStore
             packageSha256 != TriggerPackage || layout != LauncherWorkshopCatalogParser.LayoutProxyRoot ||
             proxyFiles is not [Sdl] || !string.IsNullOrEmpty(proxyMarker) || !SupportsXboxTrigger(target)))
             return TriggerConflict(language);
-        if (!preview) LauncherPaths.EnsureDir(baseDir);
         string baseFull = Path.GetFullPath(baseDir);
+        if (LauncherPaths.HasReparsePoint(isAppDataMods ? LauncherPaths.DataDir : baseFull, baseFull))
+            return RepairChanged(language);
+        if (RecoverPublication(baseFull, target, registry, language, writeLocked) is { } pending)
+            return pending;
+        if (!preview) LauncherPaths.EnsureDir(baseFull);
         var deployMode = ResolveDeployMode(layout, target.Repo, baseFull);
         bool useProxy = deployMode == ResolvedModDeployMode.ProxyRoot;
         bool runtime = IsViseRuntime(id);
@@ -318,6 +323,7 @@ internal static partial class LauncherWorkshopStore
                 "Choose a VISE plugin or script ZIP and keep exactly one vise_core.dll in the build root, bin/ or bin/vise/.",
                 "VISE プラグインまたはスクリプトの ZIP を選択し、ルート、bin/、bin/vise/ のいずれか一か所にだけ vise_core.dll を置いてください。"));
         List<WorkshopInstalledRecord> records;
+        string inventoryStamp = registry.InventoryStamp();
         try { records = registry.ReadInventory(); }
         catch (Exception error) when (InventoryError(error)) { return RepairChanged(language); }
         var matches = records.Where(r => LauncherWorkshopRegistry.MatchesModTarget(r, "mod", id, target.Repo, baseFull)).ToArray();
@@ -434,7 +440,13 @@ internal static partial class LauncherWorkshopStore
             }
 
             var keepConfigs = previous == null ? new HashSet<string>() : ModMenu.ModifiedConfigs(previous);
-            bool protectFiles = vise || viceHook || update is not null || sync != null || repair != null || keepConfigs.Count != 0;
+            WorkshopOperationResult FileConflict(string relative) => new(false, Loc(language,
+                $"保留已有或已修改的文件，安装已取消：{relative}",
+                $"保留已有或已修改的檔案，安裝已取消：{relative}",
+                $"Installation stopped to preserve an existing or modified file: {relative}",
+                $"既存または変更済みのファイルを保護するため、導入を中止しました：{relative}"));
+            WorkshopOperationResult ProxyConflict(string path) => new(false,
+                FormatProxyConflict(language, Path.GetFileName(path), target.Repo), baseFull, ProxyConflict: true);
             if (sync != null)
             {
                 // Missing files still belong to their tracked package.
@@ -446,7 +458,7 @@ internal static partial class LauncherWorkshopStore
                 if (registry.ReadInventory().Any(r => LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, baseFull) &&
                     Overlaps(incoming, r))) return new(false, SyncChanged(language));
             }
-            var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var owned = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var plannedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var pf in plannedFiles)
             {
@@ -476,19 +488,31 @@ internal static partial class LauncherWorkshopStore
                         .Select(e => "mods/" + e.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
                     if (previous.Files.Any(rel => !pandaLegacyPaths.Contains(rel))) return RepairChanged(language);
                 }
-                if (protectFiles && previous.InstallLayout != layout && pandaLegacyPaths == null)
+                if (previous.InstallLayout != layout && pandaLegacyPaths == null)
                     throw new InvalidDataException("Mod layout conflict.");
                 foreach (string rel in previous.Files)
                 {
-                    string actual = previous.DisabledFiles.Contains(rel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)
-                        ? rel + DisabledSuffix : rel;
+                    if (string.IsNullOrEmpty(rel) || !LocalModMigration.SafeRelative(rel) ||
+                        rel.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase))
+                        return RepairChanged(language);
+                    string actual = LauncherModRollback.RecordedPath(previous, rel);
                     if ((vise && pandaLegacyPaths == null && !(runtime ? ViseRuntimeFiles.Contains(WithoutVisePrefix(rel), StringComparer.OrdinalIgnoreCase)
                                   : SafeVisePath(WithoutVisePrefix(rel), previous))) ||
                         !LauncherPaths.TryResolveInside(previous.InstalledPath, actual, out string path) ||
                         LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(path) ?? baseFull) ||
                         new FileInfo(path).LinkTarget is not null)
                         throw new InvalidDataException("Invalid Mod ledger path.");
-                    if (!File.Exists(path)) continue;
+                    if (IsToggleablePlugin(rel))
+                    {
+                        if ((actual == rel) != previous.Enabled) return RepairChanged(language);
+                        string opposite = actual == rel ? path + DisabledSuffix : path[..^DisabledSuffix.Length];
+                        if (Occupied(opposite)) return FileConflict(rel);
+                    }
+                    if (!File.Exists(path))
+                    {
+                        if (Occupied(path)) return FileConflict(actual);
+                        continue;
+                    }
                     if (pandaLegacyPaths != null && rel.Equals("mods/plugins/pandamart.ini", StringComparison.OrdinalIgnoreCase) &&
                         (keepConfigs.Contains(rel) || !ViseFileMatches(previous, rel, path)))
                     {
@@ -500,7 +524,9 @@ internal static partial class LauncherWorkshopStore
                         continue;
                     }
                     if (keepConfigs.Contains(rel)) continue;
-                    bool verified = ViseFileMatches(previous, rel, path);
+                    if (!LauncherPaths.TryResolveFileInside(baseFull, path, out _)) return FileConflict(actual);
+                    string digest = ComputeFileSha256(path);
+                    bool verified = digest.Equals(previous.FileHashes.GetValueOrDefault(rel), StringComparison.OrdinalIgnoreCase);
                     if (pandaLegacyPaths != null && !verified && IsToggleablePlugin(rel)) return RepairChanged(language);
                     if (!verified && IsNativeSetting(previous, rel))
                     {
@@ -514,15 +540,15 @@ internal static partial class LauncherWorkshopStore
                         keepConfigs.Add(rel);
                         continue;
                     }
-                    // A repair may replace damaged bytes only in the recorded slot, never the opposite slot.
-                    if (verified || (repair != null && previous.FileHashes.ContainsKey(rel)) ||
-                        (!protectFiles && !previous.FileHashes.ContainsKey(rel)))
-                    {
-                        if (IsProxyRelativePath(rel, previous.ProxyFiles) &&
-                            !IsOwnedProxyFile(path, previous.ProxyMarker, previous.FileHashes.GetValueOrDefault(rel)))
-                            continue;
-                        owned.Add(path);
-                    }
+                    if (IsProxyRelativePath(rel, previous.ProxyFiles) &&
+                        !IsOwnedProxyFile(path, previous.ProxyMarker, previous.FileHashes.GetValueOrDefault(rel)))
+                        return ProxyConflict(path);
+                    // Explicit repair can replace damaged payload only in the same registered
+                    // slot with the original package hash (checked below). Never retire edits.
+                    if (!verified && (repair == null || previous.FileHashes.GetValueOrDefault(rel) is not { Length: 64 } ||
+                        !plannedFiles.Any(p => p.TargetRel.Equals(rel, StringComparison.OrdinalIgnoreCase))))
+                        return FileConflict(actual);
+                    if (!owned.TryAdd(path, digest)) return RepairChanged(language);
                 }
             }
 
@@ -530,7 +556,7 @@ internal static partial class LauncherWorkshopStore
             string? settings = runtime ? visePrefix + "vise.ini" :
                 vise && sourceType == "workshop" && id.Equals(EmotesId, StringComparison.OrdinalIgnoreCase)
                     ? visePrefix + "plugins/vi-emotes-pose.ini" : null;
-            if (settings != null && LauncherPaths.TryResolveFileInside(baseFull, settings, out string ini) && !owned.Contains(ini))
+            if (settings != null && LauncherPaths.TryResolveFileInside(baseFull, settings, out string ini) && !owned.ContainsKey(ini))
             {
                 plannedFiles.RemoveAll(f => f.TargetRel.Equals(settings, StringComparison.OrdinalIgnoreCase));
                 plannedPaths.Remove(ini);
@@ -570,11 +596,8 @@ internal static partial class LauncherWorkshopStore
 
                     string actual = other.DisabledFiles.Contains(rel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)
                         ? path + DisabledSuffix : path;
-                    if (File.Exists(actual))
-                    {
-                        if (!ViseFileMatches(other, rel, actual)) return RepairChanged(language);
-                        owned.Add(actual);
-                    }
+                    if (!ViseFileMatches(other, rel, actual) ||
+                        !owned.TryAdd(actual, other.FileHashes[rel])) return FileConflict(rel);
                     if (IsToggleablePlugin(rel) && Occupied(actual == path ? path + DisabledSuffix : path))
                         return RepairChanged(language);
 
@@ -591,28 +614,18 @@ internal static partial class LauncherWorkshopStore
             {
                 if (keepConfigs.Contains(pf.TargetRel)) continue;
                 string resolvedDest = Path.GetFullPath(Path.Combine(baseFull, pf.TargetRel));
-                if (protectFiles)
-                {
-                    bool Conflict(string path) => Directory.Exists(path) || new FileInfo(path).LinkTarget is not null ||
-                        (File.Exists(path) && !owned.Contains(path));
-                    if (Conflict(resolvedDest) || (IsToggleablePlugin(pf.TargetRel) && Conflict(resolvedDest + DisabledSuffix)))
-                        return new WorkshopOperationResult(false, Loc(language,
-                            $"保留已有或已修改的文件，安装已取消：{pf.TargetRel}",
-                            $"保留已有或已修改的檔案，安裝已取消：{pf.TargetRel}",
-                            $"Installation stopped to preserve an existing or modified file: {pf.TargetRel}",
-                            $"既存または変更済みのファイルを保護するため、導入を中止しました：{pf.TargetRel}"));
-                }
                 if (pf.IsProxy && File.Exists(resolvedDest))
                 {
-                    string? trackedSha = null;
-                    previous?.FileHashes.TryGetValue(pf.TargetRel, out trackedSha);
-                    if (!IsOwnedProxyFile(resolvedDest, proxyMarker, trackedSha, pf.Sha256))
-                    {
-                        string conflict = FormatProxyConflict(language, Path.GetFileName(pf.TargetRel), target.Repo);
-                        LauncherLog.Write("workshop", $"Proxy conflict blocked for {id} in {target.Repo}: {resolvedDest}");
-                        return new WorkshopOperationResult(false, conflict, baseFull, ProxyConflict: true);
-                    }
+                    if (!IsOwnedProxyFile(resolvedDest, proxyMarker, previous?.FileHashes.GetValueOrDefault(pf.TargetRel), pf.Sha256))
+                        return ProxyConflict(resolvedDest);
+                    // Only a recognized legacy workshop proxy can predate its ledger.
+                    if (previous == null && sourceType == "workshop" && !vise && !viceHook &&
+                        migration == null && sync == null && repair == null && update == null)
+                        owned.TryAdd(resolvedDest, ComputeFileSha256(resolvedDest));
                 }
+                bool Conflict(string path) => !owned.ContainsKey(path) && Occupied(path);
+                if (Conflict(resolvedDest) || (IsToggleablePlugin(pf.TargetRel) && Conflict(resolvedDest + DisabledSuffix)))
+                    return FileConflict(pf.TargetRel);
             }
 
             var trackedRelFiles = new List<string>(plannedFiles.Count);
@@ -630,8 +643,6 @@ internal static partial class LauncherWorkshopStore
                 }
                 bool writeDisabled = preserveDisabledState && IsToggleablePlugin(pf.TargetRel);
                 string actualRel = writeDisabled ? pf.TargetRel + DisabledSuffix : pf.TargetRel;
-                if (migration is null && !protectFiles &&
-                    LauncherPaths.TryResolveFileInside(baseFull, actualRel, out var existing)) owned.Add(existing);
                 trackedRelFiles.Add(pf.TargetRel);
                 if (writeDisabled)
                     disabledRelFiles.Add(actualRel);
@@ -688,10 +699,18 @@ internal static partial class LauncherWorkshopStore
                 {
                     LauncherLog.Write("workshop", $"Snapshot unavailable for {id}: {error.Message}");
                 }
+                cancellation.ThrowIfCancellationRequested();
+                if (GuardModSnapshot(previous, modRecord, update, snapshot, language) is { } blocked)
+                    return blocked;
             }
 
             cancellation.ThrowIfCancellationRequested();
-            if (migration == null) publication.Backup(owned);
+            if (migration == null)
+            {
+                var writes = plannedFiles.Where(f => !keepConfigs.Contains(f.TargetRel))
+                    .Select(f => LauncherModRollback.RecordedPath(modRecord, f.TargetRel)).ToArray();
+                publication.Begin(registry, inventoryStamp, target, modRecord, owned, writes);
+            }
             foreach (var pf in plannedFiles)
             {
                 if (keepConfigs.Contains(pf.TargetRel)) continue;
@@ -755,9 +774,9 @@ internal static partial class LauncherWorkshopStore
             else if (!preview) LauncherPaths.DeleteTree(tempStage);
         }
         bool incomplete = publication.Compensation == ModCompensation.Incomplete;
-        return new(false, incomplete ? IncompleteRollback(language, tempStage) : failure, baseFull)
+        return new(false, incomplete ? IncompleteRollback(language, publication.RecoveryDirectory) : failure, baseFull)
         {
-            Deployment = new(publication.Stage, publication.Compensation, RecoveryDirectory: incomplete ? tempStage : null)
+            Deployment = new(publication.Stage, publication.Compensation, RecoveryDirectory: incomplete ? publication.RecoveryDirectory : null)
         };
     }
 
@@ -1034,15 +1053,14 @@ internal static partial class LauncherWorkshopStore
             : await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         long? contentLength = response.Content.Headers.ContentLength;
-        if (external && (response.StatusCode != System.Net.HttpStatusCode.OK ||
-            contentLength.HasValue && contentLength != declaredSize))
-            throw new InvalidDataException("External package size or status mismatch.");
-        InvalidDataException TooLarge() => new(Loc(language,
-            "安装包体积超过安全上限（1 GiB）。",
-            "安裝包體積超過安全上限（1 GiB）。",
-            "Package exceeds the 1 GiB safety limit.",
-            "パッケージサイズが 1 GiB の安全上限を超えています。"));
-        if (contentLength is > MaxPackageBytes) throw TooLarge();
+        if (response.StatusCode != System.Net.HttpStatusCode.OK)
+            throw new InvalidDataException(Loc(language,
+                "安装包下载未返回 HTTP 200。", "安裝包下載未傳回 HTTP 200。",
+                "Package download did not return HTTP 200.", "パッケージのダウンロードで HTTP 200 が返されませんでした。"));
+        InvalidDataException SizeMismatch() => new(Loc(language,
+            "安装包大小不符。", "安裝包大小不符。", "Package size mismatch.", "パッケージのサイズが一致しません。"));
+        if (declaredSize is <= 0 or > MaxPackageBytes || contentLength.HasValue && contentLength != declaredSize)
+            throw SizeMismatch();
 
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         long total = 0;
@@ -1053,21 +1071,21 @@ internal static partial class LauncherWorkshopStore
             while (true)
             {
                 idle.CancelAfter(TimeSpan.FromSeconds(30));
-                int read = await remote.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                // Probe at most one byte past the declared end, even without Content-Length.
+                int count = (int)Math.Min(buffer.Length, declaredSize - total + 1);
+                int read = await remote.ReadAsync(buffer.AsMemory(0, count), idle.Token).ConfigureAwait(false);
                 if (read == 0) break;
                 total += read;
-                if (total > MaxPackageBytes || external && total > declaredSize) throw TooLarge();
+                if (total > declaredSize) throw SizeMismatch();
                 sha.AppendData(buffer, 0, read);
                 await local.WriteAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
-                report(total, declaredSize > 0 ? declaredSize : contentLength ?? 0);
+                report(total, declaredSize);
             }
         }
 
-        if (total <= 0 || (declaredSize > 0 && total != declaredSize) || (contentLength.HasValue && total != contentLength))
-            throw new InvalidDataException(Loc(language, "安装包大小不符。", "安裝包大小不符。", "Package size mismatch.", "パッケージのサイズが一致しません。"));
+        if (total != declaredSize) throw SizeMismatch();
         string actualHash = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
-        if (!string.IsNullOrEmpty(expectedSha256) &&
-            !string.Equals(actualHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(actualHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException(Loc(language,
                 "安装包 SHA-256 校验失败，已中止导入。",
@@ -1218,6 +1236,8 @@ internal static partial class LauncherWorkshopStore
     private static WorkshopOperationResult? RemoveOwnedFiles(
         WorkshopInstalledRecord record, LauncherWorkshopRegistry registry, string language)
     {
+        string recovery = PublicationDirectory(record.InstalledPath);
+        if (Occupied(recovery)) return RecoveryBlocked(language, recovery);
         var records = registry.ReadInventory();
         var current = records.Where(r => LauncherWorkshopRegistry.MatchesModTarget(
             r, "mod", record.Id, record.TargetRepo, record.InstalledPath)).ToArray();

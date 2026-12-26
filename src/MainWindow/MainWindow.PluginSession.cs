@@ -10,7 +10,8 @@ public sealed partial class MainWindow
     private LaunchSessions Sessions => _sessions ??= new(TimeProvider.System,
         info => NotifyPlugin(() => _pluginHost?.NotifyLaunching(info)),
         info => NotifyPlugin(() => _pluginHost?.NotifyStarted(info)),
-        exit => NotifyPlugin(() => _pluginHost?.NotifyExited(exit)));
+        exit => NotifyPlugin(() => _pluginHost?.NotifyExited(exit)),
+        change => NotifyPlugin(() => _pluginHost?.NotifyProcess(change)));
 
     private Process? _gameProcess => Sessions.Current;
     private LaunchSessionInfo? _pluginSession => Sessions.Plugin;
@@ -21,8 +22,8 @@ public sealed partial class MainWindow
         catch (Exception error) { LauncherLog.Write("plugins", $"启动会话通知失败：{error.Message}"); }
     }
 
-    // Closing the host ends only the legacy notification. It never stops a running game.
-    private void EndPluginSessionIfOpen() => Sessions.ClosePlugin();
+    // End every subscription before plugin shutdown. Running games keep their own exit owners.
+    private void EndPluginSessionIfOpen() => Sessions.EndObservation();
 
     private async Task<LaunchSessions.Attempt> BeginPluginLaunchAsync(LaunchPlan plan, string repositoryId,
         string repositoryVersion, Action<string>? log = null, bool recovery = false)
@@ -51,7 +52,7 @@ public sealed partial class MainWindow
         try
         {
             var observers = host.Plugins.Where(p => p.Enabled)
-                .Select(p => p.LaunchObserver).OfType<ILaunchHandoffObserver>().ToArray();
+                .Select(p => p.LaunchNotifications?.Handoff).OfType<ILaunchHandoffObserver>().ToArray();
             if (observers.Length > 0 && !await PluginLaunchHandoff.ReleaseAsync(observers))
             {
                 log?.Invoke("插件未确认释放离线资源，游戏将继续启动。");

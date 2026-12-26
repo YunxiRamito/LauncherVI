@@ -29,7 +29,10 @@ internal static class LaunchSessionChecks
     {
         var clock = new Clock();
         var plugin = new Observer();
-        var sessions = new LaunchSessions(clock, plugin.OnGameLaunching, plugin.OnGameStarted, plugin.OnGameExited);
+        var legacy = new PluginLaunchNotifications(plugin, (_, error) => throw error);
+        var callbacks = legacy.Legacy ?? throw new InvalidOperationException();
+        var sessions = new LaunchSessions(clock, callbacks.OnGameLaunching, callbacks.OnGameStarted,
+            callbacks.OnGameExited, legacy.Notify);
         LaunchSessions.Attempt Begin(string id) => sessions.Begin(new() { RepositoryId = id });
         // Unstarted Process instances deliberately have no OS handles. PID reuse must not match.
         var normal = Begin("normal");
@@ -104,5 +107,127 @@ internal static class LaunchSessionChecks
         noGame.AbortPreparation();
         check(noGame.TryWatch() && !noGame.Finish(0) && sessions.Plugin is null, "wrapper exit skips maintenance");
         check(sessions.Current is null && !GameSettingsSession.IsRunning, "all process ownership released");
+        CheckConcurrentObservers(check);
+        Engine.MirrorChecks.Run(check);
+    }
+
+    private sealed class Recorder : IGameProcessObserver
+    {
+        internal readonly List<GameProcessEvent> Changes = [];
+        public void OnGameProcessChanged(GameProcessEvent change) => Changes.Add(change);
+    }
+
+    private sealed class Faulty : IGameProcessObserver, ILaunchHandoffObserver
+    {
+        public void OnGameProcessChanged(GameProcessEvent change) => throw new InvalidOperationException();
+        public Task<bool> PrepareForGameLaunchAsync(CancellationToken cancellation) => Task.FromResult(true);
+        public void OnGameLaunching(LaunchSessionInfo session) => throw new NotSupportedException();
+        public void OnGameStarted(LaunchSessionInfo session) => throw new NotSupportedException();
+        public void OnGameExited(GameExitInfo session) => throw new NotSupportedException();
+    }
+
+    private static void CheckConcurrentObservers(Action<bool, string> check)
+    {
+        var clock = new Clock();
+        var legacy = new Observer();
+        var recorder = new Recorder();
+        var faulty = new Faulty();
+        int errors = 0;
+        var dual = new PluginLaunchNotifications(faulty, (_, _) => errors++);
+        var observer = new PluginLaunchNotifications(recorder, (_, error) => throw error);
+        check(dual.Legacy is null && dual.Handoff == faulty && observer.Legacy is null,
+            "opt-in selects one lifecycle and preserves handoff");
+        var sessions = new LaunchSessions(clock, legacy.OnGameLaunching, legacy.OnGameStarted, legacy.OnGameExited,
+            change => { dual.Notify(change); observer.Notify(change); });
+        LaunchSessions.Attempt Begin() => sessions.Begin(new() { RepositoryId = "same", Executable = "plan.exe" });
+        var events = recorder.Changes;
+        GameProcessEvent[] For(Guid id) => events.Where(e => e.AttemptId == id).ToArray();
+
+        var first = Begin();
+        var a = events.Single();
+        clock.Seconds += 30;
+        first.AttachGame(new Process(), 71);
+        first.AttachGame(first.Process!, 71);
+        first.ReportStarted(71);
+        clock.Seconds += 10;
+        var second = Begin();
+        var b = events.Last();
+        check(a.AttemptId != Guid.Empty && a.AttemptId != b.AttemptId && a.ProcessId == 0 &&
+            b.Stage == GameProcessStage.Launching && events.Count == 3, "replacement leaves first process open");
+        check(legacy.Last is { ExitCode: -1, DurationSeconds: 10 } &&
+            legacy.Events.SequenceEqual(["prepare same", "start 71", "exit same", "prepare same"]),
+            "legacy replacement closes before the second preparation");
+        second.AttachGame(new Process(), 71);
+        second.AbortPreparation();
+        check(second.TryWatch() && events.Count == 4, "cancellation after start keeps observation until exit");
+        clock.Seconds += 110;
+        check(!first.Finish(3) && !first.Finish(4) && second.IsVisible &&
+            For(a.AttemptId) is [{ Stage: GameProcessStage.Launching },
+                { Stage: GameProcessStage.Started, ProcessId: 71 },
+                { Stage: GameProcessStage.Exited, ProcessId: 71, ExitCode: 3, DurationSeconds: 120 }],
+            "late exit with reused PID goes to the original attempt exactly once");
+        second.Forced = true;
+        check(second.Finish(-1, 2.5) && For(b.AttemptId).Length == 3 &&
+            events.Last() is { Stage: GameProcessStage.Exited, ProcessId: 71, ExitCode: -1, DurationSeconds: 2.5 },
+            "force stop retains measured time and known negative exit code");
+        check(legacy.Events.SequenceEqual(["prepare same", "start 71", "exit same", "prepare same", "start 71", "exit same"]),
+            "legacy never receives a second exit for a superseded run");
+
+        var cancelled = Begin();
+        cancelled.AttachWrapper(new Process());
+        cancelled.AbortPreparation();
+        cancelled.AbortPreparation();
+        var abort = events.Last();
+        var retry = Begin();
+        retry.AttachWrapper(new Process());
+        clock.Seconds += 20;
+        cancelled.Finish(0);
+        retry.AttachGame(new Process(), 99);
+        clock.Seconds += 4;
+        retry.Finish(0);
+        check(abort is { Stage: GameProcessStage.Aborted, ProcessId: 0, ExitCode: null, DurationSeconds: 0 } &&
+            For(abort.AttemptId).Length == 2 && events.Last().AttemptId != abort.AttemptId,
+            "cancelled wrapper cannot end retry");
+        check(For(events.Last().AttemptId) is [{ ProcessId: 0 }, { ProcessId: 99 },
+            { Stage: GameProcessStage.Exited, ProcessId: 99, DurationSeconds: 4 }],
+            "only the verified child starts the retry clock");
+        var script = Begin();
+        script.AttachGame(new Process(), 42, deferStarted: true);
+        script.Finish(2, 0.25);
+        check(events[^2] is { Stage: GameProcessStage.Started, ProcessId: 42 } &&
+            events[^1] is { Stage: GameProcessStage.Exited, ProcessId: 42, ExitCode: 2, DurationSeconds: 0.25 } &&
+            legacy.Events.TakeLast(2).SequenceEqual(["prepare same", "exit same"]), "script grace applies only to legacy");
+
+        var old = Begin();
+        old.AttachGame(new Process(), 10);
+        var failed = Begin();
+        failed.AbortPreparation();
+        check(events.Last().Stage == GameProcessStage.Aborted && sessions.Plugin is null &&
+            sessions.Current == old.Process, "failed second launch never replays the first to legacy observers");
+        var live = Begin();
+        live.AttachGame(new Process(), 11);
+        sessions.EndObservation();
+        int count = events.Count;
+        sessions.EndObservation();
+        old.Finish(null);
+        live.Finish(0);
+        check(events.Count == count && events.TakeLast(2).All(e => e.Stage == GameProcessStage.Detached &&
+            e.ExitCode is null) && events.TakeLast(2).Select(e => e.ProcessId).Order().SequenceEqual([10, 11]),
+            "window close detaches both processes once without fabricating an exit");
+        check(errors == events.Count && sessions.Current is null, "each observer exception isolated");
+        var replacement = new Recorder();
+        var reloaded = new PluginLaunchNotifications(replacement, (_, error) => throw error);
+        reloaded.Notify(events[1]);
+        reloaded.Notify(events[4]);
+        check(replacement.Changes.Count == 0, "a hot replacement cannot inherit orphan starts or exits");
+        reloaded.Notify(a);
+        reloaded.Notify(a);
+        reloaded.Notify(events[1]);
+        reloaded.Notify(events[1]);
+        reloaded.Notify(events[4] with { ProcessId = 72 });
+        reloaded.Notify(events[4]);
+        reloaded.Notify(events[4]);
+        check(replacement.Changes.SequenceEqual(For(a.AttemptId)),
+            "duplicate transitions and wrong-PID exits cannot corrupt the matching subscription");
     }
 }

@@ -1,12 +1,103 @@
+using System.Diagnostics;
+using System.Security.AccessControl;
 using LauncherVI.Engine;
 using Store = LauncherVI.Engine.LauncherSettingsStore;
 using Changes = LauncherVI.Engine.LauncherSettingsChanges;
+
+static void RunPeer(string operation)
+{
+    var original = Store.Current;
+    Console.WriteLine("ready");
+    if (Console.ReadLine() != "go") throw new Exception("missing parent");
+    Console.WriteLine("started");
+    bool result = operation switch
+    {
+        "save" => Store.Save(original),
+        "commit" => Store.TryRecordLaunch(),
+        "restore" => Store.TryReplaceSettings(() => throw new Exception("entered stale replacement")),
+        "reload" => Store.Reload().Notifications.Volume != original.Notifications.Volume,
+        "stop" => original.Telemetry.ConsentState == "accepted" && Store.Current.Telemetry.ConsentState == "declined",
+        "grant" => Store.TrySetScoutConsent(true, false, 42),
+        "marker" => original.Telemetry is { ConsentState: "declined", StarScoutSyncUid: 42 },
+        _ => throw new ArgumentException(operation)
+    };
+    Console.WriteLine(result ? "yes" : "no");
+}
+
+static void WithPeer(string operation, Action<Action> run, bool expected, bool waitForLock = true)
+{
+    string exe = Environment.ProcessPath!;
+    var start = new ProcessStartInfo(exe)
+    {
+        UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
+        CreateNoWindow = true
+    };
+    if (Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+        start.ArgumentList.Add(typeof(Program).Assembly.Location);
+    start.ArgumentList.Add("--peer");
+    start.ArgumentList.Add(operation);
+    using var peer = Process.Start(start)!;
+    string? Read() => peer.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20)).GetAwaiter().GetResult();
+    try
+    {
+        if (Read() != "ready") throw new Exception("peer startup");
+        run(() =>
+        {
+            peer.StandardInput.WriteLine("go");
+            if (Read() != "started") throw new Exception("peer handshake");
+            if (waitForLock && peer.WaitForExit(250)) throw new Exception("peer crossed write barrier: " + operation);
+        });
+        if (Read() != (expected ? "yes" : "no") || !peer.WaitForExit(10000) || peer.ExitCode != 0)
+            throw new Exception("peer result: " + operation);
+    }
+    finally
+    {
+        if (!peer.HasExited) { peer.Kill(); peer.WaitForExit(); }
+    }
+}
+
+if (args is ["--peer", var operation])
+{
+    RunPeer(operation);
+    return;
+}
 
 int count = 0;
 void Check(bool ok, string name)
 {
     if (!ok) throw new InvalidOperationException(name);
     Console.WriteLine($"PASS {++count} {name}");
+}
+
+if (args is ["--ntfs-denial"] && OperatingSystem.IsWindows())
+{
+    // Limit the deny rule to a newly created, non-inheriting test directory.
+    var folder = Directory.CreateDirectory(Path.Combine(LauncherPaths.DataDir, "scout-" + Guid.NewGuid().ToString("N")));
+    Environment.SetEnvironmentVariable("GTAVI_TMP", folder.FullName);
+    Check(Store.TrySetScoutConsent(true, false, 42), "NTFS fixture granted");
+    string original = File.ReadAllText(LauncherPaths.SettingsFile);
+    using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+    var security = folder.GetAccessControl(AccessControlSections.Access);
+    var deny = new FileSystemAccessRule(identity.User!, FileSystemRights.CreateFiles, AccessControlType.Deny);
+    security.AddAccessRule(deny);
+    try
+    {
+        folder.SetAccessControl(security);
+        Check(Store.CommitScoutChoice(false, false, 42) == ScoutChoiceSave.Failed &&
+            Store.Reload().Telemetry.ConsentState == "declined" &&
+            File.ReadAllText(LauncherPaths.SettingsFile) == original && folder.GetFiles().Length == 1,
+            "NTFS rejects atomic settings and marker creation, collection remains off");
+    }
+    finally
+    {
+        security.RemoveAccessRuleSpecific(deny);
+        folder.SetAccessControl(security);
+    }
+    Check(Store.RetryScoutWithdrawal() == ScoutChoiceSave.Saved && Store.Reload().Telemetry.ConsentState == "declined",
+        "restored NTFS permissions persist pending withdrawal");
+    WithPeer("marker", release => release(), true, false);
+    Console.WriteLine($"{count} NTFS checks passed");
+    return;
 }
 
 const string repo = "test/port";
@@ -98,9 +189,7 @@ var accepted = live.Telemetry;
 LauncherPaths.Denied = true;
 Check(!Store.TrySetScoutConsent(false, false, 42) && live.Telemetry.ConsentState == "declined",
     "withdrawal takes effect before save");
-var pending = typeof(Store).GetField("_pendingWithdrawal",
-    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
-pending.SetValue(null, null); // Simulate process restart while settings.json still contains the grant.
+WithPeer("marker", release => release(), true, false);
 Check(Store.Reload().Telemetry is { ConsentState: "declined", StarScoutSyncUid: 42, StarScoutChoicePending: true },
     "withdrawal survives restart when settings file is read-only");
 LauncherPaths.Denied = false;
@@ -116,6 +205,8 @@ string saved = File.ReadAllText(LauncherPaths.SettingsFile);
 File.WriteAllText(LauncherPaths.SettingsFile, saved + " ");
 Check(!Changes.SetProfileValue(repo, "quality", "bad") && File.ReadAllText(LauncherPaths.SettingsFile) == saved + " ",
     "external change detected");
+Check(!Store.TryReplaceSettings(() => throw new Exception("stale restore")), "reject stale restore before callback");
+Store.Reload();
 Check(Store.TryReplaceSettings(() => { File.WriteAllText(LauncherPaths.SettingsFile, before); return true; })
     && Store.Current.Telemetry.ConsentState == "unset", "explicit restore refreshes cache");
 var originalPort = Store.Current.FindInstalled(repo)!;
@@ -147,4 +238,89 @@ Check(Changes.EditExtras(repo, values => values["extra.done"] = "installed") &&
     Store.Load(false).LaunchProfileFor(repo)["fps"] == "100", "component status preserves launch arguments");
 Check(!Store.TryCommit(draft => { draft.Installed[repo].PortDir = ""; return true; },
     (_, _) => throw new Exception("published invalid port")), "reject empty installation directory");
+foreach (var (writer, reader) in new[] { ("save", "commit"), ("commit", "restore"), ("restore", "save"), ("save", "reload") })
+{
+    var current = Store.Reload();
+    int volume = current.Notifications.Volume - 1;
+    WithPeer(reader, release =>
+    {
+        LauncherPaths.BeforeReplace = release;
+        try
+        {
+            current.Notifications.Volume = volume;
+            bool ok = writer switch
+            {
+                "commit" => Store.TryCommit(draft => { draft.Notifications.Volume = volume; return true; },
+                    (owner, draft) => owner.Notifications.Volume = draft.Notifications.Volume),
+                "restore" => Store.TryReplaceSettings(() =>
+                {
+                    var snapshot = Store.Load(false);
+                    snapshot.Notifications.Volume = volume;
+                    return Store.Save(snapshot);
+                }),
+                _ => Store.Save(current)
+            };
+            if (!ok) throw new Exception("parent " + writer);
+        }
+        finally { LauncherPaths.BeforeReplace = null; }
+    }, expected: reader == "reload");
+    Check(Store.Reload().Notifications.Volume == volume, $"two processes: {writer} locks out {reader} through replacement");
+}
+Check(!Store.Save(new LauncherSettings()), "unversioned document cannot overwrite an existing file");
+Check(Store.TrySetScoutConsent(true, false, 42), "grant before directory denial");
+var oldGrant = Store.Current.Telemetry;
+Store.Reload();
+Check(!Changes.EditScoutSync(oldGrant, t => t.StarScoutSynced = true), "identical grant from an older cache cannot acknowledge sync");
+var oldSettings = Store.Load(false);
+var oldBytes = File.ReadAllText(LauncherPaths.SettingsFile);
+var marker = LauncherPaths.SettingsFile + ".scout-withdrawal";
+LauncherPaths.DenyDirectory = true;
+WithPeer("stop", release =>
+{
+    Check(Store.CommitScoutChoice(false, false, 42) == ScoutChoiceSave.Failed &&
+        Store.Current.Telemetry.ConsentState == "declined", "directory denial stops sampling immediately");
+    release();
+}, expected: true, waitForLock: false);
+Check(Store.Reload().Telemetry.ConsentState == "declined" && Store.Load(false).Telemetry.StarScoutSyncUid == 42 &&
+    !Store.TrySetScoutConsent(true, false, 42) && !Store.Save(oldSettings) &&
+    File.ReadAllText(LauncherPaths.SettingsFile) == oldBytes && !File.Exists(marker),
+    "all writes denied: withdrawal survives reload, stale save and failed regrant");
+Check(!Store.TryReplaceSettings(() => throw new Exception("restore while withdrawal pending")),
+    "pending withdrawal blocks raw replacement");
+var changed = System.Text.Json.Nodes.JsonNode.Parse(oldBytes)!;
+changed["notifications"]!["volume"] = 33;
+changed["futureOption"] = "keep";
+File.WriteAllText(LauncherPaths.SettingsFile, changed.ToJsonString());
+LauncherPaths.DenyDirectory = false;
+Check(Store.RetryScoutWithdrawal() == ScoutChoiceSave.Saved && !Store.Save(Store.Current) &&
+    Store.Reload().Notifications.Volume == 33 && File.ReadAllText(LauncherPaths.SettingsFile).Contains("futureOption"),
+    "restored permissions patch only consent, preserve external changes and reject stale cache");
+WithPeer("marker", release => release(), true, false);
+Check(Store.Current.Telemetry.StarScoutChoicePending, "fresh process reads recovered withdrawal and pending account");
+Check(Store.TrySetScoutConsent(true, false, 42) && Store.RetryScoutWithdrawal() == ScoutChoiceSave.Saved &&
+    Store.Reload().Telemetry.ConsentState == "accepted", "obsolete retry cannot overwrite a new grant");
+LauncherPaths.Denied = true;
+Check(Store.CommitScoutChoice(false, true, 42) == ScoutChoiceSave.MarkerOnly &&
+    Store.Reload().Telemetry is { StarScoutSyncUid: 0, StarScoutChoicePending: false }, "first refusal cannot revoke a future account");
+LauncherPaths.Denied = false;
+using (File.Open(marker, FileMode.Open, FileAccess.Read, FileShare.Read))
+{
+    Check(!Store.TrySetScoutConsent(true, false, 42) && Store.Current.Telemetry.ConsentState == "declined" &&
+        !File.ReadAllText(LauncherPaths.SettingsFile).Contains("accepted"), "failed marker retirement never leaves a durable grant");
+}
+Check(Store.RetryScoutWithdrawal() == ScoutChoiceSave.Saved && !File.Exists(marker), "marker retirement retries safely");
+Check(Store.TrySetScoutConsent(true, false, 42), "grant after retirement");
+File.WriteAllText(LauncherPaths.SettingsFile + ".scout-off", "42");
+Check(Store.Reload().Telemetry is { ConsentState: "declined", StarScoutSyncUid: 42 } &&
+    Store.RetryScoutWithdrawal() == ScoutChoiceSave.Saved && !File.Exists(LauncherPaths.SettingsFile + ".scout-off"),
+    "stable-line withdrawal marker migrates only after saving a decline");
+Check(Store.TrySetScoutConsent(true, false, 42), "fresh grant for cross-process retry");
+var priorGrant = Store.Load(false);
+LauncherPaths.DenyDirectory = true;
+Check(Store.CommitScoutChoice(false, false, 42) == ScoutChoiceSave.Failed, "unsaved refusal awaiting recovery");
+LauncherPaths.DenyDirectory = false;
+WithPeer("grant", release => release(), true, false);
+Check(Store.RetryScoutWithdrawal() == ScoutChoiceSave.Saved && !Store.Save(priorGrant) &&
+    !Store.Save(Store.Current) && Store.Reload().Telemetry.ConsentState == "accepted",
+    "a newer explicit peer grant supersedes a queued retry and invalidates same-value snapshots");
 Console.WriteLine($"{count} checks passed");

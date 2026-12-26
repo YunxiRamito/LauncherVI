@@ -113,7 +113,8 @@ internal static class LauncherSettingsChanges
     internal static bool EditScoutSync(TelemetrySettings expected, Action<TelemetrySettings> edit) =>
         LauncherSettingsStore.TryCommit(draft =>
         {
-            if (draft.Telemetry != expected) return false;
+            if (!ReferenceEquals(LauncherSettingsStore.Current.Telemetry, expected) || draft.Telemetry != expected)
+                return false;
             edit(draft.Telemetry);
             return true;
         }, (live, draft) => live.Telemetry = draft.Telemetry);

@@ -142,6 +142,58 @@ internal static class RepositoryDeploymentChecks
         check(updated.Ok && File.ReadAllBytes(file).SequenceEqual(replacement)
             && File.ReadAllText(contracts) != oldContract && Stages().Length == 0, "replace owned file and retire backup");
 
+        // Emulate process termination at each durable boundary by closing the handle
+        // without calling Complete. The next installation gets only the disk state.
+        string folder = Path.GetDirectoryName(file)!;
+        string marker = Path.Combine(folder, LauncherInstalledBuilds.PendingInstall);
+        InstalledBuild Target(byte[] data) => new()
+        {
+            Repo = repo, Version = version, BuildId = "default", Directory = folder, FileName = "run.exe",
+            Sha256 = Convert.ToHexString(SHA256.HashData(data)), SizeBytes = data.Length, InstalledAt = "fixture"
+        };
+        void Interrupt(InstalledBuild target, InstalledBuild? prior)
+        {
+            using var intent = RepositoryInstallIntent.Begin(root, target, prior, null, resume: false);
+        }
+        var committed = updated.Build!;
+        Interrupt(committed, null);
+        check(LauncherInstalledBuilds.Find(repo, version, "default") == null &&
+            await LauncherRepositoryInstall.FindVerifiedLocalAsync(Catalog(), settings, repo, version, default) == null,
+            "pending publication cannot be selected for launch");
+        int beforeRepair = requests;
+        var finalized = await Install();
+        check(finalized.Ok && requests == beforeRepair && !File.Exists(marker) &&
+            finalized.Build!.InstalledAt == committed.InstalledAt, "retry after committed index only finalizes intent");
+
+        payload = original;
+        Interrupt(Target(payload), committed);
+        File.WriteAllBytes(file, original);
+        var repaired = await Install();
+        check(repaired.Ok && !File.Exists(marker) && requests == beforeRepair &&
+            LauncherInstalledBuilds.Find(repo, version, "default")?.Sha256 == repaired.Build!.Sha256,
+            "interruption after rename repairs index and contract without downloading");
+        payload = replacement;
+        Interrupt(Target(payload), repaired.Build);
+        File.WriteAllBytes(file, edited);
+        var changed = await Install();
+        check(!changed.Ok && changed.Stage == RepositoryInstallStage.RecoveryRequired &&
+            File.Exists(marker) && File.ReadAllBytes(file).SequenceEqual(edited), "never replace edits on retry");
+        File.WriteAllBytes(file, original);
+        payload = original;
+        var wrong = await Install();
+        check(!wrong.Ok && File.Exists(marker) && File.ReadAllBytes(file).SequenceEqual(original),
+            "a different catalog digest cannot settle an old intent");
+        payload = replacement;
+        var resumedEarly = await Install();
+        check(resumedEarly.Ok && !File.Exists(marker) && File.ReadAllBytes(file).SequenceEqual(replacement),
+            "retry before original rename publishes verified bytes");
+        File.WriteAllText(marker, "{");
+        var corrupt = await Install();
+        check(!corrupt.Ok && corrupt.Stage == RepositoryInstallStage.RecoveryRequired &&
+            File.ReadAllText(marker) == "{" && File.ReadAllBytes(file).SequenceEqual(replacement),
+            "preserve malformed intent for inspection");
+        File.Delete(marker);
+
         File.Delete(index);
         File.WriteAllBytes(file, edited);
         var foreign = await Install();

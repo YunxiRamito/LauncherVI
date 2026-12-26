@@ -94,7 +94,10 @@ internal static class LauncherModRollback
 
     internal static PendingSnapshot? CaptureBeforeUpdate(WorkshopInstalledRecord installed, WorkshopInstalledRecord next)
     {
-        if (installed.TargetVersion != next.TargetVersion || installed.TargetBuildId != next.TargetBuildId ||
+        if (next is not { Kind: "mod", SourceType: "workshop" } ||
+            !string.Equals(installed.Id, next.Id, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(installed.TargetRepo, next.TargetRepo, StringComparison.OrdinalIgnoreCase) ||
+            installed.TargetVersion != next.TargetVersion || installed.TargetBuildId != next.TargetBuildId ||
             !LauncherWorkshopRegistry.SameNormalizedPath(installed.InstalledPath, next.InstalledPath) ||
             !SupportedTransition(installed, next)) return null;
         return Prepare(installed, next.Version, next);
@@ -111,35 +114,71 @@ internal static class LauncherModRollback
             string.Equals(next.Sha256, LauncherWorkshopCatalogParser.PandaMartV8Hash, StringComparison.OrdinalIgnoreCase);
     }
 
-    internal sealed class PendingSnapshot(string staged, string destination) : IDisposable
+    internal sealed class PendingSnapshot(string staged, string destination, string manifest,
+        IReadOnlyDictionary<string, string> hashes) : IDisposable
     {
-        internal bool Publish()
+        private readonly string _displaced = staged + ".old";
+        private bool _attempted;
+        private bool _reserved;
+        private bool _published;
+
+        // Complete the fallible moves before touching the installation. The mutation
+        // gate excludes readers until registration commits or Dispose restores the old point.
+        internal bool Reserve()
         {
-            string displaced = staged + ".old";
+            if (_attempted) return _reserved;
+            _attempted = true;
             try
             {
-                if (!StorageSafe(destination) || !StorageSafe(staged)) return false;
-                if (Directory.Exists(destination)) Directory.Move(destination, displaced);
+                if (!StorageSafe(destination) || !StorageSafe(staged) ||
+                    !LauncherPaths.TryResolveFileInside(staged, SnapshotFileName, out var metadata) ||
+                    File.ReadAllText(metadata, Encoding.UTF8) != manifest) return false;
+                string files = Path.Combine(staged, FilesFolderName);
+                if (!StorageSafe(files)) return false;
+                foreach (var (name, hash) in hashes)
+                    if (!LauncherPaths.TryResolveFileInside(files, name, out var backup) ||
+                        !string.Equals(LauncherWorkshopStore.ComputeFileSha256(backup), hash, StringComparison.OrdinalIgnoreCase))
+                        return false;
+
+                if (Directory.Exists(destination)) Directory.Move(destination, _displaced);
                 Directory.Move(staged, destination);
-                TryDeleteDirectory(displaced);
+                _reserved = true;
                 return true;
             }
             catch (Exception error) when (SnapshotError(error))
             {
                 LauncherLog.Write("workshop", $"Snapshot publication failed: {error.Message}");
-                try
-                {
-                    if (Directory.Exists(displaced)) Directory.Move(displaced, destination);
-                }
-                catch (Exception restore) when (SnapshotError(restore))
-                {
-                    LauncherLog.Write("workshop", $"Previous snapshot retained at {displaced}: {restore.Message}");
-                }
+                RestorePrevious();
                 return false;
             }
         }
 
-        public void Dispose() => TryDeleteDirectory(staged);
+        internal bool Publish()
+        {
+            if (!Reserve()) return false;
+            _published = true;
+            TryDeleteDirectory(_displaced);
+            return true;
+        }
+
+        private void RestorePrevious()
+        {
+            try
+            {
+                if (_reserved) Directory.Move(destination, staged);
+                if (Directory.Exists(_displaced)) Directory.Move(_displaced, destination);
+            }
+            catch (Exception restore) when (SnapshotError(restore))
+            {
+                LauncherLog.Write("workshop", $"Could not restore snapshot from {_displaced}: {restore.Message}");
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_reserved && !_published) RestorePrevious();
+            TryDeleteDirectory(staged);
+        }
     }
 
     private static PendingSnapshot? Prepare(WorkshopInstalledRecord installed, string nextVersion, WorkshopInstalledRecord? next)
@@ -181,22 +220,24 @@ internal static class LauncherModRollback
                     return null;
                 Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
                 File.Copy(source, dest, overwrite: false);
-                string digest = LauncherWorkshopStore.ComputeFileSha256(dest);
-                if (!string.Equals(installed.FileHashes.GetValueOrDefault(rel), digest, StringComparison.OrdinalIgnoreCase) &&
-                    !IsConfig(rel)) return null;
+                // Reserve verifies the finished copy against the ledger. Configs may
+                // contain player edits, so remember their actual contents instead.
+                string? digest = IsConfig(rel) ? LauncherWorkshopStore.ComputeFileSha256(dest) :
+                    installed.FileHashes.GetValueOrDefault(rel);
+                if (string.IsNullOrEmpty(digest)) return null;
                 snapshot.BackedUpFiles.Add(actual);
                 snapshot.Hashes.Add(actual, digest);
             }
 
-            File.WriteAllText(Path.Combine(tempDir, SnapshotFileName),
-                JsonSerializer.Serialize(snapshot, JsonOptions), Encoding.UTF8);
-            var pending = new PendingSnapshot(tempDir, dir);
+            string manifest = JsonSerializer.Serialize(snapshot, JsonOptions);
+            File.WriteAllText(Path.Combine(tempDir, SnapshotFileName), manifest, Encoding.UTF8);
+            var pending = new PendingSnapshot(tempDir, dir, manifest, snapshot.Hashes);
             tempDir = null;
             return pending;
         }
         catch (Exception error) when (SnapshotError(error))
         {
-            LauncherLog.Write("workshop", $"备份旧版本失败（不影响更新）：{error.Message}");
+            LauncherLog.Write("workshop", $"备份旧版本失败：{error.Message}");
             return null;
         }
         finally
@@ -213,6 +254,12 @@ internal static class LauncherModRollback
             ? rel + LauncherWorkshopStore.DisabledSuffix : rel;
 
     internal static ModRollbackSnapshot? FindSnapshot(WorkshopInstalledRecord current)
+    {
+        lock (LauncherWorkshopRegistry.MutationGate)
+            return ReadSnapshot(current);
+    }
+
+    private static ModRollbackSnapshot? ReadSnapshot(WorkshopInstalledRecord current)
     {
         try
         {

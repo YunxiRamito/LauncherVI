@@ -19,6 +19,7 @@ int failed = 0;
 void Check(string name, Action body)
 {
     if (args is ["--vise"] && !name.StartsWith("VISE ", StringComparison.Ordinal)) return;
+    if (args is ["--danmaku-widget"] && !name.StartsWith("Danmaku widget ", StringComparison.Ordinal)) return;
     if (args is ["--inventory"] && !new[] { "Mod inventory", "Repo-upgrade", "Running process lock",
         "Per-repo enable", "winmm.dll", "Multi-repo install", "appdata-mods install" }
         .Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal))) return;
@@ -139,6 +140,63 @@ try
     if (args.Length == 0 || args is ["--inventory"])
     {
         Check("Mod inventory ownership, recovery, repair and batch removal", () => InventoryChecks.Run(testRoot));
+    }
+    if (args.Length == 0 || args is ["--package-metadata"])
+    {
+        Check("Workshop listings remain visible but invalid remote packages never reach HTTP", () =>
+        {
+            var items = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
+                {"items":[
+                  {"id":"community.digest","kind":"mod","packageMode":"mod-package","title":{"en":"Digest test"},
+                   "package":{"url":"workshop/mods/digest.zip"}},
+                  {"id":"community.plugin","kind":"plugin","package":{"url":"extensions/demo.zip","sizeBytes":12}},
+                  {"id":"community.vise-demo","kind":"mod","installLayout":"vise-plugins","packageMode":"mod-package",
+                   "visePackage":{"url":"workshop/mods/extra.zip","sizeBytes":1,"sha256":"invalid"}}
+                ]}
+                """).Items;
+            Assert(items.Count == 3 && items[0].LocalizedTitle("en") == "Digest test" &&
+                items.All(i => !i.TryPackage(out _)), "invalid package hidden or installable");
+            var mod = items[0];
+            string root = Directory.CreateDirectory(Path.Combine(testRoot, "metadata")).FullName;
+            var target = new ModTargetBuild("demo/meta", "1", "default", root, "game.exe");
+            var registry = new LauncherWorkshopRegistry(Path.Combine(root, "ledger.json"));
+            byte[] bytes = CreateZipBytes(("digest.dll", [5]));
+            string digest = Sha256Hex(bytes);
+            int requests = 0;
+            using var http = new HttpClient(new MockZipHandler(() => { requests++; return bytes; }));
+            ModBatchOperationResult Install(string? hash, long size) =>
+                LauncherWorkshopStore.SyncModAcrossReposAsync(mod with { PackageSha256 = hash, SizeBytes = size },
+                    [target], [], null, default, registry, http, _ => null, "en").GetAwaiter().GetResult();
+
+            foreach (var invalid in new (string? Hash, long Size)[] {
+                (null, bytes.Length), ("", bytes.Length), (digest[..63], bytes.Length), (new string('g', 64), bytes.Length),
+                (digest, -1), (digest, 0), (digest, LauncherWorkshopStore.MaxPackageBytes + 1) })
+            {
+                var result = Install(invalid.Hash, invalid.Size);
+                Assert(!result.Ok && result.FailedCount == 1 && result.Summary.Contains("SHA-256"),
+                    "invalid batch metadata accepted or misreported");
+            }
+            foreach (var item in items)
+            {
+                var result = LauncherWorkshopStore.InstallOrUpdateExtensionAsync(item, null, null, default, registry,
+                    Path.Combine(root, "plugins"), _ => root, http, _ => null, "en").GetAwaiter().GetResult();
+                Assert(!result.Ok && result.Message.Contains("SHA-256"), "direct install accepted invalid metadata");
+            }
+            Assert(requests == 0 && !Directory.EnumerateFileSystemEntries(root).Any(), "invalid metadata caused IO");
+            Assert((mod with { PackageSha256 = digest, SizeBytes = LauncherWorkshopStore.MaxPackageBytes })
+                .TryPackage(out _), "exact package limit rejected");
+            Assert(!Install(new string('0', 64), bytes.Length).Ok && !Install(digest, bytes.Length + 1).Ok &&
+                !Install(digest, bytes.Length - 1).Ok && requests == 3 && registry.Load().Count == 0 &&
+                !Directory.Exists(Path.Combine(root, "mods")), "wrong content deployed or reused");
+            var installed = Install(digest.ToUpperInvariant(), bytes.Length);
+            Assert(installed.Ok && requests == 4 && registry.Load().Single().Sha256 == digest, installed.Summary);
+            Assert(!Install(digest, 0).Ok && requests == 4 && registry.Load().Single().Sha256 == digest,
+                "cached package bypassed metadata validation");
+        });
+        Check("Supplemental workshop packages require valid metadata before any request", () =>
+            LauncherWorkshopStore.CheckSupplementalMetadataAsync(testRoot, CreateZipBytes(("plugins/test.asi", [1])))
+                .GetAwaiter().GetResult());
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
     }
     if (args.Length == 0 || args is ["--package-cache"])
     {
@@ -1369,7 +1427,7 @@ try
         var bytes = CreateZipBytes(("plugin.json", """{"id":"COM.LAUNCHER.DANMAKU"}"""u8.ToArray()));
         using var http = new HttpClient(new MockZipHandler(() => { requests++; return bytes; }));
         WorkshopOperationResult Install(string key) => LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
-            item with { Id = key, PackageUrl = "extensions/demo.zip", PackageSha256 = Sha256Hex(bytes) },
+            item with { Id = key, PackageUrl = "extensions/demo.zip", PackageSha256 = Sha256Hex(bytes), SizeBytes = bytes.Length },
             null, null, default, registry, plugins, httpClientOverride: http).GetAwaiter().GetResult();
         Assert(!Install(id).Ok && requests == 0, "reserved id must stop before downloading");
         Assert(!Install("sample").Ok && requests == 1 && !Directory.Exists(Path.Combine(plugins, "sample")),

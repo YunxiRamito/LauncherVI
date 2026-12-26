@@ -135,7 +135,15 @@ internal static class ModPublicationChecks
                 LauncherModRollback.FindSnapshot(prior)?.PreviousVersion == "1", "compensation lost files or old snapshot");
 
             LauncherWorkshopStore.CaptureRollbackSnapshot = (_, _) => null;
-            var unavailable = await Update(third);
+            var paused = await Update(third);
+            Require(!paused.Ok && paused.Details.Single().Deployment is
+                { Stage: ModDeploymentStage.Validation, Snapshot: ModSnapshotState.Unavailable } &&
+                !held && File.ReadAllText(payload) == "2" && File.ReadAllBytes(registryPath).SequenceEqual(ledger),
+                "unconfirmed update published without a snapshot");
+            var approved = await new WorkshopModUpdate(third, registry.Load().Single(), target)
+                .ConfirmWithoutSnapshotAsync(_ => Task.FromResult(true), default);
+            var unavailable = await LauncherWorkshopStore.SyncModAcrossReposAsync(third, [target], [], null, default,
+                registry, http, _ => null, "en", approved);
             Require(unavailable.Ok && unavailable.Details.Single().Deployment is
                 { Stage: ModDeploymentStage.Registered, Snapshot: ModSnapshotState.Unavailable } &&
                 unavailable.Summary.Contains("No rollback") && LauncherModRollback.FindSnapshot(registry.Load().Single()) == null,
@@ -180,12 +188,185 @@ internal static class ModPublicationChecks
                 !held && !operations.IsBusy, "standalone change did not own and release its leases");
             Require(!Directory.EnumerateFileSystemEntries(staging).Any() &&
                 !Directory.EnumerateDirectories(LauncherModRollback.RootDir, "*.tmp-*").Any(), "orphaned stage");
+            LauncherWorkshopStore.CaptureRollbackSnapshot = capture;
+            await OwnershipAndRecovery(testRoot, target);
         }
         finally
         {
             LauncherWorkshopStore.AcquireRepoWriteLock = originalLock;
             LauncherWorkshopStore.CaptureRollbackSnapshot = capture;
         }
+    }
+
+    private static async Task OwnershipAndRecovery(string testRoot, ModTargetBuild target)
+    {
+        string ledger = Path.Combine(testRoot, "guard-ledger.json");
+        var registry = new LauncherWorkshopRegistry(ledger);
+        string mods = Directory.CreateDirectory(Path.Combine(target.Directory, "mods")).FullName;
+        string file = Path.Combine(mods, "guard.dll");
+        string retired = Path.Combine(mods, "old.dll");
+        string local = Path.Combine(testRoot, "guard.dll");
+        File.WriteAllText(local, "local");
+        byte[] bytes = [];
+        using var http = new HttpClient(new MockZipHandler(() => bytes));
+        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
+            {"items":[{"kind":"mod","id":"guard","version":"1","packageMode":"mod-package",
+            "package":{"url":"workshop/mods/guard.zip"}}]}
+            """).Items.Single();
+        async Task<ModBatchOperationResult> Install(string value, bool old = false, string layout = "mods-dir")
+        {
+            using var buffer = new MemoryStream();
+            using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, true))
+            {
+                if (old)
+                {
+                    using var entry = zip.CreateEntry("mods/old.dll").Open();
+                    entry.Write("old"u8);
+                }
+                using var payload = zip.CreateEntry("mods/guard.dll").Open();
+                payload.Write(System.Text.Encoding.UTF8.GetBytes(value));
+            }
+            bytes = buffer.ToArray();
+            var package = item with { InstallLayout = layout, SizeBytes = bytes.Length,
+                PackageSha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() };
+            return await LauncherWorkshopStore.SyncModAcrossReposAsync(package, [target], [], null, default,
+                registry, http, _ => null, "en");
+        }
+        bool Import() => LauncherWorkshopStore.ImportLocalModToRepos(local, [target], registry: registry,
+            runningProcessChecker: _ => null).Ok;
+
+        foreach (string layout in new[] { "mods-dir", "appdata-mods" })
+        {
+            string directory = layout == "mods-dir" ? mods :
+                Directory.CreateDirectory(LauncherWorkshopStore.ResolveAppDataModsDir(target.Repo, item.Id)).FullName;
+            foreach (string suffix in new[] { "", ".disabled" })
+            {
+                string occupied = Path.Combine(directory, "guard.dll" + suffix);
+                File.WriteAllText(occupied, "one");
+                var conflict = await Install("one", true, layout);
+                Require(!conflict.Ok && conflict.Details.Single().Message.Contains("guard.dll") &&
+                    (layout != "mods-dir" || !Import()) && File.ReadAllText(occupied) == "one" &&
+                    !File.Exists(Path.Combine(directory, "old.dll")) && !File.Exists(ledger),
+                    $"unregistered file adopted: {layout}{suffix} {conflict.Summary}");
+                File.Delete(occupied);
+            }
+        }
+
+        Require((await Install("one", true)).Ok, "ordinary install failed");
+        var original = registry.Load().Single();
+        Require(LauncherWorkshopStore.ChangeMods([original], false, [], registry, _ => null).Ok, "disable failed");
+        string disabled = file + ".disabled", removed = retired + ".disabled";
+        byte[] before = File.ReadAllBytes(ledger);
+        foreach (string path in new[] { disabled, removed })
+        {
+            byte[] saved = File.ReadAllBytes(path);
+            File.WriteAllText(path, "player edit");
+            Require(!(await Install("two")).Ok && File.ReadAllText(path) == "player edit" &&
+                File.ReadAllBytes(ledger).SequenceEqual(before), "changed or retired payload was lost");
+            File.WriteAllBytes(path, saved);
+        }
+        var hashless = registry.Load().Single();
+        hashless.FileHashes.Clear();
+        registry.Save([hashless]);
+        Require(!(await Install("two")).Ok && File.ReadAllText(disabled) == "one" &&
+            File.ReadAllText(removed) == "old", "hashless record granted ownership");
+        File.WriteAllBytes(ledger, before);
+        Require((await Install("two")).Ok && !File.Exists(removed) && !File.Exists(file) &&
+            File.ReadAllText(disabled) == "two" && !registry.Load().Single().Enabled, "disabled reinstall failed");
+        Require(LauncherWorkshopStore.ChangeMods(registry.Load(), true, [], registry, _ => null).Ok, "enable failed");
+
+        // Abandon a real transaction at each boundary. Release the process handles
+        // without running in-memory compensation, then use the normal public entry.
+        const string relative = "mods/guard.dll";
+        string Interrupt(bool create = false, bool register = false)
+        {
+            using var operation = LauncherRuntime.PortOperation.TryEnterUpdate();
+            using var write = LauncherWorkshopStore.AcquireRepoWriteLock!(target.Repo, default).GetAwaiter().GetResult();
+            lock (LauncherWorkshopRegistry.MutationGate)
+            {
+                var records = registry.ReadInventory();
+                var previous = records.Single();
+                var next = registry.Load().Single();
+                next.InstalledAt = DateTimeOffset.UtcNow.ToString("O");
+                next.FileHashes[relative] = LauncherWorkshopStore.ComputeFileSha256(local);
+                using var transaction = new LauncherWorkshopStore.ModPublication(target.Directory, "");
+                transaction.Begin(registry, registry.InventoryStamp(), target, next,
+                    new(StringComparer.OrdinalIgnoreCase) { [file] = previous.FileHashes[relative] }, [relative]);
+                if (create) transaction.Create(local, file, next.FileHashes[relative]);
+                if (register) transaction.Register(registry, records, previous, next);
+                return transaction.RecoveryDirectory;
+            }
+        }
+
+        string folder = Interrupt();
+        string journal = Path.Combine(folder, "publication.json");
+        string backup = Path.Combine(folder, "prior-0");
+        Require(!File.Exists(file) && File.ReadAllText(backup) == "two" && File.Exists(journal),
+            "backup without durable plan");
+        before = File.ReadAllBytes(ledger);
+        string plan = File.ReadAllText(journal);
+        async Task Blocked(string reason)
+        {
+            var result = await Install("three");
+            Require(!result.Ok && result.Details.Single().Deployment is
+                { Compensation: ModCompensation.Incomplete, RecoveryDirectory: var retained } &&
+                retained == folder && File.Exists(journal) && File.Exists(backup), reason + ": " + result.Summary);
+        }
+        var writeLock = LauncherWorkshopStore.AcquireRepoWriteLock;
+        try
+        {
+            LauncherWorkshopStore.AcquireRepoWriteLock = null;
+            await Blocked("recovery without repository lease");
+            Require(!File.Exists(file), "restored before acquiring repository lock");
+        }
+        finally { LauncherWorkshopStore.AcquireRepoWriteLock = writeLock; }
+        File.WriteAllText(journal, "{");
+        await Blocked("truncated journal");
+        string outside = Path.Combine(testRoot, "outside.dll");
+        File.WriteAllText(outside, "local");
+        File.WriteAllText(journal, plan.Replace(relative, "../outside.dll"));
+        await Blocked("path traversal");
+        Require(File.ReadAllText(outside) == "local" && !File.Exists(file), "followed journal path");
+        File.WriteAllText(journal, plan.Replace(relative, "mods/forged.dll"));
+        await Blocked("unregistered restore path");
+        Require(!File.Exists(Path.Combine(mods, "forged.dll")), "restored into unowned slot");
+        File.WriteAllText(journal, plan);
+        File.WriteAllText(backup, "tampered");
+        await Blocked("damaged backup");
+        File.WriteAllText(backup, "two");
+        File.WriteAllText(disabled, "foreign");
+        await Blocked("opposite slot occupied");
+        File.Delete(disabled);
+        File.WriteAllText(file, "edited after crash");
+        await Blocked("post-crash edit");
+        Require(!Import() && File.ReadAllText(file) == "edited after crash" &&
+            File.ReadAllBytes(ledger).SequenceEqual(before), "retry replaced a user edit");
+        File.Delete(file);
+        var changed = registry.Load().Single();
+        changed.Id = "different-owner";
+        registry.Save([changed]);
+        await Blocked("ledger changed");
+        Require(!File.Exists(file), "stale inventory restored a file");
+        File.WriteAllBytes(ledger, before);
+
+        // Force a later preflight failure so the restored original is observable.
+        File.WriteAllText(retired, "foreign");
+        Require(!(await Install("three", true)).Ok && File.ReadAllText(file) == "two" &&
+            !Directory.Exists(folder) && File.ReadAllBytes(ledger).SequenceEqual(before), "missing original not recovered");
+        File.Delete(retired);
+        Interrupt(create: true);
+        await Blocked("new bytes without registration");
+        Require(File.ReadAllText(file) == "local" && File.ReadAllText(backup) == "two",
+            "trusted journal to delete an uncommitted file");
+        File.Delete(file);
+        Require((await Install("three")).Ok && File.ReadAllText(file) == "three", "could not retry after recovery");
+        Interrupt(create: true, register: true);
+        File.WriteAllText(file, "player");
+        await Blocked("modified committed file");
+        Require(File.ReadAllText(file) == "player", "replaced a modified committed file");
+        File.WriteAllText(file, "local");
+        Require((await Install("four")).Ok && File.ReadAllText(file) == "four" && !Directory.Exists(folder),
+            "committed journal not reconciled");
     }
 
     internal static void ChangeOrder(string testRoot)

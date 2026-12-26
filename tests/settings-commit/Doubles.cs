@@ -6,10 +6,19 @@ internal static class LauncherPaths
         ?? throw new InvalidOperationException("Run inside workspace.ps1");
     internal static string SettingsFile => Path.Combine(DataDir, "settings.json");
     internal static bool Denied;
+    internal static bool DenyDirectory;
+    internal static Action? BeforeReplace;
     internal static void WriteAllTextAtomic(string path, string text)
     {
-        if (Denied && path == SettingsFile) throw new UnauthorizedAccessException();
-        File.WriteAllText(path, text);
+        if (DenyDirectory || (Denied && path == SettingsFile)) throw new UnauthorizedAccessException();
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temporary, text);
+            BeforeReplace?.Invoke();
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
     }
     internal static string RepoSegment(string value) => value;
     internal static string SafeSegment(string value) => value;

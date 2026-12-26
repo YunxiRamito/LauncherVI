@@ -2,6 +2,13 @@ using System.Diagnostics;
 using LauncherVI;
 using LauncherVI.Engine;
 
+if (args is ["--mirror-probe", string signal] && OperatingSystem.IsWindows())
+{
+    using var stop = EventWaitHandle.OpenExisting(signal);
+    Environment.ExitCode = stop.WaitOne(TimeSpan.FromSeconds(15)) ? 0 : 1;
+    return;
+}
+
 int checks = 0;
 void Check(bool ok, string reason)
 {

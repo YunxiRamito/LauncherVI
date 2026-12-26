@@ -1999,6 +1999,7 @@ public sealed partial class WorkshopPane : UserControl
             cancellation.ThrowIfCancellationRequested();
             state.Progress = 0;
             state.Activity?.Stage(item.LocalizedTitle(_language));
+            IReadOnlyList<WorkshopInstalledRecord> selectedInstallations = update == null ? _installedRecords : [update.Installed];
             var batchResult = await LauncherWorkshopStore.SyncModUnderOperationAsync(
                 item,
                 picker.InstallTargets,
@@ -2008,6 +2009,14 @@ public sealed partial class WorkshopPane : UserControl
                 language: _language, update: update, approvedDependents: approvedDependents,
                 dependencyCatalog: catalog).ConfigureAwait(true);
 
+            batchResult = await LauncherWorkshopStore.RetryBlockedModUpdatesAsync(batchResult, item,
+                picker.InstallTargets, selectedInstallations, _language, cancellation,
+                (selection, warning) => ConfirmMissingSnapshotAsync(root, dialogTheme, selection, warning),
+                approved => LauncherWorkshopStore.SyncModUnderOperationAsync(item, [approved.Build], [],
+                    extProgress, cancellation, language: _language, update: approved, dependencyCatalog: catalog));
+
+            state.RollbackUnavailable = batchResult.Details.Any(d => d.Ok &&
+                d.Deployment?.Snapshot == ModSnapshotState.Unavailable);
             state.IsError = !batchResult.Ok;
             ownCoordTask?.Complete(batchResult.Ok,
                 batchResult.Ok ? T("updatesDone", "已完成") : batchResult.Summary);
@@ -2483,6 +2492,7 @@ public sealed partial class WorkshopPane : UserControl
         }
         public string Message { get; set; } = string.Empty;
         public bool IsError { get; set; }
+        public bool RollbackUnavailable { get; set; }
         public ProgressBar? ProgressBar { get; set; }
         public Transfer? Activity { get; set; }
         public long LastProgressUiTick;

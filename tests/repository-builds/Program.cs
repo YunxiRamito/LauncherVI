@@ -1770,10 +1770,10 @@ using (var stopScan = new CancellationTokenSource())
     Check(Preview(top).DiskPlan.BlockedReason != null && !LauncherRepositoryRemoval.Execute(confirmed).Ok
         && File.Exists(sentinel), "a relative registration blocks both new and previously confirmed disk deletions");
     Check(LauncherRepositoryRemoval.Execute(Preview(top, delete: false).DiskPlan).Ok
-        && LauncherInstalledBuilds.CommitRemoval(() => LauncherInstalledBuilds.ForgetRepository(owner), () => true) == 1
+        && LauncherInstalledBuilds.CommitRemoval(() => LauncherInstalledBuilds.ForgetRepository(owner)) == 1
         && LauncherInstalledBuilds.Load().Any(b => b.Repo == buildB.Repo && b.Directory == "relative")
         && File.Exists(sentinel), "relative paths do not prevent unrelated unregister-only operations");
-    Check(LauncherInstalledBuilds.CommitRemoval(() => LauncherInstalledBuilds.ForgetRepository(buildB.Repo), () => true) == 1
+    Check(LauncherInstalledBuilds.CommitRemoval(() => LauncherInstalledBuilds.ForgetRepository(buildB.Repo)) == 1
         && LauncherInstalledBuilds.Load().All(b => b.Repo != buildB.Repo) && File.Exists(sentinel),
         "a relative registration can itself be cleared without deleting files");
     buildA.Source = "adopt";
@@ -1788,14 +1788,21 @@ using (var stopScan = new CancellationTokenSource())
     Check(Preview(top).DiskPlan.BlockedReason != null && !LauncherRepositoryRemoval.Execute(confirmed).Ok
         && File.Exists(sentinel), "a partial installation ledger cannot authorize deletion");
     bool blockedPartial = false;
-    try { LauncherInstalledBuilds.CommitRemoval(() => LauncherInstalledBuilds.ForgetRepository(owner), () => true); }
+    try { LauncherInstalledBuilds.CommitRemoval(() => LauncherInstalledBuilds.ForgetRepository(owner)); }
     catch (IOException) { blockedPartial = true; }
     Check(blockedPartial && File.ReadAllText(LauncherInstalledBuilds.StoreFile) == "[null]",
         "unregister-only changes cannot overwrite an incomplete ledger");
     File.WriteAllText(LauncherInstalledBuilds.StoreFile, prior);
 
     bool saveFailure = false;
-    try { LauncherInstalledBuilds.CommitRemoval(() => LauncherInstalledBuilds.ForgetRepository(owner), () => false); }
+    try
+    {
+        LauncherInstalledBuilds.CommitRemoval<int>(() =>
+        {
+            LauncherInstalledBuilds.ForgetRepository(owner);
+            throw new IOException("Settings write failed.");
+        });
+    }
     catch (IOException) { saveFailure = true; }
     Check(saveFailure && File.ReadAllText(LauncherInstalledBuilds.StoreFile) == prior,
         "failed settings persistence restores registrations and reports failure");
@@ -1805,7 +1812,7 @@ using (var stopScan = new CancellationTokenSource())
     File.WriteAllText(replacement, "replacement data");
     Check(!LauncherRepositoryRemoval.Execute(confirmed, _ => { }).Ok && File.Exists(replacement),
         "same path with a different directory identity is not the confirmed target");
-    Check(LauncherInstalledBuilds.CommitRemoval(() => LauncherInstalledBuilds.ForgetRepository(owner), () => true) == 1
+    Check(LauncherInstalledBuilds.CommitRemoval(() => LauncherInstalledBuilds.ForgetRepository(owner)) == 1
         && LauncherInstalledBuilds.Load().All(b => b.Repo != owner),
         "retry can unregister after a settings failure");
 }

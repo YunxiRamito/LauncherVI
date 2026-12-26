@@ -38,6 +38,7 @@ internal sealed class RepositoryDeployment : IDisposable
         if (string.IsNullOrWhiteSpace(_repo) || version.Retired || !version.IsLauncherCompatible || !repository.Versions.Contains(version)
             || !version.Builds.Contains(build) || !build.Asset.IsUsable
             || !RepositoryDownloader.IsSha256(build.Asset.Sha256)
+            || Same(build.Asset.FileName, LauncherInstalledBuilds.PendingInstall)
             || Path.GetFileName(build.Asset.FileName) != build.Asset.FileName
             || build.Asset.FileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
             || build.Asset.FileName.TrimEnd(' ', '.') != build.Asset.FileName)
@@ -107,6 +108,8 @@ internal sealed class RepositoryDeployment : IDisposable
         cancellation.ThrowIfCancellationRequested();
         ValidateTarget(settings);
         var owner = Owner();
+        bool pending = LauncherInstalledBuilds.HasPendingInstall(_directory);
+        if (pending) Stage = RepositoryInstallStage.RecoveryRequired;
         bool reuse = await MatchesAsync(_destination, cancellation).ConfigureAwait(false);
         bool replace = !reuse && File.Exists(_destination);
         if ((!reuse || owner == null) &&
@@ -131,7 +134,7 @@ internal sealed class RepositoryDeployment : IDisposable
             InstalledAt = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
             Extras = owner?.Extras,
         };
-        settings = LauncherRuntime.Settings;
+        RepositoryInstallIntent? intent = null;
         void Publish()
         {
             // Different repository keys can normalize to the same folder. Recheck inside
@@ -139,9 +142,16 @@ internal sealed class RepositoryDeployment : IDisposable
             var current = Owner();
             if (current?.InstalledAt != owner?.InstalledAt || current?.Sha256 != owner?.Sha256)
                 throw new InvalidDataException("安装登记已变化，请重试");
-            ValidateTarget(settings);
+            ValidateTarget(LauncherRuntime.Settings);
             cancellation.ThrowIfCancellationRequested();
             if (!reuse) Directory.CreateDirectory(_directory);
+            if (!reuse || pending)
+            {
+                Stage = RepositoryInstallStage.RecoveryRequired;
+                intent = RepositoryInstallIntent.Begin(_root, entry, owner, replace ? _backup : null, pending);
+            }
+            else if (LauncherInstalledBuilds.HasPendingInstall(_directory))
+                throw new IOException("另一项安装正在登记，请稍后重试。");
             if (replace) File.Replace(_candidate, _destination, _backup);
             else if (!reuse) File.Move(_candidate, _destination);
             // No cancellation or progress callbacks until the build and contract agree.
@@ -150,6 +160,10 @@ internal sealed class RepositoryDeployment : IDisposable
         try
         {
             LauncherRepositoryContractCache.RecordInstalled(_version, entry, registered, Publish);
+            // The index and contract are already committed. A marker cleanup failure
+            // must never roll back just the executable.
+            Stage = RepositoryInstallStage.RecoveryRequired;
+            intent?.Complete();
             Stage = RepositoryInstallStage.BuildRegistered;
             return entry;
         }
@@ -172,10 +186,14 @@ internal sealed class RepositoryDeployment : IDisposable
                         new AggregateException(registration, restore));
                 }
             }
-            if (registration is not AggregateException)
+            if (registration is not AggregateException && !pending)
+            {
+                intent?.Complete();
                 Stage = reuse ? RepositoryInstallStage.Registration : RepositoryInstallStage.RolledBack;
+            }
             throw;
         }
+        finally { intent?.Dispose(); }
     }
 
     public void Dispose()

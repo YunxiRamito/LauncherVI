@@ -1021,14 +1021,7 @@ internal static partial class LauncherWorkshopStore
             if (installTargets.Count > 0)
             {
                 if (!item.TryPackage(out var uri))
-                {
-                    string msg = Loc(language,
-                        "该 Mod 没有可信下载地址。",
-                        "該 Mod 沒有可信下載位址。",
-                        "This mod has no trusted download URL.",
-                        "この Mod には信頼できるダウンロード URL がありません。");
-                    return new ModBatchOperationResult(false, msg, 0, 0, installTargets.Count, []);
-                }
+                    return new(false, InvalidPackageNotice(language), 0, 0, installTargets.Count, []);
 
                 // Pre-check process locks across install targets before downloading if ALL are locked.
                 var unlockedTargets = new List<ModTargetBuild>(installTargets.Count);
@@ -1368,6 +1361,12 @@ internal static partial class LauncherWorkshopStore
         catch (JsonException) { return null; }
     }
 
+    private static string InvalidPackageNotice(string language) => Loc(language,
+        "安装包地址、大小或 SHA-256 缺失或无效，已停止安装。",
+        "安裝包網址、大小或 SHA-256 缺失或無效，已停止安裝。",
+        "Installation stopped because the package URL, size or SHA-256 is missing or invalid.",
+        "パッケージの URL、サイズ、SHA-256 のいずれかが未指定または無効なため、インストールを中止しました。");
+
     internal static async Task<WorkshopOperationResult> InstallOrUpdateExtensionAsync(
         WorkshopItem item,
         string? requestedRepo,
@@ -1391,11 +1390,7 @@ internal static partial class LauncherWorkshopStore
             return new WorkshopOperationResult(false, CompatibilityNotice(language));
 
         if (!item.TryPackage(out var uri))
-            return new WorkshopOperationResult(false, Loc(language,
-                "该扩展没有可信下载地址。",
-                "該擴充功能沒有可信下載位址。",
-                "This extension has no trusted download URL.",
-                "この拡張機能には信頼できるダウンロード URL がありません。"));
+            return new(false, InvalidPackageNotice(language));
 
         bool isMod = !item.Kind.Equals("plugin", StringComparison.OrdinalIgnoreCase);
         using var operation = isMod ? LauncherRuntime.PortOperation.TryEnterUpdate() : null;

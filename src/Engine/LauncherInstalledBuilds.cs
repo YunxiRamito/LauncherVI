@@ -51,6 +51,18 @@ internal static class LauncherInstalledBuilds
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     internal static string StoreFile => Path.Combine(LauncherPaths.DataDir, "launcher-builds.json");
+    internal const string PendingInstall = ".launchervi-install.pending";
+
+    internal static bool HasPendingInstall(string directory)
+    {
+        try
+        {
+            _ = File.GetAttributes(Path.Combine(directory, PendingInstall));
+            return true;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }
+    }
 
     internal static IReadOnlyList<InstalledBuild> Load() => Load(forUpdate: false);
 
@@ -65,38 +77,46 @@ internal static class LauncherInstalledBuilds
 
     // Keep both writes under the same gate as adoption. A failed settings save must
     // leave registration available for retry, even when the files are already gone.
-    internal static T CommitRemoval<T>(Func<T> change, Func<bool> saveSettings)
+    internal static T CommitRemoval<T>(Func<T> commit)
     {
         lock (Gate)
         {
             // Keep the exact original JSON, including fields added by newer launchers.
             // Relative paths prevent disk deletion, but users must still be able to unlist them.
-            var records = Load(forUpdate: true, requireComplete: true);
-            string? previous = records.Count == 0 ? null : File.ReadAllText(StoreFile);
+            Load(forUpdate: true, requireComplete: true, out string? previous);
             try
             {
-                var result = change();
-                if (!saveSettings())
-                    throw new IOException("无法保存卸载后的设置。请检查磁盘空间和写入权限后重试。");
-                return result;
+                return commit();
             }
-            catch
+            catch (Exception commitError)
             {
-                if (previous != null && previous != File.ReadAllText(StoreFile))
-                    LauncherPaths.WriteAllTextAtomic(StoreFile, previous);
+                try
+                {
+                    if (previous != null && (!File.Exists(StoreFile) || previous != File.ReadAllText(StoreFile)))
+                        LauncherPaths.WriteAllTextAtomic(StoreFile, previous);
+                }
+                catch (Exception rollbackError) when (rollbackError is IOException or UnauthorizedAccessException)
+                {
+                    throw new IOException("无法恢复构建登记，请保留当前文件并检查数据目录。",
+                        new AggregateException(commitError, rollbackError));
+                }
                 throw;
             }
         }
     }
 
-    private static IReadOnlyList<InstalledBuild> Load(bool forUpdate, bool requireComplete = false)
+    private static IReadOnlyList<InstalledBuild> Load(bool forUpdate, bool requireComplete = false) =>
+        Load(forUpdate, requireComplete, out _);
+
+    private static IReadOnlyList<InstalledBuild> Load(bool forUpdate, bool requireComplete, out string? original)
     {
         lock (Gate)
         {
+            original = null;
             try
             {
-                string json = System.IO.File.ReadAllText(StoreFile);
-                var list = JsonSerializer.Deserialize<List<InstalledBuild>>(json, Options)
+                original = File.ReadAllText(StoreFile);
+                var list = JsonSerializer.Deserialize<List<InstalledBuild>>(original, Options)
                     ?? throw new JsonException("Expected an installed-build array.");
                 var valid = list.Where(entry => entry is not null && !string.IsNullOrEmpty(entry.Repo) &&
                     !string.IsNullOrEmpty(entry.Version) && !string.IsNullOrEmpty(entry.BuildId) &&
@@ -127,7 +147,7 @@ internal static class LauncherInstalledBuilds
             string.Equals(item.Repo, repo, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(item.Version, version, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(item.BuildId, buildId, StringComparison.OrdinalIgnoreCase));
-        return entry is not null && IsPresent(entry) ? entry : null;
+        return entry is not null && IsPresent(entry) && !HasPendingInstall(entry.Directory) ? entry : null;
     }
 
     private static bool IsPresent(InstalledBuild entry)

@@ -1,5 +1,8 @@
 using System.IO;
 using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using LauncherVI.Engine;
 
 namespace LauncherVI;
@@ -90,8 +93,12 @@ internal static partial class LauncherWorkshopStore
 
     // The outer operation spans network waits. Never infer lease ownership
     // from IsBusy, which may describe a different launch or update.
+    private static Task<WorkshopOperationResult> PublishModAsync(ModTargetBuild target,
+        CancellationToken cancellation, string language, Func<WorkshopOperationResult> publish) =>
+        PublishModAsync(target, cancellation, language, _ => publish());
+
     private static async Task<WorkshopOperationResult> PublishModAsync(ModTargetBuild target,
-        CancellationToken cancellation, string language, Func<WorkshopOperationResult> publish)
+        CancellationToken cancellation, string language, Func<bool, WorkshopOperationResult> publish)
     {
         cancellation.ThrowIfCancellationRequested();
         try
@@ -105,7 +112,7 @@ internal static partial class LauncherWorkshopStore
                 cancellation.ThrowIfCancellationRequested();
                 if (acquire != null && !CurrentDeploymentTarget(target))
                     return RepairChanged(language) with { Deployment = new(ModDeploymentStage.Validation) };
-                var result = publish();
+                var result = publish(lease != null);
                 return result.Deployment != null ? result : result with
                 {
                     Deployment = new(result.Ok ? ModDeploymentStage.Registered : ModDeploymentStage.Validation)
@@ -129,26 +136,245 @@ internal static partial class LauncherWorkshopStore
         return warning.Trim();
     }
 
+    // One outstanding publication per physical destination, including shared
+    // AppDataMods roots. Cache eviction must never discard the only originals.
+    private static string PublicationDirectory(string root)
+    {
+        string key = LauncherWorkshopRegistry.NormalizePath(root).ToUpperInvariant();
+        return Path.Combine(LauncherPaths.DataDir, "workshop-recovery",
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))));
+    }
+
+    private sealed record OriginalFile(string Relative, string Digest);
+    private sealed record PublicationPlan(int Schema, ModTargetBuild Target, string Root, string Id,
+        string InventoryBefore, string RecordAfter, OriginalFile[] Originals, string[] Writes);
+
+    private static string RecordDigest(WorkshopInstalledRecord record) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(record)));
+
+    private static WorkshopOperationResult RecoveryBlocked(string language, string folder) =>
+        new(false, IncompleteRollback(language, folder))
+        {
+            Deployment = new(ModDeploymentStage.Validation, ModCompensation.Incomplete, RecoveryDirectory: folder)
+        };
+
+    private static string CheckedSlot(string root, string relative)
+    {
+        if (string.IsNullOrEmpty(relative) || !LocalModMigration.SafeRelative(relative) ||
+            !LauncherPaths.TryResolveInside(root, relative, out var path) ||
+            LauncherPaths.HasReparsePoint(root, Path.GetDirectoryName(path)!) ||
+            (Occupied(path) && !LauncherPaths.TryResolveFileInside(root, path, out _)))
+            throw new InvalidDataException("Unsafe Mod publication path.");
+        bool disabled = relative.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase);
+        string active = disabled ? relative[..^DisabledSuffix.Length] : relative;
+        if (IsToggleablePlugin(active) && Occupied(disabled ? path[..^DisabledSuffix.Length] : path + DisabledSuffix))
+            throw new InvalidDataException("Mod enabled/disabled conflict.");
+        return path;
+    }
+
+    private static WorkshopOperationResult? RecoverPublication(string root, ModTargetBuild target,
+        LauncherWorkshopRegistry registry, string language, bool allowRecovery)
+    {
+        string folder = PublicationDirectory(root);
+        try
+        {
+            if (LauncherPaths.HasReparsePoint(LauncherPaths.DataDir, folder))
+                return RecoveryBlocked(language, folder);
+            if (!Occupied(folder)) return null;
+            if (!allowRecovery || !Monitor.IsEntered(LauncherWorkshopRegistry.MutationGate) ||
+                !LauncherPaths.TryResolveFileInside(folder, "publication.json", out string journal))
+                return RecoveryBlocked(language, folder);
+
+            using (var stream = File.Open(journal, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                if (stream.Length is 0 or > MaxJournalBytes ||
+                    JsonSerializer.Deserialize<PublicationPlan>(stream) is not { Schema: 1 } plan ||
+                    plan.Target != target || !LauncherWorkshopRegistry.SameNormalizedPath(plan.Root, root) ||
+                    string.IsNullOrWhiteSpace(plan.Id) || plan.RecordAfter is not { Length: 64 } ||
+                    plan.Originals == null || plan.Writes is not { Length: > 0 } ||
+                    !ReconcilePublication(root, folder, registry, plan))
+                    return RecoveryBlocked(language, folder);
+            }
+
+            // A previous process's journal never authorizes deletion, even of
+            // its own purported backups. Retain the evidence outside the live key.
+            Directory.Move(folder, folder + ".resolved-" + Guid.NewGuid().ToString("N"));
+            return null;
+        }
+        catch (Exception error) when (InventoryError(error))
+        {
+            LauncherLog.Write("workshop", $"Unresolved Mod publication at {folder}: {error.Message}");
+            return RecoveryBlocked(language, folder);
+        }
+    }
+
+    private const int MaxJournalBytes = 16 * 1024 * 1024;
+
+    private static bool ReconcilePublication(string root, string folder, LauncherWorkshopRegistry registry,
+        PublicationPlan plan)
+    {
+        string stamp = registry.InventoryStamp();
+        var records = registry.ReadInventory();
+        var matches = records.Where(r => LauncherWorkshopRegistry.MatchesModTarget(
+            r, "mod", plan.Id, plan.Target.Repo, root)).ToArray();
+        if (matches.Length > 1) return false;
+        var current = matches.SingleOrDefault();
+        bool committed = current != null && RecordDigest(current) == plan.RecordAfter;
+        if (!committed && stamp != plan.InventoryBefore) return false;
+
+        // Derive the permitted restore locations and hashes independently from
+        // the live inventory. A journal entry alone never establishes ownership.
+        var registered = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var foreign = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var record in records.Where(r => r.Kind == "mod" &&
+            LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, root)))
+        {
+            foreach (string rel in record.Files)
+            {
+                if (string.IsNullOrEmpty(rel) || !LocalModMigration.SafeRelative(rel) ||
+                    !LauncherPaths.TryResolveInside(record.InstalledPath, rel, out var path)) return false;
+                if (record != current)
+                {
+                    foreign.Add(path);
+                    foreign.Add(path + DisabledSuffix);
+                    continue;
+                }
+                string actual = LauncherModRollback.RecordedPath(record, rel);
+                if (IsToggleablePlugin(rel) && (actual == rel) != record.Enabled) return false;
+                if (!registered.TryAdd(actual == rel ? path : path + DisabledSuffix,
+                    record.FileHashes.GetValueOrDefault(rel, ""))) return false;
+            }
+        }
+
+        var writes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string relative in plan.Writes)
+        {
+            string path = CheckedSlot(root, relative);
+            if (!writes.Add(path) || foreign.Contains(path)) return false;
+            if (committed && (!registered.TryGetValue(path, out string? digest) ||
+                !MatchesFile(root, path, digest))) return false;
+        }
+
+        var originals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var restore = new List<(string Relative, string Backup, string Digest)>();
+        for (int i = 0; i < plan.Originals.Length; i++)
+        {
+            var file = plan.Originals[i];
+            if (file == null || file.Digest is not { Length: 64 }) return false;
+            string path = CheckedSlot(root, file.Relative);
+            if (!originals.Add(path) || foreign.Contains(path)) return false;
+            if (committed)
+            {
+                if (!writes.Contains(path) && Occupied(path)) return false;
+                continue;
+            }
+
+            if (!registered.TryGetValue(path, out string? digest) || digest != file.Digest) return false;
+            if (Occupied(path))
+            {
+                if (!MatchesFile(root, path, digest)) return false;
+                continue;
+            }
+            string backup = Path.Combine(folder, $"prior-{i}");
+            if (!MatchesFile(folder, backup, digest)) return false;
+            restore.Add((file.Relative, backup, digest));
+        }
+        // Even identical unregistered bytes might have been placed by a user.
+        if (!committed && writes.Any(path => !originals.Contains(path) && Occupied(path))) return false;
+        if (registry.InventoryStamp() != stamp) return false;
+        foreach (var file in restore)
+        {
+            string path = CheckedSlot(root, file.Relative);
+            if (Occupied(path) || !MatchesFile(folder, file.Backup, file.Digest) ||
+                registry.InventoryStamp() != stamp) return false;
+            PublishCopy(file.Backup, path, file.Digest);
+        }
+        return registry.InventoryStamp() == stamp;
+    }
+
+    private static bool MatchesFile(string root, string path, string digest) =>
+        LauncherPaths.TryResolveFileInside(root, path, out _) &&
+        ComputeFileSha256(path).Equals(digest, StringComparison.OrdinalIgnoreCase);
+
+    private static void PublishCopy(string source, string destination, string digest)
+    {
+        string parent = Path.GetDirectoryName(destination)!;
+        string pending = Path.Combine(parent, $".vi-{Guid.NewGuid():N}.tmp");
+        using var input = File.OpenRead(source);
+        var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (output)
+            {
+                input.CopyTo(output);
+                output.Flush(flushToDisk: true);
+            }
+            if (!MatchesFile(parent, pending, digest)) throw new InvalidDataException("Mod payload changed.");
+            File.Move(pending, destination, overwrite: false);
+        }
+        catch
+        {
+            File.Delete(pending);
+            throw;
+        }
+    }
+
     // The atomic ledger replacement is the commit point. Until then we own
     // only the files we created and the originals we moved out of the way.
-    private sealed class ModPublication(string root, string stage)
+    internal sealed class ModPublication(string root, string stage) : IDisposable
     {
-        private readonly List<(string Original, string Backup)> _backups = [];
+        private readonly List<(string Original, string Backup, string Digest)> _backups = [];
         private readonly List<(string Path, string Hash)> _created = [];
         private readonly HashSet<string> _directories = new(StringComparer.OrdinalIgnoreCase);
         internal ModDeploymentStage Stage { get; private set; } = ModDeploymentStage.Validation;
         internal ModCompensation Compensation { get; private set; }
 
-        internal void Backup(IEnumerable<string> owned)
+        private FileStream? _journal;
+        private LauncherWorkshopRegistry? _registry;
+        private string? _inventoryStamp;
+        internal string RecoveryDirectory { get; } = PublicationDirectory(root);
+
+        internal void Begin(LauncherWorkshopRegistry registry, string stamp, ModTargetBuild target,
+            WorkshopInstalledRecord next, Dictionary<string, string> owned, string[] writes)
         {
+            if (!Monitor.IsEntered(LauncherWorkshopRegistry.MutationGate) ||
+                LauncherPaths.HasReparsePoint(LauncherPaths.DataDir, RecoveryDirectory) ||
+                Occupied(RecoveryDirectory) || registry.InventoryStamp() != stamp)
+                throw new IOException("Mod publication state changed.");
+
+            var originals = owned.Select(pair => new OriginalFile(
+                Path.GetRelativePath(root, pair.Key).Replace('\\', '/'), pair.Value)).ToArray();
+            var plan = new PublicationPlan(1, target, root, next.Id, stamp, RecordDigest(next), originals, writes);
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(plan);
+            if (bytes.Length > MaxJournalBytes || writes.Length == 0)
+                throw new InvalidDataException("Invalid Mod publication plan.");
+
             Stage = ModDeploymentStage.Publishing;
-            foreach (string path in owned)
+            foreach (string relative in writes)
             {
-                if (!LauncherPaths.TryResolveFileInside(root, path, out _))
+                string slot = CheckedSlot(root, relative);
+                if (Occupied(slot) && !owned.ContainsKey(slot))
+                    throw new IOException($"Mod destination changed: {relative}");
+            }
+
+            Directory.CreateDirectory(RecoveryDirectory);
+            _journal = File.Open(Path.Combine(RecoveryDirectory, "publication.json"),
+                FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            _registry = registry;
+            _inventoryStamp = stamp;
+            _journal.Write(bytes);
+            _journal.Flush(flushToDisk: true);
+
+            foreach (var file in originals)
+            {
+                string path = CheckedSlot(root, file.Relative);
+                if (!MatchesFile(root, path, file.Digest))
                     throw new InvalidDataException("Mod file changed before backup.");
-                string backup = Path.Combine(stage, $"prior-{_backups.Count}");
+                string backup = Path.Combine(RecoveryDirectory, $"prior-{_backups.Count}");
                 File.Move(path, backup);
-                _backups.Add((path, backup));
+                _backups.Add((path, backup, file.Digest));
+                if (!MatchesFile(RecoveryDirectory, backup, file.Digest))
+                    throw new InvalidDataException("Mod backup changed.");
             }
         }
 
@@ -160,28 +386,17 @@ internal static partial class LauncherWorkshopStore
             for (var dir = parent; dir != null && !Directory.Exists(dir); dir = Path.GetDirectoryName(dir))
                 _directories.Add(dir);
             Directory.CreateDirectory(parent);
-            // Copy on the destination volume, then publish without replacement.
-            // A short write must never leave a partial file in the live slot.
-            string pending = Path.Combine(parent, $".vi-{Guid.NewGuid():N}.tmp");
-            using var input = File.OpenRead(source);
-            var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            try
-            {
-                using (output) input.CopyTo(output);
-                File.Move(pending, destination, overwrite: false);
-                _created.Add((destination, digest));
-            }
-            catch
-            {
-                File.Delete(pending);
-                throw;
-            }
+            PublishCopy(source, destination, digest);
+            _created.Add((destination, digest));
         }
 
         internal void Register(LauncherWorkshopRegistry registry, List<WorkshopInstalledRecord> records,
             WorkshopInstalledRecord? previous, WorkshopInstalledRecord next)
         {
             Stage = ModDeploymentStage.Registration;
+            if (_journal != null && (registry.InventoryStamp() != _inventoryStamp ||
+                _created.Any(f => !MatchesFile(root, f.Path, f.Hash))))
+                throw new IOException("Mod publication changed before registration.");
             if (previous != null) records.Remove(previous);
             records.Add(next);
             registry.Save(records);
@@ -190,52 +405,69 @@ internal static partial class LauncherWorkshopStore
 
         internal void Prune()
         {
-            foreach (var (original, _) in _backups)
+            foreach (var (original, _, _) in _backups)
                 if (!File.Exists(original)) PruneEmptyParents(Path.GetDirectoryName(original), root);
         }
 
         internal void Finish()
         {
-            if (Stage is ModDeploymentStage.Publishing or ModDeploymentStage.Registration)
+            try
             {
-                Compensation = ModCompensation.Restored;
-                foreach (var (file, digest) in _created)
+                if (Stage is ModDeploymentStage.Publishing or ModDeploymentStage.Registration)
                 {
-                    try
+                    Compensation = ModCompensation.Incomplete;
+                    if (_registry != null && _registry.InventoryStamp() != _inventoryStamp) return;
+                    // Unlike restart recovery these paths come solely from successful
+                    // operations in this process, never from a deserialized plan.
+                    foreach (var (file, digest) in _created)
                     {
                         if (!Occupied(file)) continue;
-                        if (LauncherPaths.TryResolveFileInside(root, file, out _) &&
-                            ComputeFileSha256(file).Equals(digest, StringComparison.OrdinalIgnoreCase))
-                            File.Delete(file);
-                        else Compensation = ModCompensation.Incomplete;
+                        if (!MatchesFile(root, file, digest)) return;
+                        File.Delete(file);
                     }
-                    catch (Exception error) when (InventoryError(error)) { Compensation = ModCompensation.Incomplete; }
-                }
-                foreach (string dir in _directories.OrderByDescending(d => d.Length))
-                {
-                    try
+                    foreach (string dir in _directories.OrderByDescending(d => d.Length))
                     {
-                        if (!LauncherPaths.HasReparsePoint(root, dir) && Directory.Exists(dir))
+                        if (!LauncherPaths.HasReparsePoint(root, dir) && Directory.Exists(dir) &&
+                            !Directory.EnumerateFileSystemEntries(dir).Any())
                             Directory.Delete(dir, recursive: false);
                     }
-                    catch (Exception error) when (InventoryError(error)) { Compensation = ModCompensation.Incomplete; }
-                }
-                foreach (var (original, backup) in _backups)
-                {
-                    try
+                    foreach (var (original, backup, digest) in _backups)
                     {
                         string parent = Path.GetDirectoryName(original)!;
-                        if (LauncherPaths.HasReparsePoint(root, parent))
-                            throw new IOException("Mod destination changed during recovery.");
+                        if (LauncherPaths.HasReparsePoint(root, parent) ||
+                            !MatchesFile(RecoveryDirectory, backup, digest)) return;
                         Directory.CreateDirectory(parent);
                         File.Move(backup, original, overwrite: false);
                     }
-                    catch (Exception error) when (InventoryError(error)) { Compensation = ModCompensation.Incomplete; }
+                    Compensation = ModCompensation.Restored;
+                }
+                if (_journal != null)
+                {
+                    if (Stage == ModDeploymentStage.Registered)
+                        foreach (var (_, backup, digest) in _backups)
+                        {
+                            if (!MatchesFile(RecoveryDirectory, backup, digest))
+                                throw new IOException("Mod backup changed.");
+                            File.Delete(backup);
+                        }
+                    _journal.Dispose();
+                    File.Delete(Path.Combine(RecoveryDirectory, "publication.json"));
+                    Directory.Delete(RecoveryDirectory, recursive: false);
                 }
             }
-            if (Compensation == ModCompensation.Incomplete)
-                LauncherLog.Write("workshop", $"Mod rollback incomplete, retained staged backups at {stage}");
-            else if (stage.Length > 0) LauncherPaths.DeleteTree(stage);
+            catch (Exception error) when (InventoryError(error))
+            {
+                LauncherLog.Write("workshop", $"Mod publication cleanup failed at {RecoveryDirectory}: {error.Message}");
+            }
+            finally
+            {
+                Dispose();
+                if (Compensation == ModCompensation.Incomplete)
+                    LauncherLog.Write("workshop", $"Mod rollback incomplete, retained backups at {RecoveryDirectory}");
+                if (stage.Length > 0) LauncherPaths.DeleteTree(stage);
+            }
         }
+
+        public void Dispose() => _journal?.Dispose();
     }
 }

@@ -278,6 +278,12 @@ public sealed partial class RepositoryManagePane
 
             var outcome = await Task.Run(() =>
             {
+                if (deleteFiles)
+                {
+                    LauncherInstalledBuilds.ReadForRemoval();
+                    if (plan.PlannedInstallFolders.Any(LauncherInstalledBuilds.HasPendingInstall))
+                        throw new IOException("安装登记尚未完成，请先重试安装再卸载。");
+                }
                 var result = LauncherRepositoryRemoval.Execute(plan.DiskPlan, ReportProgress);
                 if (result.Ok && deleteFiles)
                 {
@@ -328,59 +334,50 @@ public sealed partial class RepositoryManagePane
         }
     }
 
-    private RepositoryRegistryOutcome CommitRepositoryRemoval(LocalRepository repository, VersionRemovalPlan plan)
+    private static RepositoryRegistryOutcome CommitRepositoryRemoval(LocalRepository repository, VersionRemovalPlan plan)
     {
-        var settings = LauncherRuntime.Settings;
-        // The callbacks modify these maps. Keep the originals untouched until both
-        // files have been committed, including the case where Save returns false.
-        var installed = settings.Installed;
-        var seen = settings.SeenVersions;
-        var prompted = settings.Ui.PortProfilePromptedRepos;
-        var profiles = settings.Ui.LaunchProfiles;
-        var compiled = settings.Precompile.Compiled;
-        var unsupported = settings.Precompile.Unsupported;
-        string selected = settings.Ui.SelectedVersion;
+        string repo = repository.Repo;
+        var adapter = LauncherRuntime.AdapterFor(repo);
+        RepositoryRegistryOutcome? result = null;
+        bool Change(LauncherSettings draft)
+        {
+            result = LauncherRepositoryRemoval.CommitRemoval(plan, repository.CurrentVersion,
+                draft.Ui.SelectedRepo, draft.Ui.SelectedVersion,
+                build => LauncherRuntime.RegisterInstalledPort(draft, repo, build, adapter),
+                () => { draft.UnmarkInstalled(repo); draft.ClearLaunchProfile(repo); },
+                () => draft.ForgetShaderCompiled(repo),
+                version => draft.Ui.SelectedVersion = version);
+            return true;
+        }
 
-        RepositoryRegistryOutcome Change() => LauncherRepositoryRemoval.CommitRemoval(
-            plan,
-            currentInstalledVersion: repository.CurrentVersion,
-            selectedRepo: settings.Ui.SelectedRepo,
-            selectedVersion: settings.Ui.SelectedVersion,
-            setCurrentInstalledBuild: build =>
+        void Publish(LauncherSettings live, LauncherSettings draft)
+        {
+            if (result!.ClearedRepository)
             {
-                var adapter = LauncherRuntime.AdapterFor(repository.Repo);
-                LauncherRuntime.RegisterInstalledPort(settings, repository.Repo, build, adapter);
-            },
-            clearRepositoryRegistration: () =>
-            {
-                settings.UnmarkInstalled(repository.Repo);
-                settings.ClearLaunchProfile(repository.Repo);
-            },
-            forgetShaderCompiled: () => settings.ForgetShaderCompiled(repository.Repo),
-            setSelectedVersion: nextVersion => settings.Ui.SelectedVersion = nextVersion);
+                live.UnmarkInstalled(repo);
+                live.ClearLaunchProfile(repo);
+            }
+            else if (result.PromotedBuild != null)
+                live.Installed[repo] = draft.Installed[repo];
+            if (result.ForgotShaderCompiled) live.ForgetShaderCompiled(repo);
+            if (result.UpdatedSelectedVersion && Same(live.Ui.SelectedRepo, repo))
+                live.Ui.SelectedVersion = draft.Ui.SelectedVersion;
+        }
 
         try
         {
-            settings.Installed = new(installed, installed.Comparer);
-            settings.SeenVersions = new(seen, seen.Comparer);
-            settings.Ui.PortProfilePromptedRepos = new(prompted, prompted.Comparer);
-            settings.Ui.LaunchProfiles = new(profiles, profiles.Comparer);
-            settings.Precompile.Compiled = new(compiled, compiled.Comparer);
-            settings.Precompile.Unsupported = new(unsupported, unsupported.Comparer);
-            return LauncherInstalledBuilds.CommitRemoval(Change, () => LauncherSettingsStore.Save(settings));
+            // Build index first, then settings, as for adoption. A rejected settings
+            // write restores the old index without publishing a draft to the UI.
+            return LauncherInstalledBuilds.CommitRemoval(() =>
+            {
+                if (!LauncherSettingsStore.TryCommit(Change, Publish))
+                    throw new IOException("无法保存卸载后的设置。请检查写入权限或重新载入设置。");
+                return result!;
+            });
         }
-        catch (Exception error)
+        catch (Exception error) when (plan.DiskPlan.Folders.Count > 0 && error is IOException or UnauthorizedAccessException)
         {
-            settings.Installed = installed;
-            settings.SeenVersions = seen;
-            settings.Ui.PortProfilePromptedRepos = prompted;
-            settings.Ui.LaunchProfiles = profiles;
-            settings.Precompile.Compiled = compiled;
-            settings.Precompile.Unsupported = unsupported;
-            settings.Ui.SelectedVersion = selected;
-            if (plan.DiskPlan.Folders.Count > 0 && error is IOException or UnauthorizedAccessException)
-                throw new IOException($"文件清理已完成，但卸载登记未完成。请重试「仅移出列表」。{error.Message}", error);
-            throw;
+            throw new IOException($"文件清理已完成，但卸载登记未完成。请重试「仅移出列表」。{error.Message}", error);
         }
     }
 
