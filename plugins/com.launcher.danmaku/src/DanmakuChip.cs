@@ -674,7 +674,8 @@ internal static class DanmakuChip
             card.MinWidth = Math.Round(108 * style.Zoom, 1);
         else if (DanmakuWhaleAnimation.MotionEnabled && DanmakuWhaleAnimation.SystemAnimationsEnabled)
             card.BackgroundTransition = new BrushTransition { Duration = TimeSpan.FromMilliseconds(110) };
-        if (double.IsFinite(maxWidth))
+        // Already visible history rows must reflow with their ScrollViewer on resize.
+        if (!history && double.IsFinite(maxWidth))
             card.MaxWidth = maxWidth;
         AutomationProperties.SetName(card, $"{DisplayName(message, style.Language)}: {message.Text}");
 

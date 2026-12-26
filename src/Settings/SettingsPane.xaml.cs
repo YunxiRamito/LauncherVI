@@ -263,6 +263,9 @@ public sealed partial class SettingsPane : UserControl
             GameDirectoryChevron, LaunchParamsChevron, SavesChevron, RepositoryChevron, PrecompileChevron, UpdatesChevron,
             WorkshopChevron, ModsChevron, PluginsChevron, AiIntegrationChevron, AboutChevron];
         _markerInitialized = new bool[_categories.Length];
+        InitializeOverview();
+        LauncherButtonMotion.AttachFade(SettingResults);
+        LauncherButtonMotion.AttachFade(NavSearchEmptyText);
         foreach (var button in _categories)
             _focusFrost.Attach(button);
         Loaded += (_, _) => PluginNotifications.Changed += RefreshNotifications;
@@ -618,6 +621,7 @@ public sealed partial class SettingsPane : UserControl
         SetCategoryText();
         UpdateAppearanceLabels();
         UpdateAppearanceControls();
+        InvalidateSettingIndex();
         _accountDanmakuStyle = style;
         UpdateAccountDanmakuStyle();
     }
@@ -865,7 +869,8 @@ public sealed partial class SettingsPane : UserControl
         _animationGeneration++; _returnFocus = returnFocus; _reduceMotion = reduceMotion; _text = text;
         _isClosing = false;
         _isOpen = true;
-        // The title bar and deep links supply a category. Other callers may request the settings index.
+        if (shellTransition && string.IsNullOrWhiteSpace(initialCategory))
+            NavSearchBox.Text = string.Empty;
         if (string.IsNullOrWhiteSpace(initialCategory))
         {
             _selectedIndex = -1;
@@ -984,6 +989,7 @@ public sealed partial class SettingsPane : UserControl
             AutomationProperties.SetName(_categories[i], label);
             ToolTipService.SetToolTip(_categories[i], label);
         }
+        LocalizeOverview();
         AutomationProperties.SetName(BackButton, _text(_selectedIndex < 0 ? "close" : "back"));
         if (_selectedIndex >= 0)
             CategoryHeading.Text = NavigationLabel(_selectedIndex);
@@ -1580,7 +1586,7 @@ public sealed partial class SettingsPane : UserControl
 
     // The same 17 buttons stay in the visual tree across breakpoints. No duplicate
     // commands, additional flyouts, focus registration or second settings models.
-    private bool _overviewColumns;
+    internal bool IsSettingsOverview => _selectedIndex < 0;
     private (bool Overview, bool Compact)? _navigationLayout;
 
     internal event Action<ShellPage>? SectionChanged;
@@ -1630,44 +1636,45 @@ public sealed partial class SettingsPane : UserControl
     }
 
     private IEnumerable<Button> NavigationButtons() =>
-        BasicsGroup.Children.Concat(GameGroup.Children).Concat(LauncherGroup.Children)
+        (_showingOverview ? OverviewTiles.Children.AsEnumerable()
+            : BasicsGroup.Children.Concat(GameGroup.Children).Concat(LauncherGroup.Children))
             .OfType<Button>().Where(b => b.Visibility == Visibility.Visible && b.IsEnabled);
 
     private void LayoutNavigation(bool overview, bool compact)
     {
         if (_navigationLayout == (overview, compact)) return;
         _navigationLayout = (overview, compact);
-        _overviewColumns = overview;
+        SetOverviewMode(overview);
         var groups = new[] { BasicsGroup, GameGroup, LauncherGroup };
         var labels = new[] { CategoryGroupBasics, CategoryGroupGame, CategoryGroupDeploy };
         for (int index = 0; index < groups.Length; ++index)
         {
-            CategoryList.ColumnDefinitions[index].Width = overview || index == 0
+            CategoryList.ColumnDefinitions[index].Width = index == 0
                 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-            Grid.SetRow(groups[index], overview ? 0 : index);
-            Grid.SetColumn(groups[index], overview ? index : 0);
-            groups[index].Spacing = overview ? 7 : 1;
-            labels[index].FontSize = overview ? 17 : 13;
-            labels[index].Margin = new Thickness(10, overview ? 0 : 12, 0, overview ? 8 : 4);
+            Grid.SetRow(groups[index], index);
+            labels[index].FontSize = 13;
+            labels[index].Margin = new Thickness(10, 12, 0, 4);
         }
         ApplyNavSearchFilter();
-        CategoryList.ColumnSpacing = overview ? 24 : 0;
-        CategoryList.Margin = compact ? new Thickness(0) : new Thickness(2, 0, 8, 2);
-        CategoryNavigation.Margin = overview ? new Thickness(30, 20, 24, 18)
+        CategoryList.Margin = compact || overview ? new Thickness(0) : new Thickness(2, 0, 8, 2);
+        CategoryNavigation.Margin = overview ? new Thickness(20, 0, 20, 14)
             : compact ? new Thickness(9, 0, 9, 8) : new Thickness(12, 0, 12, 8);
         SettingsHeadingBlock.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-        PaneHeading.FontSize = overview ? 38 : 25;
-        HeadingAccent.Width = overview ? 50 : 28;
+        Grid.SetColumn(SettingsHeadingBlock, overview ? 0 : 1);
+        Grid.SetColumnSpan(SettingsHeadingBlock, overview ? 2 : 1);
+        SettingsHeadingBlock.HorizontalAlignment = overview ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
+        PaneHeading.FontSize = overview ? 32 : 25;
         BackButton.Margin = compact ? new Thickness(0) : new Thickness(0, 0, 12, 0);
         for (int i = 0; i < _categories.Length; i++)
         {
             var button = _categories[i];
-            button.Height = overview ? 46 : compact ? 40 : 36;
-            LauncherFocusFrost.SetContentPadding(button, compact ? new Thickness(0) : new Thickness(11, 0, 11, 0));
-            button.FontSize = overview ? 16 : 14;
+            button.Height = overview ? double.NaN : compact ? 40 : 36;
+            LauncherFocusFrost.SetContentPadding(button, compact ? new Thickness(0)
+                : overview ? new Thickness(4, 6, 4, 6) : new Thickness(11, 0, 11, 0));
+            button.FontSize = 14;
             _categoryTexts[i].Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-            _categoryChevrons[i].Visibility = overview ? Visibility.Visible : Visibility.Collapsed;
-            if (_categoryIcons[i] is FontIcon icon) icon.FontSize = overview ? 18 : 15;
+            _categoryChevrons[i].Visibility = Visibility.Collapsed;
+            if (_categoryIcons[i] is FontIcon icon) icon.FontSize = 15;
         }
         // In the workshop the local navigation is a horizontal shelf. Giving
         // the whole width to the catalog also leaves room for install feedback.
@@ -1680,7 +1687,7 @@ public sealed partial class SettingsPane : UserControl
         CategoryHeader.Visibility = InWorkshop ? Visibility.Collapsed : Visibility.Visible;
         PaneSurface.VerticalAlignment = horizontal ? VerticalAlignment.Top : VerticalAlignment.Stretch;
         PaneSurface.Height = horizontal ? 64 : double.NaN;
-        HeadingAccent.Visibility = overview ? Visibility.Visible : Visibility.Collapsed;
+        HeadingAccent.Visibility = Visibility.Collapsed;
         if (horizontal)
         {
             LauncherGroup.Spacing = 8;
@@ -1712,9 +1719,10 @@ public sealed partial class SettingsPane : UserControl
         {
             _lastResponsiveLayout = (ActualWidth, ActualHeight, navigationOnly);
             double availableWidth = Math.Max(0, ActualWidth);
-            bool overview = navigationOnly && availableWidth >= 735;
+            bool overview = navigationOnly;
             bool compactNavigation = !navigationOnly && availableWidth < 695;
             LayoutNavigation(overview, compactNavigation);
+            if (overview) LayoutOverviewTiles();
             bool horizontal = InWorkshop && !compactNavigation;
             double navigationWidth = navigationOnly || horizontal ? availableWidth : compactNavigation ? 68 :
                 Math.Min(availableWidth, NavigationPaneWidth);
@@ -1728,7 +1736,7 @@ public sealed partial class SettingsPane : UserControl
             bool shortPane = ActualHeight is > 0 and < 445;
             // The shell tabs already provide top-level navigation. Preserve the
             // back action for narrow detail views and non-shell entry points.
-            bool showBack = !_openedFromShell || compactNavigation || SectionOf(_selectedIndex) == ShellPage.Launch;
+            bool showBack = !_openedFromShell || compactNavigation || (_selectedIndex >= 0 && !InWorkshop);
             bool moveFocus = !showBack && BackButton.FocusState != FocusState.Unfocused;
             BackButton.Visibility = showBack ? Visibility.Visible : Visibility.Collapsed;
             if (moveFocus) SectionFocusTarget.Focus(FocusState.Keyboard);
@@ -1736,7 +1744,7 @@ public sealed partial class SettingsPane : UserControl
             PaneHeader.MinHeight = shellHeader ? ShellPageHeader.RowHeight : 0;
             double headerLeft = showBack ? (overview ? 32 : 16) : ShellPageHeader.Left;
             double headerTop = shellHeader ? ShellPageHeader.Top(shortPane) : shortPane ? 8 : 11;
-            var headerMargin = overview ? new Thickness(headerLeft, shortPane ? 12 : 25, 18, 6)
+            var headerMargin = overview ? new Thickness(16, shortPane ? 8 : 20, 16, 12)
                 : new Thickness(headerLeft, headerTop, 14, shortPane ? 4 : 6);
             if (PaneHeader.Margin != headerMargin)
                 PaneHeader.Margin = headerMargin;
@@ -1830,7 +1838,7 @@ public sealed partial class SettingsPane : UserControl
         }
     }
 
-    private void OpenCategoryPage(int index, bool focusDetail = false)
+    private void OpenCategoryPage(int index, bool focusDetail = false, bool fromSearch = false)
     {
         if (!_isOpen || _isClosing || index < 0 || index >= _categories.Length)
             return;
@@ -1867,7 +1875,7 @@ public sealed partial class SettingsPane : UserControl
         // then run heavier page content refresh on the next dispatch tick.
         // The workshop already queues its inventory load. Consume the requested filter
         // before the protocol handler returns and a deep link selects an item.
-        if (switchingTab && !enteringWorkshop)
+        if (switchingTab && !enteringWorkshop && !fromSearch)
         {
             _pendingTabRefresh = () =>
             {
@@ -2554,10 +2562,10 @@ public sealed partial class SettingsPane : UserControl
         var accentBrush = (Brush)Resources["AccentStrongBrush"];
         for (var i = 0; i < _categories.Length; i++)
         {
-            bool selected = i == (_selectedIndex >= 0 ? _selectedIndex : _lastCategoryIndex);
+            bool selected = i == _selectedIndex;
             _categories[i].Background = _highContrast && selected
                 ? (Brush)Resources["SelectedCategoryBrush"]
-                : (Brush)Resources[_selectedIndex < 0 && !_highContrast ? "CategoryButtonBrush" : "TransparentBrush"];
+                : (Brush)Resources["TransparentBrush"];
             _focusFrost.SetPinnedHighlight(_categories[i], selected);
             var foreground = (Brush)Resources[selected ? "SelectedCategoryTextBrush" : "CategoryTextBrush"];
             _categories[i].Foreground = foreground;
@@ -2635,11 +2643,12 @@ public sealed partial class SettingsPane : UserControl
         {
             if (key == VirtualKey.Back && focused is TextBox)
                 return;
-            if (key == VirtualKey.Escape && ReferenceEquals(focused, NavSearchBox) &&
+            if (key == VirtualKey.Escape && (ReferenceEquals(focused, NavSearchBox) || IsWithin(focused as DependencyObject, SettingResults)) &&
                 !string.IsNullOrEmpty(NavSearchBox.Text))
             {
                 args.Handled = true;
                 NavSearchBox.Text = string.Empty;
+                FocusControl(NavSearchBox);
                 return;
             }
             args.Handled = true;
@@ -2651,41 +2660,9 @@ public sealed partial class SettingsPane : UserControl
             NavigateBackOrDismiss();
             return;
         }
-        if (ReferenceEquals(focused, NavSearchBox))
+        if (ReferenceEquals(focused, NavSearchBox) || IsWithin(focused as DependencyObject, SettingResults))
         {
-            if (key == VirtualKey.Tab)
-            {
-                args.Handled = true;
-                bool shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
-                    .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-                MoveTab(focused, null, shift);
-                return;
-            }
-            if (key == VirtualKey.Down)
-            {
-                int first = FirstVisibleCategoryIndex();
-                if (first >= 0)
-                {
-                    args.Handled = true;
-                    if (_selectedIndex < 0)
-                    {
-                        _lastCategoryIndex = first;
-                        UpdateSelectionVisuals();
-                    }
-                    FocusControl(_categories[first]);
-                }
-                return;
-            }
-            if (key == VirtualKey.Enter)
-            {
-                int first = FirstVisibleCategoryIndex();
-                if (first >= 0)
-                {
-                    args.Handled = true;
-                    OpenCategoryPage(first, focusDetail: true);
-                }
-                return;
-            }
+            HandleSettingSearchKey(focused, args);
             return;
         }
         var connectionField = ConnectionSettingsControl.FindField(focused);
@@ -2702,29 +2679,11 @@ public sealed partial class SettingsPane : UserControl
                 MoveTab(focused, null, shift);
                 return;
             }
-            if (key is VirtualKey.Up or VirtualKey.Down)
+            if (key is VirtualKey.Up or VirtualKey.Down ||
+                (category >= 0 && key is VirtualKey.Left or VirtualKey.Right))
             {
                 args.Handled = true;
-                var current = _categories[category >= 0 ? category : _lastCategoryIndex];
-                var items = NavigationButtons().Where(b => !_overviewColumns || b.Parent == current.Parent).ToArray();
-                if (items.Length == 0) return;
-                int next = Math.Clamp(Array.IndexOf(items, current) + (key == VirtualKey.Down ? 1 : -1), 0, items.Length - 1);
-                _lastCategoryIndex = Array.IndexOf(_categories, items[next]);
-                UpdateSelectionVisuals();
-                FocusControl(items[next]);
-                return;
-            }
-            if (_overviewColumns && category >= 0 && key is VirtualKey.Left or VirtualKey.Right)
-            {
-                args.Handled = true;
-                var columns = NavigationButtons().GroupBy(b => b.Parent).Select(g => g.ToArray()).ToArray();
-                int column = Array.FindIndex(columns, items => items.Contains(_categories[category]));
-                if (column < 0) return;
-                int row = Array.IndexOf(columns[column], _categories[category]);
-                var adjacent = columns[Math.Clamp(column + (key == VirtualKey.Right ? 1 : -1), 0, columns.Length - 1)];
-                _lastCategoryIndex = Array.IndexOf(_categories, adjacent[Math.Min(row, adjacent.Length - 1)]);
-                UpdateSelectionVisuals();
-                FocusControl(_categories[_lastCategoryIndex]);
+                MoveOverviewFocus(category, key);
                 return;
             }
             if (key == VirtualKey.Enter && category >= 0)
@@ -3026,7 +2985,8 @@ public sealed partial class SettingsPane : UserControl
         if (BackButton.Visibility == Visibility.Visible) stops.Add(BackButton);
         if (NavSearchHost.Visibility == Visibility.Visible && NavSearchBox.IsEnabled)
             stops.Add(NavSearchBox);
-        stops.AddRange(NavigationButtons());
+        if (SettingResults.Visibility == Visibility.Visible) stops.Add(SettingResults);
+        else if (CategoryScroll.Visibility == Visibility.Visible) stops.AddRange(NavigationButtons());
         stops.AddRange(GetSelectedPageFocusStops()
             .Where(control => control.Visibility == Visibility.Visible && control.IsEnabled));
         if (stops.Count == 0) return;

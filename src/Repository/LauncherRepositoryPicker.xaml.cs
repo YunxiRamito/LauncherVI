@@ -28,6 +28,23 @@ public sealed partial class LauncherRepositoryPicker : UserControl
 
     internal Button FocusTargetButton => PickerButton;
 
+    internal void SetCompactLayout(bool compact)
+    {
+        // Fit both lines inside the 32-DIP home button, including its 1-DIP border.
+        double icon = compact ? 20 : 24;
+        if (IconHost.Width == icon) return;
+        IconHost.Width = IconHost.Height = icon;
+        PickerContents.ColumnDefinitions[0].Width = new GridLength(icon);
+        PickerContents.ColumnSpacing = compact ? 7 : 10;
+        IconFallback.FontSize = compact ? 16 : 18;
+        TitleText.FontSize = compact ? 13 : 14;
+        TitleText.LineHeight = compact ? 16 : 18;
+        DetailText.FontSize = compact ? 11 : 12;
+        DetailText.LineHeight = compact ? 14 : 16;
+        double inset = compact ? 8 : 12;
+        LauncherFocusFrost.SetContentPadding(PickerButton, new Thickness(inset, 0, inset, 0));
+    }
+
     internal bool IsOpen => _panel is { Visibility: Visibility.Visible };
 
     /// <summary>外壳写入的系统“减少动画”设置，按钮按压反馈据此关闭。</summary>

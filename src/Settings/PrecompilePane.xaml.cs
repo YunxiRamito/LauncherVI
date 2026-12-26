@@ -152,6 +152,7 @@ public sealed partial class PrecompilePane : UserControl
             _ => "zh-CN",
         };
         ModeTitle.Text = _loc("precompileModeTitle");
+        OnLaunchToggle.Header = _loc("precompileOnLaunchLabel");
         ModeHint.Text = _loc("precompileModeHint");
         ModeLabel.Text = _loc("precompileModeLabel");
         JobsLabel.Text = _loc("precompileJobsLabel");

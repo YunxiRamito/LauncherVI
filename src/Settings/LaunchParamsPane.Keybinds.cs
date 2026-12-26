@@ -28,6 +28,11 @@ public sealed partial class LaunchParamsPane
         _mouseOptionsCard = null;
     }
 
+    private static IEnumerable<PortProfileOption> KeybindOptions(PortProfilePage page, PortKeybindSchema schema) =>
+        page.Sections.SelectMany(s => s.Options).Concat(schema.Settings)
+            .Where(o => !o.Kind.Equals("keybinds", StringComparison.OrdinalIgnoreCase))
+            .DistinctBy(o => o.Key, StringComparer.OrdinalIgnoreCase);
+
     private void RenderKeybindsPage(PortLaunchProfile profile, PortProfilePage page)
     {
         if (profile.KeybindSchema is not { } schema) return;
@@ -53,9 +58,7 @@ public sealed partial class LaunchParamsPane
         _bindingsCard = new Border { Style = (Style)Resources["PaneCardStyle"], Child = stack };
         SubPageContentHost.Children.Add(_bindingsCard);
 
-        var options = page.Sections.SelectMany(s => s.Options).Concat(schema.Settings)
-            .Where(o => !o.Kind.Equals("keybinds", StringComparison.OrdinalIgnoreCase))
-            .DistinctBy(o => o.Key, StringComparer.OrdinalIgnoreCase).ToList();
+        var options = KeybindOptions(page, schema).ToList();
         if (options.Count > 0)
         {
             var body = new StackPanel { Spacing = 10 };

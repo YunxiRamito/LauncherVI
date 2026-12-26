@@ -62,9 +62,6 @@ public sealed partial class MainWindow
         // ④ 焦点霜化层是按钮圆角的镜像，放在最后按按钮的最终值再对一遍。
         _mainFocusFrost.SyncAllCornerRadii();
 
-        if (rounded) ParamsButton.Height = 48;
-        else ParamsButton.ClearValue(FrameworkElement.HeightProperty);
-
         LauncherLog.Write("appearance", rounded
             ? $"窗口风格：Win11（圆角）· 同步 {_cornerRadiiSynced} 个圆角元素{CornerRadiusProbe()}"
             : $"窗口风格：Win10（全部直角）· 同步 {_cornerRadiiSynced} 个圆角元素{CornerRadiusProbe()}");

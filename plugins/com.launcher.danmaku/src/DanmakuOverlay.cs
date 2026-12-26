@@ -44,7 +44,6 @@ internal sealed class DanmakuOverlay : IDisposable
     private const double DockMarginBottom = 22;
     private const double CompactDockMarginRight = 14;
     private const double CompactDockMarginBottom = 14;
-    private const double ControlPanelWidth = 378;
     private const double ControlPanelHeight = 46 + 8 + 74; // 128 DIP
     private const double DockGap = 8;
     private const double BandGap = 8;
@@ -150,7 +149,7 @@ internal sealed class DanmakuOverlay : IDisposable
     private double _width;
     private double _height;
     private Rect _anchorRect;
-    private double _dockWidth = ControlPanelWidth;
+    private double _dockWidth;
     private double _dockHeight = 42;
     private readonly IWidgetOverlayLayout? _widget;
     private DanmakuDockLayout _layout;
@@ -3003,9 +3002,7 @@ internal sealed class DanmakuOverlay : IDisposable
         _inlineSend.Visibility = expandedVis;
         _sendButton.Visibility = expandedVis;
         _quoteBar.Visibility = expanded && _replyTarget is not null ? Visibility.Visible : Visibility.Collapsed;
-        _toggleButton.Width = _toggleButton.Height = _toggleButton.MinWidth = _toggleButton.MinHeight = 40;
         _toggleButton.Padding = new Thickness(0);
-        _toggleButton.FontSize = 16;
         string label = Text("pluginsDanmakuBubble", "弹");
         _toggleButton.Content = expanded ? _collapseIcon : label.Length == 1 ? label :
             new FontIcon { FontFamily = _theme.IconFont, Glyph = "\uE8F2", FontSize = 16 };
@@ -3457,13 +3454,6 @@ internal sealed class DanmakuOverlay : IDisposable
         double panelTop = hasAnchor
             ? Math.Max(EdgePadding, _anchorRect.Top)
             : Math.Max(EdgePadding, _height - marginBottom - ControlPanelHeight);
-        double alignedWidth = hasAnchor
-            ? (_width > 0
-                ? Math.Clamp(_anchorRect.Width, 200, Math.Max(200, panelRight - EdgePadding))
-                : _anchorRect.Width)
-            : (_width > 0
-                ? Math.Clamp(ControlPanelWidth, 240, Math.Max(240, _width - marginRight - EdgePadding))
-                : ControlPanelWidth);
 
         var slot = _widget?.WidgetBounds ?? default;
         if (slot.Width <= 0 || slot.Height <= 0 || slot.Right >= panelRight)
@@ -3471,7 +3461,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
         bool open = _dock.Visibility == Visibility.Visible;
         double minimum = _adminShell.Visibility == Visibility.Visible ? 260 : 228;
-        _dockWidth = DanmakuDockLayout.EditorWidth(slot, panelRight, alignedWidth, minimum);
+        _dockWidth = DanmakuDockLayout.EditorWidth(slot, panelRight, _width, minimum);
         _dock.Width = _dock.MaxWidth = _dockWidth;
         string placeholder = _dockWidth < 315 && _shownPlaceholder == _defaultPlaceholder
             ? _defaultPlaceholder.Split('（', '(')[0].TrimEnd() : _shownPlaceholder;
@@ -3482,7 +3472,12 @@ internal sealed class DanmakuOverlay : IDisposable
             _dockHeight = Math.Max(42, Math.Ceiling(_dock.DesiredSize.Height));
         }
 
-        _layout = DanmakuDockLayout.BesideAccount(slot, panelRight, new Size(_dockWidth, _dockHeight), DockGap);
+        double toggleSize = DanmakuDockLayout.ToggleSize(_width, _height);
+        _toggleButton.Width = _toggleButton.Height = _toggleButton.MinWidth = _toggleButton.MinHeight = toggleSize;
+        _toggleButton.FontSize = 14 + (toggleSize - 32) / 4;
+        if (_toggleButton.Content is FontIcon icon)
+            icon.FontSize = _toggleButton.FontSize;
+        _layout = DanmakuDockLayout.BesideAccount(slot, panelRight, new Size(_dockWidth, _dockHeight), DockGap, toggleSize);
         Canvas.SetLeft(_toggleButton, _layout.Button.Left);
         Canvas.SetTop(_toggleButton, _layout.Button.Top);
         Canvas.SetLeft(_dock, _layout.Editor.Left);
@@ -3709,7 +3704,7 @@ internal sealed class DanmakuOverlay : IDisposable
     private void SizeHistory()
     {
         if (_historyScroll is null) return;
-        Size size = DanmakuDockLayout.HistorySize(_width, Canvas.GetTop(_feedAnchor));
+        Size size = DanmakuDockLayout.HistorySize(_dockWidth, _height, Canvas.GetTop(_feedAnchor));
         _historyScroll.Width = size.Width;
         _historyScroll.MaxHeight = size.Height;
     }
@@ -3780,7 +3775,9 @@ internal sealed class DanmakuOverlay : IDisposable
             {
                 Setters =
                 {
-                    new Setter { Property = Control.PaddingProperty, Value = new Thickness(6) },
+                    new Setter { Property = Control.PaddingProperty, Value = new Thickness(DanmakuDockLayout.HistoryInset) },
+                    new Setter { Property = Control.BorderThicknessProperty, Value = new Thickness(1) },
+                    new Setter { Property = FrameworkElement.MaxWidthProperty, Value = DanmakuDockLayout.MaxEditorWidth },
                     new Setter { Property = Control.BackgroundProperty, Value = _historySurface },
                     new Setter { Property = Control.BorderBrushProperty, Value = _historyEdge },
                     new Setter { Property = Control.CornerRadiusProperty, Value = _theme.ControlRadius() },
@@ -4088,7 +4085,7 @@ internal sealed class DanmakuOverlay : IDisposable
             Origin = Origin(),
             Language = _context.Language,
             HeadFontOverride = Math.Round(0.80 * fontSize, 1),
-            HistoryWidth = Math.Max(1, (_historyScroll?.Width ?? 316) - 8),
+            HistoryWidth = Math.Max(1, _dockWidth - DanmakuDockLayout.HistoryFrame - 8),
             Note = note => _context.Log.Info(note),
         };
     }

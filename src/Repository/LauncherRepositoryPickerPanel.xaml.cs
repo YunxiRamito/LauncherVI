@@ -2406,11 +2406,14 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             : (Parent as FrameworkElement)?.ActualWidth is > 0 and double parentWidth
                 ? parentWidth
                 : XamlRoot?.Size.Width ?? 0;
-        double targetWidth = Math.Max(_anchorWidth > 0 ? _anchorWidth : MinPreferredSheetWidth, MinPreferredSheetWidth);
+        // On a narrow home dock the list needs more room than its trigger. Grow
+        // toward the center of the window, keeping the left edges aligned.
+        double targetWidth = Math.Max(_anchorWidth, MinPreferredSheetWidth);
+        double right = Math.Max(12, _anchorRightMargin - (targetWidth - _anchorWidth));
         if (width > 0)
-            targetWidth = Math.Min(targetWidth, Math.Max(220, width - _anchorRightMargin - 12));
+            targetWidth = Math.Min(targetWidth, Math.Max(0, width - right - 12));
         Sheet.Width = targetWidth;
-        Sheet.Margin = new Thickness(0, 4, _anchorRightMargin, bottomGap);
+        Sheet.Margin = new Thickness(0, 4, right, bottomGap);
 
         if (Visibility == Visibility.Visible && !_closing)
             ScheduleSheetHeightSync(animate: false);

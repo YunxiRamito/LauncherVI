@@ -16,6 +16,7 @@ public sealed partial class MainWindow
     private readonly Guid _greetingTrafficPageId = Guid.NewGuid();
     private bool _greetingProfileHasIdentity;
     private bool _greetingPresenceInFlight;
+    private (int? Online, bool Loading) _lastGreetingPresence;
     private Storyboard? _greetingProfileTransition;
 
     private void AvatarSampling_Loaded(object sender, RoutedEventArgs args)
@@ -53,6 +54,8 @@ public sealed partial class MainWindow
             return;
 
         _greetingProfileHasIdentity = hasIdentity;
+        if (GreetingProfileRow.IsLoaded && !OnLaunchPage)
+            UpdateLayoutWidth(ScaledContent.Width);
         if (_reduceMotion || !GreetingProfileRow.IsLoaded)
             return;
 
@@ -207,6 +210,7 @@ public sealed partial class MainWindow
 
     private void ShowGreetingPresence(int? online, bool loading = false)
     {
+        _lastGreetingPresence = (online, loading);
         string? formatted = online?.ToString("N0", CultureInfo.CurrentCulture);
         var label = formatted is null ? "—" : string.Format(CultureInfo.CurrentCulture, _text.Get("greetingOnlineCount"), formatted);
         var description = formatted is null ? _text.Get(loading ? "greetingOnlineLoading" : "greetingOnlineUnavailable")

@@ -166,6 +166,12 @@ DeferFocus(SearchToggle, FocusState.Programmatic);   // LauncherRepositoryPicker
 四条语言表都要加：`launcher-strings.json` 的 `zh-CN` / `en` / `ja` / `zh-Hant`，
 键名风格跟随现有前缀（`settingsXxx` / `appearanceXxx` / `repositoryXxx` / `consoleXxx`）。
 
+**设置项搜索**
+
+- 增删设置时同步检查搜索入口和定位。常规 XAML 用同名前缀的 `FooLabel`、`FooTitle` 或 `FooHeading` 和 `FooToggle` 等控件，说明用 `FooHint` 或 `FooDescription`。不规则命名可以通过 `AutomationProperties.SetLabeledBy` 关联。搜索直接复用本地化后的标签和固定选项。
+- 新页面在 `SettingsPane.Search.cs` 的 `BuildSettingIndex` 接入内容根。动态行和折叠分组复用页面定义及稳定键，参考 `IndexNotificationSettings` 和 `IndexLaunchSettings`。移除项目时一起删除专用映射。索引不采集用户填写的值、路径、密钥或通知正文。
+- `dotnet run --project tests/settings-search/SettingsSearchChecks.csproj` 可在后台检查四语检索、动态增删和控件标签覆盖。
+
 **端口专项启动配置档（`launch-profiles.json` — 云端热同步 + 本地兜底）**：
 - 内置 6 套数据驱动配置档（`vodka`、`larp-d`、`revictory`、`mandy`、`vida`、`larp-upstream`），编译时以逻辑名 `LauncherVI.PortProfiles` 内嵌自 `Resources/compiled/launch-profiles.json.gz`，同时在线托管于 **`https://api.ramirinko.top/launch-profiles.json`**（R2 桶 `launcher-assets` 对象 `launch-profiles.json`）；
 - **云端热更新**：每次启动游戏前（与 `repos` 目录并发 `If-None-Match` 条件请求，4 秒超时）、打开启动参数页/右栏浮层（30 秒节流后台检查）或点击「刷新配置」按钮时自动对比云端 JSON；有更新时原子写入本地缓存 `<DataDir>\launch-profiles-cache.json` + `.meta.json` 并热刷新界面，304 零开销复用，404/断网沿用本地缓存或内嵌基线；日后增删端口页面、页面标题、分区、选项与控件类型**只需更新云端 `launch-profiles.json` 上传 R2，无需重新打包发版启动器**；

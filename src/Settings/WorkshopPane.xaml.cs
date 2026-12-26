@@ -1140,7 +1140,13 @@ public sealed partial class WorkshopPane : UserControl
 
     private void ArrangeTiles(double width, bool force = false)
     {
-        int columns = width >= 884 ? 3 : width >= 464 ? 2 : 1;
+        // Measure the usable grid, after the pane gutters and scrollbar. Keep the
+        // compact breakpoints, then reserve 256 DIPs per tile including its actions.
+        const double wideTileWidth = 256;
+        double gap = ItemsHost.ColumnSpacing;
+        int columns = width >= 5 * wideTileWidth + 4 * gap ? 5
+            : width >= 4 * wideTileWidth + 3 * gap ? 4
+            : width >= 884 ? 3 : width >= 464 ? 2 : 1;
         if (!force && ItemsHost.ColumnDefinitions.Count == columns) return;
         ItemsHost.ColumnDefinitions.Clear();
         ItemsHost.RowDefinitions.Clear();
@@ -1178,9 +1184,10 @@ public sealed partial class WorkshopPane : UserControl
         layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
         Grid.SetRow(root, 1);
         layout.Children.Add(root);
+        string title = item.LocalizedTitle(_language);
         root.Children.Add(new TextBlock
         {
-            Text = item.LocalizedTitle(_language), MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis,
+            Text = title, MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis,
             FontSize = 14,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = _textBrush,
@@ -1281,11 +1288,11 @@ public sealed partial class WorkshopPane : UserControl
         AttachPreview(root, layout, item);
         details.Insert(0, string.Join(" · ", metaParts));
         if (desc.Length > 0) details.Insert(0, desc);
-        if (details.Count > 0)
-            ToolTipService.SetToolTip(root, new TextBlock
-            {
-                MaxWidth = 410, TextWrapping = TextWrapping.Wrap, Text = string.Join(Environment.NewLine, details)
-            });
+        details.Insert(0, title);
+        ToolTipService.SetToolTip(root, new TextBlock
+        {
+            MaxWidth = 410, TextWrapping = TextWrapping.Wrap, Text = string.Join(Environment.NewLine, details)
+        });
 
         // Active progress or row message
         if (rowState is not null && rowState.Busy)
@@ -1510,7 +1517,7 @@ public sealed partial class WorkshopPane : UserControl
         tags.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         tags.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         if (!busy && isMod && compatible && item.TryPackage(out _))
-            tags.Children.Add(selection.Add(item, item.LocalizedTitle(_language), $"WorkshopSelect_{item.Id}"));
+            tags.Children.Add(selection.Add(item, title, $"WorkshopSelect_{item.Id}"));
         var status = modSummary is { InstalledRepoCount: > 0 }
             ? T("workshopModRepoInstalled", "已安装") : KindLabel(item.Kind);
         if (item.EffectiveDependencies.Count > 0 && modSummary is not { InstalledRepoCount: > 0 })

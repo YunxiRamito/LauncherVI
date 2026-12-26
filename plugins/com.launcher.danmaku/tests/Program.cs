@@ -160,19 +160,26 @@ if (args is [] or ["--rank-styles"])
 
 // Test actual layout math without creating a XAML window or requesting a live connection.
 {
+    Assert(DanmakuDockLayout.ToggleSize(626, 304) == 32 &&
+        DanmakuDockLayout.ToggleSize(1024, 528) == 38 &&
+        DanmakuDockLayout.ToggleSize(1440, 762) == 44 &&
+        DanmakuDockLayout.ToggleSize(2560, 1392) == 44, "toggle follows the viewport within desktop limits");
     foreach (double viewport in new[] { 320d, 640d, 842d, 1280d, 1920d })
     {
         double right = viewport - 24;
+        double toggleSize = DanmakuDockLayout.ToggleSize(viewport, viewport * .5625 - 48);
         foreach (double gap in new[] { 52d, 115d, 265d, 440d })
         foreach (double height in new[] { 42d, 76d })
         {
             double accountLeft = right - 116;
             var slot = new Rect(Math.Max(8, accountLeft - gap), 247, Math.Min(accountLeft - 8, gap), 103);
-            double width = DanmakuDockLayout.EditorWidth(slot, right, 384, 228);
-            var dock = DanmakuDockLayout.BesideAccount(slot, right, new Size(width, height), 8);
-            var compact = DanmakuDockLayout.BesideAccount(slot, right, new Size(228, 42), 8);
+            double width = DanmakuDockLayout.EditorWidth(slot, right, viewport, 228);
+            var dock = DanmakuDockLayout.BesideAccount(slot, right, new Size(width, height), 8, toggleSize);
+            var compact = DanmakuDockLayout.BesideAccount(slot, right, new Size(228, 42), 8, toggleSize);
             Assert(dock.Button == compact.Button && dock.Button.Right == accountLeft - 5 &&
-                dock.Button.Top + 20 == slot.Bottom, "toggle and collapse share a fixed target");
+                dock.Button.Left >= slot.Left && dock.Button.Top + toggleSize / 2 == slot.Bottom &&
+                dock.Button.Width == toggleSize && dock.Button.Height == toggleSize,
+                "toggle and collapse share a centred target clear of launch controls");
             Assert(dock.Editor.Bottom <= dock.Button.Top - 8 && dock.Editor.Right == right &&
                 dock.Editor.Left >= 8, "editor opens upwards within the window");
             Assert(dock.Editor.Left >= slot.Left || dock.Editor.Bottom <= slot.Top - 8,
@@ -188,12 +195,27 @@ if (args is [] or ["--rank-styles"])
             }
         }
         Assert(DanmakuDockLayout.AccountFeed(right, 72, 90, 8, 8, false).Height == 0, "no negative card space");
-        foreach (double room in new[] { 140d, 208d, 580d })
+        foreach (double room in new[] { 48d, 140d, 208d, 580d })
         {
-            var size = DanmakuDockLayout.HistorySize(viewport, room);
-            Assert(size.Width + 40 <= viewport && size.Width <= 316 && size.Height + 58 <= room &&
-                size.Height <= 216, "history respects available space");
+            var wideSlot = new Rect(8, 150, right - 124, 100);
+            double editor = DanmakuDockLayout.EditorWidth(wideSlot, right, viewport, 260);
+            var size = DanmakuDockLayout.HistorySize(editor, viewport * .5625, room);
+            Assert(size.Width + DanmakuDockLayout.HistoryFrame == editor &&
+                size.Height >= 0 && size.Height <= Math.Max(0, room - 58) &&
+                size.Height <= 400, "history matches the editor and respects available space");
         }
+    }
+    double previousWidth = 0, previousHeight = 0;
+    foreach (double viewport in new[] { 626d, 842d, 1280d, 1500d, 1920d })
+    {
+        double right = viewport - 24;
+        double editor = DanmakuDockLayout.EditorWidth(new Rect(332, 200, right - 448, 85), right, viewport, 228);
+        var size = DanmakuDockLayout.HistorySize(editor, viewport * .5625 - 48, viewport * .5625 - 172);
+        Assert((editor > previousWidth || editor == previousWidth && editor == DanmakuDockLayout.MaxEditorWidth) &&
+            editor <= DanmakuDockLayout.MaxEditorWidth && size.Height >= previousHeight,
+            "editor and history grow together until capped");
+        previousWidth = editor;
+        previousHeight = size.Height;
     }
 }
 if (args is ["--dock-layout"])

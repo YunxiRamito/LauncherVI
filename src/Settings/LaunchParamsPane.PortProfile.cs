@@ -177,16 +177,20 @@ public sealed partial class LaunchParamsPane
         AutomationProperties.SetName(ProfileExtrasToggleButton, ProfileExtrasToggleTitle.Text);
     }
 
-    private PortLaunchProfile? ResolveCurrentProfile()
+    private PortLaunchProfile? ResolveCurrentProfile(bool forSearch = false)
     {
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
         if (string.IsNullOrWhiteSpace(repo) || repo == LauncherLocalRepository.Id)
             return null;
 
-        var installed = LauncherRuntime.InstalledFor(repo);
-        _optionCatalog = LauncherRuntime.RepositoryCatalog ?? _optionCatalog;
-        var record = _optionCatalog?.Find(repo);
+        if (forSearch && _activeProfile is not null && _activeRepo == repo && _renderedVersion == settings.Ui.SelectedVersion)
+            return _activeProfile;
+
+        var installed = settings.FindInstalled(repo);
+        var catalog = LauncherRuntime.RepositoryCatalog ?? _optionCatalog;
+        if (!forSearch) _optionCatalog = catalog;
+        var record = catalog?.Find(repo);
         string versionName = settings.Ui.SelectedVersion;
         if (versionName.Length == 0)
             versionName = installed?.Version ?? string.Empty;
@@ -194,7 +198,9 @@ public sealed partial class LaunchParamsPane
             ? record?.Versions.FirstOrDefault(item => string.Equals(item.Name, versionName, StringComparison.OrdinalIgnoreCase))
             : record?.Versions.FirstOrDefault();
 
-        return LauncherPortProfiles.ResolveForRepo(repo, version, record, installed?.PortDir);
+        return forSearch
+            ? LauncherPortProfiles.ResolveForRepo(repo, LauncherPortProfiles.ProfilesForSearch, version, record)
+            : LauncherPortProfiles.ResolveForRepo(repo, version, record, installed?.PortDir);
     }
 
     private void RefreshPortProfileMode(PortLaunchProfile? profile, string repo)
@@ -360,7 +366,7 @@ public sealed partial class LaunchParamsPane
         Scroller.ChangeView(null, 0, null, true);
     }
 
-    private void SelectProfilePage(string pageId)
+    private void SelectProfilePage(string pageId, bool scrollToTop = true)
     {
         if (_activeProfile is null || !_activeProfile.Pages.Any(page =>
             string.Equals(page.Id, pageId, StringComparison.OrdinalIgnoreCase))) return;
@@ -371,7 +377,7 @@ public sealed partial class LaunchParamsPane
         UpdateSubPageNavVisuals();
         RenderActiveSubPage();
         UpdatePortProfileResponsiveLayout();
-        Scroller.ChangeView(null, 0, null, disableAnimation: !_profileMotion);
+        if (scrollToTop) Scroller.ChangeView(null, 0, null, disableAnimation: !_profileMotion);
     }
 
     private void UpdateSubPageNavVisuals()

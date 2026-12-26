@@ -200,7 +200,22 @@ public sealed partial class GameDirectoryPane : UserControl
 
     private void Manage_Click(object sender, RoutedEventArgs args)
     {
-        var panel = Sections().First(section => ReferenceEquals(section.Button, sender)).Panel;
+        ToggleSection(Sections().First(section => ReferenceEquals(section.Button, sender)).Panel);
+    }
+
+    internal void RevealSetting(FrameworkElement target)
+    {
+        foreach (var section in Sections())
+            for (DependencyObject? node = target; node is not null; node = VisualTreeHelper.GetParent(node))
+                if (node == section.Panel && section.Panel.Visibility == Visibility.Collapsed)
+                {
+                    ToggleSection(section.Panel);
+                    return;
+                }
+    }
+
+    private void ToggleSection(StackPanel panel)
+    {
         if (!_animatingDetails.Add(panel)) return;
         bool show = panel.Visibility == Visibility.Collapsed;
         if (show)

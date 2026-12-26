@@ -5,17 +5,26 @@ namespace LauncherV.Danmaku;
 /// <summary>The toggle stays beside the account. Only the editor above it expands.</summary>
 internal readonly record struct DanmakuDockLayout(Rect Button, Rect Editor)
 {
-    internal static double EditorWidth(Rect slot, double right, double preferred, double minimum)
+    internal const double MaxEditorWidth = 560;
+    internal const double HistoryInset = 6;
+    internal const double HistoryFrame = 2 * (HistoryInset + 1);
+
+    internal static double EditorWidth(Rect slot, double right, double viewportWidth, double minimum)
     {
+        // Keep the commands at their native size. Only the text field stretches.
+        double preferred = Math.Clamp(Math.Round(60 + .34 * viewportWidth), minimum, MaxEditorWidth);
         double available = right - slot.Left;
         double width = available >= minimum ? Math.Min(available, preferred) : preferred;
-        return Math.Min(Math.Max(0, right - 8), Math.Min(336, width));
+        return Math.Min(Math.Max(0, right - 8), width);
     }
 
-    internal static DanmakuDockLayout BesideAccount(Rect slot, double right, Size editor, double gap)
+    internal static double ToggleSize(double width, double height) =>
+        Math.Clamp(Math.Round(22 + width / 125 + height / 70), 32, 44);
+
+    internal static DanmakuDockLayout BesideAccount(Rect slot, double right, Size editor, double gap, double toggleSize)
     {
         // slot.Right is just left of the account, slot.Bottom is its vertical centre.
-        Rect button = new(slot.Right - 45, slot.Bottom - 20, 40, 40);
+        Rect button = new(slot.Right - 5 - toggleSize, slot.Bottom - toggleSize / 2, toggleSize, toggleSize);
         double left = right - editor.Width;
         double bottom = Math.Min(button.Top, slot.Bottom - 30);
         if (left < slot.Left - .5) bottom = Math.Min(bottom, slot.Top);
@@ -30,9 +39,11 @@ internal readonly record struct DanmakuDockLayout(Rect Button, Rect Editor)
         return new Rect(right - width, Math.Min(top, bottom), width, Math.Max(0, bottom - top));
     }
 
-    internal static Size HistorySize(double viewportWidth, double space)
+    internal static Size HistorySize(double editorWidth, double viewportHeight, double space)
     {
-        // Allow for the native flyout border, vertical padding, header and gap.
-        return new Size(Math.Clamp(viewportWidth - 40, 1, 316), Math.Clamp(space - 58, 60, 216));
+        // Both outer edges track the editor. Leave room above for the heading,
+        // its retry command, the native flyout border and the gap to the dock.
+        double height = Math.Min(Math.Round(viewportHeight * .48), 400);
+        return new Size(Math.Max(0, editorWidth - HistoryFrame), Math.Clamp(space - 58, 0, height));
     }
 }

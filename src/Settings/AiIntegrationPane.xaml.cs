@@ -123,6 +123,17 @@ public sealed partial class AiIntegrationPane : UserControl
         }
     }
 
+    internal FrameworkElement SearchTarget(FrameworkElement field)
+    {
+        // Explain the prerequisite without changing AI mode or saving any credentials.
+        for (var node = field; node is not null; node = node.Parent as FrameworkElement)
+        {
+            if (node == CustomPanel && node.Visibility == Visibility.Collapsed) return CustomModeRadio;
+            if (node == OfficialPanel && node.Visibility == Visibility.Collapsed) return OfficialModeRadio;
+        }
+        return field;
+    }
+
     internal void ApplyLocalization(LauncherText text)
     {
         _text = text.Get;

@@ -74,7 +74,7 @@
                 </ContentPresenter>
             </ControlTemplate>
         </Button.Template>
-        <Grid ColumnSpacing="10">
+        <Grid x:Name="PickerContents" ColumnSpacing="10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="24" />
                 <ColumnDefinition Width="*" />
@@ -97,7 +97,7 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="TitleText" FontSize="14" FontWeight="SemiBold"
+                    <TextBlock x:Name="TitleText" FontSize="14" FontWeight="SemiBold" LineHeight="18" LineStackingStrategy="BlockLineHeight"
                                Foreground="{StaticResource PickerTextBrush}"
                                TextTrimming="CharacterEllipsis" MaxLines="1"
                                AutomationProperties.AutomationId="RepositoryPickerTitle" />
@@ -109,7 +109,7 @@
                                    Foreground="{StaticResource PickerUpdateBrush}" />
                     </Border>
                 </Grid>
-                <TextBlock x:Name="DetailText" FontSize="12" Foreground="{StaticResource PickerMutedBrush}"
+                <TextBlock x:Name="DetailText" FontSize="12" LineHeight="16" LineStackingStrategy="BlockLineHeight" Foreground="{StaticResource PickerMutedBrush}"
                            AutomationProperties.AutomationId="RepositoryPickerDetail"
                            TextTrimming="CharacterEllipsis" MaxLines="1" Visibility="Collapsed" />
             </StackPanel>

@@ -362,6 +362,9 @@ public sealed partial class MainWindow : Window
         // 标题栏的加载动画自带一份语言标记，不走 LauncherText.Get。
         ThemePlayback.CaptionLanguage = _text.Language;
         InitializeLabels();
+        // Reuse the presence sample when localized account text changes width.
+        UpdateGreetingProfile(_account is null ? null : NicknameText.Text, _account?.Uid);
+        ShowGreetingPresence(_lastGreetingPresence.Online, _lastGreetingPresence.Loading);
         ApplyConfiguration(_configuration);
         // 设置面板（含本次点开的那一页）、左侧快捷栏与各子页的文案都在这里面重设。
         ApplyAppearance();
@@ -542,6 +545,47 @@ public sealed partial class MainWindow : Window
         QueueSyncOverlayGeometry();
     }
 
+    // The dock follows the canvas. The title bar keeps a fixed window inset.
+    private static double HomeGutter(double width) => Math.Round(Math.Clamp(width * .055 - 18, 12, 72));
+
+    private void ArrangeHomeDock(double width, double height, double space, double uiScale)
+    {
+        // The plugin lives outside the scaled viewport. Reserve its slot in addition
+        // to the account, before allocating the remaining width to the launch controls.
+        bool danmaku = _overlayMounts.Any(mount => mount.Plugin.IsDanmakuWidget);
+        double between = danmaku ? Math.Max(56 / uiScale, BottomDock.ColumnSpacing) : BottomDock.ColumnSpacing;
+        // The avatar grows with both dimensions of the home canvas. Unlike the
+        // native overlay it already participates in the user's UI scale.
+        double avatar = Math.Clamp(Math.Round(24 + width / 125 + height / 70), 34, 46);
+        double progress = (avatar - 34) / 12;
+        GreetingAvatar.Width = GreetingAvatar.Height = avatar;
+        GreetingAvatarButton.MinHeight = avatar + 10;
+        ProfileContents.ColumnSpacing = 7 + Math.Round(3 * progress);
+        ProfileWords.Spacing = 1 + Math.Round(2 * progress);
+        NicknameText.FontSize = GreetingSignedOutText.FontSize = 14 + 2 * progress;
+        GreetingUidText.FontSize = GreetingPresenceText.FontSize = 11.5 + progress;
+        GreetingPresenceDot.Width = GreetingPresenceDot.Height = 6 + Math.Round(2 * progress);
+        double status = OnlineStatusButton.Visibility == Visibility.Visible
+            ? OnlineStatusButton.Width + OnlineStatusButton.Margin.Left : 0;
+        double budget = Math.Max(0, space - between);
+        bool small = width < 820 || height < 420;
+        bool showAi = AiAssistantButton.Visibility == Visibility.Visible;
+        double minPanel = showAi ? 246 : 208;
+        double desiredProfile = _greetingProfileHasIdentity ? 216 : 156;
+        double profile = Math.Clamp(budget - minPanel, avatar + 27 + status, desiredProfile + status);
+        // Keep two fixed control sizes. A wide monitor should not enlarge the
+        // launch command, and an optional AI button needs its own column.
+        double preferred = (small ? 248 : 304) + (showAi ? 48 : 0);
+        double panel = Math.Min(preferred, Math.Max(0, budget - profile));
+        ControlPanel.Width = ControlPanel.MaxWidth = Math.Floor(panel);
+        HomeProfile.MaxWidth = Math.Min(308 + 52 * progress, budget - ControlPanel.Width);
+        GreetingProfileRow.MaxWidth = HomeProfile.MaxWidth;
+        ProfileWords.Visibility = HomeProfile.MaxWidth - status >= avatar + 94 ? Visibility.Visible : Visibility.Collapsed;
+        ControlPanel.RowDefinitions[1].Height = new GridLength(small ? 38 : 42);
+        ControlPanel.RowDefinitions[2].Height = new GridLength(small ? 48 : 52);
+        BottomDock.RowSpacing = small ? 5 : 9;
+    }
+
     private void UpdateLayoutWidth(double width)
     {
         if (width <= 0 || _closed) return;
@@ -552,7 +596,8 @@ public sealed partial class MainWindow : Window
         bool compact = available < 700;
         bool narrow = available < 820;
         bool slim = OnLaunchPage && (narrow || height < 480);
-        double gutter = compact ? 13 : narrow ? 22 : Math.Clamp(available * .041, 32, 78);
+        double gutter = OnLaunchPage ? (compact ? 13 : narrow ? 22 : Math.Clamp(available * .041, 32, 78))
+            : HomeGutter(available);
         double shelf = OnLaunchPage ? Math.Clamp(available * .25, 125, 275) : 0;
         double gap = OnLaunchPage ? Math.Clamp(available * .036, 12, 58) : 0;
         double space = Math.Max(0, available - shelf - gap - gutter * 2);
@@ -569,29 +614,35 @@ public sealed partial class MainWindow : Window
         if (OnLaunchPage)
             ShelfTitle.Text = _text.Language == "en" && shelf < 195 ? "Repos" : _text.Get("shellProjects");
         ShelfScroll.Padding = new Thickness(0, 1, slim ? 3 : 9, 3);
-        BottomDock.RowSpacing = _shortHomeStack ? 4 : OnLaunchPage ? 18 : 12;
         BottomDock.ColumnSpacing = compact ? 6 : 14;
-        BottomDock.Margin = new Thickness(gutter + shelf + gap + railGutter, 0, gutter,
-            _shortHomeStack ? 7 : height < 550 ? 20 : Math.Clamp(height * .066, 26, 74));
+        double bottom = OnLaunchPage ? (_shortHomeStack ? 7 : height < 550 ? 20 : Math.Clamp(height * .066, 26, 74))
+            : Math.Round(Math.Clamp(height * .085 - 14, 8, 74));
+        BottomDock.Margin = new Thickness(gutter + shelf + gap + railGutter, 0, gutter, bottom);
         HomeMenu.Margin = new Thickness(0, 0, 0, _shortHomeStack ? 0 : 7);
         DashboardCardsHost.Margin = new Thickness(gutter + railGutter, compact ? 12 : 21, 0, 0);
         DashboardCardsHost.Width = compact ? 264 : 300;
         PluginSurfaceHost.Margin = new Thickness(railGutter, 0, 0, 0);
-        double profileRoom = OnLaunchPage ? 0 : available < 550 ? 65 : available < 725 ? 158 : 248;
-        double dockRoom = !OnLaunchPage &&
-            _overlayMounts.Any(mount => mount.Plugin.IsDanmakuWidget) ? 56 / uiScale : 0;
-        double between = Math.Max(BottomDock.ColumnSpacing, dockRoom);
-        double reserved = dockRoom > 0 ? Math.Max(profileRoom + BottomDock.ColumnSpacing, 66 + between)
-            : profileRoom + BottomDock.ColumnSpacing;
-        ControlPanel.MaxWidth = Math.Clamp(space - reserved,
-            Math.Min(252, space), OnLaunchPage ? 425 : 386);
-        ControlPanel.Width = ControlPanel.MaxWidth;
-        HomeProfile.MaxWidth = Math.Max(0, space - ControlPanel.Width - between);
-        SelectedFps.Width = Math.Min(242, HomeProfile.MaxWidth);
-        ProfileWords.Visibility = HomeProfile.MaxWidth >= 160 ? Visibility.Visible : Visibility.Collapsed;
-        GreetingProfileRow.MaxWidth = Math.Min(360, HomeProfile.MaxWidth);
-        ControlPanel.RowDefinitions[1].Height = new GridLength(_shortHomeStack ? 48 : 56);
-        ControlPanel.RowDefinitions[2].Height = new GridLength(_shortHomeStack ? 60 : 69);
+        if (OnLaunchPage)
+        {
+            BottomDock.RowSpacing = _shortHomeStack ? 4 : 18;
+            ControlPanel.Width = ControlPanel.MaxWidth = Math.Clamp(space - BottomDock.ColumnSpacing,
+                Math.Min(252, space), 425);
+            SelectedFps.Width = Math.Clamp(space - ControlPanel.Width - BottomDock.ColumnSpacing, 0, 242);
+            ControlPanel.RowDefinitions[1].Height = new GridLength(_shortHomeStack ? 48 : 56);
+            ControlPanel.RowDefinitions[2].Height = new GridLength(_shortHomeStack ? 60 : 69);
+        }
+        else
+        {
+            ArrangeHomeDock(available, height, space, uiScale);
+        }
+        bool compactDock = !OnLaunchPage && (available < 820 || height < 420);
+        ControlPanel.ColumnSpacing = OnLaunchPage ? 8 : 6;
+        double parameterSize = OnLaunchPage ? 48 : compactDock ? 40 : 44;
+        ControlPanel.ColumnDefinitions[2].Width = new GridLength(parameterSize);
+        ParamsButton.Height = parameterSize;
+        ParamsGlyph.FontSize = OnLaunchPage ? 21 : compactDock ? 17 : 18;
+        RepositoryPicker.Margin = new Thickness(0, 0, 0, OnLaunchPage ? 8 : 6);
+        RepositoryPicker.SetCompactLayout(compactDock);
         FitHomeIdentity(space, height, compact);
         int slots = space >= 514 ? 3 : space >= 333 ? 2 : 1;
         if (slots != _buildSlots || _shelfDirty)

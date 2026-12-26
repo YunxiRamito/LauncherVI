@@ -26,8 +26,10 @@ public sealed partial class MainWindow
     {
         // Continue the first colour of the page into the caption. Reusing the
         // gradient brush here would repeat the whole gradient in just 48 DIP.
-        bool reading = _visiblePage != ShellPage.Home;
-        var color = reading && _readingSurface is not null ? _readingSurface.GradientStops[0].Color : Colors.Transparent;
+        // Colors.Transparent is transparent white. A BrushTransition interpolates
+        // its RGB channels too, so keep the page tint and fade just its alpha.
+        var tint = _readingSurface?.GradientStops[0].Color ?? _shellPalette.Background;
+        var color = _visiblePage == ShellPage.Home ? LauncherPalette.WithAlpha(tint, 0) : tint;
         if (!_horizonEnabled)
             color = _backdropController is null ? _palette.Title :
                 LauncherPalette.WithAlpha(_palette.Title, _palette.IsDark ? (byte)112 : (byte)138);
@@ -76,7 +78,9 @@ public sealed partial class MainWindow
     private void FitHomeIdentity(double width, double height, bool compact)
     {
         double room = Math.Max(0, width);
-        double headroom = height - (OnLaunchPage ? _shortHomeStack ? 206 : 274 : 170);
+        double headroom = height - (OnLaunchPage ? _shortHomeStack ? 206 : 274
+            : BottomDock.Margin.Bottom + BottomDock.RowSpacing +
+              ControlPanel.RowDefinitions[1].Height.Value + ControlPanel.RowDefinitions[2].Height.Value);
         if (OnLaunchPage && _homeMenuWidth <= 0 && _homeMenuSymbols.Count > 0)
         {
             SetHomeMenuVisible(true);
@@ -117,9 +121,10 @@ public sealed partial class MainWindow
     {
         double room = _identitySpace, headroom = _identityHeight;
         if (room <= 0 || _wordmarkEm <= 0) return;
-        double size = Math.Clamp(headroom / (OnLaunchPage ? 3.15 : 3.55), 36, OnLaunchPage ? 90 : 108);
-        double target = room * (OnLaunchPage ? .93 : .67);
-        double max = Math.Min(room, Math.Max(Math.Min(room, 337), target));
+        double size = OnLaunchPage ? Math.Clamp(headroom / 3.15, 36, 90)
+            : Math.Clamp(Math.Min(headroom * .34, room * .105), 36, 124);
+        double max = OnLaunchPage ? Math.Min(room, Math.Max(337, room * .93))
+            : Math.Min(room, Math.Min(ControlPanel.Width * 1.25, room * .65));
         if (_wordmarkEm > 0) size = Math.Min(size, max / _wordmarkEm);
         RepositoryHeadline.FontSize = Math.Max(22, size);
         RepositoryHeadline.MaxWidth = max;

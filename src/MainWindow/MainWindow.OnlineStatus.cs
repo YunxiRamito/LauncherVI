@@ -337,6 +337,7 @@ public sealed partial class MainWindow
             OnlineLimitedIcon.Visibility = mode == OnlineMode.Limited ? Visibility.Visible : Visibility.Collapsed;
             OnlineOfflineIcon.Visibility = mode == OnlineMode.Offline ? Visibility.Visible : Visibility.Collapsed;
             OnlineStatusButton.Visibility = Visibility.Visible;
+            if (!wasVisible && !OnLaunchPage) UpdateLayoutWidth(ScaledContent.Width);
         }
         else
         {
@@ -348,6 +349,7 @@ public sealed partial class MainWindow
         void Finish()
         {
             OnlineStatusButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (!show && wasVisible && !OnLaunchPage) UpdateLayoutWidth(ScaledContent.Width);
             OnlineStatusButton.Opacity = 1;
             UpdateFocusTargets();
         }

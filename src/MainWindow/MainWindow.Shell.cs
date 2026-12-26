@@ -45,7 +45,15 @@ public sealed partial class MainWindow
             button.SizeChanged += (_, _) => PositionPageMark(false);
         }
         ShellNav.SizeChanged += (_, _) => { PositionPageMark(false); UpdateTitleHitRegions(); };
-        Root.SizeChanged += (_, args) => ResizeShellBar(args.NewSize.Width);
+        Root.SizeChanged += (_, args) =>
+        {
+            HideFramePreview();
+            ResizeShellBar(args.NewSize.Width);
+        };
+        TitleBarRight.SizeChanged += (_, _) => ResizeShellBar(Root.ActualWidth);
+        CaptionInset.RegisterPropertyChangedCallback(ColumnDefinition.WidthProperty, (_, _) => ResizeShellBar(Root.ActualWidth));
+        foreach (var button in _titleUpdates.Buttons)
+            button.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => ResizeShellBar(Root.ActualWidth));
         PreferencesPane.SectionChanged += page => SelectPageMark(page);
         PreferencesPane.Dismissed += (_, _) =>
         {
@@ -182,22 +190,64 @@ public sealed partial class MainWindow
 
     private void ResizeShellBar(double width)
     {
-        if (width <= 0) return;
-        HideFramePreview();
-        bool compact = width < 870;
-        VersionBadge.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-        TitleBrand.Visibility = width < 665 ? Visibility.Collapsed : Visibility.Visible;
-        // Align the brand with the content gutter, including compact desktop windows.
-        double brandInset = width < 710 ? 16 : Math.Clamp(width * .041, 24, 78);
-        TitleBarContent.Margin = new Thickness(brandInset, 0, 0, 0);
-        ShellBrand.FontSize = compact ? 16 : 21;
-        ShellLinks.Spacing = compact ? 0 : 4;
-        foreach (var link in _links)
+        if (_closed || width <= 0) return;
+        double t = Math.Clamp((width - 630) / 560, 0, 1);
+        const double gutter = 16;
+        TitleBarContent.Margin = new Thickness(gutter, 0, 0, 0);
+        TitleBarContent.ColumnSpacing = 6 + 5 * t;
+        ShellBrand.FontSize = 15 + 6 * t;
+        ShellLinks.Spacing = 4 * t;
+        AiTitleButton.MaxWidth = ConsoleButton.MaxWidth = 36 + 24 * t;
+
+        // Measure the localized links without the previous frame's column constraints.
+        var space = new Windows.Foundation.Size(double.PositiveInfinity, 48);
+        double MeasureLinks(double font, double padding)
         {
-            link.FontSize = width < 710 ? 13 : compact ? 14 : 16;
-            link.Padding = new Thickness(width < 710 ? 6 : compact ? 9 : 16, 0, width < 710 ? 6 : compact ? 9 : 16, 0);
-            link.MinWidth = compact ? 38 : 46;
+            foreach (var link in _links)
+            {
+                link.FontSize = font;
+                link.Padding = new Thickness(padding, 0, padding, 0);
+                link.MinWidth = 32 + 14 * t;
+            }
+            ShellNav.Measure(space);
+            return Math.Ceiling(ShellNav.DesiredSize.Width);
         }
+
+        TitleBarRight.Measure(space);
+        double tools = Math.Ceiling(TitleBarRight.DesiredSize.Width);
+        TitleBar.ColumnDefinitions[2].MinWidth = tools;
+        double available = width - CaptionInset.Width.Value - tools;
+        // The activity button switches to its icon when the full label cannot fit.
+        double chip = _titleUpdates.Buttons.Any(b => b.Visibility == Visibility.Visible) ? 32 : 0;
+        double fixedLeft = gutter + TitleBarContent.ColumnSpacing + chip;
+        VersionBadge.Visibility = width < 870 ? Visibility.Collapsed : Visibility.Visible;
+        BrandFit.MaxWidth = double.PositiveInfinity;
+        TitleBrand.Measure(space);
+        double font = 13 + 3 * t;
+        double padding = 5 + 11 * t;
+        double nav = MeasureLinks(font, padding);
+        double budget = Math.Floor(available - fixedLeft - TitleBrand.DesiredSize.Width);
+        if (nav > budget && VersionBadge.Visibility == Visibility.Visible)
+        {
+            VersionBadge.Visibility = Visibility.Collapsed;
+            TitleBrand.Measure(space);
+            budget = Math.Floor(available - fixedLeft - TitleBrand.DesiredSize.Width);
+        }
+        if (nav > budget)
+            nav = MeasureLinks(font, Math.Max(2, padding - Math.Ceiling((nav - budget) / (2 * _links.Length))));
+        if (nav > budget)
+            nav = MeasureLinks(12, 2);
+        if (nav > budget)
+        {
+            // Keep the wordmark in the remaining space, even with long translations.
+            BrandFit.MaxWidth = Math.Max(0, Math.Floor(available - fixedLeft - nav));
+            TitleBrand.Measure(space);
+        }
+
+        // Center against the window, shifting only as far as either command group requires.
+        double brand = TitleBrand.DesiredSize.Width;
+        double left = Math.Min(Math.Round((width - nav) / 2), Math.Floor(available - nav));
+        TitleBar.ColumnDefinitions[0].Width = new GridLength(Math.Max(Math.Ceiling(fixedLeft + brand), left));
         UpdateTitleHitRegions();
     }
 
@@ -254,7 +304,8 @@ public sealed partial class MainWindow
         if (ParamsFlyout.IsOpen) ParamsFlyout.Dismiss();
         ShellPage previous = _visiblePage;
         int direction = ((int)page).CompareTo((int)previous);
-        if (direction == 0 && PreferencesPane.IsOpenAndActive && page is (ShellPage.Workshop or ShellPage.Settings))
+        if (direction == 0 && PreferencesPane.IsOpenAndActive &&
+            (page == ShellPage.Workshop || (page == ShellPage.Settings && PreferencesPane.IsSettingsOverview)))
             return;
         var outgoing = direction != 0 && ShellMotion ? await CaptureOutgoingPageAsync() : null;
         if (ticket != _navigationGeneration || _closed || previous != _visiblePage || _startupHomePending ||
@@ -267,7 +318,7 @@ public sealed partial class MainWindow
             SetMainInteractive(false);
             SetSettingsRailVisible(false, animate: false);
             PreferencesPane.Open(_links[(int)page], !ShellMotion, _text.Get,
-                page == ShellPage.Workshop ? "workshopSection" : "general", shellTransition: true);
+                page == ShellPage.Workshop ? "workshopSection" : null, shellTransition: true);
             AnimatePage(direction, outgoing);
             return;
         }

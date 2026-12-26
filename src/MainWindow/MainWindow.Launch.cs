@@ -869,7 +869,9 @@ public sealed partial class MainWindow
         // 按钮内容里的 TextBlock 在 UIA 树上不一定单独可读：同一句话挂到按钮的 HelpText 上，
         // 屏幕阅读器与 UI 自动化都能取到（排查问题时也靠它取证）。
         AutomationProperties.SetHelpText(LaunchButton, text);
-        ToolTipService.SetToolTip(LaunchButton, DescribeDiagnostics());
+        // The single-line hint can be trimmed in compact layouts.
+        string diagnostics = DescribeDiagnostics();
+        ToolTipService.SetToolTip(LaunchButton, string.IsNullOrWhiteSpace(text) ? diagnostics : $"{text}\n\n{diagnostics}");
     }
 
     /// <summary>
@@ -3407,7 +3409,7 @@ public sealed partial class MainWindow
     private void LaunchButton_SizeChanged(object sender, SizeChangedEventArgs args)
     {
         double width = args.NewSize.Width;
-        LaunchLabel.FontSize = width < 220 ? 16 : width < 252 ? 18 : 20;
+        LaunchLabel.FontSize = LaunchGlyph.FontSize = width < 220 ? 16 : width < 280 ? 18 : 20;
         FitLaunchCaption(width, LaunchLabel.ActualWidth);
     }
 
@@ -3419,7 +3421,8 @@ public sealed partial class MainWindow
         if (width <= 0) return;
         // A Viewbox measures its child at natural width. Hide the icon if
         // retaining it would shrink a localized action below 16 effective DIPs.
-        double room = Math.Max(0, width - LaunchButton.Padding.Left - LaunchButton.Padding.Right -
+        // FocusFrost moves the button's 9-DIP padding into its presenter.
+        double room = Math.Max(0, width - 2 * 9 -
             LaunchButton.BorderThickness.Left - LaunchButton.BorderThickness.Right - 2);
         double mark = LaunchGlyph.Width + LaunchGlyph.Margin.Right;
         bool withMark = width >= 186 && textWidth * 16 / LaunchLabel.FontSize <= room - mark;

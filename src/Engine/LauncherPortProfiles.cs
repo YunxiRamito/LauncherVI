@@ -338,6 +338,18 @@ internal static class LauncherPortProfiles
         }
     }
 
+    // Searching before the first normal profile load must neither open the user's
+    // cache nor mark the bundled catalog as authoritative for subsequent launches.
+    private static IReadOnlyList<PortLaunchProfile>? _embeddedForSearch;
+    internal static IReadOnlyList<PortLaunchProfile> ProfilesForSearch
+    {
+        get
+        {
+            lock (Gate)
+                return _builtIn ?? (_embeddedForSearch ??= ParseCatalog(ReadEmbeddedCatalogJson()));
+        }
+    }
+
     internal static bool IsBooleanKind(string? kind) =>
         string.Equals(kind, "toggle", StringComparison.OrdinalIgnoreCase)
         || string.Equals(kind, "checkbox", StringComparison.OrdinalIgnoreCase);
@@ -1250,6 +1262,8 @@ internal static class LauncherPortProfiles
 
     private static IReadOnlyList<PortLaunchProfile> LoadInitialProfilesLocked()
     {
+        var parsedBundle = _embeddedForSearch;
+        _embeddedForSearch = null;
         string embeddedJson = ReadEmbeddedCatalogJson();
         string bundledHash = embeddedJson.Length > 0 ? HashCatalogBody(embeddedJson) : string.Empty;
         _bundledHash = bundledHash;
@@ -1267,7 +1281,7 @@ internal static class LauncherPortProfiles
 
         _activeEtag = null;
         _activeContentHash = bundledHash.Length > 0 ? bundledHash : null;
-        return embeddedJson.Length > 0 ? ParseCatalog(embeddedJson) : [];
+        return parsedBundle ?? (embeddedJson.Length > 0 ? ParseCatalog(embeddedJson) : []);
     }
 
     private static string ReadEmbeddedCatalogJson()
