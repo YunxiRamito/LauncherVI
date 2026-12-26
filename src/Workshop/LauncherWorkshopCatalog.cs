@@ -183,6 +183,7 @@ internal static class LauncherWorkshopCatalogParser
     internal const string LayoutAppDataMods = "appdata-mods";
     internal const string LayoutVisePlugins = "vise-plugins";
     internal const string ViseRuntimeId = "community.vise";
+    internal const string PandaMartV8Hash = "2d94928f734d1322f9f81bba1fbfa65606c979722c25d1f4d044420919123a99";
 
     private const int MaxProxyFiles = 8;
     private const int MaxProxyMarkerLength = 128;
@@ -731,6 +732,14 @@ internal static class LauncherWorkshopCatalogParser
 
                 if (vise && (pkgSha is null || !pkgSha.All(Uri.IsHexDigit) || sizeBytes <= 0))
                     pkgUrl = null;
+
+                // Early v8 catalogues used the pre-VISE layout. Only reinterpret the
+                // reviewed original archive, after normal download checks have run.
+                if (kind == "mod" && id == "PandaMart" && ReadString(item, "version") == "8" &&
+                    ReadString(item, "packageMode") == "mod-package" && installLayout == LayoutModsDir &&
+                    pkgUrl != null && pkgSha == PandaMartV8Hash && sizeBytes == 297836225 &&
+                    ReadStringArray(item, "targetRepos") is ["skuza-oss/vodka"])
+                    installLayout = LayoutVisePlugins;
 
                 int downloads = 0;
                 if (item.TryGetProperty("downloads", out var dlEl) && dlEl.ValueKind == JsonValueKind.Number)
