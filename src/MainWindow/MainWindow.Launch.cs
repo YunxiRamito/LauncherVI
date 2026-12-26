@@ -347,12 +347,15 @@ public sealed partial class MainWindow
                 Path.GetFileName(LauncherRuntime.Settings.Ui.CustomRepositoryExecutable), string.Empty, placeholder);
         else
         {
-            var project = LauncherRuntime.Catalog.Find(repo);
-            string title = OnLaunchPage ? _text.Get("shellAllVersions") : repo;
+            string name = RepositoryColors.Label(repo);
+            string title = OnLaunchPage ? _text.Get("shellAllVersions") : name;
             string detail = DescribeRepositoryDetail(repo);
-            if (OnLaunchPage) detail = $"{repo}  ·  {detail}";
-            RepositoryPicker.ShowSelection(repo, title, detail, project?.IconPath ?? string.Empty, placeholder);
-            AutomationProperties.SetName(RepositoryPicker.FocusTargetButton, $"{title}  {detail}");
+            if (OnLaunchPage) detail = $"{name}  ·  {detail}";
+            // A published build may not exist in the separate dashboard snapshot.
+            string iconPath = LauncherIcons.Resolve(repo);
+            RepositoryPicker.ShowSelection(repo, title, detail, iconPath, placeholder);
+            if (iconPath.Length == 0 && ActiveRepositoryCatalog?.Find(repo) is { } record)
+                _ = LoadSelectedIconAsync(repo, record.Icon);
         }
 
         // 当前选中的仓库有没有更新的构建：角标跟着选中项走，不看别的仓库。
@@ -1489,7 +1492,7 @@ public sealed partial class MainWindow
         {
             try
             {
-                var theme = LauncherDialogTheme.FromPalette(_palette,
+                var theme = LauncherDialogTheme.FromPalette(GetShellPalette(),
                     _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
                 result = await PortProfileFirstLaunchDialog.ShowAsync(
                     xamlRoot,
@@ -1501,7 +1504,7 @@ public sealed partial class MainWindow
                     DispatcherQueue,
                     token,
                     AttachDialogBackSound,
-                    installDir, build).ConfigureAwait(true);
+                    installDir, build, reduceMotion: _reduceMotion).ConfigureAwait(true);
             }
             catch (Exception error) when (error is System.Runtime.InteropServices.COMException
                                               or InvalidOperationException)
@@ -2726,13 +2729,12 @@ public sealed partial class MainWindow
             return false;
         }
 
-        var theme = LauncherDialogTheme.FromPalette(_palette,
+        var theme = LauncherDialogTheme.FromPalette(GetShellPalette(),
             _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
         LauncherVI.Ai.AiErrorContext? askAiContext = null;
         var content = new StackPanel { Spacing = 12 };
         content.Children.Add(LauncherDialog.Scroll(LauncherDialog.Text(detail, theme, monospace: true)));
-        var askAiButton = new AskAiShimmerButton { HorizontalAlignment = HorizontalAlignment.Left };
-        askAiButton.ApplyCornerStyle(theme.Rounded);
+        var askAiButton = AskAiButton.ForDialog(_text, theme, _reduceMotion);
         content.Children.Add(askAiButton);
 
         string skipLabel = _text.Get("launchSaveSkipSyncAction");
@@ -3399,19 +3401,13 @@ public sealed partial class MainWindow
         return needsGame != false;
     }
 
-    // A null glyph is the solid play triangle. Only show the bolt while the
-    // next action actually needs to compile, not once the cache is ready.
-    private void SetLaunchSymbol(string? glyph)
-    {
-        LaunchGlyph.Glyph = glyph ?? string.Empty;
-        LaunchGlyph.Visibility = glyph is null ? Visibility.Collapsed : Visibility.Visible;
-        LaunchPlay.Visibility = glyph is null ? Visibility.Visible : Visibility.Collapsed;
-    }
+    private void SetLaunchSymbol(string? glyph) =>
+        LaunchGlyph.Glyph = glyph ?? LaunchProgressPresentation.LaunchGlyph;
 
     private void LaunchButton_SizeChanged(object sender, SizeChangedEventArgs args)
     {
         double width = args.NewSize.Width;
-        LaunchLabel.FontSize = width < 220 ? 18 : width < 252 ? 22 : 26;
+        LaunchLabel.FontSize = width < 220 ? 16 : width < 252 ? 18 : 20;
         FitLaunchCaption(width, LaunchLabel.ActualWidth);
     }
 
@@ -3421,13 +3417,13 @@ public sealed partial class MainWindow
     private void FitLaunchCaption(double width, double textWidth)
     {
         if (width <= 0) return;
-        // A Viewbox measures its child at natural width. Hide the medallion if
+        // A Viewbox measures its child at natural width. Hide the icon if
         // retaining it would shrink a localized action below 16 effective DIPs.
         double room = Math.Max(0, width - LaunchButton.Padding.Left - LaunchButton.Padding.Right -
             LaunchButton.BorderThickness.Left - LaunchButton.BorderThickness.Right - 2);
-        double mark = LaunchMedallion.Width + LaunchMedallion.Margin.Right;
+        double mark = LaunchGlyph.Width + LaunchGlyph.Margin.Right;
         bool withMark = width >= 186 && textWidth * 16 / LaunchLabel.FontSize <= room - mark;
-        LaunchMedallion.Visibility = withMark ? Visibility.Visible : Visibility.Collapsed;
+        LaunchGlyph.Visibility = withMark ? Visibility.Visible : Visibility.Collapsed;
         LaunchCaption.MaxWidth = withMark ? room - mark : room;
     }
 

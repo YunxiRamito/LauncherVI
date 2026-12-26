@@ -365,8 +365,7 @@ public sealed partial class MainWindow
         foreach (var mount in _overlayMounts)
         {
             if (!mount.Plugin.IsDanmakuWidget) continue;
-            double distance = _danmakuPosition is { Y: < .5 } ? -16 : 23;
-            AddHomeMove(motion, mount.Element, distance, show, animate);
+            AddHomeMove(motion, mount.Element, 23, show, animate);
         }
         if (motion.Children.Count == 0) return;
         _widgetMotion = motion;

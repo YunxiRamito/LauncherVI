@@ -38,7 +38,7 @@ internal static class PortProfileFirstLaunchDialog
         DispatcherQueue dispatcher,
         CancellationToken token,
         Action<ContentDialog>? attachBackSound = null,
-        string? installDir = null, string build = "", bool manualTrigger = false)
+        string? installDir = null, string build = "", bool manualTrigger = false, bool reduceMotion = false)
     {
         token.ThrowIfCancellationRequested();
 
@@ -65,12 +65,15 @@ internal static class PortProfileFirstLaunchDialog
         var titleBrush = new SolidColorBrush(theme.Title);
         var mutedBrush = new SolidColorBrush(theme.Muted);
         var accentBrush = new SolidColorBrush(theme.Accent);
+        var accentFill = new SolidColorBrush(theme.ControlAccent);
         var onAccentBrush = new SolidColorBrush(theme.OnAccent);
         string T(string zh, string hant, string en, string ja) => locale switch
         {
             "en" => en, "ja" => ja, "zh-Hant" => hant, _ => zh
         };
-        var surface = new SolidColorBrush(theme.Surface);
+        bool highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
+        var command = new SolidColorBrush(highContrast ? theme.Surface : LauncherControlFill.Rest(theme.IsDark));
+        var commandStroke = new SolidColorBrush(highContrast ? theme.Line : LauncherControlFill.Stroke(theme.IsDark));
         var line = new SolidColorBrush(theme.Line);
         var corner = new CornerRadius(theme.Rounded ? 6 : 0);
         var panel = new StackPanel { Spacing = 12 };
@@ -109,7 +112,7 @@ internal static class PortProfileFirstLaunchDialog
                 Content = new TextBlock { Text = caption, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center },
                 MinWidth = 0, MinHeight = 36, Padding = new Thickness(6, 6, 6, 6),
                 HorizontalAlignment = HorizontalAlignment.Stretch, CornerRadius = corner,
-                Background = primary ? accentBrush : surface, BorderBrush = primary ? accentBrush : line,
+                Background = primary ? accentFill : command, BorderBrush = primary ? accentFill : commandStroke,
                 Foreground = primary ? onAccentBrush : titleBrush, FocusVisualPrimaryBrush = accentBrush
             };
             AutomationProperties.SetAutomationId(button, id);
@@ -121,7 +124,6 @@ internal static class PortProfileFirstLaunchDialog
             var button = MakeButton(id, caption, next == PortProfileFirstLaunchAction.SaveAndLaunch);
             button.Click += (_, _) =>
             {
-                if (next == PortProfileFirstLaunchAction.AskAi && !LauncherAuth.IsSignedIn) return;
                 explicitChoice = true;
                 action = next;
                 dialog.Hide();
@@ -131,13 +133,29 @@ internal static class PortProfileFirstLaunchDialog
         }
         var apply = ActionButton("GraphicsApply", T("应用建议画质", "套用建議畫質", "Apply settings", "推奨画質を適用"), PortProfileFirstLaunchAction.SaveAndLaunch);
         apply.IsEnabled = false;
-        Button? ask = manualTrigger ? null : ActionButton("GraphicsAskAi", T("询问 AI", "詢問 AI", "Ask AI", "AI に質問"), PortProfileFirstLaunchAction.AskAi);
+        AskAiButton? ask = null;
+        if (!manualTrigger)
+        {
+            ask = AskAiButton.ForDialog(text, theme, reduceMotion, graphics: true);
+            AutomationProperties.SetAutomationId(ask, "GraphicsAskAi");
+            ask.HorizontalAlignment = HorizontalAlignment.Stretch;
+            ask.MinHeight = 36;
+            ask.Padding = new Thickness(6, 4, 6, 4);
+            ask.Click += (_, _) =>
+            {
+                if (!LauncherAuth.IsSignedIn) return;
+                explicitChoice = true;
+                action = PortProfileFirstLaunchAction.AskAi;
+                dialog.Hide();
+            };
+            actions.Children.Add(ask);
+        }
         void RefreshAskAi()
         {
             if (ask is null) return;
             ask.IsEnabled = LauncherAuth.IsSignedIn;
             AutomationProperties.SetHelpText(ask, LauncherOnlineStatus.AccountsDisabled ? text.Get("aiIpDisabled") :
-                ask.IsEnabled ? string.Empty : T("登录后可用", "登入後可用", "Sign in to ask AI", "ログインが必要です"));
+                ask.IsEnabled ? text.Get("aiAskGraphicsHint") : T("登录后可用", "登入後可用", "Sign in to ask AI", "ログインが必要です"));
         }
         void RouteChanged() => dispatcher.TryEnqueue(() => RefreshAskAi());
         RefreshAskAi();

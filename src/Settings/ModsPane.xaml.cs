@@ -138,23 +138,25 @@ public sealed partial class ModsPane : UserControl
         Refresh();
     }
 
+    private void ApplyControlCorners(Control control) =>
+        LauncherCornerStyle.Apply(control, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
+
     internal void ApplyCornerRadius(CornerRadius radius)
     {
         _rounded = radius.TopLeft > 0;
         var cardDesign = new CornerRadius(8);
-        var controlDesign = new CornerRadius(10);
 
-        LauncherCornerStyle.Apply(HeaderCard, Border.CornerRadiusProperty, cardDesign, _rounded);
+        LauncherCornerStyle.Apply(HeaderCard, Border.CornerRadiusProperty, default, _rounded);
         LauncherCornerStyle.Apply(LocalFilesCard, Border.CornerRadiusProperty, cardDesign, _rounded);
         LauncherCornerStyle.Apply(ExtrasCard, Border.CornerRadiusProperty, cardDesign, _rounded);
-        foreach (var button in new[] { ImportLocalButton, OpenWorkshopButton, RefreshButton, OpenFolderButton, LocalFilesBatchButton })
-            LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
+        ApplyControlCorners(FolderComboBox);
+        foreach (var button in new[] { ImportLocalButton, OpenWorkshopButton, RefreshButton, OpenFolderButton, LocalFilesBatchButton, UpdateScope })
+            ApplyControlCorners(button);
         foreach (var button in _dynamicButtons)
-            LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
+            ApplyControlCorners(button);
         foreach (var button in _localModButtons)
-            LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
+            ApplyControlCorners(button);
         LauncherCornerStyle.Sweep(HeaderCard, _rounded);
-        HeaderCard.CornerRadius = new CornerRadius(0);
         LauncherCornerStyle.Sweep(IssueSummary, _rounded);
         LauncherCornerStyle.Sweep(WorkshopModsHost, _rounded);
     }
@@ -1027,7 +1029,7 @@ public sealed partial class ModsPane : UserControl
         var expandButton = new Button
         {
             Content = expandIcon,
-            Style = Resources["ModsSecondaryButtonStyle"] as Style,
+            Style = Resources["ModsIconButtonStyle"] as Style,
             MinWidth = 28,
             MinHeight = 28,
             Padding = new Thickness(4),
@@ -1060,6 +1062,7 @@ public sealed partial class ModsPane : UserControl
                 SetConfirmVisible(false);
             SoundRequested?.Invoke(this, "select");
         };
+        ApplyControlCorners(expandButton);
         _localModButtons.Add(expandButton);
         FocusButtonCreated?.Invoke(expandButton);
         actions.Children.Add(expandButton);
@@ -1166,7 +1169,7 @@ public sealed partial class ModsPane : UserControl
             Padding = padding ?? new Thickness(10, 3, 10, 3),
             FontSize = 12,
         };
-        LauncherCornerStyle.Apply(btn, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
+        ApplyControlCorners(btn);
         AutomationProperties.SetAutomationId(btn, automationId);
         AutomationProperties.SetName(btn, label);
         if (local)
@@ -1213,7 +1216,7 @@ public sealed partial class ModsPane : UserControl
         };
         AutomationProperties.SetAutomationId(button, automationId);
         AutomationProperties.SetName(button, label);
-        LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
+        ApplyControlCorners(button);
         _localModButtons.Add(button);
         FocusButtonCreated?.Invoke(button);
         return button;

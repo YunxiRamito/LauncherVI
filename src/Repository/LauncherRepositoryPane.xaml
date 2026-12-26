@@ -13,6 +13,8 @@
         <SolidColorBrush x:Key="RepositoryAccentBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepositoryAccentSoftBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepositoryOnAccentSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepositoryControlBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepositoryControlStrokeBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepositoryControlHoverBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepositoryControlPressedBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepositoryAccentHoverBrush" Color="Transparent" />
@@ -90,12 +92,12 @@
             <Setter Property="HorizontalAlignment" Value="Left" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="Normal" />
-            <Setter Property="Background" Value="{StaticResource RepositoryCardBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource RepositoryLineBrush}" />
+            <Setter Property="Background" Value="{StaticResource RepositoryControlBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepositoryControlStrokeBrush}" />
             <Setter Property="Foreground" Value="{StaticResource RepositoryTextBrush}" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -152,11 +154,11 @@
             <Setter Property="HorizontalAlignment" Value="Left" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontSize" Value="11.5" />
-            <Setter Property="Background" Value="{StaticResource RepositoryCardBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource RepositoryLineBrush}" />
+            <Setter Property="Background" Value="{StaticResource RepositoryControlBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepositoryControlStrokeBrush}" />
             <Setter Property="Foreground" Value="{StaticResource RepositoryTextBrush}" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -213,11 +215,11 @@
             <Setter Property="HorizontalAlignment" Value="Left" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="Background" Value="{StaticResource RepositoryCardBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource RepositoryLineBrush}" />
+            <Setter Property="Background" Value="{StaticResource RepositoryControlBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepositoryControlStrokeBrush}" />
             <Setter Property="Foreground" Value="{StaticResource RepositoryDangerBrush}" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -277,7 +279,7 @@
             <Setter Property="HorizontalAlignment" Value="Left" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Background" Value="Transparent" />
@@ -345,8 +347,8 @@
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="10" />
-            <Setter Property="Background" Value="{StaticResource RepositoryCardBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource RepositoryLineBrush}" />
+            <Setter Property="Background" Value="{StaticResource RepositoryControlBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepositoryControlStrokeBrush}" />
             <Setter Property="Foreground" Value="{StaticResource RepositoryTextBrush}" />
             <Setter Property="Template">
                 <Setter.Value>

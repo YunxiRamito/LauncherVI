@@ -169,14 +169,11 @@ public sealed partial class MainWindow
         Color lineColor = ResolveMaterialLineColor(_palette.Line, _palette.IsDark, effectiveMaterial, translucent, _highContrast);
 
         SetBrush(Root.Resources, "SurfaceBrush", surfaceColor);
-        SetBrush(Root.Resources, "SurfaceHoverBrush", _highContrast ? _palette.AccentSoft :
-            WithAlpha(LauncherPalette.Mix(_palette.Surface, _palette.Accent, _palette.IsDark ? 0.12 : 0.06),
-                translucent ? (byte)Math.Min(255, surfaceColor.A + 22) : (byte)255));
-        SetBrush(Root.Resources, "SurfacePressedBrush", _highContrast ? _palette.AccentSoft :
-            WithAlpha(LauncherPalette.Mix(_palette.Surface, _palette.Accent, _palette.IsDark ? 0.20 : 0.12),
-                translucent ? (byte)Math.Min(255, surfaceColor.A + 34) : (byte)255));
-        SetBrush(Root.Resources, "SurfaceHoverBorderBrush", _highContrast ? _palette.Accent :
-            LauncherPalette.Mix(_palette.Line, _palette.AccentStrong, _palette.IsDark ? 0.35 : 0.28));
+        SetBrush(Root.Resources, "ControlRestBrush", _highContrast ? surfaceColor : LauncherControlFill.Rest(_palette.IsDark));
+        SetBrush(Root.Resources, "ControlStrokeBrush", _highContrast ? lineColor : LauncherControlFill.Stroke(_palette.IsDark));
+        SetBrush(Root.Resources, "SurfaceHoverBrush", _highContrast ? _palette.AccentSoft : LauncherControlFill.Hover(_palette.IsDark));
+        SetBrush(Root.Resources, "SurfacePressedBrush", _highContrast ? _palette.AccentSoft : LauncherControlFill.Pressed(_palette.IsDark));
+        SetBrush(Root.Resources, "SurfaceHoverBorderBrush", _highContrast ? _palette.Accent : LauncherControlFill.Stroke(_palette.IsDark));
         SetBrush(Root.Resources, "LineBrush", lineColor);
         SetBrush(Root.Resources, "GreetingOnlineBrush", _highContrast ? _palette.Text
             : _palette.IsDark ? ColorHelper.FromArgb(255, 44, 203, 108) : ColorHelper.FromArgb(255, 22, 116, 71));
@@ -359,9 +356,6 @@ public sealed partial class MainWindow
         // Fluent Icons 字体不一定存在，退回纯 MDL2，才不会出现方框或错位字形。
         ApplyWindowStyleIconFont(rounded);
         GreetingAvatarButton.Template = (ControlTemplate)Root.Resources[rounded ? "SolidSurfaceButtonTemplate" : "UnframedButtonTemplate"];
-        // FocusFrost owns the original 8 DIP padding. Offset it and the transparent 1 DIP border
-        // together in the square style so the avatar lines up with the greeting.
-        GreetingAvatarButton.Margin = rounded ? default : new Thickness(-9, 0, 0, 0);
         // 圆角同理：Win10 档整窗直角，Win11 档回到设计稿的圆角。资源级 + 代码级 + 元素级一起改，
         // 原值登记在 MainWindow.CornerRadii.cs，切回 Win11 能逐元素还原。
         ApplyCornerRadii(rounded);

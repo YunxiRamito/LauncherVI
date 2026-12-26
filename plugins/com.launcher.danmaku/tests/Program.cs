@@ -65,8 +65,20 @@ if (args is [] or ["--rank-styles"])
         Assert(light.AccentHex == preset.AccentHex && DanmakuColors.ForTheme(preset, true) == preset,
             "keep the same accent in both themes " + preset.Name);
         if (preset.Name != "default")
+        {
             Assert(DanmakuColors.ContrastReport(light, light.Surface.A).OnLight >= 4.5,
                 "light preset contrast " + preset.Name);
+            foreach (bool dark in new[] { false, true })
+            {
+                var surface = dark ? Windows.UI.Color.FromArgb(255, 34, 35, 37) : Windows.UI.Color.FromArgb(255, 250, 250, 250);
+                var ink = dark ? Windows.UI.Color.FromArgb(255, 246, 245, 244) : Windows.UI.Color.FromArgb(255, 26, 25, 24);
+                var row = DanmakuTheme.HistoryColors(preset, dark, surface, ink);
+                Assert(row.Background != surface, "distinct history tint " + preset.Name);
+                foreach (var background in new[] { row.Background, DanmakuTheme.Mix(row.Background, row.Body, .045) })
+                    Assert(DanmakuTheme.Contrast(row.Name, background) >= 4.5 && DanmakuTheme.Contrast(row.Body, background) >= 4.5,
+                        "history label and body contrast " + preset.Name);
+            }
+        }
     }
     Assert(DanmakuColors.ForTheme(DanmakuColors.TianyiBlue, true) is { InkHex: "#66CCFF", SurfaceHex: "#092A41" },
         "dark creator preview");
@@ -147,30 +159,41 @@ if (args is [] or ["--rank-styles"])
 }
 
 // Test actual layout math without creating a XAML window or requesting a live connection.
-foreach (var bounds in new[] { new Rect(18, 14, 950, 580), new Rect(8, 30, 400, 290) })
 {
-    var bubble = new Size(42, 42);
-    var editor = new Size(378, 74);
-    var origin = new Point(bounds.Right - 42, bounds.Bottom - 50);
-    var normal = DanmakuDockLayout.Place(bounds, null, origin, bubble, editor);
-    Assert(normal.Button.Right == bounds.Right && normal.Button.Bottom == bounds.Bottom - 8, "default gap");
-    foreach (double x in new[] { 0d, .4, 1d })
-    foreach (double y in new[] { 0d, .6, 1d })
+    foreach (double viewport in new[] { 320d, 640d, 842d, 1280d, 1920d })
     {
-        var result = DanmakuDockLayout.Place(bounds, new Point(x, y), origin, bubble, editor);
-        var b = result.Button;
-        var e = result.Editor;
-        var position = DanmakuDockLayout.Ratios(bounds, b.Left, b.Top, bubble);
-        Assert(Math.Abs(position.X - x) < .0001 && Math.Abs(position.Y - y) < .0001, "position round-trip");
-        Assert(b.Left >= e.Left && b.Right <= e.Right && b.Top >= e.Top && b.Bottom <= e.Bottom,
-            "button fits the actual animation clip");
-        Assert(e.Left >= bounds.Left && e.Right <= bounds.Right && e.Top >= bounds.Top && e.Bottom <= bounds.Bottom,
-            "expanded editor stays in bounds");
-        Assert((x != 0 || e.Left == bounds.Left) && (x != 1 || e.Right == bounds.Right) &&
-            (y != 0 || e.Top == bounds.Top) && (y != 1 || e.Bottom == bounds.Bottom), "edge positions are exact");
-        Rect band = DanmakuDockLayout.Band(bounds, e.Top, e.Bottom, 8);
-        Assert(band.Height > 48 && (band.Top >= e.Bottom + 8 || band.Bottom <= e.Top - 8),
-            "message lanes never overlap the dock");
+        double right = viewport - 24;
+        foreach (double gap in new[] { 52d, 115d, 265d, 440d })
+        foreach (double height in new[] { 42d, 76d })
+        {
+            double accountLeft = right - 116;
+            var slot = new Rect(Math.Max(8, accountLeft - gap), 247, Math.Min(accountLeft - 8, gap), 103);
+            double width = DanmakuDockLayout.EditorWidth(slot, right, 384, 228);
+            var dock = DanmakuDockLayout.BesideAccount(slot, right, new Size(width, height), 8);
+            var compact = DanmakuDockLayout.BesideAccount(slot, right, new Size(228, 42), 8);
+            Assert(dock.Button == compact.Button && dock.Button.Right == accountLeft - 5 &&
+                dock.Button.Top + 20 == slot.Bottom, "toggle and collapse share a fixed target");
+            Assert(dock.Editor.Bottom <= dock.Button.Top - 8 && dock.Editor.Right == right &&
+                dock.Editor.Left >= 8, "editor opens upwards within the window");
+            Assert(dock.Editor.Left >= slot.Left || dock.Editor.Bottom <= slot.Top - 8,
+                "narrow editor clears the launcher controls");
+            foreach (bool scrolling in new[] { false, true })
+            {
+                var feed = DanmakuDockLayout.AccountFeed(right, dock.Editor.Top, 16, 8, 8, scrolling);
+                Assert(feed.Left >= 8 && (scrolling || feed.Width <= 312) && feed.Right == right &&
+                    feed.Bottom == dock.Editor.Top - 8, "cards clear the open editor");
+                var shorter = DanmakuDockLayout.AccountFeed(right, dock.Editor.Top, 155, 8, 8, scrolling);
+                Assert(shorter.Top == 155 && shorter.Bottom == feed.Bottom && shorter.Right == feed.Right,
+                    "right-side widgets shorten the feed from the top only");
+            }
+        }
+        Assert(DanmakuDockLayout.AccountFeed(right, 72, 90, 8, 8, false).Height == 0, "no negative card space");
+        foreach (double room in new[] { 140d, 208d, 580d })
+        {
+            var size = DanmakuDockLayout.HistorySize(viewport, room);
+            Assert(size.Width + 40 <= viewport && size.Width <= 316 && size.Height + 58 <= room &&
+                size.Height <= 216, "history respects available space");
+        }
     }
 }
 if (args is ["--dock-layout"])

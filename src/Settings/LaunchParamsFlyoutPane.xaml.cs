@@ -167,7 +167,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         Color accentColor = (accent as SolidColorBrush)?.Color ?? Colors.Transparent;
         Color elevated = (surface as SolidColorBrush)?.Color ?? Colors.Transparent;
         SetBrushColor("FpListBrush", new SolidColorBrush(highContrast ? elevated :
-            LauncherPalette.Mix(elevated, isDark ? Colors.White : Colors.Black, isDark ? 0.048 : 0.032)));
+            LauncherControlFill.Rest(isDark)));
         Color backdropColor = (backdrop as SolidColorBrush)?.Color ?? elevated;
         SetBrushColor("FpControlAccent", accent);
         SetBrushColor("FpControlAccentHover", new SolidColorBrush(LauncherPalette.Mix(accentColor, elevated, 0.10)));

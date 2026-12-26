@@ -15,13 +15,13 @@ namespace LauncherVI;
 public sealed partial class LauncherRepositoryPicker : UserControl
 {
     private LauncherRepositoryPickerPanel? _panel;
+    private string _iconPath = string.Empty;
 
     internal event EventHandler? OpenRequested;
 
     public LauncherRepositoryPicker()
     {
         InitializeComponent();
-        SizeChanged += (_, _) => LayoutForWidth();
     }
 
     internal string? SelectedRepository { get; private set; }
@@ -42,6 +42,7 @@ public sealed partial class LauncherRepositoryPicker : UserControl
         panel.OwnerFocusTarget = PickerButton;
         panel.Dismissed += (_, _) => RestoreButtonFocus();
         panel.RepositoryChosen += (_, _) => NotifySelectionChanged();
+        panel.RepositoryIconReady += UpdateSelectionIcon;
     }
 
     /// <summary>
@@ -68,8 +69,10 @@ public sealed partial class LauncherRepositoryPicker : UserControl
 
     internal void ApplyLocalization(LauncherText text)
     {
-        AutomationProperties.SetName(PickerButton, text.Get("repository"));
+        if (SelectedRepository is null)
+            SetSelectionDescription(text.Get("repository"), string.Empty);
         UpdateBadgeText.Text = text.Get("repositoryUpdateBadge");
+        AutomationProperties.SetItemStatus(PickerButton, _updateAvailable ? UpdateBadgeText.Text : string.Empty);
     }
 
     /// <summary>
@@ -82,6 +85,7 @@ public sealed partial class LauncherRepositoryPicker : UserControl
             return;
         _updateAvailable = available;
         UpdateBadge.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetItemStatus(PickerButton, available ? UpdateBadgeText.Text : string.Empty);
         // 角标是 XAML 字面量圆角，建好后登记一次，Win10 档才会跟着变直角。
         LauncherCornerStyle.Sweep(UpdateBadge);
     }
@@ -95,31 +99,40 @@ public sealed partial class LauncherRepositoryPicker : UserControl
         _commandFill = fill;
         _commandEdge = edge;
         PickerButton.Background = fill ?? (Brush)Resources["PickerSurfaceBrush"];
-        PickerButton.BorderBrush = edge ?? (Brush)Resources["PickerLineBrush"];
+        // The poster already provides a translucent fill. Reserve its edge for hover.
+        // The standard shell keeps its own stroke, including the high-contrast outline.
+        PickerButton.BorderBrush = (Brush)Resources[edge is null ? "PickerLineBrush" : "PickerPosterEdgeBrush"];
+        if (edge is SolidColorBrush posterEdge && Resources["PickerHoverBorderBrush"] is SolidColorBrush hoverEdge)
+            hoverEdge.Color = posterEdge.Color;
     }
 
     internal void ApplyPalette(Microsoft.UI.Xaml.Media.Brush surface, Microsoft.UI.Xaml.Media.Brush line,
         Microsoft.UI.Xaml.Media.Brush text, Microsoft.UI.Xaml.Media.Brush muted,
         Microsoft.UI.Xaml.Media.Brush accent, Microsoft.UI.Xaml.Media.Brush accentSoft)
     {
-        Resources["PickerSurfaceBrush"] = surface;
-        Resources["PickerLineBrush"] = line;
         Resources["PickerTextBrush"] = text;
         Resources["PickerMutedBrush"] = muted;
         Resources["PickerAccentBrush"] = accent;
-        Resources["PickerAccentSoftBrush"] = accentSoft;
 
-        // Mutate hover/pressed brushes in-place so ControlTemplate StaticResource references stay live
-        // and keep 100% opaque surface fill on PointerOver (preventing window Acrylic bleed flicker).
+        // Keep the existing brushes alive for the template. The shell passes its text
+        // brush as the accent in high contrast, where the full system surface is needed.
+        bool highContrast = ReferenceEquals(text, accent);
         if (surface is SolidColorBrush surfaceSolid && accent is SolidColorBrush accentSolid && line is SolidColorBrush lineSolid)
         {
-            bool isDark = surfaceSolid.Color.R * 2 + surfaceSolid.Color.G * 5 + surfaceSolid.Color.B < 8 * 128;
+            bool isDark = LauncherControlFill.IsDark(surface);
+            if (Resources["PickerSurfaceBrush"] is SolidColorBrush fill)
+                fill.Color = highContrast ? surfaceSolid.Color : LauncherControlFill.Rest(isDark);
+            if (Resources["PickerLineBrush"] is SolidColorBrush stroke)
+                stroke.Color = highContrast ? lineSolid.Color : LauncherControlFill.Stroke(isDark);
             if (Resources["PickerHoverBrush"] is SolidColorBrush hoverBrush)
-                hoverBrush.Color = LauncherPalette.Mix(surfaceSolid.Color, accentSolid.Color, isDark ? 0.10 : 0.05);
+                hoverBrush.Color = highContrast ? LauncherPalette.Mix(surfaceSolid.Color, accentSolid.Color, isDark ? 0.10 : 0.05)
+                    : LauncherControlFill.Hover(isDark);
             if (Resources["PickerPressedBrush"] is SolidColorBrush pressedBrush)
-                pressedBrush.Color = LauncherPalette.Mix(surfaceSolid.Color, accentSolid.Color, isDark ? 0.18 : 0.10);
+                pressedBrush.Color = highContrast ? LauncherPalette.Mix(surfaceSolid.Color, accentSolid.Color, isDark ? 0.18 : 0.10)
+                    : LauncherControlFill.Pressed(isDark);
             if (Resources["PickerHoverBorderBrush"] is SolidColorBrush borderHoverBrush)
-                borderHoverBrush.Color = LauncherPalette.Mix(lineSolid.Color, accentSolid.Color, isDark ? 0.35 : 0.28);
+                borderHoverBrush.Color = highContrast ? LauncherPalette.Mix(lineSolid.Color, accentSolid.Color, isDark ? 0.35 : 0.28)
+                    : LauncherControlFill.Stroke(isDark);
         }
 
         // XAML 里的 {StaticResource} 只在加载时解析一次，换掉资源字典不会重画已经赋值的属性；
@@ -130,8 +143,20 @@ public sealed partial class LauncherRepositoryPicker : UserControl
         TitleText.Foreground = text;
         DetailText.Foreground = muted;
         Chevron.Foreground = muted;
-        IconFallback.Background = accentSoft;
-        FallbackGlyph.Foreground = accent;
+        IconFallback.Foreground = accent;
+        UpdateBadge.BorderBrush = UpdateBadgeText.Foreground = highContrast
+            ? text : (Brush)Resources["PickerUpdateBrush"];
+    }
+
+    private void SetSelectionDescription(string title, string detail)
+    {
+        string label = detail.Length == 0 ? title : $"{title}  {detail}";
+        string fullName = SelectedRepository is { } repo && repo != Engine.LauncherLocalRepository.Id
+            ? repo : title;
+        AutomationProperties.SetName(PickerButton, label);
+        AutomationProperties.SetHelpText(PickerButton, fullName == title ? string.Empty : fullName);
+        // The rest of the button already opens the frame-rate preview on hover.
+        ToolTipService.SetToolTip(IconHost, detail.Length == 0 ? fullName : $"{fullName}\n{detail}");
     }
 
     /// <summary>Render the chosen project, or the placeholder when nothing is selected.</summary>
@@ -141,26 +166,42 @@ public sealed partial class LauncherRepositoryPicker : UserControl
         if (SelectedRepository is null)
         {
             TitleText.Text = placeholder;
+            DetailText.Text = string.Empty;
+            SetSelectionDescription(placeholder, string.Empty);
             DetailText.Visibility = Visibility.Collapsed;
-            IconImage.Visibility = Visibility.Collapsed;
-            IconFallback.Visibility = Visibility.Visible;
+            UpdateSelectionIcon(null, string.Empty);
             return;
         }
 
         TitleText.Text = title.Length > 0 ? title : repo!;
         DetailText.Text = detail;
+        SetSelectionDescription(TitleText.Text, detail);
         DetailText.Visibility = detail.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        var image = LauncherRepositoryPickerPanel.LoadIcon(iconPath);
-        if (image is null)
+        UpdateSelectionIcon(repo, iconPath);
+    }
+
+    internal void UpdateSelectionIcon(string? repo, string iconPath)
+    {
+        // Both warm-up and the catalog can finish after the user has changed projects.
+        if (!string.Equals(repo, SelectedRepository, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(iconPath, _iconPath, StringComparison.OrdinalIgnoreCase)) return;
+        var image = LoadIcon(iconPath);
+        _iconPath = image is null ? string.Empty : iconPath;
+        if (image is Microsoft.UI.Xaml.Media.Imaging.BitmapImage bitmap)
         {
-            IconImage.Visibility = Visibility.Collapsed;
-            IconFallback.Visibility = Visibility.Visible;
-            return;
+            bitmap.ImageFailed += (sender, _) =>
+            {
+                if (!ReferenceEquals(IconImage.Source, sender)) return;
+                _iconPath = string.Empty;
+                IconImage.Source = null;
+                IconImage.Visibility = Visibility.Collapsed;
+                IconFallback.Visibility = Visibility.Visible;
+            };
         }
         IconImage.Source = image;
-        IconImage.Visibility = Visibility.Visible;
-        IconFallback.Visibility = Visibility.Collapsed;
+        IconImage.Visibility = image is null ? Visibility.Collapsed : Visibility.Visible;
+        IconFallback.Visibility = image is null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void PickerButton_Click(object sender, RoutedEventArgs args) => TogglePanel();
@@ -244,16 +285,6 @@ public sealed partial class LauncherRepositoryPicker : UserControl
     internal void NotifySelectionChanged()
     {
         SelectionChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void LayoutForWidth()
-    {
-        double width = ActualWidth;
-        if (width <= 0)
-            return;
-        DetailText.Visibility = width < 250 || DetailText.Text is not { Length: > 0 }
-            ? Visibility.Collapsed
-            : Visibility.Visible;
     }
 
     internal Control[] FocusStops() => [PickerButton];

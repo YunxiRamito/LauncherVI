@@ -12,19 +12,19 @@
         <SolidColorBrush x:Key="PickerPressedBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PickerHoverBorderBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PickerLineBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PickerPosterEdgeBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PickerTextBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PickerMutedBrush" Color="Transparent" />
-    <!-- 有更新用黄色：绿色容易被当成"正常/已就绪"，黄色才是"要注意"。 -->
-    <SolidColorBrush x:Key="PickerUpdateBrush" Color="#FFE0A32E" />
+        <!-- 有更新用黄色：绿色容易被当成"正常/已就绪"，黄色才是"要注意"。 -->
+        <SolidColorBrush x:Key="PickerUpdateBrush" Color="#FFE0A32E" />
         <SolidColorBrush x:Key="PickerAccentBrush" Color="Transparent" />
-        <SolidColorBrush x:Key="PickerAccentSoftBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PickerFocusBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PickerFocusHaloBrush" Color="Transparent" />
     </UserControl.Resources>
 
     <Button x:Name="PickerButton" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-            Padding="9,0,11,0" Background="{StaticResource PickerSurfaceBrush}"
-            BorderBrush="{StaticResource PickerLineBrush}" BorderThickness="1" CornerRadius="12"
+            Padding="12,0" Background="{StaticResource PickerSurfaceBrush}"
+            BorderBrush="{StaticResource PickerLineBrush}" BorderThickness="1" CornerRadius="{ThemeResource ControlCornerRadius}"
             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
             FocusVisualPrimaryBrush="{StaticResource PickerFocusBrush}"
             FocusVisualSecondaryBrush="{StaticResource PickerFocusHaloBrush}"
@@ -74,19 +74,18 @@
                 </ContentPresenter>
             </ControlTemplate>
         </Button.Template>
-        <Grid ColumnSpacing="9">
+        <Grid ColumnSpacing="10">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="22" />
+                <ColumnDefinition Width="24" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <Grid Width="22" Height="22" VerticalAlignment="Center">
-                <Border x:Name="IconFallback" CornerRadius="5" Background="{StaticResource PickerAccentSoftBrush}">
-                    <FontIcon x:Name="FallbackGlyph" Glyph="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                              FontSize="12" Foreground="{StaticResource PickerAccentBrush}" />
-                </Border>
-                <Image x:Name="IconImage" Stretch="UniformToFill" Visibility="Collapsed"
+            <Grid x:Name="IconHost" Width="24" Height="24" VerticalAlignment="Center" Background="Transparent">
+                <FontIcon x:Name="IconFallback" Glyph="&#xE81E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                          FontSize="18" Foreground="{StaticResource PickerAccentBrush}"
+                          AutomationProperties.AccessibilityView="Raw" />
+                <Image x:Name="IconImage" Stretch="Uniform" Visibility="Collapsed"
                        AutomationProperties.AccessibilityView="Raw" />
             </Grid>
 
@@ -98,7 +97,7 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="TitleText" FontSize="13" FontWeight="SemiBold"
+                    <TextBlock x:Name="TitleText" FontSize="14" FontWeight="SemiBold"
                                Foreground="{StaticResource PickerTextBrush}"
                                TextTrimming="CharacterEllipsis" MaxLines="1"
                                AutomationProperties.AutomationId="RepositoryPickerTitle" />
@@ -111,11 +110,12 @@
                     </Border>
                 </Grid>
                 <TextBlock x:Name="DetailText" FontSize="12" Foreground="{StaticResource PickerMutedBrush}"
+                           AutomationProperties.AutomationId="RepositoryPickerDetail"
                            TextTrimming="CharacterEllipsis" MaxLines="1" Visibility="Collapsed" />
             </StackPanel>
 
             <FontIcon x:Name="Chevron" Grid.Column="2" Glyph="&#xE70D;"
-                      FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11"
+                      FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
                       Foreground="{StaticResource PickerMutedBrush}" VerticalAlignment="Center"
                       AutomationProperties.AccessibilityView="Raw" />
         </Grid>

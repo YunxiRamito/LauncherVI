@@ -15,6 +15,7 @@ public sealed partial class MainWindow
     {
         ApplyOnlineStatusUi();
         LocalizeShell();
+        if (DatabaseHost.Visibility == Visibility.Visible) ConfigureDatabase();
         LaunchLabel.Text = _text.Get("launch");
         RepositoryPicker.ApplyLocalization(_text);
         RepositoryPickerPanel.ApplyLocalization(_text);
@@ -71,7 +72,6 @@ public sealed partial class MainWindow
         _configuration = config;
         RefreshRepositoryList(deferPanelLoad);
         ApplyStageAppearance();
-        UpdateGreeting();
         UpdateLaunchHint();
         UpdateLaunchAvailability();
     }
@@ -122,9 +122,8 @@ public sealed partial class MainWindow
         }
     }
 
-    private void UpdateGreeting()
-    {
-        var greeting = _text.Get(DateTime.Now.Hour switch
+    // Plugin snapshots still provide the localized time-of-day greeting on demand.
+    private string PluginGreeting() => _text.Get(DateTime.Now.Hour switch
         {
             < 5 => "greetingLateNight",
             < 11 => "greetingMorning",
@@ -133,18 +132,6 @@ public sealed partial class MainWindow
             < 23 => "greetingEvening",
             _ => "greetingLateNight",
         });
-        if (GreetingText.Text != greeting)
-        {
-            bool animate = !_reduceMotion && GreetingText.IsLoaded && GreetingText.Text.Length != 0;
-            GreetingText.Text = greeting;
-            // 只位移、不淡入：这个元素在时段切换/登录重播时会被反复重放，
-            // 窗口被遮挡时动画时钟会停，淡入就冻在半透明值上再也回不来。
-            // GreetingPanel / ControlPanel / TitleBarContent 早就是 fadeFrom: 1，
-            // 这里和 GreetingIdentity 是当时漏掉的两处。
-            if (animate)
-                AnimateEntrance(GreetingText, TimeSpan.Zero, fadeFrom: 1);
-        }
-    }
 
     /// <summary>
     /// 主界面副标题重算：没有瞬时提示时显示「构建版本 · 游戏路径 · 预热状态」三段

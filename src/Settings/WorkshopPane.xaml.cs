@@ -1552,6 +1552,7 @@ public sealed partial class WorkshopPane : UserControl
     {
         string label = T("more", "更多");
         var button = CreateActionButton(label, false, enabled, id);
+        button.Style = (Style)Resources["WorkshopIconButtonStyle"];
         button.Content = new FontIcon { Glyph = "\uE712", FontSize = 14 };
         button.Width = 36;
         ToolTipService.SetToolTip(button, label);

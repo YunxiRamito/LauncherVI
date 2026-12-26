@@ -141,8 +141,8 @@
                                    TextTrimming="CharacterEllipsis" MaxLines="1"
                                    AutomationProperties.AutomationId="ConsoleSubtitle" />
                     </StackPanel>
-                    <local:AskAiShimmerButton x:Name="AskAiConsoleButton" Grid.Column="2" VerticalAlignment="Center"
-                                              Click="AskAiConsoleButton_Click" />
+                    <local:AskAiButton x:Name="AskAiConsoleButton" Grid.Column="2" VerticalAlignment="Center"
+                                       Click="AskAiConsoleButton_Click" />
                     <Button x:Name="CloseButton" Grid.Column="3" Style="{StaticResource ConsoleIconButtonStyle}"
                             AutomationProperties.AutomationId="ConsoleCloseButton" Click="CloseButton_Click">
                         <FontIcon Glyph="&#xE711;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />

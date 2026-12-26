@@ -192,7 +192,7 @@ public sealed partial class GameDirectoryPane : UserControl
         {
             bool open = panel.Visibility == Visibility.Visible;
             button.Content = _loc(open ? "gameDirCollapse" : action);
-            button.Background = (Brush)Resources[open ? "PaneAccentSoftBrush" : "PaneSurfaceBrush"];
+            button.Background = (Brush)Resources[open ? "PaneAccentSoftBrush" : "PaneCommandBrush"];
             button.Foreground = (Brush)Resources[open ? "PaneOnAccentSoftBrush" : "PaneTextBrush"];
             AutomationProperties.SetName(button, $"{label} · {button.Content}");
         }

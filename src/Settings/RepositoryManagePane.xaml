@@ -7,6 +7,7 @@
         <!-- 颜色由 ApplyPalette 原地写入，跟随深浅主题、高对比度与自定义主题色即时刷新。 -->
         <SolidColorBrush x:Key="RepoCardBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepoCommandBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepoCommandStrokeBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepoSurfaceBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepoLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepoTextBrush" Color="Transparent" />
@@ -50,7 +51,7 @@
             <Setter Property="CornerRadius" Value="10" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Background" Value="{StaticResource RepoCommandBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource RepoLineBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepoCommandStrokeBrush}" />
             <Setter Property="Foreground" Value="{StaticResource RepoTextBrush}" />
             <Setter Property="FontSize" Value="13" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />

@@ -8,6 +8,10 @@
         <!-- 默认全透明，真实颜色由 ApplyPalette 写进来。这里刻意用"就地改 Color"的方式，
              而不是替换资源：{StaticResource} 只在模板加载时解析一次，换掉字典不会重画已赋值的属性。 -->
         <SolidColorBrush x:Key="PanelSurfaceBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PanelControlBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PanelControlStrokeBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PanelControlHoverBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PanelControlPressedBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PanelLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PanelTextBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PanelMutedBrush" Color="Transparent" />
@@ -20,6 +24,14 @@
         <SolidColorBrush x:Key="PanelFocusBrush" Color="Transparent" />
 
         <CollectionViewSource x:Name="GroupedItemsSource" IsSourceGrouped="True" />
+
+        <Style x:Key="PickerCommand" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource PanelControlBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource PanelControlStrokeBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PanelTextBrush}" />
+            <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
 
         <Style x:Key="PickerItemTitle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="12.5" />
@@ -105,15 +117,15 @@
 
                     <local:LauncherComboBox x:Name="BrandCombo" MinHeight="30" HorizontalAlignment="Stretch"
                               VerticalAlignment="Center" FontSize="12" Padding="9,3,0,3"
-                              BorderBrush="{StaticResource PanelCardBorderBrush}" BorderThickness="1"
-                              Background="{StaticResource PanelSurfaceBrush}"
+                              BorderBrush="{StaticResource PanelControlStrokeBrush}" BorderThickness="1"
+                              Background="{StaticResource PanelControlBrush}"
                               AutomationProperties.AutomationId="RepositoryBrandFilter"
                               SelectionChanged="BrandCombo_SelectionChanged" />
 
                     <TextBox x:Name="SearchBox" Visibility="Collapsed" FontSize="12" MinHeight="30"
-                             Padding="9,4,9,4" CornerRadius="7"
-                             BorderBrush="{StaticResource PanelCardBorderBrush}" BorderThickness="1"
-                             Background="{StaticResource PanelSurfaceBrush}"
+                             Padding="9,4,9,4" CornerRadius="{ThemeResource ControlCornerRadius}"
+                             BorderBrush="{StaticResource PanelControlStrokeBrush}" BorderThickness="1"
+                             Background="{StaticResource PanelControlBrush}"
                              HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
                              TextAlignment="Left" VerticalAlignment="Center"
                              AutomationProperties.AutomationId="RepositorySearchBox">
@@ -123,13 +135,10 @@
                     </TextBox>
 
                     <Button x:Name="SearchToggle" Grid.Column="1" Width="30" Height="30" Padding="0"
-                            VerticalAlignment="Center" Background="{StaticResource PanelSurfaceBrush}"
-                            BorderBrush="{StaticResource PanelCardBorderBrush}" BorderThickness="1"
-                            CornerRadius="7" Click="SearchToggle_Click"
+                            VerticalAlignment="Center" Style="{StaticResource PickerCommand}" Click="SearchToggle_Click"
                             AutomationProperties.AutomationId="RepositorySearchToggle">
                         <FontIcon x:Name="SearchGlyph" Glyph="&#xE721;" FontSize="12"
-                                  FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                  Foreground="{StaticResource PanelMutedBrush}" />
+                                  FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" />
                     </Button>
                 </Grid>
 
@@ -265,7 +274,7 @@
                                                 <Grid>
                                                     <Image Source="{x:Bind Icon, Mode=OneTime}" Stretch="UniformToFill"
                                                            Visibility="{x:Bind IconVisibility, Mode=OneTime}" />
-                                                    <FontIcon Glyph="&#xE8B7;" Style="{StaticResource PickerItemIcon}"
+                                                    <FontIcon Glyph="&#xE81E;" Style="{StaticResource PickerItemIcon}"
                                                               Visibility="{x:Bind FallbackVisibility, Mode=OneTime}" />
                                                 </Grid>
                                             </Border>
@@ -516,21 +525,18 @@
                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxLines="1"
                                    Foreground="{StaticResource PanelMutedBrush}" />
                         <Button x:Name="RefreshButton" Grid.Column="1" Width="28" Height="28" Padding="0"
-                                VerticalAlignment="Center" Background="{StaticResource PanelSurfaceBrush}"
-                                BorderBrush="{StaticResource PanelCardBorderBrush}" BorderThickness="1"
-                                CornerRadius="8" Click="RefreshButton_Click"
+                                VerticalAlignment="Center" Style="{StaticResource PickerCommand}" Click="RefreshButton_Click"
                                 AutomationProperties.AutomationId="RepositoryRefreshButton">
                             <Grid>
                                 <FontIcon x:Name="RefreshGlyph" Glyph="&#xE72C;" FontSize="11.5"
-                                          FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                          Foreground="{StaticResource PanelMutedBrush}" />
+                                          FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" />
                                 <ProgressRing x:Name="RefreshRing" Width="13" Height="13" IsActive="False"
                                               Visibility="Collapsed"
                                               Foreground="{StaticResource PanelAccentBrush}" />
                             </Grid>
                         </Button>
                         <Button x:Name="CustomRepositoryButton" Grid.Column="2" Padding="9,3" MinHeight="28"
-                                FontSize="12" CornerRadius="8"
+                                FontSize="12" Style="{StaticResource PickerCommand}"
                                 AutomationProperties.AutomationId="CustomRepositoryButton"
                                 Click="CustomRepositoryButton_Click" />
                     </Grid>

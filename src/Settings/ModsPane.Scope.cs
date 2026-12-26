@@ -2,6 +2,7 @@ using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace LauncherVI;
 
@@ -42,6 +43,8 @@ public sealed partial class ModsPane
         bool wide = !empty && ScopeBar.ActualWidth >= (longLabels ? 705 : 580);
         bool folderLabel = ScopeBar.ActualWidth >= (wide ? longLabels ? 930 : 735 : longLabels ? 465 : 380);
         OpenFolderButtonText.Visibility = folderLabel ? Visibility.Visible : Visibility.Collapsed;
+        OpenFolderButton.Background = (Brush)Resources[folderLabel ? "ModsCommandBrush" : "ModsTransparentBrush"];
+        OpenFolderButton.BorderBrush = (Brush)Resources[folderLabel ? "ModsCommandStrokeBrush" : "ModsTransparentBrush"];
         Grid.SetColumnSpan(ScopeChoice, wide ? 1 : 2);
         Grid.SetColumn(ScopeCommands, wide ? 1 : 0);
         Grid.SetColumnSpan(ScopeCommands, wide ? 1 : 2);

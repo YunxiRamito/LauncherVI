@@ -7,6 +7,8 @@
         <!-- 颜色由 ApplyPalette / ApplyExtendedPalette 原地写入，以自适应深浅主题与主题色。 -->
         <SolidColorBrush x:Key="ModsCardBrush" Color="Transparent" />
         <SolidColorBrush x:Key="ModsCommandBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="ModsCommandStrokeBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="ModsTransparentBrush" Color="Transparent" />
         <SolidColorBrush x:Key="ModsSurfaceBrush" Color="Transparent" />
         <SolidColorBrush x:Key="ModsLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="ModsTextBrush" Color="Transparent" />
@@ -20,15 +22,26 @@
         <SolidColorBrush x:Key="ModsControlHoverForegroundBrush" Color="Transparent" />
         <SolidColorBrush x:Key="ModsAccentHoverBrush" Color="Transparent" />
         <SolidColorBrush x:Key="ModsAccentPressedBrush" Color="Transparent" />
+        <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="ModsControlHoverBrush" />
+        <StaticResource x:Key="TextControlBackgroundFocused" ResourceKey="ModsCommandBrush" />
+        <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="ModsBorderHoverBrush" />
+        <StaticResource x:Key="TextControlForegroundPointerOver" ResourceKey="ModsControlHoverForegroundBrush" />
+        <StaticResource x:Key="TextControlPlaceholderForegroundPointerOver" ResourceKey="ModsControlHoverForegroundBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundPointerOver" ResourceKey="ModsControlHoverBrush" />
+        <StaticResource x:Key="ComboBoxBackgroundPressed" ResourceKey="ModsControlPressedBrush" />
+        <StaticResource x:Key="ComboBoxBorderBrushPointerOver" ResourceKey="ModsBorderHoverBrush" />
+        <StaticResource x:Key="ComboBoxBorderBrushPressed" ResourceKey="ModsBorderHoverBrush" />
+        <StaticResource x:Key="ComboBoxForegroundPointerOver" ResourceKey="ModsControlHoverForegroundBrush" />
+        <StaticResource x:Key="ComboBoxForegroundPressed" ResourceKey="ModsControlHoverForegroundBrush" />
 
         <Style x:Key="ModsSecondaryButtonStyle" TargetType="Button">
             <Setter Property="MinHeight" Value="34" />
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="Padding" Value="12,5" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="CornerRadius" Value="6" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Background" Value="{StaticResource ModsCommandBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource ModsLineBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource ModsCommandStrokeBrush}" />
             <Setter Property="Foreground" Value="{StaticResource ModsTextBrush}" />
             <Setter Property="FontSize" Value="13" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -75,7 +88,7 @@
                                                 <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource ModsControlPressedBrush}" />
                                             </ObjectAnimationUsingKeyFrames>
                                             <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
-                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource ModsAccentBrush}" />
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource ModsBorderHoverBrush}" />
                                             </ObjectAnimationUsingKeyFrames>
                                             <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Foreground">
                                                 <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource ModsControlHoverForegroundBrush}" />
@@ -95,11 +108,16 @@
             </Setter>
         </Style>
 
+        <Style x:Key="ModsIconButtonStyle" TargetType="Button" BasedOn="{StaticResource ModsSecondaryButtonStyle}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+
         <Style x:Key="ModsAccentButtonStyle" TargetType="Button">
             <Setter Property="MinHeight" Value="34" />
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="Padding" Value="12,5" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="CornerRadius" Value="6" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Background" Value="{StaticResource ModsAccentSoftBrush}" />
             <Setter Property="BorderBrush" Value="{StaticResource ModsLineBrush}" />
@@ -194,6 +212,7 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <local:LauncherComboBox x:Name="FolderComboBox"
+                                      Background="{StaticResource ModsCommandBrush}" BorderBrush="{StaticResource ModsCommandStrokeBrush}"
                                       HorizontalAlignment="Stretch"
                                       SelectionChanged="FolderComboBox_SelectionChanged"
                                       AutomationProperties.AutomationId="ModsFolderComboBox" />
@@ -208,7 +227,7 @@
                                 </StackPanel>
                             </Button>
                             <Button x:Name="RefreshButton" Grid.Column="2"
-                                    Style="{StaticResource ModsSecondaryButtonStyle}"
+                                    Style="{StaticResource ModsIconButtonStyle}"
                                     MinWidth="36" Padding="10,5"
                                     Click="RefreshButton_Click"
                                     AutomationProperties.AutomationId="ModsRefreshButton">
@@ -254,7 +273,8 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBox x:Name="ModSearch" TextChanged="SearchChanged" AutomationProperties.AutomationId="ModsSearch" />
+                        <TextBox x:Name="ModSearch" TextChanged="SearchChanged" AutomationProperties.AutomationId="ModsSearch"
+                                 Background="{StaticResource ModsCommandBrush}" BorderBrush="{StaticResource ModsCommandStrokeBrush}" />
                         <Grid x:Name="UpdateCommands" Grid.Column="1" ColumnSpacing="6" HorizontalAlignment="Right">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />

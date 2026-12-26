@@ -121,6 +121,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     /// <summary>目录刷新之后发现记住的版本已经不存在，选择被清掉了 —— 外壳要跟着重算按钮。</summary>
     internal event EventHandler? SelectionAdjusted;
+    internal event Action<string, string>? RepositoryIconReady;
     internal event Action? CatalogChanged;
     internal event Action? BeforeShow;
     internal event Action<Control, bool>? VersionRowChanged;
@@ -257,7 +258,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     }
 
     private CornerRadius SheetCorner => RoundedCorners ? new CornerRadius(11) : new CornerRadius(0);
-    private CornerRadius FieldCorner => RoundedCorners ? new CornerRadius(7) : new CornerRadius(0);
+    private CornerRadius FieldCorner => RoundedCorners ? new CornerRadius(6) : new CornerRadius(0);
     /// <summary>行容器的设计圆角；实际落值统一走 <see cref="LauncherCornerStyle"/>。</summary>
     private const double RowDesignCornerRadius = 8;
     private CornerRadius ChipCorner => RoundedCorners ? new CornerRadius(5) : new CornerRadius(0);
@@ -334,7 +335,10 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         Tint("PanelCardBorderBrush", _cardBorderBrush);
         Tint("PanelDividerBrush", dividerBrush);
         Tint("PanelFocusBrush", focusBrush);
-        Brush cardBorderBrush = line;
+        Tint("PanelControlBrush", highContrast ? surface : new SolidColorBrush(LauncherControlFill.Rest(isDark)));
+        Tint("PanelControlStrokeBrush", highContrast ? line : new SolidColorBrush(LauncherControlFill.Stroke(isDark)));
+        Tint("PanelControlHoverBrush", new SolidColorBrush(LauncherControlFill.Hover(isDark)));
+        Tint("PanelControlPressedBrush", new SolidColorBrush(LauncherControlFill.Pressed(isDark)));
 
         Windows.UI.Color elevatedColor = (surface as SolidColorBrush)?.Color ?? Microsoft.UI.Colors.Transparent;
         _elevatedColor = elevatedColor;
@@ -353,16 +357,26 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         // XAML 里的 {StaticResource} 只在加载时解析一次，所以默认画刷就地改色（Tint），
         // 这里再把手写过画刷的元素直接赋值一遍，暗色主题才不会剩下加载时的默认色。
         ApplySurfaceEffects();
-        Sheet.BorderBrush = cardBorderBrush;
-        SearchBox.Background = surface;
-        SearchBox.BorderBrush = cardBorderBrush;
+        Sheet.BorderBrush = line;
         SearchBox.Foreground = text;
-        SearchToggle.Background = surface;
-        SearchToggle.BorderBrush = cardBorderBrush;
-        BrandCombo.Background = surface;
-        BrandCombo.BorderBrush = cardBorderBrush;
         BrandCombo.Foreground = text;
-        RefreshButton.BorderBrush = cardBorderBrush;
+
+        // Keep native focus strokes, dropdown surfaces and transitions. Only the closed
+        // controls need lighter state fills. High contrast uses WinUI's own state brushes.
+        void State(Control control, string key, string brush)
+        {
+            if (!highContrast) control.Resources[key] = Resources[brush];
+            else if (control.Resources.ContainsKey(key)) control.Resources.Remove(key);
+        }
+        foreach (var button in new[] { SearchToggle, RefreshButton, CustomRepositoryButton })
+        {
+            State(button, "ButtonBackgroundPointerOver", "PanelControlHoverBrush");
+            State(button, "ButtonBackgroundPressed", "PanelControlPressedBrush");
+        }
+        State(BrandCombo, "ComboBoxBackgroundPointerOver", "PanelControlHoverBrush");
+        State(BrandCombo, "ComboBoxBackgroundPressed", "PanelControlPressedBrush");
+        State(SearchBox, "TextControlBackgroundPointerOver", "PanelControlHoverBrush");
+        State(SearchBox, "TextControlBackgroundFocused", "PanelControlPressedBrush");
 
         // Hidden rows will be rebuilt by Show. Avoid a disk scan for a theme change.
         if (Visibility != Visibility.Visible) return;
@@ -421,8 +435,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         SearchBox.CornerRadius = FieldCorner;
         SearchToggle.CornerRadius = FieldCorner;
         BrandCombo.CornerRadius = FieldCorner;
-        RefreshButton.CornerRadius = CardCorner;
-        CustomRepositoryButton.CornerRadius = CardCorner;
+        RefreshButton.CornerRadius = FieldCorner;
+        CustomRepositoryButton.CornerRadius = FieldCorner;
         List.Resources["ListViewItemCornerRadius"] = CardCorner;
         List.Resources["ControlCornerRadius"] = CardCorner;
 
@@ -1702,6 +1716,28 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private bool _iconPrefetching;
 
+    // The picker, the current selection and dashboard warm-up all use the same
+    // per-repository download file. Share only the in-flight work; LauncherIcons
+    // owns the cache, expiry and retry policy.
+    private static readonly Dictionary<string, Task<string>> IconLoads = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static async Task<string> EnsureIconAsync(string repo, string logo, CancellationToken token)
+    {
+        Task<string> load;
+        lock (IconLoads)
+        {
+            if (!IconLoads.TryGetValue(repo, out load!))
+                IconLoads[repo] = load = Task.Run(() => LauncherIcons.EnsureAsync(repo, logo, token), token);
+        }
+        try { return await load.ConfigureAwait(false); }
+        finally
+        {
+            lock (IconLoads)
+                if (IconLoads.TryGetValue(repo, out var current) && ReferenceEquals(current, load))
+                    IconLoads.Remove(repo);
+        }
+    }
+
     /// <summary>把当前仓库列表的图标补到本地缓存；拿不到就保持字形兜底，不抛给界面。</summary>
     private async Task PrefetchIconsAsync()
     {
@@ -1711,18 +1747,21 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         bool loaded = false;
         try
         {
-            foreach (var repository in _previews.Concat(_repositories).ToList())
+            foreach (var repository in _previews.Concat(_repositories).OrderByDescending(r => Same(r.Repo, SelectedRepo)).ToList())
             {
-                if (LauncherIcons.Resolve(repository.Repo, repository.Icon).Length > 0)
-                    continue;
+                string path = LauncherIcons.Resolve(repository.Repo, repository.Icon);
                 try
                 {
-                    if ((await LauncherIcons.EnsureAsync(repository.Repo, repository.Icon, CancellationToken.None)
-                            .ConfigureAwait(true)).Length > 0)
-                        loaded = true;
+                    if (path.Length == 0)
+                    {
+                        path = await EnsureIconAsync(repository.Repo, repository.Icon, CancellationToken.None);
+                        loaded |= path.Length > 0;
+                    }
+                    if (path.Length > 0 && Same(repository.Repo, SelectedRepo))
+                        RepositoryIconReady?.Invoke(repository.Repo, path);
                 }
                 catch (Exception error) when (error is IOException or HttpRequestException or InvalidDataException
-                                                  or TaskCanceledException or UnauthorizedAccessException)
+                                                  or OperationCanceledException or UnauthorizedAccessException)
                 {
                     LauncherLog.Write("repository", $"仓库图标下载失败（{repository.Repo}）：{error.Message}");
                 }

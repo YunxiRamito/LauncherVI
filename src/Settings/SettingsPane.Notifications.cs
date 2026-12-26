@@ -60,6 +60,7 @@ public sealed partial class SettingsPane
         Button ActionButton(string label, Action action, bool preview = false)
         {
             var button = new Button { Content = label, Style = (Style)Resources["PreviewActionStyle"] };
+            SetPanelControlStates(button);
             AutomationProperties.SetName(button, label);
             button.Click += (_, _) =>
             {
@@ -154,6 +155,7 @@ public sealed partial class SettingsPane
             var button = ActionButton(label, () => _ = ChangeExpansionAsync());
             button.HorizontalAlignment = HorizontalAlignment.Stretch;
             button.Background = (Brush)Resources["TransparentBrush"];
+            button.BorderThickness = new Thickness(0);
             button.Foreground = (Brush)Resources["TextBrush"];
             LauncherFocusFrost.SetContentPadding(button, new Thickness(0, 4, 4, 4), HorizontalAlignment.Left);
             button.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Children =

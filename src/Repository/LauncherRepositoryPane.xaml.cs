@@ -318,11 +318,18 @@ public sealed partial class LauncherRepositoryPane : UserControl
         Tint("RepositoryAccentBrush", accent);
         Tint("RepositoryAccentSoftBrush", accentSoft);
         Tint("RepositoryOnAccentSoftBrush", onAccentSoft);
-        Tint("RepositoryControlHoverBrush", MixBrush(card, accent, 0.13, accentSoft));
-        Tint("RepositoryControlPressedBrush", MixBrush(card, accent, 0.22, accentSoft));
+        bool highContrast = IsHighContrastPalette();
+        bool dark = LauncherControlFill.IsDark(card);
+        Tint("RepositoryControlBrush", highContrast ? card : new SolidColorBrush(LauncherControlFill.Rest(dark)));
+        Tint("RepositoryControlStrokeBrush", highContrast ? line : new SolidColorBrush(LauncherControlFill.Stroke(dark)));
+        Tint("RepositoryControlHoverBrush", highContrast ? MixBrush(card, accent, 0.13, accentSoft)
+            : new SolidColorBrush(LauncherControlFill.Hover(dark)));
+        Tint("RepositoryControlPressedBrush", highContrast ? MixBrush(card, accent, 0.22, accentSoft)
+            : new SolidColorBrush(LauncherControlFill.Pressed(dark)));
         Tint("RepositoryAccentHoverBrush", MixBrush(accentSoft, accent, 0.18, accentSoft));
         Tint("RepositoryAccentPressedBrush", MixBrush(accentSoft, accent, 0.30, accentSoft));
-        Tint("RepositoryBorderHoverBrush", MixBrush(line, accent, 0.45, accent));
+        Tint("RepositoryBorderHoverBrush", highContrast ? MixBrush(line, accent, 0.45, accent)
+            : new SolidColorBrush(LauncherControlFill.Stroke(dark)));
         Tint("RepositoryDangerBrush", _dangerBrush);
         Tint("RepositoryDangerSoftBrush", MixBrush(card, _dangerBrush, 0.14, accentSoft));
         Tint("RepositoryDangerPressedBrush", MixBrush(card, _dangerBrush, 0.24, accentSoft));
@@ -509,6 +516,11 @@ public sealed partial class LauncherRepositoryPane : UserControl
         row.Status.Text = repository.Description(TitleLocale);
         row.ApplyIconPalette(_accentSoftBrush, _accentBrush);
         row.ApplyChipPalette(_accentSoftBrush, _accentBrush);
+        foreach (var combo in new[] { row.VersionBox, row.BuildBox })
+        {
+            combo.Background = (Brush)Resources["RepositoryControlBrush"];
+            combo.BorderBrush = (Brush)Resources["RepositoryControlStrokeBrush"];
+        }
 
         // 版本列表跟随仓库页选中的牌子（与选择器一致）；已部署的版本永远保留。
         IReadOnlyList<RepositoryVersion> visibleVersions = RepositoryBuildMatcher.FilterVersionsByVendors(
@@ -1722,7 +1734,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         }
 
         /// <summary>没有项目图标时用的仓库字形（Segoe MDL2 Assets 的“库”）。</summary>
-        private const string RepositoryGlyph = "\uE8B7";
+        private const string RepositoryGlyph = "\uE81E";
 
         public string Name { get; }
         public Border Card { get; }

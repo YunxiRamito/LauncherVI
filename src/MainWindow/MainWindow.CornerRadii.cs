@@ -13,10 +13,8 @@ public sealed partial class MainWindow
     /// <summary>Win11 设计稿里的浮层圆角（WinUI 主题资源 OverlayCornerRadius）。</summary>
     private const double OverlayDesignCornerRadius = 10;
 
-    // 下面几处圆角由代码显式设置，XAML 属性值又和它对不上，所以设计原值只能写在这里。
-    private const double PrimaryActionDesignCornerRadius = 22;
-    private const double ParamsButtonDesignCornerRadius = 14;
-    private const double RepositoryPickerDesignCornerRadius = 12;
+    // 仅主操作比普通控件略圆，展开动画和焦点层均读取按钮的实际圆角。
+    private const double PrimaryActionDesignCornerRadius = 8;
     private const double VersionBadgeDesignCornerRadius = 4;
 
     private int _cornerRadiiSynced;
@@ -40,16 +38,16 @@ public sealed partial class MainWindow
 
         // ② 代码里显式设过的圆角：原值用常量登记，不去读控件当时的值（那一刻可能已经被折成 0）。
         ApplyDesignCornerRadius(LaunchButton, Control.CornerRadiusProperty,
-            35, rounded);
+            PrimaryActionDesignCornerRadius, rounded);
         ApplyDesignCornerRadius(ForceStopButton, Control.CornerRadiusProperty,
             PrimaryActionDesignCornerRadius, rounded);
         ApplyDesignCornerRadius(ParamsButton, Control.CornerRadiusProperty,
-            ParamsButtonDesignCornerRadius, rounded);
-        // 仓库选择器自身没有可见外形，7 是它原来跟着 _spatialControls 拿到的值。
+            ControlDesignCornerRadius, rounded);
         ApplyDesignCornerRadius(RepositoryPicker, Control.CornerRadiusProperty,
-            RepositoryPickerDesignCornerRadius, rounded);
+            ControlDesignCornerRadius, rounded);
         ApplyDesignCornerRadius(RepositoryPicker.FocusTargetButton, Control.CornerRadiusProperty,
-            RepositoryPickerDesignCornerRadius, rounded);
+            ControlDesignCornerRadius, rounded);
+        ApplyDesignCornerRadius(FramePreview, Border.CornerRadiusProperty, OverlayDesignCornerRadius, rounded);
         ApplyDesignCornerRadius(VersionBadge, Border.CornerRadiusProperty,
             VersionBadgeDesignCornerRadius, rounded);
         // 面板自己管内部元素（行、搜索框、下拉），原来写死 true，现在跟着窗口风格走。

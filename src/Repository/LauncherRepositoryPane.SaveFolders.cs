@@ -414,7 +414,7 @@ public sealed partial class LauncherRepositoryPane
         // WinUI paints HighlightBackground behind the normal combo surface on focus.
         // Let that plate own the outline and distinguish the idle field with a fill.
         picker.BorderThickness = new Thickness(0);
-        picker.Background = MixBrush(_cardBrush, _accentBrush, 0.10, _accentSoftBrush);
+        picker.Background = (Brush)Resources["RepositoryControlBrush"];
         r["ComboBoxForeground"] = _textBrush;
         r["ComboBoxItemForeground"] = _textBrush;
         foreach (string state in new[] { "PointerOver", "Pressed" })

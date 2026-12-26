@@ -28,6 +28,7 @@ public sealed partial class UpdatePane : UserControl
 
     private static IReadOnlyList<string> DefaultMirrorLabels => Engine.UpdateSettings.SourceLabels;
 
+    private readonly Windows.UI.ViewManagement.AccessibilitySettings _accessibility = new();
     private Storyboard? _entranceStoryboard;
     private Func<string, string> _loc = static key => key;
     private string _locale = "zh-CN";
@@ -147,8 +148,7 @@ public sealed partial class UpdatePane : UserControl
         SetPaneBrush("PaneAccentPressedBrush", LauncherPalette.Mix(accentColor, isDark ? Colors.Black : Colors.White, 0.16));
         SetPaneBrush("PaneOnAccentBrush", BestOnColor(accentColor));
         SetPaneBrush("PaneOnAccentSoftBrush", accentColor);
-        SetPaneBrush("PaneSoftHoverBrush", LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.18 : 0.14));
-        SetPaneBrush("PaneSoftPressedBrush", LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.30 : 0.24));
+        ApplyCommandPalette(surface);
         ApplyState();
     }
 
@@ -159,8 +159,6 @@ public sealed partial class UpdatePane : UserControl
         Color fillColor = ((SolidColorBrush)accentFill).Color;
         Color onAccentColor = ((SolidColorBrush)onAccent).Color;
         Color onSoftColor = ((SolidColorBrush)onAccentSoft).Color;
-        Color softColor = ((SolidColorBrush)Resources["PaneAccentSoftBrush"]).Color;
-        bool isDark = RelativeLuminance(surfaceColor) < 0.35;
 
         SetPaneBrush("PaneSurfaceBrush", surfaceColor);
         SetPaneBrush("PaneAccentFillBrush", fillColor);
@@ -168,9 +166,20 @@ public sealed partial class UpdatePane : UserControl
         SetPaneBrush("PaneAccentPressedBrush", LauncherPalette.Mix(fillColor, surfaceColor, 0.22));
         SetPaneBrush("PaneOnAccentBrush", onAccentColor);
         SetPaneBrush("PaneOnAccentSoftBrush", onSoftColor);
-        SetPaneBrush("PaneSoftHoverBrush", LauncherPalette.Mix(softColor, fillColor, isDark ? 0.18 : 0.14));
-        SetPaneBrush("PaneSoftPressedBrush", LauncherPalette.Mix(softColor, fillColor, isDark ? 0.30 : 0.24));
+        ApplyCommandPalette(surface);
         ApplyState();
+    }
+
+    private void ApplyCommandPalette(Brush surface)
+    {
+        bool highContrast = _accessibility.HighContrast;
+        bool dark = LauncherControlFill.IsDark(surface);
+        Color paper = ((SolidColorBrush)surface).Color;
+        SetPaneBrush("PaneCommandBrush", highContrast ? paper : LauncherControlFill.Rest(dark));
+        SetPaneBrush("PaneCommandStrokeBrush", highContrast
+            ? ((SolidColorBrush)Resources["PaneLineBrush"]).Color : LauncherControlFill.Stroke(dark));
+        SetPaneBrush("PaneSoftHoverBrush", highContrast ? paper : LauncherControlFill.Hover(dark));
+        SetPaneBrush("PaneSoftPressedBrush", highContrast ? paper : LauncherControlFill.Pressed(dark));
     }
 
     private void SetPaneBrush(string key, Color color)
@@ -422,8 +431,8 @@ public sealed partial class UpdatePane : UserControl
         int count = DefaultMirrorLabels.Count;
         PrepareMirrorGrid(count);
 
-        Brush surface = (Brush)Resources["PaneSurfaceBrush"];
-        Brush line = (Brush)Resources["PaneLineBrush"];
+        Brush surface = (Brush)Resources["PaneCommandBrush"];
+        Brush line = (Brush)Resources["PaneCommandStrokeBrush"];
         Brush text = (Brush)Resources["PaneTextBrush"];
         Brush muted = (Brush)Resources["PaneMutedBrush"];
         Brush accent = (Brush)Resources["PaneAccentBrush"];
@@ -471,8 +480,8 @@ public sealed partial class UpdatePane : UserControl
         int count = DefaultMirrorLabels.Count;
         PrepareMirrorGrid(count);
 
-        Brush surface = (Brush)Resources["PaneSurfaceBrush"];
-        Brush line = (Brush)Resources["PaneLineBrush"];
+        Brush surface = (Brush)Resources["PaneCommandBrush"];
+        Brush line = (Brush)Resources["PaneCommandStrokeBrush"];
         Brush text = (Brush)Resources["PaneTextBrush"];
         Brush muted = (Brush)Resources["PaneMutedBrush"];
         var corner = new CornerRadius(_rounded ? 7 : 0);
@@ -502,8 +511,8 @@ public sealed partial class UpdatePane : UserControl
         int count = probes.Count;
         PrepareMirrorGrid(count);
 
-        Brush surface = (Brush)Resources["PaneSurfaceBrush"];
-        Brush line = (Brush)Resources["PaneLineBrush"];
+        Brush surface = (Brush)Resources["PaneCommandBrush"];
+        Brush line = (Brush)Resources["PaneCommandStrokeBrush"];
         Brush text = (Brush)Resources["PaneTextBrush"];
         Brush muted = (Brush)Resources["PaneMutedBrush"];
         Brush accent = (Brush)Resources["PaneAccentBrush"];

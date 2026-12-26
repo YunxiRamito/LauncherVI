@@ -7,6 +7,7 @@
         <!-- 颜色由 ApplyPalette / ApplyExtendedPalette 原地写入，以自适应深浅主题与主题色。 -->
         <SolidColorBrush x:Key="WorkshopCardBrush" Color="Transparent" />
         <SolidColorBrush x:Key="WorkshopCommandBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="WorkshopCommandStrokeBrush" Color="Transparent" />
         <SolidColorBrush x:Key="WorkshopSurfaceBrush" Color="Transparent" />
         <SolidColorBrush x:Key="WorkshopLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="WorkshopTextBrush" Color="Transparent" />
@@ -20,6 +21,11 @@
         <SolidColorBrush x:Key="WorkshopControlHoverForegroundBrush" Color="Transparent" />
         <SolidColorBrush x:Key="WorkshopAccentHoverBrush" Color="Transparent" />
         <SolidColorBrush x:Key="WorkshopAccentPressedBrush" Color="Transparent" />
+        <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="WorkshopControlHoverBrush" />
+        <StaticResource x:Key="TextControlBackgroundFocused" ResourceKey="WorkshopCommandBrush" />
+        <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="WorkshopBorderHoverBrush" />
+        <StaticResource x:Key="TextControlForegroundPointerOver" ResourceKey="WorkshopControlHoverForegroundBrush" />
+        <StaticResource x:Key="TextControlPlaceholderForegroundPointerOver" ResourceKey="WorkshopControlHoverForegroundBrush" />
 
         <Style x:Key="WorkshopSecondaryButtonStyle" TargetType="Button">
             <Setter Property="MinHeight" Value="34" />
@@ -28,7 +34,7 @@
             <Setter Property="CornerRadius" Value="10" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Background" Value="{StaticResource WorkshopCommandBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource WorkshopLineBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource WorkshopCommandStrokeBrush}" />
             <Setter Property="Foreground" Value="{StaticResource WorkshopTextBrush}" />
             <Setter Property="FontSize" Value="13" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -75,7 +81,7 @@
                                                 <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource WorkshopControlPressedBrush}" />
                                             </ObjectAnimationUsingKeyFrames>
                                             <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
-                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource WorkshopAccentBrush}" />
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource WorkshopBorderHoverBrush}" />
                                             </ObjectAnimationUsingKeyFrames>
                                             <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Foreground">
                                                 <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource WorkshopControlHoverForegroundBrush}" />
@@ -164,9 +170,11 @@
             </Setter>
         </Style>
 
-        <Style x:Key="WorkshopFilterButtonStyle" BasedOn="{StaticResource WorkshopSecondaryButtonStyle}" TargetType="Button">
+        <Style x:Key="WorkshopIconButtonStyle" BasedOn="{StaticResource WorkshopSecondaryButtonStyle}" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+        <Style x:Key="WorkshopFilterButtonStyle" BasedOn="{StaticResource WorkshopSecondaryButtonStyle}" TargetType="Button">
             <Setter Property="Foreground" Value="{StaticResource WorkshopMutedBrush}" />
         </Style>
         <Style x:Key="WorkshopFilterActiveButtonStyle" BasedOn="{StaticResource WorkshopAccentButtonStyle}" TargetType="Button">
@@ -206,10 +214,11 @@
                           ColumnSpacing="8" SizeChanged="HeaderGrid_SizeChanged">
                         <Grid x:Name="SearchTools" ColumnDefinitions="*,Auto" ColumnSpacing="6">
                             <TextBox x:Name="SearchBox" MinWidth="0" TextChanged="SearchBox_TextChanged"
+                                     Background="{StaticResource WorkshopCommandBrush}" BorderBrush="{StaticResource WorkshopCommandStrokeBrush}"
                                      PlaceholderText="搜索插件、Mod、主题、作者或仓库…"
                                      AutomationProperties.AutomationId="WorkshopSearchBox" />
                             <Button x:Name="RefreshButton" Grid.Column="1" Width="34" Padding="0"
-                                    Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                                    Style="{StaticResource WorkshopIconButtonStyle}"
                                     Click="RefreshButton_Click"
                                     AutomationProperties.AutomationId="WorkshopRefreshButton">
                                 <StackPanel Orientation="Horizontal" Spacing="6">

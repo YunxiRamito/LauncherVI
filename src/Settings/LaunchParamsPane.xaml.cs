@@ -199,8 +199,7 @@ public sealed partial class LaunchParamsPane : UserControl
         SetPaneBrush("PaneAccentPressedBrush", LauncherPalette.Mix(accentColor, isDark ? Colors.Black : Colors.White, 0.16));
         SetPaneBrush("PaneOnAccentBrush", BestOnColor(accentColor));
         SetPaneBrush("PaneOnAccentSoftBrush", accentColor);
-        SetPaneBrush("PaneSoftHoverBrush", LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.18 : 0.14));
-        SetPaneBrush("PaneSoftPressedBrush", LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.30 : 0.24));
+        ApplyCommandPalette(isDark, cardColor, lineColor, accentSoftColor);
         RefreshPortProfileThemeVisuals();
     }
 
@@ -220,9 +219,17 @@ public sealed partial class LaunchParamsPane : UserControl
         SetPaneBrush("PaneAccentPressedBrush", LauncherPalette.Mix(fillColor, surfaceColor, 0.22));
         SetPaneBrush("PaneOnAccentBrush", onAccentColor);
         SetPaneBrush("PaneOnAccentSoftBrush", onSoftColor);
-        SetPaneBrush("PaneSoftHoverBrush", LauncherPalette.Mix(softColor, fillColor, isDark ? 0.18 : 0.14));
-        SetPaneBrush("PaneSoftPressedBrush", LauncherPalette.Mix(softColor, fillColor, isDark ? 0.30 : 0.24));
+        ApplyCommandPalette(isDark, surfaceColor, ((SolidColorBrush)Resources["PaneLineBrush"]).Color, softColor);
         RefreshPortProfileThemeVisuals();
+    }
+
+    private void ApplyCommandPalette(bool isDark, Color surface, Color line, Color selected)
+    {
+        bool highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
+        SetPaneBrush("PaneCommandBrush", highContrast ? surface : LauncherControlFill.Rest(isDark));
+        SetPaneBrush("PaneCommandStrokeBrush", highContrast ? line : LauncherControlFill.Stroke(isDark));
+        SetPaneBrush("PaneSoftHoverBrush", highContrast ? selected : LauncherControlFill.Hover(isDark));
+        SetPaneBrush("PaneSoftPressedBrush", highContrast ? selected : LauncherControlFill.Pressed(isDark));
     }
 
     private void SetPaneBrush(string key, Color color)

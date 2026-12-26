@@ -263,6 +263,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (_visibleAiDialog is not null) _visibleAiDialog.RequestedTheme = _dialogTheme;
         SetBrush("AiSurfaceBrush", surface);
         SetBrush("AiCardBrush", surface);
+        SetBrush("AiCommandBrush", highContrast ? surface : new SolidColorBrush(LauncherControlFill.Rest(isDark)));
         if (!highContrast && surface is SolidColorBrush card)
         {
             var c = card.Color;
@@ -322,6 +323,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     internal void ApplyCornerStyle(bool rounded)
     {
+        LauncherCornerStyle.Apply(PaneSurface, Border.CornerRadiusProperty, new CornerRadius(14), rounded);
         IntroMask.CornerRadius = rounded ? new CornerRadius(13) : new CornerRadius(0);
         SessionRail.CornerRadius = rounded ? new CornerRadius(14) : new CornerRadius(0);
         var ctrl = new CornerRadius(rounded ? 8 : 0);
@@ -519,7 +521,6 @@ public sealed partial class AiChatDrawerPane : UserControl
     {
         bool integrated = _readingSurface is not null && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
         bool useAcrylic = !integrated && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
-        PaneSurface.BorderThickness = new Thickness(integrated ? 0 : 1);
         ((AcrylicBrush)Resources["AiQuotaAcrylic"]).AlwaysUseFallback = !useAcrylic;
         if (ComposerQuotaButton.Flyout is Flyout quotaFlyout)
             quotaFlyout.AreOpenCloseAnimationsEnabled = useAcrylic && !_reduceMotion;

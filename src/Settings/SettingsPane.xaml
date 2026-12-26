@@ -26,6 +26,11 @@
         <SolidColorBrush x:Key="AccentSoftBrush" Color="#FF2F1D2C" />
         <SolidColorBrush x:Key="OnAccentSoftBrush" Color="#FFFF9EBC" />
         <SolidColorBrush x:Key="TransparentBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="CommandBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="CommandStrokeBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="CommandHoverBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="CommandPressedBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="CommandHoverTextBrush" Color="Transparent" />
         <Style x:Key="CategoryButtonStyle" TargetType="Button">
             <Setter Property="Height" Value="36" />
             <Setter Property="MinHeight" Value="30" />
@@ -110,9 +115,9 @@
             <Setter Property="MinHeight" Value="36" />
             <Setter Property="Padding" Value="11,5" />
             <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="Background" Value="{StaticResource AccentSoftBrush}" />
-            <Setter Property="Foreground" Value="{StaticResource OnAccentSoftBrush}" />
-            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Background" Value="{StaticResource CommandBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource CommandStrokeBrush}" />
             <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource AccentStrongBrush}" />
             <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource AccentSoftBrush}" />
         </Style>
@@ -620,8 +625,7 @@
                                 </Border>
 
                                 <Button x:Name="PortOptionsButton" Click="PortOptionsButton_Click" Padding="14,8"
-                                        Background="{StaticResource SurfaceBrush}" Foreground="{StaticResource TextBrush}"
-                                        BorderBrush="{StaticResource LineBrush}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                         AutomationProperties.AutomationId="PortOptionsButton">
                                     <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -682,8 +686,8 @@
                                     <Setter Property="MinHeight" Value="34" />
                                     <Setter Property="Padding" Value="12,5" />
                                     <Setter Property="CornerRadius" Value="7" />
-                                    <Setter Property="Background" Value="{StaticResource SurfaceBrush}" />
-                                    <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+                                    <Setter Property="Background" Value="{StaticResource CommandBrush}" />
+                                    <Setter Property="BorderBrush" Value="{StaticResource CommandStrokeBrush}" />
                                     <Setter Property="BorderThickness" Value="1" />
                                     <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
                                     <Setter Property="FontSize" Value="12.5" />
@@ -712,7 +716,7 @@
                                                             <VisualState x:Name="PointerOver">
                                                                 <Storyboard>
                                                                     <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
-                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource CategoryHoverBrush}" />
+                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource CommandHoverBrush}" />
                                                                     </ObjectAnimationUsingKeyFrames>
                                                                     <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
                                                                         <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource AccentStrongBrush}" />
@@ -722,7 +726,7 @@
                                                             <VisualState x:Name="Pressed">
                                                                 <Storyboard>
                                                                     <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
-                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource CategoryPressedBrush}" />
+                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource CommandPressedBrush}" />
                                                                     </ObjectAnimationUsingKeyFrames>
                                                                     <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
                                                                         <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource AccentStrongBrush}" />
@@ -743,8 +747,8 @@
                                 </Style>
                                 <Style x:Key="AboutPersonCardStyle" TargetType="Button">
                                     <Setter Property="CornerRadius" Value="11" />
-                                    <Setter Property="Background" Value="{StaticResource CardBrush}" />
-                                    <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+                                    <Setter Property="Background" Value="{StaticResource CommandBrush}" />
+                                    <Setter Property="BorderBrush" Value="{StaticResource CommandStrokeBrush}" />
                                     <Setter Property="BorderThickness" Value="1" />
                                     <Setter Property="Foreground" Value="{StaticResource TitleBrush}" />
                                     <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -772,7 +776,7 @@
                                                             <VisualState x:Name="PointerOver">
                                                                 <Storyboard>
                                                                     <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
-                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource CategoryHoverBrush}" />
+                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource CommandHoverBrush}" />
                                                                     </ObjectAnimationUsingKeyFrames>
                                                                     <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
                                                                         <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource AccentStrongBrush}" />
@@ -782,7 +786,7 @@
                                                             <VisualState x:Name="Pressed">
                                                                 <Storyboard>
                                                                     <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
-                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource CategoryPressedBrush}" />
+                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource CommandPressedBrush}" />
                                                                     </ObjectAnimationUsingKeyFrames>
                                                                     <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
                                                                         <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource AccentStrongBrush}" />
@@ -1165,8 +1169,7 @@
                                         </Grid>
                                         <StackPanel Orientation="Horizontal" Spacing="10">
                                             <Button x:Name="WidgetsResetLayoutButton" MinHeight="34" Padding="14,6"
-                                                    Background="{StaticResource AccentSoftBrush}" Foreground="{StaticResource OnAccentSoftBrush}"
-                                                    BorderThickness="0" CornerRadius="6"
+                                                    CornerRadius="6"
                                                     FocusVisualPrimaryBrush="{StaticResource AccentStrongBrush}" FocusVisualSecondaryBrush="{StaticResource AccentSoftBrush}"
                                                     Click="WidgetsResetLayoutButton_Click" AutomationProperties.AutomationId="WidgetsResetLayoutButton"/>
                                         </StackPanel>
@@ -1186,8 +1189,7 @@
                                                               Toggled="WidgetDanmakuToggle_Toggled" AutomationProperties.AutomationId="WidgetDanmakuToggle"/>
                                             </Grid>
                                             <Button x:Name="WidgetDanmakuSettingsButton" MinHeight="34" Padding="14,6"
-                                                    Background="{StaticResource AccentSoftBrush}" Foreground="{StaticResource OnAccentSoftBrush}"
-                                                    BorderThickness="0" CornerRadius="6"
+                                                    CornerRadius="6"
                                                     FocusVisualPrimaryBrush="{StaticResource AccentStrongBrush}" FocusVisualSecondaryBrush="{StaticResource AccentSoftBrush}"
                                                     Click="WidgetDanmakuSettingsButton_Click" AutomationProperties.AutomationId="WidgetDanmakuSettingsButton"/>
                                         </StackPanel>
@@ -1246,10 +1248,10 @@
                 <Border x:Name="NavigationSurface" Grid.RowSpan="2" Grid.ColumnSpan="2">
                     <Border.Background><AcrylicBrush x:Name="PaneAcrylic" TintColor="#FF16121A" TintOpacity="0.86" TintLuminosityOpacity="0.90" FallbackColor="#F216121A" /></Border.Background>
                 </Border>
-                <Grid x:Name="PaneHeader" Margin="16,11,14,6">
+                <Grid x:Name="PaneHeader" Margin="24,11,14,6" VerticalAlignment="Top">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                    <Button x:Name="BackButton" Width="34" Height="34" Margin="0,0,10,0" Padding="0"
-                            Background="{StaticResource AccentSoftBrush}" BorderThickness="0" Foreground="{StaticResource OnAccentSoftBrush}"
+                    <Button x:Name="BackButton" Visibility="Collapsed" Width="34" Height="34" Margin="0,0,10,0" Padding="0"
+                            Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}"
                             CornerRadius="12" UseSystemFocusVisuals="False"
                             AutomationProperties.Name="返回" AutomationProperties.AutomationId="SettingsBackButton"
                             Click="BackButton_Click">

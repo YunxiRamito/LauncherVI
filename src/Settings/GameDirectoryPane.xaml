@@ -5,6 +5,8 @@
     IsTabStop="False">
     <UserControl.Resources>
         <SolidColorBrush x:Key="PaneCardBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneCommandBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneCommandStrokeBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneSurfaceBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneTextBrush" Color="Transparent" />
@@ -25,9 +27,9 @@
         <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="PaneControlHoverForegroundBrush" />
         <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="PaneTextBrush" />
         <Style TargetType="Button">
-            <Setter Property="Background" Value="{StaticResource PaneSurfaceBrush}" />
+            <Setter Property="Background" Value="{StaticResource PaneCommandBrush}" />
             <Setter Property="Foreground" Value="{StaticResource PaneTextBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource PaneCommandStrokeBrush}" />
             <Setter Property="MinHeight" Value="32" />
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="FontSize" Value="12" />

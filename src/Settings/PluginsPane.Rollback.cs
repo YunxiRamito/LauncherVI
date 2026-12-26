@@ -139,7 +139,7 @@ public sealed partial class PluginsPane
         var button = RegisterFocusStop(new Button
         {
             Content = $"{_text("workshopPluginRollback")} · {version}", HorizontalAlignment = HorizontalAlignment.Left,
-            Background = _softBrush, Foreground = _accentBrush, BorderThickness = new Thickness(0),
+            Style = (Style)Resources["PluginCommandButtonStyle"],
             Padding = new Thickness(10, 5, 10, 5), CornerRadius = new CornerRadius(6), IsEnabled = !_busy,
         });
         AutomationProperties.SetAutomationId(button, $"PluginRollback_{id}");

@@ -8,8 +8,7 @@ public sealed partial class MainWindow
 {
     private void InitializeAvatarMenu()
     {
-        string label = _text.Get("accountMenu");
-        AutomationProperties.SetName(GreetingAvatarButton, label);
+        UpdateAccountIdentityDescription(_account?.Nickname);
         RefreshAvatarAvailability();
         GreetingSignInItem.Text = _text.Get("accountMenuSignIn");
         GreetingAccountItem.Text = _text.Get("accountMenuOpen");
@@ -22,7 +21,8 @@ public sealed partial class MainWindow
         bool disabled = LauncherOnlineStatus.AccountsDisabled;
         GreetingSignInItem.IsEnabled = GreetingPersonalCenterItem.IsEnabled = !disabled;
         string label = _text.Get(disabled ? "accountIpDisabled" : "accountMenu");
-        ToolTipService.SetToolTip(GreetingAvatarButton, label);
+        var badges = string.Join(" · ", _nicknameRankBadges.Select(badge => badge.Label));
+        ToolTipService.SetToolTip(GreetingAvatarButton, badges.Length == 0 ? label : $"{label}\n{badges}");
         AutomationProperties.SetHelpText(GreetingAvatarButton, label);
     }
 

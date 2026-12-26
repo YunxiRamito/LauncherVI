@@ -104,8 +104,8 @@ public sealed partial class ModsPane
             valueText.Text = recording ? T("keybindsCaptureWaiting", "请按键…") :
                 value.Length == 0 ? T("keybindsUnbound", "未绑定") : value;
             valueText.Foreground = recording || modified ? _onAccentSoftBrush : value.Length == 0 ? _mutedBrush : _textBrush;
-            pick.Background = recording || modified ? _accentSoftBrush : (Brush)Resources["ModsSurfaceBrush"];
-            pick.BorderBrush = recording || modified ? _accentBrush : _lineBrush;
+            pick.Background = recording || modified ? _accentSoftBrush : (Brush)Resources["ModsCommandBrush"];
+            pick.BorderBrush = recording || modified ? _accentBrush : (Brush)Resources["ModsCommandStrokeBrush"];
             clear.Visibility = value.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             if (restore != null) restore.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
             AutomationProperties.SetName(pick, $"{label} · {caption} · {valueText.Text}");
@@ -222,6 +222,7 @@ public sealed partial class ModsPane
             {
                 small.Height = small.MinHeight = 28;
                 LauncherFocusFrost.SetContentPadding(small, new Thickness(6, 2, 6, 2));
+                small.Style = (Style)Resources["ModsIconButtonStyle"];
                 small.Content = new FontIcon { Glyph = small == clear ? "\uE711" : "\uE7A7", FontSize = 11 };
                 ToolTipService.SetToolTip(small, AutomationProperties.GetName(small));
                 LauncherCornerStyle.Apply(small, Control.CornerRadiusProperty, new CornerRadius(5), _rounded);

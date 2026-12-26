@@ -156,8 +156,8 @@ public sealed partial class LauncherRepositoryPane
     private void ApplyCardVisualState(SaveSlotCardView view, bool selected)
     {
         bool highContrastSelected = selected && IsHighContrastPalette();
-        view.Card.Background = selected ? _accentSoftBrush : _cardBrush;
-        view.Card.BorderBrush = selected ? _accentBrush : _lineBrush;
+        view.Card.Background = selected ? _accentSoftBrush : (Brush)Resources["RepositoryControlBrush"];
+        view.Card.BorderBrush = selected ? _accentBrush : (Brush)Resources["RepositoryControlStrokeBrush"];
         view.SelectionIndicator.Background = highContrastSelected ? _onAccentSoftBrush : _accentBrush;
         view.SelectionIndicator.Opacity = selected ? 1 : 0;
         view.IconFrame.Background = selected ? _cardBrush : _accentSoftBrush;

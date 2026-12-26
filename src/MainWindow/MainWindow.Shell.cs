@@ -4,11 +4,20 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.System;
 
 namespace LauncherVI;
 
 internal enum ShellPage { Home, Launch, Workshop, Settings }
+
+// Centre the three page titles in the same row as the workshop tabs.
+internal static class ShellPageHeader
+{
+    internal const double Left = 24;
+    internal const double RowHeight = 40;
+    internal static double Top(bool shortPane) => shortPane ? 4 : 7;
+}
 
 public sealed partial class MainWindow
 {
@@ -16,6 +25,8 @@ public sealed partial class MainWindow
     private bool OnLaunchPage => _basePage == ShellPage.Launch;
     private int _navigationGeneration;
     private Storyboard? _navMotion, _pageMotion;
+    private Image? _outgoingPage;
+    private bool _capturingPage;
     private Button[] _links = [];
     private bool ShellMotion => AnimateHome && !_highContrast && !_startupHomePending
         && !_hiddenInTray && !_themeSurfaceSuspended && Root.IsLoaded;
@@ -36,7 +47,12 @@ public sealed partial class MainWindow
         ShellNav.SizeChanged += (_, _) => { PositionPageMark(false); UpdateTitleHitRegions(); };
         Root.SizeChanged += (_, args) => ResizeShellBar(args.NewSize.Width);
         PreferencesPane.SectionChanged += page => SelectPageMark(page);
-        PreferencesPane.Dismissed += (_, _) => SelectPageMark(_basePage);
+        PreferencesPane.Dismissed += (_, _) =>
+        {
+            FinishPageMotion();
+            SelectPageMark(_basePage);
+        };
+        PreferencesPane.ShellBackRequested += () => _ = NavigateToAsync(_basePage);
         RepositoryPickerPanel.CatalogChanged += InvalidateShelf;
         RepositoryPickerPanel.BeforeShow += () =>
         {
@@ -91,10 +107,25 @@ public sealed partial class MainWindow
             if (key != VirtualKey.Down) return null;
             if (PreferencesPane.IsOpenAndActive) return PreferencesPane.SectionFocusTarget;
             if (MainOverlayOpen) return null;
+            if (DatabaseHost.Visibility == Visibility.Visible && _scoutTabs.Count > 0)
+                return _scoutTabs[(int)_scoutSection].Tab;
             if (OnLaunchPage) return CurrentShelfButton() ?? ShelfBrowse;
             return LaunchButton.IsEnabled ? LaunchButton : RepositoryPicker.FocusTargetButton;
         }
         if (!OnLaunchPage || MainInteractionBlocked) return null;
+        if (DatabaseHost.Visibility == Visibility.Visible)
+        {
+            int section = _scoutTabs.FindIndex(entry => entry.Tab == source);
+            if (section >= 0)
+                return key switch
+                {
+                    VirtualKey.Up => section == 0 ? NavLaunch : _scoutTabs[section - 1].Tab,
+                    VirtualKey.Down => section + 1 == _scoutTabs.Count ? DatabaseRefresh : _scoutTabs[section + 1].Tab,
+                    VirtualKey.Right when DatabaseSearch.Visibility == Visibility.Visible => DatabaseSearch,
+                    _ => null
+                };
+            if (source == DatabaseRefresh && key == VirtualKey.Up && _scoutTabs.Count > 0) return _scoutTabs[^1].Tab;
+        }
         if (source == ShelfBrowse)
             return key switch
             {
@@ -156,7 +187,9 @@ public sealed partial class MainWindow
         bool compact = width < 870;
         VersionBadge.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         TitleBrand.Visibility = width < 665 ? Visibility.Collapsed : Visibility.Visible;
-        TitleBarContent.Margin = new Thickness(compact ? 9 : 26, 0, 0, 0);
+        // Align the brand with the content gutter, including compact desktop windows.
+        double brandInset = width < 710 ? 16 : Math.Clamp(width * .041, 24, 78);
+        TitleBarContent.Margin = new Thickness(brandInset, 0, 0, 0);
         ShellBrand.FontSize = compact ? 16 : 21;
         ShellLinks.Spacing = compact ? 0 : 4;
         foreach (var link in _links)
@@ -172,6 +205,8 @@ public sealed partial class MainWindow
     {
         bool move = page != _visiblePage;
         _visiblePage = page;
+        SyncServerPolling();
+        SyncShellTitleSurface();
         HideFramePreview();
         for (int i = 0; i < _links.Length; i++)
         {
@@ -217,14 +252,23 @@ public sealed partial class MainWindow
         if (ConsolePane.IsOpen) ConsolePane.Dismiss();
         if (AiChatDrawer.IsOpen) AiChatDrawer.Dismiss();
         if (ParamsFlyout.IsOpen) ParamsFlyout.Dismiss();
+        ShellPage previous = _visiblePage;
+        int direction = ((int)page).CompareTo((int)previous);
+        if (direction == 0 && PreferencesPane.IsOpenAndActive && page is (ShellPage.Workshop or ShellPage.Settings))
+            return;
+        var outgoing = direction != 0 && ShellMotion ? await CaptureOutgoingPageAsync() : null;
+        if (ticket != _navigationGeneration || _closed || previous != _visiblePage || _startupHomePending ||
+            _themePlaybackHidesCaption || _launchLoadingScreenOpen || _customRepositoryDialogOpen ||
+            PreferencesPane.HasOpenTransientPopup) return;
+        FinishPageMotion();
         // Opening a section also cancels any previous in-flight dismissal.
         if (page is ShellPage.Workshop or ShellPage.Settings)
         {
-            if (PreferencesPane.IsOpenAndActive && page == _visiblePage) return;
             SetMainInteractive(false);
             SetSettingsRailVisible(false, animate: false);
             PreferencesPane.Open(_links[(int)page], !ShellMotion, _text.Get,
-                page == ShellPage.Workshop ? "workshopSection" : "general");
+                page == ShellPage.Workshop ? "workshopSection" : "general", shellTransition: true);
+            AnimatePage(direction, outgoing);
             return;
         }
         // Prepare the destination under the outgoing surface before it fades.
@@ -232,10 +276,10 @@ public sealed partial class MainWindow
         bool dismissing = PreferencesPane.IsOpen;
         bool changed = _basePage != page;
         _basePage = page;
+        if (changed || page == ShellPage.Launch) SyncDatabasePage();
         SelectPageMark(page);
         if (changed)
         {
-            FinishPageMotion();
             SetShellBrushes();
             HomeWidgets.Visibility = OnLaunchPage ? Visibility.Collapsed : Visibility.Visible;
             LaunchShelf.Visibility = OnLaunchPage ? Visibility.Visible : Visibility.Collapsed;
@@ -245,12 +289,12 @@ public sealed partial class MainWindow
             ApplyOverlayVisibility();
             _spatialCentersValid = false;
             UpdateFocusTargets();
-            if (!dismissing && ShellMotion) AnimatePage();
         }
-        if (dismissing && !await PreferencesPane.DismissAsync()) return;
+        if (dismissing && !await PreferencesPane.DismissAsync(shellTransition: true)) return;
         if (ticket != _navigationGeneration || _closed || _themePlaybackHidesCaption || _launchLoadingScreenOpen) return;
         RefreshMainInteractive();
         _links[(int)page].Focus(FocusState.Programmatic);
+        AnimatePage(direction, outgoing);
     }
 
     private static void ShellTween(Storyboard story, DependencyObject target, string property,
@@ -266,21 +310,72 @@ public sealed partial class MainWindow
         story.Children.Add(animation);
     }
 
-    private void AnimatePage()
+    // Both library sections reuse SettingsPane. Keep the previous frame only
+    // for the transition, and never queue captures behind a slow graphics device.
+    private async Task<RenderTargetBitmap?> CaptureOutgoingPageAsync()
     {
-        var story = new Storyboard { FillBehavior = FillBehavior.Stop };
-        var target = OnLaunchPage ? LaunchShelf : HomeWidgets;
-        target.RenderTransform = new TranslateTransform();
-        ShellTween(story, target.RenderTransform, "X", OnLaunchPage ? -30 : 18, 0, 280);
-        ShellTween(story, target, "Opacity", 0, 1, 195);
-        ShellTween(story, BottomDock, "Opacity", .18, 1, 230);
-        ShellTween(story, RepositoryOffset, "X", OnLaunchPage ? 30 : -24, 0, 310);
-        story.Completed += (_, _) =>
+        if (_capturingPage || ContentViewport.ActualWidth < 1 ||
+            ContentViewport.ActualHeight < 1) return null;
+        _capturingPage = true;
+        var capture = RenderPageAsync();
+        return await Task.WhenAny(capture, Task.Delay(36)) == capture ? await capture : null;
+
+        async Task<RenderTargetBitmap?> RenderPageAsync()
         {
-            if (ReferenceEquals(_pageMotion, story)) FinishPageMotion();
-        };
+            try
+            {
+                double width = ContentViewport.ActualWidth, height = ContentViewport.ActualHeight;
+                double scale = Math.Min(ContentViewport.XamlRoot?.RasterizationScale ?? 1,
+                    Math.Min(1920 / width, 1200 / height));
+                var frame = new RenderTargetBitmap();
+                await frame.RenderAsync(ContentViewport, Math.Max(1, (int)(width * scale)), Math.Max(1, (int)(height * scale)));
+                return frame.PixelWidth > 0 && frame.PixelHeight > 0 ? frame : null;
+            }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException or
+                System.Runtime.InteropServices.COMException or OperationCanceledException or OutOfMemoryException)
+            {
+                return null;
+            }
+            finally { _capturingPage = false; }
+        }
+    }
+
+    private void AnimatePage(int direction, RenderTargetBitmap? outgoing)
+    {
+        if (direction == 0 || !ShellMotion) return;
+        var story = new Storyboard { FillBehavior = FillBehavior.Stop };
         _pageMotion = story;
-        story.Begin();
+        try
+        {
+            double distance = direction * Math.Clamp(ContentViewport.ActualWidth * .08, 44, 112);
+            if (outgoing is not null)
+            {
+                var oldOffset = new TranslateTransform();
+                _outgoingPage = new Image
+                {
+                    Source = outgoing, Stretch = Stretch.Fill, IsHitTestVisible = false, Opacity = 0,
+                    RenderTransform = oldOffset, HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Stretch
+                };
+                AutomationProperties.SetAccessibilityView(_outgoingPage, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+                ContentViewport.Children.Add(_outgoingPage);
+                ShellTween(story, oldOffset, "X", 0, -distance * .72, 250);
+                ShellTween(story, _outgoingPage, "Opacity", 1, 0, 210);
+            }
+            var incoming = new TranslateTransform();
+            ScaledViewport.RenderTransform = incoming;
+            ShellTween(story, incoming, "X", distance, 0, 320);
+            ShellTween(story, ScaledViewport, "Opacity", outgoing is null ? .48 : .12, 1, 230);
+            story.Completed += (_, _) =>
+            {
+                if (ReferenceEquals(_pageMotion, story)) FinishPageMotion();
+            };
+            story.Begin();
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            FinishPageMotion();
+        }
     }
 
     private void FinishPageMotion()
@@ -288,5 +383,12 @@ public sealed partial class MainWindow
         if (_pageMotion is not { } motion) return;
         _pageMotion = null;
         StopHomeStoryboard(motion);
+        if (_visiblePage == ShellPage.Home) QueueSyncOverlayGeometry();
+        if (_outgoingPage is { } outgoing)
+        {
+            _outgoingPage = null;
+            ContentViewport.Children.Remove(outgoing);
+            outgoing.Source = null;
+        }
     }
 }

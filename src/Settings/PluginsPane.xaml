@@ -12,6 +12,14 @@
         <SolidColorBrush x:Key="PluginAccentBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PluginOnSoftBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PluginAccentSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PluginCommandBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PluginCommandStrokeBrush" Color="Transparent" />
+        <Style x:Key="PluginCommandButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource PluginCommandBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource PluginCommandStrokeBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="{StaticResource PluginTextBrush}" />
+        </Style>
         <Style x:Key="PluginCardStyle" TargetType="Border">
             <Setter Property="Padding" Value="2,12,4,16" />
             <Setter Property="BorderThickness" Value="0,0,0,1" />

@@ -261,7 +261,6 @@ public sealed partial class MainWindow : Window
         _greetingTimer.Interval = TimeSpan.FromSeconds(30);
         _greetingTimer.Tick += (_, _) =>
         {
-            UpdateGreeting();
             // Limited and offline modes retry every 60 seconds, independent of the greeting.
             if (LauncherOnlineStatus.Current.Mode != OnlineMode.Normal) return;
             _ = RefreshGreetingPresenceAsync();
@@ -510,9 +509,12 @@ public sealed partial class MainWindow : Window
         if (CaptionEntrance.Visibility == Visibility.Visible)
             inset = MinimizeMark.Width * 3;
         CaptionInset.Width = new GridLength(inset);
-        // Equal centre spacing across the two app commands and three native caption buttons.
+        // Match the native caption in effective pixels, including after a monitor change.
+        double captionHeight = ExtendsContentIntoTitleBar ? AppWindow.TitleBar.Height / scale : 0;
+        TitleBarContainer.Height = captionHeight is >= 32 and <= 64 ? captionHeight : 48;
         double slot = inset > 0 ? Math.Clamp(inset / 3, 36, 60) : 48;
         AiTitleButton.Width = ConsoleButton.Width = slot;
+        AiTitleButton.Height = ConsoleButton.Height = TitleBarContainer.Height;
         UpdateTitleHitRegions();
     }
 
@@ -576,12 +578,18 @@ public sealed partial class MainWindow : Window
         DashboardCardsHost.Width = compact ? 264 : 300;
         PluginSurfaceHost.Margin = new Thickness(railGutter, 0, 0, 0);
         double profileRoom = OnLaunchPage ? 0 : available < 550 ? 65 : available < 725 ? 158 : 248;
-        ControlPanel.MaxWidth = Math.Clamp(space - profileRoom - BottomDock.ColumnSpacing, Math.Min(252, space), OnLaunchPage ? 425 : 386);
+        double dockRoom = !OnLaunchPage &&
+            _overlayMounts.Any(mount => mount.Plugin.IsDanmakuWidget) ? 56 / uiScale : 0;
+        double between = Math.Max(BottomDock.ColumnSpacing, dockRoom);
+        double reserved = dockRoom > 0 ? Math.Max(profileRoom + BottomDock.ColumnSpacing, 66 + between)
+            : profileRoom + BottomDock.ColumnSpacing;
+        ControlPanel.MaxWidth = Math.Clamp(space - reserved,
+            Math.Min(252, space), OnLaunchPage ? 425 : 386);
         ControlPanel.Width = ControlPanel.MaxWidth;
-        HomeProfile.MaxWidth = Math.Max(0, space - ControlPanel.Width - BottomDock.ColumnSpacing);
+        HomeProfile.MaxWidth = Math.Max(0, space - ControlPanel.Width - between);
         SelectedFps.Width = Math.Min(242, HomeProfile.MaxWidth);
-        ProfileWords.Visibility = HomeProfile.MaxWidth > 215 ? Visibility.Visible : Visibility.Collapsed;
-        GreetingProfileRow.MaxWidth = Math.Min(225, HomeProfile.MaxWidth);
+        ProfileWords.Visibility = HomeProfile.MaxWidth >= 160 ? Visibility.Visible : Visibility.Collapsed;
+        GreetingProfileRow.MaxWidth = Math.Min(360, HomeProfile.MaxWidth);
         ControlPanel.RowDefinitions[1].Height = new GridLength(_shortHomeStack ? 48 : 56);
         ControlPanel.RowDefinitions[2].Height = new GridLength(_shortHomeStack ? 60 : 69);
         FitHomeIdentity(space, height, compact);
@@ -667,8 +675,8 @@ public sealed partial class MainWindow : Window
                 {
                     if (Root.XamlRoot is { } root && LauncherPortProfiles.FindById("revictory") is { } profile)
                         await PortProfileFirstLaunchDialog.ShowAsync(root, "ReVIctory", profile, LauncherRuntime.Settings, _text,
-                            LauncherDialogTheme.FromPalette(_palette, _appearance.WindowStyle == AppearanceWindowStyle.Windows11),
-                            DispatcherQueue, _lifetime.Token, build: "test");
+                            LauncherDialogTheme.FromPalette(GetShellPalette(), _appearance.WindowStyle == AppearanceWindowStyle.Windows11),
+                            DispatcherQueue, _lifetime.Token, build: "test", reduceMotion: _reduceMotion);
                 });
                 return;
             }
@@ -834,7 +842,7 @@ public sealed partial class MainWindow : Window
 
     private static readonly ConditionalWeakTable<FrameworkElement, Storyboard> ActiveEntranceStoryboards = new();
 
-    private static void AnimateEntrance(FrameworkElement element, TimeSpan delay, double fadeFrom = 0)
+    private static void AnimateEntrance(FrameworkElement element, TimeSpan delay, double fadeFrom = 0, int direction = 0)
     {
         if (ActiveEntranceStoryboards.TryGetValue(element, out var previous))
         {
@@ -871,9 +879,10 @@ public sealed partial class MainWindow : Window
             storyboard.Children.Add(opacity);
         }
         var movement = new DoubleAnimationUsingKeyFrames();
-        movement.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = 6 });
+        double offset = direction == 0 ? 6 : direction * 36;
+        movement.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = offset });
         if (delay > TimeSpan.Zero)
-            movement.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = delay, Value = 6 });
+            movement.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = delay, Value = offset });
         movement.KeyFrames.Add(new EasingDoubleKeyFrame
         {
             KeyTime = delay + TimeSpan.FromMilliseconds(240),
@@ -881,7 +890,7 @@ public sealed partial class MainWindow : Window
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
         });
         Storyboard.SetTarget(movement, translation);
-        Storyboard.SetTargetProperty(movement, "Y");
+        Storyboard.SetTargetProperty(movement, direction == 0 ? "Y" : "X");
         storyboard.Children.Add(movement);
         storyboard.Completed += (_, _) =>
         {
@@ -951,6 +960,7 @@ public sealed partial class MainWindow : Window
         if (_closed) return;
         enabled = enabled && !MainInteractionBlocked;
         Stage.IsHitTestVisible = enabled;
+        DatabaseHost.IsHitTestVisible = enabled;
         ShelfBrowse.IsTabStop = enabled;
         foreach (Button button in ShelfItems.Children.OfType<Button>()) button.IsTabStop = enabled;
         foreach (Button button in BuildChoices.Children.OfType<Button>()) button.IsTabStop = enabled;
@@ -987,8 +997,8 @@ public sealed partial class MainWindow : Window
         _mainFocusFrost.Attach(LaunchButton, isPrimaryAccent: true);
         _mainFocusFrost.Attach(ForceStopButton);
         _mainFocusFrost.Attach(ParamsButton);
-        _mainFocusFrost.Attach(AiTitleButton);
-        _mainFocusFrost.Attach(ConsoleButton);
+        // Caption commands use the same rectangular states as the native window controls.
+        _mainFocusFrost.Attach(DatabaseRefresh);
         foreach (var button in _titleUpdates.Buttons)
             _mainFocusFrost.Attach(button);
         _mainFocusFrost.Attach(SettingsRailButton);

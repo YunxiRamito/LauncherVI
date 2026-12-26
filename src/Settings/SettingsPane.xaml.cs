@@ -323,6 +323,7 @@ public sealed partial class SettingsPane : UserControl
             RememberWindowBoundsToggle, MemoryCleanupToggle, OneClickLaunchToggle, UiScaleModeComboBox, UiScaleNumberBox,
             .. _railPageCheckBoxes];
         _generalAppearanceCards = [LanguageCard, SettingsRailCard, TrayBehaviorCard, WindowRatioCard, RememberWindowBoundsCard, MemoryCleanupCard, OneClickLaunchCard, ScaleCard];
+        InitializePanelControls();
         _sliderRepeatTimer = DispatcherQueue.CreateTimer();
         _sliderRepeatTimer.Interval = TimeSpan.FromMilliseconds(50);
         _sliderRepeatTimer.Tick += (_, _) =>
@@ -829,14 +830,24 @@ public sealed partial class SettingsPane : UserControl
         RefreshAccountContent();
     }
 
-    internal Control SectionFocusTarget => _selectedIndex >= 0 ? _categories[_selectedIndex] : BackButton;
+    internal Control SectionFocusTarget => _selectedIndex >= 0 ? _categories[_selectedIndex]
+        : BackButton.Visibility == Visibility.Visible ? BackButton : _categories[_lastCategoryIndex];
 
     internal void SetDismissFocus(Control focus) => _returnFocus = focus;
 
-    public void Open(Control returnFocus, bool reduceMotion, Func<string, string> text, string? initialCategory = null)
+    internal event Action? ShellBackRequested;
+    private bool _openedFromShell;
+
+    public void Open(Control returnFocus, bool reduceMotion, Func<string, string> text, string? initialCategory = null,
+        bool shellTransition = false)
     {
         ArgumentNullException.ThrowIfNull(returnFocus); ArgumentNullException.ThrowIfNull(text);
         CancelPendingDismissal();
+        if (_openedFromShell != shellTransition)
+        {
+            _openedFromShell = shellTransition;
+            _lastResponsiveLayout = null;
+        }
         FlushPendingAppearance();
         if (_pendingProjectPalette is { } current)
         {
@@ -898,8 +909,8 @@ public sealed partial class SettingsPane : UserControl
         // 直达某个分类时先把内容建好再滑入：否则面板滑到一半还是空白，
         // 等动画结束才填内容，看起来就像掉帧。无分类的导航页内容很轻，仍走延后填充。
         if (_selectedIndex >= 0)
-            ApplyOpenContent(generation);
-        Animate(true, generation);
+            ApplyOpenContent(generation, suppressChildEntrance: shellTransition);
+        Animate(true, generation, shellTransition);
         Opened?.Invoke(this, EventArgs.Empty);
         // 用 _animationGeneration 做代次校验，快速开关时旧回调不会写坏新状态。
         if (_selectedIndex < 0)
@@ -913,14 +924,14 @@ public sealed partial class SettingsPane : UserControl
     /// 打开设置面板的第二段：填充分类内容、选中态与响应式布局。
     /// 同一代次只执行一次，重复调用（延后队列 + 动画完成回调）是安全的。
     /// </summary>
-    private void ApplyOpenContent(int generation)
+    private void ApplyOpenContent(int generation, bool suppressChildEntrance = false)
     {
         if (generation != _animationGeneration || !_isOpen || _isClosing)
             return;
         if (_openContentGeneration == generation)
             return;
         _openContentGeneration = generation;
-        UpdateCategoryContent();
+        UpdateCategoryContent(suppressChildEntrance);
         UpdateSelectionVisuals();
         UpdateResponsiveLayout();
     }
@@ -929,7 +940,7 @@ public sealed partial class SettingsPane : UserControl
     /// 收起面板并等收尾动画结束。仓库页的「前往选择仓库」要用它：首页仓库面板在设置页下面，
     /// 不先关掉这一层，面板就会被挡住。
     /// </summary>
-    internal async Task<bool> DismissAsync()
+    internal async Task<bool> DismissAsync(bool shellTransition = false)
     {
         if (!_isOpen)
             return true;
@@ -939,7 +950,10 @@ public sealed partial class SettingsPane : UserControl
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pendingDismissal = completion;
         int generation = _isClosing ? _animationGeneration : _animationGeneration + 1;
-        RequestDismiss();
+        if (shellTransition && _isClosing)
+            CompleteAnimation(false, generation);
+        else
+            RequestDismiss(shellTransition);
         return await completion.Task && generation == _animationGeneration && !_isOpen && IsLoaded;
     }
 
@@ -1356,6 +1370,50 @@ public sealed partial class SettingsPane : UserControl
         ModsControl.ApplyExtendedPalette((Brush)Resources["SurfaceBrush"], (Brush)Resources["OnAccentSoftBrush"], highContrast);
     }
 
+    // Only style the closed control. Leave popup surfaces, focus and disabled states to WinUI.
+    private void InitializePanelControls()
+    {
+        void Apply(Control control)
+        {
+            control.Background = (Brush)Resources["CommandBrush"];
+            control.BorderBrush = (Brush)Resources["CommandStrokeBrush"];
+            SetPanelControlStates(control);
+        }
+
+        foreach (var button in new[] { PortOptionsButton, WidgetsResetLayoutButton, WidgetDanmakuSettingsButton,
+                     AccountPreferencesSaveButton, ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton,
+                     ThemePackInstallButton, ThemePackRemoveButton })
+        {
+            Apply(button);
+            button.Foreground = (Brush)Resources["TextBrush"];
+        }
+        SetPanelControlStates(BackButton);
+        foreach (var field in _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
+                     .Append(PortIntervalComboBox).Append(AccountLauncherAccentComboBox)
+                     .Append(AccountColorComboBox).Append(AccountTitleModeComboBox))
+            Apply(field);
+        Apply(WidgetGpuOverrideBox);
+        Apply(UiScaleNumberBox);
+    }
+
+    private void SetPanelControlStates(Control control)
+    {
+        string prefix = control switch { Button => "Button", ComboBox => "ComboBox", _ => "TextControl" };
+        var states = control.Resources;
+        states[prefix + "BackgroundPointerOver"] = Resources["CommandHoverBrush"];
+        states[prefix + "ForegroundPointerOver"] = Resources["CommandHoverTextBrush"];
+        states[prefix + "BorderBrushPointerOver"] = Resources["CommandStrokeBrush"];
+        if (prefix == "TextControl")
+        {
+            states["TextControlBackgroundFocused"] = Resources["CommandBrush"];
+            states["TextControlPlaceholderForegroundPointerOver"] = Resources["CommandHoverTextBrush"];
+            return;
+        }
+        states[prefix + "BackgroundPressed"] = Resources["CommandPressedBrush"];
+        states[prefix + "ForegroundPressed"] = Resources["CommandHoverTextBrush"];
+        states[prefix + "BorderBrushPressed"] = Resources["CommandStrokeBrush"];
+    }
+
     private void SetPaletteResources(LauncherPalette palette, bool highContrast)
     {
         Color panel = palette.Surface;
@@ -1372,6 +1430,11 @@ public sealed partial class SettingsPane : UserControl
         SetBrush("TextBrush", text);
         SetBrush("MutedBrush", muted);
         SetBrush("LineBrush", line);
+        SetBrush("CommandBrush", highContrast ? panel : LauncherControlFill.Rest(palette.IsDark));
+        SetBrush("CommandStrokeBrush", highContrast ? line : LauncherControlFill.Stroke(palette.IsDark));
+        SetBrush("CommandHoverBrush", highContrast ? accentSoft : LauncherControlFill.Hover(palette.IsDark));
+        SetBrush("CommandPressedBrush", highContrast ? accentSoft : LauncherControlFill.Pressed(palette.IsDark));
+        SetBrush("CommandHoverTextBrush", highContrast ? palette.OnAccentSoft : text);
         SetBrush("AccentBrush", palette.Accent);
         // Templates retain these brush instances, including when the page is already open.
         // In high contrast the palette provides the system highlight and highlight text.
@@ -1614,11 +1677,10 @@ public sealed partial class SettingsPane : UserControl
         HeadingAccent.Visibility = overview ? Visibility.Visible : Visibility.Collapsed;
         if (horizontal)
         {
-            CategoryNavigation.Margin = new Thickness(20, 11, 14, 6);
             LauncherGroup.Spacing = 8;
             foreach (var button in NavigationButtons())
             {
-                button.Height = 40;
+                button.Height = ShellPageHeader.RowHeight;
                 LauncherFocusFrost.SetContentPadding(button, new Thickness(13, 0, 13, 0));
                 button.FontSize = 15;
             }
@@ -1658,10 +1720,22 @@ public sealed partial class SettingsPane : UserControl
             PaneTranslation.X = 0;
 
             bool shortPane = ActualHeight is > 0 and < 445;
-            var headerMargin = overview ? new Thickness(32, shortPane ? 12 : 25, 18, 6)
-                : new Thickness(16, shortPane ? 8 : 11, 14, shortPane ? 4 : 6);
+            // The shell tabs already provide top-level navigation. Preserve the
+            // back action for narrow detail views and non-shell entry points.
+            bool showBack = !_openedFromShell || compactNavigation || SectionOf(_selectedIndex) == ShellPage.Launch;
+            bool moveFocus = !showBack && BackButton.FocusState != FocusState.Unfocused;
+            BackButton.Visibility = showBack ? Visibility.Visible : Visibility.Collapsed;
+            if (moveFocus) SectionFocusTarget.Focus(FocusState.Keyboard);
+            bool shellHeader = !showBack && !overview;
+            PaneHeader.MinHeight = shellHeader ? ShellPageHeader.RowHeight : 0;
+            double headerLeft = showBack ? (overview ? 32 : 16) : ShellPageHeader.Left;
+            double headerTop = shellHeader ? ShellPageHeader.Top(shortPane) : shortPane ? 8 : 11;
+            var headerMargin = overview ? new Thickness(headerLeft, shortPane ? 12 : 25, 18, 6)
+                : new Thickness(headerLeft, headerTop, 14, shortPane ? 4 : 6);
             if (PaneHeader.Margin != headerMargin)
                 PaneHeader.Margin = headerMargin;
+            if (horizontal)
+                CategoryNavigation.Margin = new Thickness(20, headerMargin.Top, 14, headerMargin.Bottom);
 
             double detailHostWidth = InWorkshop ? remaining : Math.Min(remaining, MaxDetailPaneWidth);
             if (!_isOpen)
@@ -2517,7 +2591,7 @@ public sealed partial class SettingsPane : UserControl
         else if (FirstCategoryFocusStop(_selectedIndex) is { } first)
             FocusControl(first);
         else
-            BackButton.Focus(FocusState.Programmatic);
+            SectionFocusTarget.Focus(FocusState.Programmatic);
     }
 
     private void Pane_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
@@ -2912,6 +2986,8 @@ public sealed partial class SettingsPane : UserControl
 
     private void FocusControl(Control control)
     {
+        if (ReferenceEquals(control, BackButton) && BackButton.Visibility != Visibility.Visible)
+            control = SectionFocusTarget;
         if (control.Focus(FocusState.Keyboard))
             control.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = !_reduceMotion });
     }
@@ -2944,18 +3020,20 @@ public sealed partial class SettingsPane : UserControl
 
     private void MoveTab(object? focused, Control? field, bool shift)
     {
-        var stops = new List<Control> { BackButton };
+        var stops = new List<Control>();
+        if (BackButton.Visibility == Visibility.Visible) stops.Add(BackButton);
         if (NavSearchHost.Visibility == Visibility.Visible && NavSearchBox.IsEnabled)
             stops.Add(NavSearchBox);
         stops.AddRange(NavigationButtons());
         stops.AddRange(GetSelectedPageFocusStops()
             .Where(control => control.Visibility == Visibility.Visible && control.IsEnabled));
+        if (stops.Count == 0) return;
 
         int index = stops.IndexOf(field ?? focused as Control ?? BackButton);
         // 焦点落在仓库列表的某一行上时，行本身不是一个焦点站：按它所在的列表算。
         if (index < 0 && focused is DependencyObject node)
             index = stops.FindIndex(stop => IsWithin(node, stop));
-        int next = (index + (shift ? -1 : 1) + stops.Count) % stops.Count;
+        int next = index < 0 ? (shift ? stops.Count - 1 : 0) : (index + (shift ? -1 : 1) + stops.Count) % stops.Count;
         int categoryIndex = Array.IndexOf(_categories, stops[next] as Button);
         if (_selectedIndex < 0 && categoryIndex >= 0)
         {
@@ -3036,10 +3114,17 @@ public sealed partial class SettingsPane : UserControl
         AppearanceChanged?.Invoke(this, settings);
     }
 
-    private void RequestDismiss()
+    private void RequestDismiss(bool shellTransition = false)
     {
         if (!_isOpen || _isClosing)
             return;
+        // A user backing out of a top-level page takes the reverse shell
+        // transition. Programmatic dismissals still complete their own task.
+        if (_openedFromShell && !shellTransition && _pendingDismissal is null && ShellBackRequested is { } goBack)
+        {
+            goBack();
+            return;
+        }
         StopSliderRepeatSound();
         _pageStoryboard?.Stop();
         _pageStoryboard = null;
@@ -3049,9 +3134,9 @@ public sealed partial class SettingsPane : UserControl
         // 先取消自检，等抽屉滑出后再折叠子页，避免动画中途露出空白底板。
         AiIntegrationControl.Deactivate();
         RepositoryManageControl.Deactivate();
-        Animate(false, ++_animationGeneration);
+        Animate(false, ++_animationGeneration, shellTransition);
     }
-    private void Animate(bool opening, int generation)
+    private void Animate(bool opening, int generation, bool shellTransition = false)
     {
         // Stop 会还原基础值，反向开合前先记录当前进度。
         double progress = Math.Clamp(Backdrop.Opacity, 0, 1);
@@ -3065,7 +3150,9 @@ public sealed partial class SettingsPane : UserControl
         double target = opening ? 1 : 0;
         double durationMs = (opening ? 250 : 240) * Math.Abs(target - progress);
         DrawerTranslation.X = closedDrawerOffset * (1 - progress);
-        if (_reduceMotion || _highContrast || _appearance.MotionEffects == AppearanceMotionEffects.Speed || durationMs < 1)
+        // Top-level navigation owns both directions. Keep the pane's normal
+        // drawer transition for all other entry points and subsequent dismissals.
+        if (shellTransition || _reduceMotion || _highContrast || _appearance.MotionEffects == AppearanceMotionEffects.Speed || durationMs < 1)
         {
             OverlayRoot.Opacity = 1;
             Backdrop.Opacity = opening ? 1 : 0;

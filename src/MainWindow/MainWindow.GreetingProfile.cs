@@ -34,12 +34,20 @@ public sealed partial class MainWindow
     private void UpdateGreetingProfile(string? nickname, long? uid)
     {
         bool hasIdentity = nickname is not null && uid is > 0;
+        GreetingAvatar.VerticalAlignment = VerticalAlignment.Center;
         GreetingAvatar.ProfilePicture = hasIdentity ? _greetingAvatarSource : null;
         GreetingAvatar.DisplayName = hasIdentity ? nickname! : string.Empty;
         GreetingAvatar.Initials = hasIdentity ? StringInfo.GetNextTextElement(nickname!) : string.Empty;
+        GreetingSignedOutText.Text = _text.Get("greetingSignedOut");
+        GreetingSignedOutText.Visibility = hasIdentity ? Visibility.Collapsed : Visibility.Visible;
+        GreetingIdentity.Visibility = GreetingUidText.Visibility = hasIdentity ? Visibility.Visible : Visibility.Collapsed;
+        Grid.SetColumn(GreetingPresenceRow, hasIdentity ? 1 : 0);
+        Grid.SetColumnSpan(GreetingPresenceRow, hasIdentity ? 1 : 2);
         GreetingUidText.Text = hasIdentity
             ? string.Format(CultureInfo.CurrentCulture, _text.Get("greetingUid"), uid!.Value.ToString(CultureInfo.InvariantCulture))
-            : _text.Get("greetingSignedOut");
+            : string.Empty;
+        ToolTipService.SetToolTip(GreetingUidText, hasIdentity ? GreetingUidText.Text : null);
+        UpdateAccountIdentityDescription(hasIdentity ? nickname : null);
 
         if (_greetingProfileHasIdentity == hasIdentity)
             return;
@@ -51,9 +59,10 @@ public sealed partial class MainWindow
         // Fade in the replacement content without retaining the old account details or moving the online count.
         _greetingProfileTransition?.Stop();
         GreetingAvatar.Opacity = 1;
-        GreetingUidText.Opacity = 1;
+        var status = hasIdentity ? GreetingUidText : GreetingSignedOutText;
+        status.Opacity = 1;
         var storyboard = new Storyboard { FillBehavior = FillBehavior.Stop };
-        foreach (var target in new FrameworkElement[] { GreetingAvatar, GreetingUidText })
+        foreach (var target in new FrameworkElement[] { GreetingAvatar, status })
         {
             var fade = new DoubleAnimation
             {
@@ -70,7 +79,7 @@ public sealed partial class MainWindow
             if (ReferenceEquals(_greetingProfileTransition, storyboard))
                 _greetingProfileTransition = null;
             GreetingAvatar.Opacity = 1;
-            GreetingUidText.Opacity = 1;
+            status.Opacity = 1;
             storyboard.Stop();
         };
         _greetingProfileTransition = storyboard;

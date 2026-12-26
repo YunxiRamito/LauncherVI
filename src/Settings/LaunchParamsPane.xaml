@@ -5,6 +5,8 @@
     IsTabStop="False">
     <UserControl.Resources>
         <SolidColorBrush x:Key="PaneCardBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneCommandBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneCommandStrokeBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneSurfaceBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneTextBrush" Color="Transparent" />
@@ -103,10 +105,10 @@
             <Setter Property="MinHeight" Value="34" />
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="Padding" Value="10,5" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="CornerRadius" Value="6" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
-            <Setter Property="Background" Value="{StaticResource PaneSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource PaneCommandStrokeBrush}" />
+            <Setter Property="Background" Value="{StaticResource PaneCommandBrush}" />
             <Setter Property="Foreground" Value="{StaticResource PaneTextBrush}" />
             <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="SemiBold" />
@@ -488,7 +490,7 @@
 
             <!-- 专项模式下用于折叠/展开进阶自定义开关与附加参数的轻量入口栏 -->
             <Button x:Name="ProfileExtrasToggleButton" Style="{StaticResource PaneSubPagePillStyle}"
-                    Background="{StaticResource PaneCardBrush}" BorderBrush="{StaticResource PaneLineBrush}"
+                    Background="{StaticResource PaneCommandBrush}" BorderBrush="{StaticResource PaneCommandStrokeBrush}"
                     Padding="14,10" Visibility="Collapsed" Click="ProfileExtrasToggle_Click"
                     AutomationProperties.AutomationId="LaunchParamsCustomExtrasToggle">
                 <Grid ColumnSpacing="8">

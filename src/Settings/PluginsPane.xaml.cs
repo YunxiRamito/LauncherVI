@@ -40,6 +40,7 @@ public sealed partial class PluginsPane : UserControl
     private LauncherPluginHost? _host;
     private bool _busy;
     private readonly List<Control> _focusStops = new();
+    private readonly Windows.UI.ViewManagement.AccessibilitySettings _accessibility = new();
     private bool _syncingPermissions;
 
     private Brush _cardBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
@@ -113,6 +114,13 @@ public sealed partial class PluginsPane : UserControl
         _mutedBrush = muted;
         _accentBrush = accent;
         _softBrush = soft;
+
+        bool highContrast = _accessibility.HighContrast;
+        bool dark = LauncherControlFill.IsDark(card);
+        ((SolidColorBrush)Resources["PluginCommandBrush"]).Color = highContrast
+            ? ((SolidColorBrush)Resources["PluginCardBrush"]).Color : LauncherControlFill.Rest(dark);
+        ((SolidColorBrush)Resources["PluginCommandStrokeBrush"]).Color = highContrast
+            ? ((SolidColorBrush)Resources["PluginLineBrush"]).Color : LauncherControlFill.Stroke(dark);
 
         if (changed)
             Refresh();
@@ -365,9 +373,7 @@ public sealed partial class PluginsPane : UserControl
             Content = _text("pluginsSettings"),
             MinHeight = 30, MinWidth = 0, Padding = new Thickness(10, 5, 10, 5),
             FontSize = 12, CornerRadius = new CornerRadius(6),
-            BorderThickness = new Thickness(0),
-            Background = _softBrush,
-            Foreground = _accentBrush,
+            Style = (Style)Resources["PluginCommandButtonStyle"],
             IsEnabled = !_busy,
         };
         AutomationProperties.SetAutomationId(button, $"PluginsMore_{plugin.Manifest.Id}");
@@ -478,9 +484,7 @@ public sealed partial class PluginsPane : UserControl
             MinHeight = 30,
             Padding = new Thickness(10, 4, 10, 4),
             FontSize = 12,
-            BorderThickness = new Thickness(0),
-            Background = _softBrush,
-            Foreground = _accentBrush,
+            Style = (Style)Resources["PluginCommandButtonStyle"],
         };
         AutomationProperties.SetName(button, label);
         AutomationProperties.SetAutomationId(button, automationId);

@@ -59,7 +59,6 @@ public sealed partial class MainWindow
         foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, AiChatDrawer, RepositoryPickerPanel })
             panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
 
-        RefreshDanmakuLayout();
         PluginOverlayHost.SizeChanged += (_, _) => SyncOverlayGeometry();
         PluginOverlayHost.Loaded += (_, _) => SyncOverlayGeometry();
         RepositoryPicker.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
@@ -126,6 +125,7 @@ public sealed partial class MainWindow
         }
 
         PluginOverlayHost.Visibility = _overlayMounts.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        UpdateLayoutWidth(ScaledContent.Width);
         SyncOverlayGeometry();
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, SyncOverlayGeometry);
         ApplyOverlayVisibility();
@@ -139,7 +139,7 @@ public sealed partial class MainWindow
         var mount = new OverlayMount { Plugin = plugin };
         try
         {
-            var services = new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+            var services = new LauncherPluginServices(() => _text.Language, PluginGreeting);
             services.AttachLoadSampler(SampleMachineLoad);
 
             var context = new PluginOverlayContext(
@@ -171,9 +171,7 @@ public sealed partial class MainWindow
             mount.Context = context;
             if (plugin.IsDanmakuWidget)
             {
-                context.ConfigureWidgetLayout(
-                    (x, y) => SaveDanmakuPosition(new WidgetCardPosition { Custom = true, XRatio = x, YRatio = y }),
-                    () => SaveDanmakuPosition(null),
+                context.ConfigureWidgetLayout(static (_, _) => { }, static () => { },
                     x => ComputeDanmakuBounds(context.AnchorRect, x));
             }
 
@@ -228,32 +226,6 @@ public sealed partial class MainWindow
         }
     }
 
-    private const string DanmakuPositionKey = "builtin/danmaku";
-    private bool _danmakuLayoutLocked;
-    private Windows.Foundation.Point? _danmakuPosition;
-
-    private void SaveDanmakuPosition(WidgetCardPosition? position)
-    {
-        var settings = LauncherWidgetSettingsStore.Load();
-        if (settings.LockLayout) return;
-        if (position is null)
-            settings.Positions.Remove(DanmakuPositionKey);
-        else
-            settings.Positions[DanmakuPositionKey] = position;
-        if (LauncherWidgetSettingsStore.Save(settings))
-            _widgetsSurface?.SyncWidgetSettings(settings);
-        RefreshDanmakuLayout();
-    }
-
-    private void RefreshDanmakuLayout()
-    {
-        var settings = LauncherWidgetSettingsStore.Load();
-        _danmakuLayoutLocked = settings.LockLayout;
-        _danmakuPosition = settings.Positions.TryGetValue(DanmakuPositionKey, out var position) && position.Custom
-            ? new Windows.Foundation.Point(position.XRatio, position.YRatio) : null;
-        SyncOverlayGeometry();
-    }
-
     private bool _overlayGeometrySyncQueued;
 
     private void QueueSyncOverlayGeometry()
@@ -293,23 +265,36 @@ public sealed partial class MainWindow
             mount.Element.Height = height;
             mount.Context.UpdateGeometry(width, height, scale, anchorRect);
             if (mount.Plugin.IsDanmakuWidget)
-                mount.Context.UpdateWidgetLayout(_danmakuLayoutLocked, _danmakuPosition,
-                    ComputeDanmakuBounds(anchorRect, _danmakuPosition?.X ?? 1));
+                mount.Context.UpdateWidgetLayout(true, null, ComputeDanmakuBounds(anchorRect, 1, besideAccount: true));
         }
     }
 
-    private Rect ComputeDanmakuBounds(Rect anchor, double x)
+    private Rect ComputeDanmakuBounds(Rect anchor, double x, bool besideAccount = false)
     {
         if (anchor.Width <= 0 || anchor.Height <= 0) return default;
         // Leave the settings rail and the greeting accessible at either left corner.
-        var stage = Stage.TransformToVisual(PluginOverlayHost);
+        var stage = StageToOverlayLayout();
+        if (besideAccount && !OnLaunchPage && HomeProfile is { Visibility: Visibility.Visible, ActualHeight: > 0 })
+        {
+            // Use arranged positions so that entrance and pointer animations never move the dock.
+            // The top edge also marks where an editor wider than the gap can clear the launcher.
+            var dock = BottomDock.ActualOffset;
+            var profile = HomeProfile.ActualOffset;
+            var controls = ControlPanel.ActualOffset;
+            var corner = stage.TransformPoint(new Windows.Foundation.Point(
+                dock.X + controls.X + ControlPanel.ActualWidth + 2, dock.Y + controls.Y));
+            var center = stage.TransformPoint(new Windows.Foundation.Point(
+                dock.X + profile.X - 2, dock.Y + profile.Y + HomeProfile.ActualHeight / 2));
+            if (center.X > corner.X && center.Y > corner.Y)
+                return new Rect(corner.X, corner.Y, center.X - corner.X, center.Y - corner.Y);
+        }
         var start = stage.TransformPoint(new Windows.Foundation.Point(PluginSurfaceHost.Margin.Left + 24, _shortHomeStack ? 3 : 16));
         double left = start.X, right = anchor.Right, top = start.Y, bottom = anchor.Top - 8;
         // Reserve the entire editor column even while collapsed. Clicking the bubble
         // must not move its anchor or expand over a visible leaderboard.
-        double bubbleLeft = left + x * Math.Max(0, right - left - 43);
+        double bubbleLeft = left + x * Math.Max(0, right - left - 50);
         double width = Math.Min(Math.Max(200, anchor.Width), Math.Max(0, right - left));
-        double editorLeft = Math.Clamp(x < .5 ? bubbleLeft : bubbleLeft + 43 - width, left, Math.Max(left, right - width));
+        double editorLeft = Math.Clamp(x < .5 ? bubbleLeft : bubbleLeft + 50 - width, left, Math.Max(left, right - width));
         if (GreetingPanel is { Visibility: Visibility.Visible, ActualHeight: > 0 })
         {
             var greeting = stage.TransformPoint(new Windows.Foundation.Point(
@@ -327,12 +312,18 @@ public sealed partial class MainWindow
                 var bounds = stage.TransformBounds(new Rect(px + PluginSurfaceHost.Margin.Left, py,
                     card.ActualWidth, card.ActualHeight));
                 if (bounds.Right <= editorLeft || bounds.Left >= editorLeft + width) continue;
-                if (bounds.Top < bottom && bounds.Bottom + 8 <= bottom - 44)
+                if (bounds.Top < bottom && bounds.Bottom + 8 <= bottom - 50)
                     top = Math.Max(top, bounds.Bottom + 8);
             }
         }
         return new Rect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
     }
+
+    // ScaledViewport and PluginOverlayHost fill the same content row. Stop at
+    // the Viewbox to retain its layout scale but exclude the page slide applied
+    // to its RenderTransform. Both the editor and live feed use this space.
+    private Microsoft.UI.Xaml.Media.GeneralTransform StageToOverlayLayout() =>
+        Stage.TransformToVisual(ScaledViewport);
 
     private Rect ComputeOverlayAnchorRect()
     {
@@ -352,8 +343,11 @@ public sealed partial class MainWindow
             double right = ScaledContent.ActualWidth - BottomDock.Margin.Right;
             double top = HomeProfile.Visibility == Visibility.Visible && HomeProfile.ActualHeight > 0
                 ? dock.Y + HomeProfile.ActualOffset.Y : dock.Y + ControlPanel.ActualOffset.Y + ControlPanel.ActualHeight;
-            if (_compactLayout) top = dock.Y;
-            return Stage.TransformToVisual(PluginOverlayHost).TransformBounds(new Rect(
+            // In narrow layouts a full card can extend into the launch controls.
+            // Keep it in the account column and clear only those controls, not the entire title.
+            if (_compactLayout)
+                top = Math.Min(top, dock.Y + ControlPanel.ActualOffset.Y);
+            return StageToOverlayLayout().TransformBounds(new Rect(
                 right - width, top, width, Math.Max(0, ScaledContent.ActualHeight - top)));
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException)

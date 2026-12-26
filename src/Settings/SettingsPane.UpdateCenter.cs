@@ -34,6 +34,7 @@ public sealed partial class SettingsPane
                 Content = new TextBlock { TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center }
             };
             AutomationProperties.SetAutomationId(button, "UpdateFilter" + filter);
+            SetPanelControlStates(button);
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(6));
             button.Click += (_, _) =>
             {
@@ -195,9 +196,9 @@ public sealed partial class SettingsPane
             ((TextBlock)button.Content).Text = label;
             AutomationProperties.SetName(button, label);
             AutomationProperties.SetItemStatus(button, selected ? _text("updatesSelected") : "");
-            button.Background = (Brush)Resources[selected ? "AccentSoftBrush" : "SurfaceBrush"];
+            button.Background = (Brush)Resources[selected ? "AccentSoftBrush" : "CommandBrush"];
             button.Foreground = (Brush)Resources[selected ? "OnAccentSoftBrush" : "MutedBrush"];
-            button.BorderBrush = (Brush)Resources[selected ? "AccentStrongBrush" : "LineBrush"];
+            button.BorderBrush = (Brush)Resources[selected ? "AccentStrongBrush" : "CommandStrokeBrush"];
         }
         bool all = _contentFilter == ContentFilter.All;
         bool includeRepo = all || _contentFilter == ContentFilter.Repositories;

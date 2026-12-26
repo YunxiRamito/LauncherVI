@@ -1,4 +1,4 @@
-﻿using LauncherVI.Engine;
+using LauncherVI.Engine;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -22,6 +22,21 @@ public sealed partial class MainWindow
     private readonly List<TextBlock> _homeMenuLabels = [];
     private LinearGradientBrush? _readingSurface;
 
+    private void SyncShellTitleSurface()
+    {
+        // Continue the first colour of the page into the caption. Reusing the
+        // gradient brush here would repeat the whole gradient in just 48 DIP.
+        bool reading = _visiblePage != ShellPage.Home;
+        var color = reading && _readingSurface is not null ? _readingSurface.GradientStops[0].Color : Colors.Transparent;
+        if (!_horizonEnabled)
+            color = _backdropController is null ? _palette.Title :
+                LauncherPalette.WithAlpha(_palette.Title, _palette.IsDark ? (byte)112 : (byte)138);
+        if (TitleBar.Background is SolidColorBrush current && current.Color == color) return;
+        TitleBar.BackgroundTransition = _horizonEnabled && ShellMotion
+            ? new BrushTransition { Duration = TimeSpan.FromMilliseconds(180) } : null;
+        TitleBar.Background = new SolidColorBrush(color);
+    }
+
     private void SyncReadingSurface()
     {
         // Share one opaque, vertically aligned wash across the navigation and content.
@@ -42,6 +57,7 @@ public sealed partial class MainWindow
             _readingSurface.GradientStops[0].Color = Shade(sky, _palette.IsDark ? .26 : .12);
             _readingSurface.GradientStops[1].Color = _shellPalette.Background;
             _readingSurface.GradientStops[2].Color = Shade(light, _palette.IsDark ? .08 : .10);
+            SyncShellTitleSurface();
             if (!initial) return;
         }
         else
@@ -49,6 +65,7 @@ public sealed partial class MainWindow
             if (_readingSurface is null) return;
             _readingSurface = null;
         }
+        DatabaseHost.Background = (Brush?)_readingSurface ?? DbBrush("SurfaceBrush");
         PreferencesPane.SetReadingSurface(_readingSurface);
         ParamsFlyout.SetReadingSurface(_readingSurface);
         ConsolePane.SetReadingSurface(_readingSurface);
@@ -167,6 +184,9 @@ public sealed partial class MainWindow
     private void SetShellBrushes()
     {
         var colors = _shellPalette;
+        SetBrush(Root.Resources, "DatabaseLineBrush", colors.Line);
+        SetBrush(Root.Resources, "DatabaseCardBrush", _highContrast ? colors.Surface :
+            LauncherPalette.Mix(colors.Surface, colors.Background, colors.IsDark ? .16 : .045));
         SetBrush(Root.Resources, "TextBrush", colors.Text);
         SetBrush(Root.Resources, "MutedBrush", colors.Muted);
         SetBrush(Root.Resources, "GreetingAccentBrush", colors.AccentStrong);
@@ -207,11 +227,14 @@ public sealed partial class MainWindow
         RepositoryHeadline.FontFamily = DisplayFace(family);
         var (face, tracking, bold) = RepositoryColors.Heading(style, _text.Language);
         var display = DisplayFace(artistic ? face : "Segoe UI");
-        LaunchLabel.FontFamily = ShelfTitle.FontFamily = display;
-        LaunchLabel.CharacterSpacing = ShelfTitle.CharacterSpacing = artistic ? tracking : 0;
-        LaunchLabel.FontWeight = ShelfTitle.FontWeight = !artistic || bold ?
+        ShelfTitle.FontFamily = display;
+        ShelfTitle.CharacterSpacing = artistic ? tracking : 0;
+        ShelfTitle.FontWeight = !artistic || bold ?
             Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal;
-        PreferencesPane.SetProjectHeadings(display, LaunchLabel.CharacterSpacing, LaunchLabel.FontWeight);
+        PreferencesPane.SetProjectHeadings(display, ShelfTitle.CharacterSpacing, ShelfTitle.FontWeight);
+        DatabaseTitle.FontFamily = DatabaseHeading.FontFamily = display;
+        DatabaseTitle.CharacterSpacing = DatabaseHeading.CharacterSpacing = ShelfTitle.CharacterSpacing;
+        DatabaseTitle.FontWeight = DatabaseHeading.FontWeight = ShelfTitle.FontWeight;
         RepositoryHeadline.FontWeight = !artistic
             ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal;
         RepositoryHeadline.CharacterSpacing = artistic ? style?.Tracking ?? -18 : 0;
@@ -270,8 +293,7 @@ public sealed partial class MainWindow
             ApplyRepositoryPickerPalette(_shellPalette, _highContrast);
         }
         TitleBarContainer.BorderThickness = enabled ? new Thickness(0) : new Thickness(0, 0, 0, 1);
-        TitleBar.Background = new SolidColorBrush(enabled ? Colors.Transparent : _backdropController is null
-            ? _palette.Title : LauncherPalette.WithAlpha(_palette.Title, _palette.IsDark ? (byte)112 : (byte)138));
+        SyncShellTitleSurface();
         if (changed)
         {
             RepositoryPicker.SetCommandSurface(

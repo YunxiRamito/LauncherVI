@@ -424,13 +424,13 @@ public sealed partial class MainWindow
             Content = _text.Get(key), MinHeight = 38, MinWidth = primary ? 112 : 76,
             Padding = new Thickness(15, 6, 15, 6),
             Template = (ControlTemplate)Root.Resources[primary ? "LaunchButtonTemplate" : "SolidSurfaceButtonTemplate"],
-            Background = (Brush)Root.Resources[primary ? "AccentBrush" : "SurfaceBrush"],
-            BorderBrush = (Brush)Root.Resources[primary ? "LaunchBorderBrush" : "LineBrush"],
+            Background = (Brush)Root.Resources[primary ? "AccentBrush" : "ControlRestBrush"],
+            BorderBrush = (Brush)Root.Resources[primary ? "LaunchBorderBrush" : "ControlStrokeBrush"],
             Foreground = (Brush)Root.Resources[primary ? "AccentLabelBrush" : "TextBrush"],
             BorderThickness = new Thickness(1), FontWeight = primary ? FontWeights.SemiBold : FontWeights.Normal,
         };
         AutomationProperties.SetAutomationId(button, id);
-        LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(primary ? 20 : 10));
+        LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(ControlDesignCornerRadius));
         return button;
     }
 

@@ -231,7 +231,6 @@ public sealed partial class MainWindow
                         Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                         BorderThickness = new Thickness(0),
                         Foreground = railForeground,
-                        CornerRadius = new CornerRadius(10),
                         Template = railButtonTemplate,
                         UseSystemFocusVisuals = false,
                         Tag = page.Id,
@@ -243,8 +242,7 @@ public sealed partial class MainWindow
                     AutomationProperties.SetName(button, label);
                     AutomationProperties.SetAutomationId(button, $"SettingsRail_{page.Id}");
                     ToolTipService.SetToolTip(button, label);
-                    // 侧栏按钮是代码建的，写死的 10 也要跟着窗口风格走（Win10 档直角）。
-                    LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(10));
+                    LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(ControlDesignCornerRadius));
                     _mainFocusFrost.Attach(button);
                     SettingsRailItems.Children.Add(button);
                 }

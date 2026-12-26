@@ -136,10 +136,6 @@ internal sealed class DanmakuCanvas : IDisposable
     private double _width;
     private double _height;
     private Rect _band;
-    private double _feedLeft;
-    private bool _feedBelow;
-    private HorizontalAlignment _feedAlignment = HorizontalAlignment.Right;
-    private double _feedWidth = 378;
     private double _lastSweepAt;
 
     private bool _paused;
@@ -155,6 +151,7 @@ internal sealed class DanmakuCanvas : IDisposable
     private int _peakOnScreen;
 
     private MotionMode _motion = MotionMode.Feed;
+    internal bool IsScrolling => _motion == MotionMode.Scroll;
     private bool _effects = true;
     private bool _showAvatars = true;
     private bool _showBadges = true;
@@ -292,8 +289,8 @@ internal sealed class DanmakuCanvas : IDisposable
                 entry.Visual.UpdateReceipt(receipt, _context.Language);
     }
 
-    /// <summary>由外壳同步滚动轨道与跟随输入框的卡片列；展开/收起输入栏时不清空现有卡片。</summary>
-    internal void UpdateViewport(double width, double height, Rect band, double feedLeft, double feedWidth, bool alignLeft, bool below)
+    /// <summary>同步滚动轨道或账号上方的卡片列，展开输入栏时保留现有卡片。</summary>
+    internal void UpdateViewport(double width, double height, Rect band)
     {
         if (_disposed)
             return;
@@ -302,17 +299,6 @@ internal sealed class DanmakuCanvas : IDisposable
         _width = Math.Max(0, width);
         _height = Math.Max(0, height);
         _band = band;
-        _feedLeft = feedLeft;
-        _feedWidth = Math.Min(feedWidth, _band.Width);
-        _feedAlignment = alignLeft ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        if (_feedBelow != below)
-        {
-            _feedBelow = below;
-            // Keep logical history oldest-first, with the newest card nearest the dock.
-            _feedStack.Children.Clear();
-            foreach (var entry in _feedItems)
-                InsertFeedCard(entry.Element);
-        }
 
         _root.Width = _width;
         _root.Height = _height;
@@ -544,8 +530,8 @@ internal sealed class DanmakuCanvas : IDisposable
             return;
         }
 
-        double maxCardWidth = Math.Clamp(_feedWidth, 180, Math.Max(180, _band.Width));
-        double maxTotalHeight = Math.Max(110, _band.Height - 30);
+        double maxCardWidth = _band.Width;
+        double maxTotalHeight = Math.Max(0, _band.Height - 30);
         int autoMax = Math.Clamp((int)Math.Floor(maxTotalHeight / 80.0), 3, 6);
         int maxVisible = _settings.Lanes > 0 ? Math.Clamp(_settings.Lanes, 1, 8) : autoMax;
 
@@ -923,16 +909,15 @@ internal sealed class DanmakuCanvas : IDisposable
 
     private void InsertFeedCard(FrameworkElement card)
     {
-        card.HorizontalAlignment = _feedAlignment;
-        if (_feedBelow) _feedStack.Children.Insert(0, card);
-        else _feedStack.Children.Add(card);
+        card.HorizontalAlignment = HorizontalAlignment.Right;
+        _feedStack.Children.Add(card);
     }
 
     private void LayoutFeedHost()
     {
-        double hostWidth = _feedWidth;
+        double hostWidth = _band.Width;
         double hostHeight = Math.Max(0, _band.Height);
-        double hostLeft = Math.Clamp(_feedLeft, 0, Math.Max(0, _width - hostWidth));
+        double hostLeft = _band.Left;
         double hostTop = Math.Max(0, _band.Y);
 
         Canvas.SetLeft(_feedHost, hostLeft);
@@ -944,13 +929,20 @@ internal sealed class DanmakuCanvas : IDisposable
             Rect = new Rect(0, 0, hostWidth, hostHeight),
         };
         _feedStack.MaxWidth = hostWidth;
-        _feedStack.HorizontalAlignment = _previewPill.HorizontalAlignment = _feedAlignment;
-        _feedStack.VerticalAlignment = _feedBelow ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+        _feedStack.HorizontalAlignment = _previewPill.HorizontalAlignment = HorizontalAlignment.Right;
+        _feedStack.VerticalAlignment = VerticalAlignment.Bottom;
 
-        foreach (FeedEntry entry in _feedItems)
+        // Moving the composer can shorten the column while messages are on screen.
+        // Hide whole older rows and bring them back if the gap opens up again.
+        double remaining = hostHeight - (_previewActive ? 30 : 0);
+        for (int i = _feedItems.Count - 1; i >= 0; i--)
         {
+            FeedEntry entry = _feedItems[i];
             entry.Element.MaxWidth = hostWidth;
-            entry.Element.HorizontalAlignment = _feedAlignment;
+            remaining -= entry.Height;
+            entry.Element.Visibility = remaining >= 0 || i == _feedItems.Count - 1
+                ? Visibility.Visible : Visibility.Collapsed;
+            remaining -= FeedSpacing;
         }
     }
 
@@ -1012,7 +1004,7 @@ internal sealed class DanmakuCanvas : IDisposable
 
     private bool PlaceFeed(DanmakuMessage message, DanmakuPalette palette, double now, int maxOverride)
     {
-        double maxCardWidth = Math.Clamp(_feedWidth, 180, Math.Max(180, _band.Width));
+        double maxCardWidth = _band.Width;
         if (BuildChip(message, palette, maxCardWidth, wrap: true) is not { } built)
             return false;
 
@@ -1051,7 +1043,7 @@ internal sealed class DanmakuCanvas : IDisposable
             foreach (FeedEntry existing in _feedItems)
             {
                 if (!existing.Exiting)
-                    AnimateFeedShift(existing.Element, _feedBelow ? -shiftDelta : shiftDelta);
+                    AnimateFeedShift(existing.Element, shiftDelta);
             }
         }
 
@@ -1063,7 +1055,7 @@ internal sealed class DanmakuCanvas : IDisposable
 
     private void TrimFeedForIncoming(double incomingHeight, int maxVisible, double now)
     {
-        double maxTotalHeight = Math.Max(110, _band.Height - 4);
+        double maxTotalHeight = Math.Max(incomingHeight, _band.Height - 4);
 
         // 如果顶部有已开始退场的旧卡片，先清掉腾位。
         for (int index = 0; index < _feedItems.Count;)
@@ -1093,7 +1085,7 @@ internal sealed class DanmakuCanvas : IDisposable
                 break;
 
             // 若立刻就需要高度空间（或静止单条模式），直接摘除；否则柔和快速淡出。
-            if (maxVisible == 1 || ComputeFeedHeight(incomingHeight) > maxTotalHeight + 20)
+            if (maxVisible == 1 || ComputeFeedHeight(incomingHeight) > maxTotalHeight)
             {
                 DetachFeedEntry(oldest);
                 _feedItems.Remove(oldest);
@@ -1150,7 +1142,7 @@ internal sealed class DanmakuCanvas : IDisposable
                 CubicBezierEasingFunction ease = compositor.CreateCubicBezierEasingFunction(
                     new Vector2(0.4f, 0.0f), new Vector2(1.0f, 1.0f));
                 slide.InsertKeyFrame(0f, 0f);
-                slide.InsertKeyFrame(1f, _feedBelow ? 8f : -8f, ease);
+                slide.InsertKeyFrame(1f, -8f, ease);
                 slide.Duration = TimeSpan.FromSeconds(durationSeconds);
                 visual.StartAnimation("Translation.Y", slide);
             }
@@ -1180,7 +1172,7 @@ internal sealed class DanmakuCanvas : IDisposable
             {
                 CubicBezierEasingFunction fluentDecel = compositor.CreateCubicBezierEasingFunction(
                     new Vector2(0.10f, 0.90f), new Vector2(0.20f, 1.0f));
-                float offset = _feedBelow ? -14f : 14f;
+                float offset = 14f;
                 visual.Properties.InsertVector3("Translation", new Vector3(0f, offset, 0f));
                 ScalarKeyFrameAnimation slide = compositor.CreateScalarKeyFrameAnimation();
                 slide.InsertKeyFrame(0f, offset);
@@ -1591,7 +1583,7 @@ internal sealed class DanmakuCanvas : IDisposable
         try
         {
             Point origin = element.TransformToVisual(_root).TransformPoint(new Point(0, 0));
-            double width = element.ActualWidth > 0 ? element.ActualWidth : _feedWidth;
+            double width = element.ActualWidth > 0 ? element.ActualWidth : _band.Width;
             double height = element.ActualHeight > 0 ? element.ActualHeight : 48;
             SpawnHeartsAtRect(new Rect(origin.X, origin.Y, width, height), now);
         }

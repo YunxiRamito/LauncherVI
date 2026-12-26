@@ -56,7 +56,7 @@ public sealed partial class MainWindow
 
     private void InitializeHomeCanvas()
     {
-        _pluginServices = new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+        _pluginServices = new LauncherPluginServices(() => _text.Language, PluginGreeting);
         _pluginServices.AttachLoadSampler(SampleMachineLoad);
         // Plugins get the window's own view of the theme, window state and machine load.
         _pluginServices.Bridge = this;
@@ -128,7 +128,7 @@ public sealed partial class MainWindow
             HideFramePreview();
             if (OnLaunchPage) RenderBuildChoices(force: true);
             _widgetsSurface?.ReloadSettings();
-            RefreshDanmakuLayout();
+            SyncOverlayGeometry();
         };
         PreferencesPane.WidgetsResetRequested += (_, _) =>
         {
@@ -139,7 +139,7 @@ public sealed partial class MainWindow
                 var settings = LauncherWidgetSettingsStore.Load();
                 settings.Positions.Clear();
                 LauncherWidgetSettingsStore.Save(settings);
-                RefreshDanmakuLayout();
+                SyncOverlayGeometry();
             }
         };
 
@@ -214,7 +214,7 @@ public sealed partial class MainWindow
             if (_widgetsSurface is null)
             {
                 _widgetsSurface = CreateBuiltInWidgetsSurface();
-                _widgetsSurface.LayoutReset += RefreshDanmakuLayout;
+                _widgetsSurface.LayoutReset += SyncOverlayGeometry;
                 _widgetsSurface.CardBoundsChanged += QueueSyncOverlayGeometry;
             }
             _pluginSurfaceElement = _widgetsSurface;
@@ -240,7 +240,7 @@ public sealed partial class MainWindow
 
         try
         {
-            var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+            var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, PluginGreeting);
             services.AttachLoadSampler(SampleMachineLoad);
             services.Bridge = this;
             var context = new PluginSurfaceContext(
@@ -382,7 +382,7 @@ public sealed partial class MainWindow
 
     private LauncherWidgetsSurface CreateBuiltInWidgetsSurface()
     {
-        var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+        var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, PluginGreeting);
         services.AttachLoadSampler(SampleMachineLoad);
         services.Bridge = this;
 
@@ -506,12 +506,6 @@ public sealed partial class MainWindow
     /// <summary>Shell elements the surface plugin may reposition.</summary>
     private IReadOnlyList<HostMovableElement> CollectMovables() =>
     [
-        new HostMovableElement
-        {
-            Id = "greeting",
-            Element = GreetingText,
-            Move = (x, y) => GreetingText.RenderTransform = new TranslateTransform { X = x, Y = y },
-        },
         new HostMovableElement
         {
             Id = "account",

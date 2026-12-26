@@ -127,6 +127,7 @@ internal static class DanmakuChip
         internal string Language { get; init; }
         internal Action<string>? Note { get; init; }
         internal double HeadFontOverride { get; init; }
+        internal double HistoryWidth { get; init; }
 
         internal bool SquareCorners => Theme.SquareCorners;
         internal double Zoom => FontSize / BaseFontSize;
@@ -134,8 +135,8 @@ internal static class DanmakuChip
         internal double RowGap => Math.Round(4 * Zoom, 1);
         internal double PadX => Math.Round(11 * Zoom, 1);
         internal double PadY => Math.Round(8 * Zoom, 1);
-        internal double CardPadX => Math.Round(10 * Zoom, 1);
-        internal double CardPadY => Math.Round(8 * Zoom, 1);
+        internal double CardPadX => Math.Round(6 * Zoom, 1);
+        internal double CardPadY => Math.Round(3 * Zoom, 1);
         internal double CardFont => Math.Round(0.92 * FontSize, 1);
         internal double HeadFont => HeadFontOverride > 0 ? HeadFontOverride : Math.Round(0.82 * FontSize, 1);
         internal double TimeFont => Math.Round(0.72 * FontSize, 1);
@@ -283,6 +284,8 @@ internal static class DanmakuChip
                 return;
             _pointerOver = hovered;
             _card.BorderBrush = new SolidColorBrush(hovered ? _appearance.HoverBorder : _appearance.Border);
+            if (_isHistory)
+                _card.Background = HistoryBackground(_appearance, hovered);
         }
 
         /// <summary>原地刷新卡片配色与圆角，响应启动器深浅主题 / 主题色 / 圆角方角切换。</summary>
@@ -292,9 +295,9 @@ internal static class DanmakuChip
             _appearance = next;
             bool square = theme.SquareCorners;
 
-            _card.Background = new SolidColorBrush(next.Background);
+            _card.Background = _isHistory ? HistoryBackground(next, _pointerOver) : new SolidColorBrush(next.Background);
             _card.BorderBrush = new SolidColorBrush(_pointerOver ? next.HoverBorder : next.Border);
-            _card.CornerRadius = theme.CardRadius(_zoom);
+            _card.CornerRadius = _isHistory ? new CornerRadius(0) : theme.CardRadius(_zoom);
 
             if (_stripe is not null)
             {
@@ -476,11 +479,21 @@ internal static class DanmakuChip
             history: false, timeText: string.Empty, onQuote: null);
     }
 
-    /// <summary>构建一条历史面板里的 WinUI 卡片（带时间与引用按钮）。</summary>
+    private static SolidColorBrush HistoryBackground(DanmakuTheme.CardAppearance appearance, bool hover)
+    {
+        Color background = appearance.Background;
+        if (hover && background.A == 0)
+            background = DanmakuTheme.WithAlpha(appearance.BodyInk, 16);
+        else if (hover && appearance.Stripe is not null && appearance.NameInk != appearance.BodyInk)
+            background = DanmakuTheme.Mix(background, appearance.BodyInk, .045);
+        return new SolidColorBrush(background);
+    }
+
+    /// <summary>历史记录使用扁平行，保留实时弹幕的链接、回执和上下文操作。</summary>
     internal static ChipVisual BuildHistoryItem(DanmakuMessage message, DanmakuPalette palette, ChipStyle style,
         string quoteText, Action<DanmakuMessage>? onQuote = null)
     {
-        return Compose(message, palette, style, double.PositiveInfinity, wrap: true, quoteText,
+        return Compose(message, palette, style, style.HistoryWidth > 0 ? style.HistoryWidth : double.PositiveInfinity, wrap: true, quoteText,
             history: true, timeText: FormatTime(message.CreatedAt), onQuote: onQuote);
     }
 
@@ -531,7 +544,7 @@ internal static class DanmakuChip
         bool likeable = !message.IsModeration;
         bool anonymous = IsAnonymous(message);
 
-        var rows = new Grid { RowSpacing = style.RowGap };
+        var rows = new Grid { RowSpacing = history ? 1 : style.RowGap };
         int row = 0;
 
         var rankBadges = new List<FrameworkElement>();
@@ -628,7 +641,7 @@ internal static class DanmakuChip
                 Width = 3,
                 Background = new SolidColorBrush(stripeColor),
                 CornerRadius = style.SquareCorners ? new CornerRadius(0) : new CornerRadius(1.5),
-                Margin = new Thickness(0, 1, Math.Round(8 * style.Zoom, 1), 1),
+                Margin = new Thickness(0, 1, Math.Round((history ? 5 : 8) * style.Zoom, 1), 1),
                 VerticalAlignment = VerticalAlignment.Stretch,
             };
             var shellGrid = new Grid();
@@ -651,14 +664,16 @@ internal static class DanmakuChip
         {
             Background = new SolidColorBrush(appearance.Background),
             BorderBrush = new SolidColorBrush(appearance.Border),
-            BorderThickness = new Thickness(1),
-            CornerRadius = theme.CardRadius(style.Zoom),
+            BorderThickness = history ? new Thickness(0, 0, 0, 1) : new Thickness(1),
+            CornerRadius = history ? new CornerRadius(0) : theme.CardRadius(style.Zoom),
             Padding = new Thickness(padX, padY, padX, padY),
             IsHitTestVisible = likeable,
             Child = innerContent,
         };
         if (!history)
             card.MinWidth = Math.Round(108 * style.Zoom, 1);
+        else if (DanmakuWhaleAnimation.MotionEnabled && DanmakuWhaleAnimation.SystemAnimationsEnabled)
+            card.BackgroundTransition = new BrushTransition { Duration = TimeSpan.FromMilliseconds(110) };
         if (double.IsFinite(maxWidth))
             card.MaxWidth = maxWidth;
         AutomationProperties.SetName(card, $"{DisplayName(message, style.Language)}: {message.Text}");
@@ -773,19 +788,38 @@ internal static class DanmakuChip
 
             if (style.ShowBadges)
             {
-                foreach (BadgeSpec spec in ResolveBadges(message))
+                var specs = ResolveBadges(message).ToArray();
+                double available = maxWidth - (history ? 222 : 142) * style.Zoom;
+                double used = 0;
+                foreach (BadgeSpec spec in specs)
                 {
+                    if (rankBadges.Count >= (history ? 1 : 2)) break;
                     bool followColor = spec.Key == "sponsor" && message.SponsorTagFollowColor;
                     // 「共创徽章跟随弹幕色」选上时，把这条弹幕自己的色 id 也交给宿主：
                     // 宿主那 13 套金属随色方案就在 LauncherRankBadgeStyles 里，不给颜色就只能是默认金。
                     string? sponsorColorId = SponsorBadgePreference.Color(followColor, message.Color);
                     if (BuildBadge(spec, style, palette, followColor, sponsorColorId) is not { } badge) continue;
                     badge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                    used += badge.DesiredSize.Width + style.HeadGap;
+                    if (used > available) break;
                     fixedWidth += badge.DesiredSize.Width;
                     items++;
                     content.Children.Add(badge);
                     rankBadges.Add(badge);
                     badgeText = badgeText.Length == 0 ? spec.Label : badgeText + "+" + spec.Label;
+                }
+                if (specs.Length > rankBadges.Count)
+                {
+                    var more = new TextBlock
+                    {
+                        Text = $"+{specs.Length - rankBadges.Count}", FontSize = style.HeadFont,
+                        Foreground = style.Theme.MutedBrush, VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    more.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                    fixedWidth += more.DesiredSize.Width;
+                    items++;
+                    content.Children.Add(more);
+                    ToolTipService.SetToolTip(more, string.Join(" · ", specs.Select(spec => spec.Label)));
                 }
             }
         }
@@ -826,18 +860,21 @@ internal static class DanmakuChip
             };
             quoteBtn = new Button
             {
-                Content = DanmakuLocale.QuoteShortLabel(style.Language),
-                FontSize = style.TimeFont,
-                Padding = new Thickness(Math.Round(6 * style.Zoom, 1), 1, Math.Round(6 * style.Zoom, 1), 1),
+                Content = new FontIcon { Glyph = "\uE97A", FontFamily = style.Theme.IconFont, FontSize = 12 },
+                Padding = new Thickness(4, 2, 4, 2),
+                Height = 22,
+                Width = 26,
                 MinWidth = 0,
                 MinHeight = 0,
-                BorderThickness = new Thickness(1),
-                BorderBrush = new SolidColorBrush(appearance.Border),
+                BorderThickness = new Thickness(0),
                 Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                 Foreground = new SolidColorBrush(appearance.TimeInk),
                 CornerRadius = style.Theme.SmallRadius(style.Zoom),
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            string actionLabel = DanmakuLocale.QuoteReplyLabel(style.Language);
+            AutomationProperties.SetName(quoteBtn, actionLabel);
+            ToolTipService.SetToolTip(quoteBtn, actionLabel);
             DanmakuMessage captured = message;
             quoteBtn.Tapped += (_, args) => args.Handled = true;
             quoteBtn.Click += (_, _) => onQuote(captured);
@@ -866,6 +903,7 @@ internal static class DanmakuChip
                 HorizontalAlignment = HorizontalAlignment.Left,
             };
             Grid.SetColumn(timeBlock, 1);
+            timeBlock.TextTrimming = TextTrimming.CharacterEllipsis;
             grid.Children.Add(timeBlock);
         }
 
@@ -876,6 +914,12 @@ internal static class DanmakuChip
             double budget = maxWidth - style.PadX * 2 - stripeBudget - fixedWidth - gaps;
             if (panel is not null)
                 budget -= panel.DesiredSize.Width;
+            if (history)
+            {
+                timeBlock?.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                budget -= Math.Min(86, timeBlock?.DesiredSize.Width ?? 0) + (quoteBtn is null ? 0 : 32) + style.HeadGap;
+                ToolTipService.SetToolTip(name, name.Text);
+            }
             name.MaxWidth = Math.Max(28, budget);
         }
 
