@@ -263,6 +263,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (_visibleAiDialog is not null) _visibleAiDialog.RequestedTheme = _dialogTheme;
         SetBrush("AiSurfaceBrush", surface);
         SetBrush("AiCardBrush", surface);
+        SetBrush("AiCommandBrush", highContrast ? surface : new SolidColorBrush(LauncherControlFill.Rest(isDark)));
         if (!highContrast && surface is SolidColorBrush card)
         {
             var c = card.Color;
@@ -322,8 +323,9 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     internal void ApplyCornerStyle(bool rounded)
     {
+        LauncherCornerStyle.Apply(PaneSurface, Border.CornerRadiusProperty, new CornerRadius(14), rounded);
         IntroMask.CornerRadius = rounded ? new CornerRadius(13) : new CornerRadius(0);
-        SessionRail.CornerRadius = PaneSurface.CornerRadius = rounded ? new CornerRadius(14) : new CornerRadius(0);
+        SessionRail.CornerRadius = rounded ? new CornerRadius(14) : new CornerRadius(0);
         var ctrl = new CornerRadius(rounded ? 8 : 0);
         ComposerQuotaButton.CornerRadius = ctrl;
         AcceptNoticeButton.CornerRadius = ctrl;
@@ -508,12 +510,25 @@ public sealed partial class AiChatDrawerPane : UserControl
         LayoutSessions();
     }
 
+    private Brush? _readingSurface;
+    internal void SetReadingSurface(Brush? surface)
+    {
+        _readingSurface = surface;
+        ApplySurfaceTint();
+    }
+
     private void ApplySurfaceTint()
     {
-        bool useAcrylic = !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
+        bool integrated = _readingSurface is not null && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
+        bool useAcrylic = !integrated && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
         ((AcrylicBrush)Resources["AiQuotaAcrylic"]).AlwaysUseFallback = !useAcrylic;
         if (ComposerQuotaButton.Flyout is Flyout quotaFlyout)
             quotaFlyout.AreOpenCloseAnimationsEnabled = useAcrylic && !_reduceMotion;
+        if (integrated)
+        {
+            PaneSurface.Background = _readingSurface;
+            return;
+        }
         if (useAcrylic)
         {
             if (!ReferenceEquals(PaneSurface.Background, PaneAcrylic))
@@ -1280,7 +1295,9 @@ public sealed partial class AiChatDrawerPane : UserControl
         bool ActiveTurn() => !turnEnded && CurrentTurn();
         void RenderPreview(DispatcherQueueTimer sender, object args)
         {
-            if (!ActiveTurn() || sender != previewTimer) return;
+            // Leave the buffer pending while hidden. Subsequent chunks coalesce without
+            // dispatching more layout work. Opening the same turn flushes it once.
+            if (!ActiveTurn() || sender != previewTimer || !_isOpen || _isClosing) return;
             string preview = AiReplyPresentation.Streaming(streamedBuffer.Snapshot());
             if (preview.Contains('[')) preview = memes.ParseAssistantReply(turnMode, preview).Text;
             if (string.IsNullOrWhiteSpace(preview)) return;
@@ -1300,6 +1317,11 @@ public sealed partial class AiChatDrawerPane : UserControl
             previewTimer.Tick += RenderPreview;
         }
         BindPreviewTimer();
+        void ResumePreview(object? sender, EventArgs args)
+        {
+            if (ActiveTurn()) previewTimer.Start();
+        }
+        Opened += ResumePreview;
 
         void ReportTool(AiToolExecutionUpdate update)
         {
@@ -1559,6 +1581,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         finally
         {
             turnEnded = true;
+            Opened -= ResumePreview;
             try
             {
                 previewTimer.Stop();

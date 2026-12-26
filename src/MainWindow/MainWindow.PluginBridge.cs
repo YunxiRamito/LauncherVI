@@ -29,9 +29,7 @@ public sealed partial class MainWindow : IPluginHostBridge
             ["FocusBrush"] = _palette.AccentStrong,
             ["FocusHaloBrush"] = _palette.Background,
             ["GreetingAccentBrush"] = _palette.AccentStrong,
-            ["GreetingOnlineBrush"] = _palette.IsDark
-                ? Color.FromArgb(255, 44, 203, 108)
-                : Color.FromArgb(255, 22, 116, 71),
+            ["GreetingOnlineBrush"] = _highContrast ? _shellPalette.Text : _shellPalette.AccentStrong,
             ["BackgroundBrush"] = _palette.Background,
             ["TitleBrush"] = _palette.Title,
             ["AccentStrongBrush"] = _palette.AccentStrong,
@@ -190,8 +188,7 @@ public sealed partial class MainWindow : IPluginHostBridge
         var record = matches.Length == 1 ? matches[0] : null;
         bool ambiguous = builds.Length > 1 || matches.Length > 1 || (record is not null &&
             (record.TargetVersion != build!.Version || record.TargetBuildId != build.BuildId));
-        bool running = _pluginSession is not null || LauncherProcess.IsRunningNoPump(_gameProcess)
-            || LauncherProcess.IsRunningNoPump(_watchedGameProcess);
+        bool running = _pluginSession is not null || Sessions.AnyRunning(LauncherProcess.IsRunningNoPump);
         bool busy = LauncherRuntime.PortOperation.IsBusy;
         string health = ambiguous ? "conflict" : record is null ? "not-installed" :
             !record.Enabled ? "disabled" : LauncherWorkshopStore.GetModHealth(record) switch

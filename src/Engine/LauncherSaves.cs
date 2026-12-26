@@ -688,6 +688,35 @@ internal static partial class LauncherSaves
         }
     }
 
+    // A slot activation changes the newest payload's timestamp without changing
+    // any bytes. Match the restored load order, ignoring absolute timestamps.
+    private static IEnumerable<(string Slot, bool Tied)> BackupSlotOrder(ZipArchive archive)
+    {
+        var latest = new Dictionary<string, (int Version, ZipArchiveEntry? Payload)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in archive.Entries)
+        {
+            var parts = entry.FullName.Replace('\\', '/').Split('/');
+            if (parts.Length != 5 || !ProviderPattern.IsMatch(parts[0]) || !IsSafeSlotId(parts[2]) ||
+                VersionPattern.Match(parts[3]) is not { Success: true } match ||
+                !int.TryParse(match.Groups[1].Value, out int version)) continue;
+            string slot = string.Join('/', parts, 0, 3);
+            var payload = parts[4] == "0" && entry.Length > 0 ? entry : null;
+            if (!latest.TryGetValue(slot, out var prev) || version > prev.Version ||
+                (version == prev.Version && payload is not null))
+                latest[slot] = (version, payload);
+        }
+
+        DateTimeOffset? last = null;
+        foreach (var item in latest.Where(pair => pair.Value.Payload != null)
+            .OrderByDescending(pair => pair.Value.Payload!.LastWriteTime)
+            .ThenBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var time = item.Value.Payload!.LastWriteTime;
+            yield return (item.Key, last == time);
+            last = time;
+        }
+    }
+
     // Only invoked during an automatic backup, never by listing. Metadata alone is
     // insufficient: same-size progress can change even within a single second.
     private static bool SameBackupContent(string candidate, string existing)
@@ -696,7 +725,8 @@ internal static partial class LauncherSaves
         {
             using var current = ZipFile.OpenRead(candidate);
             using var previous = ZipFile.OpenRead(existing);
-            if (current.Entries.Count != previous.Entries.Count) return false;
+            if (current.Entries.Count != previous.Entries.Count ||
+                !BackupSlotOrder(current).SequenceEqual(BackupSlotOrder(previous))) return false;
             var left = new byte[65536];
             var right = new byte[left.Length];
             foreach (var entry in current.Entries)
@@ -719,6 +749,28 @@ internal static partial class LauncherSaves
         {
             return false;
         }
+    }
+
+    // Hold the launch/restore lease before scheduling work, even while the pool is busy.
+    // A Windows mutex must be acquired and released on the same worker. Never await inside it.
+    internal static async Task<SaveOperationResult> RunArchiveAsync(Func<SaveOperationResult> write)
+    {
+        using var lease = LauncherRuntime.PortOperation.TryEnter();
+        if (lease is null) return FolderBusy();
+        return await Task.Run(() =>
+        {
+            try
+            {
+                using var mutex = new Mutex(false, SaveMutationMutex);
+                if (!TryAcquireSaveMutex(mutex)) return FolderBusy();
+                try { return write(); }
+                finally { mutex.ReleaseMutex(); }
+            }
+            catch (Exception error) when (SaveIoError(error) || error is InvalidDataException)
+            {
+                return SaveOperationResult.Fail(error.Message, "SaveArchive");
+            }
+        }).ConfigureAwait(false);
     }
 
     private static readonly object BackupGate = new();

@@ -27,6 +27,18 @@ internal sealed class ModRollbackSnapshot
     [JsonPropertyName("updatedToVersion")]
     public string UpdatedToVersion { get; set; } = string.Empty;
 
+    [JsonPropertyName("updatedLayout")]
+    public string? UpdatedLayout { get; set; }
+
+    [JsonPropertyName("updatedSha256")]
+    public string? UpdatedSha256 { get; set; }
+
+    [JsonPropertyName("updatedInstallId")]
+    public string? UpdatedInstallId { get; set; }
+
+    [JsonPropertyName("updatedAt")]
+    public string? UpdatedAt { get; set; }
+
     [JsonPropertyName("createdAt")]
     public string CreatedAt { get; set; } = string.Empty;
 
@@ -76,17 +88,112 @@ internal static class LauncherModRollback
 
     internal static bool CaptureBeforeUpdate(WorkshopInstalledRecord installed, string nextVersion)
     {
+        using var pending = Prepare(installed, nextVersion, null);
+        return pending?.Publish() == true;
+    }
+
+    internal static PendingSnapshot? CaptureBeforeUpdate(WorkshopInstalledRecord installed, WorkshopInstalledRecord next)
+    {
+        if (next is not { Kind: "mod", SourceType: "workshop" } ||
+            !string.Equals(installed.Id, next.Id, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(installed.TargetRepo, next.TargetRepo, StringComparison.OrdinalIgnoreCase) ||
+            installed.TargetVersion != next.TargetVersion || installed.TargetBuildId != next.TargetBuildId ||
+            !LauncherWorkshopRegistry.SameNormalizedPath(installed.InstalledPath, next.InstalledPath) ||
+            !SupportedTransition(installed, next)) return null;
+        return Prepare(installed, next.Version, next);
+    }
+
+    private static bool SupportedTransition(WorkshopInstalledRecord previous, WorkshopInstalledRecord next)
+    {
+        if (previous.InstallLayout == next.InstallLayout) return true;
+        // A layout change is not generally reversible. Restrict it to the pinned
+        // v8 package and the exact legacy tree the installer can retire.
+        return LauncherWorkshopStore.IsMisplacedPandaMart(previous) &&
+            previous.Files.All(f => f.StartsWith("mods/", StringComparison.OrdinalIgnoreCase)) &&
+            next is { Id: "PandaMart", Version: "8", InstallLayout: LauncherWorkshopCatalogParser.LayoutVisePlugins } &&
+            string.Equals(next.Sha256, LauncherWorkshopCatalogParser.PandaMartV8Hash, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal sealed class PendingSnapshot(string staged, string destination, string manifest,
+        IReadOnlyDictionary<string, string> hashes) : IDisposable
+    {
+        private readonly string _displaced = staged + ".old";
+        private bool _attempted;
+        private bool _reserved;
+        private bool _published;
+
+        // Complete the fallible moves before touching the installation. The mutation
+        // gate excludes readers until registration commits or Dispose restores the old point.
+        internal bool Reserve()
+        {
+            if (_attempted) return _reserved;
+            _attempted = true;
+            try
+            {
+                if (!StorageSafe(destination) || !StorageSafe(staged) ||
+                    !LauncherPaths.TryResolveFileInside(staged, SnapshotFileName, out var metadata) ||
+                    File.ReadAllText(metadata, Encoding.UTF8) != manifest) return false;
+                string files = Path.Combine(staged, FilesFolderName);
+                if (!StorageSafe(files)) return false;
+                foreach (var (name, hash) in hashes)
+                    if (!LauncherPaths.TryResolveFileInside(files, name, out var backup) ||
+                        !string.Equals(LauncherWorkshopStore.ComputeFileSha256(backup), hash, StringComparison.OrdinalIgnoreCase))
+                        return false;
+
+                if (Directory.Exists(destination)) Directory.Move(destination, _displaced);
+                Directory.Move(staged, destination);
+                _reserved = true;
+                return true;
+            }
+            catch (Exception error) when (SnapshotError(error))
+            {
+                LauncherLog.Write("workshop", $"Snapshot publication failed: {error.Message}");
+                RestorePrevious();
+                return false;
+            }
+        }
+
+        internal bool Publish()
+        {
+            if (!Reserve()) return false;
+            _published = true;
+            TryDeleteDirectory(_displaced);
+            return true;
+        }
+
+        private void RestorePrevious()
+        {
+            try
+            {
+                if (_reserved) Directory.Move(destination, staged);
+                if (Directory.Exists(_displaced)) Directory.Move(_displaced, destination);
+            }
+            catch (Exception restore) when (SnapshotError(restore))
+            {
+                LauncherLog.Write("workshop", $"Could not restore snapshot from {_displaced}: {restore.Message}");
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_reserved && !_published) RestorePrevious();
+            TryDeleteDirectory(staged);
+        }
+    }
+
+    private static PendingSnapshot? Prepare(WorkshopInstalledRecord installed, string nextVersion, WorkshopInstalledRecord? next)
+    {
         string? tempDir = null;
         try
         {
             if (installed is not { Kind: "mod", SourceType: "workshop", Files.Count: > 0 } ||
                 string.IsNullOrWhiteSpace(installed.Id) || !Directory.Exists(installed.InstalledPath) ||
                 !StorageSafe(RootDir) || LauncherWorkshopStore.GetModHealth(installed) != ModHealth.Ready)
-                return false;
+                return null;
 
             string key = ComputeKey(installed.Id, installed.TargetRepo, installed.InstalledPath);
             string dir = SnapshotDirFor(key);
-            if (!StorageSafe(dir)) return false;
+            if (!StorageSafe(dir)) return null;
             tempDir = dir + ".tmp-" + Guid.NewGuid().ToString("N");
             string filesDir = Path.Combine(tempDir, FilesFolderName);
             Directory.CreateDirectory(filesDir);
@@ -98,6 +205,10 @@ internal static class LauncherModRollback
                 InstalledPath = installed.InstalledPath,
                 PreviousVersion = installed.Version,
                 UpdatedToVersion = nextVersion,
+                UpdatedLayout = next?.InstallLayout,
+                UpdatedSha256 = next?.Sha256,
+                UpdatedInstallId = next?.InstallId,
+                UpdatedAt = next?.InstalledAt,
                 CreatedAt = DateTime.UtcNow.ToString("o"),
                 PreviousRecord = installed,
             };
@@ -106,26 +217,28 @@ internal static class LauncherModRollback
                 string actual = RecordedPath(installed, rel);
                 if (!LauncherPaths.TryResolveFileInside(installed.InstalledPath, actual, out var source) ||
                     !LauncherPaths.TryResolveInside(filesDir, actual, out var dest))
-                    return false;
+                    return null;
                 Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
                 File.Copy(source, dest, overwrite: false);
-                string digest = LauncherWorkshopStore.ComputeFileSha256(dest);
-                if (!string.Equals(installed.FileHashes.GetValueOrDefault(rel), digest, StringComparison.OrdinalIgnoreCase) &&
-                    !IsConfig(rel)) return false;
+                // Reserve verifies the finished copy against the ledger. Configs may
+                // contain player edits, so remember their actual contents instead.
+                string? digest = IsConfig(rel) ? LauncherWorkshopStore.ComputeFileSha256(dest) :
+                    installed.FileHashes.GetValueOrDefault(rel);
+                if (string.IsNullOrEmpty(digest)) return null;
                 snapshot.BackedUpFiles.Add(actual);
                 snapshot.Hashes.Add(actual, digest);
             }
 
-            File.WriteAllText(Path.Combine(tempDir, SnapshotFileName),
-                JsonSerializer.Serialize(snapshot, JsonOptions), Encoding.UTF8);
-            TryDeleteDirectory(dir);
-            Directory.Move(tempDir, dir);
-            return true;
+            string manifest = JsonSerializer.Serialize(snapshot, JsonOptions);
+            File.WriteAllText(Path.Combine(tempDir, SnapshotFileName), manifest, Encoding.UTF8);
+            var pending = new PendingSnapshot(tempDir, dir, manifest, snapshot.Hashes);
+            tempDir = null;
+            return pending;
         }
         catch (Exception error) when (SnapshotError(error))
         {
-            LauncherLog.Write("workshop", $"备份旧版本失败（不影响更新）：{error.Message}");
-            return false;
+            LauncherLog.Write("workshop", $"备份旧版本失败：{error.Message}");
+            return null;
         }
         finally
         {
@@ -142,6 +255,12 @@ internal static class LauncherModRollback
 
     internal static ModRollbackSnapshot? FindSnapshot(WorkshopInstalledRecord current)
     {
+        lock (LauncherWorkshopRegistry.MutationGate)
+            return ReadSnapshot(current);
+    }
+
+    private static ModRollbackSnapshot? ReadSnapshot(WorkshopInstalledRecord current)
+    {
         try
         {
             if (current is not { Kind: "mod", SourceType: "workshop" }) return null;
@@ -154,12 +273,16 @@ internal static class LauncherModRollback
                     DisabledFiles: not null, FileHashes: not null, ProxyFiles: not null } previous ||
                 snapshot.Key != key || snapshot.BackedUpFiles?.Count != previous.Files.Count ||
                 snapshot.Hashes?.Count != previous.Files.Count || snapshot.UpdatedToVersion != current.Version ||
-                previous.Version == current.Version || previous.Version != snapshot.PreviousVersion ||
+                previous.Version != snapshot.PreviousVersion ||
                 !string.Equals(previous.Id, current.Id, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(previous.TargetRepo, current.TargetRepo, StringComparison.OrdinalIgnoreCase) ||
                 !LauncherWorkshopRegistry.SameNormalizedPath(previous.InstalledPath, current.InstalledPath) ||
                 previous.TargetVersion != current.TargetVersion || previous.TargetBuildId != current.TargetBuildId ||
-                previous.InstallLayout != current.InstallLayout)
+                (snapshot.UpdatedLayout == null
+                    ? previous.Version == current.Version || previous.InstallLayout != current.InstallLayout
+                    : snapshot.UpdatedLayout != current.InstallLayout || snapshot.UpdatedSha256 != current.Sha256 ||
+                      snapshot.UpdatedAt != current.InstalledAt || snapshot.UpdatedInstallId != current.InstallId ||
+                      !SupportedTransition(previous, current)))
                 return null;
             return snapshot;
         }
@@ -271,6 +394,13 @@ internal static partial class LauncherWorkshopStore
                 (!LauncherModRollback.IsConfig(rel) && !string.Equals(previous.FileHashes.GetValueOrDefault(rel),
                     hash, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException($"备份文件缺失或已修改：{rel}");
+            // PandaMart migration leaves the customized legacy INI in place.
+            // Reuse only the exact saved bytes, without moving either user copy.
+            if (previous.InstallLayout != current.InstallLayout &&
+                rel.Equals("mods/plugins/pandamart.ini", StringComparison.OrdinalIgnoreCase) &&
+                LauncherPaths.TryResolveFileInside(root, rel, out var existing) &&
+                string.Equals(ComputeFileSha256(existing), hash, StringComparison.OrdinalIgnoreCase))
+                keep.Add(rel);
             if (keep.Contains(rel)) continue;
             if ((Occupied(path) && !owned.Contains(path)) || (IsToggleablePlugin(rel) &&
                 Occupied(path + DisabledSuffix) && !owned.Contains(path + DisabledSuffix)))

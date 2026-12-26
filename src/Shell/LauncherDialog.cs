@@ -169,9 +169,14 @@ internal static class LauncherDialog
             // 加深浅色字下的底色、提亮深色字下的底色，避免悬停时损失对比度。
             var emphasis = amount == 0 ? accent : new SolidColorBrush(LauncherPalette.Mix(theme.ControlAccent,
                 LauncherDialogTheme.Luminance(theme.OnAccent) > 0.5 ? Colors.Black : Colors.White, amount));
-            resources["ButtonBackground" + state] = soft;
+            resources["ButtonBackground" + state] = new SolidColorBrush(state switch
+            {
+                "PointerOver" => LauncherControlFill.Hover(theme.IsDark),
+                "Pressed" => LauncherControlFill.Pressed(theme.IsDark),
+                _ => LauncherControlFill.Rest(theme.IsDark)
+            });
             resources["ButtonForeground" + state] = text;
-            resources["ButtonBorderBrush" + state] = amount == 0 ? line : accent;
+            resources["ButtonBorderBrush" + state] = new SolidColorBrush(LauncherControlFill.Stroke(theme.IsDark));
             resources["AccentButtonBackground" + state] = emphasis;
             resources["AccentButtonForeground" + state] = ink;
             resources["AccentButtonBorderBrush" + state] = emphasis;

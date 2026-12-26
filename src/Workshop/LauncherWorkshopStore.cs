@@ -127,7 +127,10 @@ internal sealed record WorkshopOperationResult(
     WorkshopInstalledRecord? Record = null,
     bool ProxyConflict = false,
     bool ProcessLocked = false,
-    bool PendingRestart = false);
+    bool PendingRestart = false)
+{
+    internal ModDeploymentResult? Deployment { get; init; }
+}
 
 internal sealed record ModRepoOperationDetail(
     string Repo,
@@ -136,7 +139,10 @@ internal sealed record ModRepoOperationDetail(
     string Action,
     string Message,
     bool ProxyConflict = false,
-    bool ProcessLocked = false);
+    bool ProcessLocked = false)
+{
+    internal ModDeploymentResult? Deployment { get; init; }
+}
 
 internal sealed record ModBatchOperationResult(
     bool Ok,
@@ -926,16 +932,40 @@ internal static partial class LauncherWorkshopStore
 
     private static byte ToAsciiLower(byte b) => (b >= (byte)'A' && b <= (byte)'Z') ? (byte)(b + 32) : b;
 
+    internal static Func<string, CancellationToken, Task<IDisposable>>? AcquireRepoWriteLock { get; set; }
+    internal static Func<string, string, bool>? IsModVersionSkipped { get; set; }
+    internal static Func<WorkshopInstalledRecord, WorkshopInstalledRecord, LauncherModRollback.PendingSnapshot?>
+        CaptureRollbackSnapshot { get; set; } = LauncherModRollback.CaptureBeforeUpdate;
+
     /// <summary>
     /// Downloads and verifies a Mod package ONCE, deploys to all selected target repos,
     /// and cleanly uninstalls any unselected existing repos — preserving proxy protection
     /// and process-lock checks on every target.
     /// </summary>
-    internal static Func<string, CancellationToken, Task<IDisposable>>? AcquireRepoWriteLock { get; set; }
-    internal static Func<string, string, bool>? IsModVersionSkipped { get; set; }
-    internal static Func<WorkshopInstalledRecord, string, bool>? CaptureRollbackSnapshot { get; set; }
-
     internal static async Task<ModBatchOperationResult> SyncModAcrossReposAsync(
+        WorkshopItem item,
+        IReadOnlyList<ModTargetBuild> installTargets,
+        IReadOnlyList<WorkshopInstalledRecord> removeRecords,
+        IProgress<double>? progress,
+        CancellationToken cancellation,
+        LauncherWorkshopRegistry? registry = null,
+        HttpClient? httpClientOverride = null,
+        Func<string, string?>? runningProcessChecker = null,
+        string language = "zh-CN", WorkshopModUpdate? update = null,
+        IReadOnlyList<WorkshopInstalledRecord>? approvedDependents = null,
+        IReadOnlyList<WorkshopItem>? dependencyCatalog = null, ModSyncStep? sync = null)
+    {
+        using var operation = LauncherRuntime.PortOperation.TryEnterUpdate();
+        if (operation == null)
+            return new(false, OperationBusy(language), 0, 0, installTargets.Count + removeRecords.Count, []);
+        return await SyncModUnderOperationAsync(item, installTargets, removeRecords, progress, cancellation,
+            registry, httpClientOverride, runningProcessChecker, language, update, approvedDependents, dependencyCatalog, sync)
+            .ConfigureAwait(false);
+    }
+
+    // Called by a launch, a Workshop batch, or the standalone wrapper above.
+    // Its caller owns the exclusive or shared lease until all targets finish.
+    internal static async Task<ModBatchOperationResult> SyncModUnderOperationAsync(
         WorkshopItem item,
         IReadOnlyList<ModTargetBuild> installTargets,
         IReadOnlyList<WorkshopInstalledRecord> removeRecords,
@@ -986,23 +1016,12 @@ internal static partial class LauncherWorkshopStore
         int uninstalledCount = 0;
         int failedCount = 0;
 
-        string? downloadedFile = null;
-        string actualHash = string.Empty;
-        string fileName = LauncherPaths.SafeSegment(item.Id) + ".zip";
-
         try
         {
             if (installTargets.Count > 0)
             {
                 if (!item.TryPackage(out var uri))
-                {
-                    string msg = Loc(language,
-                        "该 Mod 没有可信下载地址。",
-                        "該 Mod 沒有可信下載位址。",
-                        "This mod has no trusted download URL.",
-                        "この Mod には信頼できるダウンロード URL がありません。");
-                    return new ModBatchOperationResult(false, msg, 0, 0, installTargets.Count, []);
-                }
+                    return new(false, InvalidPackageNotice(language), 0, 0, installTargets.Count, []);
 
                 // Pre-check process locks across install targets before downloading if ALL are locked.
                 var unlockedTargets = new List<ModTargetBuild>(installTargets.Count);
@@ -1013,7 +1032,8 @@ internal static partial class LauncherWorkshopStore
                     {
                         failedCount++;
                         string msg = FormatProcessLocked(language, target.Repo, running);
-                        details.Add(new ModRepoOperationDetail(target.Repo, target.Directory, false, "install", msg, ProcessLocked: true));
+                        details.Add(new ModRepoOperationDetail(target.Repo, target.Directory, false, "install", msg, ProcessLocked: true)
+                            { Deployment = new(ModDeploymentStage.Validation) });
                     }
                     else
                     {
@@ -1023,41 +1043,29 @@ internal static partial class LauncherWorkshopStore
 
                 if (unlockedTargets.Count > 0)
                 {
-                    string stagingDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "workshop-staging"));
-                    string rawFileName = Path.GetFileName(uri!.AbsolutePath);
-                    if (item.PackageHosting.Length == 0 && !string.IsNullOrWhiteSpace(rawFileName) &&
-                        rawFileName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0)
-                        fileName = rawFileName;
-
-                    downloadedFile = Path.Combine(stagingDir, $"{Guid.NewGuid():N}-{fileName}");
-                    var (dlOk, dlErr, sha) = await DownloadItemAsync(
-                        item, uri!, downloadedFile, progress, cancellation, httpClientOverride, language).ConfigureAwait(false);
+                    using var stage = new PackageStage();
+                    string fileName = PackageStage.FileName(item, uri!);
+                    var (dlOk, dlErr, sha) = await stage.DownloadAsync(
+                        item, uri!, progress, cancellation, httpClientOverride, language).ConfigureAwait(false);
                     if (!dlOk)
                     {
                         foreach (var t in unlockedTargets)
                         {
                             failedCount++;
-                            details.Add(new ModRepoOperationDetail(t.Repo, t.Directory, false, "install", dlErr));
+                            details.Add(new ModRepoOperationDetail(t.Repo, t.Directory, false, "install", dlErr)
+                                { Deployment = new(ModDeploymentStage.Staging) });
                         }
                         return new ModBatchOperationResult(false, dlErr, 0, 0, failedCount, details);
                     }
-                    actualHash = sha;
-                    await AppendLeonidaSubAsync(item, downloadedFile, progress, cancellation, httpClientOverride, language)
-                        .ConfigureAwait(false);
 
                     string displayName = item.LocalizedTitle(language);
                     foreach (var target in unlockedTargets)
                     {
                         cancellation.ThrowIfCancellationRequested();
-                        using var repoWriteLock = AcquireRepoWriteLock is null
-                            ? null
-                            : await AcquireRepoWriteLock(target.Repo, cancellation).ConfigureAwait(false);
-                        if (update is not null && update.Installed.Version != item.Version)
-                            CaptureRollbackSnapshot?.Invoke(update.Installed, item.Version);
-                        var res = DeployModPackageToTarget(
-                            packagePath: downloadedFile,
+                        var res = await DeployModPackageToTargetAsync(cancellation,
+                            packagePath: stage.Package,
                             packageFileName: fileName,
-                            packageSha256: actualHash,
+                            packageSha256: sha,
                             id: item.Id,
                             displayName: displayName,
                             version: item.Version,
@@ -1070,7 +1078,7 @@ internal static partial class LauncherWorkshopStore
                             registry: reg,
                             runningProcessChecker: runningProcessChecker,
                             language: language, update: update, dependencies: sync?.Dependencies ?? ModDependencies(item, dependencyCatalog),
-                            sync: sync, companions: item.CompanionPlugins);
+                            sync: sync, companions: item.CompanionPlugins).ConfigureAwait(false);
                         if (res.Ok)
                         {
                             installedCount++;
@@ -1079,7 +1087,7 @@ internal static partial class LauncherWorkshopStore
                             failedCount++;
                         details.Add(new ModRepoOperationDetail(
                             target.Repo, target.Directory, res.Ok, "install", res.Message,
-                            ProxyConflict: res.ProxyConflict, ProcessLocked: res.ProcessLocked));
+                            ProxyConflict: res.ProxyConflict, ProcessLocked: res.ProcessLocked) { Deployment = res.Deployment });
                     }
                 }
             }
@@ -1090,14 +1098,15 @@ internal static partial class LauncherWorkshopStore
                 using var repoWriteLock = AcquireRepoWriteLock is null
                     ? null
                     : await AcquireRepoWriteLock(rec.TargetRepo, cancellation).ConfigureAwait(false);
-                var res = UninstallModRecord(rec, reg, runningProcessChecker, language, approvedDependents);
+                cancellation.ThrowIfCancellationRequested();
+                var res = ChangeModsUnderWriteLocks([rec], null, approvedDependents, reg, runningProcessChecker, language);
                 if (res.Ok)
                     uninstalledCount++;
                 else
                     failedCount++;
                 details.Add(new ModRepoOperationDetail(
                     rec.TargetRepo, rec.InstalledPath, res.Ok, "uninstall", res.Message,
-                    ProxyConflict: res.ProxyConflict, ProcessLocked: res.ProcessLocked));
+                    ProxyConflict: res.ProxyConflict, ProcessLocked: res.ProcessLocked) { Deployment = res.Deployment });
             }
 
             progress?.Report(1.0);
@@ -1119,13 +1128,6 @@ internal static partial class LauncherWorkshopStore
                 $"Operation failed: {error.Message}",
                 $"操作に失敗しました：{error.Message}");
             return new ModBatchOperationResult(false, msg, installedCount, uninstalledCount, failedCount + 1, details);
-        }
-        finally
-        {
-            if (!string.IsNullOrEmpty(downloadedFile))
-            {
-                try { if (File.Exists(downloadedFile)) File.Delete(downloadedFile); } catch { }
-            }
         }
     }
 
@@ -1165,8 +1167,7 @@ internal static partial class LauncherWorkshopStore
             return new ModBatchOperationResult(false, msg, 0, 0, 1, []);
         }
 
-        var fileInfo = new FileInfo(sourceFilePath);
-        if (fileInfo.Length <= 0 || fileInfo.Length > MaxPackageBytes)
+        if (new FileInfo(sourceFilePath).Length is <= 0 or > MaxPackageBytes)
         {
             string msg = Loc(language,
                 "本地 Mod 文件为空或超过 1 GiB 安全上限。",
@@ -1186,7 +1187,37 @@ internal static partial class LauncherWorkshopStore
             return new ModBatchOperationResult(false, msg, 0, 0, 1, []);
         }
 
-        string sha = ComputeFileSha256(sourceFilePath);
+        // The AI migration owns one exclusive operation and one repository
+        // lease for the whole shadow ledger. Its preview is read-only.
+        using var operation = migration == null ? LauncherRuntime.PortOperation.TryEnterUpdate() : null;
+        if (migration == null && operation == null)
+            return new(false, OperationBusy(language), 0, 0, targetBuilds.Count, []);
+
+        // Migration already pins the approved source handle and verifies its
+        // digest. Ordinary imports must use the same bytes across every target.
+        using var stage = migration == null ? new PackageStage() : null;
+        string packagePath;
+        string sha;
+        try
+        {
+            packagePath = stage?.Package ?? sourceFilePath;
+            if (stage != null)
+            {
+                using var input = File.OpenRead(sourceFilePath);
+                if (input.Length is <= 0 or > MaxPackageBytes)
+                    return new(false, SyncChanged(language), 0, 0, targetBuilds.Count, []);
+                using (var output = new FileStream(packagePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    input.CopyTo(output);
+                stage.Pin();
+            }
+            sha = ComputeFileSha256(packagePath);
+        }
+        catch (Exception error) when (InventoryError(error))
+        {
+            return new(false, error.Message, 0, 0, targetBuilds.Count, targetBuilds.Select(target =>
+                new ModRepoOperationDetail(target.Repo, target.Directory, false, "import", error.Message)
+                    { Deployment = new(ModDeploymentStage.Staging) }).ToList());
+        }
         string stem = Path.GetFileNameWithoutExtension(sourceFilePath);
         string slug = LauncherPaths.Slugify(stem);
         string id = $"local.{slug}-{sha[..8]}";
@@ -1200,7 +1231,7 @@ internal static partial class LauncherWorkshopStore
         {
             try
             {
-                using var archive = ZipFile.OpenRead(sourceFilePath);
+                using var archive = ZipFile.OpenRead(packagePath);
                 var plugins = ViseEntries(archive);
                 if (plugins.Length > 0)
                 {
@@ -1241,8 +1272,8 @@ internal static partial class LauncherWorkshopStore
 
         foreach (var target in targetBuilds)
         {
-            var res = DeployModPackageToTarget(
-                packagePath: sourceFilePath,
+            var res = DeployModPackageToTargetAsync(CancellationToken.None,
+                packagePath: packagePath,
                 packageFileName: fileName,
                 packageSha256: sha,
                 id: id,
@@ -1257,18 +1288,18 @@ internal static partial class LauncherWorkshopStore
                 registry: reg,
                 runningProcessChecker: runningProcessChecker,
                 language: language,
-                migration: migration);
+                migration: migration).GetAwaiter().GetResult();
             if (res.Ok)
                 installedCount++;
             else
                 failedCount++;
             details.Add(new ModRepoOperationDetail(
                 target.Repo, target.Directory, res.Ok, "import", res.Message,
-                ProxyConflict: res.ProxyConflict, ProcessLocked: res.ProcessLocked));
+                ProxyConflict: res.ProxyConflict, ProcessLocked: res.ProcessLocked) { Deployment = res.Deployment });
         }
 
         if (installedCount > 0 && migration is null)
-            WorkshopPackageCache.RememberAsync(sourceFilePath, sha, fileInfo.Length, CancellationToken.None)
+            WorkshopPackageCache.RememberAsync(packagePath, sha, new FileInfo(packagePath).Length, CancellationToken.None)
                 .GetAwaiter().GetResult();
         string summary = BuildBatchSummary(language, displayName, installedCount, 0, failedCount, details);
         return new ModBatchOperationResult(failedCount == 0 && installedCount > 0, summary, installedCount, 0, failedCount, details);
@@ -1330,6 +1361,12 @@ internal static partial class LauncherWorkshopStore
         catch (JsonException) { return null; }
     }
 
+    private static string InvalidPackageNotice(string language) => Loc(language,
+        "安装包地址、大小或 SHA-256 缺失或无效，已停止安装。",
+        "安裝包網址、大小或 SHA-256 缺失或無效，已停止安裝。",
+        "Installation stopped because the package URL, size or SHA-256 is missing or invalid.",
+        "パッケージの URL、サイズ、SHA-256 のいずれかが未指定または無効なため、インストールを中止しました。");
+
     internal static async Task<WorkshopOperationResult> InstallOrUpdateExtensionAsync(
         WorkshopItem item,
         string? requestedRepo,
@@ -1353,33 +1390,44 @@ internal static partial class LauncherWorkshopStore
             return new WorkshopOperationResult(false, CompatibilityNotice(language));
 
         if (!item.TryPackage(out var uri))
-            return new WorkshopOperationResult(false, Loc(language,
-                "该扩展没有可信下载地址。",
-                "該擴充功能沒有可信下載位址。",
-                "This extension has no trusted download URL.",
-                "この拡張機能には信頼できるダウンロード URL がありません。"));
+            return new(false, InvalidPackageNotice(language));
+
+        bool isMod = !item.Kind.Equals("plugin", StringComparison.OrdinalIgnoreCase);
+        using var operation = isMod ? LauncherRuntime.PortOperation.TryEnterUpdate() : null;
+        if (isMod && operation == null) return new(false, OperationBusy(language));
 
         var reg = registry ?? LauncherWorkshopRegistry.Default();
-        string stagingDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "workshop-staging"));
-        string fileName = Path.GetFileName(uri!.AbsolutePath);
-        if (item.PackageHosting.Length != 0 || string.IsNullOrWhiteSpace(fileName) || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-            fileName = LauncherPaths.SafeSegment(item.Id) + ".zip";
-        string tempFile = Path.Combine(stagingDir, $"{Guid.NewGuid():N}-{fileName}");
-
         try
         {
-            var (dlOk, dlErr, actualHash) = await DownloadItemAsync(
-                item, uri!, tempFile, progress, cancellation, httpClientOverride, language).ConfigureAwait(false);
-            if (!dlOk)
-                return new WorkshopOperationResult(false, dlErr);
+            // Bind a selected build before network I/O. Do not silently switch
+            // destinations if the repository is removed during the transfer.
+            ModTargetBuild? targetBuild = null;
+            if (isMod)
+            {
+                string repo = requestedRepo ?? item.TargetRepos.FirstOrDefault() ?? string.Empty;
+                if (modDestinationResolver != null)
+                    targetBuild = new(repo, "", "", modDestinationResolver(repo));
+                else if (!string.IsNullOrWhiteSpace(repo))
+                    targetBuild = LoadDeployedBuilds().FirstOrDefault(b => b.Repo.Equals(repo, StringComparison.OrdinalIgnoreCase));
+                targetBuild ??= new(repo, "", "", ResolveModDestination(repo, item.Id));
+            }
 
+            using var stage = new PackageStage();
+            string fileName = PackageStage.FileName(item, uri!);
+            var (dlOk, dlErr, actualHash) = await stage.DownloadAsync(
+                item, uri!, progress, cancellation, httpClientOverride, language).ConfigureAwait(false);
+            if (!dlOk)
+                return new WorkshopOperationResult(false, dlErr)
+                    { Deployment = item.Kind == "mod" ? new(ModDeploymentStage.Staging) : null };
+
+            string tempFile = stage.Package;
             string title = item.LocalizedTitle(language);
             if (string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase))
             {
                 string pluginsRoot = LauncherPaths.EnsureDir(userPluginsRootOverride ?? LauncherPluginHost.UserPluginRoot());
                 string resolvedTarget = ResolvePluginTarget(pluginsRoot, item.Id, item.Id);
 
-                string extractTemp = Path.Combine(stagingDir, $"extract-{Guid.NewGuid():N}");
+                string extractTemp = Path.Combine(stage.Root, "extract");
                 Directory.CreateDirectory(extractTemp);
                 WorkshopInstalledRecord record;
                 bool preparedReplace = false;
@@ -1411,11 +1459,7 @@ internal static partial class LauncherWorkshopStore
                 }
                 finally
                 {
-                    try
-                    {
-                        if (preparedReplace) completePluginReplace?.Invoke(item.Id, restoreEnabled);
-                    }
-                    finally { LauncherPaths.DeleteTree(extractTemp); }
+                    if (preparedReplace) completePluginReplace?.Invoke(item.Id, restoreEnabled);
                 }
                 progress?.Report(1.0);
                 LauncherLog.Write("workshop", $"Installed plugin {item.Id} ({item.Version}) -> {resolvedTarget}");
@@ -1426,29 +1470,7 @@ internal static partial class LauncherWorkshopStore
                     $"プラグイン「{title}」をユーザープラグインフォルダにインストールしました。"), resolvedTarget, record);
             }
 
-            // Single-target mod install compatibility path
-            await AppendLeonidaSubAsync(item, tempFile, progress, cancellation, httpClientOverride, language)
-                .ConfigureAwait(false);
-            string targetRepo = requestedRepo ?? item.TargetRepos.FirstOrDefault() ?? string.Empty;
-            ModTargetBuild? targetBuild = null;
-            if (modDestinationResolver is not null)
-            {
-                string dest = modDestinationResolver(targetRepo);
-                targetBuild = new ModTargetBuild(targetRepo, string.Empty, string.Empty, dest);
-            }
-            else if (!string.IsNullOrWhiteSpace(targetRepo))
-            {
-                targetBuild = LoadDeployedBuilds()
-                    .FirstOrDefault(b => string.Equals(b.Repo, targetRepo, StringComparison.OrdinalIgnoreCase));
-            }
-
-            if (targetBuild is null)
-            {
-                string fallbackDest = ResolveModDestination(targetRepo, item.Id);
-                targetBuild = new ModTargetBuild(targetRepo, string.Empty, string.Empty, fallbackDest);
-            }
-
-            var res = DeployModPackageToTarget(
+            var res = await DeployModPackageToTargetAsync(cancellation,
                 packagePath: tempFile,
                 packageFileName: fileName,
                 packageSha256: actualHash,
@@ -1461,10 +1483,10 @@ internal static partial class LauncherWorkshopStore
                 proxyMarker: item.ProxyMarker,
                 configPath: item.ConfigPath,
                 dependencies: ModDependencies(item),
-                target: targetBuild,
+                target: targetBuild!,
                 registry: reg,
                 runningProcessChecker: runningProcessChecker,
-                language: language, companions: item.CompanionPlugins);
+                language: language, companions: item.CompanionPlugins).ConfigureAwait(false);
             if (res.Ok)
             {
                 progress?.Report(1.0);
@@ -1481,10 +1503,6 @@ internal static partial class LauncherWorkshopStore
                     "Could not download or install the plugin. Check your connection, plugin version and file permissions, then try again.",
                     "プラグインのダウンロードまたはインストールに失敗しました。接続、プラグインのバージョン、ファイルのアクセス権を確認してから、もう一度お試しください。"));
             return new WorkshopOperationResult(false, $"安装失败：{error.Message}");
-        }
-        finally
-        {
-            try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
         }
     }
 
@@ -1738,16 +1756,9 @@ internal static partial class LauncherWorkshopStore
                 "No installation record found for this mod.",
                 "この Mod のインストール記録が見つかりません。"));
 
-        int removed = 0;
-        foreach (var rec in records)
-        {
-            var res = UninstallModRecord(rec, reg, runningProcessChecker, language);
-            if (!res.Ok)
-                return res;
-            removed++;
-        }
-
-        LauncherLog.Write("workshop", $"Uninstalled mod {id} across {removed} repo(s)");
+        var removal = ChangeMods(records, null, null, reg, runningProcessChecker, language);
+        if (!removal.Ok) return removal;
+        LauncherLog.Write("workshop", $"Uninstalled mod {id} across {records.Count} repo(s)");
         return new WorkshopOperationResult(true, Loc(language,
             $"已卸载 Mod「{id}」。",
             $"已解除安裝 Mod「{id}」。",
@@ -1797,6 +1808,8 @@ internal static partial class LauncherWorkshopStore
                 $"{failed} failed ({firstErr})",
                 $"{failed} 件失敗（{firstErr}）"));
         }
+        parts.AddRange(details.Where(d => d.Ok && d.Deployment != null)
+            .Select(d => DeploymentWarning(language, d.Deployment!)).Where(w => w.Length > 0).Distinct());
         return $"「{displayName}」" + string.Join(" · ", parts);
     }
 

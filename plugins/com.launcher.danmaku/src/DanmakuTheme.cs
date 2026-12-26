@@ -92,6 +92,10 @@ internal sealed class DanmakuTheme : IDisposable
 
     internal bool IsDark => Luminance(SurfaceColor) < 0.5;
 
+    // Keep the reading surface neutral even when the launcher artwork changes hue.
+    internal Color MessageSurface => IsHighContrast ? SurfaceColor :
+        IsDark ? Color.FromArgb(255, 34, 35, 37) : Color.FromArgb(255, 250, 250, 250);
+
     internal bool IsHighContrast
     {
         get
@@ -157,6 +161,18 @@ internal sealed class DanmakuTheme : IDisposable
         _callbacks.Add((_cornerSentinel, Border.CornerRadiusProperty, token));
     }
 
+    internal static (Color Background, Color Name, Color Body) HistoryColors(
+        DanmakuPalette palette, bool dark, Color surface, Color text)
+    {
+        var tone = DanmakuColors.ForTheme(palette, dark);
+        Color background = Mix(surface, tone.Accent, dark ? .16 : .14);
+        // Check against the slightly brighter/darker hover fill as well.
+        Color hover = Mix(background, text, .045);
+        Color name = ReadableAccent(tone.Accent, hover, text);
+        Color body = ReadableAccent(Mix(text, tone.Ink, .58), hover, text);
+        return (background, name, body);
+    }
+
     /// <summary>
     /// 按启动器当前主题 + 弹幕语义色生成 WinUI Fluent 卡片配色。
     /// 普通/游客弹幕完全跟随启动器表面与边框；带站点语义色 / AI / 管理公告的弹幕保留彩色辨识度，
@@ -197,16 +213,30 @@ internal sealed class DanmakuTheme : IDisposable
             baseSurface = surface;
             border = line;
             hoverBorder = hostAccent;
-            stripe = isDefault ? null : hostAccent;
+            stripe = isDefault || history ? null : hostAccent;
             nameInk = text;
             bodyInk = text;
             quoteBorder = hostAccent;
         }
+        else if (history)
+        {
+            baseSurface = surface = MessageSurface;
+            stripe = isDefault ? null : palette.Accent;
+            border = WithAlpha(text, dark ? (byte)28 : (byte)21);
+            hoverBorder = WithAlpha(text, 56);
+            bodyInk = nameInk = text;
+            if (!isDefault)
+            {
+                (baseSurface, nameInk, bodyInk) = HistoryColors(palette, dark, surface, text);
+                muted = ReadableAccent(muted, Mix(baseSurface, text, .045), text);
+            }
+            quoteBorder = isDefault ? hostAccentStrong : nameInk;
+        }
         else if (isDefault)
         {
-            baseSurface = surface;
-            border = line;
-            hoverBorder = SurfaceHoverBorderColor;
+            baseSurface = MessageSurface;
+            border = WithAlpha(text, dark ? (byte)36 : (byte)28);
+            hoverBorder = WithAlpha(text, 88);
             stripe = null;
             nameInk = text;
             bodyInk = text;
@@ -236,7 +266,7 @@ internal sealed class DanmakuTheme : IDisposable
         }
         else
         {
-            // Use the site's paired light/dark ink and background in the picker, history and live cards.
+            // Live messages with an explicit color keep the website's paired ink and surface.
             palette = DanmakuColors.ForTheme(palette, dark);
             cardAlpha = Math.Min(cardAlpha, palette.Surface.A);
             surface = baseSurface = palette.Surface;
@@ -247,7 +277,7 @@ internal sealed class DanmakuTheme : IDisposable
             nameInk = hostAccentStrong = ReadableAccent(palette.Accent, baseSurface, text);
         }
 
-        Color cardBg = WithAlpha(baseSurface, cardAlpha);
+        Color cardBg = history && isDefault && !highContrast ? Colors.Transparent : WithAlpha(baseSurface, cardAlpha);
         Color quoteBg = highContrast
             ? surface
             : WithAlpha(Mix(baseSurface, text, dark ? 0.06 : 0.045), dark ? (byte)210 : (byte)220);
@@ -578,15 +608,13 @@ internal static class DanmakuLocale
     internal static string ClearQuoteLabel(string? language) => Pick(language, "取消引用", "取消引用", "Cancel quote", "引用を解除");
     internal static string ShowFeedTooltip(string? language) => Pick(language, "显示弹幕", "顯示彈幕", "Show danmaku", "弾幕を表示");
     internal static string HideFeedTooltip(string? language) => Pick(language, "隐藏弹幕", "隱藏彈幕", "Hide danmaku", "弾幕を非表示");
+    internal static string DockLabel(string? language, bool expanded) => expanded
+        ? Pick(language, "收起", "收合", "Hide", "閉じる")
+        : Pick(language, "弹幕", "彈幕", "Chat", "弾幕");
     internal static string CollapseDockTooltip(string? language) =>
         Pick(language, "收起输入栏（弹幕保持显示）", "收合輸入列（彈幕保持顯示）", "Collapse input bar (keep danmaku visible)", "入力バーをたたむ（弾幕は表示したまま）");
     internal static string ExpandDockTooltip(string? language) =>
         Pick(language, "展开弹幕输入栏", "展開彈幕輸入列", "Expand danmaku input bar", "弾幕入力バーを開く");
-    internal static string DragDockTooltip(string? language) =>
-        Pick(language, "点按展开输入栏，长按拖动调整位置，右键可复位", "點按展開輸入列，長按拖曳調整位置，按右鍵可復位",
-            "Click to open, hold and drag to move, or right-click to reset", "クリックで入力欄を開く、長押ししてドラッグで移動、右クリックで位置をリセット");
-    internal static string ResetDockPosition(string? language) =>
-        Pick(language, "重置弹幕位置", "重設彈幕位置", "Reset danmaku position", "弾幕の位置をリセット");
     internal static string FeedHiddenSuffix(string? language) =>
         Pick(language, "（已隐藏）", "（已隱藏）", " (Hidden)", "（非表示）");
     internal static string HistoryTitle(string? language) => Pick(language, "历史弹幕", "歷史彈幕", "Danmaku history", "弾幕履歴");

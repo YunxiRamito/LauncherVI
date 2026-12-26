@@ -21,6 +21,8 @@ public sealed record PendingUpdateRecord(
 {
     // Absent on pre-journal updates, which are already in the observation period.
     public bool RecoveryRequired { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? BootSessionId { get; init; }
     public IReadOnlyDictionary<string, string>? CreatedFileHashes { get; init; }
     public IReadOnlyDictionary<string, string>? BackupHashes { get; init; }
 }
@@ -57,7 +59,10 @@ public static class UpdateWatchdog
     public const string UpdateHelperLogFileName = "update-helper.log";
 
     public static bool WaitForInstallLockRelease(string installDirectory, TimeSpan timeout) =>
-        UpdateInstallTransaction.WaitForInstallLockRelease(installDirectory, timeout);
+        WaitForInstallLockRelease(installDirectory, timeout, out _);
+
+    public static bool WaitForInstallLockRelease(string installDirectory, TimeSpan timeout, out bool waited) =>
+        UpdateInstallTransaction.WaitForInstallLockRelease(installDirectory, timeout, out waited);
 
     public static void CleanupReplacedArtifacts(string installDirectory) =>
         UpdateInstallTransaction.CleanupReplacedArtifacts(installDirectory);
@@ -271,6 +276,7 @@ public static class UpdateWatchdog
         var incremented = pending with
         {
             BootAttempts = pending.BootAttempts >= int.MaxValue ? int.MaxValue : pending.BootAttempts + 1,
+            BootSessionId = Guid.NewGuid(),
         };
         try
         {
@@ -284,6 +290,32 @@ public static class UpdateWatchdog
         updatedRecord = incremented;
         exceededLimit = incremented.BootAttempts > incremented.MaxCrashBoots;
         return true;
+    }
+
+    /// <summary>Undo only this boot's charge on a normal early exit, without promoting the new version.</summary>
+    public static bool TryRecordCleanExit(string installDirectory, PendingUpdateRecord attempt)
+    {
+        if (attempt.BootSessionId is null || attempt.BootAttempts > attempt.MaxCrashBoots)
+            return false;
+        using FileStream? installLock = TryLockPendingUpdate(installDirectory);
+        if (installLock is null) return false;
+        var pending = TryReadPendingUpdateForVersion(installDirectory, attempt.NewVersion);
+        if (pending is null || pending.BootSessionId != attempt.BootSessionId || pending.BootAttempts <= 0)
+            return false;
+        try
+        {
+            WritePendingUpdate(installDirectory, pending with
+            {
+                BootAttempts = pending.BootAttempts - 1,
+                BootSessionId = null,
+            });
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
+            or InvalidOperationException or ArgumentException or System.Security.SecurityException)
+        {
+            return false;
+        }
     }
 
     private static FileStream? TryLockPendingUpdate(string installDirectory)
@@ -525,18 +557,10 @@ public static class UpdateWatchdog
         throw new DirectoryNotFoundException("Could not uniquely resolve the Launcher VI installation directory for pending rollback.");
     }
 
-    /// <summary>
-    /// Executes a validated pending rollback: restores all backed-up files, removes newly created files,
-    /// restores pruned directories if present, removes <c>pending-update.json</c>, writes <c>rollback-state.json</c>,
-    /// and writes a sanitized rollback crash receipt into <c>&lt;runtimeRoot&gt;/crash-queue/</c>.
-    /// </summary>
-    internal static PendingRollbackResult ExecutePendingRollback(
-        string pendingFilePath,
-        FileStream installLock,
-        string? reason,
-        Action<string>? log = null,
-        int[]? pass1RetryDelaysMs = null,
-        int[]? pass2RetryDelaysMs = null)
+    // Reserve recovery under the installation lock before waiting for shutdown.
+    // A timeout or competing launcher must not promote the failing build on its next boot.
+    internal static (PendingUpdateRecord Record, string Install, string Backup, string RuntimeRoot)
+        ReservePendingRollback(string pendingFilePath, FileStream installLock)
     {
         ValidatePendingFileLocation(pendingFilePath, out string runtimeRoot, out string parentDirectory);
         // UpdateHelper owns this exclusive lock from the initial pending check through relaunch.
@@ -550,8 +574,6 @@ public static class UpdateWatchdog
             throw new DirectoryNotFoundException($"Pending rollback backup directory does not exist: '{backup}'.");
 
         string install = ResolveInstallDirectoryForPending(record, runtimeRoot, parentDirectory);
-        log?.Invoke($"Executing pending rollback {record.NewVersion} -> {record.PreviousVersion} into '{install}' from '{backup}'.");
-
         if (StringComparer.OrdinalIgnoreCase.Equals(install, backup))
             throw new InvalidDataException("Backup cannot refer to the active installation.");
         if (!record.RecoveryRequired)
@@ -559,6 +581,24 @@ public static class UpdateWatchdog
             record = record with { RecoveryRequired = true, InstallDirectory = install };
             WritePendingUpdate(install, record);
         }
+        return (record, install, backup, runtimeRoot);
+    }
+
+    /// <summary>
+    /// Executes a validated pending rollback: restores all backed-up files, removes newly created files,
+    /// restores pruned directories if present, removes <c>pending-update.json</c>, writes <c>rollback-state.json</c>,
+    /// and writes a sanitized rollback crash receipt into <c>&lt;runtimeRoot&gt;/crash-queue/</c>.
+    /// </summary>
+    internal static PendingRollbackResult ExecutePendingRollback(
+        string pendingFilePath,
+        FileStream installLock,
+        string? reason,
+        Action<string>? log = null,
+        int[]? pass1RetryDelaysMs = null,
+        int[]? pass2RetryDelaysMs = null)
+    {
+        var (record, install, backup, runtimeRoot) = ReservePendingRollback(pendingFilePath, installLock);
+        log?.Invoke($"Executing pending rollback {record.NewVersion} -> {record.PreviousVersion} into '{install}' from '{backup}'.");
         ValidateRecoveryFiles(install, backup, record);
         UpdateInstallTransaction.OverlayJournal.RestoreFromBackup(
             install,

@@ -9,6 +9,39 @@ internal static class UpdateParentProcess
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const int ErrorInsufficientBuffer = 122;
 
+    /// <summary>Call under the installation lock. A competing user launch takes priority.</summary>
+    internal static bool IsImageInUse(string executable)
+    {
+        string target = Path.GetFullPath(executable);
+        Process[] candidates;
+        try { candidates = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(target)); }
+        catch (Exception error) when (error is InvalidOperationException or Win32Exception) { return true; }
+        try
+        {
+            foreach (Process candidate in candidates)
+            {
+                try
+                {
+                    if (candidate.HasExited) continue;
+                    string? image = TryGetProcessImagePath(candidate);
+                    if (candidate.HasExited) continue;
+                    if (image is null || StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(image), target))
+                        return true;
+                }
+                catch (Exception error) when (error is InvalidOperationException or Win32Exception or ArgumentException)
+                {
+                    // An inaccessible live instance cannot be proven safe to overwrite.
+                    return true;
+                }
+            }
+            return false;
+        }
+        finally
+        {
+            foreach (Process candidate in candidates) candidate.Dispose();
+        }
+    }
+
     internal static async Task<bool> WaitForExitAsync(Process parent, long startTicks, string executable, CancellationToken token)
     {
         try

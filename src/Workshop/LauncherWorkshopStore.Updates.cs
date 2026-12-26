@@ -1,9 +1,36 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace LauncherVI;
 
 internal sealed record WorkshopModUpdate(WorkshopItem Item, WorkshopInstalledRecord Installed, ModTargetBuild Build)
 {
+    // A retry and its record copies share one use of the same approval.
+    private sealed record Approval(WorkshopItem Item, ModTargetBuild Build, string Previous)
+    {
+        private int _used;
+        internal bool TryUse() => Interlocked.Exchange(ref _used, 1) == 0;
+    }
+
+    private Approval? WithoutSnapshot { get; init; }
+
+    internal async Task<WorkshopModUpdate?> ConfirmWithoutSnapshotAsync(Func<WorkshopModUpdate, Task<bool>> confirm,
+        CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var approval = new Approval(Item, Build, JsonSerializer.Serialize(Installed));
+        bool accepted = await confirm(this);
+        cancellation.ThrowIfCancellationRequested();
+        return accepted ? this with { WithoutSnapshot = approval } : null;
+    }
+
+    internal bool AllowsMissingSnapshot(WorkshopInstalledRecord previous, WorkshopInstalledRecord next) =>
+        WithoutSnapshot is { } approval && Matches(previous) &&
+        next.Id == Item.Id && next.Version == Item.Version && next.InstallLayout == Item.InstallLayout &&
+        string.Equals(next.Sha256, Item.PackageSha256, StringComparison.OrdinalIgnoreCase) &&
+        next.TargetRepo == Build.Repo && next.TargetVersion == Build.Version && next.TargetBuildId == Build.BuildId &&
+        LauncherWorkshopRegistry.SameNormalizedPath(next.InstalledPath, previous.InstalledPath) && approval.TryUse();
+
     // A mod can have several installations. Deduplicate only for the summary, never for selection.
     internal static int ModCount(IEnumerable<WorkshopModUpdate> updates) =>
         updates.DistinctBy(update => update.Item.Id, StringComparer.OrdinalIgnoreCase).Count();
@@ -19,11 +46,76 @@ internal sealed record WorkshopModUpdate(WorkshopItem Item, WorkshopInstalledRec
         current.InstalledAt == Installed.InstalledAt && current.Enabled == Installed.Enabled &&
         current.InstallLayout == Installed.InstallLayout &&
         LauncherWorkshopStore.MatchesTargetBuild(current, Build) &&
-        LauncherWorkshopRegistry.SameNormalizedPath(current.InstalledPath, Installed.InstalledPath);
+        LauncherWorkshopRegistry.SameNormalizedPath(current.InstalledPath, Installed.InstalledPath) &&
+        (WithoutSnapshot is not { } approval || (approval.Item == Item && approval.Build == Build &&
+            approval.Previous == JsonSerializer.Serialize(current)));
 }
 
 internal static partial class LauncherWorkshopStore
 {
+    internal static WorkshopOperationResult? GuardModSnapshot(WorkshopInstalledRecord previous,
+        WorkshopInstalledRecord next, WorkshopModUpdate? update, LauncherModRollback.PendingSnapshot? snapshot,
+        string language)
+    {
+        if (snapshot?.Reserve() == true || update?.AllowsMissingSnapshot(previous, next) == true) return null;
+
+        string warning = previous.Version == next.Version && previous.InstallLayout != next.InstallLayout
+            ? Loc(language, "无法建立回滚点，不能自动恢复旧布局。已暂停同版本布局迁移。",
+                "無法建立回滾點，不能自動還原舊配置。已暫停同版本配置遷移。",
+                "No rollback snapshot is available to restore the old layout. Same-version migration paused.",
+                "元の配置に戻すためのバックアップを作成できません。同じバージョンの配置変更を中断しました。")
+            : Loc(language, "无法建立回滚点，不能自动恢复当前版本。已暂停更新。",
+                "無法建立回滾點，不能自動還原目前版本。已暫停更新。",
+                "No rollback snapshot is available to restore the current version. Update paused.",
+                "現在のバージョンに戻すためのバックアップを作成できません。更新を中断しました。");
+        return new(false, warning, previous.InstalledPath)
+        {
+            Deployment = new(ModDeploymentStage.Validation, Snapshot: ModSnapshotState.Unavailable)
+        };
+    }
+
+    // The original operation has released its write locks. Retry only the blocked
+    // installation, never another target, a dependency or an already completed removal.
+    internal static async Task<ModBatchOperationResult> RetryBlockedModUpdatesAsync(
+        ModBatchOperationResult result, WorkshopItem item, IReadOnlyList<ModTargetBuild> targets,
+        IReadOnlyList<WorkshopInstalledRecord> installations, string language, CancellationToken cancellation,
+        Func<WorkshopModUpdate, string, Task<bool>> confirm,
+        Func<WorkshopModUpdate, Task<ModBatchOperationResult>> retry)
+    {
+        if (result.FailedCount == 0 || result.Details.Count(d => !d.Ok) != result.FailedCount) return result;
+        var details = result.Details.ToArray();
+        int installed = result.InstalledCount, failed = result.FailedCount;
+        bool retried = false;
+        for (int i = 0; i < details.Length; i++)
+        {
+            var detail = details[i];
+            if (detail is not { Ok: false, Action: "install", Deployment: {
+                Stage: ModDeploymentStage.Validation, Snapshot: ModSnapshotState.Unavailable } }) continue;
+            if (targets.Where(t => t.Repo == detail.Repo &&
+                    LauncherWorkshopRegistry.SameNormalizedPath(t.Directory, detail.Directory)).ToArray() is not [var target] ||
+                installations.Where(r => r.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) &&
+                    MatchesTargetBuild(r, target) && CanUpdateMod(r, item)).ToArray() is not [var prior]) continue;
+
+            var update = new WorkshopModUpdate(item, prior, target);
+            var approved = await update.ConfirmWithoutSnapshotAsync(u => confirm(u, detail.Message), cancellation);
+            if (approved == null) continue;
+            var attempt = await retry(approved);
+            retried = true;
+            details[i] = attempt.Details.SingleOrDefault() ?? detail with { Message = attempt.Summary };
+            if (details[i].Ok)
+            {
+                installed++;
+                failed--;
+            }
+        }
+        if (!retried) return result;
+        return result with
+        {
+            Ok = failed == 0, InstalledCount = installed, FailedCount = failed, Details = details,
+            Summary = BuildBatchSummary(language, item.LocalizedTitle(language), installed, result.UninstalledCount, failed, details)
+        };
+    }
+
     // v8 was published as a VODKA mods/ package before its VISE layout was
     // identified. Never infer a layout transition from a version alone.
     internal static bool IsPandaMartLayoutFix(WorkshopInstalledRecord prior, WorkshopItem? item) =>
@@ -33,7 +125,7 @@ internal static partial class LauncherWorkshopStore
         item.PackageSha256 == LauncherWorkshopCatalogParser.PandaMartV8Hash &&
         IsMisplacedPandaMart(prior);
 
-    private static bool IsMisplacedPandaMart(WorkshopInstalledRecord prior) =>
+    internal static bool IsMisplacedPandaMart(WorkshopInstalledRecord prior) =>
         prior is { Kind: "mod", SourceType: "workshop", Id: "PandaMart", Version: "8",
             TargetRepo: "skuza-oss/vodka", InstallLayout: LauncherWorkshopCatalogParser.LayoutModsDir,
             ProxyFiles.Count: 0 } &&

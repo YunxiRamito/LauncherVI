@@ -24,6 +24,22 @@ internal static class GameSettingsSession
         Current?.Overrides ?? ReadOnlyDictionary<string, string>.Empty;
     internal static event Action? Changed;
 
+    // UI-thread only. This is intentionally separate from the stop/force state:
+    // neither a missing HWND nor an expired close deadline grants permission to kill.
+    internal sealed class DeferredExit
+    {
+        private bool _pending;
+
+        internal bool Request() => _pending = IsRunning;
+        internal void Cancel() => _pending = false;
+        internal bool TryComplete()
+        {
+            if (!_pending || IsRunning) return false;
+            _pending = false;
+            return true;
+        }
+    }
+
     internal enum StopAction { Close, Wait, Force }
     internal const int CloseGraceMs = 2000;
     // No window to close means the second click can be used immediately. A successful

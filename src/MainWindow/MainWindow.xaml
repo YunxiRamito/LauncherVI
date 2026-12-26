@@ -6,6 +6,11 @@
     Title="Launcher VI">
     <Grid x:Name="Root" Background="#F8F5F8" RequestedTheme="Light" Loaded="AvatarSampling_Loaded">
         <Grid.Resources>
+            <SolidColorBrush x:Key="TransparentShellBrush" Color="Transparent" />
+            <SolidColorBrush x:Key="DatabaseLineBrush" Color="Transparent" />
+            <SolidColorBrush x:Key="DatabaseCardBrush" Color="Transparent" />
+            <SolidColorBrush x:Key="ControlRestBrush" Color="Transparent" />
+            <SolidColorBrush x:Key="ControlStrokeBrush" Color="Transparent" />
             <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFF" />
             <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#FCF3F7" />
             <SolidColorBrush x:Key="SurfacePressedBrush" Color="#F7E4EC" />
@@ -19,21 +24,24 @@
             <AcrylicBrush x:Key="OnlinePanelAcrylic" TintOpacity="0.88" TintLuminosityOpacity="0.95" />
             <SolidColorBrush x:Key="AccentBrush" Color="#D62B6C" />
             <SolidColorBrush x:Key="AccentLabelBrush" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="CommandFillBrush" Color="#14FFFFFF" />
+            <SolidColorBrush x:Key="CommandEdgeBrush" Color="#27FFFFFF" />
             <SolidColorBrush x:Key="LaunchHoverBrush" Color="#E0407E" />
             <SolidColorBrush x:Key="LaunchPressedBrush" Color="#BC245D" />
             <SolidColorBrush x:Key="LaunchBorderBrush" Color="#F06A9F" />
             <SolidColorBrush x:Key="GreetingAccentBrush" Color="#D62B6C" />
-            <SolidColorBrush x:Key="GreetingOnlineBrush" Color="#167447" />
+            <SolidColorBrush x:Key="GreetingOnlineBrush" Color="Transparent" />
             <SolidColorBrush x:Key="FocusBrush" Color="#D62B6C" />
             <SolidColorBrush x:Key="FocusHaloBrush" Color="#F8F5F8" />
             <SolidColorBrush x:Key="BadgeBrush" Color="#FCE4EE" />
             <SolidColorBrush x:Key="BadgeLabelBrush" Color="#B1255C" />
+            <x:Double x:Key="TitleBadgeHeight">24</x:Double>
             <Style x:Key="TitleUpdateButtonStyle" TargetType="Button">
                 <Setter Property="VerticalAlignment" Value="Center" />
-                <Setter Property="Padding" Value="9,3" />
+                <Setter Property="Padding" Value="8,0" />
                 <Setter Property="MinHeight" Value="0" />
-                <Setter Property="MinWidth" Value="0" />
-                <Setter Property="Height" Value="24" />
+                <Setter Property="MinWidth" Value="32" />
+                <Setter Property="Height" Value="{StaticResource TitleBadgeHeight}" />
                 <Setter Property="Background" Value="{StaticResource BadgeBrush}" />
                 <Setter Property="Foreground" Value="{StaticResource BadgeLabelBrush}" />
                 <Setter Property="BorderThickness" Value="0" />
@@ -70,8 +78,7 @@
                     </VisualStateManager.VisualStateGroups>
                 </ContentPresenter>
             </ControlTemplate>
-            <!-- Opaque hover/pressed template for solid surface shell pills so WinUI's default
-                 semi-transparent PointerOver brush never leaks window Acrylic through the button. -->
+            <!-- Shared shell button states, independent of the page backplate. -->
             <ControlTemplate x:Key="SolidSurfaceButtonTemplate" TargetType="Button">
                 <ContentPresenter x:Name="ContentPresenter"
                                   Background="{TemplateBinding Background}"
@@ -217,6 +224,68 @@
                     </VisualStateManager.VisualStateGroups>
                 </ContentPresenter>
             </ControlTemplate>
+            <Style x:Key="HomeCommand" TargetType="Button">
+                <Setter Property="Template" Value="{StaticResource RailButtonTemplate}" />
+                <Setter Property="Background" Value="{StaticResource CommandFillBrush}" />
+                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource FocusBrush}" />
+                <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource FocusHaloBrush}" />
+                <Setter Property="FontSize" Value="14" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="BorderBrush" Value="{StaticResource CommandEdgeBrush}" />
+                <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
+                <Setter Property="Padding" Value="9,0" />
+                <Setter Property="MinWidth" Value="36" />
+                <Setter Property="Height" Value="39" />
+            </Style>
+            <Style x:Key="ShellCommand" TargetType="Button" BasedOn="{StaticResource HomeCommand}">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+            </Style>
+            <Style x:Key="CaptionCommand" TargetType="Button" BasedOn="{StaticResource ShellCommand}">
+                <Setter Property="CornerRadius" Value="0"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
+                <Setter Property="FocusVisualMargin" Value="-3"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <ContentPresenter x:Name="Presenter" Background="{TemplateBinding Background}"
+                                              Foreground="{TemplateBinding Foreground}" Content="{TemplateBinding Content}"
+                                              HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal"/>
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="Presenter.Background" Value="{StaticResource BadgeBrush}"/>
+                                                <Setter Target="Presenter.Foreground" Value="{StaticResource BadgeLabelBrush}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="Presenter.Background" Value="{StaticResource AccentBrush}"/>
+                                                <Setter Target="Presenter.Foreground" Value="{StaticResource AccentLabelBrush}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters><Setter Target="Presenter.Opacity" Value=".45"/></VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                            </ContentPresenter>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="ShellLink" TargetType="Button" BasedOn="{StaticResource ShellCommand}">
+                <Setter Property="Height" Value="36"/>
+                <Setter Property="MinWidth" Value="46"/>
+                <Setter Property="Padding" Value="16,0"/>
+                <Setter Property="FontSize" Value="16"/>
+            </Style>
         </Grid.Resources>
 
         <Grid.RowDefinitions>
@@ -224,11 +293,15 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
+        <!-- Clip the artwork inside its fixed design viewport. -->
+        <Grid x:Name="HorizonHost" Grid.RowSpan="2" IsHitTestVisible="False"
+              AutomationProperties.AccessibilityView="Raw" Visibility="Collapsed" />
         <Border x:Name="TitleBarContainer" Opacity="0" Height="48" BorderThickness="0,0,0,1" BorderBrush="{StaticResource LineBrush}">
-            <Grid x:Name="TitleBar" Background="#FFFDFE">
+            <Grid x:Name="TitleBar" Background="#00000000">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="0.64*" MinWidth="96" />
                     <ColumnDefinition x:Name="CaptionInset" Width="0" />
                 </Grid.ColumnDefinitions>
                 <Grid x:Name="TitleBarContent" Opacity="0" ColumnSpacing="11" VerticalAlignment="Center" Margin="26,0,0,0">
@@ -237,22 +310,38 @@
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <StackPanel x:Name="TitleBrand" Orientation="Horizontal" Spacing="11">
-                        <TextBlock Foreground="{StaticResource TextBrush}" FontSize="22" FontWeight="SemiBold" AutomationProperties.Name="Launcher VI"><Run Text="Launcher " /><Run Text="VI" Foreground="{StaticResource GreetingAccentBrush}" /></TextBlock>
-                        <Border x:Name="VersionBadge" VerticalAlignment="Center" Padding="6,3" CornerRadius="4" Background="{StaticResource BadgeBrush}">
-                            <TextBlock x:Name="VersionBadgeText" Text="v0.1.1.0" Foreground="{StaticResource BadgeLabelBrush}" FontSize="10" FontWeight="SemiBold" />
+                        <Viewbox x:Name="BrandFit" VerticalAlignment="Center" Stretch="Uniform" StretchDirection="DownOnly">
+                            <TextBlock x:Name="ShellBrand" Foreground="{StaticResource TextBrush}" FontSize="21" FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI" AutomationProperties.Name="Launcher VI"><Run Text="Launcher " /><Run Text="VI" Foreground="{StaticResource GreetingAccentBrush}" /></TextBlock>
+                        </Viewbox>
+                        <Border x:Name="VersionBadge" VerticalAlignment="Center" Height="{StaticResource TitleBadgeHeight}"
+                                Padding="7,0" CornerRadius="4" Background="{StaticResource CommandFillBrush}">
+                            <TextBlock x:Name="VersionBadgeText" VerticalAlignment="Center" Text="v0.1.1.0"
+                                       Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="SemiBold" />
                         </Border>
                     </StackPanel>
                     <StackPanel x:Name="TitleUpdateHost" Grid.Column="1" Orientation="Horizontal"
                                 Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Left" />
                 </Grid>
-                <StackPanel x:Name="TitleBarRight" Opacity="0" Grid.Column="1" Orientation="Horizontal" Spacing="0"
+                <Grid x:Name="ShellNav" Grid.Column="1" VerticalAlignment="Center" Margin="3,0,3,0" Height="48">
+                    <StackPanel x:Name="ShellLinks" Orientation="Horizontal" VerticalAlignment="Center" Spacing="4"
+                                XYFocusKeyboardNavigation="Enabled">
+                        <Button x:Name="NavHome" Style="{StaticResource ShellLink}" Content="首页" Click="ShellLink_Click" AutomationProperties.AutomationId="NavHome"/>
+                        <Button x:Name="NavLaunch" Style="{StaticResource ShellLink}" Content="数据库" Click="ShellLink_Click" AutomationProperties.AutomationId="NavLaunch"/>
+                        <Button x:Name="NavWorkshop" Style="{StaticResource ShellLink}" Content="创意工坊" Click="ShellLink_Click" AutomationProperties.AutomationId="NavWorkshop"/>
+                        <Button x:Name="NavSettings" Style="{StaticResource ShellLink}" Content="设置" Click="ShellLink_Click" AutomationProperties.AutomationId="NavSettings"/>
+                    </StackPanel>
+                    <Border x:Name="NavMark" Background="{StaticResource GreetingAccentBrush}" Width="26"
+                            HorizontalAlignment="Left" VerticalAlignment="Bottom" Height="3" Margin="0,0,0,2" CornerRadius="2"
+                            IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+                        <Border.RenderTransform><TranslateTransform x:Name="NavMotion"/></Border.RenderTransform>
+                    </Border>
+                </Grid>
+                <StackPanel x:Name="TitleBarRight" Opacity="0" Grid.Column="2" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="0"
                             VerticalAlignment="Center">
-                    <Button x:Name="AiTitleButton" Width="48" Height="36" Padding="0" Background="Transparent"
+                    <Button x:Name="AiTitleButton" Width="48" Height="48" Style="{StaticResource CaptionCommand}"
                             VerticalAlignment="Center" Visibility="Collapsed"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                            BorderThickness="0" Foreground="{StaticResource BadgeLabelBrush}" CornerRadius="6"
-                            Template="{StaticResource RailButtonTemplate}"
-                            FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
+                            Foreground="{StaticResource BadgeLabelBrush}"
                             AutomationProperties.AutomationId="AiTitleButton" RenderTransformOrigin="0.5,0.5"
                             Click="AiAssistantButton_Click" ToolTipService.ToolTip="AI 助手">
                         <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
@@ -260,18 +349,15 @@
                     </Button>
                     <!-- 运行日志入口从「更多」浮层移到标题栏右侧：日志是随时要看的东西，
                          藏在二级菜单里太深；独立按钮也让「更多」回归它本来的任务列表职责。 -->
-                    <Button x:Name="ConsoleButton" Width="48" Height="36" Padding="0" Background="Transparent"
-                            BorderThickness="0" Foreground="{StaticResource MutedBrush}" CornerRadius="6"
-                            Template="{StaticResource RailButtonTemplate}"
+                    <Button x:Name="ConsoleButton" Width="48" Height="48" Style="{StaticResource CaptionCommand}"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                            FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
                             AutomationProperties.AutomationId="ConsoleButton" Click="ConsoleButton_Click"
                             ToolTipService.ToolTip="运行日志">
                         <FontIcon Glyph="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
                     </Button>
                 </StackPanel>
                 <!-- During entrance only. The OS takes over hit testing and rendering once settled. -->
-                <StackPanel x:Name="CaptionEntrance" Grid.Column="2" Orientation="Horizontal"
+                <StackPanel x:Name="CaptionEntrance" Grid.Column="3" Orientation="Horizontal"
                             Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
                     <FontIcon x:Name="MinimizeMark" Glyph="&#xE921;" Width="46" FontSize="10" Foreground="{StaticResource TextBrush}" />
                     <FontIcon x:Name="MaximizeMark" Glyph="&#xE922;" Width="46" FontSize="10" Foreground="{StaticResource TextBrush}" />
@@ -286,27 +372,16 @@
           <Grid x:Name="BackdropLayer" Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
               <Image x:Name="BackdropImage" Stretch="UniformToFill" />
           </Grid>
-          <Grid x:Name="BrandArtwork" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"
-                HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Visibility="Collapsed">
-              <Viewbox Stretch="Uniform" HorizontalAlignment="Right" VerticalAlignment="Center" MaxWidth="780"
-                       Width="{Binding ActualWidth, ElementName=BrandArtwork}">
-                  <Canvas Width="780" Height="570">
-                      <Ellipse Canvas.Left="134" Canvas.Top="18" Width="532" Height="532" Stroke="{StaticResource LineBrush}" Opacity="0.62" />
-                      <Ellipse Canvas.Left="152" Canvas.Top="36" Width="496" Height="496" Stroke="{StaticResource LineBrush}" Opacity="0.24" />
-                      <Path Data="M 174,237 A 232,232 0 0 1 375,56" Stroke="{StaticResource GreetingAccentBrush}" StrokeThickness="2" Opacity="0.85" />
-                      <Path Data="M 625,359 A 237,237 0 0 1 513,489" Stroke="{StaticResource GreetingAccentBrush}" Opacity="0.45" />
-                      <Path Data="M 121,284 H 130 M 670,284 H 679 M 400,5 V 14" Stroke="{StaticResource MutedBrush}" Opacity="0.38" />
-                      <Path Data="M 264,161 H 310 L 363,322 L 416,161 H 462 L 382,394 H 344 Z M 490,161 H 536 V 394 H 490 Z"
-                            Fill="{StaticResource AccentBrush}" Stroke="{StaticResource GreetingAccentBrush}" Opacity="0.16" />
-                  </Canvas>
-              </Viewbox>
-          </Grid>
+          <!-- The stationary reading surface also covers the edges exposed by a horizontal slide. -->
+          <Border x:Name="PageTransitionSurface" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
           <!-- 首屏主内容直接随窗口首次绘制显示，避免启动时先闪出一帧纯白空窗再加载。 -->
+          <Grid x:Name="PageMotionHost">
           <Viewbox x:Name="ScaledViewport" Stretch="None" StretchDirection="Both">
             <Grid x:Name="ScaledContent" Width="1280" Height="720" UseLayoutRounding="False"
                   SizeChanged="DashboardCardsViewport_SizeChanged" Loaded="DashboardCards_Loaded">
               <Grid x:Name="Stage">
 
+            <Grid x:Name="HomeWidgets">
             <!-- 插件提供的实时界面挂在这里（画布插件接管整块舞台）。 -->
             <ContentControl x:Name="PluginSurfaceHost" Canvas.ZIndex="1" Visibility="Collapsed"
                             HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
@@ -325,6 +400,33 @@
                     </StackPanel>
                 </ScrollViewer>
             </Grid>
+            </Grid>
+
+            <Grid x:Name="LaunchShelf" Visibility="Collapsed" Width="260" Margin="32,22,0,24"
+                  HorizontalAlignment="Left" RowSpacing="12" AutomationProperties.AutomationId="LaunchShelf">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Viewbox Grid.Column="1" Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <TextBlock x:Name="ShelfTitle" Text="选择仓库" VerticalAlignment="Center"
+                                   FontFamily="ms-appx:///Resources/fonts/SmileySans-Oblique.ttf#Smiley Sans, Segoe UI"
+                                   Foreground="{StaticResource TextBrush}" FontSize="30" TextTrimming="CharacterEllipsis"
+                                   AutomationProperties.HeadingLevel="Level1"/>
+                    </Viewbox>
+                    <Button x:Name="ShelfBrowse" Grid.Column="2" Style="{StaticResource ShellCommand}" Click="ShelfBrowse_Click"
+                            AutomationProperties.AutomationId="ShelfBrowse">
+                        <FontIcon Glyph="&#xE721;" FontSize="16"/>
+                    </Button>
+                </Grid>
+                <ScrollViewer x:Name="ShelfScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled" IsTabStop="False" Padding="0,2,12,3">
+                    <StackPanel x:Name="ShelfItems" Spacing="3" XYFocusKeyboardNavigation="Enabled"/>
+                </ScrollViewer>
+                <TextBlock x:Name="ShelfStatus" Grid.Row="1" TextWrapping="Wrap" FontSize="14" Margin="0,12,12,0"
+                           VerticalAlignment="Top" Foreground="{StaticResource MutedBrush}"
+                           AutomationProperties.LiveSetting="Polite"/>
+            </Grid>
+
             <Grid x:Name="BottomDock" Opacity="0" Canvas.ZIndex="2" VerticalAlignment="Bottom" Margin="31,0,22,22" ColumnSpacing="14" RowSpacing="18">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -335,161 +437,122 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <StackPanel x:Name="GreetingPanel" Grid.Row="1" VerticalAlignment="Bottom" SizeChanged="GreetingPanel_SizeChanged">
-                    <TextBlock x:Name="GreetingText" Foreground="{StaticResource GreetingAccentBrush}" FontSize="36" FontWeight="Bold"
-                               TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis"
-                               AutomationProperties.AutomationId="GreetingText" />
-                    <Grid x:Name="GreetingIdentity" ColumnSpacing="9" Visibility="Collapsed">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition x:Name="NicknameColumn" Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="NicknameText" Foreground="{StaticResource TextBrush}" FontSize="44" FontWeight="Bold"
-                                   TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" VerticalAlignment="Top" />
-                        <ItemsControl x:Name="NicknameBadgesPanel" Grid.Column="1" Margin="0,4,0,0" MinWidth="0"
-                                      Visibility="Collapsed" VerticalAlignment="Top"
-                                      ItemTemplate="{StaticResource LauncherRankBadgeTemplate}"
-                                      ItemsPanel="{StaticResource LauncherRankBadgePanelTemplate}" />
+                <StackPanel x:Name="GreetingPanel" Grid.Row="0" Grid.ColumnSpan="2" VerticalAlignment="Bottom" HorizontalAlignment="Left">
+                    <Grid x:Name="RepositoryIdentity" Margin="0,0,0,3" HorizontalAlignment="Left">
+                        <Grid.RenderTransform><TranslateTransform x:Name="RepositoryOffset"/></Grid.RenderTransform>
+                        <TextBlock x:Name="RepositoryHeadline" Foreground="{StaticResource TextBrush}" HorizontalAlignment="Left"
+                                       FontSize="82" CharacterSpacing="-30" MaxLines="1" RenderTransformOrigin=".5,.5"
+                                       TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level1"
+                                       AutomationProperties.AutomationId="HomeRepositoryName">
+                                <TextBlock.RenderTransform><SkewTransform x:Name="WordmarkSkew"/></TextBlock.RenderTransform>
+                        </TextBlock>
                     </Grid>
-                    <Grid x:Name="GreetingProfileRow" Margin="0,15,0,0" HorizontalAlignment="Left">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <Button x:Name="GreetingAvatarButton" MinWidth="0" MinHeight="58" MaxWidth="360"
-                                Padding="8,6,14,6" Background="{StaticResource SurfaceBrush}"
-                                BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="32"
-                                Template="{StaticResource SolidSurfaceButtonTemplate}"
-                                HorizontalAlignment="Left" VerticalAlignment="Center"
-                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" RenderTransformOrigin="0.5,0.5"
-                                FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
-                                AutomationProperties.AutomationId="GreetingAvatarButton">
-                            <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                            <Grid ColumnSpacing="10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <PersonPicture x:Name="GreetingAvatar" Width="44" Height="44" IsTabStop="False" IsHitTestVisible="False"
-                                               AutomationProperties.AccessibilityView="Raw" />
-                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center" MinWidth="0" MaxWidth="270">
-                                    <TextBlock x:Name="GreetingUidText" Foreground="{StaticResource GreetingAccentBrush}" FontSize="14"
-                                               FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"
-                                               AutomationProperties.AutomationId="GreetingUidText" />
-                                    <Grid x:Name="GreetingPresenceRow" ColumnSpacing="6">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <Ellipse x:Name="GreetingPresenceDot" Width="7" Height="7" VerticalAlignment="Center"
-                                                 Fill="{StaticResource MutedBrush}" AutomationProperties.AccessibilityView="Raw" />
-                                        <TextBlock x:Name="GreetingPresenceText" Grid.Column="1" Foreground="{StaticResource MutedBrush}" FontSize="12"
-                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxLines="1"
-                                                   AutomationProperties.AutomationId="GreetingPresenceText" />
-                                    </Grid>
-                                </StackPanel>
-                            </Grid>
-                            <Button.Flyout>
-                                <MenuFlyout x:Name="GreetingAvatarMenu" Placement="TopEdgeAlignedLeft" Opening="GreetingAvatarMenu_Opening">
-                                    <MenuFlyoutItem x:Name="GreetingSignInItem" Click="GreetingSignInItem_Click" AutomationProperties.AutomationId="GreetingSignInItem">
-                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE774;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem x:Name="GreetingAccountItem" Click="GreetingAccountItem_Click" AutomationProperties.AutomationId="GreetingAccountItem">
-                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE77B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem x:Name="GreetingPersonalCenterItem" Click="GreetingPersonalCenterItem_Click" AutomationProperties.AutomationId="GreetingPersonalCenterItem">
-                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem x:Name="GreetingSignOutItem" Click="GreetingSignOutItem_Click" AutomationProperties.AutomationId="GreetingSignOutItem"
-                                                    Foreground="{ThemeResource SystemFillColorCriticalBrush}">
-                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xF3B1;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                                                       Foreground="{ThemeResource SystemFillColorCriticalBrush}" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                </MenuFlyout>
-                            </Button.Flyout>
-                        </Button>
-                        <Button x:Name="OnlineStatusButton" Grid.Column="1" Visibility="Collapsed"
-                                Width="40" Height="42" Margin="12,0,0,0" Padding="0" CornerRadius="10"
-                                AllowFocusOnInteraction="False" IsTabStop="True"
-                                Template="{StaticResource UnframedButtonTemplate}"
-                                VerticalAlignment="Center" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                Background="Transparent" BorderThickness="0" RenderTransformOrigin="0.5,0.5"
-                                FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
-                                AutomationProperties.AutomationId="OnlineStatusButton" AutomationProperties.LiveSetting="Polite"
-                                KeyDown="OnlineStatusButton_KeyDown">
-                            <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                            <!-- microsoft/fluentui-system-icons@e4d15eae757a9b04c9b22186c0b1806f7a7134cc
-                                 Shield Error / Link Off, 20 Regular. MIT, licenses/fluentui-system-icons.txt. -->
-                            <Grid Width="18" Height="18" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
-                                <Path x:Name="OnlineLimitedIcon" Stretch="Uniform" Fill="{StaticResource GreetingAccentBrush}"
-                                      Data="M10 6C10.2761 6 10.5 6.22386 10.5 6.5V11.5C10.5 11.7761 10.2761 12 10 12C9.72386 12 9.5 11.7761 9.5 11.5V6.5C9.5 6.22386 9.72386 6 10 6ZM10 14.5C10.4142 14.5 10.75 14.1642 10.75 13.75C10.75 13.3358 10.4142 13 10 13C9.58579 13 9.25 13.3358 9.25 13.75C9.25 14.1642 9.58579 14.5 10 14.5ZM9.72265 2.08397C9.8906 1.97201 10.1094 1.97201 10.2774 2.08397C12.2155 3.3761 14.3117 4.1823 16.5707 4.50503C16.817 4.54021 17 4.75117 17 5V9.5C17 13.3913 14.693 16.2307 10.1795 17.9667C10.064 18.0111 9.93604 18.0111 9.82051 17.9667C5.30699 16.2307 3 13.3913 3 9.5V5C3 4.75117 3.18297 4.54021 3.42929 4.50503C5.68833 4.1823 7.78446 3.3761 9.72265 2.08397ZM9.59914 3.34583C7.85275 4.39606 5.98541 5.09055 4 5.42787V9.5C4 12.892 5.96795 15.3634 10 16.9632C14.0321 15.3634 16 12.892 16 9.5V5.42787C14.0146 5.09055 12.1473 4.39606 10.4009 3.34583L10 3.09715L9.59914 3.34583Z" />
-                                <Path x:Name="OnlineOfflineIcon" Stretch="Uniform" Visibility="Collapsed" Fill="{StaticResource MutedBrush}"
-                                      Data="M2.14648 2.14651C2.34175 1.95125 2.65825 1.95125 2.85352 2.14651L17.8535 17.1465C18.0485 17.3418 18.0487 17.6584 17.8535 17.8536C17.6583 18.0487 17.3418 18.0486 17.1465 17.8536L13.293 14H12C11.7239 14 11.5 13.7762 11.5 13.5C11.5 13.2546 11.6769 13.0502 11.9102 13.0078L12 13H12.293L9.79297 10.5H6C5.72387 10.5 5.50002 10.2762 5.5 10C5.5 9.75458 5.67691 9.55018 5.91016 9.50784L6 9.50003H8.79297L6.29297 7.00003H6C4.34315 7.00003 3 8.34318 3 10C3.00002 11.5906 4.23786 12.8916 5.80273 12.9932L6 13H8C8.27614 13 8.5 13.2239 8.5 13.5C8.49998 13.7455 8.32308 13.9499 8.08984 13.9922L8 14H6C3.79087 14 2.00002 12.2092 2 10C2 8.01341 3.44836 6.36566 5.34668 6.05374L2.14648 2.85354C1.95123 2.65828 1.95124 2.34177 2.14648 2.14651ZM14 6.00003C16.2091 6.00003 18 7.79089 18 10C18 11.5899 17.072 12.9625 15.7285 13.6075L14.9609 12.8399C16.146 12.439 17 11.3205 17 10C17 8.40947 15.7621 7.10846 14.1973 7.00687L14 7.00003H12C11.7239 7.00003 11.5 6.77615 11.5 6.50003C11.5 6.25457 11.6769 6.05018 11.9102 6.00784L12 6.00003H14ZM14 9.50003C14.2761 9.50003 14.5 9.72389 14.5 10C14.5 10.2455 14.3231 10.4499 14.0898 10.4922L14 10.5H12.6211L11.6211 9.50003H14Z" />
-                            </Grid>
-                            <Button.Flyout>
-                                <Flyout x:Name="OnlineStatusFlyout" Placement="TopEdgeAlignedLeft"
-                                        Opening="OnlineStatusFlyout_Opening" Opened="OnlineStatusFlyout_Opened"
-                                        Closed="OnlineStatusFlyout_Closed">
-                                    <Flyout.FlyoutPresenterStyle>
-                                        <Style TargetType="FlyoutPresenter">
-                                            <Setter Property="Background" Value="{StaticResource OnlinePanelAcrylic}" />
-                                            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
-                                            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
-                                            <Setter Property="Padding" Value="16" />
-                                        </Style>
-                                    </Flyout.FlyoutPresenterStyle>
-                                    <Grid x:Name="OnlineStatusPanel" Width="282" MaxHeight="410" RowSpacing="10">
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="*" />
-                                            <RowDefinition Height="Auto" />
-                                        </Grid.RowDefinitions>
-                                        <TextBlock x:Name="OnlineStatusTitle" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"
-                                                   TextWrapping="Wrap" AutomationProperties.AutomationId="OnlineStatusTitle" />
-                                        <ScrollViewer x:Name="OnlineStatusDetails" Grid.Row="1"
-                                                      VerticalScrollMode="Auto" VerticalScrollBarVisibility="Auto"
-                                                      HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
-                                                      AutomationProperties.AutomationId="OnlineStatusDetails">
-                                            <StackPanel Spacing="10" Margin="0,0,12,0">
-                                                <TextBlock x:Name="OnlineStatusReason" TextWrapping="Wrap" Foreground="{StaticResource TextBrush}" AutomationProperties.LiveSetting="Polite"
-                                                           AutomationProperties.AutomationId="OnlineStatusReason" />
-                                                <TextBlock x:Name="OnlineStatusRoutes" FontSize="12" TextWrapping="Wrap"
-                                                           Foreground="{StaticResource MutedBrush}"
-                                                           AutomationProperties.AutomationId="OnlineStatusRoutes" />
-                                            </StackPanel>
-                                        </ScrollViewer>
-                                        <StackPanel Grid.Row="2" Spacing="8" XYFocusKeyboardNavigation="Enabled">
-                                            <Button x:Name="OnlineRecheckButton" HorizontalAlignment="Stretch" Click="OnlineRecheck_Click"
-                                                    Template="{StaticResource LaunchButtonTemplate}" Background="{StaticResource AccentBrush}"
-                                                    Foreground="{StaticResource AccentLabelBrush}" BorderBrush="{StaticResource LaunchBorderBrush}"
-                                                    AutomationProperties.AutomationId="OnlineRecheckButton">
-                                                <TextBlock x:Name="OnlineRecheckLabel" TextAlignment="Center" TextWrapping="Wrap" />
-                                            </Button>
-                                            <Button x:Name="OnlineStayOfflineButton" HorizontalAlignment="Stretch" Click="OnlineStayOffline_Click"
-                                                    Template="{StaticResource SolidSurfaceButtonTemplate}" Background="{StaticResource SurfaceBrush}"
-                                                    Foreground="{StaticResource TextBrush}" BorderBrush="{StaticResource LineBrush}"
-                                                    AutomationProperties.AutomationId="OnlineStayOfflineButton">
-                                                <TextBlock x:Name="OnlineStayOfflineLabel" TextAlignment="Center" TextWrapping="Wrap" />
-                                            </Button>
-                                            <Button x:Name="OnlineConnectionButton" HorizontalAlignment="Stretch" Click="OnlineConnection_Click"
-                                                    Template="{StaticResource SolidSurfaceButtonTemplate}" Background="{StaticResource SurfaceBrush}"
-                                                    Foreground="{StaticResource TextBrush}" BorderBrush="{StaticResource LineBrush}"
-                                                    AutomationProperties.AutomationId="OnlineConnectionButton">
-                                                <TextBlock x:Name="OnlineConnectionLabel" TextAlignment="Center" TextWrapping="Wrap" />
-                                            </Button>
-                                        </StackPanel>
-                                    </Grid>
-                                </Flyout>
-                            </Button.Flyout>
-                        </Button>
-                    </Grid>
+                    <StackPanel x:Name="HomeMenu" Visibility="Collapsed" Orientation="Horizontal" Spacing="7" Margin="6,0,0,16"
+                                HorizontalAlignment="Left" XYFocusKeyboardNavigation="Enabled">
+                        <Button x:Name="HomeGraphics" Tag="launchParams" Style="{StaticResource ShellCommand}"
+                                AutomationProperties.AutomationId="HomeGraphics" Click="SettingsRailPage_Click" />
+                        <Button x:Name="HomeRepository" Tag="repositorySection" Style="{StaticResource ShellCommand}"
+                                AutomationProperties.AutomationId="HomeRepository" Click="SettingsRailPage_Click" />
+                        <Button x:Name="HomeSaves" Tag="savesSection" Style="{StaticResource ShellCommand}"
+                                AutomationProperties.AutomationId="HomeSaves" Click="SettingsRailPage_Click" />
+                    </StackPanel>
+                    <StackPanel x:Name="LaunchBuilds" Spacing="6" Visibility="Collapsed" Margin="0,6,0,0">
+                        <TextBlock x:Name="BuildsTitle" TextTrimming="CharacterEllipsis" Text="选择版本" Foreground="{StaticResource TextBrush}" FontSize="15" FontWeight="SemiBold"/>
+                        <StackPanel x:Name="BuildChoices" Orientation="Horizontal" Spacing="7" XYFocusKeyboardNavigation="Enabled"/>
+                        <TextBlock x:Name="BuildStatus" Foreground="{StaticResource MutedBrush}" FontSize="13" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite"/>
+                    </StackPanel>
                 </StackPanel>
+                <StackPanel x:Name="SelectedFps" Grid.Row="1" Grid.Column="1" Visibility="Collapsed"
+                            VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,0,6"
+                            IsHitTestVisible="False" Spacing="2" AutomationProperties.AutomationId="SelectedFps">
+                    <TextBlock x:Name="SelectedKind" FontSize="13" FontWeight="SemiBold" TextAlignment="Right"
+                               Foreground="{StaticResource TextBrush}" TextWrapping="Wrap" MaxLines="2"/>
+                    <TextBlock x:Name="SelectedRate" FontSize="28" FontWeight="Bold" TextAlignment="Right"
+                               Foreground="{StaticResource GreetingAccentBrush}"/>
+                    <TextBlock x:Name="SelectedSource" FontSize="12" TextAlignment="Right" TextTrimming="CharacterEllipsis"
+                               Foreground="{StaticResource TextBrush}"/>
+                </StackPanel>
+                    <Grid x:Name="HomeProfile" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                        <Grid x:Name="GreetingProfileRow" VerticalAlignment="Center" HorizontalAlignment="Left">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="DanmakuSeparator" Width="1" Height="29" Margin="1,0,5,0" VerticalAlignment="Center"
+                                    Background="{StaticResource CommandEdgeBrush}" IsHitTestVisible="False" Visibility="Collapsed" />
+                            <Button x:Name="GreetingAvatarButton" Grid.Column="1" MinWidth="0" MinHeight="42" MaxWidth="280"
+                                    Padding="5,1,8,1" Background="Transparent"
+                                    BorderBrush="Transparent" BorderThickness="1" CornerRadius="{ThemeResource ControlCornerRadius}"
+                                    Template="{StaticResource SolidSurfaceButtonTemplate}"
+                                    HorizontalAlignment="Left" VerticalAlignment="Center"
+                                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" RenderTransformOrigin="0.5,0.5"
+                                    FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
+                                    AutomationProperties.AutomationId="GreetingAvatarButton">
+                                <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
+                                <Grid x:Name="ProfileContents" ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <PersonPicture x:Name="GreetingAvatar" Width="40" Height="40" IsTabStop="False" IsHitTestVisible="False"
+                                                   AutomationProperties.AccessibilityView="Raw" />
+                                    <StackPanel x:Name="ProfileWords"
+                                                Grid.Column="1" Spacing="3" VerticalAlignment="Center" MaxWidth="270">
+                                        <TextBlock x:Name="GreetingSignedOutText" Foreground="{StaticResource TextBrush}"
+                                                   FontSize="15" FontWeight="SemiBold" MaxLines="1" TextTrimming="CharacterEllipsis"/>
+                                        <Grid x:Name="GreetingIdentity" HorizontalAlignment="Left" Visibility="Collapsed" AutomationProperties.AutomationId="GreetingIdentity">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="NicknameText" Foreground="{StaticResource TextBrush}" FontSize="15"
+                                                       FontWeight="SemiBold" MaxLines="1" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                            <Grid x:Name="GreetingRankSlot" Grid.Column="1" VerticalAlignment="Center"
+                                                  Visibility="Collapsed" Margin="6,0,0,0" IsHitTestVisible="False">
+                                                <local:LauncherRankBadge x:Name="GreetingRankBadge" />
+                                            </Grid>
+                                        </Grid>
+                                        <Grid x:Name="GreetingPresenceRow" ColumnSpacing="5">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid x:Name="PresenceDot" Width="6" Height="6" VerticalAlignment="Center"
+                                                  IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+                                                <Ellipse x:Name="PresenceGreen" Fill="{ThemeResource SystemFillColorSuccessBrush}" Visibility="Collapsed" />
+                                                <Ellipse x:Name="PresenceYellow" Fill="{ThemeResource SystemFillColorCautionBrush}" />
+                                            </Grid>
+                                            <TextBlock x:Name="GreetingPresenceText" Grid.Column="1" Foreground="{StaticResource MutedBrush}"
+                                                       FontSize="12" TextTrimming="CharacterEllipsis" MaxLines="1"
+                                                       AutomationProperties.AutomationId="GreetingPresenceText" />
+                                        </Grid>
+                                    </StackPanel>
+                                </Grid>
+                                <Button.Flyout>
+                                    <MenuFlyout x:Name="GreetingAvatarMenu" Placement="TopEdgeAlignedLeft" Opening="GreetingAvatarMenu_Opening">
+                                        <MenuFlyoutItem x:Name="GreetingSignInItem" Click="GreetingSignInItem_Click" AutomationProperties.AutomationId="GreetingSignInItem">
+                                            <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE774;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" /></MenuFlyoutItem.Icon>
+                                        </MenuFlyoutItem>
+                                        <MenuFlyoutItem x:Name="GreetingAccountItem" Click="GreetingAccountItem_Click" AutomationProperties.AutomationId="GreetingAccountItem">
+                                            <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE77B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" /></MenuFlyoutItem.Icon>
+                                        </MenuFlyoutItem>
+                                        <MenuFlyoutItem x:Name="GreetingPersonalCenterItem" Click="GreetingPersonalCenterItem_Click" AutomationProperties.AutomationId="GreetingPersonalCenterItem">
+                                            <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" /></MenuFlyoutItem.Icon>
+                                        </MenuFlyoutItem>
+                                        <MenuFlyoutItem x:Name="GreetingSignOutItem" Click="GreetingSignOutItem_Click" AutomationProperties.AutomationId="GreetingSignOutItem"
+                                                        Foreground="{ThemeResource SystemFillColorCriticalBrush}">
+                                            <MenuFlyoutItem.Icon><FontIcon Glyph="&#xF3B1;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                                           Foreground="{ThemeResource SystemFillColorCriticalBrush}" /></MenuFlyoutItem.Icon>
+                                        </MenuFlyoutItem>
+                                    </MenuFlyout>
+                                </Button.Flyout>
+                            </Button>
+                        </Grid>
+                    </Grid>
 
-                <Grid x:Name="ControlPanel" Grid.Row="1" Grid.Column="1" MaxWidth="384" Width="384"
-                      HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                <Grid x:Name="ControlPanel" Grid.Row="1" Grid.Column="0" MaxWidth="384" Width="384"
+                      HorizontalAlignment="Left" VerticalAlignment="Bottom"
                       ColumnSpacing="8" RowSpacing="0" XYFocusKeyboardNavigation="Enabled">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -497,13 +560,13 @@
                         <RowDefinition Height="74" />
                     </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="60" />
+                        <ColumnDefinition Width="48" />
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="44" />
+                        <ColumnDefinition Width="48" />
                     </Grid.ColumnDefinitions>
 
                     <!-- 无主题内联启动进度卡片：与上方仓库卡片左右齐平，独立充足宽度承载可换行副文案、真进度条与独立计时，待机时完全收起零占位。 -->
-                    <Border x:Name="LaunchProgressCard" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2"
+                    <Border x:Name="LaunchProgressCard" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3"
                             Margin="0,0,0,8" Padding="12,10" CornerRadius="12"
                             Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                             Visibility="Collapsed" AutomationProperties.AutomationId="LaunchProgressCard">
@@ -543,54 +606,125 @@
                         </StackPanel>
                     </Border>
 
-                    <local:LauncherRepositoryPicker x:Name="RepositoryPicker" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
-                                                    Margin="0,0,0,8"
-                                                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                                                    RenderTransformOrigin="0.5,0.5">
-                        <local:LauncherRepositoryPicker.RenderTransform><ScaleTransform /></local:LauncherRepositoryPicker.RenderTransform>
-                    </local:LauncherRepositoryPicker>
+                    <Grid x:Name="RepositoryStatusRow" Grid.Row="1" Grid.ColumnSpan="3" Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <local:LauncherRepositoryPicker x:Name="RepositoryPicker" HorizontalAlignment="Left"
+                                                        VerticalAlignment="Stretch" RenderTransformOrigin="0.5,0.5">
+                            <local:LauncherRepositoryPicker.RenderTransform><ScaleTransform /></local:LauncherRepositoryPicker.RenderTransform>
+                        </local:LauncherRepositoryPicker>
+                        <Button x:Name="InstallWarningButton" Grid.Column="1" Margin="4,0,0,0" Padding="5,0,0,0"
+                                Style="{StaticResource ShellCommand}" Height="Auto" MaxWidth="124"
+                                HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
+                                Visibility="Collapsed" KeyDown="HomeWarning_KeyDown" AutomationProperties.LiveSetting="Polite"
+                                AutomationProperties.AutomationId="InstallWarningButton">
+                            <Grid ColumnSpacing="5">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon Glyph="&#xE7BA;" FontSize="14" Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                          AutomationProperties.AccessibilityView="Raw" />
+                                <TextBlock x:Name="InstallWarningText" Grid.Column="1" FontSize="12" FontWeight="Normal"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxLines="1" />
+                                <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="11" Foreground="{StaticResource GreetingAccentBrush}"
+                                          AutomationProperties.AccessibilityView="Raw" />
+                            </Grid>
+                            <Button.Flyout>
+                                <Flyout x:Name="OnlineStatusFlyout" Placement="TopEdgeAlignedLeft"
+                                        Opening="OnlineStatusFlyout_Opening" Opened="OnlineStatusFlyout_Opened"
+                                        Closed="OnlineStatusFlyout_Closed">
+                                    <Flyout.FlyoutPresenterStyle>
+                                        <Style TargetType="FlyoutPresenter">
+                                            <Setter Property="Background" Value="{StaticResource OnlinePanelAcrylic}" />
+                                            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+                                            <Setter Property="Padding" Value="16" />
+                                        </Style>
+                                    </Flyout.FlyoutPresenterStyle>
+                                    <Grid x:Name="OnlineStatusPanel" Width="288" MaxHeight="440" XYFocusKeyboardNavigation="Enabled">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="*" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <ScrollViewer x:Name="OnlineStatusDetails" VerticalScrollMode="Auto" VerticalScrollBarVisibility="Auto"
+                                                      HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                                                      AutomationProperties.AutomationId="OnlineStatusDetails">
+                                            <StackPanel Spacing="16" Margin="0,0,12,0">
+                                                <StackPanel x:Name="PermissionSection" Spacing="8" Visibility="Collapsed">
+                                                    <TextBlock x:Name="PermissionTitle" FontSize="17" FontWeight="SemiBold"
+                                                               Foreground="{StaticResource TextBrush}" TextWrapping="Wrap" />
+                                                    <TextBlock x:Name="PermissionReason" TextWrapping="Wrap" Foreground="{StaticResource TextBrush}" />
+                                                    <Button x:Name="MoveGuideButton" HorizontalAlignment="Stretch" Click="MoveGuideButton_Click"
+                                                            Template="{StaticResource SolidSurfaceButtonTemplate}" Background="{StaticResource ControlRestBrush}"
+                                                            Foreground="{StaticResource TextBrush}" BorderBrush="{StaticResource ControlStrokeBrush}"
+                                                            AutomationProperties.AutomationId="MoveGuideButton">
+                                                        <TextBlock x:Name="MoveGuideLabel" TextAlignment="Center" TextWrapping="Wrap" />
+                                                    </Button>
+                                                </StackPanel>
+                                                <StackPanel x:Name="NetworkSection" Spacing="8" Visibility="Collapsed">
+                                                    <TextBlock x:Name="OnlineStatusTitle" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"
+                                                               TextWrapping="Wrap" AutomationProperties.AutomationId="OnlineStatusTitle" />
+                                                    <TextBlock x:Name="OnlineStatusReason" TextWrapping="Wrap" Foreground="{StaticResource TextBrush}"
+                                                               AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="OnlineStatusReason" />
+                                                    <TextBlock x:Name="OnlineStatusRoutes" FontSize="12" TextWrapping="Wrap"
+                                                               Foreground="{StaticResource MutedBrush}" AutomationProperties.AutomationId="OnlineStatusRoutes" />
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </ScrollViewer>
+                                        <StackPanel x:Name="NetworkActions" Grid.Row="1" Margin="0,12,0,0" Spacing="8" Visibility="Collapsed">
+                                            <Button x:Name="OnlineRecheckButton" HorizontalAlignment="Stretch" Click="OnlineRecheck_Click"
+                                                    Template="{StaticResource LaunchButtonTemplate}" Background="{StaticResource AccentBrush}"
+                                                    Foreground="{StaticResource AccentLabelBrush}" BorderBrush="{StaticResource LaunchBorderBrush}"
+                                                    AutomationProperties.AutomationId="OnlineRecheckButton">
+                                                <TextBlock x:Name="OnlineRecheckLabel" TextAlignment="Center" TextWrapping="Wrap" />
+                                            </Button>
+                                            <Button x:Name="OnlineStayOfflineButton" HorizontalAlignment="Stretch" Click="OnlineStayOffline_Click"
+                                                    Template="{StaticResource SolidSurfaceButtonTemplate}" Background="{StaticResource ControlRestBrush}"
+                                                    Foreground="{StaticResource TextBrush}" BorderBrush="{StaticResource ControlStrokeBrush}"
+                                                    AutomationProperties.AutomationId="OnlineStayOfflineButton">
+                                                <TextBlock x:Name="OnlineStayOfflineLabel" TextAlignment="Center" TextWrapping="Wrap" />
+                                            </Button>
+                                            <Button x:Name="OnlineConnectionButton" HorizontalAlignment="Stretch" Click="OnlineConnection_Click"
+                                                    Template="{StaticResource SolidSurfaceButtonTemplate}" Background="{StaticResource ControlRestBrush}"
+                                                    Foreground="{StaticResource TextBrush}" BorderBrush="{StaticResource ControlStrokeBrush}"
+                                                    AutomationProperties.AutomationId="OnlineConnectionButton">
+                                                <TextBlock x:Name="OnlineConnectionLabel" TextAlignment="Center" TextWrapping="Wrap" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                    </Grid>
 
                     <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Center">
-                        <Button x:Name="AiAssistantButton" Width="42" Height="42" Padding="0" Background="{StaticResource BadgeBrush}"
+                        <Button x:Name="AiAssistantButton" Width="42" Height="42" Padding="0" Template="{StaticResource RailButtonTemplate}" Background="{StaticResource BadgeBrush}"
                                 VerticalAlignment="Center" Visibility="Collapsed"
                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                BorderThickness="1" BorderBrush="{StaticResource SurfaceHoverBorderBrush}" Foreground="{StaticResource BadgeLabelBrush}" CornerRadius="7"
+                                BorderThickness="1" BorderBrush="{StaticResource SurfaceHoverBorderBrush}" Foreground="{StaticResource BadgeLabelBrush}" CornerRadius="{ThemeResource ControlCornerRadius}"
                                 FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
                                 AutomationProperties.AutomationId="AiAssistantButton" RenderTransformOrigin="0.5,0.5"
                                 Click="AiAssistantButton_Click" ToolTipService.ToolTip="AI 助手">
                             <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
                             <local:AiActivityStar x:Name="DockStar" Width="19" Height="19" />
                         </Button>
-                        <Button x:Name="SettingsButton" Width="48" Height="48" Padding="0" Background="Transparent"
-                                HorizontalAlignment="Center" VerticalAlignment="Center"
-                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                BorderThickness="0" Foreground="{StaticResource MutedBrush}" CornerRadius="7"
-                                FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
-                                AutomationProperties.AutomationId="SettingsButton" RenderTransformOrigin="0.5,0.5" Click="SettingsButton_Click">
-                            <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                            <FontIcon x:Name="SettingsGearIcon" Glyph="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="21"
-                                      RenderTransformOrigin="0.5,0.5">
-                                <FontIcon.RenderTransform>
-                                    <RotateTransform x:Name="SettingsGearRotation" />
-                                </FontIcon.RenderTransform>
-                            </FontIcon>
-                        </Button>
                     </StackPanel>
 
-                    <!-- 画面参数入口：取代原来的「更多」按钮。箭头朝左指向启动按钮，
-                         点击从右侧滑出画面参数调节面板；运行中任务列表已并入运行日志页。 -->
-                    <Button x:Name="ParamsButton" Grid.Row="2" Grid.Column="2" Padding="0"
-                            HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                    <!-- 当前端口的参数入口，静止时仅显示图标。 -->
+                    <Button x:Name="ParamsButton" Grid.Row="2" Grid.Column="2" Padding="0" Height="44" Style="{StaticResource ShellCommand}"
+                            HorizontalAlignment="Stretch" VerticalAlignment="Center"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                            Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                            Foreground="{StaticResource TextBrush}" CornerRadius="11" RenderTransformOrigin="0.5,0.5"
-                            Template="{StaticResource SolidSurfaceButtonTemplate}"
-                            FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
+                            RenderTransformOrigin="0.5,0.5"
                             AutomationProperties.AutomationId="ParamsButton" Click="ParamsButton_Click"
                             KeyDown="ParamsButton_KeyDown"
-                            ToolTipService.ToolTip="画面参数">
+                            ToolTipService.ToolTip="当前端口的启动参数">
                         <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                        <FontIcon Glyph="&#xE76B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
+                        <FontIcon x:Name="ParamsGlyph" Glyph="&#xE9E9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" />
                     </Button>
 
                     <Grid x:Name="LaunchActionHost" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
@@ -599,30 +733,28 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
 
-                        <Button x:Name="LaunchButton" Grid.Column="0" Padding="8" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                        <Button x:Name="LaunchButton" Grid.Column="0" Padding="9,2" SizeChanged="LaunchButton_SizeChanged" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                 Background="{StaticResource AccentBrush}" BorderBrush="{StaticResource LaunchBorderBrush}" BorderThickness="1"
-                                Foreground="{StaticResource AccentLabelBrush}" CornerRadius="14"
+                                Foreground="{StaticResource AccentLabelBrush}"
                                 Template="{StaticResource LaunchButtonTemplate}"
                                 FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
                                 AutomationProperties.AutomationId="LaunchButton" Click="LaunchButton_Click" RenderTransformOrigin="0.5,0.5">
                             <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                            <StackPanel Spacing="3" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <!-- 三种图标共用一个 FontIcon：
-                                     下载 = 部署或更新仓库，闪电只用于支持着色器预编译的版本；
-                                     文件夹 = 还没选游戏目录，这个按钮此刻是「选择游戏目录」。
-                                     字体栈按 agent.md 写全（Win11 Fluent / Win10 MDL2 由运行时覆盖）；
-                                     不带 Tag="KeepLegacyIconFont"：文件夹在两种字体里都是文件夹，不需要钉死。 -->
-                                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
-                                    <FontIcon x:Name="LaunchGlyph" Glyph="&#xE945;" FontSize="15" Visibility="Collapsed"
-                                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                            <StackPanel VerticalAlignment="Center" Spacing="1">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                    <FontIcon x:Name="LaunchGlyph" Glyph="&#x25B6;" FontSize="18" Width="20" Margin="0,0,7,0"
+                                              VerticalAlignment="Center" Foreground="{StaticResource AccentLabelBrush}"
+                                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
                                               AutomationProperties.AccessibilityView="Raw" />
-                                    <TextBlock x:Name="LaunchLabel" FontSize="21" FontWeight="SemiBold" HorizontalAlignment="Center"
-                                               TextTrimming="CharacterEllipsis" MaxLines="1" />
+                                    <Viewbox x:Name="LaunchCaption" HorizontalAlignment="Center" Stretch="Uniform" StretchDirection="DownOnly">
+                                        <TextBlock x:Name="LaunchLabel" FontSize="18" FontWeight="SemiBold"
+                                                   MaxLines="1" SizeChanged="LaunchLabel_SizeChanged"/>
+                                    </Viewbox>
                                 </StackPanel>
-                                <TextBlock x:Name="LaunchHint" FontSize="10" Opacity="0.82" HorizontalAlignment="Center"
+                                <TextBlock x:Name="LaunchHint" FontSize="12" MaxLines="1" TextAlignment="Center"
                                            TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
-                                <ProgressBar x:Name="LaunchProgressBar" Height="3" MinHeight="2" MaxHeight="3" MinWidth="110"
+                                <ProgressBar x:Name="LaunchProgressBar" Height="3" MinHeight="2" MaxHeight="3"
                                              HorizontalAlignment="Stretch"
                                              Foreground="{StaticResource AccentLabelBrush}"
                                              Visibility="Collapsed" IsIndeterminate="True"
@@ -631,11 +763,11 @@
                         </Button>
 
                         <!-- 仅在启动流程或游戏进程存活时展开，收起时不占宽度，保持主页排版不变。 -->
-                        <Button x:Name="ForceStopButton" Grid.Column="1" Margin="6,0,0,0" MinWidth="76" Padding="10,6"
+                        <Button x:Name="ForceStopButton" Grid.Column="1" Margin="6,0,0,0" MinWidth="68" Padding="6,3"
                                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                 Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                                Foreground="{ThemeResource SystemFillColorCriticalBrush}" CornerRadius="14"
+                                Foreground="{ThemeResource SystemFillColorCriticalBrush}"
                                 Template="{StaticResource SolidSurfaceButtonTemplate}"
                                 FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
                                 AutomationProperties.AutomationId="ForceStopButton" Click="ForceStopButton_Click"
@@ -653,6 +785,60 @@
                 </Grid>
             </Grid>
               </Grid>
+              <Grid x:Name="DatabaseHost" Visibility="Collapsed" Background="{StaticResource SurfaceBrush}"
+                    SizeChanged="DatabaseHost_SizeChanged" AutomationProperties.AutomationId="ScoutDatabase">
+                  <Grid x:Name="DatabaseContent">
+                      <Grid.ColumnDefinitions>
+                          <ColumnDefinition x:Name="DatabaseNavColumn" Width="226"/>
+                          <ColumnDefinition Width="*"/>
+                      </Grid.ColumnDefinitions>
+                      <Grid x:Name="DatabaseNav" Margin="14,8,20,10" RowSpacing="10">
+                          <Grid.RowDefinitions>
+                              <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+                          </Grid.RowDefinitions>
+                          <TextBlock x:Name="DatabaseTitle" FontSize="25" Margin="10,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource TextBrush}"
+                                     TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level1"/>
+                          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" IsTabStop="False">
+                              <StackPanel Spacing="10" XYFocusKeyboardNavigation="Enabled">
+                                  <StackPanel x:Name="DatabaseTabs" Spacing="1"/>
+                                  <Border Height="1" Background="{StaticResource DatabaseLineBrush}" Margin="10,0"/>
+                                  <StackPanel x:Name="DatabaseTools" Spacing="1"/>
+                              </StackPanel>
+                          </ScrollViewer>
+                          <Grid Grid.Row="2" ColumnSpacing="6">
+                              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                              <Button x:Name="DatabaseRefresh" Width="36" Height="36" Padding="0" Click="DatabaseRefresh_Click"
+                                      Style="{StaticResource ShellCommand}" AutomationProperties.AutomationId="DatabaseRefresh">
+                                  <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15"/>
+                              </Button>
+                              <TextBlock x:Name="DatabaseUpdated" Grid.Column="1" FontSize="12" VerticalAlignment="Center"
+                                         Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" MaxLines="2" TextWrapping="Wrap"
+                                         AutomationProperties.LiveSetting="Polite"/>
+                          </Grid>
+                      </Grid>
+                      <Grid x:Name="DatabaseDetail" Grid.Column="1" HorizontalAlignment="Stretch" RowSpacing="16" Margin="24,10,28,0"
+                            SizeChanged="DatabaseDetail_SizeChanged">
+                          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                          <Grid ColumnSpacing="12">
+                              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                              <StackPanel Spacing="4">
+                                  <TextBlock x:Name="DatabaseHeading" FontSize="32" Foreground="{StaticResource TextBrush}"
+                                             AutomationProperties.HeadingLevel="Level2" TextTrimming="CharacterEllipsis"/>
+                                  <Rectangle HorizontalAlignment="Left" Margin="1,5,0,0" Height="3" Width="44" Fill="{StaticResource AccentBrush}"
+                                             AutomationProperties.AccessibilityView="Raw"/>
+                              </StackPanel>
+                              <TextBox x:Name="DatabaseSearch" Grid.Column="1" Width="228" VerticalAlignment="Center" Visibility="Collapsed"
+                                       TextChanged="DatabaseSearch_TextChanged" AutomationProperties.AutomationId="DatabaseSearch"/>
+                          </Grid>
+                          <ScrollViewer x:Name="DatabaseScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                                        HorizontalScrollBarVisibility="Disabled" IsTabStop="False" Padding="0,2,12,0">
+                              <StackPanel x:Name="DatabaseBody" Spacing="14" Margin="0,0,0,22"/>
+                          </ScrollViewer>
+                          <ProgressBar x:Name="DatabaseBusy" VerticalAlignment="Bottom" IsIndeterminate="True"
+                                       Visibility="Collapsed" IsHitTestVisible="False" />
+                      </Grid>
+                  </Grid>
+              </Grid>
               <!-- The optional repository picker is created after the shell has loaded. -->
               <!-- 画面参数浮层贴在启动按钮一侧，层级高于主页但低于设置/日志。 -->
               <local:LaunchParamsFlyoutPane x:Name="ParamsFlyout" Canvas.ZIndex="7" />
@@ -663,6 +849,13 @@
               <local:LauncherConsolePane x:Name="ConsolePane" Canvas.ZIndex="9" />
             </Grid>
           </Viewbox>
+          <!-- Keep native-DIP overlays outside the Viewbox, but inside both the
+               incoming page motion and the outgoing ContentViewport snapshot. -->
+          <Canvas x:Name="PluginOverlayHost" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                  IsHitTestVisible="False" Visibility="Collapsed" IsTabStop="False"
+                  XYFocusKeyboardNavigation="Disabled"
+                  AutomationProperties.AutomationId="PluginOverlayHost" />
+          </Grid>
         </Grid>
         <!-- Optional fixed rail overlays the shell; BottomDock reserves its 80px gutter when enabled. -->
         <Grid x:Name="SettingsRail" Grid.Row="1" Width="80" HorizontalAlignment="Left" VerticalAlignment="Stretch"
@@ -685,7 +878,7 @@
                         <Border Height="1" Width="32" HorizontalAlignment="Center" Background="{StaticResource LineBrush}"
                                 Margin="0,0,0,2" />
                         <Button x:Name="SettingsRailButton" Width="62" Height="48" Padding="0" Background="Transparent" BorderThickness="0"
-                                Foreground="{StaticResource MutedBrush}" CornerRadius="10"
+                                Foreground="{StaticResource MutedBrush}" CornerRadius="{ThemeResource ControlCornerRadius}"
                                 Template="{StaticResource RailButtonTemplate}"
                                 UseSystemFocusVisuals="False"
                                 FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
@@ -701,26 +894,50 @@
                 </Grid>
             </Border>
         </Grid>
+        <!-- One accessible preview for the current selection and all version rows. -->
+        <Border x:Name="FramePreview" Grid.RowSpan="2" Canvas.ZIndex="16"
+                HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed"
+                Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource CommandEdgeBrush}"
+                BorderThickness="1" CornerRadius="{ThemeResource OverlayCornerRadius}" Padding="15,12" Width="308"
+                AutomationProperties.AutomationId="VersionFpsPreview" AutomationProperties.LiveSetting="Polite">
+            <ScrollViewer x:Name="FrameScroll" IsTabStop="False" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+            <StackPanel x:Name="FrameBody" Spacing="4">
+                <TextBlock x:Name="FrameVersion" FontSize="13" Foreground="{StaticResource TextBrush}"
+                           FontWeight="SemiBold" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="FrameKind" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+                <Grid x:Name="FrameNumbers" ColumnSpacing="10">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <TextBlock x:Name="FrameRate" FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI"
+                               FontSize="26" Foreground="{StaticResource GreetingAccentBrush}"/>
+                    <TextBlock x:Name="FrameLow" Grid.Column="1" FontSize="13" Foreground="{StaticResource TextBrush}"
+                               VerticalAlignment="Center" HorizontalAlignment="Right" TextWrapping="Wrap"/>
+                </Grid>
+                <TextBlock x:Name="FrameStats" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+                <StackPanel x:Name="FrameGpu" Spacing="4">
+                    <Rectangle Height="1" Margin="0,3" Fill="{StaticResource LineBrush}"/>
+                    <TextBlock x:Name="FrameDevice" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="FrameEstimate" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource GreetingAccentBrush}" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="FrameReference" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+                </StackPanel>
+            </StackPanel>
+            </ScrollViewer>
+        </Border>
+        <!-- Present in the very first XAML tree, below onboarding and playback.
+             The intro fades against black even before its media is decoded. -->
+        <Border x:Name="StartupCover" Grid.RowSpan="2" Background="Black" Canvas.ZIndex="17"
+                IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
+        <!-- Temporary launch wash. No live page snapshot or input capture. -->
+        <Border x:Name="LaunchWash" Grid.RowSpan="2" Canvas.ZIndex="21" IsHitTestVisible="False"
+                Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw">
+            <Border.RenderTransform><CompositeTransform x:Name="LaunchExpansion" /></Border.RenderTransform>
+            <Border x:Name="LaunchTint" Background="{StaticResource AccentBrush}" />
+        </Border>
         <!-- The player has its own viewport; the launcher shell can fade and resize independently. -->
         <local:LauncherThemePlayback x:Name="ThemePlayback" Grid.Row="1" Canvas.ZIndex="20" />
-        <!--
-          插件浮层（弹幕这类盖在整窗上的东西）。层级高于主题播放层，低于不占地方；
-          鼠标默认穿透，只有插件明确要点击时才打开（见 MainWindow.Overlay.cs）。
-        -->
-        <!--
-           层级 15：**低于主题播放层（20）**。开场动画/游戏加载页是全屏播放的，
-           浮层压在它上面会露出来（用户实测：开场时弹幕按钮叠在画面上）。
-           低于 20 就自然被盖住，同时仍高于主界面内容（1–9）。
-           键盘：整棵子树不参与方向键导航，否则从仓库按钮按 ↑ 会落到浮层按钮上。
-        -->
         <Border x:Name="WelcomeDrag" Grid.RowSpan="2" Canvas.ZIndex="19" VerticalAlignment="Top"
                 Height="28" Background="Transparent" Visibility="Collapsed" PointerPressed="WelcomeDragPressed" />
         <Grid x:Name="WelcomeHost" Grid.RowSpan="2" Canvas.ZIndex="18" Visibility="Collapsed"
               Background="{StaticResource SurfaceBrush}" AutomationProperties.AutomationId="LauncherWelcome" />
-        <Canvas x:Name="PluginOverlayHost" Grid.Row="1" Canvas.ZIndex="15"
-                HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                IsHitTestVisible="False" Visibility="Collapsed" IsTabStop="False"
-                XYFocusKeyboardNavigation="Disabled"
-                AutomationProperties.AutomationId="PluginOverlayHost" />
     </Grid>
 </Window>

@@ -17,7 +17,7 @@ public sealed partial class MainWindow
     {
         if (_closed || Root.XamlRoot is null)
             return;
-        var theme = LauncherDialogTheme.FromPalette(_palette,
+        var theme = LauncherDialogTheme.FromPalette(_shellPalette,
             _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
 
         CheckBox Choice(string id, string key, bool isChecked)
@@ -95,10 +95,12 @@ public sealed partial class MainWindow
         var visited = new HashSet<string>(StringComparer.Ordinal);
         var title = new TextBlock
         {
-            FontSize = 24, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
+            FontSize = 32, FontFamily = LaunchLabel.FontFamily, FontWeight = LaunchLabel.FontWeight,
+            CharacterSpacing = LaunchLabel.CharacterSpacing, TextWrapping = TextWrapping.Wrap,
             Foreground = new SolidColorBrush(theme.Title),
         };
         AutomationProperties.SetAutomationId(title, "WelcomePageTitle");
+        AutomationProperties.SetHeadingLevel(title, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
         AutomationProperties.SetLiveSetting(title, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         var step = new StackPanel
         {
@@ -119,13 +121,14 @@ public sealed partial class MainWindow
             FontSize = 12, Foreground = new SolidColorBrush(theme.Muted),
             VerticalAlignment = VerticalAlignment.Center,
         };
+        var wordmark = _highContrast ? LaunchLabel.FontFamily : DisplayFace(RepositoryColors.Display);
         var brand = new StackPanel
         {
             Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                new TextBlock { Text = "Launcher", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(theme.Title) },
-                new TextBlock { Text = "VI", Margin = new Thickness(4, 0, 0, 0), FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(theme.Accent) },
+                new TextBlock { Text = "Launcher", FontSize = 19, FontFamily = wordmark, Foreground = new SolidColorBrush(theme.Title) },
+                new TextBlock { Text = "VI", Margin = new Thickness(5, 0, 0, 0), FontSize = 19, FontFamily = wordmark, Foreground = new SolidColorBrush(theme.Accent) },
                 new TextBlock
                 {
                     Text = "  ·  " + _text.Get(LauncherRuntime.Settings.WelcomePending ? "welcomeSetupLabel" : "welcomeUpgradeLabel"),
@@ -140,12 +143,11 @@ public sealed partial class MainWindow
         };
         var masthead = new Grid
         {
-            Height = 36, Padding = new Thickness(0, 0, 0, 8),
-            BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = new SolidColorBrush(theme.Line),
+            MinHeight = 32,
             Children = { brand, indicator },
         };
         var header = new StackPanel { Spacing = 16, Children = { masthead, title } };
-        var host = new Grid { RowSpacing = 6 };
+        var host = new Grid { RowSpacing = 12 };
         host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         host.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         host.Children.Add(header);
@@ -396,7 +398,7 @@ public sealed partial class MainWindow
     {
         var card = WelcomeSettingCard(choice, theme);
         var normal = card.Background;
-        var selected = new SolidColorBrush(_palette.AccentSoft);
+        var selected = new SolidColorBrush(_shellPalette.AccentSoft);
         void Refresh() => card.Background = choice.IsChecked == true ? selected : normal;
         Refresh();
         choice.Checked += (_, _) => Refresh();
@@ -419,39 +421,74 @@ public sealed partial class MainWindow
     {
         var button = new Button
         {
-            Content = _text.Get(key), MinHeight = 34, MinWidth = primary ? 112 : 76,
-            Padding = new Thickness(14, 5, 14, 5),
+            Content = _text.Get(key), MinHeight = 38, MinWidth = primary ? 112 : 76,
+            Padding = new Thickness(15, 6, 15, 6),
             Template = (ControlTemplate)Root.Resources[primary ? "LaunchButtonTemplate" : "SolidSurfaceButtonTemplate"],
-            Background = (Brush)Root.Resources[primary ? "AccentBrush" : "SurfaceBrush"],
-            BorderBrush = (Brush)Root.Resources[primary ? "LaunchBorderBrush" : "LineBrush"],
+            Background = (Brush)Root.Resources[primary ? "AccentBrush" : "ControlRestBrush"],
+            BorderBrush = (Brush)Root.Resources[primary ? "LaunchBorderBrush" : "ControlStrokeBrush"],
             Foreground = (Brush)Root.Resources[primary ? "AccentLabelBrush" : "TextBrush"],
             BorderThickness = new Thickness(1), FontWeight = primary ? FontWeights.SemiBold : FontWeights.Normal,
         };
         AutomationProperties.SetAutomationId(button, id);
-        LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(6));
+        LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(ControlDesignCornerRadius));
         return button;
     }
 
     private Grid BuildWelcomeSurface(LauncherDialogTheme theme, Grid pages, Button skip, Button back, Button next)
     {
-        const double columnWidth = 776;
-        pages.MaxWidth = columnWidth;
-        void Fit(double height) => pages.Padding = new Thickness(28, height > 600 ? 32 : 14, 28, 12);
-        Fit(WelcomeHost.ActualHeight);
+        // Keep onboarding wholly above the first-frame shield. Only this short-lived
+        // surface paints the coast here. The actual home and its controls stay hidden.
         var surface = new Grid
         {
-            Background = new SolidColorBrush(_palette.Background),
+            Background = new SolidColorBrush(_shellPalette.Background),
             TabFocusNavigation = KeyboardNavigationMode.Cycle,
         };
         surface.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         surface.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        surface.SizeChanged += (_, args) => Fit(args.NewSize.Height);
+        var footer = new Grid { ColumnSpacing = 8 };
+        GradientStop? edge = null, clear = null;
+        if (_horizonEnabled)
+        {
+            var art = new RepositoryHorizon();
+            art.Paint(_homeRepository, _palette);
+            var ground = _shellPalette.Background;
+            edge = new GradientStop { Color = LauncherPalette.WithAlpha(ground, 219) };
+            clear = new GradientStop { Color = LauncherPalette.WithAlpha(ground, 0) };
+            var shade = new Border
+            {
+                IsHitTestVisible = false,
+                Background = new LinearGradientBrush
+                {
+                    StartPoint = new Point(0, 0), EndPoint = new Point(1, 0),
+                    GradientStops = { new GradientStop { Color = ground, Offset = .10 }, edge, clear }
+                }
+            };
+            Grid.SetRowSpan(art, 2);
+            Grid.SetRowSpan(shade, 2);
+            surface.Children.Add(art);
+            surface.Children.Add(shade);
+            pages.HorizontalAlignment = footer.HorizontalAlignment = HorizontalAlignment.Left;
+        }
+
+        void Fit(double width, double height)
+        {
+            double inset = Math.Clamp(width * .05, 16, 68);
+            bool spacious = edge is not null && width >= 840;
+            double content = spacious ? Math.Clamp(width * .58, 590, 740) : Math.Min(740, Math.Max(0, width - 2 * inset));
+            double column = content + inset * 2;
+            pages.Width = footer.Width = column;
+            pages.Padding = new Thickness(inset, height > 600 ? 34 : 16, inset, 4);
+            footer.Padding = new Thickness(inset, 12, inset, height > 600 ? 26 : 14);
+            if (edge is null || clear is null || width <= 0) return;
+            // Maintain a quiet reading area even above the brightest part of the sky.
+            edge.Offset = Math.Min(.98, (content + inset) / width);
+            clear.Offset = Math.Min(1, edge.Offset + .17);
+            if (!spacious) clear.Offset = 1;
+        }
+        Fit(WelcomeHost.ActualWidth, WelcomeHost.ActualHeight);
+        surface.SizeChanged += (_, args) => Fit(args.NewSize.Width, args.NewSize.Height);
         surface.Children.Add(pages);
 
-        var footer = new Grid
-        {
-            MaxWidth = columnWidth, ColumnSpacing = 8, Padding = new Thickness(28, 12, 28, 16),
-        };
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -461,13 +498,8 @@ public sealed partial class MainWindow
         footer.Children.Add(skip);
         footer.Children.Add(back);
         footer.Children.Add(next);
-        var footerBar = new Border
-        {
-            BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = new SolidColorBrush(theme.Line),
-            Child = footer,
-        };
-        Grid.SetRow(footerBar, 1);
-        surface.Children.Add(footerBar);
+        Grid.SetRow(footer, 1);
+        surface.Children.Add(footer);
         return surface;
     }
 

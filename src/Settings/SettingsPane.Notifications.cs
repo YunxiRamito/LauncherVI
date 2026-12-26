@@ -12,6 +12,7 @@ public sealed partial class SettingsPane
     private readonly List<Control> _noticeControls = [];
     private readonly HashSet<string> _noticeExpanded = [];
     private readonly List<Action> _noticeAvailability = [];
+    private readonly Dictionary<string, (FrameworkElement Row, Action? Reveal)> _noticeTargets = new(StringComparer.Ordinal);
     private readonly Microsoft.UI.Dispatching.DispatcherQueue _noticeDispatcher =
         Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
     private int _noticeGeneration;
@@ -26,7 +27,83 @@ public sealed partial class SettingsPane
     private void RefreshNotifications() => _noticeDispatcher.TryEnqueue(() =>
     {
         if (NotificationsActive) BuildNotifications();
+        InvalidateSettingIndex();
     });
+
+    // Descriptors are also consumed by search. Only the page invokes the preference accessors.
+    private sealed record NoticeOption(string Key, Func<NotificationSettings, bool> Read,
+        Action<NotificationSettings, bool> Write, string? Help = null, string? Tone = null,
+        Func<NotificationSettings, bool>? Available = null);
+
+    private static readonly NoticeOption[] QuietOptions =
+    [
+        new("noticeQuietMode", p => p.Quiet, (p, v) => p.Quiet = v, "noticeQuietHelp"),
+        new("noticeFullscreen", p => p.AvoidFullscreen, (p, v) => p.AvoidFullscreen = v, "noticeFullscreenHelp"),
+        new("noticeFullscreenSound", p => p.FullscreenMentions, (p, v) => p.FullscreenMentions = v,
+            Available: p => p.AvoidFullscreen && p.MentionSound),
+        new("noticePrivate", p => p.PrivateMentions, (p, v) => p.PrivateMentions = v)
+    ];
+    private static readonly NoticeOption[] SoundOptions =
+    [
+        new("noticeSound", p => p.MessageSound, (p, v) => p.MessageSound = v, Tone: "message"),
+        new("noticeMentionSound", p => p.MentionSound, (p, v) => p.MentionSound = v, Tone: "message"),
+        new("noticeScoutSound", p => p.ScoutSound, (p, v) => p.ScoutSound = v, Tone: "scout")
+    ];
+    private static readonly NoticeOption MasterOption = new("noticeEnabled", p => p.Enabled, (p, v) => p.Enabled = v);
+    private const string VolumeKey = "noticeVolume";
+    private sealed record NoticeChannel(string Key, string Title, string Help = "", bool DefaultOn = true);
+    private NoticeChannel AiReplyChannel => new(LauncherInfoWindowClient.AiReplyId, _text("notice.ai.reply"), _text("noticeAiReplyHelp"));
+
+    private IEnumerable<(string Key, string Title, IEnumerable<NoticeChannel> Children)> NotificationGroups()
+    {
+        foreach (var (group, keys) in new[] { ("account","welcome denied timeout failure center"), ("mention","direct all"),
+            ("directory","missing exe ambiguous archives"), ("game","retry"), ("nvidia","success failure"),
+            ("ports","available check failure done"), ("launcher","check reinstall failure"), ("scout","progress success failure") })
+        {
+            yield return (group, _text(group == "account" ? "noticeAccount" : "notice." + group),
+                keys.Split(' ').Select(id => new NoticeChannel(group + "." + id, _text("notice." + group + "." + id))));
+        }
+        // The registration snapshot contains channel metadata, never delivered notification content.
+        string lang = _launcherText?.Language ?? "zh-CN";
+        foreach (var group in PluginNotifications.Snapshot()
+            .Select(pair => (Pair: pair, Dot: pair.Key.LastIndexOf('.')))
+            .Where(item => item.Dot > 0 && item.Dot < item.Pair.Key.Length - 1)
+            .GroupBy(item => item.Pair.Key[..item.Dot], item => item.Pair))
+        {
+            yield return (group.Key, group.First().Value.Group, group.Select(pair =>
+            {
+                var entry = pair.Value;
+                return new NoticeChannel(pair.Key, entry.Names?.GetValueOrDefault(lang) ??
+                    (entry.Name.Length == 0 ? _text("noticeGeneral") : entry.Name),
+                    entry.Descriptions?.GetValueOrDefault(lang) ?? entry.Description, entry.Enabled);
+            }));
+        }
+    }
+
+    private void IndexNotificationSettings(Action<string, string, string> add)
+    {
+        void Option(NoticeOption option, string section) =>
+            add(_text(option.Key), _text(option.Help ?? section), option.Key);
+        foreach (var option in QuietOptions) Option(option, "noticeQuiet");
+        add(_text(VolumeKey), _text("noticeRingtones"), VolumeKey);
+        foreach (var option in SoundOptions) Option(option, "noticeRingtones");
+        Option(MasterOption, "notifications");
+        var ai = AiReplyChannel;
+        add(ai.Title, ai.Help, ai.Key);
+        foreach (var (key, title, children) in NotificationGroups())
+        {
+            add(title, _text("notifications"), key);
+            foreach (var channel in children)
+                add(channel.Title, channel.Help.Length == 0 ? title : title + " · " + channel.Help, channel.Key);
+        }
+    }
+
+    private FrameworkElement? FindNotificationSetting(string key)
+    {
+        if (!NotificationsActive || !_noticeTargets.TryGetValue(key, out var target)) return null;
+        target.Reveal?.Invoke();
+        return target.Row;
+    }
 
     private void BuildNotifications()
     {
@@ -35,10 +112,11 @@ public sealed partial class SettingsPane
         foreach (var button in _noticeControls.OfType<Button>()) _focusFrost.Detach(button);
         _noticeControls.Clear();
         _noticeAvailability.Clear();
+        _noticeTargets.Clear();
+        var revealGroup = new Dictionary<Panel, Action>();
         NotificationsContent.Children.Clear();
         var preferences = LauncherRuntime.Settings.Notifications;
         var client = LauncherInfoWindowClient.Current;
-        string lang = _launcherText?.Language ?? "zh-CN";
         void Save()
         {
             LauncherRuntime.Save();
@@ -60,6 +138,7 @@ public sealed partial class SettingsPane
         Button ActionButton(string label, Action action, bool preview = false)
         {
             var button = new Button { Content = label, Style = (Style)Resources["PreviewActionStyle"] };
+            SetPanelControlStates(button);
             AutomationProperties.SetName(button, label);
             button.Click += (_, _) =>
             {
@@ -71,7 +150,7 @@ public sealed partial class SettingsPane
             _noticeControls.Add(button);
             return button;
         }
-        Grid Row(Panel parent, string label, string help = "")
+        Grid Row(Panel parent, string label, string help = "", string? key = null)
         {
             var row = new Grid { ColumnSpacing = 8, MinHeight = 36 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -82,6 +161,7 @@ public sealed partial class SettingsPane
             if (help.Length != 0) labels.Children.Add(new TextBlock { Text = help, Style = (Style)Resources["PreviewLocationValueStyle"] });
             row.Children.Add(labels);
             parent.Children.Add(row);
+            if (key != null) _noticeTargets[key] = (row, revealGroup.GetValueOrDefault(parent));
             return row;
         }
         ToggleSwitch Toggle(Grid row, string key, string label, bool initial, Action<bool> set, Func<bool>? enabled = null)
@@ -103,14 +183,31 @@ public sealed partial class SettingsPane
             if (enabled != null) _noticeAvailability.Add(() => toggle.IsEnabled = enabled());
             return toggle;
         }
-        void Option(Panel panel, string key, bool initial, Action<bool> set, string? help = null, Func<bool>? enabled = null)
-            => Toggle(Row(panel, _text(key), help == null ? "" : _text(help)), key, _text(key), initial, set, enabled);
+        void Option(Panel panel, NoticeOption option)
+        {
+            string label = _text(option.Key);
+            var row = Row(panel, label, option.Help is null ? "" : _text(option.Help), option.Key);
+            if (option.Tone is { } tone
+#if !DEBUG
+                && tone != "scout"
+#endif
+                )
+            {
+                var play = ActionButton(_text("noticePreview"), () => client?.Preview(tone), preview: true);
+                AutomationProperties.SetAutomationId(play, "Notice.Preview." + option.Key);
+                AutomationProperties.SetName(play, label + " · " + _text("noticePreview"));
+                Grid.SetColumn(play, 1);
+                row.Children.Add(play);
+            }
+            Toggle(row, option.Key, label, option.Read(preferences), v => option.Write(preferences, v),
+                option.Available == null ? null : () => option.Available(preferences));
+        }
 
         StackPanel Expand(Panel panel, string key, string label, bool group)
         {
             var children = new StackPanel { Spacing = 5, Margin = new Thickness(12, 2, 0, 2),
                 Visibility = _noticeExpanded.Contains(key) ? Visibility.Visible : Visibility.Collapsed };
-            var row = Row(panel, "");
+            var row = Row(panel, "", key: group ? key : null);
             row.Children.Clear();
             var caret = new FontIcon { Glyph = _noticeExpanded.Contains(key) ? "\uE70E" : "\uE70D", FontSize = 12,
                 FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), VerticalAlignment = VerticalAlignment.Center };
@@ -153,10 +250,10 @@ public sealed partial class SettingsPane
             }
             var button = ActionButton(label, () => _ = ChangeExpansionAsync());
             button.HorizontalAlignment = HorizontalAlignment.Stretch;
-            button.HorizontalContentAlignment = HorizontalAlignment.Left;
             button.Background = (Brush)Resources["TransparentBrush"];
+            button.BorderThickness = new Thickness(0);
             button.Foreground = (Brush)Resources["TextBrush"];
-            button.Padding = new Thickness(0, 4, 4, 4);
+            LauncherFocusFrost.SetContentPadding(button, new Thickness(0, 4, 4, 4), HorizontalAlignment.Left);
             button.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Children =
                 { caret, new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center } } };
             AutomationProperties.SetAutomationId(button, "Notice.Expand." + key);
@@ -164,25 +261,25 @@ public sealed partial class SettingsPane
             if (group) Toggle(row, key, label, preferences.Switches.GetValueOrDefault(key, true),
                 value => preferences.Switches[key] = value, () => preferences.Enabled);
             panel.Children.Add(children);
+            if (group) revealGroup[children] = () =>
+            {
+                if (!_noticeExpanded.Contains(key)) _ = ChangeExpansionAsync();
+            };
             return children;
         }
 
         Heading("noticeQuiet");
         var quiet = Card();
-        Option(quiet, "noticeQuietMode", preferences.Quiet, v => preferences.Quiet = v, "noticeQuietHelp");
-        Option(quiet, "noticeFullscreen", preferences.AvoidFullscreen, v => preferences.AvoidFullscreen = v, "noticeFullscreenHelp");
-        Option(quiet, "noticeFullscreenSound", preferences.FullscreenMentions, v => preferences.FullscreenMentions = v,
-            enabled: () => preferences.AvoidFullscreen && preferences.MentionSound);
-        Option(quiet, "noticePrivate", preferences.PrivateMentions, v => preferences.PrivateMentions = v);
+        foreach (var option in QuietOptions) Option(quiet, option);
 
         Heading("noticeRingtones");
         var sound = Card();
-        var volume = Row(sound, _text("noticeVolume"));
+        var volume = Row(sound, _text(VolumeKey), key: VolumeKey);
         var percent = new TextBlock { Text = preferences.Volume + "%", Style = (Style)Resources["AppearanceLabelStyle"] };
         Grid.SetColumn(percent, 2);
         volume.Children.Add(percent);
         var slider = new Slider { Minimum = 0, Maximum = 100, Value = preferences.Volume, StepFrequency = 1 };
-        AutomationProperties.SetName(slider, _text("noticeVolume"));
+        AutomationProperties.SetName(slider, _text(VolumeKey));
         AutomationProperties.SetAutomationId(slider, "Notice.Volume");
         var saveVolume = DispatcherQueue.CreateTimer();
         saveVolume.Interval = TimeSpan.FromMilliseconds(240);
@@ -200,24 +297,8 @@ public sealed partial class SettingsPane
         };
         _noticeControls.Add(slider);
         sound.Children.Add(slider);
-        void Sound(string key, string tone, bool initial, Action<bool> set)
-        {
-            var row = Row(sound, _text(key));
-#if !DEBUG
-            if (tone != "scout")
-#endif
-            {
-                var play = ActionButton(_text("noticePreview"), () => client?.Preview(tone), preview: true);
-                AutomationProperties.SetAutomationId(play, "Notice.Preview." + key);
-                AutomationProperties.SetName(play, _text(key) + " · " + _text("noticePreview"));
-                Grid.SetColumn(play, 1);
-                row.Children.Add(play);
-            }
-            Toggle(row, key, _text(key), initial, set);
-        }
-        Sound("noticeSound", "message", preferences.MessageSound, v => preferences.MessageSound = v);
-        Sound("noticeMentionSound", "message", preferences.MentionSound, v => preferences.MentionSound = v);
-        Sound("noticeScoutSound", "scout", preferences.ScoutSound, v => preferences.ScoutSound = v);
+        _noticeTargets[VolumeKey] = (slider, null);
+        foreach (var option in SoundOptions) Option(sound, option);
 #if DEBUG
         var tracks = Expand(sound, "tracks", _text("noticeTracks"), false);
         for (int i = 1; i <= 10; i++)
@@ -236,7 +317,7 @@ public sealed partial class SettingsPane
 #endif
         Heading("notifications");
         var master = Card();
-        Option(master, "noticeEnabled", preferences.Enabled, v => preferences.Enabled = v);
+        Option(master, MasterOption);
 #if DEBUG
         var test = ActionButton(_text("noticeTest"), () =>
             client?.Enqueue("test.general", _text("notifications"), _text("noticeTestText")));
@@ -245,29 +326,16 @@ public sealed partial class SettingsPane
         master.Children.Add(test);
 #endif
 
-        void Child(StackPanel panel, string group, string key, string label, bool defaultOn, string help = "") =>
-            Toggle(Row(panel, label, help), key, label, preferences.Switches.GetValueOrDefault(key, defaultOn),
-                value => preferences.Switches[key] = value, () => preferences.Enabled && preferences.Switches.GetValueOrDefault(group, true));
+        void Child(StackPanel panel, string group, NoticeChannel channel) =>
+            Toggle(Row(panel, channel.Title, channel.Help, channel.Key), channel.Key, channel.Title,
+                preferences.Switches.GetValueOrDefault(channel.Key, channel.DefaultOn),
+                value => preferences.Switches[channel.Key] = value, () => preferences.Enabled && preferences.Switches.GetValueOrDefault(group, true));
 
-        Child(master, "ai", LauncherInfoWindowClient.AiReplyId, _text("notice.ai.reply"), true, _text("noticeAiReplyHelp"));
-        foreach (var (group, keys) in new[] { ("account","welcome denied timeout failure center"), ("mention","direct all"),
-            ("directory","missing exe ambiguous archives"), ("game","retry"), ("nvidia","success failure"),
-            ("ports","available check failure done"), ("launcher","check reinstall failure"), ("scout","progress success failure") })
+        Child(master, "ai", AiReplyChannel);
+        foreach (var (group, title, channels) in NotificationGroups())
         {
-            var panel = Expand(Card(), group, _text(group == "account" ? "noticeAccount" : "notice." + group), true);
-            foreach (string id in keys.Split(' '))
-                Child(panel, group, group + "." + id, _text("notice." + group + "." + id), true);
-        }
-        foreach (var group in PluginNotifications.Snapshot()
-            .Select(pair => (Pair: pair, Dot: pair.Key.LastIndexOf('.')))
-            .Where(item => item.Dot > 0 && item.Dot < item.Pair.Key.Length - 1)
-            .GroupBy(item => item.Pair.Key[..item.Dot], item => item.Pair))
-        {
-            var panel = Expand(Card(), group.Key, group.First().Value.Group, true);
-            foreach (var (key, entry) in group)
-                Child(panel, group.Key, key, entry.Names?.GetValueOrDefault(lang) ??
-                    (entry.Name.Length == 0 ? _text("noticeGeneral") : entry.Name), entry.Enabled,
-                    entry.Descriptions?.GetValueOrDefault(lang) ?? entry.Description);
+            var panel = Expand(Card(), group, title, true);
+            foreach (var channel in channels) Child(panel, group, channel);
         }
         foreach (var update in _noticeAvailability) update();
         LauncherCornerStyle.Sweep(NotificationsContent);

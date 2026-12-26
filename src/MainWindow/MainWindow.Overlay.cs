@@ -17,12 +17,8 @@ namespace LauncherVI;
 /// 那是画布插件的地盘；弹幕、录制指示这类东西要盖在整窗上，又不能把画布挤掉，所以走这里。
 /// 浮层可以同时挂多个，不参与主页布局，尺寸跟着窗口走。
 ///
-/// 层级：<c>PluginOverlayHost</c> 在 <c>Canvas.ZIndex="25"</c>，高于主题播放层（20）——
-/// 后者是一整块盖满窗口的 WebView2 画面，浮层低于它就会被主题视频吞掉。设置 / 控制台 /
-/// 仓库选择器这几个面板在自己的 <c>ScaledContent</c> 里（本地 z 7–9），全局 z 比浮层低，
-/// 所以「浮层在面板之下」不靠 z 序实现，而是面板一露头就把浮层压下去（见
-/// <see cref="ApplyOverlayVisibility"/>）：用户打开设置时必须能看清设置，弹幕不该压在
-/// 上面。
+/// 浮层与缩放视口共用 PageMotionHost，按原生尺寸跟随首页切换，位于主题播放层下方。
+/// 设置、控制台等面板打开时由 <see cref="ApplyOverlayVisibility"/> 隐藏浮层。
 ///
 /// 事件全部收敛到 UI 线程；任何一个插件抛错都只影响它自己那一条挂载。
 /// </summary>
@@ -59,12 +55,17 @@ public sealed partial class MainWindow
         foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, AiChatDrawer, RepositoryPickerPanel })
             panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
 
-        RefreshDanmakuLayout();
-        PluginOverlayHost.SizeChanged += (_, _) => SyncOverlayGeometry();
+        PluginOverlayHost.SizeChanged += (_, _) =>
+        {
+            if (!OnLaunchPage && _overlayMounts.Any(mount => mount.Plugin.IsDanmakuWidget))
+                UpdateLayoutWidth(ScaledContent.Width);
+            SyncOverlayGeometry();
+        };
         PluginOverlayHost.Loaded += (_, _) => SyncOverlayGeometry();
         RepositoryPicker.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         BottomDock.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         GreetingPanel.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
+        HomeProfile.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         ControlPanel.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         ScaledContent.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         PluginOverlayHost.KeyDown += PluginOverlayHost_KeyDown;
@@ -125,6 +126,7 @@ public sealed partial class MainWindow
         }
 
         PluginOverlayHost.Visibility = _overlayMounts.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        UpdateLayoutWidth(ScaledContent.Width);
         SyncOverlayGeometry();
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, SyncOverlayGeometry);
         ApplyOverlayVisibility();
@@ -138,7 +140,7 @@ public sealed partial class MainWindow
         var mount = new OverlayMount { Plugin = plugin };
         try
         {
-            var services = new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+            var services = new LauncherPluginServices(() => _text.Language, PluginGreeting);
             services.AttachLoadSampler(SampleMachineLoad);
 
             var context = new PluginOverlayContext(
@@ -158,7 +160,10 @@ public sealed partial class MainWindow
                 },
                 VisibleRequested = visible =>
                 {
+                    bool changed = mount.HiddenByPlugin == visible;
                     mount.HiddenByPlugin = !visible;
+                    if (changed && plugin.IsDanmakuWidget && !OnLaunchPage)
+                        UpdateLayoutWidth(ScaledContent.Width);
                     ApplyOverlayVisibility();
                 },
                 SoundRequested = actionId =>
@@ -170,9 +175,7 @@ public sealed partial class MainWindow
             mount.Context = context;
             if (plugin.IsDanmakuWidget)
             {
-                context.ConfigureWidgetLayout(
-                    (x, y) => SaveDanmakuPosition(new WidgetCardPosition { Custom = true, XRatio = x, YRatio = y }),
-                    () => SaveDanmakuPosition(null),
+                context.ConfigureWidgetLayout(static (_, _) => { }, static () => { },
                     x => ComputeDanmakuBounds(context.AnchorRect, x));
             }
 
@@ -227,37 +230,11 @@ public sealed partial class MainWindow
         }
     }
 
-    private const string DanmakuPositionKey = "builtin/danmaku";
-    private bool _danmakuLayoutLocked;
-    private Windows.Foundation.Point? _danmakuPosition;
-
-    private void SaveDanmakuPosition(WidgetCardPosition? position)
-    {
-        var settings = LauncherWidgetSettingsStore.Load();
-        if (settings.LockLayout) return;
-        if (position is null)
-            settings.Positions.Remove(DanmakuPositionKey);
-        else
-            settings.Positions[DanmakuPositionKey] = position;
-        if (LauncherWidgetSettingsStore.Save(settings))
-            _widgetsSurface?.SyncWidgetSettings(settings);
-        RefreshDanmakuLayout();
-    }
-
-    private void RefreshDanmakuLayout()
-    {
-        var settings = LauncherWidgetSettingsStore.Load();
-        _danmakuLayoutLocked = settings.LockLayout;
-        _danmakuPosition = settings.Positions.TryGetValue(DanmakuPositionKey, out var position) && position.Custom
-            ? new Windows.Foundation.Point(position.XRatio, position.YRatio) : null;
-        SyncOverlayGeometry();
-    }
-
     private bool _overlayGeometrySyncQueued;
 
     private void QueueSyncOverlayGeometry()
     {
-        if (_closed || _overlayGeometrySyncQueued || _overlayMounts.Count == 0)
+        if (_closed || _overlayGeometrySyncQueued || (_overlayMounts.Count == 0 && _widgetsSurface is null))
             return;
 
         _overlayGeometrySyncQueued = DispatcherQueue.TryEnqueue(
@@ -273,6 +250,9 @@ public sealed partial class MainWindow
     /// <summary>窗口尺寸变了就把浮层重新撑满，并通知插件重算轨道 / 坐标。</summary>
     private void SyncOverlayGeometry()
     {
+        if (_widgetsSurface is { IsLoaded: true } surface && ReferenceEquals(PluginSurfaceHost.Content, surface))
+            surface.FitDefaultWidgets(GreetingPanel, ControlPanel,
+                _compactLayout ? 64d / Math.Max(.5, (_appearance.UiScale ?? 100) / 100d) : 0);
         if (PluginOverlayHost is null || _overlayMounts.Count == 0)
             return;
 
@@ -288,24 +268,38 @@ public sealed partial class MainWindow
             mount.Element.Width = width;
             mount.Element.Height = height;
             mount.Context.UpdateGeometry(width, height, scale, anchorRect);
-            if (mount.Plugin.IsDanmakuWidget)
-                mount.Context.UpdateWidgetLayout(_danmakuLayoutLocked, _danmakuPosition,
-                    ComputeDanmakuBounds(anchorRect, _danmakuPosition?.X ?? 1));
+            if (mount.Plugin.IsDanmakuWidget && !OnLaunchPage && HomeProfile.Visibility == Visibility.Visible)
+                mount.Context.UpdateWidgetLayout(true, null, ComputeDanmakuBounds(anchorRect, 1, besideAccount: true));
         }
     }
 
-    private Rect ComputeDanmakuBounds(Rect anchor, double x)
+    private Rect ComputeDanmakuBounds(Rect anchor, double x, bool besideAccount = false)
     {
         if (anchor.Width <= 0 || anchor.Height <= 0) return default;
         // Leave the settings rail and the greeting accessible at either left corner.
-        var stage = Stage.TransformToVisual(PluginOverlayHost);
-        var start = stage.TransformPoint(new Windows.Foundation.Point(PluginSurfaceHost.Margin.Left + 24, 16));
+        var stage = StageToOverlayLayout();
+        if (besideAccount && !OnLaunchPage && HomeProfile is { Visibility: Visibility.Visible, ActualHeight: > 0 })
+        {
+            // Use arranged positions so that entrance and pointer animations never move the dock.
+            // The top edge also marks where an editor wider than the gap can clear the launcher.
+            var dock = BottomDock.ActualOffset;
+            var profile = HomeProfile.ActualOffset;
+            var controls = ControlPanel.ActualOffset;
+            var corner = stage.TransformPoint(new Windows.Foundation.Point(
+                dock.X + controls.X + ControlPanel.ActualWidth + 2, dock.Y + controls.Y));
+            var center = stage.TransformPoint(new Windows.Foundation.Point(
+                dock.X + profile.X + HomeProfile.Padding.Left + HomeProfile.BorderThickness.Left,
+                dock.Y + profile.Y + HomeProfile.ActualHeight / 2));
+            if (center.X > corner.X && center.Y > corner.Y)
+                return new Rect(corner.X, corner.Y, center.X - corner.X, center.Y - corner.Y);
+        }
+        var start = stage.TransformPoint(new Windows.Foundation.Point(PluginSurfaceHost.Margin.Left + 24, _shortHomeStack ? 3 : 16));
         double left = start.X, right = anchor.Right, top = start.Y, bottom = anchor.Top - 8;
         // Reserve the entire editor column even while collapsed. Clicking the bubble
         // must not move its anchor or expand over a visible leaderboard.
-        double bubbleLeft = left + x * Math.Max(0, right - left - 43);
+        double bubbleLeft = left + x * Math.Max(0, right - left - 50);
         double width = Math.Min(Math.Max(200, anchor.Width), Math.Max(0, right - left));
-        double editorLeft = Math.Clamp(x < .5 ? bubbleLeft : bubbleLeft + 43 - width, left, Math.Max(left, right - width));
+        double editorLeft = Math.Clamp(x < .5 ? bubbleLeft : bubbleLeft + 50 - width, left, Math.Max(left, right - width));
         if (GreetingPanel is { Visibility: Visibility.Visible, ActualHeight: > 0 })
         {
             var greeting = stage.TransformPoint(new Windows.Foundation.Point(
@@ -317,18 +311,24 @@ public sealed partial class MainWindow
         {
             foreach (var card in _widgetsSurface.Cards)
             {
-                if (card.Visibility != Visibility.Visible || card.ActualHeight <= 0) continue;
+                if (card.Visibility != Visibility.Visible || card.Opacity == 0 || card.ActualHeight <= 0) continue;
                 double px = Canvas.GetLeft(card), py = Canvas.GetTop(card);
                 if (!double.IsFinite(px) || !double.IsFinite(py)) continue;
                 var bounds = stage.TransformBounds(new Rect(px + PluginSurfaceHost.Margin.Left, py,
                     card.ActualWidth, card.ActualHeight));
                 if (bounds.Right <= editorLeft || bounds.Left >= editorLeft + width) continue;
-                if (bounds.Top < bottom && bounds.Bottom + 8 <= bottom - 44)
+                if (bounds.Top < bottom && bounds.Bottom + 8 <= bottom - 50)
                     top = Math.Max(top, bounds.Bottom + 8);
             }
         }
         return new Rect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
     }
+
+    // ScaledViewport and PluginOverlayHost fill the same content row. Stop at
+    // the Viewbox to retain its layout scale but exclude the page slide applied
+    // to its RenderTransform. Both the editor and live feed use this space.
+    private Microsoft.UI.Xaml.Media.GeneralTransform StageToOverlayLayout() =>
+        Stage.TransformToVisual(ScaledViewport);
 
     private Rect ComputeOverlayAnchorRect()
     {
@@ -344,10 +344,16 @@ public sealed partial class MainWindow
             // from the picker itself would include the dock entrance and press scale.
             // Convert only once, from the stationary stage to the overlay's DIP space.
             var dock = BottomDock.ActualOffset;
-            var panel = ControlPanel.ActualOffset;
-            return Stage.TransformToVisual(PluginOverlayHost).TransformBounds(new Rect(
-                dock.X + panel.X + RepositoryPicker.ActualOffset.X, dock.Y + panel.Y,
-                RepositoryPicker.ActualWidth, ControlPanel.ActualHeight));
+            double width = Math.Min(384, Math.Max(0, ScaledContent.ActualWidth - BottomDock.Margin.Left - BottomDock.Margin.Right));
+            double right = ScaledContent.ActualWidth - BottomDock.Margin.Right;
+            double top = HomeProfile.Visibility == Visibility.Visible && HomeProfile.ActualHeight > 0
+                ? dock.Y + HomeProfile.ActualOffset.Y : dock.Y + ControlPanel.ActualOffset.Y + ControlPanel.ActualHeight;
+            // In narrow layouts a full card can extend into the launch controls.
+            // Keep it in the account column and clear only those controls, not the entire title.
+            if (_compactLayout)
+                top = Math.Min(top, dock.Y + ControlPanel.ActualOffset.Y);
+            return StageToOverlayLayout().TransformBounds(new Rect(
+                right - width, top, width, Math.Max(0, ScaledContent.ActualHeight - top)));
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException)
         {
@@ -367,7 +373,7 @@ public sealed partial class MainWindow
 
         // 开场动画 / 游戏加载页会盖满整屏，而且它是"一次性播完就收"的东西；
         // 浮层这时候露出来只会碍眼（用户实测：开场时弹幕按钮叠在画面上）。
-        bool hiddenByHost = _startupHomePending || _themePlaybackHidesCaption ||
+        bool hiddenByHost = OnLaunchPage || _startupHomePending || _themePlaybackHidesCaption ||
             _hostWindowState.IsMinimized || _overlayPanelsOpen || ThemePlayback.HasLauncherRun;
 
         foreach (var mount in _overlayMounts)

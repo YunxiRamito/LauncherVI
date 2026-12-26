@@ -61,8 +61,8 @@ public sealed partial class MainWindow
     }
 
     // Bind the second click to the exact Process instance, never a name or previously seen PID.
-    private readonly GameSettingsSession.StopRequests _closeRequests = new();
-    private bool CancellingDeployment => _launchInFlight && ReferenceEquals(_gameProcess, _watchedGameProcess);
+    private GameSettingsSession.StopRequests _closeRequests => Sessions.Stops;
+    private bool CancellingDeployment => _launchInFlight && Sessions.Active is null or { Watching: true };
     private string WaitingForGameExit => GameText("等待退出", "等待結束", "Closing…", "終了待ち");
     private string GameStopLabel => CancellingDeployment || _gameProcess is not { } process || !LauncherProcess.IsRunningNoPump(process)
         ? GameText("取消启动", "取消啟動", "Cancel launch", "起動を中止")
@@ -121,23 +121,27 @@ public sealed partial class MainWindow
 
     // If a launch is cancelled or fails after Process.Start, the usual watcher below the
     // splash may never be installed. Keep the same owner until the process really exits.
-    private void EnsureStartupWatcher(Process? process, string repo)
+    private void EnsureStartupWatcher(LaunchSessions.Attempt? attempt)
     {
-        if (process is null || !ReferenceEquals(process, _gameProcess) || ReferenceEquals(process, _watchedGameProcess))
-            return;
-        _watchedGameProcess = process;
-        _ = WatchGameExitAsync(process, null, repo);
+        if (attempt is null) return;
+        attempt.AbortPreparation();
+        if (!attempt.Watching && attempt.Process is not null)
+            _ = WatchGameExitAsync(attempt, null, attempt.Settings.Repo);
     }
 
-    private void ReleaseGameProcess(Process process)
+    private void ReleaseGameProcess(LaunchSessions.Attempt attempt, int? code, double? seconds = null)
     {
-        _closeRequests.Clear(process);
-        GameSettingsSession.Ended(process);
-        if (ReferenceEquals(_watchedGameProcess, process))
-            _watchedGameProcess = null;
-        if (ReferenceEquals(_gameProcess, process))
-            _gameProcess = _watchedGameProcess = GameSettingsSession.ActiveProcess;
-        process.Dispose();
-        if (!_closed) UpdateForceStopButton();
+        if (attempt.Finish(code, seconds) && !_closed)
+        {
+            ScheduleAutoPruneShaders("game-exit");
+            ScheduleAutoCleanCrashDumps("game-exit");
+        }
+        if (!_closed && _deferredExit.TryComplete())
+            ExitFromTray();
+        if (!_closed && !_exitRequested)
+        {
+            UpdateLaunchAvailability();
+            UpdateForceStopButton();
+        }
     }
 }

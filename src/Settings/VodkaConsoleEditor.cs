@@ -12,13 +12,8 @@ internal static class VodkaConsoleEditor
     {
         var settings = LauncherRuntime.Settings;
         string? previous = settings.GetPortProfileValue(repo, option.Key);
-        bool SaveConsole(string console)
-        {
-            settings.SetPortProfileValue(repo, option.Key, console == option.DefaultValue ? null : console);
-            if (LauncherSettingsStore.Save(settings)) return true;
-            settings.SetPortProfileValue(repo, option.Key, previous);
-            return false;
-        }
+        bool SaveConsole(string console) =>
+            LauncherSettingsChanges.SetProfileValue(repo, option.Key, console == option.DefaultValue ? null : console);
 
         string path = LauncherPortIniStore.ResolveSettingsIniPath(profile, installDir: installDir);
         return Session.TrySave(profile, path, previous ?? option.DefaultValue, selected,

@@ -543,8 +543,9 @@ internal static class UpdateInstallTransaction
     /// 若同目录的 <see cref="LockFileName"/> 正被 UpdateHelper 独占（覆盖或回滚进行中），
     /// 轮询等待直到锁释放或超时，防止用户在更新写盘中途双击启动读到混合版本文件。
     /// </summary>
-    internal static bool WaitForInstallLockRelease(string installDirectory, TimeSpan timeout)
+    internal static bool WaitForInstallLockRelease(string installDirectory, TimeSpan timeout, out bool waited)
     {
+        waited = false;
         string install = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
         string? parent = Directory.GetParent(install)?.FullName;
         if (string.IsNullOrEmpty(parent))
@@ -570,6 +571,7 @@ internal static class UpdateInstallTransaction
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
+                waited = true;
                 if (sw.Elapsed >= timeout)
                     return false;
                 Thread.Sleep(150);
@@ -613,7 +615,8 @@ internal static class UpdateInstallTransaction
     /// </summary>
     private static readonly string[] LegacyRemovedDirectories = ["info-host"];
 
-    internal static async Task<string> ApplyZipAsync(UpdateRelease release, string packagePath, string installDirectory, Func<string, CancellationToken, Task<bool>> confirmNewVersionStartedAsync, CancellationToken cancellationToken, IReadOnlyDictionary<string, byte[]>? preservedFiles = null, Action<string>? log = null, string? previousVersion = null, FileStream? activeInstallLock = null)
+    internal static async Task<string> ApplyZipAsync(UpdateRelease release, string packagePath, string installDirectory, Func<string, CancellationToken, Task<bool>> confirmNewVersionStartedAsync, CancellationToken cancellationToken, IReadOnlyDictionary<string, byte[]>? preservedFiles = null, Action<string>? log = null, string? previousVersion = null, FileStream? activeInstallLock = null,
+        Func<string, bool>? installationInUse = null)
     {
         ArgumentNullException.ThrowIfNull(confirmNewVersionStartedAsync);
         string install = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
@@ -636,6 +639,10 @@ internal static class UpdateInstallTransaction
         using FileStream? ownedInstallLock = activeInstallLock is null
             ? new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
             : null;
+        // A fast second launch can win during parent exit, runtime checks or package hashing.
+        // Check under the lock, before registering work or changing any installed file.
+        if (installationInUse?.Invoke(executable) == true)
+            throw new InvalidOperationException("The launcher was reopened. Deferring this update.");
         if (UpdateReclamation.PendingExists(install))
             throw new InvalidOperationException("An earlier update still needs recovery or promotion.");
         if (string.IsNullOrWhiteSpace(previousVersion) || !UpdateVersion.IsValid(previousVersion))
@@ -701,6 +708,13 @@ internal static class UpdateInstallTransaction
         }
         catch (Exception failure) when (!confirmed)
         {
+            if (recovery is not null && installationInUse?.Invoke(executable) == true)
+            {
+                // The durable recovery point must survive. The next cold start recovers it
+                // before loading XAML, without terminating any other launcher or game.
+                log?.Invoke("Installation in use during rollback. Retaining recovery point for the next startup.");
+                throw;
+            }
             log?.Invoke($"Update transaction failed ({failure.GetType().Name}: {failure.Message}); starting rollback from '{backup}'.");
             try
             {

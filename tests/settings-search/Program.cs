@@ -1,0 +1,85 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using LauncherVI;
+
+int checks = 0;
+void Check(bool assertion, string test)
+{
+    if (!assertion) throw new InvalidOperationException(test);
+    checks++;
+}
+
+var strings = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, string>>>(
+    File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "launcher-strings.json")))!;
+foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
+{
+    var text = strings[language];
+    string page = text["general"];
+    int activations = 0;
+    void Activate() => activations++;
+    var window = new SettingSearchResult(0, page, text["settingsRememberWindowBounds"],
+        text["settingsRememberWindowBoundsDescription"], Activate);
+    var tray = new SettingSearchResult(0, page, text["settingsTrayCloseLabel"], "", Activate, text["settingsTrayCloseTray"]);
+    List<SettingSearchResult> items =
+    [
+        new(0, page, page, text["settingsOverviewGeneral"], null, window.Title),
+        window, tray,
+        new(1, text["notifications"], text["noticeQuietMode"], text["noticeQuietHelp"], Activate),
+        new(2, text["precompile"], text["precompileOnLaunchLabel"], "", Activate)
+    ];
+    SettingSearchResult[] Search(string query) => SettingSearchResult.Find(items, query);
+    Check(Search(window.Title)[0] == window, language + " exact setting before category keyword");
+    Check(Search(page + "　" + window.Title)[0] == window, language + " category and label");
+    Check(Search(window.Description).Contains(window), language + " description");
+    Check(Search(tray.Keywords).Contains(tray), language + " fixed choice");
+    Check(Search(items[3].Title)[0] == items[3], language + " notification");
+    Check(Search(items[4].Title)[0] == items[4], language + " switch header");
+    Check(Search(page)[0] == items[0], language + " category");
+    Check(Search("  ").Length == 0 && Search("nonexistent_7953").Length == 0, language + " empty");
+    var plugin = new SettingSearchResult(1, text["notifications"], "Plugin event", "Update ready", Activate);
+    items.Add(plugin);
+    Check(Search("UPDATE  plugin").Single() == plugin, language + " dynamic registration and case");
+    items.Remove(plugin);
+    Check(Search("UPDATE plugin").Length == 0, language + " unregister");
+    Check(activations == 0, language + " search side effects");
+    Search(window.Title)[0].Reveal!();
+    Check(activations == 1, language + " activate only selected entry");
+}
+// A new editable XAML field needs a searchable caption. Keep this check headless
+// so it also runs on machines without the Windows App Runtime.
+var root = new DirectoryInfo(AppContext.BaseDirectory);
+while (root != null && !File.Exists(Path.Combine(root.FullName, "LauncherVI.csproj"))) root = root.Parent;
+if (root == null) throw new InvalidOperationException("Run this check from the launcher checkout.");
+XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPane", "ConnectionPane",
+                             "AiIntegrationPane", "UpdatePane", "LaunchParamsPane" })
+{
+    string folder = Path.Combine(root.FullName, "src", pane == "ConnectionPane" ? "Connection" : "Settings");
+    var elements = XDocument.Load(Path.Combine(folder, pane + ".xaml")).Descendants().ToArray();
+    var labels = elements.Where(e => e.Name.LocalName == "TextBlock")
+        .Select(e => (string?)e.Attribute(x + "Name")).OfType<string>().ToHashSet();
+    string code = string.Join("\n", Directory.GetFiles(folder, pane + ".*cs").Select(File.ReadAllText));
+    string launchSearch = pane == "LaunchParamsPane" ? File.ReadAllText(Path.Combine(folder, pane + ".Search.cs")) : "";
+    foreach (var field in elements.Where(e => e.Name.LocalName is "ToggleSwitch" or "NumberBox" or "TextBox"
+        or "PasswordBox" or "Slider" or "CheckBox" or "LauncherComboBox" or "ComboBox" or "RadioButton"))
+    {
+        string name = (string?)field.Attribute(x + "Name") ?? "";
+        if (name == "NavSearchBox" || (string?)field.Attribute("IsReadOnly") == "True") continue;
+        if (pane == "LaunchParamsPane")
+        {
+            // Draft argument name and value share an indexed section.
+            if (name is "NewSetName" or "NewSetValue") continue;
+            Check(launchSearch.Contains(", " + name + ","),
+                "Missing launch search target " + name);
+            continue;
+        }
+        string stem = Regex.Replace(name, "(Toggle|ComboBox|Box|Selector|Slider|Radio)$", "");
+        bool covered = labels.Contains(stem + "Label") || labels.Contains(stem + "Title") ||
+            Regex.IsMatch(code, $@"Set(LabeledBy|Name)\({name}, \w+(Label|Title|Heading)(\.Text)?\)") ||
+            code.Contains(name + ".Header =") || code.Contains("GetName(" + name + ")") ||
+            field.Name.LocalName is "RadioButton" or "CheckBox";
+        Check(name.Length > 0 && covered, $"Missing searchable label for {pane}.{name}");
+    }
+}
+Console.WriteLine($"{checks} settings search checks passed.");

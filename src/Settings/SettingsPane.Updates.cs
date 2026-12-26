@@ -54,7 +54,7 @@ public sealed partial class SettingsPane
         stops.AddRange(Actions(ModSection));
         stops.Add(PortOptionsButton);
         if (PortUpdateOptionsCard.Visibility == Visibility.Visible)
-            stops.AddRange([PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox]);
+            stops.AddRange([PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox, PortConcurrencyComboBox]);
         return stops.Where(c => c.IsEnabled && c.Visibility == Visibility.Visible).ToArray();
     }
 

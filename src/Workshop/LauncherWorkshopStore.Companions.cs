@@ -448,17 +448,18 @@ internal static partial class LauncherWorkshopStore
             current.InstallLayout != record.InstallLayout || RepairTarget(current) is not { } targetBuild)
             return RepairChanged(language);
         if (current.SourceType != "workshop" || IsXboxTrigger(current.Id))
-            return RepairMod(current, language, reg, runningProcessChecker);
+            return await PublishModAsync(targetBuild, cancellation, language,
+                () => RepairMod(current, language, reg, runningProcessChecker)).ConfigureAwait(false);
 
         string? running = CheckRunningProcess(targetBuild.Directory, targetBuild.FileName, runningProcessChecker);
         if (!string.IsNullOrEmpty(running))
             return new WorkshopOperationResult(false, FormatProcessLocked(language, targetBuild.Repo, running),
                 current.InstalledPath, current, ProcessLocked: true);
 
-        string stagingDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "workshop-staging"));
-        string? stagedPackage = null;
         try
         {
+            using var stage = new PackageStage();
+            string stagedPackage = stage.Package;
             var catalogItem = string.Equals(current.SourceType, "workshop", StringComparison.OrdinalIgnoreCase)
                 ? catalog.FirstOrDefault(i => string.Equals(i.Kind, "mod", StringComparison.OrdinalIgnoreCase) &&
                                               string.Equals(i.Id, current.Id, StringComparison.OrdinalIgnoreCase))
@@ -473,24 +474,16 @@ internal static partial class LauncherWorkshopStore
                 IsCompatibleWorkshopPackage(catalogItem) &&
                 catalogItem.TryPackage(out var uri) && LauncherVersionRequirement.Allows(catalogItem.MinLauncherVersion))
             {
-                string fileName = LauncherPaths.SafeSegment(catalogItem.Id) + ".zip";
-                string rawName = Path.GetFileName(uri!.AbsolutePath);
-                if (catalogItem.PackageHosting.Length == 0 && !string.IsNullOrWhiteSpace(rawName) &&
-                    rawName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0)
-                    fileName = rawName;
-
-                stagedPackage = Path.Combine(stagingDir, $"repair-{Guid.NewGuid():N}-{fileName}");
-                var (dlOk, dlErr, actualSha) = await DownloadItemAsync(
-                    catalogItem, uri!, stagedPackage, progress, cancellation, httpClientOverride, language).ConfigureAwait(false);
+                string fileName = PackageStage.FileName(catalogItem, uri!);
+                var (dlOk, dlErr, actualSha) = await stage.DownloadAsync(
+                    catalogItem, uri!, progress, cancellation, httpClientOverride, language).ConfigureAwait(false);
                 if (!dlOk)
-                    return new WorkshopOperationResult(false, dlErr, current.InstalledPath, current);
-
-                await AppendLeonidaSubAsync(catalogItem, stagedPackage, progress, cancellation, httpClientOverride, language)
-                    .ConfigureAwait(false);
+                    return new WorkshopOperationResult(false, dlErr, current.InstalledPath, current)
+                        { Deployment = new(ModDeploymentStage.Staging) };
 
                 cancellation.ThrowIfCancellationRequested();
                 string displayName = catalogItem.LocalizedTitle(language);
-                var deployRes = DeployModPackageToTarget(
+                var deployRes = await DeployModPackageToTargetAsync(cancellation,
                     packagePath: stagedPackage,
                     packageFileName: fileName,
                     packageSha256: actualSha,
@@ -507,7 +500,7 @@ internal static partial class LauncherWorkshopStore
                     runningProcessChecker: runningProcessChecker,
                     language: language,
                     dependencies: ModDependencies(catalogItem, catalog),
-                    repair: current, companions: catalogItem.CompanionPlugins);
+                    repair: current, companions: catalogItem.CompanionPlugins).ConfigureAwait(false);
 
                 if (deployRes.Ok)
                 {
@@ -517,7 +510,7 @@ internal static partial class LauncherWorkshopStore
                         $"已重新部署並修復「{displayName}」（v{catalogItem.Version}）。",
                         $"Redeployed and repaired \"{displayName}\" (v{catalogItem.Version}).",
                         $"「{displayName}」（v{catalogItem.Version}）を再配置して修復しました。"),
-                        deployRes.InstalledPath, deployRes.Record);
+                        deployRes.InstalledPath, deployRes.Record) { Deployment = deployRes.Deployment };
                 }
                 return deployRes;
             }
@@ -526,49 +519,50 @@ internal static partial class LauncherWorkshopStore
             if (current.Sha256 is { Length: 64 } && current.Sha256.All(Uri.IsHexDigit) &&
                 !current.Id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase))
             {
-                using var lease = await DownloadPackageCache.AcquireAsync(current.Sha256, cancellation).ConfigureAwait(false);
-                if (lease is not null)
+                bool restored;
+                using (var lease = await DownloadPackageCache.AcquireAsync(current.Sha256, cancellation).ConfigureAwait(false))
+                    restored = lease != null && await lease.RestoreAsync(stagedPackage, size: 0, cancellation,
+                        maxBytes: MaxPackageBytes).ConfigureAwait(false);
+                if (restored)
                 {
+                    stage.Pin();
                     string fileName = LauncherPaths.SafeSegment(current.Id) + ".zip";
-                    stagedPackage = Path.Combine(stagingDir, $"repair-cache-{Guid.NewGuid():N}-{fileName}");
-                    if (await lease.RestoreAsync(stagedPackage, size: 0, cancellation, maxBytes: MaxPackageBytes).ConfigureAwait(false))
+                    cancellation.ThrowIfCancellationRequested();
+                    var deployRes = await DeployModPackageToTargetAsync(cancellation,
+                        packagePath: stagedPackage,
+                        packageFileName: fileName,
+                        packageSha256: current.Sha256,
+                        id: current.Id,
+                        displayName: current.EffectiveDisplayName,
+                        version: current.Version,
+                        sourceType: current.SourceType,
+                        installLayout: current.InstallLayout,
+                        proxyFiles: current.ProxyFiles,
+                        proxyMarker: current.ProxyMarker,
+                        configPath: current.ConfigPath,
+                        target: targetBuild,
+                        registry: reg,
+                        runningProcessChecker: runningProcessChecker,
+                        language: language,
+                        dependencies: Requires(current).ToArray(),
+                        repair: current).ConfigureAwait(false);
+                    if (deployRes.Ok)
                     {
-                        cancellation.ThrowIfCancellationRequested();
-                        var deployRes = DeployModPackageToTarget(
-                            packagePath: stagedPackage,
-                            packageFileName: fileName,
-                            packageSha256: current.Sha256,
-                            id: current.Id,
-                            displayName: current.EffectiveDisplayName,
-                            version: current.Version,
-                            sourceType: current.SourceType,
-                            installLayout: current.InstallLayout,
-                            proxyFiles: current.ProxyFiles,
-                            proxyMarker: current.ProxyMarker,
-                            configPath: current.ConfigPath,
-                            target: targetBuild,
-                            registry: reg,
-                            runningProcessChecker: runningProcessChecker,
-                            language: language,
-                            dependencies: Requires(current).ToArray(),
-                            repair: current);
-                        if (deployRes.Ok)
-                        {
-                            progress?.Report(1.0);
-                            return new WorkshopOperationResult(true, Loc(language,
-                                $"已从本地校验缓存重新部署并修复「{current.EffectiveDisplayName}」。",
-                                $"已從本機驗證快取重新部署並修復「{current.EffectiveDisplayName}」。",
-                                $"Redeployed and repaired \"{current.EffectiveDisplayName}\" from verified local cache.",
-                                $"検証済みローカルキャッシュから「{current.EffectiveDisplayName}」を再配置して修復しました。"),
-                                deployRes.InstalledPath, deployRes.Record);
-                        }
-                        return deployRes;
+                        progress?.Report(1.0);
+                        return new WorkshopOperationResult(true, Loc(language,
+                            $"已从本地校验缓存重新部署并修复「{current.EffectiveDisplayName}」。",
+                            $"已從本機驗證快取重新部署並修復「{current.EffectiveDisplayName}」。",
+                            $"Redeployed and repaired \"{current.EffectiveDisplayName}\" from verified local cache.",
+                            $"検証済みローカルキャッシュから「{current.EffectiveDisplayName}」を再配置して修復しました。"),
+                            deployRes.InstalledPath, deployRes.Record) { Deployment = deployRes.Deployment };
                     }
+                    return deployRes;
                 }
             }
 
             // Final fallback: local cross-build file repair for missing files.
-            return RepairMod(current, language, reg, runningProcessChecker);
+            return await PublishModAsync(targetBuild, cancellation, language,
+                () => RepairMod(current, language, reg, runningProcessChecker)).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -582,13 +576,6 @@ internal static partial class LauncherWorkshopStore
                 $"修復失敗：{error.Message}",
                 $"Repair failed: {error.Message}",
                 $"修復に失敗しました：{error.Message}"), current.InstalledPath, current);
-        }
-        finally
-        {
-            if (!string.IsNullOrEmpty(stagedPackage))
-            {
-                try { if (File.Exists(stagedPackage)) File.Delete(stagedPackage); } catch { }
-            }
         }
     }
 

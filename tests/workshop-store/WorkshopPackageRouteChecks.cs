@@ -29,6 +29,80 @@ internal static partial class LauncherWorkshopStore
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) => send(request);
     }
 
+    internal static async Task CheckSupplementalMetadataAsync(string root, byte[] program)
+    {
+        string path = Path.Combine(root, "supplemental.zip");
+        await File.WriteAllBytesAsync(path, program);
+        string hash = Convert.ToHexString(SHA256.HashData(program));
+        using var blocked = new HttpClient(new PackageHandler(_ =>
+            throw new InvalidOperationException("Invalid subtitle plan reached HTTP")));
+        foreach (var invalid in new[] { LeonidaLibraries[1] with { Digest = "" },
+            LeonidaLibraries[1] with { Bytes = 0 }, LeonidaLibraries[1] with { Bytes = MaxPackageBytes + 1 } })
+        {
+            try
+            {
+                await MergeLeonidaLibrariesAsync(path, hash, [LeonidaLibraries[0], invalid], null, default, blocked, "en");
+                throw new InvalidOperationException("Invalid subtitle plan accepted");
+            }
+            catch (InvalidDataException) { }
+            if (!File.ReadAllBytes(path).SequenceEqual(program))
+                throw new InvalidOperationException("Rejected subtitle plan changed the program");
+        }
+    }
+
+    private sealed class OriginStream(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override bool CanSeek => false;
+        internal int BytesRead { get; private set; }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            int read = await base.ReadAsync(buffer[..Math.Min(buffer.Length, 3)], token);
+            BytesRead += read;
+            return read;
+        }
+    }
+
+    private static async Task CheckWorkshopOriginAsync(string root)
+    {
+        byte[] package = [1, 2, 3];
+        string digest = Convert.ToHexString(SHA256.HashData(package)).ToLowerInvariant();
+        var uri = new Uri("https://dl.ramirinko.top/workshop/mods/origin.zip");
+        foreach (var (name, status, length, body) in new (string, HttpStatusCode, long?, byte[])[]
+        {
+            ("partial", HttpStatusCode.PartialContent, 3, package),
+            ("short-header", HttpStatusCode.OK, 2, package),
+            ("long-header", HttpStatusCode.OK, 4, package),
+            ("truncated", HttpStatusCode.OK, null, [1, 2]),
+            ("overrun", HttpStatusCode.OK, null, [1, 2, 3, 4, 5, 6]),
+            ("no-length", HttpStatusCode.OK, null, package)
+        })
+        {
+            string path = Path.Combine(root, "origin-" + name + ".zip");
+            using var stream = new OriginStream(body);
+            using var client = new HttpClient(new PackageHandler(_ =>
+            {
+                var content = new StreamContent(stream);
+                content.Headers.ContentLength = length;
+                return Task.FromResult(new HttpResponseMessage(status) { Content = content });
+            }));
+            try
+            {
+                string result = await DownloadWorkshopOriginAsync(uri, path, digest, (_, _) => { },
+                    default, client, "en", package.Length, "");
+                if (name != "no-length" || result != digest || !File.ReadAllBytes(path).SequenceEqual(package))
+                    throw new InvalidOperationException("Unexpected origin result: " + name);
+            }
+            catch (InvalidDataException) when (name != "no-length")
+            {
+                if (length.HasValue && (stream.BytesRead != 0 || File.Exists(path)))
+                    throw new InvalidOperationException("Invalid response read before rejection: " + name);
+                if (name == "overrun" && (stream.BytesRead != 4 || !File.ReadAllBytes(path).SequenceEqual(package)))
+                    throw new InvalidOperationException("Origin read or wrote past the first excess byte");
+            }
+        }
+    }
+
     internal static async Task CheckPackageRoutesAsync(string root)
     {
         static void Expect(bool ok, string message)
@@ -36,6 +110,7 @@ internal static partial class LauncherWorkshopStore
             if (!ok) throw new InvalidOperationException(message);
         }
 
+        await CheckWorkshopOriginAsync(root);
         const string release = "https://github.com/skicarver522/VI-Emotes/releases/download/v1.2.1/VI-Emotes-v1.2.1.zip";
         const string author = "https://downloads.example.org/mods/author+v1";
         WorkshopItem Catalog(string hosting, string url, long size = 512, string minimum = "1.0.3",

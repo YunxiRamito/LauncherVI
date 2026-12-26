@@ -33,6 +33,7 @@ public sealed partial class LaunchParamsPane : UserControl
 
     private Func<string, string> _loc = key => key;
     private bool _loading = true;
+    internal Func<bool>? IsPageActive { get; set; }
     private bool _rounded = true;
     private LauncherText? _text;
     private RepositoryCatalog? _optionCatalog;
@@ -52,7 +53,7 @@ public sealed partial class LaunchParamsPane : UserControl
     }
 
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _textSaveTimer;
-    private LaunchParamsSettings? _dirtyParamsTarget;
+    private LaunchParameterTarget _parameterTarget;
     private bool _extraArgsDirty;
     private readonly List<(LaunchSetEntry Entry, string Value)> _pendingSetEdits = [];
 
@@ -73,7 +74,7 @@ public sealed partial class LaunchParamsPane : UserControl
             LauncherButtonMotion.AttachFade(ProfileShareText);
             LauncherButtonMotion.AttachFade(ProfileQuickText);
         }
-        Loaded += (_, _) => { GameSettingsSession.Changed += SessionChanged; Refresh(); };
+        Loaded += (_, _) => GameSettingsSession.Changed += SessionChanged;
         Unloaded += (_, _) =>
         {
             FlushPendingTextEdits();
@@ -198,8 +199,7 @@ public sealed partial class LaunchParamsPane : UserControl
         SetPaneBrush("PaneAccentPressedBrush", LauncherPalette.Mix(accentColor, isDark ? Colors.Black : Colors.White, 0.16));
         SetPaneBrush("PaneOnAccentBrush", BestOnColor(accentColor));
         SetPaneBrush("PaneOnAccentSoftBrush", accentColor);
-        SetPaneBrush("PaneSoftHoverBrush", LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.18 : 0.14));
-        SetPaneBrush("PaneSoftPressedBrush", LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.30 : 0.24));
+        ApplyCommandPalette(isDark, cardColor, lineColor, accentSoftColor);
         RefreshPortProfileThemeVisuals();
     }
 
@@ -219,9 +219,17 @@ public sealed partial class LaunchParamsPane : UserControl
         SetPaneBrush("PaneAccentPressedBrush", LauncherPalette.Mix(fillColor, surfaceColor, 0.22));
         SetPaneBrush("PaneOnAccentBrush", onAccentColor);
         SetPaneBrush("PaneOnAccentSoftBrush", onSoftColor);
-        SetPaneBrush("PaneSoftHoverBrush", LauncherPalette.Mix(softColor, fillColor, isDark ? 0.18 : 0.14));
-        SetPaneBrush("PaneSoftPressedBrush", LauncherPalette.Mix(softColor, fillColor, isDark ? 0.30 : 0.24));
+        ApplyCommandPalette(isDark, surfaceColor, ((SolidColorBrush)Resources["PaneLineBrush"]).Color, softColor);
         RefreshPortProfileThemeVisuals();
+    }
+
+    private void ApplyCommandPalette(bool isDark, Color surface, Color line, Color selected)
+    {
+        bool highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
+        SetPaneBrush("PaneCommandBrush", highContrast ? surface : LauncherControlFill.Rest(isDark));
+        SetPaneBrush("PaneCommandStrokeBrush", highContrast ? line : LauncherControlFill.Stroke(isDark));
+        SetPaneBrush("PaneSoftHoverBrush", highContrast ? selected : LauncherControlFill.Hover(isDark));
+        SetPaneBrush("PaneSoftPressedBrush", highContrast ? selected : LauncherControlFill.Pressed(isDark));
     }
 
     private void SetPaneBrush(string key, Color color)
@@ -245,11 +253,11 @@ public sealed partial class LaunchParamsPane : UserControl
         ProfileExtrasToggleButton.CornerRadius = navPill;
         ProfileExtrasCountBadge.CornerRadius = pill;
 
-        RepositoryOptionsCard.CornerRadius = card;
-        PictureCard.CornerRadius = card;
-        ExtraSetsCard.CornerRadius = card;
-        ExtraArgsCard.CornerRadius = card;
-        PreviewCard.CornerRadius = card;
+        RepositoryOptionsCard.CornerRadius = new CornerRadius(0);
+        PictureCard.CornerRadius = new CornerRadius(0);
+        ExtraSetsCard.CornerRadius = new CornerRadius(0);
+        ExtraArgsCard.CornerRadius = new CornerRadius(0);
+        PreviewCard.CornerRadius = new CornerRadius(0);
 
         ApplyPortProfileCornerRadius();
         LauncherCornerStyle.Sweep(PaneBody, _rounded);
@@ -277,13 +285,14 @@ public sealed partial class LaunchParamsPane : UserControl
 
     internal void Refresh()
     {
-        // The settings host localizes and loads every category. It calls Refresh
-        // again after making this category visible, with the current selection.
-        if (Visibility != Visibility.Visible) return;
+        // A collapsed parent can leave the last selected tab Visible. SettingsPane
+        // explicitly refreshes after activation, including when re-opening that tab.
+        if (Visibility != Visibility.Visible || IsPageActive?.Invoke() == false) return;
         FlushPendingTextEdits();
         UpdateRepositoryOptionsState();
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
+        _parameterTarget = LaunchParameterTarget.Selected(settings);
         var parameters = CurrentParams;
 
         PortLaunchProfile? matchedProfile = ResolveCurrentProfile();
@@ -329,9 +338,9 @@ public sealed partial class LaunchParamsPane : UserControl
     {
         if (_loading)
             return;
-        CurrentParams.OverrideGameSettings = OverrideGameSettingsToggle.IsOn;
-        ApplyPresetControlsEnabled(OverrideGameSettingsToggle.IsOn);
-        SaveParams();
+        bool enabled = OverrideGameSettingsToggle.IsOn;
+        ApplyPresetControlsEnabled(enabled);
+        SaveParams(p => p.OverrideGameSettings = enabled);
     }
 
     private static void SelectByValue(ComboBox selector, string value)
@@ -387,8 +396,14 @@ public sealed partial class LaunchParamsPane : UserControl
             };
             toggle.Click += (_, _) =>
             {
-                entry.Enabled = toggle.IsChecked == true;
-                SaveParams();
+                bool enabled = toggle.IsChecked == true;
+                EditParams(p =>
+                {
+                    var item = FindSet(p, entry.Name);
+                    if (item is null) return false;
+                    item.Enabled = enabled;
+                    return true;
+                });
             };
             value.TextChanged += (_, _) =>
             {
@@ -400,14 +415,12 @@ public sealed partial class LaunchParamsPane : UserControl
             {
                 if (_loading)
                     return;
-                QueueSetValueEdit(entry, value.Text);
                 FlushPendingTextEdits();
             };
             remove.Click += (_, _) =>
             {
                 FlushPendingTextEdits();
-                CurrentParams.ExtraSets.Remove(entry);
-                SaveParams();
+                if (!EditParams(p => FindSet(p, entry.Name) is { } item && p.ExtraSets.Remove(item))) return;
                 RebuildSets();
                 UpdateProfileExtrasBadge();
             };
@@ -437,10 +450,11 @@ public sealed partial class LaunchParamsPane : UserControl
     {
         if (_loading)
             return;
-        var settings = LauncherRuntime.Settings;
-        settings.SetRepoParamsOverride(settings.Ui.SelectedRepo, PerRepoToggle.IsOn);
-        LauncherRuntime.Save();
+        bool enabled = PerRepoToggle.IsOn;
+        FlushPendingTextEdits();
+        bool saved = LauncherSettingsChanges.SetOverride(_parameterTarget.Repo, enabled);
         Refresh();
+        if (!saved) ShowParameterSaveError();
     }
 
     private void UpdateAdvisoryHints()
@@ -484,8 +498,7 @@ public sealed partial class LaunchParamsPane : UserControl
             return;
         // 每个选项的 Tag 都是契约内的合法值，空值不再出现在列表里，所以无条件写入。
         if (ResSelector.SelectedItem is ComboBoxItem { Tag: string tag } && tag.Length > 0)
-            CurrentParams.Res = tag;
-        SaveParams();
+            SaveParams(p => p.Res = tag);
     }
 
     private void Dlss_Changed(object sender, SelectionChangedEventArgs args)
@@ -493,9 +506,8 @@ public sealed partial class LaunchParamsPane : UserControl
         if (_loading)
             return;
         if (DlssSelector.SelectedItem is ComboBoxItem { Tag: string tag })
-            CurrentParams.Dlss = tag;
+            SaveParams(p => p.Dlss = tag);
         UpdateAdvisoryHints();
-        SaveParams();
     }
 
     private void RayTracing_Changed(object sender, SelectionChangedEventArgs args)
@@ -503,8 +515,7 @@ public sealed partial class LaunchParamsPane : UserControl
         if (_loading)
             return;
         if (RayTracingSelector.SelectedItem is ComboBoxItem { Tag: string tag })
-            CurrentParams.RayTracing = tag;
-        SaveParams();
+            SaveParams(p => p.RayTracing = tag);
     }
 
     private void TextureQuality_Changed(object sender, SelectionChangedEventArgs args)
@@ -512,8 +523,7 @@ public sealed partial class LaunchParamsPane : UserControl
         if (_loading)
             return;
         if (TextureQualitySelector.SelectedItem is ComboBoxItem { Tag: string tag })
-            CurrentParams.TextureQuality = tag;
-        SaveParams();
+            SaveParams(p => p.TextureQuality = tag);
     }
 
     private void VSync_Changed(object sender, SelectionChangedEventArgs args)
@@ -521,8 +531,7 @@ public sealed partial class LaunchParamsPane : UserControl
         if (_loading)
             return;
         if (VSyncSelector.SelectedItem is ComboBoxItem { Tag: string tag })
-            CurrentParams.VSync = tag;
-        SaveParams();
+            SaveParams(p => p.VSync = tag);
     }
 
     private void Framegen_Changed(object sender, SelectionChangedEventArgs args)
@@ -530,9 +539,8 @@ public sealed partial class LaunchParamsPane : UserControl
         if (_loading)
             return;
         if (FramegenSelector.SelectedItem is ComboBoxItem { Tag: string tag })
-            CurrentParams.FgType = tag;
+            SaveParams(p => p.FgType = tag);
         UpdateAdvisoryHints();
-        SaveParams();
     }
 
     private void FramegenMultiplier_Changed(object sender, SelectionChangedEventArgs args)
@@ -540,33 +548,32 @@ public sealed partial class LaunchParamsPane : UserControl
         if (_loading)
             return;
         int multiplier = GetFramegenMultiplier();
-        var p = CurrentParams;
-        p.Framegen = multiplier;
-        p.FramegenReady = multiplier > 0;
+        SaveParams(p =>
+        {
+            p.Framegen = multiplier;
+            p.FramegenReady = multiplier > 0;
+        });
         UpdateAdvisoryHints();
-        SaveParams();
     }
 
     private void Fps_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
         if (_loading || double.IsNaN(args.NewValue))
             return;
-        CurrentParams.Fps = (int)Math.Clamp(args.NewValue, 0, 100000);
-        SaveParams();
+        int fps = (int)Math.Clamp(args.NewValue, 0, 100000);
+        SaveParams(p => p.Fps = fps);
     }
 
     private void SeriesS_Toggled(object sender, RoutedEventArgs args)
     {
         if (_loading)
             return;
-        CurrentParams.SeriesS = SeriesSToggle.IsOn;
-        SaveParams();
+        bool enabled = SeriesSToggle.IsOn;
+        SaveParams(p => p.SeriesS = enabled);
     }
 
     private void QueueSetValueEdit(LaunchSetEntry entry, string newValue)
     {
-        _dirtyParamsTarget ??= CurrentParams;
-        entry.Value = newValue;
         int idx = _pendingSetEdits.FindIndex(item => ReferenceEquals(item.Entry, entry));
         if (idx >= 0) _pendingSetEdits[idx] = (entry, newValue);
         else _pendingSetEdits.Add((entry, newValue));
@@ -583,7 +590,6 @@ public sealed partial class LaunchParamsPane : UserControl
     {
         if (_loading)
             return;
-        _dirtyParamsTarget ??= CurrentParams;
         _extraArgsDirty = true;
         RestartTextSaveTimer();
     }
@@ -603,32 +609,47 @@ public sealed partial class LaunchParamsPane : UserControl
         if (!hasSetEdits && !hasArgsEdit)
             return;
 
-        var target = _dirtyParamsTarget ?? CurrentParams;
-        _dirtyParamsTarget = null;
-        _extraArgsDirty = false;
-        foreach (var (entry, val) in _pendingSetEdits)
-            entry.Value = val;
+        var edits = _pendingSetEdits.ToArray();
         _pendingSetEdits.Clear();
-
-        if (hasArgsEdit)
+        _extraArgsDirty = false;
+        var lines = hasArgsEdit ? (ExtraArgsBox.Text ?? string.Empty)
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList() : null;
+        EditParams(p =>
         {
-            var lines = (ExtraArgsBox.Text ?? string.Empty)
-                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .ToList();
-            target.ExtraArgs = lines;
-            UpdateProfileExtrasBadge();
-        }
-
-        SaveParams();
+            foreach (var (entry, value) in edits)
+            {
+                var item = FindSet(p, entry.Name);
+                if (item is null) return false;
+                item.Value = value;
+            }
+            if (lines is not null) p.ExtraArgs = lines;
+            return true;
+        });
+        UpdateProfileExtrasBadge();
     }
 
-    private void SaveParams()
+    private static LaunchSetEntry? FindSet(LaunchParamsSettings p, string name) =>
+        p.ExtraSets.FirstOrDefault(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase));
+
+    private void SaveParams(Action<LaunchParamsSettings> edit) =>
+        EditParams(p => { edit(p); return true; });
+
+    private bool EditParams(Func<LaunchParamsSettings, bool> edit)
     {
-        LauncherRuntime.Settings.SyncParamsToLaunchProfile();
-        LauncherRuntime.Save();
+        if (!LauncherSettingsChanges.EditParameters(_parameterTarget, edit))
+        {
+            Refresh();
+            ShowParameterSaveError();
+            return false;
+        }
         UpdateProfileSummary();
         UpdatePreview();
+        return true;
     }
+
+    private void ShowParameterSaveError() =>
+        PreviewStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("portProfileSaveFailedFormat"), "settings.json");
 
     private void AddSet_Click(object sender, RoutedEventArgs args)
     {
@@ -652,18 +673,22 @@ public sealed partial class LaunchParamsPane : UserControl
             return;
         }
         string value = (NewSetValue.Text ?? string.Empty).Trim();
-        CurrentParams.ExtraSets.Add(new LaunchSetEntry
+        if (!EditParams(p =>
         {
-            Name = name,
-            Value = value.Length > 0 ? value : "1",
-            Enabled = true,
-        });
+            if (p.ExtraSets.Count >= 64 || FindSet(p, name) is not null) return false;
+            p.ExtraSets.Add(new LaunchSetEntry
+            {
+                Name = name,
+                Value = value.Length > 0 ? value : "1",
+                Enabled = true,
+            });
+            return true;
+        })) return;
         NewSetName.Text = string.Empty;
         NewSetValue.Text = string.Empty;
         PreviewStatus.Text = string.Empty;
         RebuildSets();
         UpdateProfileExtrasBadge();
-        SaveParams();
     }
 
     private bool _fetchingPreviewCatalog;
@@ -694,6 +719,7 @@ public sealed partial class LaunchParamsPane : UserControl
 
     internal void UpdatePreview()
     {
+        if (IsPageActive?.Invoke() == false) return;
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
         if (repo == LauncherLocalRepository.Id)
@@ -863,6 +889,7 @@ public sealed partial class LaunchParamsPane : UserControl
             LauncherDialogTheme.RoundedFromResources());
         if (repo == LauncherLocalRepository.Id)
         {
+            string executable = settings.Ui.CustomRepositoryExecutable;
             var editor = RepositoryOptionDialog.CreateLocalArgumentsEditor(_text, optionsTheme,
                 settings.Ui.CustomRepositoryArguments, out var arguments,
                 settings.Ui.CustomRepositoryPassLaunchParams, out var passLaunchParams);
@@ -870,10 +897,23 @@ public sealed partial class LaunchParamsPane : UserControl
                 primaryButtonText: _loc("customRepositoryUse"), closeButtonText: _loc("cancel"));
             if (await LauncherDialog.ShowSerializedAsync(dialog, "launch") == ContentDialogResult.Primary)
             {
-                settings.Ui.CustomRepositoryArguments = LauncherLocalRepository.ParseArguments(arguments.Text);
-                settings.Ui.CustomRepositoryPassLaunchParams = passLaunchParams.IsChecked == true;
-                LauncherRuntime.Save();
+                var values = LauncherLocalRepository.ParseArguments(arguments.Text);
+                bool pass = passLaunchParams.IsChecked == true;
+                bool saved = LauncherSettingsStore.TryCommit(draft =>
+                {
+                    if (string.IsNullOrWhiteSpace(executable) ||
+                        !string.Equals(draft.Ui.CustomRepositoryExecutable, executable, StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    draft.Ui.CustomRepositoryArguments = values;
+                    draft.Ui.CustomRepositoryPassLaunchParams = pass;
+                    return true;
+                }, (live, draft) =>
+                {
+                    live.Ui.CustomRepositoryArguments = draft.Ui.CustomRepositoryArguments;
+                    live.Ui.CustomRepositoryPassLaunchParams = draft.Ui.CustomRepositoryPassLaunchParams;
+                });
                 Refresh();
+                if (!saved) ShowParameterSaveError();
             }
             return;
         }

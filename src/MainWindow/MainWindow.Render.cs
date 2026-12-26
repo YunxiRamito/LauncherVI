@@ -13,7 +13,7 @@ namespace LauncherVI;
 /// 场景层折叠起来（从合成树里摘出去），恢复时再放回来。
 /// </para>
 /// <para>
-/// 只在最小化时停，切到后台/失焦不停 —— 那样画面会在用户点别处时莫名其妙冻住。
+/// 在最小化或明确收进托盘时停，切到后台/失焦不停 —— 那样画面会在用户点别处时莫名其妙冻住。
 /// 音频是独立的 MediaPlayer，不受这里影响：最小化时只剩音乐在放。
 /// </para>
 /// <para>
@@ -26,6 +26,7 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private bool _renderSuspendWired;
+    private bool _hiddenInTray;
     private bool _themeSurfaceSuspended;
 
     /// <summary>装好最小化暂停/恢复的钩子；重复调用无副作用。</summary>
@@ -75,6 +76,7 @@ public sealed partial class MainWindow
     {
         if (ReadMinimizedState() is not bool minimized)
             return;
+        if (minimized) FinishHorizonTransition();
         SyncHomeMotionWithWindow(minimized);
         SetThemeSurfaceSuspended(minimized, $"{reason}·最小化={minimized}");
     }
@@ -89,6 +91,8 @@ public sealed partial class MainWindow
     {
         if (_closed)
             return null;
+        if (_hiddenInTray)
+            return true;
         try
         {
             var window = AppWindow;

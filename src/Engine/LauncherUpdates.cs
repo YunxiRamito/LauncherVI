@@ -214,12 +214,9 @@ internal static class LauncherUpdates
     /// 检查已安装仓库的新版本：统一走本站仓库目录（api.ramirinko.top / R2），
     /// 不再直连上游 GitHub / Gitea Releases，避免拉到未适配测试版或国内直连超时。
     /// </summary>
-    internal static async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellation, Action<string>? log = null,
-        bool includeSourceBuilds = true)
+    internal static async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellation, Action<string>? log = null)
     {
-        var settings = LauncherSettingsStore.Current;
         var result = new UpdateCheckResult { CheckedAt = DateTime.UtcNow.ToString("o") };
-        _ = includeSourceBuilds;
 
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
         // An installed-only snapshot cannot tell us about new releases. Preserve the last successful check.
@@ -238,7 +235,7 @@ internal static class LauncherUpdates
                 installedByRepo[build.Repo] = list = [];
             list.Add(build);
         }
-        foreach (var (repo, entry) in settings.Installed.ToArray())
+        foreach (var (repo, entry) in LauncherSettingsStore.Current.Installed.ToArray())
         {
             if (entry.IsAdopted || entry.IsBuilt || string.IsNullOrWhiteSpace(entry.Version))
                 continue;
@@ -297,9 +294,25 @@ internal static class LauncherUpdates
             .OrderByDescending(update => ParseDate(update.PublishedAt))
             .ToList();
 
-        settings.Updates.LastCheckAt = result.CheckedAt;
-        settings.Updates.LastResult = result;
-        LauncherSettingsStore.Save(settings);
+        cancellation.ThrowIfCancellationRequested();
+        UpdateCheckResult? newer = null;
+        bool saved = LauncherSettingsStore.TryCommit(draft =>
+        {
+            if (draft.Updates.LastResult is { } previous && ParseDate(previous.CheckedAt) > ParseDate(result.CheckedAt))
+            {
+                newer = previous;
+                return false;
+            }
+            draft.Updates.LastCheckAt = result.CheckedAt;
+            draft.Updates.LastResult = result;
+            return true;
+        }, (live, draft) =>
+        {
+            live.Updates.LastCheckAt = draft.Updates.LastCheckAt;
+            live.Updates.LastResult = draft.Updates.LastResult;
+        });
+        if (newer is not null) return newer;
+        if (!saved) throw new IOException("已检查仓库更新，但未能保存检查结果，请重新加载设置后重试");
         log?.Invoke($"仓库更新检查完成：已比对 {result.CheckedCount} 个，可更新 {result.Updates.Count} 个，跳过 {result.SkippedCount} 个");
         return result;
     }
@@ -415,17 +428,17 @@ internal static class LauncherUpdates
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
         RepositoryCatalog repoCatalog = await downloader.FetchCatalogAsync(cancellation, allowOffline: false).ConfigureAwait(true);
         cancellation.ThrowIfCancellationRequested();
-        var settings = LauncherSettingsStore.Current;
-
+        InstalledPort? installedPort = null;
         var install = await LauncherRepositoryInstall.InstallAsync(
             repoCatalog,
-            settings,
+            LauncherSettingsStore.Current,
             downloader,
             repo,
             versionName: targetVersion,
             accessToken: LauncherAccountClient.CurrentAccessToken,
             progress: progress,
-            cancellation, trace, deferMods, acquireWriteLock).ConfigureAwait(true);
+            cancellation, trace, deferMods, acquireWriteLock,
+            commitSettings: record => installedPort = LauncherRepositoryRegistration.Commit(record)).ConfigureAwait(true);
 
         if (!install.Ok || install.Build is not { } build)
         {
@@ -434,15 +447,8 @@ internal static class LauncherUpdates
             return new DeployOutcome { Error = message, Skipped = install.Failure == RepositoryInstallFailure.MirrorQuota };
         }
 
-        // InstallAsync has already committed the build and contract. Complete the
-        // settings registration even if cancellation arrived during that commit.
-        var installedPort = LauncherRuntime.RegisterInstalledPort(settings, build.Repo, build,
-            LauncherRuntime.AdapterFor(build.Repo));
-        settings.ForgetShaderCompiled(build.Repo);
-        if (!LauncherSettingsStore.Save(settings))
-            return new DeployOutcome { Error = "端口已安装，但无法保存启动器设置" };
-
         cancellation.ThrowIfCancellationRequested();
+        var settings = LauncherSettingsStore.Current;
         if (settings.Precompile.ClearOnVersionChange && settings.SeenVersions.TryGetValue(build.Repo, out var seen) &&
             seen.Length > 0 && !string.Equals(seen, build.Version, StringComparison.Ordinal))
         {

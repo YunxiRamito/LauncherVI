@@ -106,6 +106,27 @@ internal sealed class LauncherFocusFrost
             entry.Button.ClearValue(Control.BorderBrushProperty);
     }
 
+    private static readonly ConditionalWeakTable<Grid, ContentPresenter> ContentHosts = new();
+
+    // Layout changes must inset only the label. The hover presenter and
+    // selected/keyboard layer always occupy the same button bounds.
+    internal static void SetContentPadding(Button button, Thickness padding, HorizontalAlignment? alignment = null)
+    {
+        // Inactive sections are collapsed and their visual Parent is not
+        // guaranteed to exist during a layout pass. Use the wrapper identity.
+        if (button.Content is Grid wrapper && ContentHosts.TryGetValue(wrapper, out var host))
+        {
+            button.Padding = new Thickness(0);
+            host.Padding = padding;
+            if (alignment.HasValue) host.HorizontalContentAlignment = alignment.Value;
+        }
+        else
+        {
+            button.Padding = padding;
+            if (alignment.HasValue) button.HorizontalContentAlignment = alignment.Value;
+        }
+    }
+
     internal void Attach(Button button, bool isPrimaryAccent = false)
     {
         if (_lookup.TryGetValue(button, out _))
@@ -160,6 +181,7 @@ internal sealed class LauncherFocusFrost
         };
         wrapper.Children.Add(frostLayer);
         wrapper.Children.Add(contentHost);
+        ContentHosts.Add(wrapper, contentHost);
 
         button.Padding = new Thickness(0);
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;

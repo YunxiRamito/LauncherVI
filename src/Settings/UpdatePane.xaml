@@ -6,6 +6,8 @@
     <UserControl.Resources>
         <SolidColorBrush x:Key="PaneCardBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneSurfaceBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneCommandBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneCommandStrokeBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneTextBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneMutedBrush" Color="Transparent" />
@@ -20,11 +22,11 @@
         <SolidColorBrush x:Key="PaneSoftPressedBrush" Color="Transparent" />
 
         <Style x:Key="PaneCardStyle" TargetType="Border">
-            <Setter Property="Padding" Value="18,15" />
-            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="2,12,4,16" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
             <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
-            <Setter Property="Background" Value="{StaticResource PaneCardBrush}" />
-            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="0" />
         </Style>
         <Style x:Key="PaneLabelStyle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="14" />
@@ -40,7 +42,7 @@
         <Style x:Key="PanePrimaryButtonStyle" TargetType="Button">
             <Setter Property="MinHeight" Value="36" />
             <Setter Property="Padding" Value="14,6" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="10" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Background" Value="{StaticResource PaneAccentFillBrush}" />
             <Setter Property="Foreground" Value="{StaticResource PaneOnAccentBrush}" />
@@ -99,11 +101,11 @@
         <Style x:Key="PaneSecondaryButtonStyle" TargetType="Button">
             <Setter Property="MinHeight" Value="36" />
             <Setter Property="Padding" Value="14,6" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="10" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
-            <Setter Property="Background" Value="{StaticResource PaneAccentSoftBrush}" />
-            <Setter Property="Foreground" Value="{StaticResource PaneOnAccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource PaneCommandStrokeBrush}" />
+            <Setter Property="Background" Value="{StaticResource PaneCommandBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PaneTextBrush}" />
             <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource PaneAccentBrush}" />

@@ -44,9 +44,10 @@ internal static class LauncherRepositoryContractCache
 
     /// <summary>
     /// 在同一把锁内先原子保存本次下载对应的契约，再登记构建。这样并行目录刷新不能在
-    /// 两次写入之间把新快照当成孤儿删除。若登记失败，未登记的快照不会出现在离线目录。
+    /// 两次写入之间把新快照当成孤儿删除。若登记失败，还原同名版本原来的启动契约。
     /// </summary>
-    internal static InstalledBuild RecordInstalled(RepositoryVersion version, InstalledBuild build)
+    internal static InstalledBuild RecordInstalled(RepositoryVersion version, InstalledBuild build,
+        bool alreadyRegistered = false, Action? publish = null)
     {
         if (version.Retired || !version.IsLauncherCompatible || version.ContractSource is not { } source
             || string.IsNullOrWhiteSpace(build.Version) || !Same(build.Version, version.Name)
@@ -56,10 +57,30 @@ internal static class LauncherRepositoryContractCache
 
         lock (Gate)
         {
+            // Only the final ownership check and rename run here. A catalog refresh must
+            // never see the new executable paired with the previous build's contract.
+            publish?.Invoke();
             var entries = Load(forUpdate: true);
-            if (Upsert(entries, build.Repo, version, onlyMissing: false))
-                Save(entries);
-            return LauncherInstalledBuilds.Record(build);
+            if (!Upsert(entries, build.Repo, version, onlyMissing: false))
+                return alreadyRegistered ? build : LauncherInstalledBuilds.Record(build);
+
+            string? previous = File.Exists(StoreFile) ? File.ReadAllText(StoreFile) : null;
+            Save(entries);
+            if (alreadyRegistered) return build;
+            try { return LauncherInstalledBuilds.Record(build); }
+            catch (Exception registration)
+            {
+                try
+                {
+                    if (previous is null) File.Delete(StoreFile);
+                    else LauncherPaths.WriteAllTextAtomic(StoreFile, previous);
+                }
+                catch (Exception restore)
+                {
+                    throw new AggregateException("构建登记失败，启动契约也未能还原", registration, restore);
+                }
+                throw;
+            }
         }
     }
 

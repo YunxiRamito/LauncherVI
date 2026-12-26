@@ -34,13 +34,12 @@ public sealed partial class MainWindow
         if (_closed || _errorDialogOpen || Root.XamlRoot is not { } xamlRoot)
             return;
 
-        var theme = LauncherDialogTheme.FromPalette(_palette,
+        var theme = LauncherDialogTheme.FromPalette(GetShellPalette(),
             _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
         AiErrorContext? askAiContext = null;
         var errorContentStack = new StackPanel { Spacing = 12 };
         errorContentStack.Children.Add(LauncherDialog.Scroll(LauncherDialog.Text(detail, theme, monospace: true)));
-        var askAiButton = new AskAiShimmerButton { HorizontalAlignment = HorizontalAlignment.Left };
-        askAiButton.ApplyCornerStyle(theme.Rounded);
+        var askAiButton = AskAiButton.ForDialog(_text, theme, _reduceMotion);
         errorContentStack.Children.Add(askAiButton);
 
         var dialog = LauncherDialog.Create(xamlRoot, theme, title,
@@ -125,7 +124,7 @@ public sealed partial class MainWindow
         if (_closed || _errorDialogOpen || Root.XamlRoot is not { } xamlRoot)
             return;
 
-        var theme = LauncherDialogTheme.FromPalette(_palette,
+        var theme = LauncherDialogTheme.FromPalette(GetShellPalette(),
             _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
         string body =
             _text.Get("gameCrashBody") + "\n" +
@@ -149,7 +148,7 @@ public sealed partial class MainWindow
             {
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
-                Foreground = new SolidColorBrush(_palette.AccentStrong),
+                Foreground = new SolidColorBrush(theme.Accent),
                 Visibility = Visibility.Collapsed,
             };
             var fixButton = new Button
@@ -158,8 +157,8 @@ public sealed partial class MainWindow
                 MinHeight = 32,
                 Padding = new Thickness(12, 5, 12, 6),
                 CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
-                Background = new SolidColorBrush(_palette.AccentStrong),
-                Foreground = new SolidColorBrush(_palette.AccentText),
+                Background = new SolidColorBrush(theme.ControlAccent),
+                Foreground = new SolidColorBrush(theme.OnAccent),
                 BorderThickness = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Left,
             };
@@ -189,8 +188,8 @@ public sealed partial class MainWindow
             fixBox.Children.Add(fixStatus);
             stack.Children.Add(new Border
             {
-                Background = new SolidColorBrush(_palette.AccentSoft),
-                BorderBrush = new SolidColorBrush(_palette.AccentStrong),
+                Background = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, .16)),
+                BorderBrush = new SolidColorBrush(theme.Accent),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
                 Padding = new Thickness(12, 10, 12, 10),
@@ -214,7 +213,7 @@ public sealed partial class MainWindow
             {
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
-                Foreground = new SolidColorBrush(_palette.AccentStrong),
+                Foreground = new SolidColorBrush(theme.Accent),
                 Visibility = Visibility.Collapsed,
             };
             var fixButton = new Button
@@ -223,8 +222,8 @@ public sealed partial class MainWindow
                 MinHeight = 32,
                 Padding = new Thickness(12, 5, 12, 6),
                 CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
-                Background = new SolidColorBrush(_palette.AccentStrong),
-                Foreground = new SolidColorBrush(_palette.AccentText),
+                Background = new SolidColorBrush(theme.ControlAccent),
+                Foreground = new SolidColorBrush(theme.OnAccent),
                 BorderThickness = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Left,
             };
@@ -249,8 +248,8 @@ public sealed partial class MainWindow
             fixBox.Children.Add(fixStatus);
             stack.Children.Add(new Border
             {
-                Background = new SolidColorBrush(_palette.AccentSoft),
-                BorderBrush = new SolidColorBrush(_palette.AccentStrong),
+                Background = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, .16)),
+                BorderBrush = new SolidColorBrush(theme.Accent),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
                 Padding = new Thickness(12, 10, 12, 10),
@@ -291,9 +290,6 @@ public sealed partial class MainWindow
                 MinHeight = 30,
                 Padding = new Thickness(12, 4, 12, 5),
                 CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
-                Background = new SolidColorBrush(_palette.Surface),
-                Foreground = new SolidColorBrush(_palette.Text),
-                BorderBrush = new SolidColorBrush(_palette.Line),
                 BorderThickness = new Thickness(1),
                 HorizontalAlignment = HorizontalAlignment.Left,
             };
@@ -305,8 +301,8 @@ public sealed partial class MainWindow
             };
             crashOuterStack.Children.Add(new Border
             {
-                Background = new SolidColorBrush(_palette.AccentSoft),
-                BorderBrush = new SolidColorBrush(_palette.AccentStrong),
+                Background = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, .16)),
+                BorderBrush = new SolidColorBrush(theme.Accent),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
                 Padding = new Thickness(12, 10, 12, 10),
@@ -320,8 +316,7 @@ public sealed partial class MainWindow
             Spacing = 8,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var crashAskAiButton = new AskAiShimmerButton { HorizontalAlignment = HorizontalAlignment.Left };
-        crashAskAiButton.ApplyCornerStyle(theme.Rounded);
+        var crashAskAiButton = AskAiButton.ForDialog(_text, theme, _reduceMotion);
         actionRow.Children.Add(crashAskAiButton);
 
         var openLogDirButton = new Button
@@ -330,9 +325,6 @@ public sealed partial class MainWindow
             MinHeight = 32,
             Padding = new Thickness(12, 5, 12, 5),
             CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
-            Background = new SolidColorBrush(theme.Surface),
-            Foreground = new SolidColorBrush(theme.Text),
-            BorderBrush = new SolidColorBrush(theme.Line),
             BorderThickness = new Thickness(1),
             FontSize = 12,
         };
@@ -351,9 +343,6 @@ public sealed partial class MainWindow
                 MinHeight = 32,
                 Padding = new Thickness(12, 5, 12, 5),
                 CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
-                Background = new SolidColorBrush(theme.Surface),
-                Foreground = new SolidColorBrush(theme.Text),
-                BorderBrush = new SolidColorBrush(theme.Line),
                 BorderThickness = new Thickness(1),
                 FontSize = 12,
                 HorizontalAlignment = HorizontalAlignment.Left,
@@ -473,7 +462,7 @@ public sealed partial class MainWindow
             if (!_closed && crashAskAiContext is not null)
                 _ = AiChatDrawer.OpenWithErrorContextAsync(crashAskAiContext, LaunchButton, _reduceMotion);
             else if (!_closed && openRepoSettingsAfterClose)
-                OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory, LaunchButton, "repository");
+                OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory, LaunchButton, "repositorySection");
             else if (!_closed && LaunchButton.XamlRoot is not null)
                 LaunchButton.Focus(FocusState.Keyboard);
         }

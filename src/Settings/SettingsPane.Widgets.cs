@@ -103,7 +103,10 @@ public sealed partial class SettingsPane
         var widgets = _pluginHost?.AllWidgets().Where(item => !item.Plugin.IsDanmakuWidget).ToList() ?? [];
         PluginWidgetsEmptyText.Visibility = widgets.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (widgets.Count == 0)
+        {
+            InvalidateSettingIndex();
             return;
+        }
 
         string language = _launcherText?.Language ?? string.Empty;
         var textBrush = (Brush)Resources["TextBrush"];
@@ -175,6 +178,7 @@ public sealed partial class SettingsPane
             LauncherCornerStyle.Sweep(rowCard);
             PluginWidgetsList.Children.Add(rowCard);
         }
+        InvalidateSettingIndex();
     }
 
     private Control[] WidgetsFocusStops()

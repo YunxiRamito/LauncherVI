@@ -51,10 +51,15 @@ internal sealed class LauncherTitleUpdates
     private readonly TextBlock _availableHeader = new() { FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
     private readonly StackPanel _availableList = new() { Spacing = 4 };
     private readonly Dictionary<string, ActivityRow> _rows = new(StringComparer.Ordinal);
-    private readonly Brush _progressBrush;
-    private readonly Brush _cardBorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(40, 128, 128, 128));
-    private readonly Brush _cardBgBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(16, 128, 128, 128));
-    private readonly Brush _errorBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 220, 68, 55));
+    private readonly SolidColorBrush _progressBrush = new();
+    private readonly SolidColorBrush _cardBorderBrush = new();
+    private readonly SolidColorBrush _cardBgBrush = new();
+    private readonly SolidColorBrush _mutedBrush = new();
+    private readonly SolidColorBrush _errorBrush = new();
+    private readonly SolidColorBrush _glowBrush = new();
+    private readonly SolidColorBrush _glowEdgeBrush = new();
+    private LauncherDialogTheme _theme;
+    private bool _highContrast;
     private readonly ScaleTransform _activityScale = new() { ScaleX = 1, ScaleY = 1 };
     private readonly bool _reduceMotion;
     private Storyboard? _pulseStoryboard;
@@ -68,7 +73,11 @@ internal sealed class LauncherTitleUpdates
     private int _failedTaskCount;
     private bool _hasActiveDownload;
     private bool _hasActiveUpdate;
-    private LauncherText? _lastText;
+    private string _summary = string.Empty;
+    private string _compactSummary = string.Empty;
+    private readonly double _activityPadding;
+    private const double ActivityIconWidth = 13;
+    private const double ActivitySpacing = 5;
 
     internal Button[] Buttons { get; }
     internal bool IsActivityFlyoutOpen => _activityFlyout.IsOpen;
@@ -78,7 +87,6 @@ internal sealed class LauncherTitleUpdates
 
     internal LauncherTitleUpdates(StackPanel host, Style style, Brush progressBrush, bool reduceMotion)
     {
-        _progressBrush = progressBrush;
         _reduceMotion = reduceMotion;
         if (!reduceMotion)
             host.ChildrenTransitions = new TransitionCollection { new RepositionThemeTransition() };
@@ -114,22 +122,24 @@ internal sealed class LauncherTitleUpdates
 
         _activityLabel = new TextBlock
         {
-            FontSize = 10,
+            FontSize = 11,
             FontWeight = Microsoft.UI.Text.FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        var downloadIcon = Icon("\uE896", ActivityIconWidth);
+        downloadIcon.Width = ActivityIconWidth;
         var row = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 5,
-            Children = { Icon("\uE895", 10), _activityLabel },
+            Spacing = ActivitySpacing,
+            Children = { downloadIcon, _activityLabel },
         };
         _activityGlowBorder = new Border
         {
             CornerRadius = new CornerRadius(5),
             BorderThickness = new Thickness(1.5),
-            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 110, 198, 255)),
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(56, 110, 198, 255)),
+            BorderBrush = _glowEdgeBrush,
+            Background = _glowBrush,
             Margin = new Thickness(-4, -3, -4, -3),
             Opacity = 0,
             IsHitTestVisible = false,
@@ -146,6 +156,8 @@ internal sealed class LauncherTitleUpdates
         };
         AutomationProperties.SetAutomationId(_activityButton, "UpdateActivityChip");
         host.Children.Add(_activityButton);
+        // FocusFrost later moves this padding into an inner presenter.
+        _activityPadding = _activityButton.Padding.Left + _activityButton.Padding.Right;
         if (!reduceMotion) LauncherButtonMotion.AttachFade(_activityButton);
 
         var activeHeaderGrid = new Grid { ColumnSpacing = 8 };
@@ -192,7 +204,7 @@ internal sealed class LauncherTitleUpdates
             var tip = new TextBlock
             {
                 FontSize = 11,
-                Opacity = 0.7,
+                Foreground = _mutedBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis,
             };
             var textStack = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center, Children = { label, tip } };
@@ -203,7 +215,7 @@ internal sealed class LauncherTitleUpdates
             var icon = Icon(glyph, 14);
             icon.VerticalAlignment = VerticalAlignment.Center;
             var chevron = Icon("\uE76C", 10);
-            chevron.Opacity = 0.6;
+            chevron.Foreground = _mutedBrush;
             chevron.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(textStack, 1);
             Grid.SetColumn(chevron, 2);
@@ -234,10 +246,48 @@ internal sealed class LauncherTitleUpdates
         }
     }
 
+    internal void ApplyAppearance(LauncherPalette palette, bool highContrast, bool rounded)
+    {
+        var theme = LauncherDialogTheme.FromPalette(palette, rounded);
+        if (_theme == theme && _highContrast == highContrast) return;
+        _theme = theme;
+        _highContrast = highContrast;
+
+        // The title chip uses the badge ink. The flyout needs contrast against its own surface.
+        _cardBgBrush.Color = highContrast ? theme.Surface : LauncherControlFill.Rest(theme.IsDark);
+        _cardBorderBrush.Color = highContrast ? theme.Line : LauncherControlFill.Stroke(theme.IsDark);
+        _mutedBrush.Color = theme.Muted;
+        _progressBrush.Color = theme.Accent;
+        _glowEdgeBrush.Color = theme.Accent;
+        _glowBrush.Color = LauncherPalette.WithAlpha(theme.Accent, 56);
+        var critical = Application.Current.Resources.TryGetValue("SystemFillColorCriticalBrush", out var value)
+            && value is SolidColorBrush brush ? brush.Color : palette.NewBadge;
+        _errorBrush.Color = highContrast ? theme.Text : LauncherPalette.ReadableAccent(critical, theme.Surface, theme.Text);
+
+        // This flyout has a separate resource scope and reuses the same rows across theme changes.
+        if (highContrast)
+        {
+            _pulseStoryboard?.Stop();
+            _activityFlyout.ClearValue(Flyout.FlyoutPresenterStyleProperty);
+            if (_activityFlyout.Content is FrameworkElement content)
+            {
+                content.Resources.Clear();
+                content.RequestedTheme = ElementTheme.Default;
+            }
+        }
+        else
+        {
+            LauncherDialog.ApplyFlyoutPalette(_activityFlyout, theme);
+        }
+        LauncherCornerStyle.Sweep(_activeSection, rounded);
+        LauncherCornerStyle.Sweep(_availableSection, rounded);
+        LauncherCornerStyle.Apply(_activityGlowBorder, Border.CornerRadiusProperty, new CornerRadius(5), rounded);
+        LauncherCornerStyle.Apply(_activityButton, Control.CornerRadiusProperty, new CornerRadius(4), rounded);
+    }
+
     internal void Refresh(LauncherText text, string? version, int repos, int mods,
         double? launcherProgress = null, bool launcherReady = false, int plugins = 0)
     {
-        _lastText = text;
         bool downloading = version != null && launcherProgress.HasValue && !launcherReady;
         int count = 0;
 
@@ -284,7 +334,6 @@ internal sealed class LauncherTitleUpdates
     internal void RefreshActivity(LauncherText text, IReadOnlyList<UpdateTaskSnapshot> tasks,
         int activeCount, double averagePercent, double totalSpeedBps)
     {
-        _lastText = text;
         _activeTaskCount = activeCount;
         _totalTaskCount = tasks.Count;
         _averagePercent = averagePercent;
@@ -348,7 +397,7 @@ internal sealed class LauncherTitleUpdates
 
         var icon = Icon(task.Kind == "repo" ? "\uE8B7" : "\uE7FC", 13);
         icon.VerticalAlignment = VerticalAlignment.Center;
-        icon.Opacity = 0.85;
+        icon.Foreground = _mutedBrush;
         header.Children.Add(icon);
 
         var title = new TextBlock
@@ -362,7 +411,7 @@ internal sealed class LauncherTitleUpdates
         {
             Text = task.Subtitle,
             FontSize = 10.5,
-            Opacity = 0.65,
+            Foreground = _mutedBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Visibility = string.IsNullOrWhiteSpace(task.Subtitle) ? Visibility.Collapsed : Visibility.Visible,
         };
@@ -418,7 +467,7 @@ internal sealed class LauncherTitleUpdates
         var detail = new TextBlock
         {
             FontSize = 10,
-            Opacity = 0.65,
+            Foreground = _mutedBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
 
@@ -426,6 +475,7 @@ internal sealed class LauncherTitleUpdates
         stack.Children.Add(bar);
         stack.Children.Add(detail);
         card.Child = stack;
+        LauncherCornerStyle.Sweep(card, _theme.Rounded);
         var row = new ActivityRow
         {
             Card = card,
@@ -499,7 +549,7 @@ internal sealed class LauncherTitleUpdates
             row.StatusButton.IsHitTestVisible = false;
             ToolTipService.SetToolTip(row.StatusButton, null);
             row.Status.Foreground = _progressBrush;
-            row.Status.Opacity = 0.9;
+            row.Status.Opacity = _highContrast ? 1 : 0.9;
             row.CancelButton.Visibility = Visibility.Visible;
             row.CancelButton.IsEnabled = !task.IsCancelling;
             row.Bar.Visibility = Visibility.Visible;
@@ -537,6 +587,7 @@ internal sealed class LauncherTitleUpdates
                 ToolTipService.SetToolTip(row.StatusButton, null);
             }
             row.Status.Foreground = task.IsError ? _errorBrush : _progressBrush;
+            row.Status.FontWeight = task.IsError ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
             row.Status.Opacity = 1;
             row.CancelButton.Visibility = Visibility.Collapsed;
             row.Bar.Visibility = Visibility.Collapsed;
@@ -554,6 +605,7 @@ internal sealed class LauncherTitleUpdates
 
         if (!showActive && !showAvailable)
         {
+            _summary = string.Empty;
             _activityButton.Visibility = Visibility.Collapsed;
             _activityProgressTrack.Visibility = Visibility.Collapsed;
             _activityProgressScale.ScaleX = 0;
@@ -591,15 +643,20 @@ internal sealed class LauncherTitleUpdates
             _activityProgressScale.ScaleX = 0;
         }
 
-        if (_activityLabel.Text != summary) _activityLabel.Text = summary;
-        AutomationProperties.SetName(_activityButton, summary);
-        ToolTipService.SetToolTip(_activityButton, text.Get("updatesActivityTooltip"));
+        if (_summary == summary) return;
+        _summary = summary;
+        _compactSummary = _activeTaskCount > 0
+            ? $"{(int)Math.Clamp(Math.Round(_averagePercent), 0, 100)}%"
+            : _pendingCount > 0 ? _pendingCount.ToString() : string.Empty;
+        string title = text.Get("updatesActivityTitleMixed");
+        AutomationProperties.SetName(_activityButton, $"{title} · {summary}");
+        ToolTipService.SetToolTip(_activityButton, $"{title}\n{summary}");
         Layout(_width);
     }
 
     internal void PulseAttention()
     {
-        if (_reduceMotion || _activityButton.Visibility != Visibility.Visible)
+        if (_reduceMotion || _highContrast || _activityButton.Visibility != Visibility.Visible)
             return;
         _pulseStoryboard?.Stop();
         var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
@@ -655,8 +712,21 @@ internal sealed class LauncherTitleUpdates
     internal void Layout(double width)
     {
         _width = width;
-        _activityLabel.Visibility = width < 140 ? Visibility.Collapsed : Visibility.Visible;
-        if (_lastText != null)
-            _activityButton.MaxWidth = Math.Max(48, width);
+        if (_activityButton.Visibility != Visibility.Visible) return;
+
+        // Shell reserves the icon even when the navigation consumes the rest of this column.
+        _activityButton.MaxWidth = Math.Max(_activityButton.MinWidth, width);
+        double labelBudget = width - _activityPadding - ActivityIconWidth - ActivitySpacing;
+        _activityLabel.Visibility = Visibility.Visible;
+        if (!Fits(_summary) && !Fits(_compactSummary))
+            _activityLabel.Visibility = Visibility.Collapsed;
+
+        bool Fits(string value)
+        {
+            if (value.Length == 0 || labelBudget <= 0) return false;
+            _activityLabel.Text = value;
+            _activityLabel.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            return Math.Ceiling(_activityLabel.DesiredSize.Width) <= labelBudget;
+        }
     }
 }

@@ -124,9 +124,8 @@ public sealed partial class MainWindow
                 LauncherRuntime.Settings.Updates, true, _text.Get("portUpdateChecking"), null);
             if (!automatic) PreferencesPane.ShowContentCheckStatus(_text.Get("contentChecking"));
 
-            bool includeSourceBuilds = !automatic || LauncherRuntime.Settings.Build.AutoUpdate;
             var workshop = automatic ? CheckWorkshopUpdatesAsync() : PreferencesPane.CheckModUpdatesAsync(action.Token);
-            var repositories = LauncherUpdates.CheckAsync(action.Token, LogPortUpdate, includeSourceBuilds);
+            var repositories = LauncherUpdates.CheckAsync(action.Token, LogPortUpdate);
             await Task.WhenAll(repositories, workshop).ConfigureAwait(true);
             var result = await repositories.ConfigureAwait(true);
             if (_closed || action.IsCancellationRequested)
@@ -134,10 +133,11 @@ public sealed partial class MainWindow
 
             if (!automatic) PreferencesPane.ShowContentCheckResult(result);
             UpdatePortUpdateChip(result);
-            RefreshPortUpdateNotice(result);
+            // Automatic checks only update the title and settings. Never show a toast
+            // for a version the background worker may already be installing.
+            if (!automatic) RefreshPortUpdateNotice(result);
 
-            // Silent update: redeploy immediately, in the background, without focus changes.
-            if (LauncherRuntime.Settings.Updates.AutoApply && result.Updates.Count > 0)
+            if (automatic && LauncherRuntime.Settings.Updates is { AutoCheck: true, AutoApply: true } && result.Updates.Count > 0)
                 await ApplyPortUpdatesCoreAsync(result.Updates.Select(update => update.Repo).ToList(), silent: true,
                     cancellation: action.Token, checkedResult: result).ConfigureAwait(true);
         }
@@ -195,7 +195,7 @@ public sealed partial class MainWindow
 
     private void PortUpdateApplyOne(string repo) => _ = ApplyPortUpdatesAsync([repo], silent: false);
 
-    /// <summary>Redeploy the given ports from their newest release, one at a time.</summary>
+    // Multiple manual batches may overlap a check or other batches.
     private int _portUpdateApplyCount;
     private bool _portUpdateChecking;
 
@@ -241,7 +241,7 @@ public sealed partial class MainWindow
     {
         cancellation.ThrowIfCancellationRequested();
         using var updateLease = LauncherRuntime.PortOperation.TryEnterUpdate();
-        if (updateLease is null || _clearingShaders || LauncherProcess.IsRunningNoPump(_gameProcess))
+        if (updateLease is null || _clearingShaders || _closed || _exitRequested || _updateHandoffInProgress || GameOrLaunchActive)
         {
             if (!silent && !_closed)
                 ShowLauncherNotice("ports.failure", _text.Get("portUpdateList"), _text.Get("shaderCleanupBusy"));
@@ -277,7 +277,12 @@ public sealed partial class MainWindow
             {
                 slot = await coordinator.AcquireSlotAsync(taskCts.Token).ConfigureAwait(true);
                 taskCts.Token.ThrowIfCancellationRequested();
-                if (_closed) return;
+                if (_closed || _exitRequested || _updateHandoffInProgress || GameOrLaunchActive
+                    || (silent && LauncherRuntime.Settings.Updates is not { AutoCheck: true, AutoApply: true }))
+                {
+                    taskHandle.Complete(false, _text.Get("consoleStateCancelled"));
+                    return;
+                }
 
                 job = LauncherRuntime.Jobs.Start("update", repo, repo);
                 taskHandle.ReportStatus(_text.Get("workshopDownloading"));
@@ -285,11 +290,12 @@ public sealed partial class MainWindow
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(taskCts.Token, job.Token);
                 outcome = await LauncherUpdates.ApplyAsync(
                     job, repo, targetVersion, linked.Token, download, deferMods: !silent,
-                    reportMigration: summary => ReportModTransfers(job, repo, [summary]),
+                    reportMigration: summary => ReportModTransfers(job, repo, [summary], silent),
                     progress: progress,
                     acquireWriteLock: () =>
                     {
                         taskHandle.ReportStatus(_text.Get("updatesInstalling"));
+                        // The download is still private. Cancellation is safe until publication.
                         return coordinator.AcquireRepoWriteLockAsync(repo, linked.Token);
                     }).ConfigureAwait(true);
 
@@ -352,12 +358,11 @@ public sealed partial class MainWindow
 
         await Task.WhenAll(tasks).ConfigureAwait(true);
 
-        if (_closed || cancellation.IsCancellationRequested)
+        if (_closed || _exitRequested || _updateHandoffInProgress || cancellation.IsCancellationRequested)
             return;
 
         // Re-check so the list reflects what actually changed.
-        bool includeSourceBuilds = !silent || LauncherRuntime.Settings.Build.AutoUpdate;
-        var result = await LauncherUpdates.CheckAsync(cancellation, LogPortUpdate, includeSourceBuilds)
+        var result = await LauncherUpdates.CheckAsync(cancellation, LogPortUpdate)
             .ConfigureAwait(true);
         if (_closed || cancellation.IsCancellationRequested) return;
         UpdatePortUpdateChip(result);
@@ -368,7 +373,7 @@ public sealed partial class MainWindow
             ShowLauncherNotice("ports.done", _text.Get("portUpdateDone"), result.FormatSummary(_text.Get));
     }
 
-    private void ReportModTransfers(LauncherJob job, string repo, IReadOnlyList<ModMigrationSummary> transfers)
+    private void ReportModTransfers(LauncherJob job, string repo, IReadOnlyList<ModMigrationSummary> transfers, bool silent = false)
     {
         int migrated = transfers.Sum(t => t.MigratedCount);
         int skipped = transfers.Sum(t => t.SkippedCount);
@@ -381,7 +386,7 @@ public sealed partial class MainWindow
         if (warnings) message += "\n" + _text.Get("modsTransferError");
         foreach (var warning in transfers.SelectMany(t => t.Warnings)) job.Log(warning, "warn");
         job.Log(message, warnings ? "warn" : "info");
-        if (!_closed)
+        if (!_closed && (!silent || warnings))
             ShowLauncherNotice("ports.mods-" + repo.Replace('.', '-'), _text.Get("modsTransferDone") + " · " + repo, message);
     }
 

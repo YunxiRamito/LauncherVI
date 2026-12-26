@@ -28,7 +28,15 @@ public sealed partial class LaunchParamsPane
     {
         if (_loading)
             return;
-        LauncherRuntime.Settings.Launch.AutoRetrySeriesS = SeriesSRetryToggle.IsOn;
-        LauncherRuntime.Save();
+        bool enabled = SeriesSRetryToggle.IsOn;
+        if (!LauncherSettingsStore.TryCommit(draft =>
+        {
+            draft.Launch.AutoRetrySeriesS = enabled;
+            return true;
+        }, (live, draft) => live.Launch.AutoRetrySeriesS = draft.Launch.AutoRetrySeriesS))
+        {
+            SyncSeriesSRetry();
+            ShowParameterSaveError();
+        }
     }
 }

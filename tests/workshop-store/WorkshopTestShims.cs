@@ -4,6 +4,7 @@ namespace LauncherVI.Engine
 {
     internal static class LauncherRuntime
     {
+        internal static LauncherPortOperation PortOperation { get; } = new();
         internal static class Settings
         {
             internal static class Updates

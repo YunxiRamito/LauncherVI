@@ -913,8 +913,9 @@ internal sealed class LauncherPluginHost
                 loaded.ModProvider = modProvider;
                 CrossCheckMods(manifest, modProvider);
             }
-            if (instance is ILaunchObserver launchObserver)
-                loaded.LaunchObserver = launchObserver;
+            if (instance is ILaunchObserver or IGameProcessObserver)
+                loaded.LaunchNotifications = new(instance, (callback, error) =>
+                    LauncherLog.Write("plugins", $"{manifest.Id}：{callback} 失败 —— {error.Message}"));
 
             var facade = new PluginHostFacade(manifest, _services, _settings, this, loaded.Identity, loaded);
             facade.RefreshRequested += (_, id) => WidgetRefreshRequested?.Invoke(this, id);
@@ -1704,6 +1705,12 @@ internal sealed class LauncherPluginHost
 
     // ---- launch observers -------------------------------------------------------
 
+    internal void NotifyProcess(GameProcessEvent change)
+    {
+        foreach (var plugin in _plugins.ToArray())
+            if (plugin.Enabled) plugin.LaunchNotifications?.Notify(change);
+    }
+
     internal void NotifyLaunching(LaunchSessionInfo session)
     {
         foreach (var plugin in _plugins.Where(candidate => candidate.Enabled && candidate.LaunchObserver is not null))
@@ -1825,8 +1832,8 @@ internal sealed class LoadedPlugin
     /// <summary>Set when the plugin loads mods into the game.</summary>
     internal IModProvider? ModProvider { get; set; }
 
-    /// <summary>Set when the plugin wants launch start / exit callbacks.</summary>
-    internal ILaunchObserver? LaunchObserver { get; set; }
+    internal PluginLaunchNotifications? LaunchNotifications { get; set; }
+    internal ILaunchObserver? LaunchObserver => LaunchNotifications?.Legacy;
 
     /// <summary>Set when the plugin handles v10 parameterized commands.</summary>
     internal ICommandProviderV10? CommandProviderV10 { get; set; }
@@ -1855,7 +1862,7 @@ internal sealed class LoadedPlugin
         SurfaceProvider = null;
         OverlayProvider = null;
         ModProvider = null;
-        LaunchObserver = null;
+        LaunchNotifications = null;
         CommandProviderV10 = null;
         Theme = null;
         CodeWidgets.Clear();

@@ -122,7 +122,60 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     /// <summary>目录刷新之后发现记住的版本已经不存在，选择被清掉了 —— 外壳要跟着重算按钮。</summary>
     internal event EventHandler? SelectionAdjusted;
-    internal event EventHandler? CatalogChanged;
+    internal event EventHandler? LaunchRequirementsChanged;
+    internal event Action<string, string>? RepositoryIconReady;
+    internal event Action? CatalogChanged;
+    internal event Action? BeforeShow;
+    internal event Action<Control, bool>? VersionRowChanged;
+    internal event Action? PreviewInvalidated;
+    internal string CatalogStatus => _text.Get(_fetching ? "repositoryApiLoading"
+        : _refreshFailure is not null ? "repositoryPickerRetry" : "repositoryPickerEmpty");
+
+    // Both entry points use the same catalog and installed snapshot. Do not load
+    // icons, hit the network or rescan the file system while browsing the shelf.
+    internal IEnumerable<RepositoryRecord> VisibleProjects() => _repositories
+        .Where(MatchesBrand)
+        .OrderByDescending(repo => repo.Versions.Any(version => IsDeployed(repo.Repo, version.Name)))
+        .ThenByDescending(LatestBuildDate)
+        .ThenBy(repo => repo.Repo, StringComparer.OrdinalIgnoreCase);
+
+    internal bool IsDeployed(string repo, string version) => _installedSnapshot?.Invoke(repo, version) == true;
+
+    internal IEnumerable<RepositoryVersion> VisibleBuilds(string repo)
+    {
+        var project = _repositories.FirstOrDefault(item => Same(item.Repo, repo));
+        if (project is null) return [];
+        return RepositoryBuildMatcher.FilterVersionsByVendors(project.Versions,
+                LauncherRepositoryFilterStore.SelectedBrands, version => IsDeployed(repo, version.Name))
+            .OrderBy(version => version, LauncherVersionOrder.NewestFirst)
+            .ThenByDescending(version => IsDeployed(repo, version.Name));
+    }
+
+    private bool CanSelect(string repo, RepositoryVersion version) => version.IsLauncherCompatible &&
+        (IsDeployed(repo, version.Name) ||
+            (!_cachedListing && !version.Retired && version.Builds.Any(build => build.Asset.IsUsable)));
+
+    internal bool SelectFromShelf(string repo, string? name)
+    {
+        if (_useManualPicker || _closing || !_repositories.Any(r => Same(repo, r.Repo) && MatchesBrand(r)))
+            return false;
+        var builds = VisibleBuilds(repo).Where(build => CanSelect(repo, build));
+        var choice = name is not null ? builds.FirstOrDefault(build => Same(build.Name, name))
+            : builds.FirstOrDefault(build => IsDeployed(repo, build.Name)) ?? builds.FirstOrDefault();
+        if (choice is null) return false;
+        ChooseBuild(repo, choice.Name, dismiss: false);
+        return true;
+    }
+
+    private void ChooseBuild(string repo, string version, bool dismiss)
+    {
+        SelectedRepo = repo;
+        SelectedVersion = version;
+        _explicitVersion = true;
+        if (dismiss) Dismiss();
+        RepositoryChosen?.Invoke(this, repo);
+    }
+
 
     internal string SelectedRepo { get; private set; } = string.Empty;
     internal string SelectedVersion { get; private set; } = string.Empty;
@@ -208,7 +261,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     }
 
     private CornerRadius SheetCorner => RoundedCorners ? new CornerRadius(11) : new CornerRadius(0);
-    private CornerRadius FieldCorner => RoundedCorners ? new CornerRadius(7) : new CornerRadius(0);
+    private CornerRadius FieldCorner => RoundedCorners ? new CornerRadius(6) : new CornerRadius(0);
     /// <summary>行容器的设计圆角；实际落值统一走 <see cref="LauncherCornerStyle"/>。</summary>
     private const double RowDesignCornerRadius = 8;
     private CornerRadius ChipCorner => RoundedCorners ? new CornerRadius(5) : new CornerRadius(0);
@@ -264,32 +317,13 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 ? Windows.UI.Color.FromArgb(0xFF, 0xE5, 0xB5, 0x5A)
                 : Windows.UI.Color.FromArgb(0xFF, 0x8A, 0x53, 0x00));
 
-        // Fluent 2 中性卡片底纹、选中抬升底纹、边框与分隔线：铺满整张卡片无内缩暗缝，焦点框用克制中性 1px 细边。
-        _cardBrush = highContrast
-            ? surface
-            : new SolidColorBrush(isDark
-                ? Windows.UI.Color.FromArgb(0x0D, 0xFF, 0xFF, 0xFF)
-                : Windows.UI.Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF));
-        _hoverCardBrush = highContrast
-            ? surface
-            : new SolidColorBrush(isDark
-                ? Windows.UI.Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF)
-                : Windows.UI.Color.FromArgb(0xDD, 0xFF, 0xFF, 0xFF));
-        _selectedCardBrush = highContrast
-            ? surface
-            : new SolidColorBrush(isDark
-                ? Windows.UI.Color.FromArgb(0x19, 0xFF, 0xFF, 0xFF)
-                : Windows.UI.Color.FromArgb(0xFA, 0xFF, 0xFF, 0xFF));
-        _cardBorderBrush = highContrast
-            ? line
-            : new SolidColorBrush(isDark
-                ? Windows.UI.Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)
-                : Windows.UI.Color.FromArgb(0x16, 0x00, 0x00, 0x00));
-        _selectedCardBorderBrush = highContrast
-            ? accent
-            : new SolidColorBrush(isDark
-                ? Windows.UI.Color.FromArgb(0x32, 0xFF, 0xFF, 0xFF)
-                : Windows.UI.Color.FromArgb(0x28, 0x00, 0x00, 0x00));
+        // A quiet list at rest. Only interaction and selection need a fill.
+        var clear = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        _cardBrush = highContrast ? surface : clear;
+        _hoverCardBrush = highContrast ? surface : TintOf(accent, isDark ? (byte)26 : (byte)20) ?? accentSoft;
+        _selectedCardBrush = highContrast ? surface : TintOf(accent, isDark ? (byte)44 : (byte)33) ?? accentSoft;
+        _cardBorderBrush = highContrast ? line : clear;
+        _selectedCardBorderBrush = highContrast ? accent : TintOf(accent, 96) ?? accentSoft;
         Brush dividerBrush = highContrast
             ? line
             : new SolidColorBrush(isDark
@@ -304,7 +338,10 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         Tint("PanelCardBorderBrush", _cardBorderBrush);
         Tint("PanelDividerBrush", dividerBrush);
         Tint("PanelFocusBrush", focusBrush);
-        Brush cardBorderBrush = _cardBorderBrush;
+        Tint("PanelControlBrush", highContrast ? surface : new SolidColorBrush(LauncherControlFill.Rest(isDark)));
+        Tint("PanelControlStrokeBrush", highContrast ? line : new SolidColorBrush(LauncherControlFill.Stroke(isDark)));
+        Tint("PanelControlHoverBrush", new SolidColorBrush(LauncherControlFill.Hover(isDark)));
+        Tint("PanelControlPressedBrush", new SolidColorBrush(LauncherControlFill.Pressed(isDark)));
 
         Windows.UI.Color elevatedColor = (surface as SolidColorBrush)?.Color ?? Microsoft.UI.Colors.Transparent;
         _elevatedColor = elevatedColor;
@@ -323,17 +360,29 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         // XAML 里的 {StaticResource} 只在加载时解析一次，所以默认画刷就地改色（Tint），
         // 这里再把手写过画刷的元素直接赋值一遍，暗色主题才不会剩下加载时的默认色。
         ApplySurfaceEffects();
-        Sheet.BorderBrush = cardBorderBrush;
-        SearchBox.Background = surface;
-        SearchBox.BorderBrush = cardBorderBrush;
+        Sheet.BorderBrush = line;
         SearchBox.Foreground = text;
-        SearchToggle.Background = surface;
-        SearchToggle.BorderBrush = cardBorderBrush;
-        BrandCombo.Background = surface;
-        BrandCombo.BorderBrush = cardBorderBrush;
         BrandCombo.Foreground = text;
-        RefreshButton.BorderBrush = cardBorderBrush;
 
+        // Keep native focus strokes, dropdown surfaces and transitions. Only the closed
+        // controls need lighter state fills. High contrast uses WinUI's own state brushes.
+        void State(Control control, string key, string brush)
+        {
+            if (!highContrast) control.Resources[key] = Resources[brush];
+            else if (control.Resources.ContainsKey(key)) control.Resources.Remove(key);
+        }
+        foreach (var button in new[] { SearchToggle, RefreshButton, CustomRepositoryButton })
+        {
+            State(button, "ButtonBackgroundPointerOver", "PanelControlHoverBrush");
+            State(button, "ButtonBackgroundPressed", "PanelControlPressedBrush");
+        }
+        State(BrandCombo, "ComboBoxBackgroundPointerOver", "PanelControlHoverBrush");
+        State(BrandCombo, "ComboBoxBackgroundPressed", "PanelControlPressedBrush");
+        State(SearchBox, "TextControlBackgroundPointerOver", "PanelControlHoverBrush");
+        State(SearchBox, "TextControlBackgroundFocused", "PanelControlPressedBrush");
+
+        // Hidden rows will be rebuilt by Show. Avoid a disk scan for a theme change.
+        if (Visibility != Visibility.Visible) return;
         // 状态色走系统语义刷，重建一次让绑定取到新画刷。
         string? previous = (List.SelectedItem as LauncherRepositoryPickerItem)?.Key;
         Rebuild();
@@ -347,11 +396,26 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         ApplySurfaceEffects();
     }
 
+    private Brush? _readingSurface;
+    internal void SetReadingSurface(Brush? surface)
+    {
+        _readingSurface = surface;
+        if (!_useManualPicker) ApplySurfaceEffects();
+    }
+
     private void ApplySurfaceEffects()
     {
         // Sheet 位于 <Viewbox>（ScaledViewport）内且随开合做缩放/位移动画；
         // 使用原地改色的半透明实色而非 in-app AcrylicBrush，彻底避免 DirectComposition
         // 合成层在关闭或模态弹窗切换时在底部按钮上残留暗色矩形块。
+        bool integrated = _readingSurface is not null && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
+        Sheet.BorderThickness = new Thickness(integrated ? 0 : 1);
+        if (integrated)
+        {
+            _overlayBlur?.Release();
+            Sheet.Background = _readingSurface;
+            return;
+        }
         byte alpha = !_highContrast && _motionEffects == AppearanceMotionEffects.Full
             ? (_isDark ? (byte)242 : (byte)246)
             : (byte)255;
@@ -374,8 +438,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         SearchBox.CornerRadius = FieldCorner;
         SearchToggle.CornerRadius = FieldCorner;
         BrandCombo.CornerRadius = FieldCorner;
-        RefreshButton.CornerRadius = CardCorner;
-        CustomRepositoryButton.CornerRadius = CardCorner;
+        RefreshButton.CornerRadius = FieldCorner;
+        CustomRepositoryButton.CornerRadius = FieldCorner;
         List.Resources["ListViewItemCornerRadius"] = CardCorner;
         List.Resources["ControlCornerRadius"] = CardCorner;
 
@@ -426,6 +490,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         _closing = false;
         if (!alreadyOpen)
             _generation++;
+        if (Visibility == Visibility.Collapsed) BeforeShow?.Invoke();
         Load(preferredRepo, SelectedVersion);
         FitSheetToWindow();
         if (!alreadyOpen)
@@ -579,9 +644,14 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (_fetching)
             return;
         _fetching = true;
+        if (!HasListing) CatalogChanged?.Invoke();
         SetRefreshBusy(true);
         if (!HasListing && _text is not null)
+        {
             EmptyText.Text = _text.Get("repositoryApiLoading");
+            SummaryText.Text = string.Empty;
+            ToolTipService.SetToolTip(SummaryText, null);
+        }
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
         try
         {
@@ -593,7 +663,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             _repositories.AddRange(catalog.Repositories);
             _previews = catalog.Previews;
             ReconcileUnreadRepositories();
-            CatalogChanged?.Invoke(this, EventArgs.Empty);
+            LaunchRequirementsChanged?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
                                           or OperationCanceledException or UnauthorizedAccessException)
@@ -614,7 +684,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                     if (_installedOnly)
                     {
                         LauncherRuntime.RepositoryCatalog = offline;
-                        CatalogChanged?.Invoke(this, EventArgs.Empty);
+                        LaunchRequirementsChanged?.Invoke(this, EventArgs.Empty);
                     }
                 }
             }
@@ -804,6 +874,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 ApplyLevelChrome();
             }
         }
+        PreviewInvalidated?.Invoke();
         var isInstalled = _installedSnapshot;
         RepositoryRecord? activeVersionRepo = null;
         if (_level == Level.Versions)
@@ -811,29 +882,16 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             activeVersionRepo = _repositories.FirstOrDefault(repo => Same(repo.Repo, _versionRepo));
             // 版本列表跟随右上角那个牌子：选了 NVIDIA 就只剩 NVIDIA 构建（通用构建仍算可选），
             // 已部署的版本永远保留。本机实测适配器只用在装机前的最后一道闸。
-            IReadOnlyList<RepositoryVersion> allVersions = activeVersionRepo?.Versions ?? [];
-            IReadOnlyList<RepositoryVersion> compatible = RepositoryBuildMatcher.FilterVersionsByVendors(
-                allVersions,
-                LauncherRepositoryFilterStore.SelectedBrands,
-                version => isInstalled(_versionRepo, version.Name));
-            _hiddenVersionCount = Math.Max(0, allVersions.Count - compatible.Count);
-            // 新的排最上面：先按目录里的自定义版本号，构建时间兜底（见 LauncherVersionOrder）。
-            // 已部署的只在同一天时优先，免得刚发布的新构建被旧版本压下去。
-            foreach (var version in compatible
-                         .OrderBy(version => version, LauncherVersionOrder.NewestFirst)
-                         .ThenByDescending(version =>
-                             isInstalled(_versionRepo, version.Name)))
+            foreach (var version in VisibleBuilds(_versionRepo))
                 nextItems.Add(CreateVersionItem(version, isInstalled(_versionRepo, version.Name)));
+            // Count only GPU filtering, before the separate keyword search below.
+            _hiddenVersionCount = Math.Max(0, (activeVersionRepo?.Versions.Count ?? 0) - nextItems.Count);
         }
         else
         {
             _hiddenVersionCount = 0;
             // 一级页按「已部署置顶 → 更多仓库」分区，同组内按最近构建时间排。
-            foreach (var repository in _repositories
-                         .Where(MatchesBrand)
-                         .OrderByDescending(repo => repo.Versions.Any(version => isInstalled(repo.Repo, version.Name)))
-                         .ThenByDescending(LatestBuildDate)
-                         .ThenBy(repo => repo.Repo, StringComparer.OrdinalIgnoreCase))
+            foreach (var repository in VisibleProjects())
                 nextItems.Add(CreateRepositoryItem(repository, isInstalled));
             // 预告不声称支持任何显卡，始终置于一级列表末尾，参与下方的文本搜索。
             foreach (var preview in _previews)
@@ -884,6 +942,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         UpdateFooter();
         // 切层已有合成线程位移和淡入，避免再逐帧改变虚拟列表的视口高度。
         ScheduleSheetHeightSync(animate: !switchingLevel && Visibility == Visibility.Visible && !_closing);
+        if (!switchingLevel) CatalogChanged?.Invoke();
     }
 
     private List<LauncherRepositoryPickerGroup> BuildRepositoryGroups(IReadOnlyList<LauncherRepositoryPickerItem> items)
@@ -1108,7 +1167,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         // 免得列表 3 行、合计写「档案 4 个」对不上。
         if (_repositories.Count == 0 && _previews.Count == 0)
         {
-            SummaryText.Text = _text.Get("repositoryApiEmpty");
+            SummaryText.Text = _fetching ? string.Empty : _text.Get("repositoryApiEmpty");
             return;
         }
 
@@ -1686,6 +1745,28 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private bool _iconPrefetching;
 
+    // The picker, the current selection and dashboard warm-up all use the same
+    // per-repository download file. Share only the in-flight work; LauncherIcons
+    // owns the cache, expiry and retry policy.
+    private static readonly Dictionary<string, Task<string>> IconLoads = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static async Task<string> EnsureIconAsync(string repo, string logo, CancellationToken token)
+    {
+        Task<string> load;
+        lock (IconLoads)
+        {
+            if (!IconLoads.TryGetValue(repo, out load!))
+                IconLoads[repo] = load = Task.Run(() => LauncherIcons.EnsureAsync(repo, logo, token), token);
+        }
+        try { return await load.ConfigureAwait(false); }
+        finally
+        {
+            lock (IconLoads)
+                if (IconLoads.TryGetValue(repo, out var current) && ReferenceEquals(current, load))
+                    IconLoads.Remove(repo);
+        }
+    }
+
     /// <summary>把当前仓库列表的图标补到本地缓存；拿不到就保持字形兜底，不抛给界面。</summary>
     private async Task PrefetchIconsAsync()
     {
@@ -1695,18 +1776,21 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         bool loaded = false;
         try
         {
-            foreach (var repository in _previews.Concat(_repositories).ToList())
+            foreach (var repository in _previews.Concat(_repositories).OrderByDescending(r => Same(r.Repo, SelectedRepo)).ToList())
             {
-                if (LauncherIcons.Resolve(repository.Repo, repository.Icon).Length > 0)
-                    continue;
+                string path = LauncherIcons.Resolve(repository.Repo, repository.Icon);
                 try
                 {
-                    if ((await LauncherIcons.EnsureAsync(repository.Repo, repository.Icon, CancellationToken.None)
-                            .ConfigureAwait(true)).Length > 0)
-                        loaded = true;
+                    if (path.Length == 0)
+                    {
+                        path = await EnsureIconAsync(repository.Repo, repository.Icon, CancellationToken.None);
+                        loaded |= path.Length > 0;
+                    }
+                    if (path.Length > 0 && Same(repository.Repo, SelectedRepo))
+                        RepositoryIconReady?.Invoke(repository.Repo, path);
                 }
                 catch (Exception error) when (error is IOException or HttpRequestException or InvalidDataException
-                                                  or TaskCanceledException or UnauthorizedAccessException)
+                                                  or OperationCanceledException or UnauthorizedAccessException)
                 {
                     LauncherLog.Write("repository", $"仓库图标下载失败（{repository.Repo}）：{error.Message}");
                 }
@@ -1782,6 +1866,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     // ---------------------------------------------------------------- 层级
 
+    private void PreviewScroll(object? sender, ScrollViewerViewChangingEventArgs args) => PreviewInvalidated?.Invoke();
+
     private void EnterVersions(string repo)
     {
         var target = _repositories.FirstOrDefault(item => Same(item.Repo, repo));
@@ -1814,6 +1900,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         // 仓库简介的搜索词不适用于版本列表，反之亦然。
         ResetSearchState();
         _level = level;
+        if (FindScroller(List) is { } scroller)
+        {
+            scroller.ViewChanging -= PreviewScroll;
+            scroller.ViewChanging += PreviewScroll;
+        }
         _expandedNotesKeys.Clear();
         ApplyLevelChrome();
         Rebuild(switchingLevel: true);
@@ -2246,11 +2337,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (_committed)
             return;
         _committed = true;
-        SelectedRepo = item.Repo;
-        SelectedVersion = item.Version;
-        _explicitVersion = true;
-        Dismiss();
-        RepositoryChosen?.Invoke(this, item.Repo);
+        ChooseBuild(item.Repo, item.Version, dismiss: true);
     }
 
     private void BackButton_Click(object sender, RoutedEventArgs args) => GoBack();
@@ -2361,11 +2448,14 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             : (Parent as FrameworkElement)?.ActualWidth is > 0 and double parentWidth
                 ? parentWidth
                 : XamlRoot?.Size.Width ?? 0;
-        double targetWidth = Math.Max(_anchorWidth > 0 ? _anchorWidth : MinPreferredSheetWidth, MinPreferredSheetWidth);
+        // On a narrow home dock the list needs more room than its trigger. Grow
+        // toward the center of the window, keeping the left edges aligned.
+        double targetWidth = Math.Max(_anchorWidth, MinPreferredSheetWidth);
+        double right = Math.Max(12, _anchorRightMargin - (targetWidth - _anchorWidth));
         if (width > 0)
-            targetWidth = Math.Min(targetWidth, Math.Max(220, width - _anchorRightMargin - 12));
+            targetWidth = Math.Min(targetWidth, Math.Max(0, width - right - 12));
         Sheet.Width = targetWidth;
-        Sheet.Margin = new Thickness(0, 4, _anchorRightMargin, bottomGap);
+        Sheet.Margin = new Thickness(0, 4, right, bottomGap);
 
         if (Visibility == Visibility.Visible && !_closing)
             ScheduleSheetHeightSync(animate: false);
@@ -2596,6 +2686,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private void List_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
+        bool version = !args.InRecycleQueue && args.Item is LauncherRepositoryPickerItem { IsVersionItem: true };
+        VersionRowChanged?.Invoke(args.ItemContainer, version);
         if (args.InRecycleQueue)
             return;
 

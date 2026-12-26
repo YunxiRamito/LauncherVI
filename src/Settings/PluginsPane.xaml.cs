@@ -21,6 +21,8 @@ namespace LauncherVI;
 public sealed partial class PluginsPane : UserControl
 {
     internal LauncherDialogTheme DialogTheme { get; set; }
+    internal event Action? BrowsePluginsRequested;
+    internal Button BrowsePluginsControl => BrowsePluginsButton;
     internal Button InstallButtonControl => InstallButton;
     internal Button OpenFolderButtonControl => OpenFolderButton;
     /// <summary>Raised when a plugin was enabled, disabled, installed or removed.</summary>
@@ -38,6 +40,7 @@ public sealed partial class PluginsPane : UserControl
     private LauncherPluginHost? _host;
     private bool _busy;
     private readonly List<Control> _focusStops = new();
+    private readonly Windows.UI.ViewManagement.AccessibilitySettings _accessibility = new();
     private bool _syncingPermissions;
 
     private Brush _cardBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
@@ -69,7 +72,9 @@ public sealed partial class PluginsPane : UserControl
         ToolTipService.SetToolTip(InstallButton, InstallLabel.Text);
         ToolTipService.SetToolTip(OpenFolderButton, OpenFolderLabel.Text);
         ArrangeCommands(PluginHeader.ActualWidth);
+        EmptyHeading.Text = _text("pluginsEmptyHeading");
         EmptyText.Text = _text("pluginsEmpty");
+        BrowsePluginsButton.Content = _text("pluginsBrowse");
         PermissionsHeading.Text = _text("pluginsPermissionsHeading");
         PermissionsHint.Text = _text("pluginsPermissionsHint");
         NonSandboxTitle.Text = _text("pluginsNotSandboxTitle");
@@ -85,7 +90,13 @@ public sealed partial class PluginsPane : UserControl
     }
 
     /// <summary>Real brushes from the settings shell; the XAML starts transparent.</summary>
-    internal void ApplyPalette(Brush card, Brush line, Brush text, Brush muted, Brush accent, Brush soft)
+    private void BrowsePlugins_Click(object sender, RoutedEventArgs args)
+    {
+        SoundRequested?.Invoke(this, "selected");
+        BrowsePluginsRequested?.Invoke();
+    }
+
+    internal void ApplyPalette(Brush card, Brush line, Brush text, Brush muted, Brush accent, Brush soft, Brush onSoft)
     {
         // 颜色没变就不重建列表：ApplyPalette 会随每次外壳重绘被调用（主题包、DPI、
         // 插件改画刷……），每次 Children.Clear() 重建会把正在输入的表单值、焦点和滚动位置一起丢掉。
@@ -94,7 +105,8 @@ public sealed partial class PluginsPane : UserControl
                        | SetPaletteColor("PluginTextBrush", text)
                        | SetPaletteColor("PluginMutedBrush", muted)
                        | SetPaletteColor("PluginAccentBrush", accent)
-                       | SetPaletteColor("PluginAccentSoftBrush", soft);
+                       | SetPaletteColor("PluginAccentSoftBrush", soft)
+                       | SetPaletteColor("PluginOnSoftBrush", onSoft);
 
         _cardBrush = card;
         _lineBrush = line;
@@ -102,6 +114,13 @@ public sealed partial class PluginsPane : UserControl
         _mutedBrush = muted;
         _accentBrush = accent;
         _softBrush = soft;
+
+        bool highContrast = _accessibility.HighContrast;
+        bool dark = LauncherControlFill.IsDark(card);
+        ((SolidColorBrush)Resources["PluginCommandBrush"]).Color = highContrast
+            ? ((SolidColorBrush)Resources["PluginCardBrush"]).Color : LauncherControlFill.Rest(dark);
+        ((SolidColorBrush)Resources["PluginCommandStrokeBrush"]).Color = highContrast
+            ? ((SolidColorBrush)Resources["PluginLineBrush"]).Color : LauncherControlFill.Stroke(dark);
 
         if (changed)
             Refresh();
@@ -175,7 +194,7 @@ public sealed partial class PluginsPane : UserControl
             if (_host is not null) AddUnloadedRollbackRows(_host);
             int count = PluginList.Children.Count;
             PluginCount.Text = count.ToString(CultureInfo.CurrentCulture);
-            EmptyText.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            EmptyLibrary.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
             PluginListFrame.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
             if (PluginList.Children.LastOrDefault() is Border last) last.BorderThickness = new Thickness(0);
         }
@@ -189,7 +208,7 @@ public sealed partial class PluginsPane : UserControl
 
     internal Control[] FocusStops()
     {
-        var controls = new List<Control> { InstallButton, OpenFolderButton };
+        var controls = new List<Control> { InstallButton, OpenFolderButton, BrowsePluginsButton };
         controls.AddRange(_focusStops);
         controls.Add(PolicyToggle);
         if (PolicyBody.Visibility == Visibility.Visible)
@@ -354,9 +373,7 @@ public sealed partial class PluginsPane : UserControl
             Content = _text("pluginsSettings"),
             MinHeight = 30, MinWidth = 0, Padding = new Thickness(10, 5, 10, 5),
             FontSize = 12, CornerRadius = new CornerRadius(6),
-            BorderThickness = new Thickness(0),
-            Background = _softBrush,
-            Foreground = _accentBrush,
+            Style = (Style)Resources["PluginCommandButtonStyle"],
             IsEnabled = !_busy,
         };
         AutomationProperties.SetAutomationId(button, $"PluginsMore_{plugin.Manifest.Id}");
@@ -467,9 +484,7 @@ public sealed partial class PluginsPane : UserControl
             MinHeight = 30,
             Padding = new Thickness(10, 4, 10, 4),
             FontSize = 12,
-            BorderThickness = new Thickness(0),
-            Background = _softBrush,
-            Foreground = _accentBrush,
+            Style = (Style)Resources["PluginCommandButtonStyle"],
         };
         AutomationProperties.SetName(button, label);
         AutomationProperties.SetAutomationId(button, automationId);

@@ -89,6 +89,36 @@ if (args is ["--nerr-native", ..])
     finally { Directory.Delete(removalRoot, recursive: true); }
 }
 
+if (args is ["--local-lmb"])
+{
+    try
+    {
+        string bin = Path.Combine(removalRoot, "0.7.0-hotfix2", "universal");
+        Directory.CreateDirectory(bin);
+        string title = Path.Combine(removalRoot, "游戏 test.exe");
+        File.WriteAllText(title, "");
+        string port = Path.Combine(bin, "larp.exe");
+        File.WriteAllText(port, "");
+        string[] Local(string exe, string[] input, string game) =>
+            LauncherLocalRepository.BuildEffectiveLaunch(exe, input, removalRoot, game).Arguments;
+        Check(Local(port, [], title).Length == 0, "no defaults on unidentified executable");
+        File.WriteAllText(Path.Combine(bin, "shader_tune_table.json"), "{}");
+        var generated = Local(port, [], title);
+        Check(generated.SequenceEqual(["run", title, "--execute"]), "standalone LMB receives run, one game path and --execute");
+        Check(Local(port, ["config"], title).SequenceEqual(["config"]), "explicit custom command survives");
+        Check(Local(port, ["run", "{gameExe}", "--execute"], title).SequenceEqual(["run", title, "--execute"]), "no duplicate run");
+        Check(Local(port, [], title + ".missing").Length == 0, "no automatic command for missing game");
+        Check(Local(Path.Combine(bin, "other.exe"), [], title).Length == 0, "other tools are unchanged");
+        var prepared = LauncherLarpLaunch.Prepare(new LaunchPlan { Exe = port, Workdir = bin, Args = [.. generated] },
+            null, title, removalDataDir);
+        Check(prepared.Args.SequenceEqual(["run", title, "--execute"]), "LMB final argv survives preparation");
+        Check(!LauncherLarpLaunch.IsPackage(port), "LMB fallback does not opt in to shader heap or recovery changes");
+        Console.WriteLine($"local LMB: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args.Length == 0 || args is ["--launcher-requirements"])
 {
     try
@@ -370,6 +400,17 @@ if (args is ["--download-404"])
     finally { Directory.Delete(removalRoot, recursive: true); }
 }
 
+if (args is ["--repository-deployment"])
+{
+    try
+    {
+        await RepositoryDeploymentChecks.RunAsync(Check);
+        Console.WriteLine($"Repository deployment: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args is ["--download-cache"])
 {
     try
@@ -408,6 +449,26 @@ if (args is ["--download-cache"])
         File.WriteAllBytes(Path.Combine(DownloadPackageCache.Location, package.Sha256 + ".bin"), new byte[content.Length]);
         Check(!(await Fetch("v3")).Reused && transfers == 2 && (await Fetch("v4")).Reused,
             "changed package fetched once, then reused");
+        using var late = new CancellationTokenSource();
+        var lateBody = "post-publish-cancellation"u8.ToArray();
+        using var lateClient = new HttpClient(new FixtureHttpHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(lateBody) })));
+        var lateCatalog = RepositoryCatalog.Parse($$"""
+            [{"repo":"test/late","versions":[{"name":"v1","builds":[
+              {"id":"default","executable":{"assetId":"late-asset","fileName":"late.exe",
+                "sizeBytes":{{lateBody.Length}},"sha256":"{{Convert.ToHexString(SHA256.HashData(lateBody))}}",
+                "entryPoint":"late.exe"} }
+            ]}]}]
+            """);
+        var lateSettings = new LauncherSettings();
+        var lateFile = Path.Combine(lateSettings.RepoDirFor("test/late", "v1", "default"), "late.exe");
+        var onPublish = new InlineProgress<(long, long)>(_ => { if (File.Exists(lateFile)) late.Cancel(); });
+        var lateResult = await LauncherRepositoryInstall.InstallAsync(lateCatalog, lateSettings,
+            new RepositoryDownloader(lateClient, "http://127.0.0.1:1"), "test/late", "v1", null, onPublish, late.Token);
+        Check(late.IsCancellationRequested && lateResult.Build != null && File.Exists(lateFile) &&
+            LauncherInstalledBuilds.IsVersionInstalled("test/late", "v1"),
+            $"cancellation after publishing a verified executable cannot skip build registration: {lateResult.Failure}");
+
         Console.WriteLine($"Download cache: {passed} passed, {failures} failed");
         return failures == 0 ? 0 : 1;
     }
@@ -1620,6 +1681,142 @@ File.WriteAllBytes(Path.Combine(nestedSizeChild, "b.bin"), new byte[25]);
 Check(LauncherRepositoryRemoval.SumNonOverlappingDirSizes([nestedSizeChild, nestedSizeParent, nestedSizeChild]) == 35,
     "non-overlapping dir size sums nested parent and child only once");
 
+Check(LauncherPaths.DirSize(nestedSizeParent, 0) == 0 && LauncherPaths.DirSize(nestedSizeParent, 1) == 10 &&
+      LauncherPaths.DirSize(nestedSizeParent, 2) == 35, "directory size counts the final file at the limit");
+
+// One activation shares disk measurements between rows and totals. A later one
+// must discover file changes, and leaving the page must cancel even a cache hit.
+using (var stopScan = new CancellationTokenSource())
+{
+    var usage = new LauncherRepositoryRemoval.DirectorySizeScan(stopScan.Token);
+    Check(usage.Sum([nestedSizeChild]) == 25 && usage.Sum([nestedSizeParent, nestedSizeChild]) == 35,
+        "per-version and repository measurements count overlapping directories once");
+    File.WriteAllBytes(Path.Combine(nestedSizeChild, "new.bin"), new byte[12]);
+    Check(usage.Sum([nestedSizeChild, nestedSizeChild + Path.DirectorySeparatorChar]) == 25 &&
+        usage.Sum([nestedSizeParent]) == 35, "repeated roots use this activation's measurements");
+    Check(new LauncherRepositoryRemoval.DirectorySizeScan(default).Sum([nestedSizeParent]) == 47,
+        "opening the page again includes recent file changes");
+    stopScan.Cancel();
+    bool cancelledScan = false, cancelledWalk = false;
+    try { usage.Sum([nestedSizeChild]); }
+    catch (OperationCanceledException) { cancelledScan = true; }
+    try { LauncherPaths.DirSize(nestedSizeParent, cancellation: stopScan.Token); }
+    catch (OperationCanceledException) { cancelledWalk = true; }
+    Check(cancelledScan && cancelledWalk, "cancellation stops both cached totals and new directory walks");
+}
+
+// Directory ownership must be rechecked on actual execution, even with progress reporting.
+{
+    string ports = Path.Combine(removalRoot, "guard-ports");
+    const string owner = "guard/A";
+    string top = Directory.CreateDirectory(Path.Combine(ports, LauncherPaths.RepoSegment(owner), "v1", "default")).FullName;
+    string child = Directory.CreateDirectory(Path.Combine(top, "nested")).FullName;
+    string sentinel = Path.Combine(child, "file.exe");
+    File.WriteAllText(sentinel, "nested data");
+    var buildA = new InstalledBuild { Repo = owner, Version = "v1", BuildId = "default",
+        Directory = top, FileName = "game.exe", SizeBytes = 1 };
+    File.WriteAllText(Path.Combine(top, buildA.FileName), "x");
+    LauncherInstalledBuilds.Record(buildA);
+    VersionRemovalPlan Preview(string folder, string[]? protect = null, bool delete = true) =>
+        LauncherRepositoryRemoval.PlanVersionRemoval(owner,
+            [new("v1", "v1", "", "", ["default"], [folder], [], true, true)], null, [], [],
+            false, delete, false, removalDataDir, removalGameDir, new RemovalProtection(ports, protect ?? []));
+    var confirmed = Preview(top).DiskPlan;
+    Check(confirmed.Folders.SequenceEqual([top]) && confirmed.BlockedReason is null,
+        "a registered build at its deployment location can be removed");
+    Check(Preview(child).DiskPlan.BlockedReason != null && Preview(top, [child]).DiskPlan.BlockedReason != null
+        && Preview(top, [ports]).DiskPlan.BlockedReason != null && Preview(top, [top]).DiskPlan.BlockedReason != null,
+        "reject unregistered paths and overlapping configured save or backup roots in either direction");
+    foreach (string path in new[] { "relative", LauncherPaths.SaveBackupDir,
+        Path.Combine(removalDataDir, "data", "7952987A"), Path.Combine(removalDataDir, "7952987A", "saves", "slot") })
+        Check(LauncherRepositoryRemoval.Plan(owner, [path], [], true, false, removalDataDir, removalGameDir)
+            is { Folders.Count: 0, Refused.Count: 1 }, "unsafe root excluded at planning: " + path);
+
+    if (OperatingSystem.IsWindows())
+    {
+        string alias = Path.Combine(removalRoot, "save-junction");
+        var junction = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,
+            "WindowsPowerShell", "v1.0", "powershell.exe"))
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            ArgumentList = { "-NoProfile", "-NonInteractive", "-Command",
+                "New-Item -ItemType Junction -Path $env:GUARD_LINK -Target $env:GUARD_TARGET -ErrorAction Stop | Out-Null" },
+            Environment = { ["GUARD_LINK"] = alias, ["GUARD_TARGET"] = child },
+        };
+        using var process = System.Diagnostics.Process.Start(junction)!;
+        await process.WaitForExitAsync();
+        Check(process.ExitCode == 0 && Preview(top, [alias]).DiskPlan.BlockedReason != null
+            && LauncherRepositoryRemoval.SafetyRefusal(alias, removalDataDir, removalGameDir).Length > 0,
+            "junctions are invalid deletion targets and protect the real location of aliased saves");
+        if (Directory.Exists(alias)) Directory.Delete(alias);
+    }
+
+    var buildB = new InstalledBuild { Repo = "guard/B", Version = "v2", BuildId = "default",
+        Directory = child, FileName = "file.exe" };
+    LauncherInstalledBuilds.Record(buildB);
+    Check(Preview(top).DiskPlan is { Folders.Count: 0, BlockedReason: not null }
+        && !LauncherRepositoryRemoval.Execute(confirmed).Ok
+        && !LauncherRepositoryRemoval.Execute(confirmed, _ => { }).Ok && File.Exists(sentinel),
+        "another repository registered after preview protects the entire subtree");
+    foreach (string conflict in new[] { top, ports })
+    {
+        buildB.Directory = conflict;
+        LauncherInstalledBuilds.Record(buildB);
+        Check(Preview(top).DiskPlan.BlockedReason != null && !LauncherRepositoryRemoval.Execute(confirmed).Ok
+            && File.Exists(sentinel), "another repository sharing or owning the parent prevents removal");
+    }
+    buildB.Directory = "relative";
+    LauncherInstalledBuilds.Record(buildB);
+    Check(Preview(top).DiskPlan.BlockedReason != null && !LauncherRepositoryRemoval.Execute(confirmed).Ok
+        && File.Exists(sentinel), "a relative registration blocks both new and previously confirmed disk deletions");
+    Check(LauncherRepositoryRemoval.Execute(Preview(top, delete: false).DiskPlan).Ok
+        && LauncherInstalledBuilds.CommitRemoval(() => LauncherInstalledBuilds.ForgetRepository(owner)) == 1
+        && LauncherInstalledBuilds.Load().Any(b => b.Repo == buildB.Repo && b.Directory == "relative")
+        && File.Exists(sentinel), "relative paths do not prevent unrelated unregister-only operations");
+    Check(LauncherInstalledBuilds.CommitRemoval(() => LauncherInstalledBuilds.ForgetRepository(buildB.Repo)) == 1
+        && LauncherInstalledBuilds.Load().All(b => b.Repo != buildB.Repo) && File.Exists(sentinel),
+        "a relative registration can itself be cleared without deleting files");
+    buildA.Source = "adopt";
+    LauncherInstalledBuilds.Record(buildA);
+    Check(Preview(top).DiskPlan.BlockedReason != null && !LauncherRepositoryRemoval.Execute(confirmed).Ok &&
+        LauncherRepositoryRemoval.Execute(Preview(top, delete: false).DiskPlan).Ok && File.Exists(sentinel),
+        "external adoption only permits unregistering, even at an expected deployment path");
+    buildA.Source = "";
+    LauncherInstalledBuilds.Record(buildA);
+    var prior = File.ReadAllText(LauncherInstalledBuilds.StoreFile).Replace("\"repo\":", "\"futureFlag\":true, \"repo\":");
+    File.WriteAllText(LauncherInstalledBuilds.StoreFile, "[null]");
+    Check(Preview(top).DiskPlan.BlockedReason != null && !LauncherRepositoryRemoval.Execute(confirmed).Ok
+        && File.Exists(sentinel), "a partial installation ledger cannot authorize deletion");
+    bool blockedPartial = false;
+    try { LauncherInstalledBuilds.CommitRemoval(() => LauncherInstalledBuilds.ForgetRepository(owner)); }
+    catch (IOException) { blockedPartial = true; }
+    Check(blockedPartial && File.ReadAllText(LauncherInstalledBuilds.StoreFile) == "[null]",
+        "unregister-only changes cannot overwrite an incomplete ledger");
+    File.WriteAllText(LauncherInstalledBuilds.StoreFile, prior);
+
+    bool saveFailure = false;
+    try
+    {
+        LauncherInstalledBuilds.CommitRemoval<int>(() =>
+        {
+            LauncherInstalledBuilds.ForgetRepository(owner);
+            throw new IOException("Settings write failed.");
+        });
+    }
+    catch (IOException) { saveFailure = true; }
+    Check(saveFailure && File.ReadAllText(LauncherInstalledBuilds.StoreFile) == prior,
+        "failed settings persistence restores registrations and reports failure");
+    Directory.Move(top, top + "-previous");
+    Directory.CreateDirectory(top);
+    string replacement = Path.Combine(top, "other.txt");
+    File.WriteAllText(replacement, "replacement data");
+    Check(!LauncherRepositoryRemoval.Execute(confirmed, _ => { }).Ok && File.Exists(replacement),
+        "same path with a different directory identity is not the confirmed target");
+    Check(LauncherInstalledBuilds.CommitRemoval(() => LauncherInstalledBuilds.ForgetRepository(owner)) == 1
+        && LauncherInstalledBuilds.Load().All(b => b.Repo != owner),
+        "retry can unregister after a settings failure");
+}
+
 LauncherInstalledBuilds.Record(new InstalledBuild
 {
     Repo = multiRepo, Version = "20261209_2", BuildId = "universal",
@@ -2724,27 +2921,43 @@ try
     Check(LauncherLarpLaunch.DiagnoseRdna4Crash(
               "skuza-oss/vodka", @"D:\repo\vodka.exe", unchecked((int)0x80000003),
               LauncherLarpLaunch.Failure.None, "crashes.log: 0x80000003 at larp-image.dll+0x19f4f58",
-              new Dictionary<string, string>(), [rdna4Gpu])
+              new Dictionary<string, string>(), startupExit: true, adapters: [rdna4Gpu])
           == LauncherLarpLaunch.Rdna4CrashKind.UpscalerInitBreakpoint,
         "VODKA 0x80000003 on RDNA 4 without LARP_UPSCALER=off is diagnosed as UpscalerInitBreakpoint");
     Check(LauncherLarpLaunch.DiagnoseRdna4Crash(
               "skuza-oss/vodka", @"D:\repo\vodka.exe", unchecked((int)0x80000003),
               LauncherLarpLaunch.Failure.None, "crashes.log: 0x80000003",
-              new Dictionary<string, string> { ["LARP_UPSCALER"] = "off" }, [rdna4Gpu])
+              new Dictionary<string, string> { ["LARP_UPSCALER"] = "off" }, startupExit: true, adapters: [rdna4Gpu])
           == LauncherLarpLaunch.Rdna4CrashKind.None,
         "VODKA 0x80000003 with LARP_UPSCALER=off already set does not suggest the same workaround again");
     Check(LauncherLarpLaunch.DiagnoseRdna4Crash(
               "Androtim/MiniXS", @"D:\repo\minixs.exe", unchecked((int)0x887A0005),
               rdna4Out.Failures, "DXGI_ERROR_DEVICE_REMOVED 0x887A0005 (0x887A0020)",
-              new Dictionary<string, string>(), [rdna4Gpu])
+              new Dictionary<string, string>(), startupExit: false, adapters: [rdna4Gpu])
           == LauncherLarpLaunch.Rdna4CrashKind.MiniXsDriverInternalError,
         "MiniXS 0x887A0005/0x887A0020 on RDNA 4 is diagnosed as MiniXsDriverInternalError");
     Check(LauncherLarpLaunch.DiagnoseRdna4Crash(
               "skuza-oss/vodka", @"D:\repo\vodka.exe", unchecked((int)0x80000003),
               LauncherLarpLaunch.Failure.None, "0x80000003",
-              new Dictionary<string, string>(), [recoveryNvidia])
+              new Dictionary<string, string>(), startupExit: true, adapters: [recoveryNvidia])
           == LauncherLarpLaunch.Rdna4CrashKind.None,
         "non-RDNA 4 GPUs never trigger RDNA 4 crash advisories");
+    Check(LauncherLarpLaunch.DiagnoseRdna4Crash("skuza-oss/vodka", "vodka.exe",
+              unchecked((int)0x80000003), LauncherLarpLaunch.Failure.None,
+              "crashes.log: 0x80000003 at larp-image.dll+0x22106e0", null, startupExit: false, adapters: [rdna4Gpu])
+          == LauncherLarpLaunch.Rdna4CrashKind.None,
+        "A gameplay breakpoint must not suggest an upscaler initialization workaround");
+    foreach (var failure in new[] { LauncherLarpLaunch.Failure.OutOfMemory, LauncherLarpLaunch.Failure.CommitExhausted,
+                 LauncherLarpLaunch.Failure.DriverCapability, LauncherLarpLaunch.Failure.DeviceLost })
+        Check(LauncherLarpLaunch.DiagnoseRdna4Crash("skuza-oss/vodka", "vodka.exe",
+                  unchecked((int)0x80000003), failure, null, null, startupExit: true, adapters: [rdna4Gpu])
+              == LauncherLarpLaunch.Rdna4CrashKind.None,
+            $"Keep the specific {failure} diagnosis on early exit");
+    Check(LauncherLarpLaunch.DiagnoseRdna4Crash("skuza-oss/vodka", "vodka.exe",
+              unchecked((int)0x80000003), LauncherLarpLaunch.Failure.None, null, null, startupExit: true,
+              adapters: [rdna4Gpu, recoveryNvidia with { DedicatedMemoryMiB = 8192 }])
+          == LauncherLarpLaunch.Rdna4CrashKind.None,
+        "Two possible discrete GPUs do not identify the active GPU as RDNA 4");
 
     var rdna4Profiles = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
     var rdna4FallbackRepos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

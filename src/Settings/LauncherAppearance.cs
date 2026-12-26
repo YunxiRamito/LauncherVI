@@ -51,7 +51,7 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
         // 材质默认云母（Mica）：纯色底在 Win11 上显得"没做好"，而云母是系统原生的；
    // 极速动态效果会把生效材质强制成纯色，但**不改用户存的这个值**。
    AppearanceMaterial.Mica, AppearanceMotionEffects.Full, null, AppearanceAspectRatio.Ratio16x9,
-        AppearanceScaleMode.System, null, false, false, false, LauncherThemeDefaults.SoundProfileId, 100, false, DefaultPinnedSettingsPages, null, true);
+        AppearanceScaleMode.System, null, false, false, false, LauncherThemeDefaults.SoundProfileId, 100, false, DefaultPinnedSettingsPages, LauncherPalette.RepositoryAccentId, true);
 
     /// <summary>
     /// 动态效果的非法值兜底。用字符串解析而不是让 JSON 转换器抛异常：一个写坏的字段
@@ -141,7 +141,9 @@ internal static class LauncherAppearanceFile
                 stored.LoadingStatusBarScalePercent is >= 75 and <= 140 ? stored.LoadingStatusBarScalePercent.Value : defaults.LoadingStatusBarScalePercent,
                 stored.EnableSettingsRail ?? defaults.EnableSettingsRail,
                 LauncherAppearanceSettings.NormalizePinnedSettingsPages(stored.PinnedSettingsPages),
-                LauncherPalette.IsValidAccentPreset(stored.LauncherAccentId) ? stored.LauncherAccentId : defaults.LauncherAccentId,
+                // A stored null still means "follow my account" for existing profiles.
+                stored.LauncherAccentId is null || LauncherPalette.IsValidAccentPreset(stored.LauncherAccentId)
+                    ? stored.LauncherAccentId : defaults.LauncherAccentId,
                 stored.RememberWindowBounds ?? defaults.RememberWindowBounds)
             {
                 SelectedKeySoundPackId = stored.SelectedKeySoundProfileId is { Length: > 0 and <= 64 } &&
@@ -269,9 +271,11 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
         ["vice-city-pink"] = "#FF5C9D"
     };
 
-    internal static IReadOnlyList<string> AccentPresetIds { get; } = AccentPresets.Keys.ToArray();
+    internal const string RepositoryAccentId = "repository";
+    internal static IReadOnlyList<string> AccentPresetIds { get; } = [RepositoryAccentId, .. AccentPresets.Keys];
 
-    internal static bool IsValidAccentPreset(string? id) => id is not null && AccentPresets.ContainsKey(id);
+    internal static bool IsValidAccentPreset(string? id) =>
+        id is not null && (id == RepositoryAccentId || AccentPresets.ContainsKey(id));
 
     internal static bool TryGetAccentPresetColor(string? id, out Color color) =>
         id is not null && AccentPresets.TryGetValue(id, out var hex) && TryParseColor(hex, out color)
@@ -432,7 +436,7 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
 
     private static Color Rgb(uint rgb) => ColorHelper.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
 
-    private static double Contrast(Color a, Color b)
+    internal static double Contrast(Color a, Color b)
     {
         double x = Luminance(a), y = Luminance(b);
         return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05);

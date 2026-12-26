@@ -83,6 +83,12 @@ public sealed partial class MainWindow
     /// </summary>
     private void UpdateSettingsRailSurface()
     {
+        SettingsRailBorder.BorderThickness = _horizonEnabled ? default : new Thickness(0, 0, 1, 0);
+        if (_horizonEnabled)
+        {
+            SettingsRailSurface.Background = null;
+            return;
+        }
         bool solid = _highContrast || _appearance.EffectiveMaterial == AppearanceMaterial.Solid;
         bool fullEffects = !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
         bool hasCustomBackdropImage = !_highContrast && BackdropLayer.Visibility == Visibility.Visible;
@@ -225,7 +231,6 @@ public sealed partial class MainWindow
                         Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                         BorderThickness = new Thickness(0),
                         Foreground = railForeground,
-                        CornerRadius = new CornerRadius(10),
                         Template = railButtonTemplate,
                         UseSystemFocusVisuals = false,
                         Tag = page.Id,
@@ -237,8 +242,7 @@ public sealed partial class MainWindow
                     AutomationProperties.SetName(button, label);
                     AutomationProperties.SetAutomationId(button, $"SettingsRail_{page.Id}");
                     ToolTipService.SetToolTip(button, label);
-                    // 侧栏按钮是代码建的，写死的 10 也要跟着窗口风格走（Win10 档直角）。
-                    LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(10));
+                    LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(ControlDesignCornerRadius));
                     _mainFocusFrost.Attach(button);
                     SettingsRailItems.Children.Add(button);
                 }
@@ -262,7 +266,7 @@ public sealed partial class MainWindow
         }
 
         if (reconcileDismissFocus && PreferencesPane.IsOpen)
-            PreferencesPane.SetDismissFocus(enabled ? SettingsRailButton : SettingsButton);
+            PreferencesPane.SetDismissFocus(enabled ? SettingsRailButton : NavSettings);
 
         bool overlayOpen = MainOverlayOpen;
         bool show = enabled && !_startupHomePending && !overlayOpen && !_launchLoadingScreenOpen && !_themePlaybackHidesCaption;

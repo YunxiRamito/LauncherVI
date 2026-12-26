@@ -97,6 +97,7 @@ public sealed partial class ModsPane
                     LauncherCornerStyle.Sweep(popup.Child, _rounded);
         };
         more = CreateActionButton(T("more", "更多"), "ModMore_" + key, padding: new Thickness(0));
+        more.Style = (Style)Resources["ModsIconButtonStyle"];
         more.Content = new Viewbox
         {
             Width = 16, Height = 16, Child = new SymbolIcon(Symbol.More),
@@ -622,7 +623,7 @@ public sealed partial class ModsPane
             if (field.Type == "hotkey") return control; // The key row has its own compact reset button.
             var restore = new Button
             {
-                Style = Resources["ModsSecondaryButtonStyle"] as Style,
+                Style = Resources["ModsIconButtonStyle"] as Style,
                 Width = 30, Height = 30, MinHeight = 0, Padding = new Thickness(0),
                 VerticalAlignment = VerticalAlignment.Top,
                 Content = new FontIcon { Glyph = "\uE777", FontSize = 14 },

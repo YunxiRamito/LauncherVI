@@ -82,12 +82,17 @@ def check(exe, root):
 
 
 def check_update_modes(exe, parent):
-    for configured, auto_check, expected in (
-        (None, False, "manual"), ("silent", True, "silent"),
-        ("prompt", True, "prompt"), ("manual", True, "manual"),
+    for configured, auto_check, independent, expected in (
+        (None, False, False, "manual"), ("silent", True, False, "silent"),
+        ("silent", False, False, "manual"), ("silent", False, True, "silent"),
+        ("prompt", True, False, "prompt"), ("manual", True, True, "manual"),
+        (" SILENT ", False, False, "manual"), ("unknown", False, False, "manual"),
+        ("off", True, False, "manual"), ("prompt", False, True, "prompt"),
     ):
         with TemporaryDirectory(dir=parent) as folder:
             updates = {"autoCheck": auto_check, "autoApply": expected != "silent"}
+            if independent:
+                updates["independentMode"] = True
             if configured is not None:
                 updates["mode"] = configured
             settings = Path(folder) / "settings.json"
@@ -95,11 +100,57 @@ def check_update_modes(exe, parent):
             response = call_tools(exe, Path(folder), [("get_all_settings", {})])[2]
             assert not response.get("isError")
             actual = json.loads(response["content"][0]["text"])["updates"]
-            assert actual["effectiveMode"] == expected and actual["autoApply"] == updates["autoApply"]
+            case = (configured, auto_check, independent, expected)
+            assert actual["effectiveMode"] == expected, (case, actual["effectiveMode"])
+            assert actual["autoApply"] == updates["autoApply"] and actual["autoCheck"] == auto_check, case
+            # Repository choices must no longer change launcher self-update behavior.
+            again = call_tools(exe, Path(folder), [
+                ("update_settings", {"updates": {"autoCheck": not auto_check}}),
+                ("get_all_settings", {}),
+            ])
+            assert not again[2].get("isError") and not again[3].get("isError")
+            changed = json.loads(again[3]["content"][0]["text"])["updates"]
+            assert changed["effectiveMode"] == expected and changed["autoCheck"] != auto_check, case
+            saved = json.loads(settings.read_text(encoding="utf-8-sig"))["updates"]
+            assert saved["independentMode"] and saved["mode"] == expected, case
     print("Launcher update modes, legacy opt-out and separate repository preference passed.")
+
+
+def check_repository_accent(exe, parent):
+    with TemporaryDirectory(dir=parent) as folder:
+        root = Path(folder)
+        (root / "settings.json").write_text(json.dumps({
+            "schema": 1, "ui": {"language": "zh-CN"}
+        }), encoding="utf-8")
+
+        def check_label(expected_id):
+            # Read in a fresh process to exercise the persisted appearance file.
+            result = call_tools(exe, root, [("get_all_settings", {})])[2]
+            assert not result.get("isError"), result
+            body = json.loads(result["content"][0]["text"])
+            assert body["appearance"].get("launcherAccentId") == expected_id, expected_id
+            label = body["uiLabels"]["launcherAccentId"]
+            assert label and label != expected_id, (expected_id, label)
+            return label
+
+        initial = check_label("repository")
+        labels = []
+        for accent in ("sky", None, "repository", "unknown-accent"):
+            result = call_tools(exe, root, [
+                ("update_settings", {"appearance": {"launcherAccentId": accent}})
+            ])[2]
+            if accent == "unknown-accent":
+                assert result.get("isError"), "Invalid accent accepted"
+                assert check_label("repository") == initial
+            else:
+                assert not result.get("isError"), result
+                labels.append(check_label(accent))
+        assert labels[-1] == initial and len(set(labels)) == 3, labels
+    print("Repository, manual and account colors persisted with distinct localized labels.")
 
 
 if __name__ == "__main__":
     with TemporaryDirectory(dir=Path(sys.argv[2]).resolve()) as directory:
         check(Path(sys.argv[1]).resolve(), Path(directory))
         check_update_modes(Path(sys.argv[1]).resolve(), Path(directory))
+        check_repository_accent(Path(sys.argv[1]).resolve(), Path(directory))

@@ -23,6 +23,82 @@ internal sealed record LauncherStoredSession(
     string? TokenClearedReason = null);
 
 /// <summary>
+/// A login has a stable identity, even when refreshed. Each token change creates a
+/// new immutable snapshot, so a late rejection cannot clear a newer credential.
+/// Never hold the gate during HTTP. All memory and local file commits use it.
+/// </summary>
+internal sealed class LauncherSessionState(Action<LauncherStoredSession?> persist)
+{
+    internal sealed class Snapshot(long uid, string? token, DateTimeOffset? expiresAt, object? login = null)
+    {
+        internal long Uid { get; } = uid;
+        internal string? Token { get; } = string.IsNullOrWhiteSpace(token) ? null : token;
+        internal DateTimeOffset? ExpiresAt { get; } = string.IsNullOrWhiteSpace(token) ? null : expiresAt;
+        internal object Login { get; } = login ?? new object();
+        internal bool SameLogin(Snapshot other) => ReferenceEquals(Login, other.Login);
+    }
+
+    private readonly object _gate = new();
+    private Snapshot _current = new(0, null, null);
+    internal Snapshot Current => Volatile.Read(ref _current);
+
+    // A request may follow a refreshed token on the same login, never a new
+    // identity, even if the user signed back into exactly the same UID.
+    internal string? TokenFor(Snapshot login)
+    {
+        var current = Current;
+        return login.SameLogin(current) ? current.Token : null;
+    }
+
+    internal Snapshot? Activate(Snapshot expected, LauncherStoredSession stored, bool restoring)
+    {
+        lock (_gate)
+        {
+            if (!expected.SameLogin(_current)) return null;
+            var next = new Snapshot(stored.Profile.Uid, stored.Token, stored.ExpiresAt);
+            Volatile.Write(ref _current, next);
+            if (!restoring) persist(stored);
+            return next;
+        }
+    }
+
+    internal bool TryRenew(Snapshot expected, LauncherAccount profile, string token, DateTimeOffset expiresAt)
+    {
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_current, expected) || expected.Token is null || expected.Uid != profile.Uid)
+                return false;
+            Volatile.Write(ref _current, new Snapshot(profile.Uid, token, expiresAt, expected.Login));
+            persist(new LauncherStoredSession(token, profile, expiresAt));
+            return true;
+        }
+    }
+
+    internal bool TryExpire(Snapshot expected, LauncherAccount profile, string reason)
+    {
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_current, expected) || expected.Uid != profile.Uid) return false;
+            Volatile.Write(ref _current, new Snapshot(0, null, null));
+            persist(new LauncherStoredSession(null, profile, null, reason));
+            return true;
+        }
+    }
+
+    internal string? SignOut(Snapshot expected)
+    {
+        lock (_gate)
+        {
+            if (!expected.SameLogin(_current)) return null;
+            string? token = _current.Token;
+            Volatile.Write(ref _current, new Snapshot(0, null, null));
+            persist(null);
+            return token;
+        }
+    }
+}
+
+/// <summary>
 /// 登录状态的本地保存。
 /// <para>
 /// 以前账号只活在一个静态字段里，关掉启动器就没了；关闭时还会主动 revoke，

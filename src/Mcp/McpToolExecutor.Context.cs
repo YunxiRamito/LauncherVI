@@ -27,7 +27,7 @@ internal static partial class McpToolExecutor
             }
         }
 
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.Load(persistMigration: false);
         string repo = settings.Ui.SelectedRepo;
         string version = settings.Ui.SelectedVersion;
         var port = settings.FindInstalled(repo);

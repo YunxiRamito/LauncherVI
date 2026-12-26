@@ -54,6 +54,9 @@ internal static partial class McpToolExecutor
             "scan_saves_directory" => McpSaveTools.Scan(args, cancellation),
             "import_saves_from_directory" => await McpSaveTools.ImportAsync(args, fileSession, cancellation).ConfigureAwait(false),
             "check_updates" => await CheckUpdatesAsync(args, cancellation).ConfigureAwait(false),
+            // Older MCP clients may still send the retired source-build group. Reject the whole request.
+            "update_settings" when args.ContainsKey("build")
+                => McpToolResult.Fail("unsupported_build_settings", "Source builds are no longer supported. Remove the build group and retry."),
             "update_settings" when args["directories"] is JsonObject dirs && dirs.ContainsKey("savesDir")
                 => await McpSaveTools.ChangeDirectoryAsync(args, fileSession, cancellation).ConfigureAwait(false),
             "update_settings" => UpdateSettings(args),
@@ -80,7 +83,7 @@ internal static partial class McpToolExecutor
     private static async Task<McpToolResult> GetLauncherStatusAsync(CancellationToken cancellation)
     {
         var hardware = await GetLocalHardwareAsync(cancellation).ConfigureAwait(false);
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.Load(persistMigration: false);
         string activeSavesDir = McpSaveTools.ActiveRoot(settings);
         var (gameRunning, gameProcs) = McpToolHelpers.DetectRunningGameProcesses(settings);
         var activeInstalled = settings.FindInstalled(settings.Ui.SelectedRepo);
@@ -157,7 +160,7 @@ internal static partial class McpToolExecutor
 
     private static McpToolResult GetAllSettings()
     {
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.Load(persistMigration: false);
         var appearance = LauncherAppearanceFile.Load();
         var connection = LauncherConnectionFile.Load();
         var activeParams = settings.EffectiveParamsFor(settings.Ui.SelectedRepo);
@@ -242,15 +245,6 @@ internal static partial class McpToolExecutor
                 ["consentState"] = settings.Telemetry.ConsentState,
                 ["consentVersion"] = settings.Telemetry.ConsentVersion,
                 ["starScoutSynced"] = settings.Telemetry.StarScoutSynced
-            },
-            ["build"] = new JsonObject
-            {
-                ["sourceMode"] = settings.Build.SourceMode,
-                ["jobs"] = settings.Build.Jobs,
-                ["targetDir"] = settings.Build.TargetDir,
-                ["keepSource"] = settings.Build.KeepSource,
-                ["rustflags"] = settings.Build.Rustflags,
-                ["autoUpdate"] = settings.Build.AutoUpdate
             },
             ["updates"] = new JsonObject
             {
@@ -349,7 +343,7 @@ internal static partial class McpToolExecutor
             : null;
         cancellation.ThrowIfCancellationRequested();
 
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.Load(persistMigration: false);
         var builds = LauncherInstalledBuilds.Load();
 
         var buildsByRepo = builds
@@ -413,7 +407,7 @@ internal static partial class McpToolExecutor
     {
         if (!McpDiagnosticLog.TryParse(args, out var query) || query.Keyword.Length == 0)
             throw new ArgumentException("Expected a crash log filter.", nameof(args));
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.Load(persistMigration: false);
         query.Read(LauncherPaths.LogFile, 0, line => LauncherDiagnostics.SanitizeText(line, settings.GameDir),
             out var page, cancellation);
         return new JsonObject { ["launcherPage"] = page, ["runtimeHealth"] = McpToolHelpers.CheckRuntimeHealth() };
@@ -428,7 +422,7 @@ internal static partial class McpToolExecutor
             if (only)
             {
                 cancellation.ThrowIfCancellationRequested();
-                var current = LauncherSettingsStore.Reload();
+                var current = LauncherSettingsStore.Load(persistMigration: false);
                 string repo = current.Ui.SelectedRepo;
                 string selected = string.IsNullOrWhiteSpace(current.Ui.SelectedVersion)
                     ? current.FindInstalled(repo)?.Version ?? "" : current.Ui.SelectedVersion;
@@ -449,7 +443,7 @@ internal static partial class McpToolExecutor
         if (TryGetInt(args, "logLines", out int requestedLines))
             logLines = Math.Clamp(requestedLines, 1, 500);
 
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.Load(persistMigration: false);
         string Sanitize(string line) => LauncherDiagnostics.SanitizeText(line, settings.GameDir);
 
         if (!McpDiagnosticLog.TryParse(args, out var query))
@@ -609,7 +603,7 @@ internal static partial class McpToolExecutor
         if (TryGetInt(args, "timeoutSeconds", out int reqTimeout))
             timeoutSeconds = Math.Clamp(reqTimeout, 3, 30);
 
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.Load(persistMigration: false);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
@@ -1096,55 +1090,6 @@ internal static partial class McpToolExecutor
                     .ToList();
                 settingsChanged = true;
                 updatedFields.Add("precompile.extraArgs");
-            }
-        }
-
-        // Build
-        if (args.TryGetPropertyValue("build", out JsonNode? buildNode) && buildNode is not null)
-        {
-            if (buildNode is not JsonObject buildObj)
-                return McpToolResult.Fail("invalid_build", "'build' must be an object.");
-            if (TryGetString(buildObj, "sourceMode", out string? sm))
-            {
-                if (sm is not ("auto" or "git" or "zip"))
-                    return McpToolResult.Fail("invalid_source_mode", "build.sourceMode must be 'auto', 'git', or 'zip'.");
-                settings.Build.SourceMode = sm;
-                settingsChanged = true;
-                updatedFields.Add("build.sourceMode");
-            }
-            if (TryGetInt(buildObj, "jobs", out int bJobs))
-            {
-                if (bJobs is < 0 or > 256)
-                    return McpToolResult.Fail("invalid_jobs", "build.jobs must be between 0 and 256.");
-                settings.Build.Jobs = bJobs;
-                settingsChanged = true;
-                updatedFields.Add("build.jobs");
-            }
-            if (TryGetString(buildObj, "targetDir", out string? td))
-            {
-                if (!McpToolHelpers.TryValidateDirectoryPath(td, "build.targetDir", out string norm, out string err))
-                    return McpToolResult.Fail("unsafe_directory", err);
-                settings.Build.TargetDir = norm;
-                settingsChanged = true;
-                updatedFields.Add("build.targetDir");
-            }
-            if (TryGetBool(buildObj, "keepSource", out bool ks))
-            {
-                settings.Build.KeepSource = ks;
-                settingsChanged = true;
-                updatedFields.Add("build.keepSource");
-            }
-            if (TryGetString(buildObj, "rustflags", out string? rf))
-            {
-                settings.Build.Rustflags = rf.Trim();
-                settingsChanged = true;
-                updatedFields.Add("build.rustflags");
-            }
-            if (TryGetBool(buildObj, "autoUpdate", out bool au))
-            {
-                settings.Build.AutoUpdate = au;
-                settingsChanged = true;
-                updatedFields.Add("build.autoUpdate");
             }
         }
 
@@ -1747,7 +1692,7 @@ internal static partial class McpToolExecutor
 
     private static McpToolResult BackupSaves(JsonObject args)
     {
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.Load(persistMigration: false);
         var (gameRunning, gameProcs) = McpToolHelpers.DetectRunningGameProcesses(settings);
         if (gameRunning)
         {
@@ -1855,7 +1800,7 @@ internal static partial class McpToolExecutor
         if (!LauncherProtocol.IsSafeRepoId(repoId))
             return McpToolResult.Fail("invalid_repo_id", $"Invalid repoId '{repoId}'. Expected 'owner/name'.");
 
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.Load(persistMigration: false);
         var installedPort = settings.FindInstalled(repoId);
         var installedBuilds = LauncherInstalledBuilds.Load()
             .Where(b => string.Equals(b.Repo, repoId, StringComparison.OrdinalIgnoreCase))

@@ -221,12 +221,17 @@ internal static class LauncherWorkshopCatalogParser
             ? new Uri(raw, UriKind.Absolute) : null;
     }
 
+    internal static bool ValidPackageMetadata(long bytes, string? hash) =>
+        bytes is > 0 and <= LauncherWorkshopStore.MaxPackageBytes && HostedDownloads.Digest(hash);
+
+    // A listing may be browsed without a digest. Resolving a download always requires both pins.
     internal static bool TryPackage(string? raw, string hosting, long bytes, string? hash, out Uri? uri)
     {
-        if (hosting.Length == 0) return IsAllowedPackageUrl(raw, out uri);
         uri = null;
-        return bytes is > 0 and <= LauncherWorkshopStore.MaxPackageBytes && HostedDownloads.Digest(hash) &&
-            HostedDownloads.ValidUrl(raw, hosting, out uri);
+        if (!ValidPackageMetadata(bytes, hash)) return false;
+        return hosting.Length == 0
+            ? IsAllowedPackageUrl(raw, out uri)
+            : HostedDownloads.ValidUrl(raw, hosting, out uri);
     }
 
     internal static bool IsAllowedPackageUrl(string? raw, out Uri? uri)
@@ -713,7 +718,7 @@ internal static class LauncherWorkshopCatalogParser
                 if (item.TryGetProperty(vise ? "visePackage" : "package", out var pkg) && pkg.ValueKind == JsonValueKind.Object)
                 {
                     string rawSha = ReadString(pkg, "sha256");
-                    if (rawSha.Length == 64)
+                    if (HostedDownloads.Digest(rawSha))
                         pkgSha = rawSha.ToLowerInvariant();
                     if (pkg.TryGetProperty("sizeBytes", out var sizeEl) && sizeEl.ValueKind == JsonValueKind.Number)
                         sizeEl.TryGetInt64(out sizeBytes);
@@ -730,7 +735,7 @@ internal static class LauncherWorkshopCatalogParser
                         pkgUrl = validUri!.AbsoluteUri;
                 }
 
-                if (vise && (pkgSha is null || !pkgSha.All(Uri.IsHexDigit) || sizeBytes <= 0))
+                if (vise && !ValidPackageMetadata(sizeBytes, pkgSha))
                     pkgUrl = null;
 
                 // Early v8 catalogues used the pre-VISE layout. Only reinterpret the

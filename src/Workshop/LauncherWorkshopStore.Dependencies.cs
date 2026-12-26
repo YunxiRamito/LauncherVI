@@ -193,6 +193,50 @@ internal static partial class LauncherWorkshopStore
         IReadOnlyList<WorkshopInstalledRecord>? approvedDependents, LauncherWorkshopRegistry? registry = null,
         Func<string, string?>? runningProcessChecker = null, string language = "zh-CN")
     {
+        using var operation = LauncherRuntime.PortOperation.TryEnterUpdate();
+        if (operation == null) return new(false, OperationBusy(language));
+        var leases = new Stack<IDisposable>();
+        try
+        {
+            if (AcquireRepoWriteLock is { } acquire)
+            {
+                var keys = selection.Concat(approvedDependents ?? [])
+                    .Select(r => r.TargetRepo.Trim().ToLowerInvariant())
+                    .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
+                // Single-item toggles can run on the UI thread. Never block it
+                // waiting for an update whose continuation may need that thread.
+                using var wait = new CancellationTokenSource();
+                foreach (var key in keys)
+                {
+                    var pending = acquire(key, wait.Token);
+                    if (!pending.IsCompleted) wait.Cancel();
+                    try { leases.Push(pending.GetAwaiter().GetResult()); }
+                    catch (OperationCanceledException) when (wait.IsCancellationRequested)
+                    {
+                        return new(false, OperationBusy(language));
+                    }
+                    if (wait.IsCancellationRequested) return new(false, OperationBusy(language));
+                }
+            }
+            return ChangeModsUnderWriteLocks(selection, enable, approvedDependents, registry, runningProcessChecker, language);
+        }
+        catch (Exception error) when (InventoryError(error))
+        {
+            return new(false, error.Message);
+        }
+        finally
+        {
+            while (leases.TryPop(out var lease)) lease.Dispose();
+        }
+    }
+
+    // A dependency cascade only touches approved records. The enclosing
+    // operation must already own their repository locks before entering here.
+    private static WorkshopOperationResult ChangeModsUnderWriteLocks(
+        IReadOnlyList<WorkshopInstalledRecord> selection, bool? enable,
+        IReadOnlyList<WorkshopInstalledRecord>? approvedDependents, LauncherWorkshopRegistry? registry,
+        Func<string, string?>? runningProcessChecker, string language)
+    {
         var reg = registry ?? LauncherWorkshopRegistry.Default();
         lock (LauncherWorkshopRegistry.MutationGate)
         {

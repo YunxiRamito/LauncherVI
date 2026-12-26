@@ -946,7 +946,7 @@ internal sealed record DanmakuMessage(
     /// <summary>被回复那条的 id（<c>kind:"ai"</c> 的消息一定带它）。</summary>
     internal string ReplyTo { get; init; } = string.Empty;
 
-    /// <summary>站点账号 id；没这个字段时是 -1（游客）。哦鲸鲸固定 0。</summary>
+    /// <summary>公开弹幕通常不含账号 id，缺省为 -1。哦鲸鲸固定 0。</summary>
     internal int Uid { get; init; } = -1;
 
     internal bool Admin { get; init; }
@@ -1042,6 +1042,22 @@ internal sealed record DanmakuMessage(
 
     /// <summary>发布时间（ISO 8601 字符串，站点原样给的）。</summary>
     internal string CreatedAt { get; init; } = string.Empty;
+
+    // The public feed omits member UIDs. Never group on a nickname or a guest placeholder alone.
+    internal bool ContinuesHistoryOf(DanmakuMessage older)
+    {
+        if (Uid == 0 || Uid != older.Uid || IsGuest || older.IsGuest || Anonymous || older.Anonymous ||
+            IsAi || older.IsAi || IsModeration || older.IsModeration ||
+            Nickname != older.Nickname || Avatar != older.Avatar || Color != older.Color || GroupTag != older.GroupTag ||
+            Member != older.Member || SponsorTagFollowColor != older.SponsorTagFollowColor ||
+            (Uid < 0 && (!Member || Nickname.Length == 0 || Avatar.Length == 0 || StaffKey != older.StaffKey)) ||
+            !VisibleRankTags.SequenceEqual(older.VisibleRankTags))
+            return false;
+
+        return DateTimeOffset.TryParse(older.CreatedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var before) &&
+            DateTimeOffset.TryParse(CreatedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var now) &&
+            (now - before).TotalSeconds is >= 0 and <= 60;
+    }
 
     /// <summary>成员头像哈希（32 位小写十六进制；非成员或无头像为空）。</summary>
     internal string Avatar { get; init; } = string.Empty;

@@ -92,6 +92,24 @@ public sealed partial class WorkshopPane
         }
     }
 
+    private async Task<bool> ConfirmMissingSnapshotAsync(XamlRoot root, LauncherDialogTheme theme,
+        WorkshopModUpdate update, string warning)
+    {
+        if (_lifetime.IsCancellationRequested) return false;
+        var build = update.Build;
+        string target = $"{update.Item.LocalizedTitle(_language)} · {build.Repo} · {build.Version} · {build.BuildId}";
+        string change = LauncherWorkshopStore.IsPandaMartLayoutFix(update.Installed, update.Item)
+            ? $"PandaMart v8 · {update.Installed.InstallLayout} → {update.Item.InstallLayout}"
+            : $"{update.Installed.Version} → {update.Item.Version}";
+        var dialog = LauncherDialog.Create(root, theme, T("workshopModUpdateTitle", "模组更新"),
+            LauncherDialog.Scroll(LauncherDialog.Text($"{target}\n{change}\n\n{warning}", theme)),
+            primaryButtonText: LauncherWorkshopStore.Loc(_language, "仍要更新", "仍要更新",
+                "Update anyway", "それでも更新する"),
+            closeButtonText: T("cancel", "取消"), defaultButton: ContentDialogButton.Close, useNativeTitle: true);
+        return await LauncherDialog.ShowSerializedAsync(dialog, "workshop") == ContentDialogResult.Primary &&
+            !_lifetime.IsCancellationRequested;
+    }
+
     internal async Task ShowModUpdatesAsync(XamlRoot root, WorkshopInstalledRecord? selectedInstall = null,
         IReadOnlyList<WorkshopInstalledRecord>? selection = null)
     {
@@ -140,6 +158,7 @@ public sealed partial class WorkshopPane
             var coordinator = LauncherRuntime.UpdateCoordinator;
             string summary;
             bool complete;
+            var withoutRollback = new HashSet<WorkshopModUpdate>();
             using (var transfer = StartTransfer())
             {
                 var pending = selected.ToHashSet();
@@ -169,6 +188,7 @@ public sealed partial class WorkshopPane
                                 update: update, approvedDependencies: approved[update], batchToken: modCts.Token);
                         }
                         pending.Remove(update);
+                        if (state.RollbackUnavailable) withoutRollback.Add(update);
                         ReportUpdate(update, state.IsError ? ModUpdatePhase.Failed : ModUpdatePhase.Done, message: state.Message);
                         taskHandle.Complete(!state.IsError,
                             state.IsError ? state.Message : T("updatesDone", "已完成"));
@@ -212,7 +232,7 @@ public sealed partial class WorkshopPane
                         string.Format(T("workshopModUpdateSummary", "已更新 {0} 项，失败 {1} 项，未完成 {2} 项。"),
                         done, results.Count - done, selected.Length - results.Count);
                     if (transfer.Token.IsCancellationRequested) summary = T("consoleStateCancelled", "已取消") + "\n" + summary;
-                    foreach (var (update, _, message) in results.Where(r => !r.Ok))
+                    foreach (var (update, _, message) in results.Where(r => !r.Ok || withoutRollback.Contains(r.Update)))
                     {
                         // Failed dependencies can skip ApplyOne entirely.
                         if (pending.Remove(update)) ReportUpdate(update, ModUpdatePhase.Failed, message: message);
@@ -225,7 +245,7 @@ public sealed partial class WorkshopPane
                     _ = RecountModUpdatesAsync();
                 }
             }
-            if (PresentTransferResult(summary) && !complete) await Notice(summary);
+            if (PresentTransferResult(summary) && (!complete || withoutRollback.Count != 0)) await Notice(summary);
         }
         catch (OperationCanceledException) { PresentTransferResult(T("consoleStateCancelled", "已取消")); }
         catch (Exception error)

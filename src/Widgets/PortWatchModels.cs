@@ -16,6 +16,17 @@ internal sealed class PortWatchSnapshot
     public SiteStatsSnapshot? SiteStats { get; set; }
     public string LastError { get; set; } = string.Empty;
     public bool FromCache { get; set; }
+    // The live counter, lab and version summary can succeed independently.
+    public bool SiteStatsFromCache { get; set; }
+    public bool LabSamplesFromCache { get; set; }
+
+    public bool PreviewFromCache(string repo, SiteRepoGpuStatsEntry? reference)
+    {
+        if (FromCache || SiteStatsFromCache) return true;
+        return reference is not null && LabSamplesFromCache && SiteStats?.Repos
+            .FirstOrDefault(r => string.Equals(r.Repo, repo, StringComparison.OrdinalIgnoreCase))?
+            .ByGpu.Contains(reference) != true;
+    }
 }
 
 internal sealed class PlayabilityBuildEntry
@@ -57,25 +68,16 @@ internal sealed class RepoFpsEstimate
     public bool HasData => MedianFps.HasValue;
 }
 
-/// <summary>
-/// Extensible FPS data source contract. Currently backed by PortWatch VI;
-/// Launcher VI's own crowdsourced stats API can plug in as a second source later.
-/// </summary>
-internal interface IFpsEstimateSource
+internal sealed record VersionFps(double Average, double? Low1, int Samples, int Machines, double? Reference)
 {
-    RepoFpsEstimate? TryEstimate(string selectedRepo, string gpuName);
-}
-
-internal sealed class PortWatchFpsSource : IFpsEstimateSource
-{
-    private readonly Func<PortWatchSnapshot> _snapshot;
-
-    public PortWatchFpsSource(Func<PortWatchSnapshot> snapshot) => _snapshot = snapshot;
-
-    public RepoFpsEstimate? TryEstimate(string selectedRepo, string gpuName)
+    // Keep single reports visible as observations. Don't extrapolate them,
+    // or borrow a baseline from a different version, machine or fork.
+    public double? Estimate(string? gpu)
     {
-        var snap = _snapshot();
-        return PortWatchParser.EstimateForSelectedRepo(snap, selectedRepo, gpuName);
+        if (Samples < 3 || Reference is not > 0 || PortWatchParser.MatchGpuScore(gpu) is not double score)
+            return null;
+        double estimate = Math.Round(Reference.Value * score / 100, 1);
+        return estimate is >= 1 and <= 400 ? estimate : null;
     }
 }
 
@@ -97,6 +99,7 @@ internal sealed class SiteRepoStatsEntry
     public double? RefLow1Fps { get; set; }
     public int Samples { get; set; }
     public int Testers { get; set; }
+    public Dictionary<string, VersionFps> Versions { get; } = new(StringComparer.Ordinal);
     public List<SiteRepoGpuStatsEntry> ByGpu { get; set; } = [];
 }
 
@@ -106,19 +109,6 @@ internal sealed class SiteRepoGpuStatsEntry
     public double AvgFps { get; set; }
     public double? Low1Fps { get; set; }
     public int Samples { get; set; }
-}
-
-internal sealed class SiteStatsFpsSource : IFpsEstimateSource
-{
-    private readonly Func<PortWatchSnapshot> _snapshot;
-
-    public SiteStatsFpsSource(Func<PortWatchSnapshot> snapshot) => _snapshot = snapshot;
-
-    public RepoFpsEstimate? TryEstimate(string selectedRepo, string gpuName)
-    {
-        var snap = _snapshot();
-        return PortWatchParser.EstimateFromSiteStats(snap.SiteStats, selectedRepo, gpuName);
-    }
 }
 
 internal static partial class PortWatchParser
@@ -305,7 +295,8 @@ internal static partial class PortWatchParser
         {
             IEnumerable<(string Key, JsonElement Value)> items = container.ValueKind switch
             {
-                JsonValueKind.Array => container.EnumerateArray().Select(el => (ReadString(el, "repo"), el)),
+                JsonValueKind.Array => container.EnumerateArray()
+                    .Where(el => el.ValueKind == JsonValueKind.Object).Select(el => (ReadString(el, "repo"), el)),
                 JsonValueKind.Object => container.EnumerateObject().Select(p => (p.Name, p.Value)),
                 _ => [],
             };
@@ -324,6 +315,22 @@ internal static partial class PortWatchParser
                     repoMap[repo] = entry;
                 }
 
+                if (item.TryGetProperty("buildStats", out var versions) && versions.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var row in versions.EnumerateArray())
+                    {
+                        if (row.ValueKind != JsonValueKind.Object) continue;
+                        string id = ReadString(row, "build");
+                        double? avg = ReadDouble(row, "avgFps");
+                        double? low = ReadDouble(row, "low1Fps");
+                        int count = ReadInt(row, "fpsSamples");
+                        if (id.Length == 0 || avg is not (> 0 and <= 400) || count <= 0) continue;
+                        if (entry.Versions.TryGetValue(id, out var existing) && existing.Samples >= count) continue;
+                        double? baseline = ReadDouble(row, "refFps");
+                        entry.Versions[id] = new VersionFps(avg.Value, low is > 0 and <= 400 ? low : null,
+                            count, Math.Max(0, ReadInt(row, "machines")), baseline is > 0 and <= 400 ? baseline : null);
+                    }
+                }
                 string build = ReadString(item, "build");
                 if (build.Length > 0 && entry.Build.Length == 0)
                     entry.Build = build;
@@ -394,7 +401,9 @@ internal static partial class PortWatchParser
                         if (gName.Length == 0 || gFps is not (> 0 and <= 400))
                             continue;
                         double? gLow1 = ReadDouble(g, "low1Fps") ?? ReadDouble(g, "low1");
-                        int gSamples = Math.Max(1, Math.Max(ReadInt(g, "samples"), ReadInt(g, "count")));
+                        int gSamples = g.TryGetProperty("fpsSamples", out _)
+                            ? ReadInt(g, "fpsSamples") : Math.Max(ReadInt(g, "samples"), ReadInt(g, "count"));
+                        if (gSamples <= 0) continue;
                         entry.ByGpu.Add(new SiteRepoGpuStatsEntry
                         {
                             Gpu = gName,
@@ -420,6 +429,37 @@ internal static partial class PortWatchParser
 
         snapshot.Repos = [.. repoMap.Values];
         return snapshot;
+    }
+
+    // Repository-wide GPU figures have a separate label. Never infer a version
+    // from position, a localized display name or a fork with the same slug.
+    internal static (VersionFps? Version, SiteRepoGpuStatsEntry? Gpu) ForPreview(
+        PortWatchSnapshot? snapshot, string repo, string version, string gpu)
+    {
+        if (snapshot is null || !repo.Contains('/') || version.Length == 0) return default;
+        var entry = snapshot.SiteStats?.Repos.FirstOrDefault(row =>
+            string.Equals(row.Repo, repo, StringComparison.OrdinalIgnoreCase));
+        var build = entry?.Versions.GetValueOrDefault(version);
+        if (string.IsNullOrWhiteSpace(gpu)) return (build, null);
+        var sameGpu = entry?.ByGpu.FirstOrDefault(row => string.Equals(row.Gpu, gpu, StringComparison.OrdinalIgnoreCase));
+        if (sameGpu is not null) return (build, sameGpu);
+
+        // A PortWatch sample can be used only if its stable id maps back to
+        // this exact project. Literal model matching keeps desktop and mobile apart.
+        var community = snapshot.AllBuilds.FirstOrDefault(row =>
+            string.Equals(row.Repo, repo, StringComparison.OrdinalIgnoreCase));
+        if (snapshot.LabSamples is { } lab && !string.IsNullOrEmpty(community?.Id))
+        {
+            var data = lab.Builds.FirstOrDefault(row => row.Id == community.Id);
+            int index = lab.Gpus.FindIndex(name => string.Equals(name, gpu, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0 && data is not null)
+            {
+                var samples = data.Points.Where(p => p.GpuIndex == index && p.Fps is > 0 and <= 400).ToList();
+                if (samples.Count > 0)
+                    sameGpu = new SiteRepoGpuStatsEntry { Gpu = gpu, Samples = samples.Count, AvgFps = samples.Average(p => p.Fps) };
+            }
+        }
+        return (build, sameGpu);
     }
 
     public static RepoFpsEstimate? EstimateFromSiteStats(SiteStatsSnapshot? stats, string? selectedRepo, string? gpuOverride)

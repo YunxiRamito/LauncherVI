@@ -319,11 +319,18 @@ public sealed partial class LauncherRepositoryPane : UserControl
         Tint("RepositoryAccentBrush", accent);
         Tint("RepositoryAccentSoftBrush", accentSoft);
         Tint("RepositoryOnAccentSoftBrush", onAccentSoft);
-        Tint("RepositoryControlHoverBrush", MixBrush(card, accent, 0.13, accentSoft));
-        Tint("RepositoryControlPressedBrush", MixBrush(card, accent, 0.22, accentSoft));
+        bool highContrast = IsHighContrastPalette();
+        bool dark = LauncherControlFill.IsDark(card);
+        Tint("RepositoryControlBrush", highContrast ? card : new SolidColorBrush(LauncherControlFill.Rest(dark)));
+        Tint("RepositoryControlStrokeBrush", highContrast ? line : new SolidColorBrush(LauncherControlFill.Stroke(dark)));
+        Tint("RepositoryControlHoverBrush", highContrast ? MixBrush(card, accent, 0.13, accentSoft)
+            : new SolidColorBrush(LauncherControlFill.Hover(dark)));
+        Tint("RepositoryControlPressedBrush", highContrast ? MixBrush(card, accent, 0.22, accentSoft)
+            : new SolidColorBrush(LauncherControlFill.Pressed(dark)));
         Tint("RepositoryAccentHoverBrush", MixBrush(accentSoft, accent, 0.18, accentSoft));
         Tint("RepositoryAccentPressedBrush", MixBrush(accentSoft, accent, 0.30, accentSoft));
-        Tint("RepositoryBorderHoverBrush", MixBrush(line, accent, 0.45, accent));
+        Tint("RepositoryBorderHoverBrush", highContrast ? MixBrush(line, accent, 0.45, accent)
+            : new SolidColorBrush(LauncherControlFill.Stroke(dark)));
         Tint("RepositoryDangerBrush", _dangerBrush);
         Tint("RepositoryDangerSoftBrush", MixBrush(card, _dangerBrush, 0.14, accentSoft));
         Tint("RepositoryDangerPressedBrush", MixBrush(card, _dangerBrush, 0.24, accentSoft));
@@ -366,24 +373,31 @@ public sealed partial class LauncherRepositoryPane : UserControl
         ActionNoticeText.Foreground = onAccentSoft;
         SavesHeading.Foreground = title;
         SavesDescription.Foreground = muted;
-        SavesStatusCard.Background = card;
-        SavesStatusCard.BorderBrush = line;
         SavesStatusIconFrame.Background = accentSoft;
         SavesUnavailableTitle.Foreground = text;
         SavesUnavailableBody.Foreground = muted;
         SavesIcon.Foreground = accent;
-        SavesEmptyCard.Background = card;
+        SavesEmptyCard.Background = null;
+        SavesEmptyCard.Padding = new Thickness(2, 12, 4, 15);
+        SavesEmptyCard.BorderThickness = new Thickness(0, 0, 0, 1);
+        SavesEmptyCard.CornerRadius = new CornerRadius(0);
         SavesEmptyCard.BorderBrush = line;
         SavesEmptyTitle.Foreground = text;
         SavesEmptyBody.Foreground = muted;
-        SavesSelectionBar.Background = card;
+        SavesSelectionBar.Background = null;
+        SavesSelectionBar.Padding = new Thickness(2, 12, 4, 15);
+        SavesSelectionBar.BorderThickness = new Thickness(0, 0, 0, 1);
+        SavesSelectionBar.CornerRadius = new CornerRadius(0);
         SavesSelectionBar.BorderBrush = line;
         SavesSelectedLabel.Foreground = muted;
-        SavesBackupCard.Background = card;
+        SavesBackupCard.Background = null;
+        SavesBackupCard.Padding = new Thickness(2, 12, 4, 15);
+        SavesBackupCard.BorderThickness = new Thickness(0, 0, 0, 1);
+        SavesBackupCard.CornerRadius = new CornerRadius(0);
         SavesBackupCard.BorderBrush = line;
         SavesBackupHeading.Foreground = title;
         SavesBackupDescription.Foreground = muted;
-        SavesDirDivider.Background = line;
+        SavesDirStrip.BorderBrush = line;
         SavesDirGlyph.Foreground = muted;
         SavesDirLabelText.Foreground = muted;
         SavesDirPathText.Foreground = muted;
@@ -421,6 +435,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         var stops = new List<Control> { SavesRefreshButton, SaveRevealActionButton };
         if (SavesNoticeBanner.Visibility == Visibility.Visible)
             stops.Add(SavesNoticeCloseButton);
+        stops.Add(SavesBrowseButton);
         if (SavesEmptyCard.Visibility == Visibility.Visible)
             stops.Add(SavesRepairButton);
         stops.Add(SaveProfiles);
@@ -436,7 +451,6 @@ public sealed partial class LauncherRepositoryPane : UserControl
         stops.Add(SavesRestoreButton);
         stops.Add(SavesImportButton);
         stops.Add(SavesImportFolderButton);
-        stops.Add(SavesBrowseButton);
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible && control.IsTabStop).ToArray();
     }
 
@@ -507,6 +521,11 @@ public sealed partial class LauncherRepositoryPane : UserControl
         row.Status.Text = repository.Description(TitleLocale);
         row.ApplyIconPalette(_accentSoftBrush, _accentBrush);
         row.ApplyChipPalette(_accentSoftBrush, _accentBrush);
+        foreach (var combo in new[] { row.VersionBox, row.BuildBox })
+        {
+            combo.Background = (Brush)Resources["RepositoryControlBrush"];
+            combo.BorderBrush = (Brush)Resources["RepositoryControlStrokeBrush"];
+        }
 
         // 版本列表跟随仓库页选中的牌子（与选择器一致）；已部署的版本永远保留。
         IReadOnlyList<RepositoryVersion> visibleVersions = RepositoryBuildMatcher.FilterVersionsByVendors(
@@ -796,57 +815,35 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
         try
         {
-            string directory = LauncherRuntime.Settings.RepoDirFor(repository.Repo, version.Name, build.Id);
             stage = "deploy-download";
-            var outcome = await _downloader.DownloadAsync(build.Asset, directory, AccessToken(), coordProgress,
-                coordCts.Token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir, trace: download, reusePackage: true).ConfigureAwait(true);
-            if (!ReferenceEquals(_job, job))
+            string installing = Get("updatesInstalling");
+            var result = await LauncherRepositoryInstall.InstallSelectedAsync(repository, version, build,
+                LauncherRuntime.Settings, _downloader, AccessToken(), coordProgress, coordCts.Token,
+                download, deferMods: false, acquireWriteLock: () =>
+                {
+                    coordTask.ReportStatus(installing);
+                    return LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(repository.Repo, coordCts.Token);
+                }, commitSettings: record => LauncherRepositoryRegistration.Commit(record, select: true))
+                .ConfigureAwait(true);
+            if (result.Stage != RepositoryInstallStage.Download) stage = "deploy-install";
+            if (!result.Ok || result.Build is not { } installedRecord)
             {
-                coordTask.Complete(false, Get("consoleStateCancelled"));
-                return;
+                if (result.Cause is RepositoryMirrorQuotaException or RepositoryQuotaException
+                    or RepositoryAuthorizationException)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(result.Cause).Throw();
+                throw new IOException(result.Message, result.Cause);
             }
-            coordCts.Token.ThrowIfCancellationRequested();
-            coordTask.ReportStatus(Get("updatesInstalling"));
-            stage = "deploy-install";
-            var installedRecord = LauncherRepositoryContractCache.RecordInstalled(version, new InstalledBuild
+            if (result.Migration is { } migrated)
             {
-                Repo = repository.Repo,
-                Version = version.Name,
-                BuildId = build.Id,
-                Directory = directory,
-                FileName = build.Asset.FileName,
-                SizeBytes = build.Asset.SizeBytes,
-                Sha256 = build.Asset.Sha256,
-                InstalledAt = DateTime.UtcNow.ToString("o"),
-            });
-            var settings = LauncherRuntime.Settings;
-            var port = LauncherRuntime.RegisterInstalledPort(settings, repository.Repo, installedRecord,
-                LauncherRuntime.AdapterFor(repository.Repo));
-            settings.Ui.SelectedRepo = port.Repo;
-            settings.Ui.SelectedVersion = port.Version;
-            settings.ForgetShaderCompiled(port.Repo);
-            if (!LauncherSettingsStore.Save(settings))
-                throw new IOException(Get("dashboardSettingsSaveUnavailable"));
-            try
-            {
-                var profile = settings.LaunchProfileFor(repository.Repo);
-                var excluded = RepositoryExtras.MigrationExclusions(profile);
-                var chosen = excluded == null ? null : RepositoryExtras.ParseIdList(profile.GetValueOrDefault(RepositoryExtras.ChosenKey));
-                var migrated = await Task.Run(() => LauncherWorkshopStore.MigrateDefaultMods(installedRecord,
-                    settings.Stats.LastLaunchedDirectory(repository.Repo), excluded, chosen));
                 foreach (var warning in migrated.Warnings) job.Log(warning, "warn");
                 if (migrated.MigratedCount > 0)
                     job.Log(string.Format(Get("modsTransferCounts"), migrated.MigratedCount, migrated.SkippedCount) + " · " +
                         string.Format(Get("modsTransferSettings"), migrated.Configs.Copied, migrated.Configs.Preserved,
                             migrated.Configs.Missing, migrated.Configs.Failed));
             }
-            catch (Exception migrateError)
-            {
-                LauncherLog.Write("repository", $"自动迁移 Mod 时发生异常（不影响仓库部署）：{migrateError.Message}");
-            }
             installed = true;
             coordTask.Complete(true, Get("updatesDone"));
-            job.SetProgress(100, "完成", outcome.File);
+            job.SetProgress(100, "完成", Path.Combine(installedRecord.Directory, installedRecord.FileName));
             row.DemoStatus.Text = string.Format(Get("repositoryDownloadDoneFormat"), version.DisplayName);
             row.InstallIcon.Glyph = "\uE73C";
         }
@@ -866,7 +863,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 : $"{quota} {Get("repositoryQuotaGuestHint")}";
             DemoProgressStep.Text = row.DemoStatus.Text;
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested || job.State == LauncherJobState.Cancelled)
+        catch (OperationCanceledException) when (coordCts.IsCancellationRequested || job.State == LauncherJobState.Cancelled)
         {
             // Do not report voluntary cancellation as a failure. If the mirror already
             // failed, record the transport failure and how the subsequent fallback ended.
@@ -919,60 +916,86 @@ public sealed partial class LauncherRepositoryPane : UserControl
         DemoProgressStep.Text = Get("repositoryDemoStepStopped");
     }
 
-    private void SavesBackup_Click(object sender, RoutedEventArgs args)
-    {
-        var settings = LauncherRuntime.Settings;
-        try
-        {
-            var result = LauncherSaves.Backup(settings, SavesDirNow());
-            if (result.Ok)
-            {
-                RefreshSaves();
-                ShowSavesNotice("savesBackupDone");
-            }
-            else
-            {
-                ShowSavesNoticeText(result.Error ?? string.Empty);
-            }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            ShowSavesNoticeText(error.Message);
-        }
-    }
+    private async void SavesBackup_Click(object sender, RoutedEventArgs args) =>
+        await WriteSaveArchiveAsync(backup: true);
 
     private void SavesRefresh_Click(object sender, RoutedEventArgs args) => RefreshSaves(recover: true);
 
-    /// <summary>Rebuild the saves section from the real save roots and slots.</summary>
+    // Only one scan runs at a time. A queued read cannot turn an automatic refresh
+    // into a repair, and a stale result cannot replace the new repository's list.
     internal void RefreshSaves(bool recover = false)
     {
-        string previousRoot = _selectedSaveRoot;
-        string previousId = _selectedSaveId;
+        if (_readingSlots)
+        {
+            _refreshSlotsAgain = true;
+            return;
+        }
+        _ = RefreshSavesAsync(recover);
+    }
 
-        SavesSlotsPanel.Children.Clear();
-        _saveRowStops.Clear();
-        _saveCards.Clear();
-        var settings = LauncherRuntime.Settings;
+    private async Task RefreshSavesAsync(bool recover)
+    {
+        _readingSlots = true;
+        _saveRowsCurrent = false;
+        UpdateSaveWorkButtons();
+        try
+        {
+            var live = LauncherRuntime.Settings;
+            var snapshot = SaveSnapshot(live);
+            string repo = snapshot.Ui.SelectedRepo;
+            string active = LauncherSaves.ActiveSlotFor(live, repo);
+            string pending = LauncherSaves.PendingSlotSourceFor(live, repo);
+            RefreshProfiles(snapshot.Saves.Profile);
+            string profileLabel = ProfileLabel(snapshot.Saves.Profile);
+            var rows = await Task.Run(() => ReadSaveRows(snapshot, profileLabel, active, pending, recover));
+            if (!IsLoaded || !_showSaves || Visibility != Visibility.Visible) return;
+            if (!SameSaveContext(snapshot) || active != ActiveSlotForCurrentRepo()
+                || pending != LauncherSaves.PendingSlotSourceFor(LauncherRuntime.Settings, repo))
+                _refreshSlotsAgain = true;
+            if (_refreshSlotsAgain) return;
+            ApplySaveRows(snapshot, rows, active);
+            _saveRowsCurrent = true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+            or ArgumentException or NotSupportedException or InvalidDataException or System.Runtime.InteropServices.COMException)
+        {
+            if (IsLoaded && _showSaves) ShowSavesNoticeText(error.Message);
+        }
+        finally
+        {
+            _readingSlots = false;
+            bool repeat = _refreshSlotsAgain;
+            _refreshSlotsAgain = false;
+            if (repeat && IsLoaded && _showSaves && Visibility == Visibility.Visible)
+                RefreshSaves();
+            else if (IsLoaded)
+                UpdateSaveWorkButtons();
+        }
+    }
+
+    private sealed record SaveRows(bool HasRoots, bool CanBackup, string Current, bool Exists, string ActiveRoot,
+        string PendingSource, bool ContainsActive, List<(SaveRoot Root, SaveSlot Slot)> Slots,
+        Dictionary<SaveRoot, string> RootPaths);
+
+    private static SaveRows ReadSaveRows(LauncherSettings settings, string profileLabel, string activeSlotId, string pendingSource, bool recover)
+    {
         // Navigation (including AI page requests) and automatic refreshes must stay read-only.
         // Only an explicit local refresh may recover a displaced slot before discovery.
-        bool customRoot = settings.Saves.Profile == 0 && settings.Saves.Dir.Length > 0;
-        if (recover && customRoot)
-            LauncherSaves.EnsureReplacementsRecovered(settings.Saves.Dir);
-        RefreshProfiles(settings.Saves.Profile);
-        var roots = new List<SaveRoot> { new() { SavesDir = SavesDirNow(), Label = ProfileLabel(settings.Saves.Profile) } };
-        if (settings.Saves.Profile == 0 && settings.Saves.Dir.Length == 0)
+        string currentSavesDir = LauncherSaves.ResolveSavesDirFor(settings, settings.Ui.SelectedRepo);
+        bool discover = settings.Saves.Profile == 0 && settings.Saves.Dir.Length == 0;
+        if (recover && !discover)
+            LauncherSaves.EnsureReplacementsRecovered(currentSavesDir);
+        var roots = new List<SaveRoot> { new() { SavesDir = currentSavesDir, Label = profileLabel } };
+        if (discover)
             roots.AddRange(LauncherSaves.DiscoverRoots(settings));
         var slots = new List<(SaveRoot Root, SaveSlot Slot)>();
-        string currentSavesDir = SavesDirNow();
-        _currentSavesDir = currentSavesDir;
-        _currentSavesDirExists = currentSavesDir.Length > 0 && Directory.Exists(currentSavesDir);
         string activeSavesDir = LauncherSaves.CanonicalPath(currentSavesDir);
         var activeRoot = roots.FirstOrDefault(r =>
             string.Equals(LauncherSaves.CanonicalPath(r.SavesDir), activeSavesDir, StringComparison.OrdinalIgnoreCase));
 
         // 优先展示当前仓库实际生效的 saves 目录；未手动锁定存档目录时，再补充其它根中不同槽位或不同进度的存档
         // （按 SlotId + Title + Size 去重，既避免导入/同步后出现两份完全相同的副本，也能及时看到游戏内新建或跨仓库的存档）。
-        var activeSlots = activeRoot is not null ? LauncherSaves.ListSlots(activeRoot.SavesDir, recover: recover && !customRoot) : [];
+        var activeSlots = activeRoot is not null ? LauncherSaves.ListSlots(activeRoot.SavesDir, recover: recover && discover) : [];
         var seenSignatures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (activeRoot is not null)
         {
@@ -982,7 +1005,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 slots.Add((activeRoot, slot));
             }
         }
-        if (settings.Saves.Dir.Length == 0)
+        if (discover)
         {
             foreach (var root in roots)
             {
@@ -1004,22 +1027,45 @@ public sealed partial class LauncherRepositoryPane : UserControl
             }
         }
 
-        string selectedRepo = settings.Ui.SelectedRepo;
-        string pendingSourceDir = LauncherSaves.CanonicalPath(LauncherSaves.PendingSlotSourceFor(settings, selectedRepo));
-        string activeSlotId = ActiveSlotForCurrentRepo();
+        string pendingSourceDir = LauncherSaves.CanonicalPath(pendingSource);
         bool activeRootHasActiveSlot = activeSlotId.Length > 0 && activeSlots.Any(s =>
             string.Equals(s.Id, activeSlotId, StringComparison.OrdinalIgnoreCase));
 
-        bool hasRoots = roots.Count > 0;
+        return new SaveRows(roots.Count > 0, activeSlots.Count > 0, currentSavesDir, Directory.Exists(currentSavesDir),
+            activeSavesDir, pendingSourceDir, activeRootHasActiveSlot, slots,
+            roots.ToDictionary(root => root, root => LauncherSaves.CanonicalPath(root.SavesDir)));
+    }
+
+    private void ApplySaveRows(LauncherSettings settings, SaveRows rows, string activeSlotId)
+    {
+        string previousRoot = LauncherSaves.CanonicalPath(_selectedSaveRoot);
+        string previousId = _selectedSaveId;
+        SavesSlotsPanel.Children.Clear();
+        _saveRowStops.Clear();
+        _saveCards.Clear();
+
+        var slots = rows.Slots;
+        string currentSavesDir = _currentSavesDir = rows.Current;
+        _currentSavesDirExists = rows.Exists;
+        string activeSavesDir = rows.ActiveRoot;
+        string pendingSourceDir = rows.PendingSource;
+        bool activeRootHasActiveSlot = rows.ContainsActive;
+        bool hasRoots = rows.HasRoots;
         _hasSaveRoots = hasRoots;
         _hasAnySaveSlots = slots.Count > 0;
+        SavesDescription.Visibility = SavesSlotsPanel.Visibility = SavesSelectionBar.Visibility =
+            _hasAnySaveSlots ? Visibility.Visible : Visibility.Collapsed;
+        SavesDirInfoGrid.Visibility = hasRoots ? Visibility.Visible : Visibility.Collapsed;
+        SaveRevealActionButton.Visibility = _currentSavesDirExists || _hasAnySaveSlots ? Visibility.Visible : Visibility.Collapsed;
+        SavesBackupButton.Visibility = rows.CanBackup ? Visibility.Visible : Visibility.Collapsed;
+        ConfigureResponsiveSavesLayout(SavesSection.ActualWidth);
         SavesStatusCard.Visibility = hasRoots ? Visibility.Collapsed : Visibility.Visible;
         SavesEmptyCard.Visibility = hasRoots && slots.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SavesEmptyTitle.Text = Get("savesEmptyTitle");
         SavesEmptyBody.Text = Get("savesEmptyBody");
         _saveFolderHint?.Cancel();
         SavesRepairButton.Visibility = Visibility.Collapsed;
-        if (slots.Count == 0 && customRoot)
+        if (slots.Count == 0 && settings.Saves.Profile == 0 && settings.Saves.Dir.Length > 0)
             _ = CheckConfiguredFolderAsync(currentSavesDir);
 
         SaveSlotCardView? matchPrevious = null;
@@ -1032,7 +1078,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             string metaText = slot.IsAutosave
                 ? $"{root.Label} · {Get("savesSlotAutosaveHint")} · {slot.ModifiedLabel} · {slot.SizeLabel}"
                 : $"{root.Label} · {slot.ModifiedLabel} · {slot.SizeLabel}";
-            string rootCanonical = LauncherSaves.CanonicalPath(root.SavesDir);
+            string rootCanonical = rows.RootPaths[root];
             bool idMatches = activeSlotId.Length > 0 && string.Equals(activeSlotId, slot.Id, StringComparison.OrdinalIgnoreCase);
             bool isActive = idMatches && (pendingSourceDir.Length > 0
                 ? string.Equals(rootCanonical, pendingSourceDir, StringComparison.OrdinalIgnoreCase)
@@ -1219,7 +1265,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 matchActive = view;
             if (previousId.Length > 0
                 && string.Equals(previousId, slot.Id, StringComparison.OrdinalIgnoreCase)
-                && (previousRoot.Length == 0 || string.Equals(LauncherSaves.CanonicalPath(previousRoot), rootCanonical, StringComparison.OrdinalIgnoreCase)))
+                && (previousRoot.Length == 0 || string.Equals(previousRoot, rootCanonical, StringComparison.OrdinalIgnoreCase)))
             {
                 matchPrevious = view;
             }
@@ -1259,21 +1305,29 @@ public sealed partial class LauncherRepositoryPane : UserControl
         Grid.SetColumnSpan(SavesSelectionSummaryPanel, narrowSelection ? 2 : 1);
 
         bool narrowSelectionButtons = width < 520;
+        SaveProfileGrid.RowSpacing = narrowSelectionButtons ? 8 : 0;
+        Grid.SetColumnSpan(SaveProfiles, narrowSelectionButtons ? 2 : 1);
+        Grid.SetRow(SaveProfileActions, narrowSelectionButtons ? 1 : 0);
+        Grid.SetColumn(SaveProfileActions, narrowSelectionButtons ? 0 : 1);
+        Grid.SetColumnSpan(SaveProfileActions, narrowSelectionButtons ? 2 : 1);
         SavesSelectionActions.RowSpacing = narrowSelectionButtons ? 8 : 0;
         Grid.SetRow(SaveShareActionButton, narrowSelectionButtons ? 1 : 0);
         Grid.SetColumn(SaveShareActionButton, narrowSelectionButtons ? 0 : 2);
         Grid.SetRow(SaveDeleteActionButton, narrowSelectionButtons ? 1 : 0);
         Grid.SetColumn(SaveDeleteActionButton, narrowSelectionButtons ? 1 : 3);
 
-        bool narrowBackup = width < 640;
+        bool canBackup = SavesBackupButton.Visibility == Visibility.Visible;
+        bool narrowBackup = width < (canBackup ? 640 : 490);
         SavesBackupActionsGrid.RowSpacing = narrowBackup ? 8 : 0;
+        Grid.SetColumn(SavesRestoreButton, canBackup ? 1 : 0);
         Grid.SetRow(SavesImportButton, narrowBackup ? 1 : 0);
-        Grid.SetColumn(SavesImportButton, narrowBackup ? 0 : 2);
+        Grid.SetColumn(SavesImportButton, narrowBackup ? 0 : canBackup ? 2 : 1);
         Grid.SetRow(SavesImportFolderButton, narrowBackup ? 1 : 0);
-        Grid.SetColumn(SavesImportFolderButton, narrowBackup ? 1 : 3);
+        Grid.SetColumn(SavesImportFolderButton, narrowBackup ? 1 : canBackup ? 3 : 2);
 
         bool narrowDir = width < 480;
-        SavesDirStrip.RowSpacing = narrowDir ? 6 : 0;
+        SavesDirStrip.RowSpacing = narrowDir ? 10 : 0;
+        Grid.SetColumnSpan(SavesStatusCard, narrowDir ? 2 : 1);
         Grid.SetRow(SavesBrowseButton, narrowDir ? 1 : 0);
         Grid.SetColumn(SavesBrowseButton, narrowDir ? 0 : 1);
         Grid.SetColumnSpan(SavesBrowseButton, narrowDir ? 2 : 1);
@@ -1682,7 +1736,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         }
 
         /// <summary>没有项目图标时用的仓库字形（Segoe MDL2 Assets 的“库”）。</summary>
-        private const string RepositoryGlyph = "\uE8B7";
+        private const string RepositoryGlyph = "\uE81E";
 
         public string Name { get; }
         public Border Card { get; }

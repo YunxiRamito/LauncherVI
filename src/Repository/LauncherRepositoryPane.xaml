@@ -13,6 +13,8 @@
         <SolidColorBrush x:Key="RepositoryAccentBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepositoryAccentSoftBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepositoryOnAccentSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepositoryControlBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepositoryControlStrokeBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepositoryControlHoverBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepositoryControlPressedBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepositoryAccentHoverBrush" Color="Transparent" />
@@ -34,9 +36,9 @@
             <Setter Property="HorizontalAlignment" Value="Left" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="10" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Background" Value="{StaticResource RepositoryAccentSoftBrush}" />
             <Setter Property="BorderBrush" Value="{StaticResource RepositoryAccentBrush}" />
@@ -90,12 +92,12 @@
             <Setter Property="HorizontalAlignment" Value="Left" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="Normal" />
-            <Setter Property="Background" Value="{StaticResource RepositoryCardBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource RepositoryLineBrush}" />
+            <Setter Property="Background" Value="{StaticResource RepositoryControlBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepositoryControlStrokeBrush}" />
             <Setter Property="Foreground" Value="{StaticResource RepositoryTextBrush}" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -147,16 +149,16 @@
             </Setter>
         </Style>
         <Style x:Key="SavesUtilityButtonStyle" TargetType="Button">
-            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="MinHeight" Value="34" />
             <Setter Property="Padding" Value="10,5" />
             <Setter Property="HorizontalAlignment" Value="Left" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontSize" Value="11.5" />
-            <Setter Property="Background" Value="{StaticResource RepositoryCardBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource RepositoryLineBrush}" />
+            <Setter Property="Background" Value="{StaticResource RepositoryControlBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepositoryControlStrokeBrush}" />
             <Setter Property="Foreground" Value="{StaticResource RepositoryTextBrush}" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -213,11 +215,11 @@
             <Setter Property="HorizontalAlignment" Value="Left" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="FontSize" Value="12" />
-            <Setter Property="Background" Value="{StaticResource RepositoryCardBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource RepositoryLineBrush}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Background" Value="{StaticResource RepositoryControlBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepositoryControlStrokeBrush}" />
             <Setter Property="Foreground" Value="{StaticResource RepositoryDangerBrush}" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -277,7 +279,7 @@
             <Setter Property="HorizontalAlignment" Value="Left" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Background" Value="Transparent" />
@@ -345,8 +347,8 @@
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="10" />
-            <Setter Property="Background" Value="{StaticResource RepositoryCardBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource RepositoryLineBrush}" />
+            <Setter Property="Background" Value="{StaticResource RepositoryControlBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepositoryControlStrokeBrush}" />
             <Setter Property="Foreground" Value="{StaticResource RepositoryTextBrush}" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -486,18 +488,16 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <StackPanel x:Name="SavesHeaderTextPanel" Grid.Row="0" Grid.Column="0" Spacing="4">
-                        <TextBlock x:Name="SavesHeading" FontSize="17" FontWeight="SemiBold"
+                    <StackPanel x:Name="SavesHeaderTextPanel" VerticalAlignment="Center" Grid.Row="0" Grid.Column="0" Spacing="4">
+                        <TextBlock x:Name="SavesHeading" FontSize="18" FontWeight="SemiBold"
                                    Foreground="{StaticResource RepositoryTitleBrush}" TextWrapping="Wrap"
                                    AutomationProperties.HeadingLevel="Level2" />
-                        <TextBlock x:Name="SavesDescription" FontSize="12" Foreground="{StaticResource RepositoryMutedBrush}"
+                        <TextBlock x:Name="SavesDescription" Visibility="Collapsed" FontSize="13" Foreground="{StaticResource RepositoryMutedBrush}"
                                    TextWrapping="Wrap" />
                     </StackPanel>
                     <StackPanel x:Name="SavesHeaderActions" Grid.Row="0" Grid.Column="1"
@@ -510,7 +510,7 @@
                                 <TextBlock x:Name="SavesRefreshText" FontSize="12" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
-                        <Button x:Name="SaveRevealActionButton" Style="{StaticResource SavesUtilityButtonStyle}"
+                        <Button x:Name="SaveRevealActionButton" Visibility="Collapsed" Style="{StaticResource SavesUtilityButtonStyle}"
                                 AutomationProperties.AutomationId="SaveRevealActionButton">
                             <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE838;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
@@ -553,57 +553,96 @@
                     </Grid>
                 </Border>
 
-                <Grid ColumnSpacing="8">
+                <Grid x:Name="SaveProfileGrid" ColumnSpacing="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <ComboBox x:Name="SaveProfiles" HorizontalAlignment="Stretch"
                               SelectionChanged="SaveProfileChanged" AutomationProperties.AutomationId="SaveProfiles" />
-                    <Button x:Name="NewSaveButton" Grid.Column="1" Style="{StaticResource SavesSecondaryButtonStyle}"
-                            Click="EditProfileClicked" AutomationProperties.AutomationId="NewSaveButton">
-                        <TextBlock x:Name="NewSaveText" />
-                    </Button>
-                    <Button x:Name="RenameProfileButton" Grid.Column="2" Style="{StaticResource SavesSecondaryButtonStyle}"
-                            Click="EditProfileClicked" AutomationProperties.AutomationId="RenameProfileButton" />
-                    <Button x:Name="DeleteProfileButton" Grid.Column="3" Style="{StaticResource SavesDangerButtonStyle}"
-                            Click="DeleteProfileClicked" AutomationProperties.AutomationId="DeleteProfileButton" />
+                    <StackPanel x:Name="SaveProfileActions" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="NewSaveButton" Style="{StaticResource SavesSecondaryButtonStyle}"
+                                Click="EditProfileClicked" AutomationProperties.AutomationId="NewSaveButton">
+                            <TextBlock x:Name="NewSaveText" />
+                        </Button>
+                        <Button x:Name="RenameProfileButton" Style="{StaticResource SavesSecondaryButtonStyle}"
+                                Click="EditProfileClicked" AutomationProperties.AutomationId="RenameProfileButton" />
+                        <Button x:Name="DeleteProfileButton" Style="{StaticResource SavesDangerButtonStyle}"
+                                Click="DeleteProfileClicked" AutomationProperties.AutomationId="DeleteProfileButton" />
+                    </StackPanel>
                 </Grid>
 
-                <!-- 3. Missing directory state card (visible only when no save roots exist) -->
-                <Border x:Name="SavesStatusCard" Style="{StaticResource RepositoryCardStyle}" Visibility="Collapsed">
-                    <Border.RenderTransform><TranslateTransform x:Name="SavesStatusMotion" /></Border.RenderTransform>
-                    <Grid ColumnSpacing="12">
+                <!-- 3. One folder picker, beside either guidance or the current path. -->
+                <Grid x:Name="SavesDirStrip" ColumnSpacing="14" Padding="2,4,4,16"
+                      BorderBrush="{StaticResource RepositoryLineBrush}" BorderThickness="0,0,0,1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Border x:Name="SavesStatusCard" Visibility="Collapsed">
+                        <Border.RenderTransform><TranslateTransform x:Name="SavesStatusMotion" /></Border.RenderTransform>
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="38" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="SavesStatusIconFrame" Width="38" Height="38" CornerRadius="9"
+                                    Background="{StaticResource RepositoryAccentSoftBrush}" VerticalAlignment="Center">
+                                <FontIcon x:Name="SavesIcon" Glyph="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17"
+                                          Foreground="{StaticResource RepositoryAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          AutomationProperties.AccessibilityView="Raw" />
+                            </Border>
+                            <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                                <TextBlock x:Name="SavesUnavailableTitle" FontSize="14" FontWeight="SemiBold"
+                                           Foreground="{StaticResource RepositoryTextBrush}" TextWrapping="Wrap" />
+                                <TextBlock x:Name="SavesUnavailableBody" FontSize="13" Foreground="{StaticResource RepositoryMutedBrush}"
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                    <Grid x:Name="SavesDirInfoGrid" Visibility="Collapsed" Grid.Row="0" Grid.Column="0" ColumnSpacing="6" VerticalAlignment="Center">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="38" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <Border x:Name="SavesStatusIconFrame" Width="38" Height="38" CornerRadius="9"
-                                Background="{StaticResource RepositoryAccentSoftBrush}" VerticalAlignment="Center">
-                            <FontIcon x:Name="SavesIcon" Glyph="&#xE8B7;" FontFamily="Segoe MDL2 Assets" FontSize="17" Tag="KeepLegacyIconFont"
-                                      Foreground="{StaticResource RepositoryAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                      AutomationProperties.AccessibilityView="Raw" />
-                        </Border>
-                        <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                            <TextBlock x:Name="SavesUnavailableTitle" FontSize="13.5" FontWeight="SemiBold"
-                                       Foreground="{StaticResource RepositoryTextBrush}" TextWrapping="Wrap" />
-                            <TextBlock x:Name="SavesUnavailableBody" FontSize="12" Foreground="{StaticResource RepositoryMutedBrush}"
-                                       TextWrapping="Wrap" />
-                        </StackPanel>
+                        <FontIcon x:Name="SavesDirGlyph" Glyph="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                  Foreground="{StaticResource RepositoryMutedBrush}" VerticalAlignment="Center"
+                                  AutomationProperties.AccessibilityView="Raw" />
+                        <TextBlock x:Name="SavesDirLabelText" Grid.Column="1" FontSize="12"
+                                   Foreground="{StaticResource RepositoryMutedBrush}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="SavesDirPathText" Grid.Column="2" FontSize="12"
+                                   Foreground="{StaticResource RepositoryMutedBrush}"
+                                   TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center" />
                     </Grid>
-                </Border>
+                    <Button x:Name="SavesBrowseButton" MinHeight="36" VerticalAlignment="Center" Grid.Row="0" Grid.Column="1"
+                            Style="{StaticResource SavesGhostButtonStyle}"
+                            AutomationProperties.AutomationId="SavesBrowseButton">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                      AutomationProperties.AccessibilityView="Raw" />
+                            <TextBlock x:Name="SavesBrowseText" FontSize="13" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
 
                 <!-- 4. Save slots list + empty folder card -->
-                <StackPanel x:Name="SavesSlotsPanel" Spacing="8" XYFocusKeyboardNavigation="Enabled" />
+                <StackPanel x:Name="SavesSlotsPanel" Visibility="Collapsed" Spacing="8" XYFocusKeyboardNavigation="Enabled" />
                 <Border x:Name="SavesEmptyCard" Padding="18,16" Background="{StaticResource RepositoryCardBrush}"
                         BorderBrush="{StaticResource RepositoryLineBrush}" BorderThickness="1" CornerRadius="10"
                         Visibility="Collapsed">
                     <StackPanel Spacing="4">
-                        <TextBlock x:Name="SavesEmptyTitle" FontSize="13.5" FontWeight="SemiBold"
+                        <TextBlock x:Name="SavesEmptyTitle" FontSize="14" FontWeight="SemiBold"
                                    Foreground="{StaticResource RepositoryTextBrush}" TextWrapping="Wrap" />
-                        <TextBlock x:Name="SavesEmptyBody" FontSize="12" Foreground="{StaticResource RepositoryMutedBrush}"
+                        <TextBlock x:Name="SavesEmptyBody" FontSize="13" Foreground="{StaticResource RepositoryMutedBrush}"
                                    TextWrapping="Wrap" />
                         <Button x:Name="SavesRepairButton" Margin="0,6,0,0" Visibility="Collapsed"
                                 Style="{StaticResource SavesSecondaryButtonStyle}"
@@ -612,7 +651,7 @@
                 </Border>
 
                 <!-- 5. Selected slot action bar: 设为默认 | 导出存档 (unified) | 删除 -->
-                <Border x:Name="SavesSelectionBar" Padding="14,11"
+                <Border x:Name="SavesSelectionBar" Visibility="Collapsed" Padding="14,11"
                         Background="{StaticResource RepositoryCardBrush}"
                         BorderBrush="{StaticResource RepositoryLineBrush}" BorderThickness="1" CornerRadius="10"
                         AutomationProperties.AutomationId="SavesSelectionBar">
@@ -686,15 +725,15 @@
                     </Grid>
                 </Border>
 
-                <!-- 6. Backup & migration card: 立即备份 | 还原备份 | 导入存档 + subtle save folder strip -->
+                <!-- 6. Restore and both import paths remain available without a local save. -->
                 <Border x:Name="SavesBackupCard" Style="{StaticResource RepositoryCardStyle}" Padding="16,14"
                         AutomationProperties.AutomationId="SavesBackupCard">
                     <StackPanel Spacing="12">
                         <StackPanel Spacing="3">
-                            <TextBlock x:Name="SavesBackupHeading" FontSize="13.5" FontWeight="SemiBold"
+                            <TextBlock x:Name="SavesBackupHeading" FontSize="14" FontWeight="SemiBold"
                                        Foreground="{StaticResource RepositoryTitleBrush}" TextWrapping="Wrap"
                                        AutomationProperties.HeadingLevel="Level3" />
-                            <TextBlock x:Name="SavesBackupDescription" FontSize="12"
+                            <TextBlock x:Name="SavesBackupDescription" FontSize="13"
                                        Foreground="{StaticResource RepositoryMutedBrush}" TextWrapping="Wrap" />
                         </StackPanel>
                         <Grid x:Name="SavesBackupActionsGrid" ColumnSpacing="8" RowSpacing="0" HorizontalAlignment="Left">
@@ -708,7 +747,7 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-                            <Button x:Name="SavesBackupButton" Grid.Row="0" Grid.Column="0"
+                            <Button x:Name="SavesBackupButton" Visibility="Collapsed" Grid.Row="0" Grid.Column="0"
                                     Style="{StaticResource SavesAccentButtonStyle}"
                                     AutomationProperties.AutomationId="SavesBackupButton">
                                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -742,41 +781,6 @@
                                     <FontIcon Glyph="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
                                               AutomationProperties.AccessibilityView="Raw" />
                                     <TextBlock x:Name="SavesImportFolderText" FontSize="12" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-                        </Grid>
-                        <Border x:Name="SavesDirDivider" Height="1" Background="{StaticResource RepositoryLineBrush}" Opacity="0.6" />
-                        <Grid x:Name="SavesDirStrip" ColumnSpacing="10" RowSpacing="0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid x:Name="SavesDirInfoGrid" Grid.Row="0" Grid.Column="0" ColumnSpacing="6" VerticalAlignment="Center">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <FontIcon x:Name="SavesDirGlyph" Glyph="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
-                                          Foreground="{StaticResource RepositoryMutedBrush}" VerticalAlignment="Center"
-                                          AutomationProperties.AccessibilityView="Raw" />
-                                <TextBlock x:Name="SavesDirLabelText" Grid.Column="1" FontSize="11.5"
-                                           Foreground="{StaticResource RepositoryMutedBrush}" VerticalAlignment="Center" />
-                                <TextBlock x:Name="SavesDirPathText" Grid.Column="2" FontSize="11.5"
-                                           Foreground="{StaticResource RepositoryMutedBrush}"
-                                           TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center" />
-                            </Grid>
-                            <Button x:Name="SavesBrowseButton" Grid.Row="0" Grid.Column="1"
-                                    Style="{StaticResource SavesGhostButtonStyle}"
-                                    AutomationProperties.AutomationId="SavesBrowseButton">
-                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE70F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11"
-                                              AutomationProperties.AccessibilityView="Raw" />
-                                    <TextBlock x:Name="SavesBrowseText" FontSize="11.5" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
                         </Grid>

@@ -14,17 +14,16 @@
         <SolidColorBrush x:Key="PickerLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PickerTextBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PickerMutedBrush" Color="Transparent" />
-    <!-- 有更新用黄色：绿色容易被当成"正常/已就绪"，黄色才是"要注意"。 -->
-    <SolidColorBrush x:Key="PickerUpdateBrush" Color="#FFE0A32E" />
+        <!-- 有更新用黄色：绿色容易被当成"正常/已就绪"，黄色才是"要注意"。 -->
+        <SolidColorBrush x:Key="PickerUpdateBrush" Color="#FFE0A32E" />
         <SolidColorBrush x:Key="PickerAccentBrush" Color="Transparent" />
-        <SolidColorBrush x:Key="PickerAccentSoftBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PickerFocusBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PickerFocusHaloBrush" Color="Transparent" />
     </UserControl.Resources>
 
     <Button x:Name="PickerButton" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-            Padding="9,0,11,0" Background="{StaticResource PickerSurfaceBrush}"
-            BorderBrush="{StaticResource PickerLineBrush}" BorderThickness="1" CornerRadius="12"
+            Padding="4,0" Background="{StaticResource PickerSurfaceBrush}"
+            BorderBrush="{StaticResource PickerLineBrush}" BorderThickness="1" CornerRadius="{ThemeResource ControlCornerRadius}"
             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
             FocusVisualPrimaryBrush="{StaticResource PickerFocusBrush}"
             FocusVisualSecondaryBrush="{StaticResource PickerFocusHaloBrush}"
@@ -74,44 +73,37 @@
                 </ContentPresenter>
             </ControlTemplate>
         </Button.Template>
-        <Grid ColumnSpacing="9">
+        <Grid x:Name="PickerContents" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="22" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <Grid Width="22" Height="22" VerticalAlignment="Center">
-                <Border x:Name="IconFallback" CornerRadius="5" Background="{StaticResource PickerAccentSoftBrush}">
-                    <FontIcon x:Name="FallbackGlyph" Glyph="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                              FontSize="12" Foreground="{StaticResource PickerAccentBrush}" />
-                </Border>
-                <Image x:Name="IconImage" Stretch="UniformToFill" Visibility="Collapsed"
+            <Grid x:Name="IconHost" Width="22" Height="22" VerticalAlignment="Center" Background="Transparent">
+                <FontIcon x:Name="IconFallback" Glyph="&#xE81E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                          FontSize="18" Foreground="{StaticResource PickerAccentBrush}"
+                          AutomationProperties.AccessibilityView="Raw" />
+                <Image x:Name="IconImage" Stretch="Uniform" Visibility="Collapsed"
                        AutomationProperties.AccessibilityView="Raw" />
+                <!-- 更新标记贴在图标上，避免挤压版本号和下拉箭头。 -->
+                <Border x:Name="UpdateBadge" Visibility="Collapsed" Width="8" Height="8" Margin="0,-2,-2,0"
+                        VerticalAlignment="Top" HorizontalAlignment="Right" CornerRadius="4" BorderThickness="1"
+                        Background="{StaticResource PickerUpdateBrush}" AutomationProperties.AutomationId="RepositoryUpdateBadge" />
             </Grid>
 
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0" MinWidth="0">
-                <!-- 仓库名 + 「有新版本」角标同一行：角标跟着名字走，不单独占一行，
-                     否则窄窗口下标题会被挤成省略号。 -->
-                <StackPanel Orientation="Horizontal" Spacing="6" MinWidth="0">
-                    <TextBlock x:Name="TitleText" FontSize="13" FontWeight="SemiBold"
-                               Foreground="{StaticResource PickerTextBrush}"
-                               TextTrimming="CharacterEllipsis" MaxLines="1"
-                               AutomationProperties.AutomationId="RepositoryPickerTitle" />
-                    <Border x:Name="UpdateBadge" Visibility="Collapsed" VerticalAlignment="Center"
-                            Padding="5,0" BorderThickness="1" CornerRadius="4"
-                            BorderBrush="{StaticResource PickerUpdateBrush}"
-                            AutomationProperties.AutomationId="RepositoryUpdateBadge">
-                        <TextBlock x:Name="UpdateBadgeText" FontSize="10" FontWeight="SemiBold"
-                                   Foreground="{StaticResource PickerUpdateBrush}" />
-                    </Border>
-                </StackPanel>
-                <TextBlock x:Name="DetailText" FontSize="10" Foreground="{StaticResource PickerMutedBrush}"
+                <TextBlock x:Name="TitleText" FontSize="14" FontWeight="SemiBold" LineHeight="18" LineStackingStrategy="BlockLineHeight"
+                           Foreground="{StaticResource PickerTextBrush}"
+                           TextTrimming="CharacterEllipsis" MaxLines="1"
+                           AutomationProperties.AutomationId="RepositoryPickerTitle" />
+                <TextBlock x:Name="DetailText" FontSize="12" LineHeight="16" LineStackingStrategy="BlockLineHeight" Foreground="{StaticResource PickerMutedBrush}"
+                           AutomationProperties.AutomationId="RepositoryPickerDetail"
                            TextTrimming="CharacterEllipsis" MaxLines="1" Visibility="Collapsed" />
             </StackPanel>
 
             <FontIcon x:Name="Chevron" Grid.Column="2" Glyph="&#xE70D;"
-                      FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11"
+                      FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10"
                       Foreground="{StaticResource PickerMutedBrush}" VerticalAlignment="Center"
                       AutomationProperties.AccessibilityView="Raw" />
         </Grid>

@@ -14,6 +14,8 @@ public sealed partial class MainWindow
     private void InitializeLabels()
     {
         ApplyOnlineStatusUi();
+        LocalizeShell();
+        if (DatabaseHost.Visibility == Visibility.Visible) ConfigureDatabase();
         LaunchLabel.Text = _text.Get("launch");
         RepositoryPicker.ApplyLocalization(_text);
         RepositoryPickerPanel.ApplyLocalization(_text);
@@ -21,18 +23,43 @@ public sealed partial class MainWindow
         ParamsFlyout.ApplyLocalization(_text);
         AiChatDrawer.ApplyLocalization(_text);
         ApplyDashboardShortcutLocalization();
+        _homeMenuWidth = _compactMenuWidth = 0;
+        _homeMenuSymbols.Clear();
+        _homeMenuLabels.Clear();
+        foreach (var item in HomeMenu.Children.OfType<Button>())
+        {
+            string key = (string)item.Tag;
+            string label = _text.Get(key);
+            var symbol = new FontIcon
+            {
+                Glyph = key switch
+                {
+                    "repositorySection" => "\uE7B8",
+                    _ => SettingsRailPages.First(page => page.Id == key).Glyph
+                },
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize = 15,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _homeMenuSymbols.Add(symbol);
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
+            row.Children.Add(symbol);
+            var title = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
+            _homeMenuLabels.Add(title);
+            row.Children.Add(title);
+            item.Content = row;
+            AutomationProperties.SetName(item, label);
+            ToolTipService.SetToolTip(item, label);
+        }
         string aiLabel = _text.Get("aiAssistantButton");
         if (string.IsNullOrEmpty(aiLabel) || aiLabel == "aiAssistantButton")
             aiLabel = "AI 助手";
         AutomationProperties.SetName(AiAssistantButton, aiLabel);
         AutomationProperties.SetName(AiTitleButton, aiLabel);
         UpdateAiEntrySweep();
-        string settings = _text.Get("settings");
-        AutomationProperties.SetName(SettingsButton, settings);
-        ToolTipService.SetToolTip(SettingsButton, settings);
         AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
         UpdateGameStopLabel();
-        string paramsLabel = _text.Get("paramsFlyoutHeading");
+        string paramsLabel = _text.Get("homePortParams");
         AutomationProperties.SetName(ParamsButton, paramsLabel);
         ToolTipService.SetToolTip(ParamsButton, paramsLabel);
         string consoleLabel = _text.Get("consoleHeading");
@@ -45,7 +72,6 @@ public sealed partial class MainWindow
         _configuration = config;
         RefreshRepositoryList(deferPanelLoad);
         ApplyStageAppearance();
-        UpdateGreeting();
         UpdateLaunchHint();
         UpdateLaunchAvailability();
     }
@@ -96,9 +122,8 @@ public sealed partial class MainWindow
         }
     }
 
-    private void UpdateGreeting()
-    {
-        var greeting = _text.Get(DateTime.Now.Hour switch
+    // Plugin snapshots still provide the localized time-of-day greeting on demand.
+    private string PluginGreeting() => _text.Get(DateTime.Now.Hour switch
         {
             < 5 => "greetingLateNight",
             < 11 => "greetingMorning",
@@ -107,18 +132,6 @@ public sealed partial class MainWindow
             < 23 => "greetingEvening",
             _ => "greetingLateNight",
         });
-        if (GreetingText.Text != greeting)
-        {
-            bool animate = !_reduceMotion && GreetingText.IsLoaded && GreetingText.Text.Length != 0;
-            GreetingText.Text = greeting;
-            // 只位移、不淡入：这个元素在时段切换/登录重播时会被反复重放，
-            // 窗口被遮挡时动画时钟会停，淡入就冻在半透明值上再也回不来。
-            // GreetingPanel / ControlPanel / TitleBarContent 早就是 fadeFrom: 1，
-            // 这里和 GreetingIdentity 是当时漏掉的两处。
-            if (animate)
-                AnimateEntrance(GreetingText, TimeSpan.Zero, fadeFrom: 1);
-        }
-    }
 
     /// <summary>
     /// 主界面副标题重算：没有瞬时提示时显示「构建版本 · 游戏路径 · 预热状态」三段

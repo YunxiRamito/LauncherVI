@@ -3,6 +3,31 @@ using System.Text.Json;
 
 namespace LauncherVI.Updates;
 
+/// <summary>The path and signed identity travel together, independently of any later feed check.</summary>
+public sealed record VerifiedUpdatePackage(UpdateRelease Release, string FilePath)
+{
+    public bool Matches(UpdateRelease candidate)
+    {
+        if (!StringComparer.Ordinal.Equals(candidate.Channel, Release.Channel)
+            || !StringComparer.Ordinal.Equals(candidate.Version, Release.Version)
+            || !StringComparer.Ordinal.Equals(candidate.PackageFile, Release.PackageFile)
+            || !StringComparer.Ordinal.Equals(candidate.Runtime, Release.Runtime)
+            || !StringComparer.OrdinalIgnoreCase.Equals(candidate.Sha256, Release.Sha256)
+            || candidate.SizeBytes != Release.SizeBytes)
+            return false;
+
+        try
+        {
+            var file = new FileInfo(FilePath);
+            return file.Exists && file.Length == Release.SizeBytes && !file.Attributes.HasFlag(FileAttributes.ReparsePoint);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+}
+
 public sealed record StagedUpdateRecord(
     int Schema,
     string TargetVersion,
@@ -17,7 +42,7 @@ public sealed record StagedUpdateRecord(
 
 /// <summary>
 /// Persists metadata for a background-downloaded, signature-verified update package
-/// waiting to be applied on exit (or on next launch if the launcher terminated abruptly).
+/// waiting to be applied on a clean exit. A later launch only restores the staged state.
 /// </summary>
 public static class StagedUpdateStore
 {
@@ -77,6 +102,15 @@ public static class StagedUpdateStore
         }
     }
 
+    private static byte[]? ReadBoundedMetadata(string path)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (file.Length is <= 0 or > 262_144) return null;
+        byte[] bytes = new byte[(int)file.Length];
+        file.ReadExactly(bytes);
+        return bytes;
+    }
+
     public static void Clear(string stagingDirectory, string? knownPackagePath = null)
     {
         try
@@ -86,18 +120,21 @@ public static class StagedUpdateStore
             string? recordedPackage = knownPackagePath;
             if (File.Exists(path))
             {
+                UpdateInstallTransaction.EnsureNoReparsePoints(path);
+                // A rejected oversized file must not be read again without the same limit.
                 try
                 {
-                    var existing = JsonSerializer.Deserialize<StagedUpdateRecord>(File.ReadAllBytes(path));
-                    recordedPackage ??= existing?.PackagePath;
+                    if (recordedPackage is null && ReadBoundedMetadata(path) is { } bytes)
+                        recordedPackage = JsonSerializer.Deserialize<StagedUpdateRecord>(bytes)?.PackagePath;
                 }
-                catch { }
-                try { File.Delete(path); } catch { }
+                catch (JsonException) { }
+                File.Delete(path);
             }
             if (!string.IsNullOrWhiteSpace(recordedPackage))
                 UpdatePackageCleanup.Release(root, recordedPackage);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException)
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or ArgumentException or System.Security.SecurityException)
         {
             // Best-effort cleanup.
         }
@@ -128,15 +165,14 @@ public static class StagedUpdateStore
         {
             UpdateInstallTransaction.EnsureNoReparsePoints(root);
             UpdateInstallTransaction.EnsureNoReparsePoints(path);
-            var info = new FileInfo(path);
-            if (info.Length is <= 0 or > 262_144)
+            if (ReadBoundedMetadata(path) is not { } metadata)
             {
                 reason = "invalid-metadata-size";
                 Clear(root);
                 return false;
             }
 
-            var record = JsonSerializer.Deserialize<StagedUpdateRecord>(File.ReadAllBytes(path));
+            var record = JsonSerializer.Deserialize<StagedUpdateRecord>(metadata);
             if (record is null || record.Schema != 1
                 || string.IsNullOrWhiteSpace(record.FeedUri)
                 || string.IsNullOrWhiteSpace(record.ManifestBase64)
@@ -174,7 +210,9 @@ public static class StagedUpdateStore
             using var client = new UpdateFeedClient();
             UpdateRelease verified = client.VerifyConfiguredEnvelope(envelope, feedUri);
             string comparable = UpdateVersion.Comparable(verified.Version);
-            if (!string.Equals(verified.PackageFile, record.PackageFile, StringComparison.Ordinal)
+            if (!string.Equals(comparable, record.TargetVersion, StringComparison.Ordinal)
+                || !string.Equals(verified.Runtime, record.Runtime, StringComparison.Ordinal)
+                || !string.Equals(verified.PackageFile, record.PackageFile, StringComparison.Ordinal)
                 || !string.Equals(verified.Sha256, record.Sha256, StringComparison.OrdinalIgnoreCase)
                 || verified.SizeBytes != record.SizeBytes)
             {

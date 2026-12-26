@@ -45,19 +45,13 @@ internal static class RepositoryOptionDialog
         if (result != ContentDialogResult.Primary)
             return false;
 
-        var merged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in LauncherRuntime.Settings.LaunchProfileFor(repo))
-        {
-            if (entry.Key.StartsWith(RepositoryExtras.StateKeyPrefix, StringComparison.OrdinalIgnoreCase))
-                merged[entry.Key] = entry.Value;
-        }
-        foreach (var entry in editor.Collect())
-            merged[entry.Key] = entry.Value;
-
-        LauncherRuntime.Settings.SaveLaunchProfile(repo, merged);
-        LauncherRuntime.Settings.SyncLaunchProfileToParams(repo);
-        LauncherRuntime.Save();
-        return true;
+        if (LauncherSettingsChanges.SaveLaunchProfile(repo, editor.Collect())) return true;
+        var error = LauncherDialog.Create(root, chrome, saveText,
+            LauncherDialog.Text(string.Format(CultureInfo.CurrentCulture,
+                text.Get("portProfileSaveFailedFormat"), "settings.json"), chrome),
+            closeButtonText: text.Get("close"));
+        await LauncherDialog.ShowSerializedAsync(error, "launch");
+        return false;
     }
 
     internal static StackPanel CreateLocalArgumentsEditor(LauncherText text, LauncherDialogTheme theme,

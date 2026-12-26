@@ -53,7 +53,8 @@ internal sealed class LauncherConsoleMirror : IDisposable
     private StreamWriter? _sink;
     private NamedPipeServerStream? _pipe;
     private bool _closed;
-    private bool _disposing;
+    private int _disposeStarted;
+    private bool Disposing => Volatile.Read(ref _disposeStarted) != 0;
     private int _terminalAbandoned;
     private int _consoleLost;
 
@@ -67,7 +68,7 @@ internal sealed class LauncherConsoleMirror : IDisposable
     /// （以前那个按框架依赖发布的小 ConsoleHost 在自包含布局里必然起不来），
     /// 游戏就被我们自己杀掉，用户侧只看到 <c>exit -1</c>。
     /// 现在这里只负责「停镜像 + 记一条 info」，游戏继续跑；
-    /// 结束游戏只走用户点「强行停止」或关闭启动器主窗口（见 MainWindow.KillTrackedPortProcesses）。
+    /// 只有明确选择「强行停止」才会调用 MainWindow.KillTrackedPortProcesses。
     /// </para>
     /// </summary>
     internal event Action? ConsoleClosed;
@@ -120,7 +121,7 @@ internal sealed class LauncherConsoleMirror : IDisposable
             // 真正的宿主是 Terminal 里的子进程，只能靠管道（写入失败 / 连不上）发现它没了。
 
             // Terminal 起进程比启动器慢，连接放到后台等；期间到达的行先排队。
-            _ = AcceptPipeAsync(pipeName);
+            _ = AcceptPipeAsync(_pipe);
             return true;
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException
@@ -129,21 +130,30 @@ internal sealed class LauncherConsoleMirror : IDisposable
             LauncherLog.Write("theme", $"用 Windows Terminal 开镜像控制台失败：{error.Message}");
             return false;
         }
+        finally
+        {
+            if (_process is null)
+            {
+                try { _pipe?.Dispose(); } catch (IOException) { }
+                _pipe = null;
+            }
+        }
     }
 
-    private async Task AcceptPipeAsync(string pipeName)
+    private async Task AcceptPipeAsync(NamedPipeServerStream pipe)
     {
-        NamedPipeServerStream? pipe = _pipe;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(TerminalConnectSeconds));
-            await pipe!.WaitForConnectionAsync(timeout.Token).ConfigureAwait(false);
+            await pipe.WaitForConnectionAsync(timeout.Token).ConfigureAwait(false);
             AttachSink(new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = false });
+        }
+        catch (ArgumentException) when (Disposing)
+        {
+            // The pipe closed between connection and StreamWriter construction.
         }
         catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException)
         {
-            LauncherLog.Write("theme",
-                $"Windows Terminal {TerminalConnectSeconds} 秒内没连上镜像管道（{error.GetType().Name}），改用启动器自带的控制台");
             FallbackFromTerminal();
         }
     }
@@ -153,16 +163,26 @@ internal sealed class LauncherConsoleMirror : IDisposable
     {
         lock (_gate)
         {
-            if (_closed || _sink is not null)
+            if (Disposing || _closed || _sink is not null)
             {
                 try { writer.Dispose(); } catch (Exception) { }
                 return;
             }
             _sink = writer;
-            while (_pending.Count > 0)
-                writer.WriteLine(_pending.Dequeue());
-            try { writer.Flush(); } catch (Exception error) when (error is IOException or ObjectDisposedException) { }
+            try
+            {
+                while (_pending.Count > 0)
+                    writer.WriteLine(_pending.Dequeue());
+                writer.Flush();
+                return;
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or OperationCanceledException)
+            {
+                _closed = true;
+                _pending.Clear();
+            }
         }
+        NotifyConsoleLost("管道断开");
     }
 
     /// <summary>
@@ -175,12 +195,15 @@ internal sealed class LauncherConsoleMirror : IDisposable
             return;
 
         Process? terminal;
+        NamedPipeServerStream? pipe;
         lock (_gate)
         {
-            if (_disposing || _closed || _sink is not null)
+            if (Disposing || _closed || _sink is not null)
                 return;
             terminal = _process;
             _process = null;
+            pipe = _pipe;
+            _pipe = null;
         }
 
         try
@@ -194,14 +217,15 @@ internal sealed class LauncherConsoleMirror : IDisposable
         }
         terminal?.Dispose();
 
-        NamedPipeServerStream? pipe = _pipe;
-        _pipe = null;
         try { pipe?.Dispose(); } catch (Exception) { }
-        LauncherLog.Write("theme", "Windows Terminal 用不了，改用启动器自带的控制台窗口");
-
-        if (TryStartWithOwnConsole(_title))
-            return;
-        TryStartWithCmd(_title);
+        lock (_gate)
+        {
+            // Dispose may have won while the failed Terminal client was being reaped.
+            if (Disposing || _closed) return;
+            LauncherLog.Write("theme", "Windows Terminal 用不了，改用启动器自带的控制台窗口");
+            if (TryStartWithOwnConsole(_title) || TryStartWithCmd(_title)) return;
+        }
+        NotifyConsoleLost("控制台启动失败");
     }
 
     /// <summary>退路一：给回显程序一个经典控制台窗口，stdin 重定向。</summary>
@@ -254,8 +278,10 @@ internal sealed class LauncherConsoleMirror : IDisposable
             return true;
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException
-                                          or PlatformNotSupportedException or UnauthorizedAccessException)
+                                          or IOException or PlatformNotSupportedException or UnauthorizedAccessException)
         {
+            _process?.Dispose();
+            _process = null;
             LauncherLog.Write("theme", $"镜像控制台 {Path.GetFileName(fileName)} 起不来：{error.Message}");
             return false;
         }
@@ -267,7 +293,7 @@ internal sealed class LauncherConsoleMirror : IDisposable
         bool lost = false;
         lock (_gate)
         {
-            if (_closed)
+            if (Disposing || _closed)
                 return;
             try
             {
@@ -283,7 +309,7 @@ internal sealed class LauncherConsoleMirror : IDisposable
                 _sink.Flush();
             }
             catch (Exception error) when (error is IOException or InvalidOperationException
-                                              or ObjectDisposedException or System.ComponentModel.Win32Exception)
+                                              or OperationCanceledException or System.ComponentModel.Win32Exception)
             {
                 // 管道那头断了（窗口被关、宿主没了）：只停镜像，别去动子进程。
                 _closed = true;
@@ -297,7 +323,7 @@ internal sealed class LauncherConsoleMirror : IDisposable
 
     /// <summary>
     /// 控制台没了：停镜像、记一条 info，然后通知 <see cref="ConsoleClosed"/>。
-    /// 只做一次（<see cref="_consoleLost"/> 保证），正常收尾（<see cref="_disposing"/>）
+    /// 只做一次（<see cref="_consoleLost"/> 保证），正常收尾（<see cref="Disposing"/>）
     /// 时一声不响 —— 那时候的「宿主退出」是我们自己关管道造成的。
     /// </summary>
     private void NotifyConsoleLost(string reason)
@@ -307,9 +333,10 @@ internal sealed class LauncherConsoleMirror : IDisposable
 
         lock (_gate)
         {
-            if (_disposing)
+            if (Disposing)
                 return;
             _closed = true;
+            _pending.Clear();
             try { _sink?.Dispose(); } catch (Exception) { }
             _sink = null;
         }
@@ -331,7 +358,7 @@ internal sealed class LauncherConsoleMirror : IDisposable
             {
                 bool current;
                 lock (_gate)
-                    current = !_disposing && !_closed && ReferenceEquals(_process, process);
+                    current = !Disposing && !_closed && ReferenceEquals(_process, process);
                 if (current)
                     NotifyConsoleLost("控制台宿主已退出");
             };
@@ -345,31 +372,34 @@ internal sealed class LauncherConsoleMirror : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0) return;
+        // A connected Terminal may stop reading while a writer holds _gate. Interrupt
+        // pending pipe I/O before waiting for that writer, and suppress timeout fallback.
+        try { Volatile.Read(ref _pipe)?.Dispose(); } catch (IOException) { }
+
+        Process? process;
+        bool terminal;
         lock (_gate)
         {
-            if (_closed && _disposing)
-                return;
-            _disposing = true;
             _closed = true;
+            process = _process;
+            terminal = _pipe is not null;
+            _process = null;
+            _pending.Clear();
             try { _sink?.Dispose(); } catch (Exception) { }
-            // 管道关掉 = 回显程序读到 EOF 自行退出；Terminal 那个窗口留着（不杀 wt，
-            // 免得连带关掉用户自己的标签页）。
-            try { _pipe?.Dispose(); } catch (Exception) { }
-
-            Process? process = _process;
-            if (process is not null)
-            {
-                try
-                {
-                    if (!process.HasExited && !process.WaitForExit(1500))
-                        process.Kill(true);
-                }
-                catch (Exception) { }
-                finally
-                {
-                    process.Dispose();
-                }
-            }
+            _sink = null;
+            _pipe = null;
         }
+
+        if (process is null) return;
+        try
+        {
+            // Closing the pipe signals EOF. Never terminate a shared Windows Terminal process.
+            if (!terminal && !process.WaitForExit(1500))
+                process.Kill(true);
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
+                                          or NotSupportedException or AggregateException) { }
+        finally { process.Dispose(); }
     }
 }

@@ -1,41 +1,84 @@
+using System.Globalization;
 using Windows.Foundation;
 
 namespace LauncherV.Danmaku;
 
-/// <summary>Position always describes the collapsed button, including while the editor is visible.</summary>
-internal readonly record struct DanmakuDockLayout(Rect Button, Rect Editor, bool AlignLeft, bool Below)
+internal readonly record struct DanmakuHistoryRow(DanmakuMessage Message, bool Continuation)
 {
-    internal static Point Ratios(Rect bounds, double x, double y, Size bubble)
+    // The archive and the live board share a newest-first cache. Only the flyout reverses it.
+    internal static IEnumerable<DanmakuHistoryRow> FromCache(IReadOnlyList<DanmakuMessage> newestFirst)
     {
-        static double Ratio(double offset, double span) => span > 0 ? Math.Clamp(offset / span, 0, 1) : 0;
-        return new Point(Ratio(x - bounds.Left, bounds.Width - bubble.Width),
-            Ratio(y - bounds.Top, bounds.Height - bubble.Height));
+        DanmakuMessage? previous = null;
+        for (int i = newestFirst.Count - 1; i >= 0; i--)
+        {
+            var current = newestFirst[i];
+            yield return new(current, previous is not null && current.ContinuesHistoryOf(previous));
+            previous = current;
+        }
     }
 
-    internal static DanmakuDockLayout Place(Rect bounds, Point? position, Point origin, Size bubble, Size editor)
+    internal static bool AtBottom(double scrollableHeight, double offset) => scrollableHeight - offset <= 2;
+
+    internal static IEnumerable<DanmakuMessage> WithArrivals(IReadOnlyList<DanmakuMessage> current,
+        IReadOnlySet<string> beforeFetch, IReadOnlyList<DanmakuMessage> archive, bool partial = false)
     {
-        double travelX = Math.Max(0, bounds.Width - bubble.Width);
-        double travelY = Math.Max(0, bounds.Height - bubble.Height);
-        double left = position is { } p ? bounds.Left + Math.Clamp(p.X, 0, 1) * travelX :
-            Math.Clamp(origin.X, bounds.Left, bounds.Left + travelX);
-        double top = position is { } q ? bounds.Top + Math.Clamp(q.Y, 0, 1) * travelY :
-            Math.Clamp(origin.Y, bounds.Top, bounds.Top + travelY);
-        Rect button = new(left, top, bubble.Width, bubble.Height);
-        bool alignLeft = left - bounds.Left < travelX / 2;
-        bool below = top - bounds.Top < travelY / 2;
-        double x = Math.Clamp(alignLeft ? left : button.Right - editor.Width, bounds.Left,
-            Math.Max(bounds.Left, bounds.Right - editor.Width));
-        double y = Math.Clamp(below ? top : button.Bottom - editor.Height, bounds.Top,
-            Math.Max(bounds.Top, bounds.Bottom - editor.Height));
-        return new(button, new Rect(x, y, editor.Width, editor.Height), alignLeft, below);
+        // An in-flight history response can predate messages already delivered by the stream.
+        var arrivals = partial ? current : current.Where(m => !beforeFetch.Contains(m.Id));
+        return archive.Concat(arrivals).DistinctBy(m => m.Id)
+            .OrderByDescending(m => DateTimeOffset.TryParse(m.CreatedAt, CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind, out var when) ? when : DateTimeOffset.MinValue);
+    }
+}
+
+/// <summary>The toggle stays beside the account. Only the editor above it expands.</summary>
+internal readonly record struct DanmakuDockLayout(Rect Button, Rect Editor)
+{
+    internal const double MaxEditorWidth = 560;
+    internal const double HistoryInset = 6;
+    internal const double HistoryFrame = 2 * (HistoryInset + 1);
+
+    internal static double EditorWidth(Rect slot, double right, double viewportWidth, double minimum)
+    {
+        // Keep the commands at their native size. Only the text field stretches.
+        double preferred = Math.Clamp(Math.Round(60 + .34 * viewportWidth), minimum, MaxEditorWidth);
+        double available = right - slot.Left;
+        double width = available >= minimum ? Math.Min(available, preferred) : preferred;
+        return Math.Min(Math.Max(0, right - 8), width);
     }
 
-    // Pick the larger remaining strip, never the full window behind the controls.
-    internal static Rect Band(Rect bounds, double reservedTop, double reservedBottom, double gap)
+    // Keep these native DIP dimensions in sync with MainWindow.ArrangeHomeDock.
+    internal static Size ToggleSize(double width, double height)
     {
-        double above = Math.Max(0, reservedTop - gap - bounds.Top);
-        double below = Math.Max(0, bounds.Bottom - reservedBottom - gap);
-        return above >= below ? new Rect(bounds.Left, bounds.Top, bounds.Width, above)
-            : new Rect(bounds.Left, bounds.Bottom - below, bounds.Width, below);
+        double side = Math.Clamp(Math.Round(24 + width / 125 + height / 70), 34, 40);
+        return new Size(width < 700 || height < 350 ? side : 80, side);
+    }
+
+    internal static DanmakuDockLayout BesideAccount(Rect slot, double right, Size editor, double gap, Size toggleSize)
+    {
+        // slot.Right is just left of the account, slot.Bottom is its vertical centre.
+        // Older hosts may only leave a square slot. Drop the caption before the inset.
+        double width = slot.Width >= toggleSize.Width ? toggleSize.Width : toggleSize.Height;
+        double inset = Math.Clamp(slot.Width - width, 0, 5);
+        Rect button = new(slot.Right - inset - width, slot.Bottom - toggleSize.Height / 2, width, toggleSize.Height);
+        double left = right - editor.Width;
+        double bottom = Math.Min(button.Top, slot.Bottom - 30);
+        if (left < slot.Left - .5) bottom = Math.Min(bottom, slot.Top);
+        return new(button, new Rect(left, Math.Max(0, bottom - gap - editor.Height), editor.Width, editor.Height));
+    }
+
+    internal static Rect AccountFeed(double right, double reservedTop, double top, double left, double gap, bool scrolling)
+    {
+        double available = Math.Max(0, right - left);
+        double width = scrolling ? available : Math.Min(available, Math.Clamp(available * .40, 210, 312));
+        double bottom = Math.Max(0, reservedTop - gap);
+        return new Rect(right - width, Math.Min(top, bottom), width, Math.Max(0, bottom - top));
+    }
+
+    internal static Size HistorySize(double editorWidth, double viewportHeight, double space)
+    {
+        // Both outer edges track the editor. Leave room above for the heading,
+        // its retry command, the native flyout border and the gap to the dock.
+        double height = Math.Min(Math.Round(viewportHeight * .48), 400);
+        return new Size(Math.Max(0, editorWidth - HistoryFrame), Math.Clamp(space - 58, 0, height));
     }
 }

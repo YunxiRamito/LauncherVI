@@ -167,7 +167,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         Color accentColor = (accent as SolidColorBrush)?.Color ?? Colors.Transparent;
         Color elevated = (surface as SolidColorBrush)?.Color ?? Colors.Transparent;
         SetBrushColor("FpListBrush", new SolidColorBrush(highContrast ? elevated :
-            LauncherPalette.Mix(elevated, isDark ? Colors.White : Colors.Black, isDark ? 0.048 : 0.032)));
+            LauncherControlFill.Rest(isDark)));
         Color backdropColor = (backdrop as SolidColorBrush)?.Color ?? elevated;
         SetBrushColor("FpControlAccent", accent);
         SetBrushColor("FpControlAccentHover", new SolidColorBrush(LauncherPalette.Mix(accentColor, elevated, 0.10)));
@@ -239,6 +239,13 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         ApplySurfaceEffects();
     }
 
+    private Brush? _readingSurface;
+    internal void SetReadingSurface(Brush? surface)
+    {
+        _readingSurface = surface;
+        ApplySurfaceEffects();
+    }
+
     private void ApplySurfaceEffects()
     {
         // 唯一进 alpha 动画的是这层压在合成表面上的遮罩，所以它必须始终是实色 tint；
@@ -255,6 +262,14 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         if (!ReferenceEquals(Backdrop.Background, backdropWanted))
             Backdrop.Background = backdropWanted;
 
+        bool integrated = _readingSurface is not null && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
+        PaneSurface.BorderThickness = integrated ? new Thickness(0) : new Thickness(1, 0, 0, 0);
+        if (integrated)
+        {
+            _overlayBlur.Release();
+            PaneSurface.Background = _readingSurface;
+            return;
+        }
         _overlayBlur.Update(_motionEffects == AppearanceMotionEffects.Full && !_highContrast && Visibility == Visibility.Visible,
             BackdropAcrylic.TintColor);
 
@@ -468,10 +483,13 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         }
     }
 
+    private LaunchParameterTarget _parameterTarget;
+
     /// <summary>从运行时设置回填控件；调用方保证在 UI 线程。</summary>
     internal void Refresh(string? pageId = null)
     {
         var settings = LauncherRuntime.Settings;
+        _parameterTarget = LaunchParameterTarget.Selected(settings);
         string repo = settings.Ui.SelectedRepo;
         if (RefreshPortProfileMode(repo, pageId))
         {
@@ -585,7 +603,8 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
             return;
         SoundRequested?.Invoke(this, "toggle");
         ApplyPresetControlsEnabled(OverrideGameSettingsToggle.IsOn);
-        CommitIfReady();
+        bool enabled = OverrideGameSettingsToggle.IsOn;
+        CommitIfReady(p => p.OverrideGameSettings = enabled);
     }
 
     private void PerRepo_Toggled(object sender, RoutedEventArgs args)
@@ -593,30 +612,32 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         if (_loading)
             return;
         SoundRequested?.Invoke(this, "toggle");
-        var settings = LauncherRuntime.Settings;
-        settings.SetRepoParamsOverride(settings.Ui.SelectedRepo, PerRepoToggle.IsOn);
-        LauncherSettingsStore.Save(settings);
+        bool saved = LauncherSettingsChanges.SetOverride(_parameterTarget.Repo, PerRepoToggle.IsOn);
         Refresh();
-        ParamsChanged?.Invoke(this, EventArgs.Empty);
+        ReportParameterSave(saved);
     }
 
-    private void Res_Changed(object sender, SelectionChangedEventArgs args) => CommitIfReady();
+    private void Res_Changed(object sender, SelectionChangedEventArgs args) =>
+        CommitSelection(ResSelector, (p, value) => p.Res = value);
     private void Dlss_Changed(object sender, SelectionChangedEventArgs args)
     {
         if (_loading)
             return;
         UpdateAdvisoryHints();
-        CommitIfReady();
+        CommitSelection(DlssSelector, (p, value) => p.Dlss = value);
     }
-    private void RayTracing_Changed(object sender, SelectionChangedEventArgs args) => CommitIfReady();
-    private void TextureQuality_Changed(object sender, SelectionChangedEventArgs args) => CommitIfReady();
-    private void VSync_Changed(object sender, SelectionChangedEventArgs args) => CommitIfReady();
+    private void RayTracing_Changed(object sender, SelectionChangedEventArgs args) =>
+        CommitSelection(RayTracingSelector, (p, value) => p.RayTracing = value);
+    private void TextureQuality_Changed(object sender, SelectionChangedEventArgs args) =>
+        CommitSelection(TextureQualitySelector, (p, value) => p.TextureQuality = value);
+    private void VSync_Changed(object sender, SelectionChangedEventArgs args) =>
+        CommitSelection(VSyncSelector, (p, value) => p.VSync = value);
     private void FgType_Changed(object sender, SelectionChangedEventArgs args)
     {
         if (_loading)
             return;
         UpdateAdvisoryHints();
-        CommitIfReady();
+        CommitSelection(FgTypeSelector, (p, value) => p.FgType = value);
     }
 
     private void Framegen_Changed(object sender, SelectionChangedEventArgs args)
@@ -624,7 +645,12 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         if (_loading)
             return;
         UpdateFramegenHint();
-        CommitIfReady();
+        int multiplier = GetFramegenMultiplier();
+        CommitIfReady(p =>
+        {
+            p.Framegen = multiplier;
+            p.FramegenReady = multiplier > 0;
+        });
     }
 
     private void Fps_ValueChanged(object sender, RangeBaseValueChangedEventArgs args)
@@ -633,32 +659,35 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
             return;
         int fps = (int)Math.Round(args.NewValue / 10) * 10;
         FpsValue.Text = fps >= 1000 ? Text("launchParamsFpsUnlimited") : fps.ToString(CultureInfo.CurrentCulture);
-        CommitIfReady();
+        CommitIfReady(p => p.Fps = fps);
     }
 
-    private void SeriesS_Toggled(object sender, RoutedEventArgs args) => CommitIfReady();
-
-    private void CommitIfReady()
+    private void SeriesS_Toggled(object sender, RoutedEventArgs args)
     {
-        if (_loading)
-            return;
-        var settings = LauncherRuntime.Settings;
-        var p = settings.EffectiveParamsFor(settings.Ui.SelectedRepo);
-        p.OverrideGameSettings = OverrideGameSettingsToggle.IsOn;
-        p.Res = (ResSelector.SelectedItem as ComboBoxItem)?.Tag as string ?? p.Res;
-        p.Dlss = (DlssSelector.SelectedItem as ComboBoxItem)?.Tag as string ?? p.Dlss;
-        p.RayTracing = (RayTracingSelector.SelectedItem as ComboBoxItem)?.Tag as string ?? p.RayTracing;
-        p.TextureQuality = (TextureQualitySelector.SelectedItem as ComboBoxItem)?.Tag as string ?? p.TextureQuality;
-        p.VSync = (VSyncSelector.SelectedItem as ComboBoxItem)?.Tag as string ?? p.VSync;
-        p.FgType = (FgTypeSelector.SelectedItem as ComboBoxItem)?.Tag as string ?? p.FgType;
-        p.Framegen = GetFramegenMultiplier();
-        p.Fps = (int)Math.Round(FpsSlider.Value / 10) * 10;
-        p.SeriesS = SeriesSToggle.IsOn;
-        // 多倍率帧生成需要运行时标记就绪，引擎侧据此决定是否下发对应开关。
-        p.FramegenReady = p.Framegen > 0;
-        settings.SyncParamsToLaunchProfile();
-        LauncherSettingsStore.Save(settings);
-        ParamsChanged?.Invoke(this, EventArgs.Empty);
+        if (_loading) return;
+        bool enabled = SeriesSToggle.IsOn;
+        CommitIfReady(p => p.SeriesS = enabled);
+    }
+
+    private void CommitSelection(ComboBox selector, Action<LaunchParamsSettings, string> edit)
+    {
+        if (!_loading && selector.SelectedItem is ComboBoxItem { Tag: string value })
+            CommitIfReady(p => edit(p, value));
+    }
+
+    private void CommitIfReady(Action<LaunchParamsSettings> edit)
+    {
+        if (_loading) return;
+        bool saved = LauncherSettingsChanges.EditParameters(_parameterTarget, p => { edit(p); return true; });
+        if (!saved) Refresh();
+        ReportParameterSave(saved);
+    }
+
+    private void ReportParameterSave(bool saved)
+    {
+        ApplyHint.Text = saved ? Text("paramsFlyoutApplyHint")
+            : string.Format(CultureInfo.CurrentCulture, Text("portProfileSaveFailedFormat"), "settings.json");
+        if (saved) ParamsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void ConfirmFlyout()

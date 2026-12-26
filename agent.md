@@ -168,6 +168,12 @@ DeferFocus(SearchToggle, FocusState.Programmatic);   // LauncherRepositoryPicker
 
 修改 JSON 后按照[资源检查](docs/development/verification.md#界面和资源)重新生成内嵌文件。新增控件种类或执行逻辑需要客户端支持，单独更新目录数据不能替代代码变更。
 
+**设置项搜索**
+
+- 增删设置时同步检查搜索入口和定位。常规 XAML 用同名前缀的 `FooLabel`、`FooTitle` 或 `FooHeading` 和 `FooToggle` 等控件，说明用 `FooHint` 或 `FooDescription`。不规则命名可以通过 `AutomationProperties.SetLabeledBy` 关联。搜索直接复用本地化后的标签和固定选项。
+- 新页面在 `SettingsPane.Search.cs` 的 `BuildSettingIndex` 接入内容根。动态行和折叠分组复用页面定义及稳定键，参考 `IndexNotificationSettings` 和 `IndexLaunchSettings`。移除项目时一起删除专用映射。索引不采集用户填写的值、路径、密钥或通知正文。
+- `dotnet run --project tests/settings-search/SettingsSearchChecks.csproj` 可在后台检查四语检索、动态增删和控件标签覆盖。
+
 ## 7. 提交与合并
 
 从目标分支新建独立分支，日常代码、文档和资源改动走 PR。先读[贡献指南](CONTRIBUTING.md)，按[验证方法](docs/development/verification.md)记录真实执行结果。纯文档改动检查链接、命令和公开范围，静态审查不改业务代码。

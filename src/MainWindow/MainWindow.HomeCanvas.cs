@@ -56,7 +56,7 @@ public sealed partial class MainWindow
 
     private void InitializeHomeCanvas()
     {
-        _pluginServices = new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+        _pluginServices = new LauncherPluginServices(() => _text.Language, PluginGreeting);
         _pluginServices.AttachLoadSampler(SampleMachineLoad);
         // Plugins get the window's own view of the theme, window state and machine load.
         _pluginServices.Bridge = this;
@@ -107,17 +107,28 @@ public sealed partial class MainWindow
         // Account restoration can finish before the widget settings are available.
         if (_account != null) RefreshNicknameRankBadges();
 
+        _frameSettings = LauncherWidgetSettingsStore.Load();
+        _ = CacheFrameGpuAsync();
+        var widgetDispatcher = DispatcherQueue;
         _portWatchClient = new PortWatchClient(
             refreshInterval: () => TimeSpan.FromMinutes(Math.Clamp(LauncherWidgetSettingsStore.Load().RefreshMinutes, 2, 60)),
-            onUpdated: () => _widgetsSurface?.RefreshPortWatch());
+            onUpdated: () => widgetDispatcher.TryEnqueue(() =>
+            {
+                if (_closed) return;
+                _widgetsSurface?.RefreshPortWatch();
+                RefreshVisiblePreview();
+            }));
         Ai.AiV2Actions.Attach(_portWatchClient);
         if (!LauncherSingleInstance.NotificationProbe)
             _portWatchClient.Start();
 
         PreferencesPane.WidgetsSettingsChanged += (_, _) =>
         {
+            _frameSettings = LauncherWidgetSettingsStore.Load();
+            HideFramePreview();
+            if (OnLaunchPage) RenderBuildChoices(force: true);
             _widgetsSurface?.ReloadSettings();
-            RefreshDanmakuLayout();
+            SyncOverlayGeometry();
         };
         PreferencesPane.WidgetsResetRequested += (_, _) =>
         {
@@ -128,7 +139,7 @@ public sealed partial class MainWindow
                 var settings = LauncherWidgetSettingsStore.Load();
                 settings.Positions.Clear();
                 LauncherWidgetSettingsStore.Save(settings);
-                RefreshDanmakuLayout();
+                SyncOverlayGeometry();
             }
         };
 
@@ -203,14 +214,13 @@ public sealed partial class MainWindow
             if (_widgetsSurface is null)
             {
                 _widgetsSurface = CreateBuiltInWidgetsSurface();
-                _widgetsSurface.LayoutReset += RefreshDanmakuLayout;
+                _widgetsSurface.LayoutReset += SyncOverlayGeometry;
                 _widgetsSurface.CardBoundsChanged += QueueSyncOverlayGeometry;
             }
             _pluginSurfaceElement = _widgetsSurface;
             if (!ReferenceEquals(PluginSurfaceHost.Content, _widgetsSurface))
                 PluginSurfaceHost.Content = _widgetsSurface;
             PluginSurfaceHost.Visibility = Visibility.Visible;
-            _widgetsSurface.SetSelectedRepo(SelectedRepository ?? string.Empty);
             _widgetsSurface.SetLanguage(_text.Language);
             _widgetsSurface.RefreshContent();
             SyncCornerRadii(_widgetsSurface);
@@ -230,7 +240,7 @@ public sealed partial class MainWindow
 
         try
         {
-            var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+            var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, PluginGreeting);
             services.AttachLoadSampler(SampleMachineLoad);
             services.Bridge = this;
             var context = new PluginSurfaceContext(
@@ -277,7 +287,7 @@ public sealed partial class MainWindow
     /// <summary>Palette lookup that works both before and after the shell is loaded.</summary>
     private object ResolvePaletteBrush(string key)
     {
-        if (_pluginHost?.BrushOverrideFor(key) is { } overridden)
+        if (!_highContrast && _pluginHost?.BrushOverrideFor(key) is { } overridden)
             return new SolidColorBrush(overridden);
         if (Root.Resources.TryGetValue(key, out object? local) && local is Brush localBrush)
             return localBrush;
@@ -372,23 +382,15 @@ public sealed partial class MainWindow
 
     private LauncherWidgetsSurface CreateBuiltInWidgetsSurface()
     {
-        var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+        var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, PluginGreeting);
         services.AttachLoadSampler(SampleMachineLoad);
         services.Bridge = this;
 
-        var fpsSources = new IFpsEstimateSource[]
-        {
-            new PortWatchFpsSource(() => _portWatchClient?.Current ?? new PortWatchSnapshot()),
-            new SiteStatsFpsSource(() => _portWatchClient?.Current ?? new PortWatchSnapshot()),
-        };
-
         return new LauncherWidgetsSurface(
             getSnapshot: () => _portWatchClient?.Current ?? new PortWatchSnapshot(),
-            getSelectedRepo: () => SelectedRepository ?? string.Empty,
             initialLanguage: _text.Language,
             brush: key => (Brush)ResolvePaletteBrush(key),
             getPluginWidgets: () => CollectWidgetContributions(builtIn: true),
-            fpsSources: fpsSources,
             getPluginSettings: pluginId => _pluginHost!.SettingsFor(pluginId),
             getLauncherInfo: () => services.Snapshot(),
             getLauncherText: _text.Get,
@@ -397,6 +399,7 @@ public sealed partial class MainWindow
             prepareFlyout: PreparePluginFlyout,
             isDark: () => _palette.IsDark,
             isHighContrast: () => _highContrast,
+            isSeamless: () => _horizonEnabled,
             createHttpClient: PluginHttpAccess.CreateImageClient,
             activePack: () => _activeThemePack?.Id ?? "",
             readFont: (id, file, ct) => WidgetThemeFont.ReadAsync(
@@ -408,7 +411,7 @@ public sealed partial class MainWindow
         if (_closed)
             return;
 
-        var theme = LauncherDialogTheme.FromPalette(_palette,
+        var theme = LauncherDialogTheme.FromPalette(_shellPalette,
             _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
         switch (flyout)
         {
@@ -503,12 +506,6 @@ public sealed partial class MainWindow
     /// <summary>Shell elements the surface plugin may reposition.</summary>
     private IReadOnlyList<HostMovableElement> CollectMovables() =>
     [
-        new HostMovableElement
-        {
-            Id = "greeting",
-            Element = GreetingText,
-            Move = (x, y) => GreetingText.RenderTransform = new TranslateTransform { X = x, Y = y },
-        },
         new HostMovableElement
         {
             Id = "account",

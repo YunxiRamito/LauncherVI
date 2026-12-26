@@ -192,7 +192,7 @@ public sealed partial class GameDirectoryPane : UserControl
         {
             bool open = panel.Visibility == Visibility.Visible;
             button.Content = _loc(open ? "gameDirCollapse" : action);
-            button.Background = (Brush)Resources[open ? "PaneAccentSoftBrush" : "PaneSurfaceBrush"];
+            button.Background = (Brush)Resources[open ? "PaneAccentSoftBrush" : "PaneCommandBrush"];
             button.Foreground = (Brush)Resources[open ? "PaneOnAccentSoftBrush" : "PaneTextBrush"];
             AutomationProperties.SetName(button, $"{label} · {button.Content}");
         }
@@ -200,7 +200,22 @@ public sealed partial class GameDirectoryPane : UserControl
 
     private void Manage_Click(object sender, RoutedEventArgs args)
     {
-        var panel = Sections().First(section => ReferenceEquals(section.Button, sender)).Panel;
+        ToggleSection(Sections().First(section => ReferenceEquals(section.Button, sender)).Panel);
+    }
+
+    internal void RevealSetting(FrameworkElement target)
+    {
+        foreach (var section in Sections())
+            for (DependencyObject? node = target; node is not null; node = VisualTreeHelper.GetParent(node))
+                if (node == section.Panel && section.Panel.Visibility == Visibility.Collapsed)
+                {
+                    ToggleSection(section.Panel);
+                    return;
+                }
+    }
+
+    private void ToggleSection(StackPanel panel)
+    {
         if (!_animatingDetails.Add(panel)) return;
         bool show = panel.Visibility == Visibility.Collapsed;
         if (show)
@@ -403,41 +418,8 @@ public sealed partial class GameDirectoryPane : UserControl
 
     private async void ClearCache_Click(object sender, RoutedEventArgs args)
     {
-        if (_cacheClearing || _analyzing || _migratingData || ClearShadersAsync is null)
+        if (_cacheClearing || _analyzing || _migratingData || ClearShadersAsync is null || XamlRoot is null)
             return;
-        if (XamlRoot is { } root)
-        {
-            var settings = LauncherRuntime.Settings;
-            bool perPort = settings.Precompile.CacheMode == "perPort";
-            string repo = settings.Ui.SelectedRepo;
-            string dir = repo.Length > 0 && repo != LauncherLocalRepository.Id
-                ? LauncherPrecompile.PortCacheDir(settings, repo)
-                : LauncherPrecompile.ResolveCacheDir(settings);
-            int affectedCount = perPort ? 1 : Math.Max(1, settings.Installed.Count);
-            string scopeDesc = perPort
-                ? DataDirTextOr("shaderCleanupScopePerPort",
-                    "当前为「仅当前版本独立缓存」模式，清理后仅当前版本下次启动需要重新编译着色器，不影响其他已装版本。",
-                    "目前為「僅目前版本獨立快取」模式，清理後僅目前版本下次啟動需要重新編譯著色器，不影響其他已裝版本。",
-                    "Cache mode is per-version isolated. Only the current version will need to recompile shaders; other installed versions are unaffected.",
-                    "現在は「バージョン別キャッシュ」モードです。現在のバージョンのみ再コンパイルが必要になり、他のバージョンには影響しません。")
-                : string.Format(CultureInfo.CurrentCulture, DataDirTextOr("shaderCleanupScopeSharedFormat",
-                    "当前为「全局共享缓存」模式，清理将波及所有共用此目录的已安装版本（当前共 {0} 个已装仓库），下次启动均需重新编译着色器。",
-                    "目前為「全域共用快取」模式，清理將波及所有共用此目錄的已安裝版本（目前共 {0} 個已裝倉庫），下次啟動皆需重新編譯著色器。",
-                    "Cache mode is globally shared. Clearing affects all installed versions sharing this folder ({0} installed repositories); each will need to recompile shaders.",
-                    "現在は「グローバル共有キャッシュ」モードです。このフォルダーを共有するすべての導入済みバージョン（{0} 件）に影響し、次回起動時に再コンパイルが必要です。"),
-                    affectedCount);
-            var theme = StorageDialogTheme();
-            var dialog = LauncherDialog.Create(
-                root,
-                theme,
-                _loc("precompileClearCache"),
-                LauncherDialog.Scroll(LauncherDialog.Text($"{scopeDesc}\n\n{dir}", theme)),
-                primaryButtonText: DataDirTextOr("shaderCleanupContinue", "继续清理", "繼續清理", "Continue", "続行"),
-                closeButtonText: _loc("cancel"),
-                defaultButton: ContentDialogButton.Close);
-            if (await LauncherDialog.ShowSerializedAsync(dialog, "storage") != ContentDialogResult.Primary)
-                return;
-        }
         CacheStatus.Visibility = Visibility.Visible;
         CacheStatus.Text = _loc("precompileClearing");
         CacheStatus.Text = await ClearShadersAsync();

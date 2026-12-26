@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Engine/LauncherSettings.cs" />
+    <Compile Include="../../src/Engine/LauncherSettingsChanges.cs" />
+    <Compile Include="../../src/Engine/LauncherUpdates.cs" />
+    <Compile Include="../../src/Engine/LauncherRepositoryRegistration.cs" />
+    <Compile Include="../../src/Engine/LauncherVersionNames.cs" />
+    <Compile Include="../../src/Engine/LauncherOptionSets.cs" />
+    <Compile Include="../../src/Engine/LauncherPipelineWarmup.cs" />
+    <Compile Include="../../src/Engine/NotificationSettings.cs" />
+  </ItemGroup>
+</Project>

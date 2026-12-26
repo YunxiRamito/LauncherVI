@@ -1,0 +1,524 @@
+using System.Globalization;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+
+namespace LauncherVI;
+
+public sealed partial class MainWindow
+{
+    private enum ScoutSection { Overview, Repos, Gpu, Hardware, Stability, Estimate, Servers }
+    private static readonly string[] ScoutTabKeys = ["Overview", "Repos", "Gpu", "Hardware", "Stability", "Estimate", "Servers"];
+    private ScoutSection _scoutSection;
+    private ScoutSnapshot? _scoutData;
+    private DateTimeOffset _scoutLoaded;
+    private bool _scoutLoading, _updatingDatabaseControls, _scoutFailed;
+    private string? _scoutRepo;
+    private int _scoutPage;
+    private readonly List<(Button Tab, Border Mark, FontIcon Icon, TextBlock Label)> _scoutTabs = [];
+    private const int ScoutPageSize = 12;
+    private bool ScoutCompact => DatabaseDetail.ActualWidth < 510;
+
+    private string Db(string key) => _text.Get("scoutDb" + key);
+    private static string DbNumber(int value) => value.ToString("N0", CultureInfo.CurrentCulture);
+    private static string DbValue(double? value) => value is double n && double.IsFinite(n) ? n.ToString("0.#") : "—";
+    private static string DbRate(double? value) => value is >= 0 and <= 1 ? value.Value.ToString("P1") : "—";
+    private static string DbDevices(int count) => count > 0 ? DbNumber(count) : "—";
+
+    private void SyncDatabasePage()
+    {
+        bool show = OnLaunchPage;
+        Stage.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        DatabaseHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        DatabaseHost.IsHitTestVisible = !MainInteractionBlocked;
+        if (!show) return;
+        HideFramePreview();
+        ConfigureDatabase();
+        if (_scoutData is null || DateTimeOffset.UtcNow - _scoutLoaded > TimeSpan.FromMinutes(5))
+            _ = RefreshDatabaseAsync();
+    }
+
+    private static void DbDescribe(Control control, string label)
+    {
+        AutomationProperties.SetName(control, label);
+        ToolTipService.SetToolTip(control, label);
+    }
+
+    private void ConfigureDatabase()
+    {
+        _updatingDatabaseControls = true;
+        try
+        {
+            DatabaseTitle.Text = Db("Title");
+            DbDescribe(DatabaseRefresh, Db("Refresh"));
+            DatabaseSearch.PlaceholderText = Db("Search");
+            AutomationProperties.SetName(DatabaseSearch, Db("Search"));
+            foreach (var entry in _scoutTabs) _mainFocusFrost.Detach(entry.Tab);
+            DatabaseTabs.Children.Clear();
+            DatabaseTools.Children.Clear();
+            _scoutTabs.Clear();
+            string[] glyphs = ["\uE9D9", "\uE7B8", "\uE7F4", "\uE950", "\uE9F9", "\uE8EF", "\uE968"];
+            foreach (var section in Enum.GetValues<ScoutSection>())
+            {
+                string key = ScoutTabKeys[(int)section], label = Db(key);
+                var tab = DbButton(label, "Database" + key, () => SelectScoutSection(section));
+                tab.HorizontalAlignment = tab.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                tab.VerticalContentAlignment = VerticalAlignment.Center;
+                ToolTipService.SetToolTip(tab, label);
+                var row = new Grid { ColumnSpacing = 9 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+                row.ColumnDefinitions.Add(new ColumnDefinition());
+                var mark = new Border { Height = 16, CornerRadius = new CornerRadius(2), Background = DbBrush("GreetingAccentBrush") };
+                var icon = new FontIcon { Glyph = glyphs[(int)section], FontSize = 15,
+                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") };
+                var caption = DbText(label, 14, bold: true);
+                DbPlace(row, mark, 0);
+                DbPlace(row, icon, 1);
+                DbPlace(row, caption, 2);
+                tab.Content = row;
+                (section is ScoutSection.Estimate or ScoutSection.Servers ? DatabaseTools : DatabaseTabs).Children.Add(tab);
+                _scoutTabs.Add((tab, mark, icon, caption));
+                _mainFocusFrost.Attach(tab);
+            }
+        }
+        finally { _updatingDatabaseControls = false; }
+        UpdateDatabaseLayout();
+        RenderDatabase();
+    }
+
+    private void SelectScoutSection(ScoutSection section, string? repo = null)
+    {
+        int direction = repo is not null ? 1 : _scoutRepo is not null && section == _scoutSection
+            ? -1 : ((int)section).CompareTo((int)_scoutSection);
+        _scoutSection = section;
+        _scoutRepo = repo;
+        _scoutPage = 0;
+        _updatingDatabaseControls = true;
+        DatabaseSearch.Text = "";
+        _updatingDatabaseControls = false;
+        UpdateDatabaseLayout();
+        RenderDatabase(resetScroll: true, animate: true, direction: direction);
+        SyncServerPolling();
+    }
+
+    private void DatabaseSearch_TextChanged(object sender, TextChangedEventArgs args)
+    {
+        if (_updatingDatabaseControls || DatabaseHost.Visibility != Visibility.Visible) return;
+        _scoutPage = 0;
+        RenderDatabase(resetScroll: true);
+    }
+
+    private void DatabaseHost_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (_closed || DatabaseHost.Visibility != Visibility.Visible || args.NewSize.Width <= 0) return;
+        UpdateDatabaseLayout();
+    }
+
+    private void DatabaseDetail_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (_closed || DatabaseHost.Visibility != Visibility.Visible || args.NewSize.Width <= 0) return;
+        static int Layout(double width) => width < 510 ? 0 : width < 735 ? 1 : 2;
+        if (Layout(args.NewSize.Width) != Layout(args.PreviousSize.Width)) RenderDatabase();
+    }
+
+    private void UpdateDatabaseLayout()
+    {
+        if (_scoutTabs.Count == 0) return;
+        bool search = _scoutRepo is null && _scoutSection is ScoutSection.Repos or ScoutSection.Gpu;
+        double width = DatabaseHost.ActualWidth;
+        bool compact = width < 695;
+        double nav = compact ? 68 : 226;
+        double detail = Math.Max(0, width - nav);
+        bool shortPane = DatabaseHost.ActualHeight is > 0 and < 445;
+        DatabaseNavColumn.Width = new GridLength(nav);
+        DatabaseNav.RowDefinitions[0].MinHeight = compact ? 0 : ShellPageHeader.RowHeight;
+        DatabaseNav.Margin = compact ? new Thickness(9, 10, 9, 8)
+            : new Thickness(ShellPageHeader.Left - DatabaseTitle.Margin.Left, ShellPageHeader.Top(shortPane), 20, 10);
+        DatabaseTitle.Visibility = DatabaseUpdated.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        DatabaseHeading.Text = Db(ScoutTabKeys[(int)_scoutSection]);
+        DatabaseHeading.FontSize = compact || (search && detail < 700 && _text.Language is "en" or "ja") ? 24 : 32;
+        ToolTipService.SetToolTip(DatabaseHeading, DatabaseHeading.Text);
+        DatabaseDetail.Margin = new Thickness(compact ? 12 : detail < 900 ? 24 : 32, shortPane ? 10 : 22,
+            compact ? 6 : detail < 900 ? 28 : detail < 1300 ? 44 : 68, 0);
+        DatabaseSearch.Visibility = search ? Visibility.Visible : Visibility.Collapsed;
+        DatabaseSearch.Width = Math.Clamp(detail * .38, 130, 250);
+        for (int i = 0; i < _scoutTabs.Count; ++i)
+        {
+            var (tab, mark, icon, label) = _scoutTabs[i];
+            bool active = i == (int)_scoutSection;
+            tab.Height = compact ? 40 : 36;
+            LauncherFocusFrost.SetContentPadding(tab, compact ? new Thickness(0) : new Thickness(11, 0, 11, 0));
+            label.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            mark.Opacity = active ? 1 : 0;
+            icon.Foreground = DbBrush(active && !_highContrast ? "GreetingAccentBrush" : "TextBrush");
+            tab.Background = DbBrush(active && _highContrast ? "BadgeBrush" : "TransparentShellBrush");
+            _mainFocusFrost.SetPinnedHighlight(tab, active);
+            AutomationProperties.SetItemStatus(tab, active ? _text.Get("shellActive") : "");
+        }
+    }
+
+    private void DatabaseRefresh_Click(object sender, RoutedEventArgs args)
+    {
+        if (_scoutSection == ScoutSection.Servers) SyncServerPolling(force: true);
+        else _ = RefreshDatabaseAsync();
+    }
+
+    private async Task RefreshDatabaseAsync()
+    {
+        if (_scoutLoading || _closed) return;
+        _scoutLoading = true;
+        UpdateDatabaseStatus();
+        try
+        {
+            var result = await ScoutDatabase.LoadAsync(_lifetime.Token);
+            if (_closed) return;
+            _scoutFailed = result is null;
+            if (result is not null)
+            {
+                _scoutData = result;
+                _scoutLoaded = DateTimeOffset.UtcNow;
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            _scoutFailed = true;
+            Engine.LauncherLog.Write("scout", error.GetType().Name);
+        }
+        finally
+        {
+            _scoutLoading = false;
+            if (!_closed)
+            {
+                if (_scoutSection != ScoutSection.Servers && DatabaseHost.Visibility == Visibility.Visible) RenderDatabase(animate: true);
+            }
+        }
+    }
+
+    private void UpdateDatabaseStatus()
+    {
+        bool servers = _scoutSection == ScoutSection.Servers;
+        bool busy = servers ? _serversLoading : _scoutLoading;
+        DatabaseBusy.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        DatabaseRefresh.IsEnabled = !busy;
+        if (servers)
+        {
+            DatabaseUpdated.Text = _serverOnline is { } online
+                ? (online.FromCache ? Db("Cached") + "  ·  " : "") + string.Format(Db("Updated"), online.UpdatedAt.ToLocalTime().ToString("T"))
+                : busy ? Db("Loading") : "";
+            ToolTipService.SetToolTip(DatabaseUpdated, DatabaseUpdated.Text);
+            return;
+        }
+        string stamp = _scoutData?.UpdatedAt is { } updated
+            ? string.Format(Db("Updated"), updated.ToLocalTime().ToString("g")) : Db("Source");
+        if (_scoutFailed || _scoutData?.FromCache == true) stamp = Db("Cached") + "  ·  " + stamp;
+        DatabaseUpdated.Text = _scoutLoading ? Db("Loading") : _scoutData is null ? "" : stamp;
+        ToolTipService.SetToolTip(DatabaseUpdated, DatabaseUpdated.Text);
+    }
+
+    private void RenderDatabase(bool resetScroll = false, bool animate = false, int direction = 0)
+    {
+        if (_closed || DatabaseHost.Visibility != Visibility.Visible) return;
+        UpdateDatabaseStatus();
+        if (resetScroll) DatabaseScroll.ChangeView(null, 0, null, true);
+        DatabaseBody.Children.Clear();
+        if (_scoutSection == ScoutSection.Servers) RenderScoutServers();
+        else if (_scoutData is not { } data)
+        {
+            if (_scoutFailed) DatabaseBody.Children.Add(DbText(Db("Offline"), 15, wrap: true));
+            return;
+        }
+        else switch (_scoutSection)
+        {
+            case ScoutSection.Overview: RenderScoutOverview(data); break;
+            case ScoutSection.Repos:
+            case ScoutSection.Gpu: RenderScoutPerformance(data); break;
+            case ScoutSection.Hardware: RenderScoutHardware(data); break;
+            case ScoutSection.Stability: RenderScoutStability(data); break;
+            case ScoutSection.Estimate: RenderScoutEstimate(data); break;
+        }
+        if (DatabaseBody.Children.Count == 0) DatabaseBody.Children.Add(DbText(Db("Empty"), 14, muted: true));
+        LauncherCornerStyle.Sweep(DatabaseBody);
+        if (animate && ShellMotion) AnimateEntrance(DatabaseBody, TimeSpan.Zero, direction: direction);
+    }
+
+    private Brush DbBrush(string name) => (Brush)Root.Resources[name];
+
+    private TextBlock DbText(string value, double size = 14, bool muted = false, bool bold = false, bool wrap = false)
+    {
+        var text = new TextBlock
+        {
+            Text = value, FontSize = size, VerticalAlignment = VerticalAlignment.Center,
+            FontWeight = bold ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
+            Foreground = DbBrush(muted ? "MutedBrush" : "TextBrush"),
+            TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap
+        };
+        if (value.Length > 12) ToolTipService.SetToolTip(text, value);
+        return text;
+    }
+
+    private Button DbButton(string label, string id, Action invoke)
+    {
+        var button = new Button { Content = label, Style = (Style)Root.Resources["ShellCommand"], Padding = new Thickness(8, 0, 8, 0), Height = 32 };
+        AutomationProperties.SetName(button, label);
+        AutomationProperties.SetAutomationId(button, id);
+        button.Click += (_, _) => { PlayThemeSound("select"); invoke(); };
+        return button;
+    }
+
+    private static Grid DbGrid(params double[] widths)
+    {
+        var grid = new Grid { ColumnSpacing = 12, RowSpacing = 8 };
+        foreach (double width in widths)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width, GridUnitType.Star) });
+        return grid;
+    }
+
+    private static void DbPlace(Grid grid, FrameworkElement child, int column, int row = 0)
+    {
+        Grid.SetColumn(child, column);
+        Grid.SetRow(child, row);
+        grid.Children.Add(child);
+    }
+
+    private Border DbCard(UIElement child, int padding = 14) => new()
+    {
+        Background = DbBrush("DatabaseCardBrush"), BorderBrush = DbBrush("DatabaseLineBrush"),
+        BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
+        Padding = new Thickness(padding), Child = child
+    };
+
+    private void ScoutTotals(params (string Key, int Value, string Glyph)[] metrics)
+    {
+        int columns = ScoutCompact && metrics.Length == 4 ? 2 : metrics.Length;
+        var grid = DbGrid(Enumerable.Repeat(1d, columns).ToArray());
+        for (int i = 0; i < metrics.Length; ++i)
+        {
+            if (i % columns == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var (key, value, glyph) = metrics[i];
+            var content = new StackPanel { Spacing = 4 };
+            var caption = new Grid { ColumnSpacing = 7 };
+            caption.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            caption.ColumnDefinitions.Add(new ColumnDefinition());
+            DbPlace(caption, new FontIcon { Glyph = glyph, FontSize = 15, Foreground = DbBrush("GreetingAccentBrush"),
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") }, 0);
+            DbPlace(caption, DbText(Db(key), 13, muted: true), 1);
+            content.Children.Add(caption);
+            content.Children.Add(DbText(DbNumber(value), ScoutCompact ? 21 : 25, bold: true));
+            DbPlace(grid, DbCard(content, ScoutCompact ? 10 : 14), i % columns, i / columns);
+        }
+        DatabaseBody.Children.Add(grid);
+    }
+
+    private void ScoutPairCards(FrameworkElement first, FrameworkElement second)
+    {
+        if (DatabaseDetail.ActualWidth < 735)
+        {
+            DatabaseBody.Children.Add(first);
+            DatabaseBody.Children.Add(second);
+            return;
+        }
+        var grid = DbGrid(1, 1);
+        DbPlace(grid, first, 0);
+        DbPlace(grid, second, 1);
+        DatabaseBody.Children.Add(grid);
+    }
+
+    private FrameworkElement ScoutBars(string title, IEnumerable<(string Name, int Count, string Info)> items, ScoutSection? more = null, int? total = null)
+    {
+        var content = new StackPanel { Spacing = 10 };
+        var heading = new Grid();
+        var caption = DbText(Db(title), 16, bold: true);
+        heading.Children.Add(caption);
+        if (more is { } section)
+        {
+            var action = DbButton(Db("More"), "ScoutMore" + title, () => SelectScoutSection(section));
+            action.HorizontalAlignment = HorizontalAlignment.Right;
+            action.Foreground = DbBrush("GreetingAccentBrush");
+            action.FontSize = 12;
+            action.Height = 28;
+            action.MinHeight = 0;
+            caption.Margin = new Thickness(0, 0, 92, 0);
+            heading.Children.Add(action);
+        }
+        content.Children.Add(heading);
+        var entries = items.ToList();
+        if (entries.Count == 0) content.Children.Add(DbText(Db("Empty"), 13, muted: true));
+        double max = Math.Max(1, total ?? (entries.Count > 0 ? entries.Max(x => x.Count) : 0));
+        foreach (var item in entries)
+        {
+            var grid = new Grid { ColumnSpacing = 8, RowSpacing = 5 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            DbPlace(grid, DbText(item.Name, 13), 0);
+            var count = DbText(item.Info, 12, muted: true);
+            DbPlace(grid, count, 1);
+            var track = DbGrid(Math.Max(0, item.Count / max), Math.Max(0, 1 - item.Count / max));
+            track.ColumnSpacing = 0;
+            track.Background = DbBrush("DatabaseLineBrush");
+            track.Height = 4;
+            DbPlace(track, new Border { Background = DbBrush("GreetingAccentBrush") }, 0);
+            Grid.SetColumnSpan(track, 2);
+            DbPlace(grid, track, 0, 1);
+            content.Children.Add(grid);
+        }
+        return DbCard(content);
+    }
+
+    private FrameworkElement ScoutCounts(string title, IEnumerable<ScoutCount> counts, int take, ScoutSection? more = null) =>
+        ScoutBars(title, counts.OrderByDescending(x => x.Count).Take(take).Select(x =>
+            (x.Name, x.Count, x.Share is > 0 ? $"{DbNumber(x.Count)}  ·  {DbRate(x.Share)}" : DbNumber(x.Count))), more);
+
+    private void RenderScoutOverview(ScoutSnapshot s)
+    {
+        ScoutTotals(("Samples", s.Samples, "\uE9D9"), ("Devices", s.Devices, "\uE7F4"),
+            ("GpuCount", s.GpuCount, "\uE950"), ("RepoCount", s.RepoCount, "\uE7B8"));
+        ScoutPairCards(ScoutBars("TopRepos", s.Repos.Where(x => x.Samples > 0).OrderByDescending(x => x.Samples)
+            .Take(6).Select(x => (RepositoryColors.Label(x.Repo), x.Samples,
+                $"{DbNumber(x.Samples)} {Db("Samples")}  ·  {DbValue(x.AvgFps)} FPS")), ScoutSection.Repos),
+            ScoutCounts("TopGpus", s.Gpus, 6, ScoutSection.Hardware));
+        ScoutTotals(("Active24", s.Active24h, "\uE823"), ("Active7", s.Active7d, "\uE787"),
+            ("FpsDevices", s.FpsDevices, "\uE9F9"), ("Runs", s.Runs, "\uE768"));
+        DatabaseBody.Children.Add(DbText(Db("MetricNote"), 12, muted: true, wrap: true));
+    }
+
+    private void RenderScoutHardware(ScoutSnapshot s)
+    {
+        ScoutPairCards(ScoutCounts("Card", s.Gpus, 12), ScoutCounts("Cpu", s.Cpus, 12));
+        ScoutPairCards(ScoutCounts("Ram", s.Ram, 10), ScoutCounts("Os", s.Os, 10));
+        if (s.RamTypes.Count > 0) DatabaseBody.Children.Add(ScoutCounts("RamType", s.RamTypes, 10));
+    }
+
+    private sealed record DbRow(string[] Cells, string? Repo = null);
+    private void ScoutTable(string title, string[] columns, IEnumerable<DbRow> source, bool paged = false)
+    {
+        var rows = source.ToList();
+        var box = new StackPanel { Spacing = 4 };
+        if (title.Length > 0) box.Children.Add(DbText(title, 16, bold: true));
+        var list = new StackPanel { Spacing = 1 };
+        var widths = Enumerable.Repeat(1d, columns.Length).ToArray();
+        widths[0] = columns[0] == Db("Card") ? 2.65 : 1.9;
+        Grid Line(string[] cells, bool header)
+        {
+            var grid = DbGrid(widths);
+            grid.ColumnSpacing = ScoutCompact ? 6 : 12;
+            grid.MinHeight = header ? 32 : 38;
+            grid.Padding = new Thickness(10, 0, 10, 0);
+            for (int i = 0; i < columns.Length; ++i)
+            {
+                var cell = DbText(cells[i], header ? 12 : 13, muted: header, bold: !header && i == 0,
+                    wrap: header || i == 0);
+                cell.MaxLines = 2;
+                if (i != 0) cell.TextAlignment = TextAlignment.Right;
+                DbPlace(grid, cell, i);
+            }
+            return grid;
+        }
+        list.Children.Add(Line(columns, true));
+        if (rows.Count == 0)
+            list.Children.Add(DbText(Db(string.IsNullOrWhiteSpace(DatabaseSearch.Text) ? "Empty" : "NoMatch"), 14, muted: true));
+        int pages = Math.Max(1, (rows.Count + ScoutPageSize - 1) / ScoutPageSize);
+        if (paged) _scoutPage = Math.Clamp(_scoutPage, 0, pages - 1);
+        int index = 0;
+        foreach (var row in paged ? rows.Skip(_scoutPage * ScoutPageSize).Take(ScoutPageSize) : rows.AsEnumerable())
+        {
+            var line = Line(row.Cells, false);
+            if (row.Repo is { } repo)
+            {
+                var open = DbButton(string.Join("  ", row.Cells), $"ScoutRow_{index}", () => SelectScoutSection(ScoutSection.Repos, repo));
+                open.Content = line;
+                open.Padding = new Thickness(0);
+                open.HorizontalAlignment = open.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                open.Height = double.NaN;
+                open.MinHeight = 38;
+                ToolTipService.SetToolTip(open, repo);
+                list.Children.Add(open);
+            }
+            else list.Children.Add(line);
+            ++index;
+        }
+        box.Children.Add(DbCard(list, 6));
+        if (paged && pages > 1)
+        {
+            var pager = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 10 };
+            void Page(int delta) { _scoutPage += delta; RenderDatabase(true, true, delta); DatabaseSearch.Focus(FocusState.Programmatic); }
+            var prev = DbButton(Db("Previous"), "DatabasePrevious", () => Page(-1));
+            var next = DbButton(Db("Next"), "DatabaseNext", () => Page(1));
+            prev.IsEnabled = _scoutPage > 0;
+            next.IsEnabled = _scoutPage + 1 < pages;
+            pager.Children.Add(prev);
+            pager.Children.Add(DbText($"{_scoutPage + 1} / {pages}", 13, muted: true));
+            pager.Children.Add(next);
+            box.Children.Add(pager);
+        }
+        DatabaseBody.Children.Add(box);
+    }
+
+    private void RenderScoutPerformance(ScoutSnapshot data)
+    {
+        var query = DatabaseSearch.Text.Trim();
+        bool Match(string text) => text.Contains(query, StringComparison.OrdinalIgnoreCase);
+        bool Fits(ScoutRepo r) => Match(r.Repo) || Match(RepositoryColors.Label(r.Repo));
+        DatabaseBody.Children.Add(DbText(Db("MetricNote"), 12, muted: true, wrap: true));
+
+        if (_scoutRepo is { } selected && data.Repos.FirstOrDefault(x => x.Repo == selected) is { } repo)
+        {
+            var heading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+            heading.Children.Add(DbButton("‹  " + Db("AllRepos"), "ScoutAllRepos", () => SelectScoutSection(ScoutSection.Repos)));
+            heading.Children.Add(DbText(RepositoryColors.Label(repo.Repo), 18, bold: true));
+            DatabaseBody.Children.Add(heading);
+            void Detail(string key, IReadOnlyList<ScoutMetric> list)
+            {
+                if (list.Count == 0) return;
+                ScoutTable(Db(key), [Db(key), Db("Samples"), Db("Fps"), Db("Low"), Db("Vram")],
+                    list.OrderByDescending(m => m.Samples).Select(m => new DbRow([m.Name, DbNumber(m.Samples),
+                        DbValue(m.AvgFps), DbValue(m.Low1Fps), m.PeakVramGb is { } gb ? $"{gb:0.#} GB" : "—"])));
+            }
+            Detail("Build", repo.Builds);
+            Detail("Card", repo.Gpus);
+            var pairs = data.BuildPairs.Where(x => x.Repo == repo.Repo).ToList();
+            if (pairs.Count > 0)
+                ScoutTable(Db("Compare"), [Db("Build"), Db("Devices"), Db("Delta")], pairs.Select(p =>
+                    new DbRow([$"{p.From} → {p.To}", DbDevices(p.Devices), p.FpsChange is { } change ? $"{change:+0.#;-0.#;0}%" : "—"])));
+            return;
+        }
+
+        if (_scoutSection == ScoutSection.Gpu)
+        {
+            var cards = data.Repos.SelectMany(r => r.Gpus.Where(m => Fits(r) || Match(m.Name))
+                .Select(m => (Repo: r, Card: m))).OrderByDescending(pair => pair.Card.Samples);
+            ScoutTable("", [Db("Card"), Db("Name"), Db("Samples"), Db("Fps"), Db("Low")],
+                cards.Select(x => new DbRow([x.Card.Name, RepositoryColors.Label(x.Repo.Repo),
+                    DbNumber(x.Card.Samples), DbValue(x.Card.AvgFps), DbValue(x.Card.Low1Fps)], x.Repo.Repo)), true);
+            return;
+        }
+
+        var result = data.Repos.Where(r => Fits(r) || r.Builds.Any(x => Match(x.Name)) || r.Gpus.Any(x => Match(x.Name)))
+            .OrderByDescending(r => r.Samples);
+        ScoutTable("", [Db("Name"), Db("Samples"), Db("Devices"), Db("Fps"), Db("Low"), Db("Typical")],
+            result.Select(r => new DbRow([RepositoryColors.Label(r.Repo) + "  ›", DbNumber(r.Samples), DbDevices(r.Devices),
+                DbValue(r.AvgFps), DbValue(r.Low1Fps), r.FpsMin is { } min && r.FpsMax is { } max ? $"{min:0.#}–{max:0.#}" : "—"], r.Repo)), true);
+    }
+
+    private void RenderScoutStability(ScoutSnapshot data)
+    {
+        DatabaseBody.Children.Add(DbText(Db("Timing"), 12, muted: true, wrap: true));
+        ScoutTable(Db("Stability"), [Db("Name"), Db("Outcomes"), Db("Success"), Db("Rate"), Db("Stable")],
+            data.Repos.Where(r => r.Outcomes > 0).OrderByDescending(r => r.Outcomes).Select(r =>
+                new DbRow([RepositoryColors.Label(r.Repo), DbNumber(r.Outcomes), DbRate(r.SuccessRate),
+                    DbRate(r.CrashRate), DbRate(r.Stable30Rate)], r.Repo)));
+        if (data.Daily.Count > 0)
+            ScoutTable(Db("Daily"), [Db("Date"), Db("Runs"), Db("Normal"), Db("Crashes"), Db("Forced"), Db("Unknown")],
+                data.Daily.OrderByDescending(d => d.Date).Take(14).Select(d =>
+                    new DbRow([d.Date, DbNumber(d.Runs), DbNumber(d.Success), DbNumber(d.Crashes), DbNumber(d.Forced), DbNumber(d.Unknown)])));
+        if (data.Crashes.Count > 0)
+        {
+            DatabaseBody.Children.Add(ScoutCounts("Crash", data.Crashes, 10));
+            DatabaseBody.Children.Add(DbText(Db("CrashNote"), 12, muted: true, wrap: true));
+        }
+    }
+}

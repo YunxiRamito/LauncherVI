@@ -15,6 +15,21 @@ public sealed partial class MainWindow
     private CancellationTokenSource? _iconPrefetchAction;
     private int _iconPrefetchGeneration;
 
+    private async Task LoadSelectedIconAsync(string repo, string logo)
+    {
+        if (_closed || LauncherOnlineStatus.ManualOffline) return;
+        try
+        {
+            string path = await LauncherRepositoryPickerPanel.EnsureIconAsync(repo, logo, _lifetime.Token);
+            if (!_closed && path.Length > 0) RepositoryPicker.UpdateSelectionIcon(repo, path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            InvalidOperationException or HttpRequestException or OperationCanceledException or UriFormatException)
+        {
+            // Keep the local symbol. A missing image must not block switching versions.
+        }
+    }
+
     private void StartIconPrefetch()
     {
         // 只 Cancel 不 Dispose：上一轮预取任务可能还挂在 gate.WaitAsync(token) 上，
@@ -25,10 +40,12 @@ public sealed partial class MainWindow
         var token = _iconPrefetchAction.Token;
         int generation = ++_iconPrefetchGeneration;
 
+        string selected = RepositoryPickerPanel.SelectedRepo;
         var repos = LauncherRuntime.Catalog.Projects()
             .Where(project => !string.IsNullOrWhiteSpace(project.Repo))
             .Select(project => (project.Repo, project.Logo))
             .DistinctBy(pair => pair.Repo, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(pair => string.Equals(pair.Repo, selected, StringComparison.OrdinalIgnoreCase))
             .ToList();
         if (repos.Count == 0)
             return;
@@ -43,7 +60,14 @@ public sealed partial class MainWindow
                 await gate.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
-                    await LauncherIcons.EnsureAsync(pair.Repo, pair.Logo, token).ConfigureAwait(false);
+                    var path = await LauncherRepositoryPickerPanel.EnsureIconAsync(pair.Repo, pair.Logo, token).ConfigureAwait(false);
+                    if (path.Length > 0 && !token.IsCancellationRequested &&
+                        string.Equals(pair.Repo, selected, StringComparison.OrdinalIgnoreCase))
+                        _appearanceDispatcher?.TryEnqueue(() =>
+                        {
+                            if (!_closed && generation == _iconPrefetchGeneration)
+                                RepositoryPicker.UpdateSelectionIcon(pair.Repo, path);
+                        });
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException
                                                   or InvalidOperationException or HttpRequestException
