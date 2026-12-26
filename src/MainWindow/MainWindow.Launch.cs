@@ -3104,7 +3104,8 @@ public sealed partial class MainWindow
             if (plan.Notes.Count > 0)
                 detail += "\n" + string.Join("\n", plan.Notes);
 
-            var rdna4Kind = LauncherLarpLaunch.DiagnoseRdna4Crash(repo, plan.Exe, code, larpFailures, detail, plan.Env);
+            var rdna4Kind = LauncherLarpLaunch.DiagnoseRdna4Crash(
+                repo, plan.Exe, code, larpFailures, detail, plan.Env, startupExit);
             Rdna4UpscalerCrashFix? rdna4Fix = null;
             if (rdna4Kind == LauncherLarpLaunch.Rdna4CrashKind.UpscalerInitBreakpoint)
             {
@@ -3435,6 +3436,7 @@ public sealed partial class MainWindow
             LaunchGlyph.Glyph = FolderGlyph;
             LaunchGlyph.Visibility = Visibility.Visible;
             AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
+            RefreshContinueSaveCard();
             return;
         }
 
@@ -3476,6 +3478,7 @@ public sealed partial class MainWindow
         LaunchGlyph.Glyph = glyph ?? string.Empty;
         LaunchGlyph.Visibility = glyph is not null ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
+        RefreshContinueSaveCard();
     }
 
     // ---------------------------------------------------------------- 阶段计时

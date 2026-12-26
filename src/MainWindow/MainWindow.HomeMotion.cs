@@ -40,7 +40,7 @@ public sealed partial class MainWindow
         int before = seen.Count;
         bool themeUsed = !seen.Contains("theme") && (
             _installedThemePacks.Count != 0 || !string.IsNullOrEmpty(_appearance.ActiveThemePackId) ||
-            _appearance.UseLauncherIntro || _appearance.UseThemeColorOverride || _appearance.UseGameLoadingScreen ||
+            _appearance.UseLauncherIntro || _appearance.UseGameLoadingScreen ||
             _appearance.LoadingStatusBarScalePercent != 100 ||
             new LauncherThemeInstallRecords(Path.Combine(LauncherPaths.CacheDir, "theme-packs", "installed.json")).ReadAll().Count != 0);
         _welcome = WelcomePlan.Create(seen, settings.WelcomePending, !_themeStoreUnavailable && _themePackStore != null,
@@ -155,6 +155,7 @@ public sealed partial class MainWindow
         OnMaximizeAllowedChanged(IsMaximizeAllowed);
         TitleBarContent.Opacity = TitleBarRight.Opacity = show ? 1 : 0;
         TransitionHomeWidgets(show);
+        Move(TitleBarScrim, -48);
         Move(TitleBarContainer, -48);
         Move(DashboardCardsHost, -Math.Max(64, DashboardCardsHost.ActualHeight + 24));
         Move(BottomDock, Math.Max(112, BottomDock.ActualHeight + 24));

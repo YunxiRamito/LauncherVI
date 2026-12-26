@@ -67,6 +67,7 @@ public sealed partial class MainWindow
         if (_themeStoreUnavailable)
             PreferencesPane.SetThemePackStatus(_text.Get("themePackInvalidInstalled"), error: true);
         PreferencesPane.ThemePackInstallRequested += ThemePackInstallRequested;
+        PreferencesPane.WallpaperImportRequested += WallpaperImportRequested;
         PreferencesPane.ThemePreviewRequested += ThemePreviewRequested;
         PreferencesPane.ThemePackUninstallRequested += ThemePackUninstallRequested;
         PreferencesPane.ThemePackStoreInstalled += ThemePackStoreInstalled;
@@ -106,8 +107,7 @@ public sealed partial class MainWindow
         };
         Root.PreviewKeyDown += InlineLaunch_PreviewKeyDown;
         InitializeThemeSounds();
-        ThemePlayback.SetPalette(_palette, _highContrast,
-            _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null);
+        ThemePlayback.SetPalette(_palette, _highContrast);
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
         ApplyAppearance();
         // 第一次按方向键之前就把当前档位的播放器建好，别让那次按键替我们付开文件的钱。
@@ -197,6 +197,35 @@ public sealed partial class MainWindow
         finally
         {
             _themeImportPending = false;
+        }
+    }
+
+    private async void WallpaperImportRequested(object? sender, EventArgs args)
+    {
+        if (_closed)
+            return;
+        try
+        {
+            string? selectedPath = LauncherWallpaperStore.PickMediaFile(
+                Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id),
+                _text.Get("wallpaperImport"),
+                _text.Get("wallpaperFilterMediaFiles"),
+                _text.Get("wallpaperFilterVideoFiles"),
+                _text.Get("wallpaperFilterImageFiles"));
+            if (selectedPath is null || _closed)
+                return;
+
+            PreferencesPane.SetWallpaperStatus(_text.Get("wallpaperImporting"));
+            ImportedWallpaperResult imported = await Task.Run(() => LauncherWallpaperStore.ImportCustomFile(selectedPath));
+            if (_closed)
+                return;
+            PreferencesPane.ApplyImportedWallpaper(imported);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException
+            or System.Runtime.InteropServices.COMException or System.ComponentModel.Win32Exception)
+        {
+            if (!_closed)
+                PreferencesPane.SetWallpaperStatus(string.Format(_text.Get("wallpaperImportFailedFormat"), error.Message), error: true);
         }
     }
     private async void ThemePreviewRequested(LauncherThemePreviewKind kind)
@@ -301,6 +330,7 @@ public sealed partial class MainWindow
             // 取消 / 失败 / 正常结束都按真实状态重算文案，避免停在「启动游戏」。
             UpdateLaunchAvailability();
         }
+        RefreshContinueSaveCard();
         UpdateForceStopButton();
     }
 
@@ -404,8 +434,7 @@ public sealed partial class MainWindow
             _installedThemePacks = Array.Empty<LauncherThemePack>();
             _activeThemePack = null;
             PreferencesPane.SetThemePacks(_installedThemePacks);
-            ThemePlayback.SetPalette(_palette, _highContrast,
-                _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null);
+            ThemePlayback.SetPalette(_palette, _highContrast);
             return;
         }
 
@@ -414,8 +443,7 @@ public sealed partial class MainWindow
             PreferencesPane.SetThemePackStatus(_text.Get("themePackInvalidInstalled"), error: true);
         _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
         PreferencesPane.SetThemePacks(_installedThemePacks);
-        ThemePlayback.SetPalette(_palette, _highContrast,
-            _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null);
+        ThemePlayback.SetPalette(_palette, _highContrast);
         PreloadThemeSoundPlayers();
     }
 

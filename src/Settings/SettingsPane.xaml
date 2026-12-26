@@ -1006,25 +1006,6 @@
                                 <!-- 页面说明只呈现官网文案（词条缺失时整行隐藏），不作为可设置项。 -->
                                 <TextBlock x:Name="PersonalizationDescription" Visibility="Collapsed" FontSize="12"
                                            Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="2,0,2,0" />
-                                <!-- 主题色：唯一入口（已移除账号页重复卡片），副标题明确当前实际生效配色来源。 -->
-                                <Border x:Name="ThemeColorCard" Style="{StaticResource AppearanceCardStyle}">
-                                    <Grid ColumnSpacing="12">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="190"/></Grid.ColumnDefinitions>
-                                        <StackPanel Spacing="3" VerticalAlignment="Center">
-                                            <TextBlock x:Name="ThemeColorLabel" Style="{StaticResource AppearanceLabelStyle}"/>
-                                            <TextBlock x:Name="ThemeColorSourceHint" Style="{StaticResource PreviewLocationValueStyle}" Visibility="Collapsed"/>
-                                        </StackPanel>
-                                        <Grid Grid.Column="1" ColumnSpacing="8" VerticalAlignment="Center">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                            <Ellipse x:Name="ThemeColorSwatch" Width="16" Height="16" Stroke="{StaticResource LineBrush}"
-                                                     StrokeThickness="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw" />
-                                            <local:LauncherComboBox x:Name="ThemeColorComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
-                                                      DisplayMemberPath="Label" SelectedValuePath="Id"
-                                                      SelectionChanged="ThemeColorComboBox_SelectionChanged"
-                                                      AutomationProperties.AutomationId="ThemeColorComboBox" />
-                                        </Grid>
-                                    </Grid>
-                                </Border>
                                 <Border x:Name="ThemeCard" Style="{StaticResource AppearanceCardStyle}">
                                     <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
@@ -1082,6 +1063,124 @@
                                                   AutomationProperties.AutomationId="ThemeKeySoundComboBox" />
                                     </StackPanel>
                                 </Border>
+                                <Border x:Name="WallpaperCard" Style="{StaticResource AppearanceCardStyle}" CornerRadius="10">
+                                    <StackPanel x:Name="WallpaperContent" Spacing="10">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="3">
+                                                <TextBlock x:Name="WallpaperHeading" Style="{StaticResource AppearanceLabelStyle}" />
+                                                <TextBlock x:Name="WallpaperDescription" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <Button x:Name="WallpaperClearButton" Grid.Column="1" VerticalAlignment="Top"
+                                                    MinHeight="30" Padding="10,4" CornerRadius="6" Visibility="Collapsed"
+                                                    Click="WallpaperClearButton_Click" AutomationProperties.AutomationId="WallpaperClearButton" />
+                                        </Grid>
+
+                                        <Border x:Name="WallpaperActiveBanner" Visibility="Collapsed"
+                                                Background="{StaticResource AccentSoftBrush}" CornerRadius="6" Padding="10,7">
+                                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                                <FontIcon Glyph="&#xE91B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                          FontSize="13" Foreground="{StaticResource OnAccentSoftBrush}" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="WallpaperActiveText" FontSize="12" FontWeight="SemiBold"
+                                                           Foreground="{StaticResource OnAccentSoftBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Border>
+
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Button x:Name="WallpaperImportButton" MinHeight="38" HorizontalAlignment="Stretch"
+                                                    Background="{StaticResource AccentSoftBrush}" Foreground="{StaticResource OnAccentSoftBrush}"
+                                                    BorderThickness="0" CornerRadius="6"
+                                                    Click="WallpaperImportButton_Click" AutomationProperties.AutomationId="WallpaperImportButton" />
+                                            <Button x:Name="WallpaperScanButton" Grid.Column="1" MinHeight="38" HorizontalAlignment="Stretch"
+                                                    CornerRadius="6"
+                                                    Click="WallpaperScanButton_Click" AutomationProperties.AutomationId="WallpaperScanButton" />
+                                        </Grid>
+
+                                        <ProgressBar x:Name="WallpaperScanProgress" IsIndeterminate="True" Visibility="Collapsed" Height="3" />
+                                        <TextBlock x:Name="WallpaperStatusText" Visibility="Collapsed" FontSize="12"
+                                                   Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+                                        <TextBlock x:Name="WallpaperWebViewHint" Visibility="Collapsed" FontSize="12"
+                                                   Foreground="{StaticResource AccentStrongBrush}" TextWrapping="Wrap" />
+
+                                        <StackPanel x:Name="WallpaperWeToolbar" Visibility="Collapsed" Spacing="8">
+                                            <TextBox x:Name="WallpaperSearchBox" FontSize="12.5"
+                                                     TextChanged="WallpaperSearchBox_TextChanged"
+                                                     AutomationProperties.AutomationId="WallpaperSearchBox" />
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <Button x:Name="WallpaperFilterAllButton" Tag="all" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
+                                                        BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterAll" />
+                                                <Button x:Name="WallpaperFilterSceneButton" Tag="scene" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
+                                                        BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterScene" />
+                                                <Button x:Name="WallpaperFilterVideoButton" Tag="video" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
+                                                        BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterVideo" />
+                                                <Button x:Name="WallpaperFilterWebButton" Tag="web" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
+                                                        BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterWeb" />
+                                            </StackPanel>
+                                        </StackPanel>
+
+                                        <ScrollViewer x:Name="WallpaperGalleryScroller" Visibility="Collapsed"
+                                                      MaxHeight="300" VerticalScrollBarVisibility="Auto"
+                                                      HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                                                      SizeChanged="WallpaperGalleryScroller_SizeChanged">
+                                            <StackPanel x:Name="WallpaperGalleryPanel" Spacing="8" Padding="0,2,8,4" />
+                                        </ScrollViewer>
+
+                                        <StackPanel x:Name="WallpaperAdjustPanel" Visibility="Collapsed" Spacing="10">
+                                            <Border Height="1" Background="{StaticResource LineBrush}" Opacity="0.5" />
+                                            <StackPanel Spacing="4">
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                    <TextBlock x:Name="WallpaperDimLabel" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
+                                                    <TextBlock x:Name="WallpaperDimValue" Grid.Column="1" FontSize="12" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Slider x:Name="WallpaperDimSlider" Minimum="0" Maximum="80" StepFrequency="5" Value="35"
+                                                        ValueChanged="WallpaperDimSlider_ValueChanged" AutomationProperties.AutomationId="WallpaperDimSlider" />
+                                            </StackPanel>
+                                            <StackPanel x:Name="WallpaperAccentRow" Spacing="6" Visibility="Collapsed">
+                                                <TextBlock x:Name="WallpaperAccentLabel" Style="{StaticResource AppearanceLabelStyle}" />
+                                                <Grid ColumnSpacing="10">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Ellipse x:Name="WallpaperAccentSwatch" Width="16" Height="16" Stroke="{StaticResource LineBrush}" VerticalAlignment="Center" />
+                                                    <local:LauncherComboBox x:Name="WallpaperAccentComboBox" Grid.Column="1"
+                                                            Style="{StaticResource AppearanceComboBoxStyle}" HorizontalAlignment="Stretch"
+                                                            DisplayMemberPath="Label" SelectedValuePath="Id"
+                                                            SelectionChanged="WallpaperAccentComboBox_SelectionChanged"
+                                                            AutomationProperties.AutomationId="WallpaperAccentComboBox" />
+                                                </Grid>
+                                            </StackPanel>
+                                            <Grid x:Name="WallpaperFitRow" ColumnSpacing="12">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="140" /></Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="WallpaperFitLabel" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
+                                                <local:LauncherComboBox x:Name="WallpaperFitComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                          SelectionChanged="WallpaperFitComboBox_SelectionChanged" AutomationProperties.AutomationId="WallpaperFitComboBox">
+                                                    <ComboBoxItem Tag="stretch" />
+                                                    <ComboBoxItem Tag="cover" />
+                                                    <ComboBoxItem Tag="contain" />
+                                                </local:LauncherComboBox>
+                                            </Grid>
+                                            <Grid x:Name="WallpaperFpsRow" ColumnSpacing="12" Visibility="Collapsed">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="140" /></Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="WallpaperFpsLabel" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
+                                                <local:LauncherComboBox x:Name="WallpaperFpsComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                          SelectionChanged="WallpaperFpsComboBox_SelectionChanged" AutomationProperties.AutomationId="WallpaperFpsComboBox">
+                                                    <ComboBoxItem Tag="15" Content="15 FPS" />
+                                                    <ComboBoxItem Tag="30" Content="30 FPS" />
+                                                    <ComboBoxItem Tag="60" Content="60 FPS" />
+                                                </local:LauncherComboBox>
+                                            </Grid>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
                                 <Border x:Name="ThemePacksCard" Style="{StaticResource AppearanceCardStyle}" CornerRadius="10">
                                     <StackPanel x:Name="ThemePacksContent" Spacing="12">
                                         <StackPanel Spacing="3">
@@ -1103,14 +1202,6 @@
                                                 <ToggleSwitch x:Name="ThemeIntroToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
                                                               HorizontalAlignment="Right" VerticalAlignment="Center" IsEnabled="False"
                                                               Toggled="ThemeIntroToggle_Toggled" AutomationProperties.AutomationId="ThemeIntroToggle" />
-                                            </Grid>
-                                            <Border Height="1" Background="{StaticResource LineBrush}" Opacity="0.55" />
-                                            <Grid ColumnSpacing="12" MinHeight="36">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                                <TextBlock x:Name="ThemeColorOverrideLabel" FontSize="14" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                                <ToggleSwitch x:Name="ThemeColorOverrideToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
-                                                              HorizontalAlignment="Right" VerticalAlignment="Center" IsEnabled="False"
-                                                              Toggled="ThemeColorOverrideToggle_Toggled" AutomationProperties.AutomationId="ThemeColorOverrideToggle" />
                                             </Grid>
                                             <Border Height="1" Background="{StaticResource LineBrush}" Opacity="0.55" />
                                             <Grid ColumnSpacing="12" MinHeight="36">

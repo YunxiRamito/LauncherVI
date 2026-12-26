@@ -109,10 +109,8 @@ public sealed partial class SettingsPane
         ThemePackLabel.Text = _text("themePackLabel");
         ThemeGroupsLabel.Text = _text("themeGroupsLabel");
         ThemeIntroLabel.Text = _text("themeIntroGroup");
-        ThemeColorOverrideLabel.Text = _text("themeColorOverrideGroup");
         ThemeLoadingLabel.Text = _text("themeLoadingGroup");
         AutomationProperties.SetLabeledBy(ThemeIntroToggle, ThemeIntroLabel);
-        AutomationProperties.SetLabeledBy(ThemeColorOverrideToggle, ThemeColorOverrideLabel);
         AutomationProperties.SetLabeledBy(ThemeLoadingToggle, ThemeLoadingLabel);
         ThemePackInstallButton.Content = _text("themePackInstall");
         ThemePackPreviewIntroButton.Content = _text("themePackPreviewLauncher");
@@ -149,8 +147,6 @@ public sealed partial class SettingsPane
 
             ThemeIntroToggle.IsEnabled = selectedTheme is not null && (selectedTheme.LauncherIntroFrames.Count > 0 || selectedTheme.LauncherIntroVideo is not null || selectedTheme.SupportsLayeredScenePlayback);
             ThemeIntroToggle.IsOn = selectedTheme is not null && _appearance.UseLauncherIntro;
-            ThemeColorOverrideToggle.IsEnabled = selectedTheme?.DanmakuAccent is not null;
-            ThemeColorOverrideToggle.IsOn = selectedTheme?.DanmakuAccent is not null && _appearance.UseThemeColorOverride;
             ThemeLoadingToggle.IsEnabled = selectedTheme is not null;
             ThemeLoadingToggle.IsOn = selectedTheme is not null && _appearance.UseGameLoadingScreen;
             if (selectedTheme is not null && selectedTheme.DanmakuAccent is { } accent && LauncherPalette.TryParseColor(accent, out var color))
@@ -198,7 +194,6 @@ public sealed partial class SettingsPane
             ThemeStatusBarScaleValue.Text = string.Format(_text("themeStatusBarScaleFormat"), (int)ThemeStatusBarScaleSlider.Value);
             ThemeStatusBarScaleSection.Visibility = supported && ThemeLoadingToggle.IsEnabled && ThemeLoadingToggle.IsOn
                 ? Visibility.Visible : Visibility.Collapsed;
-            UpdateThemeColorSourceHint(selectedTheme);
             if (_themePacks.Count == 0 && string.IsNullOrEmpty(ThemePackStatus.Text))
             {
                 // 首帧可能在本地化之前就跑过一次，记下占位 key，等拿到真 localizer 再翻一遍。
@@ -213,42 +208,6 @@ public sealed partial class SettingsPane
         {
             _themeControlsReady = true;
         }
-    }
-
-    private void UpdateThemeColorSourceHint(LauncherThemePack? selectedTheme)
-    {
-        if (ThemeColorSourceHint is null)
-            return;
-        string lang = _launcherText?.Language ?? "zh-CN";
-        bool hasManual = !string.IsNullOrWhiteSpace(_appearance.LauncherAccentId);
-        bool themeOverrideOn = selectedTheme?.DanmakuAccent is not null && _appearance.UseThemeColorOverride;
-        string hint;
-        if (hasManual && themeOverrideOn)
-        {
-            hint = lang switch
-            {
-                "zh-Hant" => $"目前使用手動配色；切回「{_text("launcherAccentFollowCurrent")}」後將套用主題包配色（{selectedTheme!.DisplayName}）。",
-                "en" => $"Manual accent active; switch to \"{_text("launcherAccentFollowCurrent")}\" to apply theme pack accent ({selectedTheme!.DisplayName}).",
-                "ja" => $"手動アクセントを使用中。「{_text("launcherAccentFollowCurrent")}」に戻すとテーマパック色（{selectedTheme!.DisplayName}）が適用されます。",
-                _ => $"当前使用手动配色；切回「{_text("launcherAccentFollowCurrent")}」后将应用主题包配色（{selectedTheme!.DisplayName}）。",
-            };
-        }
-        else if (!hasManual && themeOverrideOn)
-        {
-            hint = lang switch
-            {
-                "zh-Hant" => $"目前由主題包「{selectedTheme!.DisplayName}」覆蓋配色。",
-                "en" => $"Accent currently overridden by theme pack \"{selectedTheme!.DisplayName}\".",
-                "ja" => $"テーマパック「{selectedTheme!.DisplayName}」の配色を適用中です。",
-                _ => $"当前由主题包「{selectedTheme!.DisplayName}」覆盖配色。",
-            };
-        }
-        else
-        {
-            hint = string.Empty;
-        }
-        ThemeColorSourceHint.Text = hint;
-        ThemeColorSourceHint.Visibility = hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ActiveThemePackComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
@@ -271,7 +230,6 @@ public sealed partial class SettingsPane
         if (!LauncherThemeSupport.IsSupported)
             return;
         bool hasIntro = theme is not null && (theme.LauncherIntroFrames.Count > 0 || theme.LauncherIntroVideo is not null || theme.SupportsLayeredScenePlayback);
-        bool hasColor = theme?.DanmakuAccent is not null;
         bool hasLoading = theme is not null && (theme.GameLaunchLoopVideo is not null || theme.GameLaunchIntroFrames.Count > 0 || theme.GameLaunchLoopFrames.Count > 0 || theme.SupportsLayeredScenePlayback);
         var sound = _appearance.KeySound.Pin(_themePacks, SelectedThemePack).Apply(theme, useSounds);
         ThemePackStatus.Text = string.Empty;
@@ -279,7 +237,7 @@ public sealed partial class SettingsPane
         {
             ActiveThemePackId = theme?.Id,
             UseLauncherIntro = hasIntro,
-            UseThemeColorOverride = hasColor,
+            UseThemeColorOverride = false,
             UseGameLoadingScreen = hasLoading
         });
     }
@@ -287,11 +245,6 @@ public sealed partial class SettingsPane
     private void ThemeIntroToggle_Toggled(object sender, RoutedEventArgs args)
     {
         if (_themeControlsReady && ThemeIntroToggle.IsEnabled) Commit(_appearance with { UseLauncherIntro = ThemeIntroToggle.IsOn });
-    }
-
-    private void ThemeColorOverrideToggle_Toggled(object sender, RoutedEventArgs args)
-    {
-        if (_themeControlsReady && ThemeColorOverrideToggle.IsEnabled) Commit(_appearance with { UseThemeColorOverride = ThemeColorOverrideToggle.IsOn });
     }
 
     private void ThemeLoadingToggle_Toggled(object sender, RoutedEventArgs args)

@@ -309,13 +309,14 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(ThemePackRemoveButton);
         _focusFrost.Attach(ThemePackOpenWorkshopButton);
         // 个性化页的控件与卡片顺序必须和 SettingsPane.xaml 一致：
-        // 主题色 → 外观模式 → 窗口风格 → 动态效果 → 材质 → UI 音效 → 主题包。
+        // 外观模式 → 窗口风格 → 动态效果 → 窗口材质 → UI 音效 → 背景 → 主题包。
         // Up/Down 与 Tab 都直接读这两个数组，任何一处顺序变化都要同步另一处。
-        _appearanceFields = [ThemeColorComboBox, ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, MaterialComboBox, ThemeKeySoundComboBox,
-            ActiveThemePackComboBox, ThemeIntroToggle, ThemeColorOverrideToggle, ThemeLoadingToggle,
+        _appearanceFields = [ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, MaterialComboBox, ThemeKeySoundComboBox,
+            WallpaperImportButton, WallpaperScanButton, WallpaperClearButton, WallpaperDimSlider, WallpaperAccentComboBox, WallpaperFitComboBox, WallpaperFpsComboBox,
+            ActiveThemePackComboBox, ThemeIntroToggle, ThemeLoadingToggle,
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, ThemePackInstallButton, ThemePackRemoveButton,
             ThemePackOpenWorkshopButton, ThemeStatusBarScaleSlider];
-        _appearanceCards = [ThemeColorCard, ThemeCard, WindowStyleCard, MotionEffectsCard, MaterialCard, ThemeSoundCard, ThemePacksCard];
+        _appearanceCards = [ThemeCard, WindowStyleCard, MotionEffectsCard, MaterialCard, ThemeSoundCard, WallpaperCard, ThemePacksCard];
         InitializeSettingsRailCheckBoxes();
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
         // 语言 → 快捷栏 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 内存清理 → 一键启动。
@@ -344,6 +345,7 @@ public sealed partial class SettingsPane : UserControl
 
     public event EventHandler? Dismissed;
     internal event EventHandler? Opened;
+    internal event EventHandler? Closing;
     internal event EventHandler? BackNavigationRequested;
     /// <summary>
     /// 进入二级页（一级分类列表 → 某一页、仓库列表 → 版本列表）。它对应音效里的
@@ -450,6 +452,20 @@ public sealed partial class SettingsPane : UserControl
     private readonly SolidColorBrush _backdropSpeedTint = new();
     private readonly SolidColorBrush _detailSpeedTint = new();
     private readonly SolidColorBrush _navigationSpeedTint = new();
+    private bool _backdropIsDark = true;
+
+    private void UpdateBackdropGlassTint()
+    {
+        bool fullEffects = !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
+        BackdropAcrylic.TintOpacity = _highContrast
+            ? 1
+            : _hasWebWallpaper
+                ? (_backdropIsDark ? 0.34 : 0.38)
+                : fullEffects
+                    ? (_backdropIsDark ? 0.18 : 0.22)
+                    : (_backdropIsDark ? 0.40 : 0.44);
+        ApplyPaneTint(Backdrop, BackdropAcrylic, _backdropSpeedTint, full: false, opaque: _highContrast);
+    }
 
     /// <summary>
     /// 完整档在压暗层后虚化主页，极速和高对比度只保留压暗层。
@@ -628,13 +644,22 @@ public sealed partial class SettingsPane : UserControl
         Color detailTint = highContrast
             ? palette.Background
             : LauncherPalette.Mix(palette.Background, palette.Surface, palette.IsDark ? 0.30 : 0.72);
+        bool fullEffects = !highContrast && settings.MotionEffects == AppearanceMotionEffects.Full;
+        _backdropIsDark = palette.IsDark;
         BackdropAcrylic.TintColor = backdropTint;
-        _homeBlur?.SetBaseColor(backdropTint);
-        BackdropAcrylic.TintOpacity = highContrast ? 1 : palette.IsDark ? 0.48 : 0.50;
-        BackdropAcrylic.TintLuminosityOpacity = highContrast ? 1 : palette.IsDark ? 0.62 : 0.82;
+        _backdropBlurBase = backdropTint;
+        _homeBlur?.SetBaseColor(_backdropBlurBase);
+        BackdropAcrylic.TintOpacity = highContrast
+            ? 1
+            : _hasWebWallpaper
+                ? (palette.IsDark ? 0.34 : 0.38)
+                : fullEffects
+                    ? (palette.IsDark ? 0.18 : 0.22)
+                    : (palette.IsDark ? 0.40 : 0.44);
+        BackdropAcrylic.TintLuminosityOpacity = highContrast ? 1 : palette.IsDark ? 0.34 : 0.52;
         BackdropAcrylic.FallbackColor = highContrast
             ? palette.Background
-            : WithAlpha(LauncherPalette.Mix(backdropTint, palette.Surface, 0.18), palette.IsDark ? (byte)214 : (byte)222);
+            : WithAlpha(LauncherPalette.Mix(backdropTint, palette.Surface, 0.18), palette.IsDark ? (byte)140 : (byte)168);
         PaneAcrylic.TintColor = paneTint;
         PaneAcrylic.TintOpacity = highContrast ? 1 : palette.IsDark ? 0.84 : 0.82;
         PaneAcrylic.TintLuminosityOpacity = highContrast ? 1 : palette.IsDark ? 0.88 : 0.94;
@@ -652,7 +677,7 @@ public sealed partial class SettingsPane : UserControl
         SetCategoryText();
         UpdateAppearanceLabels();
         UpdateAppearanceControls();
-        ThemeColorSwatch.Fill = Brush(palette.Accent);
+        WallpaperAccentSwatch.Fill = Brush(palette.Accent);
         _accountDanmakuStyle = style;
         UpdateAccountDanmakuStyle();
     }
@@ -1035,8 +1060,7 @@ public sealed partial class SettingsPane : UserControl
     }
 
     /// <summary>
-    /// 账号主题色只在账号页展示：个性化页已把「启动器强调色」与「账号主题色」合并成一个主题色入口，
-    /// 账号偏好本身仍由账号页的弹幕颜色控件读写，这里的样式面板只负责如实显示官网给的样式与颜色。
+    /// 这里只显示账号的弹幕样式。启动器界面配色由背景单独决定。
     /// </summary>
     private void UpdateAccountDanmakuStyle()
     {
@@ -1058,7 +1082,7 @@ public sealed partial class SettingsPane : UserControl
 
     private void UpdateAppearanceLabels()
     {
-        ThemeColorLabel.Text = _text("appearanceAccountThemeColor");
+        WallpaperAccentLabel.Text = _text("wallpaperAccentLabel");
         ThemeLabel.Text = _text("appearanceTheme");
         WindowStyleLabel.Text = _text("appearanceWindowStyle");
         MotionEffectsLabel.Text = _text("appearanceMotionEffects");
@@ -1069,7 +1093,7 @@ public sealed partial class SettingsPane : UserControl
         WindowRatioFreeItem.Content = WidgetText("appearanceWindowRatioFree", "自由");
         RememberWindowBoundsLabel.Text = WidgetText("settingsRememberWindowBounds", "记住上次窗口大小与位置");
         RememberWindowBoundsDescription.Text = WidgetText("settingsRememberWindowBoundsDescription", "下次启动时恢复上次关闭前的窗口尺寸与屏幕位置");
-        AutomationProperties.SetLabeledBy(ThemeColorComboBox, ThemeColorLabel);
+        AutomationProperties.SetLabeledBy(WallpaperAccentComboBox, WallpaperAccentLabel);
         AutomationProperties.SetLabeledBy(ThemeComboBox, ThemeLabel);
         AutomationProperties.SetLabeledBy(WindowStyleComboBox, WindowStyleLabel);
         AutomationProperties.SetLabeledBy(MotionEffectsComboBox, MotionEffectsLabel);
@@ -1083,12 +1107,12 @@ public sealed partial class SettingsPane : UserControl
         AutomationProperties.SetName(MemoryCleanupToggle, MemoryCleanupLabel.Text);
         AutomationProperties.SetHelpText(MemoryCleanupToggle, MemoryCleanupDescription.Text);
         SetItemText(ThemeComboBox, ["appearanceLight", "appearanceDark", "appearanceSystem"]);
-        ApplyThemeColorOptions();
         ApplyPersonalizationDescription();
         SetItemText(WindowStyleComboBox, ["appearanceWindowStyle", "appearanceWindowStyle"], ["Windows 10", "Windows 11"]);
         SetItemText(MaterialComboBox, ["appearanceMica", "appearanceMicaAlt", "appearanceAcrylicThin", "appearanceAcrylicBase", "appearanceSolid"]);
         SetItemText(MotionEffectsComboBox, ["appearanceMotionFull", "appearanceMotionSpeed"]);
         SetItemText(UiScaleModeComboBox, ["appearanceSystem", "appearanceAdaptive", "appearanceCustom"]);
+        ApplyWallpaperLabels();
         ApplyThemePackLabels();
     }
 
@@ -1105,31 +1129,6 @@ public sealed partial class SettingsPane : UserControl
         bool available = !string.IsNullOrEmpty(text) && !string.Equals(text, "personalizationDescription", StringComparison.Ordinal);
         PersonalizationDescription.Text = available ? text : string.Empty;
         PersonalizationDescription.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    /// <summary>
-    /// 主题色的候选项：第一项表示跟随账号主题色（清空本地覆盖），其余是启动器预设色。
-    /// 名称取自官网账号颜色的词条，两处入口合并后不再维护第二套本地叫法。
-    /// </summary>
-    private LauncherPreferenceOption[] ThemeColorOptions() =>
-        [new LauncherPreferenceOption(string.Empty, _text("launcherAccentFollowCurrent")),
-            .. LauncherPalette.AccentPresetIds.Select(id => new LauncherPreferenceOption(id, _text(LauncherPreferenceLabels.Color(id))))];
-
-    /// <summary>重建主题色列表并回显当前选择；选项内容未变时不重置 ItemsSource，避免 SelectionChanged 期间触发 WinUI ComboBox COMException。</summary>
-    private void ApplyThemeColorOptions()
-    {
-        bool ready = _appearanceReady;
-        _appearanceReady = false;
-        try
-        {
-            var options = ThemeColorOptions();
-            string selected = _appearance.LauncherAccentId ?? string.Empty;
-            SyncComboBoxOptions(ThemeColorComboBox, options, selected);
-        }
-        finally
-        {
-            _appearanceReady = ready;
-        }
     }
 
     private static void SyncComboBoxOptions<T>(ComboBox comboBox, IReadOnlyList<T> options, string selectedValue)
@@ -1302,7 +1301,6 @@ public sealed partial class SettingsPane : UserControl
         _appearanceReady = false;
         ThemeComboBox.SelectedIndex = _appearance.Theme switch { AppearanceTheme.Light => 0, AppearanceTheme.Dark => 1, _ => 2 };
         WindowStyleComboBox.SelectedIndex = _appearance.WindowStyle == AppearanceWindowStyle.Windows10 ? 0 : 1;
-        ApplyThemeColorOptions();
         MaterialComboBox.SelectedIndex = _appearance.Material switch { AppearanceMaterial.Mica => 0, AppearanceMaterial.MicaAlt => 1, AppearanceMaterial.AcrylicThin => 2, AppearanceMaterial.AcrylicBase => 3, _ => 4 };
         MotionEffectsComboBox.SelectedIndex = _appearance.MotionEffects == AppearanceMotionEffects.Speed ? 1 : 0;
         // 极速档只是临时把「生效材质」压成纯色，用户选的那一项仍然记着；下拉因此只置灰、不改选值。
@@ -1332,6 +1330,7 @@ public sealed partial class SettingsPane : UserControl
             UiScaleNumberBox.Value = scale;
         SetScaleFieldVisibility(_appearance.ScaleMode == AppearanceScaleMode.Custom);
         _appearanceReady = true;
+        UpdateWallpaperControls();
         UpdateThemePackControls();
     }
 
@@ -2090,6 +2089,7 @@ public sealed partial class SettingsPane : UserControl
         }
         if (personalization)
         {
+            EnsureWallpaperLibraryScanned();
             PersonalizationScrollViewer.ChangeView(null, 0, null, true);
             if (childReduceMotion)
             {
@@ -2788,12 +2788,6 @@ public sealed partial class SettingsPane : UserControl
     }
 
     private void ThemeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(ThemeComboBox) is string tag && Enum.TryParse<AppearanceTheme>(tag, true, out var value)) Commit(_appearance with { Theme = value }); }
-    private void ThemeColorComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
-    {
-        if (!_appearanceReady || sender is not ComboBox { SelectedValue: string id })
-            return;
-        Commit(_appearance with { LauncherAccentId = string.IsNullOrEmpty(id) ? null : id });
-    }
     private void WindowStyleComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(WindowStyleComboBox) is string tag && Enum.TryParse<AppearanceWindowStyle>(tag, true, out var value)) Commit(_appearance with { WindowStyle = value }); }
     private void MaterialComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(MaterialComboBox) is string tag && Enum.TryParse<AppearanceMaterial>(tag, true, out var value)) Commit(_appearance with { Material = value }); }
     private void MotionEffectsComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
@@ -2858,6 +2852,7 @@ public sealed partial class SettingsPane : UserControl
         _pageTransitionGeneration++;
         ResetDetailComposition();
         _isClosing = true;
+        Closing?.Invoke(this, EventArgs.Empty);
         // 先取消自检，等抽屉滑出后再折叠子页，避免动画中途露出空白底板。
         AiIntegrationControl.Deactivate();
         Animate(false, ++_animationGeneration);

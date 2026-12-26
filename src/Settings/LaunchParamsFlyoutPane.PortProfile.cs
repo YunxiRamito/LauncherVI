@@ -725,6 +725,8 @@ public sealed partial class LaunchParamsFlyoutPane
         var stops = new List<Control>();
         if (FlyoutPins.Visibility == Visibility.Visible && FlyoutPins.IsEnabled) stops.Add(FlyoutPins);
         stops.AddRange([FlyoutWorkshop, FlyoutShare, FlyoutFullButton, CloseButton, FlyoutCategory, FlyoutSearch, FlyoutModifiedOnly]);
+        if (GraphicsTierCard.Visibility == Visibility.Visible)
+            stops.AddRange([GraphicsTierSlider, GraphicsTierApplyButton]);
         if (_flyoutEditor is { HasResults: true } editor)
         {
             bool Visible(Control control)
