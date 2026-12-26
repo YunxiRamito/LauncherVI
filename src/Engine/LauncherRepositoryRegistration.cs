@@ -17,7 +17,7 @@ internal static class LauncherRepositoryRegistration
             && LauncherRepositoryInstall.Same(current.PortDir, verified.Directory)
             && LauncherRepositoryInstall.Same(current.Exe, verified.FileName)
             && LauncherRepositoryInstall.Same(current.Source, verified.Source)
-            ? current : Commit(verified);
+            ? current : Commit(verified, resetShaders: false);
     }
 
     internal static bool TryMarkCache(InstalledPort port, LauncherSettings settings, bool unsupported)
@@ -40,7 +40,8 @@ internal static class LauncherRepositoryRegistration
 
     // Callers hold the repository write lease. Adopted executables were verified
     // in place by FindVerifiedLocalAsync and need never move into the deployment root.
-    internal static InstalledPort Commit(InstalledBuild build, bool select = false, bool resetExtras = false)
+    internal static InstalledPort Commit(InstalledBuild build, bool select = false, bool resetExtras = false,
+        bool resetShaders = true, CancellationToken selectionCancellation = default)
     {
         if (string.IsNullOrWhiteSpace(build.Repo) || string.IsNullOrWhiteSpace(build.Version) ||
             !Path.IsPathFullyQualified(build.Directory))
@@ -53,12 +54,15 @@ internal static class LauncherRepositoryRegistration
                 !LauncherRepositoryInstall.Same(draft.RepoDirFor(build.Repo, build.Version, build.BuildId),
                     build.Directory)) return false;
             port = LauncherRuntime.RegisterInstalledPort(draft, build.Repo, build, adapter);
-            draft.ForgetShaderCompiled(build.Repo);
+            if (resetShaders) draft.ForgetShaderCompiled(build.Repo);
             if (resetExtras)
             {
                 var profile = new Dictionary<string, string>(draft.LaunchProfileFor(build.Repo), StringComparer.OrdinalIgnoreCase);
                 if (RepositoryExtras.RemoveExtraStates(profile)) draft.SaveLaunchProfile(build.Repo, profile);
             }
+            // A late cancellation may suppress selection, never registration. Use the same
+            // decision for the persisted draft and its in-memory publication.
+            select = select && !selectionCancellation.IsCancellationRequested;
             if (select)
             {
                 draft.Ui.SelectedRepo = build.Repo;
@@ -68,7 +72,7 @@ internal static class LauncherRepositoryRegistration
         }, (live, draft) =>
         {
             live.Installed[build.Repo] = draft.Installed[build.Repo];
-            live.ForgetShaderCompiled(build.Repo);
+            if (resetShaders) live.ForgetShaderCompiled(build.Repo);
             if (resetExtras) live.SaveLaunchProfile(build.Repo, draft.LaunchProfileFor(build.Repo));
             if (select)
             {

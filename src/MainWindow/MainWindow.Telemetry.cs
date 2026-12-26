@@ -13,6 +13,7 @@ public sealed partial class MainWindow
     private TextBlock? _welcomeScoutStats;
     private int _scoutEpoch;
     private readonly SemaphoreSlim _scoutSync = new(1, 1);
+    private readonly ScoutSyncReceipt _scoutReceipt = new();
     private CancellationTokenSource? _activeScoutGrant;
 
     private void InitializeTelemetryUi()
@@ -299,9 +300,14 @@ public sealed partial class MainWindow
         {
             if (_closed) return;
             int epoch = Volatile.Read(ref _scoutEpoch);
+            long uid = _account?.Uid ?? 0;
+            if (!_scoutReceipt.Retry(LauncherRuntime.Settings.Telemetry, uid))
+            {
+                ScoutSyncSaveFailed();
+                return;
+            }
             var telemetry = LauncherRuntime.Settings.Telemetry;
             bool accepted = telemetry.ConsentState == "accepted";
-            long uid = _account?.Uid ?? 0;
             using var request = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             if (accepted) _activeScoutGrant = request;
             bool StillCurrent() => !_closed && epoch == Volatile.Read(ref _scoutEpoch)
@@ -328,7 +334,7 @@ public sealed partial class MainWindow
                 if (!StillCurrent()) return;
                 if (synced)
                 {
-                    if (!LauncherSettingsChanges.EditScoutSync(telemetry, t =>
+                    if (!_scoutReceipt.Record(telemetry, uid, t =>
                     {
                         t.StarScoutSynced = accepted;
                         t.StarScoutChoicePending = false;
@@ -353,7 +359,7 @@ public sealed partial class MainWindow
             bool sent = await LauncherTelemetryClient.ReportHardwareAsync(spec, request.Token).ConfigureAwait(true);
             if (sent && StillCurrent())
             {
-                if (!LauncherSettingsChanges.EditScoutSync(telemetry, t => t.StarScoutHardwareV2Sent = true))
+                if (!_scoutReceipt.Record(telemetry, uid, t => t.StarScoutHardwareV2Sent = true))
                     ScoutSyncSaveFailed();
             }
         }

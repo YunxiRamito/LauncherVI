@@ -8,6 +8,28 @@ internal readonly record struct LaunchParameterTarget(string Repo, bool Independ
         new(settings.Ui.SelectedRepo, settings.HasRepoParamsOverride(settings.Ui.SelectedRepo));
 }
 
+// Serialized by the window's scout-sync semaphore. A receipt is only valid for
+// the same account and the same consent object, never across a reload or refusal.
+internal sealed class ScoutSyncReceipt
+{
+    private (TelemetrySettings Choice, long Uid, Action<TelemetrySettings> Apply)? _pending;
+
+    internal bool Record(TelemetrySettings choice, long uid, Action<TelemetrySettings> apply)
+    {
+        _pending = (choice, uid, apply);
+        return Retry(choice, uid);
+    }
+
+    internal bool Retry(TelemetrySettings choice, long uid)
+    {
+        if (_pending is not { } receipt) return true;
+        if (ReferenceEquals(receipt.Choice, choice) && receipt.Uid == uid &&
+            !LauncherSettingsChanges.EditScoutSync(choice, receipt.Apply)) return false;
+        _pending = null;
+        return true;
+    }
+}
+
 internal static class LauncherSettingsChanges
 {
     internal static bool EditParameters(LaunchParameterTarget target, Func<LaunchParamsSettings, bool> edit) =>

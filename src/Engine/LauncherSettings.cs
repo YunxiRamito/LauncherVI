@@ -1490,6 +1490,14 @@ internal static class LauncherSettingsStore
         }
     }
 
+    internal static (string Repo, string Version)[] InstalledVersionsForUpdate()
+    {
+        lock (Gate)
+            return Current.Installed
+                .Where(pair => !pair.Value.IsAdopted && !pair.Value.IsBuilt && !string.IsNullOrWhiteSpace(pair.Value.Version))
+                .Select(pair => (pair.Key, pair.Value.Version)).ToArray();
+    }
+
     internal static LauncherSettings Load(bool persistMigration = true)
     {
         lock (Gate)

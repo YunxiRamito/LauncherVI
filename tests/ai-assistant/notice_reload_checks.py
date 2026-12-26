@@ -34,6 +34,13 @@ def method(source, name):
 
 
 class AiNoticeReloadContracts(unittest.TestCase):
+    def test_local_overview_reads_disk_without_migration(self):
+        source = (ROOT / 'src/Ai/AiChatDrawerPane.LocalOverview.cs').read_text('utf-8')
+        overview = method(source, 'BuildLocalOverviewAsync')
+        self.assertIn('LauncherSettingsStore.Load(persistMigration: false)', overview)
+        self.assertNotIn('LauncherSettingsStore.Current', overview)
+        self.assertNotIn('LauncherSettingsStore.Reload', overview)
+
     def test_xaml_parses(self):
         ET.fromstring(XAML)
         ET.fromstring(SETTINGS_XAML)

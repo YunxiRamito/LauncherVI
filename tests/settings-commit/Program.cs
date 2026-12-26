@@ -132,6 +132,16 @@ var fast = await LauncherUpdates.CheckAsync(default);
 blocked.SetResult(catalog);
 Check((await slow).CheckedAt == fast.CheckedAt && Store.Load(false).Updates.LastCheckAt == fast.CheckedAt,
     "late response cannot replace newer result");
+var timestampOnly = DateTime.UtcNow.AddMinutes(1).ToString("o");
+live.Updates.LastCheckAt = timestampOnly;
+live.Updates.LastResult = null;
+Check(Store.Save(live), "seed timestamp-only legacy settings");
+await LauncherUpdates.CheckAsync(default);
+Check(Store.Load(false).Updates.LastCheckAt == timestampOnly && live.Updates.LastResult is null,
+    "late response preserves newer timestamp even without a cached result");
+live.Updates.LastCheckAt = fast.CheckedAt;
+live.Updates.LastResult = fast;
+Check(Store.Save(live), "restore cached result");
 
 using var cancel = new CancellationTokenSource();
 var apply = LauncherUpdates.ApplyAsync(new(), repo, "v2", cancel.Token);
@@ -205,17 +215,32 @@ string saved = File.ReadAllText(LauncherPaths.SettingsFile);
 File.WriteAllText(LauncherPaths.SettingsFile, saved + " ");
 Check(!Changes.SetProfileValue(repo, "quality", "bad") && File.ReadAllText(LauncherPaths.SettingsFile) == saved + " ",
     "external change detected");
+var overviewLive = Store.Current;
+var pendingSelection = overviewLive.Ui.SelectedRepo;
+overviewLive.Ui.SelectedRepo = "pending/edit";
+var overviewSnapshot = Store.Load(persistMigration: false);
+Check(overviewSnapshot.Ui.SelectedRepo == pendingSelection && ReferenceEquals(overviewLive, Store.Current)
+    && overviewLive.Ui.SelectedRepo == "pending/edit" && File.ReadAllText(LauncherPaths.SettingsFile) == saved + " ",
+    "overview reads durable settings without flushing edits, rewriting disk or replacing live state");
+overviewLive.Ui.SelectedRepo = pendingSelection;
 Check(!Store.TryReplaceSettings(() => throw new Exception("stale restore")), "reject stale restore before callback");
 Store.Reload();
 Check(Store.TryReplaceSettings(() => { File.WriteAllText(LauncherPaths.SettingsFile, before); return true; })
     && Store.Current.Telemetry.ConsentState == "unset", "explicit restore refreshes cache");
 var originalPort = Store.Current.FindInstalled(repo)!;
+Store.Current.MarkShaderCompiled(repo, "v2");
+Store.Current.MarkPrecompileUnsupported(repo, "v1");
+Check(Store.Save(Store.Current), "seed shader marks before local verification");
 Check(await LauncherRepositoryRegistration.VerifyCurrentAsync(catalog, originalPort, repo, "v2", default) is null
     && !LauncherRepositoryInstall.HoldingLease, "unverified local build cannot register");
 LauncherRepositoryInstall.Verified = new() { Repo = repo, Version = "v2", Source = "adopt" };
 var imported = await LauncherRepositoryRegistration.VerifyCurrentAsync(catalog, originalPort, repo, "v2", default);
 Check(imported is { IsAdopted: true } && Store.Load(false).FindInstalled(repo)?.IsAdopted == true &&
     !LauncherRepositoryInstall.HoldingLease, "source-only switch commits under lease");
+bool MarksPreserved(LauncherSettings settings) =>
+    settings.IsShaderCompiled(repo, "v2") && settings.IsPrecompileUnsupported(repo, "v1");
+Check(MarksPreserved(Store.Current) && MarksPreserved(Store.Load(false)),
+    "verified re-registration preserves compiled and unsupported marks in memory and on disk");
 LauncherRepositoryInstall.Verified = new() { Repo = repo, Version = "v2" };
 LauncherPaths.Denied = true;
 try
@@ -234,6 +259,24 @@ Check(Changes.SaveCustomRepository("local", "", "custom.exe", ["--arg"], true, n
 Check(Changes.SaveCustomRepository(repo, "v2", null, [], false, []) &&
     Store.Current.Ui.CustomRepositoryExecutable == "custom.exe" && Store.Load(false).Ui.SelectedRepo == repo,
     "official repository selection keeps the local profile");
+const string manualRepo = "test/manual";
+using (await LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(manualRepo, default))
+{
+    var manualBuild = new InstalledBuild { Repo = manualRepo, Version = "v3" };
+    LauncherRepositoryRegistration.Commit(manualBuild, select: true, selectionCancellation: cancel.Token);
+    bool RegisteredOnly(LauncherSettings settings) => settings.FindInstalled(manualRepo)?.Version == "v3"
+        && settings.Ui.SelectedRepo == repo && settings.Ui.SelectedVersion == "v2";
+    Check(RegisteredOnly(Store.Current) && RegisteredOnly(Store.Load(false)),
+        "late cancellation registers published files without changing selection");
+    LauncherRepositoryRegistration.Commit(manualBuild with { Version = "v4" }, select: false);
+    Check(Store.Current.FindInstalled(manualRepo)?.Version == "v4" && Store.Load(false).Ui.SelectedRepo == repo,
+        "superseded job updates registration only");
+    LauncherRepositoryRegistration.Commit(manualBuild with { Version = "v4" }, select: true);
+    Check(Store.Current.Ui.SelectedRepo == manualRepo && Store.Load(false).Ui.SelectedVersion == "v4",
+        "current manual install still selects its build");
+}
+Check(!LauncherRepositoryInstall.HoldingLease && Changes.SaveCustomRepository(repo, "v2", null, [], false, []),
+    "release manual install lease and restore selection");
 Check(Changes.EditExtras(repo, values => values["extra.done"] = "installed") &&
     Store.Load(false).LaunchProfileFor(repo)["fps"] == "100", "component status preserves launch arguments");
 Check(!Store.TryCommit(draft => { draft.Installed[repo].PortDir = ""; return true; },
@@ -271,6 +314,18 @@ Check(Store.TrySetScoutConsent(true, false, 42), "grant before directory denial"
 var oldGrant = Store.Current.Telemetry;
 Store.Reload();
 Check(!Changes.EditScoutSync(oldGrant, t => t.StarScoutSynced = true), "identical grant from an older cache cannot acknowledge sync");
+var receipt = new ScoutSyncReceipt();
+LauncherPaths.Denied = true;
+Check(!receipt.Record(Store.Current.Telemetry, 42, t => t.StarScoutHardwareV2Sent = true)
+    && !Store.Current.Telemetry.StarScoutHardwareV2Sent, "receipt retained separately from committed settings");
+LauncherPaths.Denied = false;
+Check(receipt.Retry(Store.Current.Telemetry, 42) && Store.Load(false).Telemetry.StarScoutHardwareV2Sent,
+    "retry persists receipt without another network operation");
+LauncherPaths.Denied = true;
+Check(!receipt.Record(Store.Current.Telemetry, 42, t => t.StarScoutSynced = true), "pending account receipt");
+LauncherPaths.Denied = false;
+Check(receipt.Retry(Store.Current.Telemetry, 43) && receipt.Retry(Store.Current.Telemetry, 42)
+    && !Store.Current.Telemetry.StarScoutSynced, "account change discards stale receipt");
 var oldSettings = Store.Load(false);
 var oldBytes = File.ReadAllText(LauncherPaths.SettingsFile);
 var marker = LauncherPaths.SettingsFile + ".scout-withdrawal";

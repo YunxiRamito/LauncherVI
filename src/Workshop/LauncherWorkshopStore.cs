@@ -1270,32 +1270,65 @@ internal static partial class LauncherWorkshopStore
         int installedCount = 0;
         int failedCount = 0;
 
-        foreach (var target in targetBuilds)
+        // Local imports run on a worker. Pin the selection before taking any repository
+        // lease. Migration already owns its lease and the shadow registry's mutation gate.
+        var targets = targetBuilds.ToArray();
+        var leases = new Stack<IDisposable>();
+        try
         {
-            var res = DeployModPackageToTargetAsync(CancellationToken.None,
-                packagePath: packagePath,
-                packageFileName: fileName,
-                packageSha256: sha,
-                id: id,
-                displayName: displayName,
-                version: "local",
-                sourceType: "local",
-                installLayout: layout,
-                proxyFiles: detectedProxyFiles,
-                proxyMarker: string.Empty,
-                configPath: string.Empty,
-                target: target,
-                registry: reg,
-                runningProcessChecker: runningProcessChecker,
-                language: language,
-                migration: migration).GetAwaiter().GetResult();
-            if (res.Ok)
-                installedCount++;
-            else
-                failedCount++;
-            details.Add(new ModRepoOperationDetail(
-                target.Repo, target.Directory, res.Ok, "import", res.Message,
-                ProxyConflict: res.ProxyConflict, ProcessLocked: res.ProcessLocked) { Deployment = res.Deployment });
+            if (migration == null && targets.Length > 1 && AcquireRepoWriteLock is { } acquire)
+            {
+                // Operation -> normalized repository keys -> per-publication mutation gate.
+                // Do not wait for another repository while holding the registry gate.
+                var keys = targets.Select(t => t.Repo.Trim().ToLowerInvariant())
+                    .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
+                try
+                {
+                    foreach (var key in keys)
+                        leases.Push(acquire(key, CancellationToken.None).GetAwaiter().GetResult());
+
+                    var deployed = LoadDeployedBuilds().ToHashSet();
+                    if (targets.Any(t => !deployed.Contains(t) || !CurrentDeploymentTarget(t)))
+                        return new(false, SyncChanged(language), 0, 0, targets.Length, []);
+                }
+                catch (Exception error) when (InventoryError(error))
+                {
+                    return new(false, error.Message, 0, 0, targets.Length, []);
+                }
+            }
+
+            foreach (var target in targets)
+            {
+                var res = DeployModPackageToTargetAsync(CancellationToken.None,
+                    packagePath: packagePath,
+                    packageFileName: fileName,
+                    packageSha256: sha,
+                    id: id,
+                    displayName: displayName,
+                    version: "local",
+                    sourceType: "local",
+                    installLayout: layout,
+                    proxyFiles: detectedProxyFiles,
+                    proxyMarker: string.Empty,
+                    configPath: string.Empty,
+                    target: target,
+                    registry: reg,
+                    runningProcessChecker: runningProcessChecker,
+                    language: language,
+                    migration: migration,
+                    repoWriteHeld: leases.Count != 0).GetAwaiter().GetResult();
+                if (res.Ok)
+                    installedCount++;
+                else
+                    failedCount++;
+                details.Add(new ModRepoOperationDetail(
+                    target.Repo, target.Directory, res.Ok, "import", res.Message,
+                    ProxyConflict: res.ProxyConflict, ProcessLocked: res.ProcessLocked) { Deployment = res.Deployment });
+            }
+        }
+        finally
+        {
+            while (leases.TryPop(out var lease)) lease.Dispose();
         }
 
         if (installedCount > 0 && migration is null)

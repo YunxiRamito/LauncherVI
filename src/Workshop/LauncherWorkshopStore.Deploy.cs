@@ -225,7 +225,8 @@ internal static partial class LauncherWorkshopStore
         LocalModMigration? migration = null,
         WorkshopModUpdate? update = null,
         IReadOnlyList<string>? dependencies = null, ModSyncStep? sync = null,
-        WorkshopInstalledRecord? repair = null, IReadOnlyList<WorkshopCompanionPlugin>? companions = null)
+        WorkshopInstalledRecord? repair = null, IReadOnlyList<WorkshopCompanionPlugin>? companions = null,
+        bool repoWriteHeld = false)
     {
         // Local migration already holds the gate around its shadow registry and
         // owns compensation for the entire selection. Never wait for a lease inside it.
@@ -233,7 +234,7 @@ internal static partial class LauncherWorkshopStore
         {
             lock (LauncherWorkshopRegistry.MutationGate) return Task.FromResult(Publish(false));
         }
-        return PublishModAsync(target, cancellation, language, Publish);
+        return PublishModAsync(target, cancellation, language, Publish, repoWriteHeld);
 
         WorkshopOperationResult Publish(bool writeLocked)
         {

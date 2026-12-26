@@ -98,21 +98,22 @@ internal static partial class LauncherWorkshopStore
         PublishModAsync(target, cancellation, language, _ => publish());
 
     private static async Task<WorkshopOperationResult> PublishModAsync(ModTargetBuild target,
-        CancellationToken cancellation, string language, Func<bool, WorkshopOperationResult> publish)
+        CancellationToken cancellation, string language, Func<bool, WorkshopOperationResult> publish,
+        bool repoWriteHeld = false)
     {
         cancellation.ThrowIfCancellationRequested();
         try
         {
             var acquire = AcquireRepoWriteLock;
-            using var lease = acquire == null ? null :
+            using var lease = repoWriteHeld || acquire == null ? null :
                 await acquire(target.Repo, cancellation).ConfigureAwait(false);
             cancellation.ThrowIfCancellationRequested();
             lock (LauncherWorkshopRegistry.MutationGate)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (acquire != null && !CurrentDeploymentTarget(target))
+                if ((repoWriteHeld || acquire != null) && !CurrentDeploymentTarget(target))
                     return RepairChanged(language) with { Deployment = new(ModDeploymentStage.Validation) };
-                var result = publish(lease != null);
+                var result = publish(repoWriteHeld || lease != null);
                 return result.Deployment != null ? result : result with
                 {
                     Deployment = new(result.Ok ? ModDeploymentStage.Registered : ModDeploymentStage.Validation)

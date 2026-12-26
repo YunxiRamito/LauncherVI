@@ -31,7 +31,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
     private bool _showSaves;
     private bool _hasSelectedSection;
     private bool _reduceMotion;
-    private LauncherJob? _job;
+    private volatile LauncherJob? _job;
     private LauncherJob? _cancelledByButton;
     private string? _actionNoticeKey;
     private Brush _cardBrush = null!;
@@ -823,7 +823,8 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 {
                     coordTask.ReportStatus(installing);
                     return LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(repository.Repo, coordCts.Token);
-                }, commitSettings: record => LauncherRepositoryRegistration.Commit(record, select: true))
+                }, commitSettings: record => LauncherRepositoryRegistration.Commit(record,
+                    select: ReferenceEquals(_job, job), selectionCancellation: coordCts.Token))
                 .ConfigureAwait(true);
             if (result.Stage != RepositoryInstallStage.Download) stage = "deploy-install";
             if (!result.Ok || result.Build is not { } installedRecord)
@@ -833,6 +834,13 @@ public sealed partial class LauncherRepositoryPane : UserControl
                     System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(result.Cause).Throw();
                 throw new IOException(result.Message, result.Cause);
             }
+            installed = true;
+            coordTask.Complete(true, Get("updatesDone"));
+            if (!ReferenceEquals(_job, job) || coordCts.IsCancellationRequested)
+            {
+                job.Finish(LauncherJobState.Done);
+                return;
+            }
             if (result.Migration is { } migrated)
             {
                 foreach (var warning in migrated.Warnings) job.Log(warning, "warn");
@@ -841,8 +849,6 @@ public sealed partial class LauncherRepositoryPane : UserControl
                         string.Format(Get("modsTransferSettings"), migrated.Configs.Copied, migrated.Configs.Preserved,
                             migrated.Configs.Missing, migrated.Configs.Failed));
             }
-            installed = true;
-            coordTask.Complete(true, Get("updatesDone"));
             job.SetProgress(100, "完成", Path.Combine(installedRecord.Directory, installedRecord.FileName));
             row.DemoStatus.Text = string.Format(Get("repositoryDownloadDoneFormat"), version.DisplayName);
             row.InstallIcon.Glyph = "\uE73C";
@@ -899,7 +905,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 row.InstallButton.IsEnabled = SelectedVersion(row) is { Retired: false, IsLauncherCompatible: true };
                 row.DemoBar.Visibility = Visibility.Collapsed;
                 BuildRepositoryRows();
-                if (installed)
+                if (installed && !coordCts.IsCancellationRequested)
                     ShowActionNotice("repositoryDeployRecorded");
             }
         }

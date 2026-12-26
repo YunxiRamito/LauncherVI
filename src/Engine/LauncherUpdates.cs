@@ -235,12 +235,10 @@ internal static class LauncherUpdates
                 installedByRepo[build.Repo] = list = [];
             list.Add(build);
         }
-        foreach (var (repo, entry) in LauncherSettingsStore.Current.Installed.ToArray())
+        foreach (var (repo, version) in LauncherSettingsStore.InstalledVersionsForUpdate())
         {
-            if (entry.IsAdopted || entry.IsBuilt || string.IsNullOrWhiteSpace(entry.Version))
-                continue;
             if (!installedByRepo.ContainsKey(repo))
-                installedByRepo[repo] = [new InstalledBuild { Repo = repo, Version = entry.Version }];
+                installedByRepo[repo] = [new InstalledBuild { Repo = repo, Version = version }];
         }
 
         var adapters = LauncherGpuInventory.Detect();
@@ -298,9 +296,16 @@ internal static class LauncherUpdates
         UpdateCheckResult? newer = null;
         bool saved = LauncherSettingsStore.TryCommit(draft =>
         {
+            cancellation.ThrowIfCancellationRequested();
             if (draft.Updates.LastResult is { } previous && ParseDate(previous.CheckedAt) > ParseDate(result.CheckedAt))
             {
                 newer = previous;
+                return false;
+            }
+            // Older settings may have the timestamp without a cached result.
+            if (ParseDate(draft.Updates.LastCheckAt) > ParseDate(result.CheckedAt))
+            {
+                newer = result;
                 return false;
             }
             draft.Updates.LastCheckAt = result.CheckedAt;

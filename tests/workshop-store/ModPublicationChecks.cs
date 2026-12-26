@@ -190,12 +190,75 @@ internal static class ModPublicationChecks
                 !Directory.EnumerateDirectories(LauncherModRollback.RootDir, "*.tmp-*").Any(), "orphaned stage");
             LauncherWorkshopStore.CaptureRollbackSnapshot = capture;
             await OwnershipAndRecovery(testRoot, target);
+            LocalImportBatch(testRoot);
         }
         finally
         {
             LauncherWorkshopStore.AcquireRepoWriteLock = originalLock;
             LauncherWorkshopStore.CaptureRollbackSnapshot = capture;
         }
+    }
+
+    private static void LocalImportBatch(string testRoot)
+    {
+        ModTargetBuild Target(string repo, string version)
+        {
+            string directory = Directory.CreateDirectory(Path.Combine(testRoot, repo, version)).FullName;
+            File.WriteAllText(Path.Combine(directory, "game.exe"), "game");
+            LauncherInstalledBuilds.Record(new InstalledBuild
+            {
+                Repo = repo, Version = version, BuildId = "desktop",
+                Directory = directory, FileName = "game.exe", SizeBytes = 4
+            });
+            return new(repo, version, "desktop", directory, "game.exe");
+        }
+
+        var first = Target("batch-z", "1");
+        var other = Target("batch-a", "1");
+        var last = Target("batch-z", "2");
+        var targets = new[] { first, other, last };
+        var registry = new LauncherWorkshopRegistry(Path.Combine(testRoot, "batch-import.json"));
+        string source = Path.Combine(testRoot, "batch.dll");
+        File.WriteAllText(source, "payload");
+        string staleExe = Path.Combine(last.Directory, last.FileName);
+        string Payload(ModTargetBuild t) => Path.Combine(t.Directory, "mods", "batch.dll");
+        var order = new List<string>();
+        bool fail = true, invalidate = false;
+        LauncherWorkshopStore.AcquireRepoWriteLock = (key, _) =>
+        {
+            Require(LauncherRuntime.PortOperation.IsBusy && !Monitor.IsEntered(LauncherWorkshopRegistry.MutationGate),
+                "import acquired repository inside registry gate or before operation");
+            Require(!order.Contains("+" + key), "recursive import lease");
+            order.Add("+" + key);
+            if (key == "batch-z")
+            {
+                if (fail) throw new IOException("second lease denied");
+                if (invalidate) File.Delete(staleExe);
+            }
+            return Task.FromResult<IDisposable>(new Lease(() =>
+            {
+                Require(LauncherRuntime.PortOperation.IsBusy && !Monitor.IsEntered(LauncherWorkshopRegistry.MutationGate),
+                    "wrong import release order");
+                order.Add("-" + key);
+            }));
+        };
+        ModBatchOperationResult Import() => LauncherWorkshopStore.ImportLocalModToRepos(source, targets,
+            registry: registry, runningProcessChecker: _ => null);
+        Require(!Import().Ok && order.SequenceEqual(["+batch-a", "+batch-z", "-batch-a"]) &&
+            !LauncherRuntime.PortOperation.IsBusy, "failed acquisition leaked the first import lease");
+        order.Clear();
+        fail = false;
+        invalidate = true;
+        Require(!Import().Ok && targets.All(t => !File.Exists(Payload(t))) && registry.Load().Count == 0 &&
+            order.SequenceEqual(["+batch-a", "+batch-z", "-batch-z", "-batch-a"]) &&
+            !LauncherRuntime.PortOperation.IsBusy, "stale last target allowed a partial local import");
+        order.Clear();
+        invalidate = false;
+        File.WriteAllText(staleExe, "game");
+        var result = Import();
+        Require(result.Ok && result.InstalledCount == targets.Length && targets.All(t => File.Exists(Payload(t))) &&
+            order.SequenceEqual(["+batch-a", "+batch-z", "-batch-z", "-batch-a"]) &&
+            !LauncherRuntime.PortOperation.IsBusy, "batch import did not reuse ordered leases: " + result.Summary);
     }
 
     private static async Task OwnershipAndRecovery(string testRoot, ModTargetBuild target)
