@@ -4,6 +4,8 @@
 
 - 新增 `VGLALALA/vodka-rdna`（Vodka-RDNA / AMD）内置专项启动配置档，支持 14 档 `LARP_RESOLUTION`（含宽高比筛选与超宽屏）、去过场黑边、FSR 4 / 3.1 版本、AMD Anti-Lag 2、FSR / XeSS / MVFG 帧生成、编译线程数与 `[picture]` 项环境变量锁定，移除 NVIDIA 专属选项。
 - 修复 `LauncherIcons` 将 0 字节损坏缓存图标误判为有效缓存导致仓库图标长期空白的问题，并拒绝落盘空图标响应。
+- 修复向官网和 GitHub 上报问题时，鲸鲸生成的四段启动器版本号被误当成 IP 地址隐藏的问题。报告中的 IP 地址仍会脱敏。
+- 修复游戏运行中断点崩溃被误报为 AMD RDNA 4 超分初始化异常的问题。只在启动阶段、显卡明确且没有更具体的错误时建议尝试关闭超分。
 - 新增[文档目录](docs/README.md)，按使用场景整理说明，并将阶段性调查、评审和验收记录移入[历史归档](docs/archive/README.md)。
 - 新增[开发总规范](docs/development/README.md)和[贡献指南](CONTRIBUTING.md)，汇集客户端架构、WinUI 设计、定向验证及 PR 审查要求。
 
