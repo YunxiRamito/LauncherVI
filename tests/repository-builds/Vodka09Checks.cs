@@ -67,8 +67,9 @@ internal static class Vodka09Checks
         string staleCloud = """{"profiles":[{"id":"vodka-08","matchRepos":["skuza-oss/vodka"],"pages":[]}]}""";
         var refreshed = LauncherPortProfiles.ParseCloudCatalog(staleCloud);
         check(LauncherPortProfiles.FindById("vodka-09", refreshed) is { Id: "vodka-09" }
-            && LauncherPortProfiles.FindById("victory-bogdy", refreshed) is not null,
-            "an older cloud catalog retains the new 0.9 and Bogdy profiles");
+            && LauncherPortProfiles.FindById("victory-bogdy", refreshed) is not null
+            && LauncherPortProfiles.FindById("vodka-rdna", refreshed) is { Id: "vodka-rdna" },
+            "an older cloud catalog retains the new 0.9, Bogdy and Vodka-RDNA profiles");
 
         Vodka09BindingChecks.Run(profile, check);
     }

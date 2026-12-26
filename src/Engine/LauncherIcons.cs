@@ -43,7 +43,7 @@ internal static class LauncherIcons
         foreach (string extension in Extensions)
         {
             string downloaded = Path.Combine(LauncherPaths.IconCacheDir, slug + extension);
-            if (File.Exists(downloaded))
+            if (HasNonEmptyFile(downloaded))
             {
                 found = downloaded;
                 break;
@@ -55,7 +55,7 @@ internal static class LauncherIcons
             foreach (string extension in Extensions)
             {
                 string seeded = Path.Combine(SeedDir, slug + extension);
-                if (File.Exists(seeded))
+                if (HasNonEmptyFile(seeded))
                 {
                     found = seeded;
                     break;
@@ -100,6 +100,11 @@ internal static class LauncherIcons
             LauncherPaths.EnsureDir(LauncherPaths.IconCacheDir);
             string temporary = Path.Combine(LauncherPaths.IconCacheDir, LauncherPaths.Slugify(repo.Replace('/', '_')) + ".download");
             var result = await LauncherNet.DownloadAsync(url, temporary, MaxBytes, null, cancellation).ConfigureAwait(false);
+            if (!HasNonEmptyFile(result.File))
+            {
+                try { File.Delete(result.File); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                throw new InvalidDataException("图标文件为空");
+            }
 
             string extension = SniffExtension(result.File);
             string target = Path.Combine(LauncherPaths.IconCacheDir, LauncherPaths.Slugify(repo.Replace('/', '_')) + extension);
@@ -117,11 +122,23 @@ internal static class LauncherIcons
         }
     }
 
+    private static bool HasNonEmptyFile(string file)
+    {
+        try
+        {
+            return new FileInfo(file) is { Exists: true, Length: > 0 };
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
     private static bool IsFresh(string file)
     {
         try
         {
-            return DateTime.UtcNow - File.GetLastWriteTimeUtc(file) < Ttl;
+            return HasNonEmptyFile(file) && DateTime.UtcNow - File.GetLastWriteTimeUtc(file) < Ttl;
         }
         catch (IOException)
         {

@@ -144,7 +144,7 @@ node --test .\server\updates\test\update-feed.test.js
 
 # 桌面定向检查（注意工作目录与参数要求）
 dotnet run --project tests\connection-smoke\ConnectionSmokeChecks.csproj -c Debug
-dotnet run --project tests\engine-operations\EngineOperationsChecks.csproj -c Debug -- "D:\...\.build-state\review-engine"
+dotnet run --project tests\engine-operations\EngineOperationsChecks.csproj -c Debug -- "$env:TEMP/review-engine"
 dotnet run --project tests\themepack-store\ThemePackStoreChecks.csproj -c Debug
 dotnet run --project tests\version-display\VersionDisplayChecks.csproj -c Debug -- launcher-strings.json
 dotnet run --project tests\adapter-contract\AdapterContractChecks.csproj -c Debug
