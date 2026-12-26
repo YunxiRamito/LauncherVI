@@ -1,4 +1,4 @@
-﻿# 一条命令产出 alpha 安装包：发布应用 → 构建运行时助手 → Inno 编译 → 打更新包 → 生成签名清单。
+# 一条命令产出 alpha 安装包：发布应用 → 构建运行时助手 → Inno 编译 → 打更新包 → 生成签名清单。
 # 用法：pwsh -NoProfile -File tools\build-installer.ps1 -Version <四段 FileVersion>
 param(
     [string]$Version = '',
@@ -106,7 +106,7 @@ $forbiddenInZip = @(
 )
 $requiredInZip = @(
     $whaleSprite,
-    'licenses/fluentui-system-icons.txt',
+    'licenses/fluentui-system-icons.txt', 'licenses/webwallgl.txt',
     'LauncherVI.exe', 'LauncherVI.dll', 'LauncherVI.deps.json', 'LauncherVI.runtimeconfig.json',
     'LauncherVI.pri', 'src/App/App.xbf', 'App.xbf', 'Markdig.dll',
     'LauncherVI.InfoHost.exe', 'LauncherVI.InfoHost.dll', 'LauncherVI.InfoHost.pri',
@@ -115,7 +115,7 @@ $requiredInZip = @(
     'widgets/com.launcher.danmaku/LauncherV.Danmaku.dll',
     'widgets/com.launcher.danmaku/LauncherV.Danmaku.deps.json',
     'widgets/com.launcher.danmaku/assets/whale/whale_001.png',
-    'assets/themeplayer/index.html', 'Microsoft.Web.WebView2.Core.dll'
+    'assets/themeplayer/index.html', 'assets/wallpaper-scene/index.html', 'assets/wallpaper-scene/scene.js', 'assets/wallpaper-scene/video.html', 'Microsoft.Web.WebView2.Core.dll'
 )
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try { $zipEntries = @($archive.Entries | ForEach-Object { $_.FullName }) }

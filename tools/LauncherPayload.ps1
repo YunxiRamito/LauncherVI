@@ -1,4 +1,4 @@
-﻿# 发布载荷的两件事，从 build-installer.ps1 里拆出来单独放，方便单独验证：
+# 发布载荷的两件事，从 build-installer.ps1 里拆出来单独放，方便单独验证：
 #
 #   1) 运行时指纹 —— 自更新 zip 不带运行时，所以要能判断「清单假设的运行时」和
 #      「本机装着的运行时」是不是同一份。算法必须和 Updates\UpdateRuntimeIdentity.cs 完全一致：
@@ -137,7 +137,7 @@ function Get-LauncherPayloadClass {
     $relative = $RelativePath.Replace('/', '\')
     $name = Split-Path -Path $relative -Leaf
 
-    if ($relative -eq 'licenses\fluentui-system-icons.txt') { return 'app' }
+    if ($relative -in 'licenses\fluentui-system-icons.txt', 'licenses\webwallgl.txt') { return 'app' }
     if ($script:AppFileNames -contains $name) { return 'app' }
     foreach ($prefix in $script:AppNamePrefixes) {
         if ($name.StartsWith($prefix, [StringComparison]::Ordinal)) { return 'app' }
