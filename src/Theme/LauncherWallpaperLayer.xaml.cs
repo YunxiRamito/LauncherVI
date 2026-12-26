@@ -84,6 +84,8 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     internal bool HasActiveWallpaper => _active is not null && Visibility == Visibility.Visible;
     internal bool HasWebWallpaper => HasActiveWallpaper && !_webFailed && !_reduceMotion && LauncherThemeSupport.IsSupported &&
         _active is { Kind: WallpaperMediaKind.Scene or WallpaperMediaKind.Web or WallpaperMediaKind.Video };
+    // A poster is provisional while the web renderer is still starting.
+    internal bool HasStartupFrame => !HasActiveWallpaper || (HasWebWallpaper ? _webReady : _fallbackBitmap is not null || _webFailed);
     internal event Action<string>? WallpaperColorExtracted;
     private bool _followWallpaper;
     private int _sampledGeneration = -1;
@@ -241,6 +243,9 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
         if (_webView is not null)
         {
+            if (_fallbackBitmap is not null)
+                FallbackHost.Visibility = collapseSurface || _webFailed || !_webReady
+                    ? Visibility.Visible : Visibility.Collapsed;
             WebHost.Visibility = collapseSurface || _webFailed
                 ? Visibility.Collapsed
                 : Visibility.Visible;
@@ -307,7 +312,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             if (!_reduceMotion && !_paused && bitmap.IsAnimatedBitmap) bitmap.Play();
             ApplyFallbackFit();
             // Only keep fallback visible if web renderer hasn't already completed its first frame.
-            FallbackHost.Visibility = _webReady && !_webFailed ? Visibility.Collapsed : Visibility.Visible;
+            FallbackHost.Visibility = !_surfaceCollapsed && _webReady && !_webFailed ? Visibility.Collapsed : Visibility.Visible;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
             or COMException or ArgumentException or InvalidOperationException or NotSupportedException)
@@ -501,8 +506,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                 _webFailed = false;
                 WebHost.Opacity = 1;
                 WebHost.Visibility = _surfaceCollapsed ? Visibility.Collapsed : Visibility.Visible;
-                // Hide low-res preview GIF/JPG above WebHost once live WebView2 canvas is active.
-                FallbackHost.Visibility = Visibility.Collapsed;
+                if (!_surfaceCollapsed) FallbackHost.Visibility = Visibility.Collapsed;
                 LauncherLog.Write("wallpaper", $"动态壁纸首帧就绪：title={_active?.Title ?? ""}");
                 SampleRenderedWallpaper();
                 if (_paused)

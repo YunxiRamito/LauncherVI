@@ -392,7 +392,20 @@ public sealed partial class MainWindow
     /// 文件里，账号页只多一句"需要重新登录"。
     /// </para>
     /// </summary>
+    private bool _restoringAccount;
+
     private async Task RestoreAccountAsync()
+    {
+        _restoringAccount = true;
+        try { await RestoreStoredAccountAsync(); }
+        finally
+        {
+            _restoringAccount = false;
+            if (!_closed && _account is null) GreetingSignedOutText.Text = _text.Get("greetingSignedOut");
+        }
+    }
+
+    private async Task RestoreStoredAccountAsync()
     {
         if (_closed || _account is not null || _signIn is not null)
             return;
@@ -411,6 +424,7 @@ public sealed partial class MainWindow
         }
 
         if (LauncherAccountClient.ResumeStoredToken(expected, stored) is not { } session) return;
+        GreetingSignedOutText.Text = _text.Get("greetingRestoring");
         bool signedIn = LauncherAccountClient.CanEditPreferences;
         bool pendingTransientRenewal = false;
         if (!LauncherOnlineStatus.AccountsDisabled && (!signedIn || LauncherAccountClient.TokenNeedsRenewal))

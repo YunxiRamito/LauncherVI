@@ -14,6 +14,7 @@ public sealed partial class MainWindow
     private Storyboard? _homeMotion;
     private Storyboard? _widgetMotion;
     private bool _startupHomePending;
+    private bool _preparingHome;
     private bool _revealingHome;
     private Storyboard? _launchExpansionMotion;
 
@@ -47,9 +48,11 @@ public sealed partial class MainWindow
 
     // Give WinUI a presentation opportunity before synchronous launch preparation.
     // Rendering may pause if the window is occluded or minimized while clicking.
-    private async Task AwaitLaunchPaintAsync()
+    private Task AwaitLaunchPaintAsync() =>
+        _launchExpansionMotion is null ? Task.CompletedTask : AwaitShellPaintAsync();
+
+    private static async Task AwaitShellPaintAsync()
     {
-        if (_launchExpansionMotion is null) return;
         var painted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int frames = 0;
         void OnRender(object? sender, object args)
@@ -173,7 +176,14 @@ public sealed partial class MainWindow
         bool intro = !_hasProtocolActivation && !_reduceMotion && !_highContrast &&
             _appearance.UseLauncherIntro && _activeThemePack is { } pack && !LauncherSingleInstance.NotificationProbe &&
             (pack.LauncherIntroFrames.Count > 0 || pack.LauncherIntroVideo is not null || pack.SupportsLayeredScenePlayback);
-        _startupHomePending = welcome || intro;
+        _preparingHome = !welcome && !intro && !_hasProtocolActivation && !LauncherSingleInstance.NotificationProbe;
+        _startupHomePending = welcome || intro || _preparingHome;
+        if (_preparingHome)
+        {
+            StartupCover.Background = new SolidColorBrush(LauncherPalette.WithAlpha(_shellPalette.Background, 255));
+            HomeLoading.Visibility = Visibility.Visible;
+            HomeLoadingRing.IsActive = AnimateHome;
+        }
         if (!_startupHomePending)
         {
             StartupCover.Visibility = Visibility.Collapsed;
@@ -193,7 +203,24 @@ public sealed partial class MainWindow
         if (welcome) WelcomeDrag.Visibility = WelcomeHost.Visibility = Visibility.Visible;
     }
 
-    private async Task CompleteHomeStartupAsync()
+    // Called after mounting the canvas and reading the local version/PortWatch caches.
+    // A slow account renewal or missing renderer must never hold the window indefinitely.
+    private async Task WaitForHomeAsync(Task accountRestore)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        while (!_closed && !IsWindowMinimized() && elapsed.ElapsedMilliseconds < 3500)
+        {
+            bool wallpaperPending = _wallpaperResolving || _systemUpdateQueued != 0 || !WallpaperLayer.HasStartupFrame;
+            bool detailsPending = !accountRestore.IsCompleted || !_selectedIconLoad.IsCompleted || RepositoryPicker.IsSelectionIconLoading;
+            if (!wallpaperPending && (!detailsPending || elapsed.ElapsedMilliseconds >= 1800)) break;
+            await Task.Delay(40, _lifetime.Token);
+        }
+
+        if (!_closed && !IsWindowMinimized())
+            await AwaitShellPaintAsync();
+    }
+
+    private async Task CompleteHomeStartupAsync(Task? accountRestore = null)
     {
         bool welcome = WelcomeHost.Visibility == Visibility.Visible;
         try
@@ -202,13 +229,18 @@ public sealed partial class MainWindow
             // Only first-run choices affect which intro to play. Never wait on
             // the ordinary background Star Scout refresh to display the home UI.
             if (welcome) await consent;
-            if (_startupHomePending && !_closed)
+            if (_preparingHome)
+                await WaitForHomeAsync(accountRestore ?? Task.CompletedTask);
+            else if (_startupHomePending && !_closed)
                 await StartupStepAsync("theme-intro", PlayStartupThemeIntroAsync());
         }
         finally
         {
             if (_startupHomePending && !_closed)
             {
+                _preparingHome = false;
+                HomeLoadingRing.IsActive = false;
+                HomeLoading.Visibility = Visibility.Collapsed;
                 _startupHomePending = false;
                 StartupCover.Visibility = Visibility.Collapsed;
                 WelcomeDrag.Visibility = WelcomeHost.Visibility = Visibility.Collapsed;
@@ -230,7 +262,7 @@ public sealed partial class MainWindow
                 ApplySettingsRail();
                 ApplyOverlayVisibility();
                 RefreshMainInteractive();
-                if (welcome && _pendingProtocolRequest is { } request)
+                if (_pendingProtocolRequest is { } request)
                 {
                     _pendingProtocolRequest = null;
                     StartProtocolRequest(request);

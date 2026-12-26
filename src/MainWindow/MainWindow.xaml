@@ -12,9 +12,11 @@
             <SolidColorBrush x:Key="ControlRestBrush" Color="Transparent" />
             <SolidColorBrush x:Key="ControlStrokeBrush" Color="Transparent" />
             <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="HomeSurfaceBrush" Color="#FFFFFF" />
             <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#FCF3F7" />
             <SolidColorBrush x:Key="SurfacePressedBrush" Color="#F7E4EC" />
             <SolidColorBrush x:Key="SurfaceHoverBorderBrush" Color="#DFA6BE" />
+            <SolidColorBrush x:Key="SurfaceActionEdgeBrush" Color="#80241822" />
             <SolidColorBrush x:Key="RailButtonHoverBrush" Color="#FCE4EE" />
             <SolidColorBrush x:Key="RailButtonPressedBrush" Color="#F7C9DC" />
             <SolidColorBrush x:Key="RailButtonHoverForegroundBrush" Color="#B1255C" />
@@ -78,19 +80,9 @@
                     </VisualStateManager.VisualStateGroups>
                 </ContentPresenter>
             </ControlTemplate>
-            <!-- Shared shell button states, independent of the page backplate. -->
+            <!-- Hover and press are translucent overlays. Keep the base fill underneath in every state. -->
             <ControlTemplate x:Key="SolidSurfaceButtonTemplate" TargetType="Button">
-                <ContentPresenter x:Name="ContentPresenter"
-                                  Background="{TemplateBinding Background}"
-                                  Foreground="{TemplateBinding Foreground}"
-                                  BorderBrush="{TemplateBinding BorderBrush}"
-                                  BorderThickness="{TemplateBinding BorderThickness}"
-                                  CornerRadius="{TemplateBinding CornerRadius}"
-                                  Padding="{TemplateBinding Padding}"
-                                  HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                  VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
-                                  Content="{TemplateBinding Content}"
-                                  ContentTemplate="{TemplateBinding ContentTemplate}">
+                <Grid Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}">
                     <VisualStateManager.VisualStateGroups>
                         <VisualStateGroup x:Name="CommonStates">
                             <VisualState x:Name="Normal" />
@@ -100,7 +92,7 @@
                                         <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource SurfaceHoverBrush}" />
                                     </ObjectAnimationUsingKeyFrames>
                                     <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
-                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource SurfaceHoverBorderBrush}" />
+                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource SurfaceActionEdgeBrush}" />
                                     </ObjectAnimationUsingKeyFrames>
                                 </Storyboard>
                             </VisualState>
@@ -110,14 +102,24 @@
                                         <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource SurfacePressedBrush}" />
                                     </ObjectAnimationUsingKeyFrames>
                                     <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
-                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource SurfaceHoverBorderBrush}" />
+                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource SurfaceActionEdgeBrush}" />
                                     </ObjectAnimationUsingKeyFrames>
                                 </Storyboard>
                             </VisualState>
                             <VisualState x:Name="Disabled" />
                         </VisualStateGroup>
                     </VisualStateManager.VisualStateGroups>
-                </ContentPresenter>
+                    <ContentPresenter x:Name="ContentPresenter"
+                                      Foreground="{TemplateBinding Foreground}"
+                                      BorderBrush="{TemplateBinding BorderBrush}"
+                                      BorderThickness="{TemplateBinding BorderThickness}"
+                                      CornerRadius="{TemplateBinding CornerRadius}"
+                                      Padding="{TemplateBinding Padding}"
+                                      HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                      VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                      Content="{TemplateBinding Content}"
+                                      ContentTemplate="{TemplateBinding ContentTemplate}" />
+                </Grid>
             </ControlTemplate>
             <!-- Flicker-free template for left quick-access rail buttons: removes WinUI's default
                  BrushTransition crossfade and semi-transparent PointerOver/BorderBrush resources
@@ -628,7 +630,7 @@
                         <Button x:Name="ContinueSaveButton" Grid.Column="0" MinHeight="42" Padding="11,6"
                                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
-                                Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
+                                Background="{StaticResource HomeSurfaceBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
                                 Foreground="{StaticResource TextBrush}" RenderTransformOrigin="0.5,0.5"
                                 Template="{StaticResource SolidSurfaceButtonTemplate}"
                                 FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
@@ -654,7 +656,7 @@
                         <Button x:Name="ContinueSaveMenuButton" Grid.Column="1" MinHeight="42" Padding="0"
                                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
+                                Background="{StaticResource HomeSurfaceBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
                                 Foreground="{StaticResource MutedBrush}" RenderTransformOrigin="0.5,0.5"
                                 Template="{StaticResource SolidSurfaceButtonTemplate}"
                                 FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
@@ -803,9 +805,9 @@
                             <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
                             <StackPanel VerticalAlignment="Center" Spacing="1">
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                                    <FontIcon x:Name="LaunchGlyph" Glyph="&#x25B6;" FontSize="18" Width="20" Margin="0,0,7,0"
+                                    <FontIcon x:Name="LaunchGlyph" Glyph="&#xE768;" FontSize="18" Width="20" Margin="0,0,7,0"
                                               VerticalAlignment="Center" Foreground="{StaticResource AccentLabelBrush}"
-                                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
+                                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                               AutomationProperties.AccessibilityView="Raw" />
                                     <Viewbox x:Name="LaunchCaption" HorizontalAlignment="Center" Stretch="Uniform" StretchDirection="DownOnly">
                                         <TextBlock x:Name="LaunchLabel" FontSize="18" FontWeight="SemiBold"
@@ -983,7 +985,15 @@
         <!-- Present in the very first XAML tree, below onboarding and playback.
              The intro fades against black even before its media is decoded. -->
         <Border x:Name="StartupCover" Grid.RowSpan="2" Background="Black" Canvas.ZIndex="17"
-                IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
+                IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+            <StackPanel x:Name="HomeLoading" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Spacing="18" Visibility="Collapsed">
+                <TextBlock FontSize="32" FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI"
+                           Foreground="{StaticResource TextBrush}"><Run Text="Launcher " /><Run Text="VI" Foreground="{StaticResource GreetingAccentBrush}" /></TextBlock>
+                <ProgressRing x:Name="HomeLoadingRing" Width="22" Height="22" IsActive="False"
+                              Foreground="{StaticResource GreetingAccentBrush}" />
+            </StackPanel>
+        </Border>
         <!-- Temporary launch wash. No live page snapshot or input capture. -->
         <Border x:Name="LaunchWash" Grid.RowSpan="2" Canvas.ZIndex="21" IsHitTestVisible="False"
                 Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw">

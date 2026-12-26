@@ -876,7 +876,7 @@ internal sealed class LauncherWidgetsSurface : Grid
     private void ApplyCardBrushes(Border card)
     {
         bool blend = card == _playabilityCard && _isSeamless?.Invoke() == true;
-        var surface = blend ? _clearSurface : _brush(ThemeBrushKeys.Surface);
+        var surface = blend ? _clearSurface : _brush("HomeSurfaceBrush");
         var line = _brush("CommandEdgeBrush");
         if (!ReferenceEquals(card.Background, surface))
             card.Background = surface;

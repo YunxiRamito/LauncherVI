@@ -80,9 +80,9 @@ public sealed partial class MainWindow
         if (request.Activation == LauncherProtocolActivation.Open)
             return;
 
-        if (WelcomeHost.Visibility == Visibility.Visible)
+        if (_preparingHome || WelcomeHost.Visibility == Visibility.Visible)
         {
-            // Keep the latest deep link until the first-run choices are committed.
+            // Route the latest deep link once the shell can accept navigation.
             _pendingProtocolRequest = request;
             return;
         }

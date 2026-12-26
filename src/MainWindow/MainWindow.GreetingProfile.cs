@@ -39,7 +39,7 @@ public sealed partial class MainWindow
         GreetingAvatar.ProfilePicture = hasIdentity ? _greetingAvatarSource : null;
         GreetingAvatar.DisplayName = hasIdentity ? nickname! : string.Empty;
         GreetingAvatar.Initials = hasIdentity ? StringInfo.GetNextTextElement(nickname!) : string.Empty;
-        GreetingSignedOutText.Text = _text.Get("greetingSignedOut");
+        GreetingSignedOutText.Text = _text.Get(_restoringAccount ? "greetingRestoring" : "greetingSignedOut");
         GreetingSignedOutText.Visibility = hasIdentity ? Visibility.Collapsed : Visibility.Visible;
         GreetingIdentity.Visibility = hasIdentity ? Visibility.Visible : Visibility.Collapsed;
         UpdateAccountIdentityDescription(hasIdentity ? nickname : null);

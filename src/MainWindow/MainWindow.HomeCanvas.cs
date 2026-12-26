@@ -177,8 +177,7 @@ public sealed partial class MainWindow
         ApplyPluginOverlays();
         ApplySurfaceShell();
         _homeCanvasInitialized = true;
-        // Ordinary startup has already begun moving the shell while plugins loaded.
-        // Start these elements on their first frame, even after a slow update handshake.
+        // The ordinary startup cover releases widgets and shell together.
         TransitionHomeWidgets(!_startupHomePending && !_themePlaybackHidesCaption);
         SyncDashboardCardsWithSurface();
 
@@ -186,7 +185,14 @@ public sealed partial class MainWindow
 
         // Dropping a plugin folder next to the exe is enough: re-scan whenever the window
         // comes back to the foreground, then mount whatever is new.
-        Activated += (_, _) => RescanPlugins();
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated)
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (!_closed && !IsWindowMinimized()) RescanPlugins();
+                });
+        };
     }
 
     /// <summary>

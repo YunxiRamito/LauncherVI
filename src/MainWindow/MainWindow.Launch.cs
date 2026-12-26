@@ -360,7 +360,7 @@ public sealed partial class MainWindow
                 version = LauncherRuntime.InstalledFor(repo)?.Version ?? detail;
             RepositoryPicker.ShowSelection(repo, title, detail, iconPath, placeholder, OnLaunchPage ? null : version);
             if (iconPath.Length == 0 && ActiveRepositoryCatalog?.Find(repo) is { } record)
-                _ = LoadSelectedIconAsync(repo, record.Icon);
+                _selectedIconLoad = LoadSelectedIconAsync(repo, record.Icon);
         }
 
         // 当前选中的仓库有没有更新的构建：角标跟着选中项走，不看别的仓库。
@@ -3398,7 +3398,7 @@ public sealed partial class MainWindow
 
     private void SetLaunchSymbol(string? glyph)
     {
-        LaunchGlyph.Glyph = glyph ?? "\u25B6";
+        LaunchGlyph.Glyph = glyph ?? LaunchProgressPresentation.LaunchGlyph;
         FitLaunchCaption(LaunchButton.ActualWidth, LaunchLabel.ActualWidth);
     }
 

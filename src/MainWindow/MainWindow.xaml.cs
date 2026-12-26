@@ -816,7 +816,7 @@ public sealed partial class MainWindow : Window
             }
             // Start decoding the intro before any nonessential catalog/plugin work.
             // First-run onboarding still needs the services initialized below.
-            bool startIntro = _startupHomePending && WelcomeHost.Visibility != Visibility.Visible;
+            bool startIntro = _startupHomePending && !_preparingHome && WelcomeHost.Visibility != Visibility.Visible;
             if (startIntro) _ = StartupStepAsync("home", CompleteHomeStartupAsync());
             RefreshRepositoryList();
             InitializeUpdateSupport();
@@ -827,11 +827,11 @@ public sealed partial class MainWindow : Window
             StartIconPrefetch();
             _ = StartupStepAsync("crash-report", FlushPendingCrashReportsAsync());
             _ = StartupStepAsync("greeting", RefreshGreetingPresenceAsync());
-            _ = StartupStepAsync("account-session", RestoreAccountAsync());
+            var accountRestore = StartupStepAsync("account-session", RestoreAccountAsync());
             _ = StartupStepAsync("configuration", RefreshConfigurationAsync(_lifetime.Token));
             _ = StartupStepAsync("telemetry-install", LauncherTelemetryClient.ReportInstallAsync(LauncherBuildInfo.DisplayVersion, _lifetime.Token));
             _ = StartupStepAsync("dashboard-cards", RefreshDashboardCardsAsync());
-            if (!startIntro) _ = StartupStepAsync("home", CompleteHomeStartupAsync());
+            if (!startIntro) _ = StartupStepAsync("home", CompleteHomeStartupAsync(accountRestore));
             ScheduleAutoPruneShaders("startup");
             ScheduleAutoCleanCrashDumps("startup");
             RunUiProbe();

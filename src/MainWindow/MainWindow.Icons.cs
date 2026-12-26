@@ -14,6 +14,7 @@ public sealed partial class MainWindow
     private const int IconPrefetchConcurrency = 6;
     private CancellationTokenSource? _iconPrefetchAction;
     private int _iconPrefetchGeneration;
+    private Task _selectedIconLoad = Task.CompletedTask;
 
     private async Task LoadSelectedIconAsync(string repo, string logo)
     {

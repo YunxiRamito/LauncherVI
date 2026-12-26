@@ -217,6 +217,15 @@ public sealed partial class MainWindow
     private void SetShellBrushes()
     {
         var colors = _shellPalette;
+        // Use a quiet, nearly opaque tint on the homepage only. The existing
+        // accent preference determines the hue, including wallpaper sampling.
+        bool artwork = !_highContrast && (WallpaperLayer.HasActiveWallpaper || BackdropLayer.Visibility == Visibility.Visible);
+        var surface = ((SolidColorBrush)Root.Resources["SurfaceBrush"]).Color;
+        var home = artwork ? LauncherPalette.WithAlpha(
+            LauncherPalette.Mix(surface, colors.Accent, colors.IsDark ? .10 : .115), 244) : surface;
+        SetBrush(Root.Resources, "HomeSurfaceBrush", home);
+        SetBrush(Root.Resources, "SurfaceActionEdgeBrush", _highContrast ? colors.Accent :
+            LauncherPalette.WithAlpha(colors.AccentStrong, colors.IsDark ? (byte)152 : (byte)128));
         SetBrush(Root.Resources, "DatabaseLineBrush", colors.Line);
         SetBrush(Root.Resources, "DatabaseCardBrush", _highContrast ? colors.Surface :
             LauncherPalette.Mix(colors.Surface, colors.Background, colors.IsDark ? .16 : .045));

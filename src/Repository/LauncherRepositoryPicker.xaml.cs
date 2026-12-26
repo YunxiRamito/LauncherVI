@@ -205,6 +205,9 @@ public sealed partial class LauncherRepositoryPicker : UserControl
         UpdateSelectionIcon(repo, iconPath);
     }
 
+    internal bool IsSelectionIconLoading =>
+        IconImage.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage { PixelWidth: 0 };
+
     internal void UpdateSelectionIcon(string? repo, string iconPath)
     {
         // Both warm-up and the catalog can finish after the user has changed projects.
