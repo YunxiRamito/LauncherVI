@@ -197,7 +197,6 @@ internal static partial class McpToolExecutor
                 ["windowRatio"] = appearance.WindowRatio.ToString(),
                 ["activeThemePackId"] = appearance.ActiveThemePackId,
                 ["useLauncherIntro"] = appearance.UseLauncherIntro,
-                ["useThemeColorOverride"] = appearance.UseThemeColorOverride,
                 ["useGameLoadingScreen"] = appearance.UseGameLoadingScreen,
                 ["enableSettingsRail"] = appearance.EnableSettingsRail,
                 ["pinnedSettingsPages"] = pinnedPages,
@@ -828,10 +827,9 @@ internal static partial class McpToolExecutor
                 appearanceChanged = true;
                 updatedFields.Add("appearance.windowRatio");
             }
-            if (appObj.ContainsKey("useThemeColorOverride") && !TryGetBool(appObj, "useThemeColorOverride", out _))
-                return McpToolResult.Fail("invalid_appearance", "useThemeColorOverride must be a boolean for the theme pack's danmaku color.");
+            if (appObj.ContainsKey("useThemeColorOverride"))
+                return McpToolResult.Fail("unsupported_setting", "Theme packs no longer control colors.");
             if ((TryGetBool(appObj, "useLauncherIntro", out bool enableIntro) && enableIntro ||
-                 TryGetBool(appObj, "useThemeColorOverride", out bool enableColor) && enableColor ||
                  TryGetBool(appObj, "useGameLoadingScreen", out bool enableLoading) && enableLoading) &&
                 !LauncherThemeSupport.IsSupported)
                 return McpToolResult.Fail("theme_unavailable", "Install or update WebView2 Runtime and restart Launcher VI to enable themes.");
@@ -840,12 +838,6 @@ internal static partial class McpToolExecutor
                 appearance = appearance with { UseLauncherIntro = intro };
                 appearanceChanged = true;
                 updatedFields.Add("appearance.useLauncherIntro");
-            }
-            if (TryGetBool(appObj, "useThemeColorOverride", out bool colorOverride))
-            {
-                appearance = appearance with { UseThemeColorOverride = colorOverride };
-                appearanceChanged = true;
-                updatedFields.Add("appearance.useThemeColorOverride");
             }
             if (TryGetBool(appObj, "useGameLoadingScreen", out bool loadingScreen))
             {

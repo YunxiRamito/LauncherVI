@@ -15,7 +15,21 @@ internal sealed record ActiveWallpaper(
     string Title,
     int DimPercent,
     int Fps,
-    string Fit);
+    string Fit)
+{
+    internal DateTime CustomWriteTimeUtc { get; init; }
+
+    internal ActiveWallpaper WithOptions(LauncherAppearanceSettings appearance)
+    {
+        var (dim, fps, fit) = LauncherWallpaperStore.ReadOptions(appearance);
+        return DimPercent == dim && Fps == fps && Fit == fit
+            ? this : this with { DimPercent = dim, Fps = fps, Fit = fit };
+    }
+
+    // The image brush displays either the actual wallpaper or a temporary poster.
+    // Only posters must avoid stretching. The renderer always receives Fit unchanged.
+    internal string FallbackFit => Kind == WallpaperMediaKind.Image || Fit == "contain" ? Fit : "cover";
+}
 
 internal sealed record ImportedWallpaperResult(
     string StoredFileName,
@@ -94,13 +108,8 @@ internal static class LauncherWallpaperStore
         catch (Exception error) when (IsIoError(error)) { }
     }
 
-    internal static ActiveWallpaper? ResolveActive(LauncherAppearanceSettings appearance)
+    internal static (int Dim, int Fps, string Fit) ReadOptions(LauncherAppearanceSettings appearance)
     {
-        string mode = (appearance.WallpaperMode ?? string.Empty).Trim().ToLowerInvariant();
-        string source = (appearance.WallpaperSource ?? string.Empty).Trim();
-        if (mode is not ("we" or "custom") || source.Length == 0)
-            return null;
-
         int dim = Math.Clamp(appearance.WallpaperDimPercent, 0, 80);
         int fps = appearance.WallpaperFps switch
         {
@@ -109,6 +118,28 @@ internal static class LauncherWallpaperStore
             _ => 30,
         };
         string fit = appearance.WallpaperFit is "cover" or "contain" ? appearance.WallpaperFit : "stretch";
+        return (dim, fps, fit);
+    }
+
+    internal static Task<ActiveWallpaper?> ResolveActiveAsync(LauncherAppearanceSettings appearance,
+        CancellationToken cancellation) => Task.Run(() =>
+    {
+        try { return ResolveActive(appearance); }
+        catch (Exception error) when (IsIoError(error) || error is System.Text.Json.JsonException)
+        {
+            LauncherLog.Write("wallpaper", $"背景解析失败：{error.GetType().Name}");
+            return null;
+        }
+    }, cancellation);
+
+    internal static ActiveWallpaper? ResolveActive(LauncherAppearanceSettings appearance)
+    {
+        string mode = (appearance.WallpaperMode ?? string.Empty).Trim().ToLowerInvariant();
+        string source = (appearance.WallpaperSource ?? string.Empty).Trim();
+        if (mode is not ("we" or "custom") || source.Length == 0)
+            return null;
+
+        var (dim, fps, fit) = ReadOptions(appearance);
 
         if (mode == "custom")
         {
@@ -119,10 +150,13 @@ internal static class LauncherWallpaperStore
             bool isImage = LauncherWallpaperEngine.IsImageFile(full);
             if (!isVideo && !isImage)
                 return null;
+            DateTime writeTime;
             try
             {
-                long size = new FileInfo(full).Length;
+                var info = new FileInfo(full);
+                long size = info.Length;
                 if (size <= 0 || size > (isVideo ? MaxVideoBytes : MaxImageBytes)) return null;
+                writeTime = info.LastWriteTimeUtc;
             }
             catch (Exception error) when (IsIoError(error)) { return null; }
             string title = !string.IsNullOrWhiteSpace(appearance.WallpaperTitle)
@@ -138,7 +172,7 @@ internal static class LauncherWallpaperStore
                 Title: title,
                 DimPercent: dim,
                 Fps: fps,
-                Fit: fit);
+                Fit: fit) { CustomWriteTimeUtc = writeTime };
         }
 
         if (mode == "we")

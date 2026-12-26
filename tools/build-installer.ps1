@@ -106,8 +106,6 @@ $forbiddenInZip = @(
 )
 $requiredInZip = @(
     $whaleSprite,
-    'assets/sounds/gta-vi/back.mp3', 'assets/sounds/gta-vi/progress.mp3', 'assets/sounds/gta-vi/select.mp3',
-    'assets/sounds/gta-vi/selected.mp3', 'assets/sounds/gta-vi/toggle.mp3',
     'licenses/fluentui-system-icons.txt',
     'LauncherVI.exe', 'LauncherVI.dll', 'LauncherVI.deps.json', 'LauncherVI.runtimeconfig.json',
     'LauncherVI.pri', 'src/App/App.xbf', 'App.xbf', 'Markdig.dll',
@@ -129,6 +127,9 @@ foreach ($requiredEntry in $requiredInZip) {
     if ($zipEntries -notcontains $requiredEntry) { throw "更新包缺少 $requiredEntry（更新完会缺文件）：$zip" }
 }
 foreach ($entry in $zipEntries) {
+    if ($entry.Replace('\', '/').StartsWith('assets/sounds/', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "更新包包含已移除的启动器内置音效：$entry"
+    }
     if ($forbiddenInZip -contains (Split-Path $entry -Leaf)) {
         throw ("更新包里带了运行时文件 {0}：自更新包只放启动器自有文件，运行时用安装目录里那份。" -f $entry +
             '检查 tools\LauncherPayload.ps1 的分类表。')

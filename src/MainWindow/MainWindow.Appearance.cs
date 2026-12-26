@@ -37,6 +37,10 @@ public sealed partial class MainWindow
     private bool _powerEventsAttached;
     private bool SolidBackground => _highContrast || _energySaver || _appearance.MotionEffects == AppearanceMotionEffects.Speed;
     private ActiveWallpaper? _stageWallpaper;
+    private ActiveWallpaper? _resolvedWallpaper;
+    private string _wallpaperSourceKey = string.Empty;
+    private int _wallpaperSourceVersion;
+    private bool _wallpaperResolving;
     private string? _failedCustomPath;
     private DateTime _failedCustomWriteTime;
     private AppearanceMotionEffects? _appliedMotionEffects;
@@ -94,9 +98,9 @@ public sealed partial class MainWindow
         Activated += (_, args) =>
         {
             _windowActive = args.WindowActivationState != WindowActivationState.Deactivated;
-            if (_windowActive && !_closed && _appearance.WallpaperMode == "custom" &&
-                ResolveStageWallpaper() != _stageWallpaper)
-                QueueSystemAppearance();
+            if (_windowActive && !_closed && !_highContrast && !_wallpaperResolving &&
+                _appearance.WallpaperMode == "custom" && _appearance.HasWallpaper)
+                BeginWallpaperResolution();
             if (_backdropConfiguration is not null)
                 _backdropConfiguration.IsInputActive = _windowActive;
         };
@@ -105,6 +109,8 @@ public sealed partial class MainWindow
 
     private void DisposeAppearance()
     {
+        ++_wallpaperSourceVersion;
+        ++_wallpaperColorVersion;
         _systemColors.ColorValuesChanged -= SystemColorsChanged;
         ContentViewport.SizeChanged -= AdaptiveViewportChanged;
         if (_appearanceSubclass is not null)
@@ -578,27 +584,57 @@ public sealed partial class MainWindow
 
     private ActiveWallpaper? ResolveStageWallpaper()
     {
-        if (_highContrast || !_appearance.HasWallpaper) return null;
-        var wallpaper = LauncherWallpaperStore.ResolveActive(_appearance);
-        if (wallpaper is null) return null;
+        string key = _highContrast || !_appearance.HasWallpaper
+            ? string.Empty : $"{_appearance.WallpaperMode}|{_appearance.WallpaperSource}";
+        if (!string.Equals(key, _wallpaperSourceKey, StringComparison.OrdinalIgnoreCase))
+        {
+            _wallpaperSourceKey = key;
+            _resolvedWallpaper = null;
+            BeginWallpaperResolution();
+        }
+
+        if (_resolvedWallpaper is not { } wallpaper) return null;
         if (wallpaper.Mode == "custom" && string.Equals(_failedCustomPath, wallpaper.MainPath, StringComparison.OrdinalIgnoreCase)
-            && _failedCustomWriteTime == CustomWriteTime(wallpaper.MainPath)) return null;
+            && _failedCustomWriteTime == wallpaper.CustomWriteTimeUtc) return null;
         if (wallpaper.Kind != WallpaperMediaKind.Image && string.IsNullOrEmpty(wallpaper.PreviewPath)
             && (SolidBackground || _reduceMotion || !LauncherThemeSupport.IsSupported)) return null;
-        return wallpaper;
+        // Options may have changed while the project was loading. Never reopen it for a slider change.
+        return wallpaper.WithOptions(_appearance);
     }
 
-    private static DateTime CustomWriteTime(string path)
+    private void BeginWallpaperResolution()
     {
-        try { return File.GetLastWriteTimeUtc(path); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return default; }
+        int version = ++_wallpaperSourceVersion;
+        _wallpaperResolving = _wallpaperSourceKey.Length > 0;
+        if (_wallpaperResolving)
+            _ = ResolveStageWallpaperAsync(_appearance, version, _lifetime.Token);
+    }
+
+    private async Task ResolveStageWallpaperAsync(LauncherAppearanceSettings settings, int version, CancellationToken token)
+    {
+        ActiveWallpaper? resolved;
+        try
+        {
+            resolved = await LauncherWallpaperStore.ResolveActiveAsync(settings, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+
+        if (_closed || token.IsCancellationRequested || version != _wallpaperSourceVersion)
+            return;
+
+        _wallpaperResolving = false;
+        // An activation check can keep the current player, including its live frame color.
+        if (_resolvedWallpaper is not null && _resolvedWallpaper.WithOptions(settings) == resolved)
+            return;
+        _resolvedWallpaper = resolved;
+        QueueSystemAppearance();
     }
 
     private void OnCustomWallpaperFailed(ActiveWallpaper wallpaper)
     {
         if (_closed || _stageWallpaper != wallpaper) return;
         _failedCustomPath = wallpaper.MainPath;
-        _failedCustomWriteTime = CustomWriteTime(wallpaper.MainPath);
+        _failedCustomWriteTime = wallpaper.CustomWriteTimeUtc;
         // Keep the saved source. A replacement file or a fresh selection can recover.
         QueueSystemAppearance();
     }
@@ -607,7 +643,8 @@ public sealed partial class MainWindow
     {
         var configured = _configuration.Background.Color;
         // Only an unavailable WE project can use the existing campaign fallback.
-        bool useCampaign = !SolidBackground && _appearance.WallpaperMode == "we" && _stageWallpaper is null;
+        bool useCampaign = !SolidBackground && !_wallpaperResolving &&
+            _appearance.WallpaperMode == "we" && _stageWallpaper is null;
         bool hasColor = useCampaign && !string.Equals(configured, "#FFF7FA", StringComparison.OrdinalIgnoreCase) &&
             LauncherPalette.TryParseColor(configured, out _);
         var baseColor = _palette.Background;
@@ -617,8 +654,13 @@ public sealed partial class MainWindow
             baseColor = LauncherPalette.Mix(_palette.Background, color, _palette.IsDark ? 0.22 : 0.4);
         }
 
-        bool hasUserWallpaper = _stageWallpaper is not null;
-        WallpaperLayer.ApplyWallpaper(_stageWallpaper, _palette.IsDark, _highContrast, _reduceMotion || SolidBackground);
+        // Keep the previous player alive until the new source is known. Accessibility and power
+        // changes still take effect immediately, even during a slow read.
+        bool holdPlayer = _wallpaperResolving && _resolvedWallpaper is null && WallpaperLayer.HasActiveWallpaper &&
+            !SolidBackground && !_reduceMotion;
+        bool hasUserWallpaper = _stageWallpaper is not null || holdPlayer;
+        if (!holdPlayer)
+            WallpaperLayer.ApplyWallpaper(_stageWallpaper, _palette.IsDark, _highContrast, _reduceMotion || SolidBackground);
         PreferencesPane.SetHasWebWallpaper(WallpaperLayer.HasWebWallpaper);
         UpdateWallpaperPlaybackState();
         UpdateWallpaperFrostState();
@@ -631,7 +673,17 @@ public sealed partial class MainWindow
             Stage.Background = new SolidColorBrush(_palette.Background);
         // Never paint the city over a material, including an unsupported material on Win10.
         SetHorizonEnabled(_appearance.WallpaperMode != "material" && !SolidBackground &&
-            !hasUserWallpaper && !showImage && !hasColor);
+            !hasUserWallpaper && !showImage && !hasColor && (!_wallpaperResolving || _horizonEnabled));
+        // System can use dark text on Windows light while the city stays in its night variant.
+        // Back the home labels with the light shell surface, leaving the skyline unobscured.
+        if (_horizonEnabled && _appearance.Theme == AppearanceTheme.System && !_palette.IsDark)
+        {
+            var wash = new LinearGradientBrush { StartPoint = new(0, 1), EndPoint = new(1, 0) };
+            wash.GradientStops.Add(new GradientStop { Offset = 0.0, Color = LauncherPalette.WithAlpha(_shellPalette.Surface, 245) });
+            wash.GradientStops.Add(new GradientStop { Offset = 0.5, Color = LauncherPalette.WithAlpha(_shellPalette.Surface, 224) });
+            wash.GradientStops.Add(new GradientStop { Offset = 0.8, Color = LauncherPalette.WithAlpha(_shellPalette.Surface, 0) });
+            Stage.Background = wash;
+        }
         UpdateSettingsRailSurface();
     }
 
@@ -671,7 +723,7 @@ public sealed partial class MainWindow
     {
         string key = wallpaper is null
             ? string.Empty
-            : $"{wallpaper.Mode}|{wallpaper.ProjectDir}|{wallpaper.MainPath}|{wallpaper.PreviewPath}";
+            : $"{wallpaper.Mode}|{wallpaper.ProjectDir}|{wallpaper.MainPath}|{wallpaper.PreviewPath}|{wallpaper.CustomWriteTimeUtc.Ticks}";
         if (string.Equals(_wallpaperColorKey, key, StringComparison.OrdinalIgnoreCase))
             return;
 
@@ -697,9 +749,10 @@ public sealed partial class MainWindow
 
     private void OnWallpaperColorExtracted(string hex)
     {
-        if (_closed || !LauncherPalette.TryParseColor(hex, out _))
+        if (_closed || _stageWallpaper is null || !LauncherPalette.TryParseColor(hex, out _))
             return;
-        int version = _wallpaperColorVersion;
+        // A live frame supersedes the still-pending preview extraction.
+        int version = ++_wallpaperColorVersion;
         DispatcherQueue.TryEnqueue(() =>
         {
             if (!_closed && version == _wallpaperColorVersion && _wallpaperColorKey.Length > 0)

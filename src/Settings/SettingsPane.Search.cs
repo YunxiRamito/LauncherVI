@@ -61,7 +61,18 @@ public sealed partial class SettingsPane
                 if (root is not null) IndexSettingLabels(root, Add);
                 if (button == PersonalizationButton)
                 {
-                    Add(_text("wallpaperSearchPlaceholder"), WallpaperHeading.Text, () => WallpaperSearchBox);
+                    Add(_text("wallpaperSearchPlaceholder"), BackgroundSummaryLabel.Text, () => WallpaperSearchBox);
+                    Add(_text("backgroundSourceLauncher"), BackgroundSummaryLabel.Text, () => LauncherSource);
+                    Add(_text("backgroundSourceEngine"), BackgroundSummaryLabel.Text, () => EngineSource);
+                    Add(_text("backgroundSourceCustom"), BackgroundSummaryLabel.Text, () => CustomSource);
+                    foreach (var material in LauncherMaterials)
+                    {
+                        string key = material?.ToString() ?? "City";
+                        index.Add(new SettingSearchResult(category, page, LauncherMaterialName(material),
+                            _text("backgroundSourceLauncher"), () => _ = ShowAppearanceDialogAsync(
+                                BackgroundSummaryButton, WallpaperContent, BackgroundSummaryLabel.Text,
+                                BackgroundSource.Launcher, tileKey: key), _text("appearanceMaterial")));
+                    }
                 }
                 if (button == GeneralButton)
                 {
@@ -90,7 +101,7 @@ public sealed partial class SettingsPane
     {
         yield return root;
         // The library contains local titles and thumbnails, not setting labels.
-        if (root.Name == nameof(WallpaperGalleryPanel)) yield break;
+        if (root.Name is nameof(WallpaperGalleryScroller) or nameof(LauncherWallpaperTiles)) yield break;
         IEnumerable<FrameworkElement> children = root switch
         {
             Panel panel => panel.Children.OfType<FrameworkElement>(),
@@ -121,7 +132,6 @@ public sealed partial class SettingsPane
         string Help(string name) => (named.GetValueOrDefault(name) as TextBlock)?.Text ?? "";
         foreach (var (name, item) in named)
         {
-            if (item == WallpaperPreviousButton || item == WallpaperNextButton) continue;
             // Match the localized, declarative label to its field via the accessibility
             // relationship or the existing FooLabel / FooToggle naming convention.
             if (item is TextBlock label && name != "IgnoredTitle" &&
@@ -134,7 +144,7 @@ public sealed partial class SettingsPane
                     ?? captions.GetValueOrDefault(label.Text);
                 string description = string.Join(" ", new[] { Help(stem + "Description"), Help(stem + "Hint"),
                     Help(stem + "Subtitle") }.Where(s => s.Length > 0));
-                string keywords = field == ThemeColorComboBox
+                string keywords = field == WallpaperAccentComboBox
                     ? string.Join(" ", WallpaperAccentOptions().Select(option => option.Label))
                     : OptionNames(field);
                 add(label.Text, description, () => (FrameworkElement?)field ?? label, keywords);
@@ -249,28 +259,24 @@ public sealed partial class SettingsPane
         if (_categories[_selectedIndex] == PersonalizationButton)
         {
             if (target == BackgroundSummaryLabel || target == BackgroundSummaryButton ||
-                SettingElements(BackgroundDetailPanel).Contains(target))
+                target == EngineSource || target == CustomSource || target == LauncherSource ||
+                SettingElements(WallpaperContent).Contains(target))
             {
-                var source = target == WeSourceButton || SettingElements(WeSourcePanel).Contains(target)
-                    ? BackgroundSource.Workshop
-                    : target == CustomSourceButton || SettingElements(CustomSourcePanel).Contains(target)
-                        ? BackgroundSource.Custom
-                        : target == LauncherSourceButton || SettingElements(LauncherSourcePanel).Contains(target)
-                            ? BackgroundSource.Launcher : ActiveSource;
-                ShowBackgroundSource(source, focus: false);
-                var tab = source == BackgroundSource.Workshop ? WeSourceButton :
-                    source == BackgroundSource.Custom ? CustomSourceButton : LauncherSourceButton;
-                if (target == BackgroundSummaryLabel || target == BackgroundSummaryButton || target == WallpaperHeading ||
-                    (target == WallpaperClearButton && !_appearance.HasWallpaper) ||
-                    (IsWithin(target, WallpaperAdjustPanel) && !_appearance.HasWallpaper) ||
-                    (target == WallpaperFpsComboBox && WallpaperFpsRow.Visibility == Visibility.Collapsed))
-                    target = tab;
-                else if (target == ThemeColorComboBox && _appearance.WallpaperMode != "custom")
+                var source = target == EngineSource || SettingElements(WallpaperSearchRow).Contains(target) ||
+                    SettingElements(WallpaperWeToolbar).Contains(target) ? BackgroundSource.Engine :
+                    target == CustomSource || target == WallpaperImportButton || target == WallpaperAccentComboBox
+                        ? BackgroundSource.Custom : target == LauncherSource ? BackgroundSource.Launcher : ActiveBackgroundSource;
+                if (target == WallpaperAccentComboBox && _appearance.WallpaperMode != "custom")
                     target = WallpaperImportButton;
-                else if (IsWithin(target, WallpaperWeToolbar) && WallpaperWeToolbar.Visibility == Visibility.Collapsed)
-                    target = WeSourceButton;
+                _ = ShowAppearanceDialogAsync(BackgroundSummaryButton, WallpaperContent, BackgroundSummaryLabel.Text, source, target);
+                return;
             }
-            else CloseBackgroundPage();
+            if (target == ThemePackSummaryButton || target == ThemePackSummaryLabel ||
+                SettingElements(ThemePacksContent).Contains(target))
+            {
+                _ = ShowAppearanceDialogAsync(ThemePackSummaryButton, ThemePacksContent, ThemePackSummaryLabel.Text, target: target);
+                return;
+            }
         }
         // A closed expander can have detached content. Walk the same logical
         // children used by the index before asking the visual tree for focus.
@@ -296,19 +302,6 @@ public sealed partial class SettingsPane
             UpdatePortOptionsLabel();
         }
         DetailPane.UpdateLayout();
-        if (_backgroundOpen && target is Control && IsWithin(target, BackgroundDetailPanel))
-        {
-            // Focus and StartBringIntoView can both scroll the outer viewer past
-            // the actions when the nested wallpaper gallery is populated.
-            var viewer = PersonalizationScrollViewer;
-            double heading = WallpaperHeading.TransformToVisual(viewer).TransformPoint(default).Y;
-            double bottom = target.TransformToVisual(viewer).TransformPoint(default).Y + target.ActualHeight;
-            double offset = viewer.VerticalOffset + Math.Max(heading - 6, bottom - viewer.ViewportHeight + 6);
-            viewer.ChangeView(null, Math.Clamp(offset, 0, viewer.ScrollableHeight), null, true);
-            if (target is Control { IsEnabled: true, IsTabStop: true } action)
-                action.Focus(FocusState.Keyboard);
-            return;
-        }
         // A login, custom API mode or enabled parent switch can be required. Reveal
         // the nearest visible group without ever changing the user's settings.
         for (var node = target; node is not null; node = node.Parent as FrameworkElement)

@@ -39,7 +39,7 @@ public sealed partial class SettingsPane
     private void ThemePackOpenWorkshopButton_Click(object sender, RoutedEventArgs args)
     {
         if (LauncherThemeSupport.IsSupported)
-            OpenWorkshopCategoryFiltered("theme");
+            AfterPersonalizationDialog(() => OpenWorkshopCategoryFiltered("theme"));
     }
 
     internal void ThemeStoreSetActiveRequested(string id)
@@ -64,6 +64,17 @@ public sealed partial class SettingsPane
         _themePackStatusStoryboard = null;
         ThemePackStatus.Tag = null;
         ThemePackStatus.Text = message;
+        // Removal and installation can finish after the popup has closed.
+        // Keep the active pack visible and report the result on the same row.
+        if (_isOpen && _personalizationDialog is null && PersonalizationScrollViewer.Visibility == Visibility.Visible)
+        {
+            RefreshThemePackSummary();
+            if (!string.IsNullOrWhiteSpace(message))
+            {
+                ThemePackSummaryText.Text += " · " + message;
+                AutomationProperties.SetItemStatus(ThemePackSummaryButton, message);
+            }
+        }
         if (error && !_highContrast)
         {
             var criticalColor = ActualTheme == ElementTheme.Dark
@@ -104,16 +115,32 @@ public sealed partial class SettingsPane
         storyboard.Begin();
     }
 
+    private void RefreshThemePackSummary()
+    {
+        if (ThemePackSummaryButton is null || ThemePackSummaryLabel is null || ThemePackSummaryText is null)
+            return;
+
+        // Sounds and removal remain available even when WebView2 cannot play themes.
+        string heading = _text("themePacksHeading");
+        string name = SelectedThemePack?.DisplayName is { Length: > 0 } selected
+            ? selected : _text("styleDefault");
+        string help = _text(!LauncherThemeSupport.IsSupported ? "themeWebViewUnavailable"
+            : _themePacks.Count == 0 ? "themePackEmpty" : "themePacksDescription");
+        ThemePackSummaryLabel.Text = heading;
+        ThemePackSummaryText.Text = name;
+        AutomationProperties.SetItemStatus(ThemePackSummaryButton, string.Empty);
+        AutomationProperties.SetName(ThemePackSummaryButton, heading + " · " + name);
+        AutomationProperties.SetHelpText(ThemePackSummaryButton, help);
+        ToolTipService.SetToolTip(ThemePackSummaryButton, help);
+    }
+
     private void ApplyThemePackLabels()
     {
-        ThemePacksHeading.Text = _text("themePacksHeading");
         ThemePackLabel.Text = _text("themePackLabel");
         ThemeGroupsLabel.Text = _text("themeGroupsLabel");
         ThemeIntroLabel.Text = _text("themeIntroGroup");
-        ThemeColorOverrideLabel.Text = _text("themeColorOverrideGroup");
         ThemeLoadingLabel.Text = _text("themeLoadingGroup");
         AutomationProperties.SetLabeledBy(ThemeIntroToggle, ThemeIntroLabel);
-        AutomationProperties.SetLabeledBy(ThemeColorOverrideToggle, ThemeColorOverrideLabel);
         AutomationProperties.SetLabeledBy(ThemeLoadingToggle, ThemeLoadingLabel);
         ThemePackInstallButton.Content = _text("themePackInstall");
         ThemePackPreviewIntroButton.Content = _text("themePackPreviewLauncher");
@@ -124,12 +151,12 @@ public sealed partial class SettingsPane
         AutomationProperties.SetLabeledBy(ActiveThemePackComboBox, ThemePackLabel);
         AutomationProperties.SetLabeledBy(ThemeKeySoundComboBox, ThemeKeySoundLabel);
         AutomationProperties.SetLabeledBy(ThemeStatusBarScaleSlider, ThemeStatusBarScaleLabel);
-        AutomationProperties.SetName(ThemePackColorSwatch, _text("themePackLabel"));
         UpdateThemePackControls();
     }
 
     private void UpdateThemePackControls()
     {
+        RefreshThemePackSummary();
         if (ActiveThemePackComboBox is null)
             return;
 
@@ -149,26 +176,8 @@ public sealed partial class SettingsPane
 
             ThemeIntroToggle.IsEnabled = selectedTheme is not null && (selectedTheme.LauncherIntroFrames.Count > 0 || selectedTheme.LauncherIntroVideo is not null || selectedTheme.SupportsLayeredScenePlayback);
             ThemeIntroToggle.IsOn = selectedTheme is not null && _appearance.UseLauncherIntro;
-            ThemeColorOverrideToggle.IsEnabled = selectedTheme?.DanmakuAccent is not null;
-            ThemeColorOverrideToggle.IsOn = selectedTheme?.DanmakuAccent is not null && _appearance.UseThemeColorOverride;
             ThemeLoadingToggle.IsEnabled = supported && selectedTheme is not null;
             ThemeLoadingToggle.IsOn = selectedTheme is not null && _appearance.UseGameLoadingScreen;
-            if (selectedTheme is not null && selectedTheme.DanmakuAccent is { } accent && LauncherPalette.TryParseColor(accent, out var color))
-            {
-                ThemePackColorSwatch.Fill = Brush(color);
-                ThemePackColorSwatch.Visibility = Visibility.Visible;
-                ThemePackColorValue.Text = string.Format(_launcherText?.Language == "en" ? System.Globalization.CultureInfo.GetCultureInfo("en-US") :
-                    _launcherText?.Language == "ja" ? System.Globalization.CultureInfo.GetCultureInfo("ja-JP") : System.Globalization.CultureInfo.CurrentCulture,
-                    _text("themePackColorFormat"), ThemePackColorLabel(selectedTheme.DanmakuColorId, selectedTheme.GameVariant), accent.ToUpperInvariant());
-                ThemePackColorValue.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                ThemePackColorSwatch.Visibility = Visibility.Collapsed;
-                ThemePackColorValue.Text = _text("themePackColorNone");
-                ThemePackColorValue.Visibility = selectedTheme is null ? Visibility.Collapsed : Visibility.Visible;
-            }
-
             var sounds = new List<ThemeSoundOption> { new(default, _text("themeKeySoundOff")) };
             var selectedSound = _appearance.KeySound.Pin(_themePacks, selectedTheme);
             var profiles = LauncherThemeDefaults.SoundOptions(_themePacks, selectedSound);
@@ -180,8 +189,7 @@ public sealed partial class SettingsPane
                     var selection = ThemeSoundSelection.From(pack, sound.ProfileId);
                     string label = SoundProfileLabel(sound.ProfileLabel, sound.ProfileId);
                     if (showSource)
-                        label += " · " + (selection.PackId == ThemeSoundSelection.BuiltInPackId
-                            ? _text("pluginsBuiltInBadge") : pack.DisplayName);
+                        label += " · " + pack.DisplayName;
                     sounds.Add(new ThemeSoundOption(selection, label));
                 }
             }
@@ -189,7 +197,8 @@ public sealed partial class SettingsPane
                 sounds.Add(new ThemeSoundOption(selectedSound,
                     string.Format(_text("themeKeySoundUnavailableFormat"), selectedSound.ProfileId)));
             SyncComboBoxOptions(ThemeKeySoundComboBox, sounds, selectedSound.Key);
-            ThemeKeySoundComboBox.IsEnabled = true;
+            ThemeKeySoundComboBox.IsEnabled = sounds.Count > 1;
+            AutomationProperties.SetHelpText(ThemeKeySoundComboBox, ThemeSoundDescription.Text);
             ThemePackPreviewIntroButton.IsEnabled = selectedTheme is not null && (selectedTheme.LauncherIntroFrames.Count > 0 || selectedTheme.LauncherIntroVideo is not null || selectedTheme.SupportsLayeredScenePlayback);
             ThemePackPreviewLoadingButton.IsEnabled = selectedTheme is not null;
             ThemePackRemoveButton.Content = _text(supported ? "themePackRemove" : "workshopUninstall");
@@ -202,7 +211,7 @@ public sealed partial class SettingsPane
                 ThemePackStatus.Tag = null;
                 ThemePackStatus.Text = string.Empty;
             }
-            if (_themePacks.Count == 0 && string.IsNullOrEmpty(ThemePackStatus.Text))
+            if (_themePacks.Count == 0 && (ThemePackStatus.Tag is "themePackEmpty" || string.IsNullOrEmpty(ThemePackStatus.Text)))
             {
                 // 首帧可能在本地化之前就跑过一次，记下占位 key，等拿到真 localizer 再翻一遍。
                 ThemePackStatus.Tag = "themePackEmpty";
@@ -239,7 +248,6 @@ public sealed partial class SettingsPane
         if (!LauncherThemeSupport.IsSupported)
             return;
         bool hasIntro = theme is not null && (theme.LauncherIntroFrames.Count > 0 || theme.LauncherIntroVideo is not null || theme.SupportsLayeredScenePlayback);
-        bool hasColor = theme?.DanmakuAccent is not null;
         bool hasLoading = theme is not null && (theme.GameLaunchLoopVideo is not null || theme.GameLaunchIntroFrames.Count > 0 || theme.GameLaunchLoopFrames.Count > 0 || theme.SupportsLayeredScenePlayback);
         var sound = _appearance.KeySound.Pin(_themePacks, SelectedThemePack).Apply(theme, useSounds);
         ThemePackStatus.Text = string.Empty;
@@ -247,20 +255,15 @@ public sealed partial class SettingsPane
         {
             ActiveThemePackId = theme?.Id,
             UseLauncherIntro = hasIntro,
-            UseThemeColorOverride = hasColor,
+            UseThemeColorOverride = false,
             UseGameLoadingScreen = hasLoading
         });
+        RefreshThemePackSummary();
     }
 
     private void ThemeIntroToggle_Toggled(object sender, RoutedEventArgs args)
     {
         if (_themeControlsReady && ThemeIntroToggle.IsEnabled) Commit(_appearance with { UseLauncherIntro = ThemeIntroToggle.IsOn });
-    }
-
-    private void ThemeColorOverrideToggle_Toggled(object sender, RoutedEventArgs args)
-    {
-        if (!_themeControlsReady || !ThemeColorOverrideToggle.IsEnabled) return;
-        Commit(_appearance with { UseThemeColorOverride = ThemeColorOverrideToggle.IsOn });
     }
 
     private void UpdateLoadingScaleSection()
@@ -295,17 +298,41 @@ public sealed partial class SettingsPane
 
     private void ThemePackInstallButton_Click(object sender, RoutedEventArgs args)
     {
-        if (LauncherThemeSupport.IsSupported) ThemePackInstallRequested?.Invoke(this, EventArgs.Empty);
+        if (LauncherThemeSupport.IsSupported)
+            ThemePackInstallRequested?.Invoke(this, EventArgs.Empty);
     }
 
     private void ThemePackPreviewIntroButton_Click(object sender, RoutedEventArgs args)
     {
-        if (ThemePackPreviewIntroButton.IsEnabled) ThemePreviewRequested?.Invoke(LauncherThemePreviewKind.LauncherIntro);
+        if (ThemePackPreviewIntroButton.IsEnabled)
+            RequestThemePreview(LauncherThemePreviewKind.LauncherIntro);
     }
 
     private void ThemePackPreviewLoadingButton_Click(object sender, RoutedEventArgs args)
     {
-        if (ThemePackPreviewLoadingButton.IsEnabled) ThemePreviewRequested?.Invoke(LauncherThemePreviewKind.GameLoading);
+        if (ThemePackPreviewLoadingButton.IsEnabled)
+            RequestThemePreview(LauncherThemePreviewKind.GameLoading);
+    }
+
+    private void RequestThemePreview(LauncherThemePreviewKind kind)
+    {
+        if (SelectedThemePack is not { } selected) return;
+        if (_highContrast)
+        {
+            SetThemePackStatus(_text("themePlaybackContrast"));
+            return;
+        }
+        AfterPersonalizationDialog(() =>
+        {
+            if (SelectedThemePack?.Id == selected.Id)
+                ThemePreviewRequested?.Invoke(kind);
+        });
+    }
+
+    private void RequestThemeRemoval(string id)
+    {
+        if (_themePacks.Any(pack => pack.Id == id))
+            ThemePackUninstallRequested?.Invoke(id);
     }
 
     private void ThemePackRemoveButton_Click(object sender, RoutedEventArgs args)
@@ -320,7 +347,11 @@ public sealed partial class SettingsPane
             {
                 var item = new MenuFlyoutItem { Text = pack.DisplayName, RequestedTheme = ActualTheme };
                 AutomationProperties.SetAutomationId(item, "ThemePackRemove_" + pack.Id);
-                item.Click += (_, _) => ThemePackUninstallRequested?.Invoke(pack.Id);
+                item.Click += (_, _) =>
+                {
+                    menu.Hide();
+                    RequestThemeRemoval(pack.Id);
+                };
                 menu.Items.Add(item);
             }
             menu.Opened += (_, _) =>
@@ -335,16 +366,8 @@ public sealed partial class SettingsPane
             return;
         }
         if (SelectedThemePack is { } theme)
-            ThemePackUninstallRequested?.Invoke(theme.Id);
+            RequestThemeRemoval(theme.Id);
     }
-
-    private string ThemePackColorLabel(string? colorId, string variant) => colorId switch
-    {
-        "liberty-city-yellow" => _text("styleLibertyCityYellow"),
-        "los-santos-green" => _text("styleLosSantosGreen"),
-        "vice-city-pink" => _text("styleViceCityPink"),
-        _ => colorId ?? variant
-    };
 
     private string SoundProfileLabel(string label, string id) => id switch
     {

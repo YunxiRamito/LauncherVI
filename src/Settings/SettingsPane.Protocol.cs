@@ -48,19 +48,12 @@ public sealed partial class SettingsPane
     internal Task<string> RequestRepositoryUninstallAsync(string repoId) =>
         RepositoryManageControl.RequestUninstallByRepoAsync(repoId);
 
-    private string? _requestedWorkshopKind;
-
     internal void OpenWorkshopCategoryFiltered(string kind)
     {
-        // Select the requested subset on the first pass. Building every item
-        // just before filtering would cancel a screenful of preview requests.
-        if (IsOpenAndActive && _selectedIndex != Array.IndexOf(_categories, WorkshopButton))
-        {
-            _requestedWorkshopKind = kind;
-            try { SelectWorkshopCategory(); }
-            finally { _requestedWorkshopKind = null; }
-        }
-        else WorkshopControl.SetKindFilter(kind);
+        // Carry the filter with this navigation, including any deferred transition.
+        // A dismissed settings pane must not change the next workshop visit.
+        if (!IsOpenAndActive) return;
+        OpenCategoryPage(Array.IndexOf(_categories, WorkshopButton), workshopKind: kind);
     }
 
     internal Task FocusWorkshopItemAsync(string kind, string id)

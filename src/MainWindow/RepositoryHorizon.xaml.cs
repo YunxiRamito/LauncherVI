@@ -1,4 +1,4 @@
-﻿using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Coast = LauncherVI.RepositoryColors.Coast;
 using Microsoft.UI.Xaml.Media;
@@ -75,15 +75,18 @@ public sealed partial class RepositoryHorizon : UserControl
         change(Glints, "Opacity", .04, .73, 550);
     }
 
-    internal void Paint(string repository, LauncherPalette palette)
+    internal void PaintCity(AppearanceTheme theme)
     {
+        // One scene for the launcher, its welcome page and its picker. Repository
+        // selection and changes to the Windows theme do not select another city.
+        const string repository = "";
         var (sky, light, glow) = RepositoryColors.For(repository);
         var a = RepositoryColors.Rgb(sky);
         var b = RepositoryColors.Rgb(light);
         var c = RepositoryColors.Rgb(glow);
-        var ink = palette.Background;
+        bool dark = theme != AppearanceTheme.Light;
+        var ink = RepositoryColors.Rgb(dark ? 0x16121Au : 0xF8F5F8u);
         var white = Microsoft.UI.Colors.White;
-        bool dark = palette.IsDark;
         static Color Mix(Color l, Color r, double amount) => LauncherPalette.Mix(l, r, amount);
         static Color Fade(Color value, byte opacity) => LauncherPalette.WithAlpha(value, opacity);
         static SolidColorBrush Solid(Brush? old, Color value)

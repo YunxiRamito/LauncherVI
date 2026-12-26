@@ -15,6 +15,7 @@ public sealed partial class MainWindow
     private RepositoryHorizon? _activeHorizon;
     private RepositoryHorizon? _spareHorizon;
     private LauncherPalette _paintedPalette;
+    private bool _paintedLightCity;
     private Storyboard? _horizonMotion;
     private double _homeMenuWidth;
     private double _compactMenuWidth;
@@ -46,7 +47,7 @@ public sealed partial class MainWindow
     private void SyncReadingSurface()
     {
         // Share one opaque, vertically aligned wash across the navigation and content.
-        // No per-panel backdrop sampling. Changing repo only changes its three stops.
+        // No per-panel backdrop sampling. The tint follows the city, independent of the repository.
         if (_horizonEnabled)
         {
             bool initial = _readingSurface is null;
@@ -57,7 +58,7 @@ public sealed partial class MainWindow
                 _readingSurface.GradientStops.Add(new GradientStop { Offset = .56 });
                 _readingSurface.GradientStops.Add(new GradientStop { Offset = 1 });
             }
-            var (sky, light, _) = RepositoryColors.For(_homeRepository);
+            var (sky, light, _) = RepositoryColors.For(string.Empty);
             Windows.UI.Color Shade(uint rgb, double amount) =>
                 LauncherPalette.Mix(_shellPalette.Background, RepositoryColors.Rgb(rgb), amount);
             _readingSurface.GradientStops[0].Color = Shade(sky, _palette.IsDark ? .26 : .12);
@@ -152,8 +153,8 @@ public sealed partial class MainWindow
     {
         if (!_horizonEnabled) return _palette;
         bool dark = _palette.IsDark;
-        var key = RepositoryColors.Highlight(_homeRepository, dark);
-        var tint = RepositoryColors.Rgb(RepositoryColors.For(_homeRepository).Sky);
+        var key = RepositoryColors.Highlight(string.Empty, dark);
+        var tint = RepositoryColors.Rgb(RepositoryColors.For(string.Empty).Sky);
         // Remove the old violet on the workshop cards and dividers. Keep the
         // light and dark reading surfaces in a narrow luminance range.
         var ground = LauncherPalette.Mix(dark ? RepositoryColors.Rgb(0x111317) : RepositoryColors.Rgb(0xFAFAFC),
@@ -248,7 +249,7 @@ public sealed partial class MainWindow
         SetShellBrushes();
         ApplyTitleUpdatesAppearance();
         RepositoryHeadline.Foreground = _horizonEnabled
-            ? new SolidColorBrush(LauncherPalette.Mix(_shellPalette.Text, RepositoryColors.Highlight(_homeRepository, _palette.IsDark), .55))
+            ? new SolidColorBrush(LauncherPalette.Mix(_shellPalette.Text, RepositoryColors.Highlight(string.Empty, _palette.IsDark), .55))
             : (Brush)Root.Resources["TextBrush"];
         FitRepositoryName();
     }
@@ -311,8 +312,11 @@ public sealed partial class MainWindow
         }
 
         HorizonHost.Visibility = Visibility.Visible;
-        if (_activeHorizon is null || _paintedPalette != _palette)
-            PaintHorizon(false);
+        bool changeScene = _paintedLightCity != (_appearance.Theme == AppearanceTheme.Light);
+        if (_activeHorizon is null || changeScene || _paintedPalette != _palette)
+            PaintHorizon(changeScene && !_reduceMotion && _systemColors.AnimationsEnabled && Root.IsLoaded
+                && !_startupHomePending && !_launchLoadingScreenOpen && !_themePlaybackHidesCaption
+                && !_themeSurfaceSuspended && !_hiddenInTray && ReadMinimizedState() == false);
     }
 
     private void ShowHomeRepository(string repository, string placeholder)
@@ -351,10 +355,6 @@ public sealed partial class MainWindow
             }
         }
         RefreshShelf();
-        if (!changed || !_horizonEnabled) return;
-        PaintHorizon(!_reduceMotion && _systemColors.AnimationsEnabled && Root.IsLoaded
-            && !_startupHomePending && !_launchLoadingScreenOpen && !_themePlaybackHidesCaption
-            && !_themeSurfaceSuspended && !_hiddenInTray && ReadMinimizedState() == false);
     }
 
     private void PaintHorizon(bool animate)
@@ -371,12 +371,13 @@ public sealed partial class MainWindow
         }
         else FinishHorizonTransition(commit: false);
         _paintedPalette = _palette;
+        _paintedLightCity = _appearance.Theme == AppearanceTheme.Light;
         SyncReadingSurface();
         if (!animate || _activeHorizon is null)
         {
             _activeHorizon ??= new RepositoryHorizon();
             _activeHorizon.SetCompact(_compactLayout, OnLaunchPage);
-            _activeHorizon.Paint(_homeRepository, _palette);
+            _activeHorizon.PaintCity(_appearance.Theme);
             if (HorizonHost.Children.Count == 0) HorizonHost.Children.Add(_activeHorizon);
             CommitNativePalette();
             return;
@@ -386,7 +387,7 @@ public sealed partial class MainWindow
         // stays opaque underneath until the new one covers it, avoiding a flash.
         var next = replace ? _activeHorizon : _spareHorizon ?? new RepositoryHorizon();
         next.SetCompact(_compactLayout, OnLaunchPage);
-        next.Paint(_homeRepository, _palette);
+        next.PaintCity(_appearance.Theme);
         if (!replace)
         {
             _spareHorizon = _activeHorizon;
@@ -411,7 +412,7 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException)
         {
             FinishHorizonTransition();
-            LauncherLog.Write("appearance", $"仓库切换已直接完成：{error.Message}");
+            LauncherLog.Write("appearance", $"城市场景切换已直接完成：{error.Message}");
         }
     }
 

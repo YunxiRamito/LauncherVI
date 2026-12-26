@@ -61,7 +61,7 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
         // 材质默认云母（Mica）：纯色底在 Win11 上显得"没做好"，而云母是系统原生的；
    // 极速动态效果会把生效材质强制成纯色，但**不改用户存的这个值**。
    AppearanceMaterial.Mica, AppearanceMotionEffects.Full, null, AppearanceAspectRatio.Ratio16x9,
-        AppearanceScaleMode.System, null, false, false, false, LauncherThemeDefaults.SoundProfileId, 100, false, DefaultPinnedSettingsPages, null, true);
+        AppearanceScaleMode.System, null, false, false, false, null, 100, false, DefaultPinnedSettingsPages, null, true);
 
     /// <summary>
     /// 动态效果的非法值兜底。用字符串解析而不是让 JSON 转换器抛异常：一个写坏的字段
@@ -120,8 +120,8 @@ internal static class LauncherAppearanceFile
         bool? UseGameLoadingScreen, int? LoadingStatusBarScalePercent,
         bool? EnableSettingsRail, string[]? PinnedSettingsPages, string? LauncherAccentId, bool? RememberWindowBounds = null)
     {
-        // Absent uses the built-in set. An explicit null is how the Off option is persisted.
-        public string? SelectedKeySoundProfileId { get; init; } = LauncherThemeDefaults.SoundProfileId;
+        // Missing and explicit null both mean no UI sounds.
+        public string? SelectedKeySoundProfileId { get; init; }
         public string? SelectedKeySoundPackId { get; init; }
         public string? AccentMode { get; init; }
         public string? WallpaperMode { get; init; }
@@ -144,6 +144,14 @@ internal static class LauncherAppearanceFile
             if (file.Length > 16384 || JsonSerializer.Deserialize<StoredAppearance>(file, Json) is not { } stored)
                 return defaults;
 
+            // The old default had no provider or used @builtin. Never silently
+            // redirect it to an installed pack with the same profile name.
+            string? profile = stored.SelectedKeySoundProfileId is { Length: > 0 and <= 64 } id ? id : null;
+            string? provider = stored.SelectedKeySoundPackId is { Length: > 0 and <= 64 } packId ? packId : null;
+            if (provider == ThemeSoundSelection.BuiltInPackId ||
+                (provider is null && profile == LauncherThemeDefaults.SoundProfileId))
+                profile = null;
+
             var mode = stored.ScaleMode ?? (stored.UiScale.HasValue ? AppearanceScaleMode.Custom : defaults.ScaleMode);
             string? source = stored.WallpaperMode is ("we" or "custom") &&
                 stored.WallpaperSource is { Length: <= 1024 } pathValue && !string.IsNullOrWhiteSpace(pathValue)
@@ -159,17 +167,16 @@ internal static class LauncherAppearanceFile
                 stored.WindowRatio ?? defaults.WindowRatio, mode,
                 stored.ActiveThemePackId is { Length: <= 64 } themeId ? themeId : defaults.ActiveThemePackId,
                 stored.UseLauncherIntro ?? defaults.UseLauncherIntro,
-                stored.UseThemeColorOverride ?? defaults.UseThemeColorOverride,
+                false, // Read legacy packs without adopting their color.
                 stored.UseGameLoadingScreen ?? defaults.UseGameLoadingScreen,
-                stored.SelectedKeySoundProfileId is { Length: > 64 } ? defaults.SelectedKeySoundProfileId : stored.SelectedKeySoundProfileId,
+                profile,
                 stored.LoadingStatusBarScalePercent is >= 75 and <= 140 ? stored.LoadingStatusBarScalePercent.Value : defaults.LoadingStatusBarScalePercent,
                 stored.EnableSettingsRail ?? defaults.EnableSettingsRail,
                 LauncherAppearanceSettings.NormalizePinnedSettingsPages(stored.PinnedSettingsPages),
                 customColor ? stored.LauncherAccentId : null,
                 stored.RememberWindowBounds ?? defaults.RememberWindowBounds)
             {
-                SelectedKeySoundPackId = stored.SelectedKeySoundProfileId is { Length: > 0 and <= 64 } &&
-                    stored.SelectedKeySoundPackId is { Length: > 0 and <= 64 } packId ? packId : null,
+                SelectedKeySoundPackId = profile is null ? null : provider,
                 AccentMode = customColor ? "custom" : "wallpaper",
                 WallpaperMode = wallpaperMode,
                 WallpaperSource = source,

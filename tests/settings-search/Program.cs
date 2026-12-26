@@ -15,10 +15,13 @@ var strings = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, s
 foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
 {
     var text = strings[language];
-    foreach (var key in new[] { "background", "backgroundLauncher", "backgroundWe", "backgroundCustom",
-        "backgroundCity", "backgroundChoose", "backgroundSelected", "backgroundNext", "backgroundPrevious" })
+    foreach (var key in new[] { "background", "themePacksHeading", "wallpaperSearchPlaceholder", "wallpaperAccentLabel",
+        "backgroundCity", "backgroundSourceLauncher", "backgroundSourceEngine", "backgroundSourceCustom", "themeKeySoundOff" })
         Check(!string.IsNullOrWhiteSpace(text[key]), language + " localized " + key);
-    Check(string.Format(text["backgroundPageFormat"], 2, 3).Contains("2 / 3"), language + " background pages");
+    Check(!text.ContainsKey("themeColorOverrideGroup") && !text.ContainsKey("themePackColorFormat") &&
+          !text.ContainsKey("themePackColorNone"), language + " no obsolete pack colors in search");
+    Check(!text.ContainsKey("themePackConfirmRemoveTitle") && !text.ContainsKey("themePackConfirmRemoveBody"),
+          language + " direct pack removal");
     string page = text["general"];
     int activations = 0;
     void Activate() => activations++;
@@ -71,15 +74,31 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
     if (pane == "SettingsPane")
     {
         XElement Named(string id) => elements.Single(e => (string?)e.Attribute(x + "Name") == id);
-        var detail = Named("BackgroundDetailPanel");
-        Check(Named("BackgroundSummaryButton").Ancestors().Contains(Named("PersonalizationMainPanel")) &&
-            (string?)detail.Attribute("Visibility") == "Collapsed", "Personalization starts at background summary");
-        Check(!detail.Descendants().Any(e => e.Name.LocalName == "ScrollViewer"), "Background uses one page scroll");
-        Check(Named("WallpaperGalleryPanel").Ancestors().Contains(Named("WeSourcePanel")) &&
-              Named("WallpaperPager").Ancestors().Contains(Named("WeSourcePanel")), "Gallery and paging belong to WE");
-        Check(Named("ThemeColorComboBox").Ancestors().Contains(Named("CustomSourcePanel")), "Manual accent only in custom");
-        Check(Named("MaterialComboBox").Elements().Select(e => (string?)e.Attribute("Tag")).SequenceEqual(
-            new[] { "city", "Mica", "MicaAlt", "AcrylicThin", "AcrylicBase", "Solid" }), "Built-in background choices");
+        var detail = Named("WallpaperContent");
+        var packs = Named("ThemePacksContent");
+        var summary = Named("BackgroundSummaryButton");
+        var themes = Named("ThemePackSummaryButton");
+        var bodies = Named("AppearanceDialogParts");
+        Check(summary.Parent == Named("PersonalizationMainPanel") && summary.ElementsAfterSelf().First() == themes,
+            "Two adjacent summaries in personalization");
+        Check((string?)summary.Attribute("Click") == "BackgroundSummaryButton_Click" &&
+            (string?)themes.Attribute("Click") == "ThemePackSummaryButton_Click", "Separate dialog commands");
+        Check(detail.Parent == bodies && packs.Parent == bodies &&
+            (string?)bodies.Attribute("Visibility") == "Collapsed", "Dialog controls stay off the page");
+        Check(!bodies.Descendants().Any(e => e.Name.LocalName == "ScrollViewer"), "Only native dialog scrolling");
+        Check(Named("WallpaperGalleryScroller").Ancestors().Contains(detail) &&
+            elements.Any(e => e.Name.LocalName == "ItemsRepeater" &&
+                (string?)e.Attribute("ElementPrepared") == "WallpaperTile_Prepared" &&
+                (string?)e.Attribute("ElementClearing") == "WallpaperTile_Clearing"), "Reuse and release gallery tiles");
+        Check(Named("WallpaperScanButton").Parent == Named("WallpaperSearchBox").Parent &&
+            Named("WallpaperFilterImageButton").Parent == Named("WallpaperWeToolbar"), "Group search with refresh and filter images");
+        foreach (string id in new[] { "ThemePackPreviewIntroButton", "ThemePackPreviewLoadingButton", "ThemePackRemoveButton",
+                     "ThemePackOpenWorkshopButton", "ThemeKeySoundComboBox" })
+            Check(Named(id).Ancestors().Contains(packs), id + " stays inside theme packs");
+        Check(Named("WallpaperAccentComboBox").Ancestors().Contains(Named("WallpaperAccentRow")), "Custom wallpaper accent row");
+        Check(!packs.Descendants().Any(e =>
+            (string?)e.Attribute(x + "Name") is "ThemeColorOverrideToggle" or "ThemePackColorSwatch" or "ThemePackColorValue"),
+            "Theme packs do not expose a color override");
     }
     if (pane is "AiIntegrationPane" or "PrecompilePane")
     {
@@ -106,10 +125,16 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
             continue;
         }
         string stem = Regex.Replace(name, "(Toggle|ComboBox|Box|Selector|Slider|Radio)$", "");
+        if (name == "CompactBackgroundSources")
+        {
+            Check(code.Contains("SetName(CompactBackgroundSources, _text(\"backgroundSourceLabel\"))") &&
+                code.Contains("() => EngineSource"), "Compact background sources have the same search targets");
+            continue;
+        }
         if (name == "WallpaperSearchBox")
         {
             Check(code.Contains("SetName(WallpaperSearchBox, _text(\"wallpaperSearchPlaceholder\"))") &&
-                code.Contains("Add(_text(\"wallpaperSearchPlaceholder\"), WallpaperHeading.Text, () => WallpaperSearchBox)") &&
+                code.Contains("Add(_text(\"wallpaperSearchPlaceholder\"), BackgroundSummaryLabel.Text, () => WallpaperSearchBox)") &&
                 strings.Values.All(lang => !string.IsNullOrWhiteSpace(lang["wallpaperSearchPlaceholder"])),
                 "Wallpaper search has a localized accessible name and explicit search entry");
             continue;

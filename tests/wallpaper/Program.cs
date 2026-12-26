@@ -17,8 +17,22 @@ try
     File.WriteAllBytes(outside, [1, 2, 3]);
     var first = Store.ImportCustomFile(outside);
     var prefs = new LauncherAppearanceSettings("custom", first.StoredFileName, 98, 50, "unknown");
-    var active = Store.ResolveActive(prefs);
+    var active = await Store.ResolveActiveAsync(prefs, CancellationToken.None)
+        ?? throw new InvalidOperationException("custom image could not be resolved");
     Check(active is { Kind: WallpaperMediaKind.Image, DimPercent: 80, Fps: 60, Fit: "stretch" }, "image and bounds");
+    var adjusted = active.WithOptions(prefs with { WallpaperDimPercent = -5, WallpaperFps = 18, WallpaperFit = "contain" });
+    Check(adjusted is { DimPercent: 0, Fps: 15, Fit: "contain" } && adjusted.MainPath == active.MainPath,
+        "latest options apply to an asynchronously resolved source");
+    File.SetLastWriteTimeUtc(active.MainPath, active.CustomWriteTimeUtc.AddMinutes(-1));
+    var replaced = await Store.ResolveActiveAsync(prefs, CancellationToken.None);
+    Check(replaced is not null && replaced.CustomWriteTimeUtc != active.CustomWriteTimeUtc,
+        "same-path custom replacement can recover from a failed decode");
+    try
+    {
+        await Store.ResolveActiveAsync(prefs, new CancellationToken(canceled: true));
+        throw new InvalidOperationException("canceled resolution was executed");
+    }
+    catch (OperationCanceledException) { }
     Check(Store.ResolveActive(prefs with { WallpaperSource = "../input.png" }) is null, "relative path restricted to imports");
     Check(Store.ResolveActive(prefs with { WallpaperMode = "none" }) is null, "default has no wallpaper");
     Check(Store.ResolveActive(prefs with { WallpaperMode = "material" }) is null, "material ignores stale imported media");
@@ -32,11 +46,12 @@ try
     Check(Store.ResolveActive(prefs) != null, "invalid replacement preserves previous selection");
     File.WriteAllBytes(video, [4, 5, 6]);
     var second = Store.ImportCustomFile(video);
-    Check(File.Exists(active!.MainPath), "prior wallpaper survives until settings are committed");
+    Check(File.Exists(active.MainPath), "prior wallpaper survives until settings are committed");
     Store.RemoveImportedCopy(first.StoredFileName);
     Check(Store.ResolveActive(prefs with { WallpaperSource = second.StoredFileName })?.Kind == WallpaperMediaKind.Video,
         "custom video selected");
-    Check(!File.Exists(active!.MainPath) && File.Exists(outside), "only old imported copy removed");
+    Check(await Store.ResolveActiveAsync(prefs, CancellationToken.None) is null, "removed source falls back");
+    Check(!File.Exists(active.MainPath) && File.Exists(outside), "only old imported copy removed");
     Store.RemoveImportedCopy("custom-family.jpg");
     Store.RemoveImportedCopy(second.StoredFileName);
     Check(File.Exists(unrelated) && !File.Exists(Path.Combine(Store.WallpapersDir, second.StoredFileName)),
@@ -45,14 +60,24 @@ try
     string project = Path.Combine(dir, "project.json");
     File.WriteAllText(project, """{"type":"image","file":"../input.png"}""");
     Check(Library.TryReadProject(dir) is null, "external project asset ignored");
+    string preview = Path.Combine(dir, "preview.jpg");
+    File.WriteAllBytes(preview, [2]);
     foreach (var (file, type) in new[] { ("scene.pkg", WallpaperMediaKind.Scene), ("index.html", WallpaperMediaKind.Web),
         ("movie.webm", WallpaperMediaKind.Video), ("cover.webp", WallpaperMediaKind.Image) })
     {
-        File.WriteAllText(project, $$"""{"type":"{{type.ToString().ToLowerInvariant()}}","file":"{{file}}"}""");
+        File.WriteAllText(project, $$"""{"type":"{{type.ToString().ToLowerInvariant()}}","file":"{{file}}","preview":"preview.jpg"}""");
         string asset = Path.Combine(dir, file);
         File.WriteAllBytes(asset, [1]);
         var item = Library.TryReadProject(dir);
         Check(item?.Kind == type && item.MainPath == asset, $"local {type} metadata");
+        foreach (var (fit, posterFit) in new[] { ("stretch", "cover"), ("cover", "cover"), ("contain", "contain") })
+        {
+            var wallpaper = await Store.ResolveActiveAsync(
+                prefs with { WallpaperMode = "we", WallpaperSource = dir, WallpaperFit = fit }, CancellationToken.None);
+            Check(wallpaper is not null && wallpaper.Kind == type && wallpaper.PreviewPath == preview &&
+                wallpaper.Fit == fit && wallpaper.FallbackFit == (type == WallpaperMediaKind.Image ? fit : posterFit),
+                $"{type} {fit}: preserve renderer fit and size the fallback image independently");
+        }
         File.Delete(asset);
     }
     File.WriteAllText(project, "invalid");

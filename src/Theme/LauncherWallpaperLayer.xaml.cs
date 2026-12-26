@@ -25,7 +25,6 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     private const string Origin = "https://launcher-wallpaper.local";
     private const string AssetsRootId = "we-assets";
     private const long MaxStaticFileBytes = 512L * 1024 * 1024;
-    private const long AsyncReadThresholdBytes = 2L * 1024 * 1024;
     private const int VideoRangeChunkBytes = 4 * 1024 * 1024;
 
     private static readonly Dictionary<string, string> MimeTypes = new(StringComparer.OrdinalIgnoreCase)
@@ -76,6 +75,10 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     private bool _surfaceCollapsed;
     private bool _disposed;
     private int _loadGeneration;
+    private readonly SemaphoreSlim _resourceSlots = new(4);
+    private Uri? _rendererUri;
+    private ulong? _navigationId;
+    private ActiveWallpaper? _navigatingWallpaper;
 
     internal bool HasActiveWallpaper => _active is not null && Visibility == Visibility.Visible;
     internal bool HasWebWallpaper => HasActiveWallpaper && !_webFailed && !_reduceMotion && LauncherThemeSupport.IsSupported &&
@@ -105,11 +108,19 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
     private BitmapImage? _fallbackBitmap;
 
-    private void ApplyFallbackFit(string fit)
+    private void ClearFallback()
     {
-        if (_fallbackBitmap is null)
+        if (_fallbackBitmap is { IsAnimatedBitmap: true } image) image.Stop();
+        _fallbackBitmap = null;
+        FallbackHost.Background = null;
+        FallbackHost.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApplyFallbackFit()
+    {
+        if (_fallbackBitmap is null || _active is null)
             return;
-        Stretch stretch = (fit ?? "stretch").ToLowerInvariant() switch
+        Stretch stretch = _active.FallbackFit switch
         {
             "cover" => Stretch.UniformToFill,
             "contain" => Stretch.Uniform,
@@ -136,8 +147,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         }
 
         SetDimColor(isDark, wallpaper.DimPercent);
-        ApplyFallbackFit(wallpaper.Fit);
-        string signature = $"{wallpaper.Mode}|{wallpaper.Kind}|{wallpaper.MainPath}|{wallpaper.ProjectDir}";
+        string signature = $"{wallpaper.Mode}|{wallpaper.Kind}|{wallpaper.MainPath}|{wallpaper.ProjectDir}|{wallpaper.CustomWriteTimeUtc.Ticks}";
         bool sameSource = string.Equals(_activeSignature, signature, StringComparison.OrdinalIgnoreCase);
 
         if (sameSource && _active is not null && _reduceMotion == reduceMotion)
@@ -145,6 +155,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             bool fpsChanged = _active.Fps != wallpaper.Fps;
             bool fitChanged = !string.Equals(_active.Fit, wallpaper.Fit, StringComparison.OrdinalIgnoreCase);
             _active = wallpaper;
+            if (fitChanged) ApplyFallbackFit();
             Visibility = Visibility.Visible;
             if (fpsChanged && _core is not null && _webReady)
                 _ = ExecuteScriptSafeAsync($"window.__scene?.setFps?.({wallpaper.Fps});");
@@ -158,10 +169,10 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
         // A pending navigation or decode must not publish a frame for the next source.
         int generation = ++_loadGeneration;
-        if (_webView is not null) TeardownWebView();
-        _fallbackBitmap = null;
-        FallbackHost.Background = null;
-        FallbackHost.Visibility = Visibility.Collapsed;
+        _rendererUri = null;
+        _navigationId = null;
+        _navigatingWallpaper = null;
+        ClearFallback();
         _reduceMotion = reduceMotion;
         _active = wallpaper;
         _activeSignature = signature;
@@ -178,7 +189,11 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             : wallpaper.PreviewPath;
         _ = ShowFallbackImageAsync(initialImage, generation);
 
-        if (!wantsWeb) return;
+        if (!wantsWeb)
+        {
+            TeardownWebView();
+            return;
+        }
 
         _projectToken = wallpaper.ProjectDir.Length > 0 ? ComputeToken(wallpaper.ProjectDir) : string.Empty;
         _mediaToken = wallpaper.MainPath.Length > 0 ? ComputeToken(wallpaper.MainPath) : string.Empty;
@@ -192,9 +207,10 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         _activeSignature = string.Empty;
         _webReady = false;
         _webFailed = false;
-        _fallbackBitmap = null;
-        FallbackHost.Background = null;
-        FallbackHost.Visibility = Visibility.Collapsed;
+        _rendererUri = null;
+        _navigationId = null;
+        _navigatingWallpaper = null;
+        ClearFallback();
         TeardownWebView();
         Visibility = Visibility.Collapsed;
     }
@@ -257,18 +273,8 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
     private async Task ShowFallbackImageAsync(string? path, int generation)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            if (generation == _loadGeneration)
-            {
-                _fallbackBitmap = null;
-                FallbackHost.Background = null;
-                FallbackHost.Visibility = Visibility.Collapsed;
-                if (_active is { Mode: "custom", Kind: WallpaperMediaKind.Image } image)
-                    CustomWallpaperFailed?.Invoke(image);
-            }
+        if (string.IsNullOrWhiteSpace(path))
             return;
-        }
 
         try
         {
@@ -293,7 +299,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
             _fallbackBitmap = bitmap;
             if (!_reduceMotion && !_paused && bitmap.IsAnimatedBitmap) bitmap.Play();
-            ApplyFallbackFit(_active?.Fit ?? "stretch");
+            ApplyFallbackFit();
             // Only keep fallback visible if web renderer hasn't already completed its first frame.
             FallbackHost.Visibility = _webReady && !_webFailed ? Visibility.Collapsed : Visibility.Visible;
         }
@@ -313,10 +319,18 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         {
             if (wallpaper.Mode == "we" && wallpaper.Kind is (WallpaperMediaKind.Scene or WallpaperMediaKind.Web)
                 && _weAssetsDir.Length == 0)
-                _weAssetsDir = await Task.Run(LauncherWallpaperEngine.FindAssetsDirectory);
+            {
+                string assetsDir = await Task.Run(LauncherWallpaperEngine.FindAssetsDirectory);
+                if (_disposed || generation != _loadGeneration)
+                    return;
+                _weAssetsDir = assetsDir;
+            }
             if (_disposed || generation != _loadGeneration)
                 return;
 
+            // Only a fully initialized renderer can be reused across sources.
+            if (_webView is not null && _core is null)
+                TeardownWebView();
             WebHost.Visibility = _surfaceCollapsed ? Visibility.Collapsed : Visibility.Visible;
             WebHost.Opacity = 1;
 
@@ -359,7 +373,9 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             if (_disposed || generation != _loadGeneration || _core is null)
                 return;
 
-            string targetUrl = BuildRendererUrl(wallpaper);
+            _navigatingWallpaper = _active ?? wallpaper;
+            string targetUrl = BuildRendererUrl(_navigatingWallpaper);
+            _rendererUri = new Uri(targetUrl);
             LauncherLog.Write("wallpaper", $"启动动态壁纸渲染：kind={wallpaper.Kind} fit={wallpaper.Fit} size={WallpaperRoot.ActualWidth:0}x{WallpaperRoot.ActualHeight:0} title={wallpaper.Title}");
             _core.Navigate(targetUrl);
         }
@@ -411,11 +427,13 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             LauncherLog.Write("wallpaper", "已拦截壁纸外部导航");
             args.Cancel = true;
         }
+        else if (ReferenceEquals(sender, _webView) && uri.Equals(_rendererUri))
+            _navigationId = args.NavigationId;
     }
 
     private void WebView_NavigationCompleted(WebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
     {
-        if (_disposed || !ReferenceEquals(sender, _webView))
+        if (_disposed || !ReferenceEquals(sender, _webView) || _navigationId != args.NavigationId)
             return;
         LauncherLog.Write("wallpaper", $"动态壁纸导航完成：ok={args.IsSuccess} status={args.WebErrorStatus}");
         if (!args.IsSuccess && args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
@@ -450,6 +468,10 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
         try
         {
+            // A late ready/error/color message from a reused WebView must not change the new preview.
+            if (_rendererUri is null || !Uri.TryCreate(args.Source, UriKind.Absolute, out var source) ||
+                !_rendererUri.Equals(source))
+                return;
             using var doc = JsonDocument.Parse(args.WebMessageAsJson);
             if (doc.RootElement.ValueKind != JsonValueKind.Object ||
                 !doc.RootElement.TryGetProperty("type", out var typeProp) ||
@@ -460,6 +482,13 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             if (msgType == "wallpaper-ready")
             {
                 _webReady = true;
+                if (_navigatingWallpaper is { } initial && _active is { } current &&
+                    (initial.Fit != current.Fit || initial.Fps != current.Fps))
+                {
+                    string fit = JsonSerializer.Serialize(current.Fit);
+                    _ = ExecuteScriptSafeAsync($"window.__scene?.setFps?.({current.Fps}); window.__scene?.setFit?.({fit}); window.__video?.setFit?.({fit});");
+                }
+                _navigatingWallpaper = null;
                 _webFailed = false;
                 WebHost.Opacity = 1;
                 WebHost.Visibility = _surfaceCollapsed ? Visibility.Collapsed : Visibility.Visible;
@@ -484,7 +513,8 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                     ? h.GetString() ?? string.Empty : string.Empty;
                 if (LauncherPalette.TryParseColor(hex, out _))
                 {
-                    LauncherWallpaperColorExtractor.RememberColor(_active, hex);
+                    var current = _active;
+                    _ = Task.Run(() => LauncherWallpaperColorExtractor.RememberColor(current, hex));
                     WallpaperColorExtracted?.Invoke(hex);
                 }
             }
@@ -549,8 +579,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         {
             string token = path["/media/".Length..].Trim('/');
             if (_active is { MainPath.Length: > 0 } active &&
-                string.Equals(token, _mediaToken, StringComparison.OrdinalIgnoreCase) &&
-                File.Exists(active.MainPath))
+                string.Equals(token, _mediaToken, StringComparison.OrdinalIgnoreCase))
             {
                 ServeLocalFile(sender, args, active.MainPath);
             }
@@ -572,12 +601,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             return;
         }
         string full = Path.Combine(_staticRoot, relative.Replace('/', Path.DirectorySeparatorChar));
-        if (!LauncherWallpaperEngine.IsInsideDirectory(_staticRoot, full) || !File.Exists(full))
-        {
-            args.Response = CreateTextResponse(core, 404, "Not Found", "text/plain; charset=utf-8", "Not found");
-            return;
-        }
-        ServeLocalFile(core, args, full);
+        ServeLocalFile(core, args, full, _staticRoot);
     }
 
     private void ServeWeLocalAsset(CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs args, string rest)
@@ -603,18 +627,17 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         }
         if (string.Equals(tail, "materials/index.json", StringComparison.OrdinalIgnoreCase))
         {
-            IReadOnlyList<string> names = LauncherWallpaperEngine.GetLocalAssetMaterialNames(_weAssetsDir);
-            string json = JsonSerializer.Serialize(new { names });
-            args.Response = CreateTextResponse(core, 200, "OK", "application/json; charset=utf-8", json);
+            string assetsDir = _weAssetsDir;
+            _ = ServeResourceAsync(core, args, () =>
+            {
+                var names = LauncherWallpaperEngine.GetLocalAssetMaterialNames(assetsDir);
+                byte[] data = JsonSerializer.SerializeToUtf8Bytes(new { names });
+                return new ResourceData(data, "application/json; charset=utf-8");
+            });
             return;
         }
         string full = Path.Combine(_weAssetsDir, tail.Replace('/', Path.DirectorySeparatorChar));
-        if (!LauncherWallpaperEngine.IsInsideDirectory(_weAssetsDir, full) || !File.Exists(full))
-        {
-            args.Response = CreateTextResponse(core, 404, "Not Found", "text/plain; charset=utf-8", "Not found");
-            return;
-        }
-        ServeLocalFile(core, args, full);
+        ServeLocalFile(core, args, full, _weAssetsDir);
     }
 
     private void ServeProjectFile(CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs args, string rest)
@@ -633,124 +656,85 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             return;
         }
         string full = Path.Combine(active.ProjectDir, rel.Replace('/', Path.DirectorySeparatorChar));
-        if (!LauncherWallpaperEngine.IsInsideDirectory(active.ProjectDir, full) || !File.Exists(full))
-        {
-            args.Response = CreateTextResponse(core, 404, "Not Found", "text/plain; charset=utf-8", "Not found");
-            return;
-        }
-        ServeLocalFile(core, args, full);
+        ServeLocalFile(core, args, full, active.ProjectDir);
     }
 
-    private void ServeLocalFile(CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs args, string filePath)
+    private sealed record ResourceData(byte[] Bytes, string Mime, string? Range = null);
+
+    private void ServeLocalFile(CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs args, string filePath, string? root = null)
     {
+        string? rangeHeader = null;
         try
         {
-            var info = new FileInfo(filePath);
-            if (!info.Exists || info.Length > MaxStaticFileBytes)
+            if (args.Request.Headers.Contains("Range"))
+                rangeHeader = args.Request.Headers.GetHeader("Range");
+        }
+        catch (COMException) { }
+
+        _ = ServeResourceAsync(core, args, () => ReadLocalResource(filePath, rangeHeader, root));
+    }
+
+    private static ResourceData? ReadLocalResource(string filePath, string? rangeHeader, string? root)
+    {
+        if ((root is not null && !LauncherWallpaperEngine.IsInsideDirectory(root, filePath)) || !File.Exists(filePath))
+            return null;
+        using var file = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        long total = file.Length;
+        if (total > MaxStaticFileBytes)
+            return null;
+
+        string mime = MimeTypes.TryGetValue(Path.GetExtension(filePath), out var type) ? type : "application/octet-stream";
+        string? range = null;
+        long count = total;
+        if (!string.IsNullOrWhiteSpace(rangeHeader) && TryParseRange(rangeHeader, total, out long start, out long end))
+        {
+            count = Math.Min(end - start + 1, VideoRangeChunkBytes);
+            file.Position = start;
+            range = $"bytes {start}-{start + count - 1}/{total}";
+        }
+        var bytes = new byte[count];
+        file.ReadExactly(bytes);
+        return new ResourceData(bytes, mime, range);
+    }
+
+    // Access WebView2 only on the UI thread. Even small WE assets can live on slow or sleeping disks.
+    private async Task ServeResourceAsync(CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs args,
+        Func<ResourceData?> read)
+    {
+        int generation = _loadGeneration;
+        var deferral = args.GetDeferral();
+        await _resourceSlots.WaitAsync();
+        try
+        {
+            if (_disposed || generation != _loadGeneration || !ReferenceEquals(core, _core))
+                return;
+            ResourceData? resource = await Task.Run(read);
+            if (_disposed || generation != _loadGeneration || !ReferenceEquals(core, _core))
+                return;
+            if (resource is null)
             {
                 args.Response = CreateTextResponse(core, 404, "Not Found", "text/plain; charset=utf-8", "Not found");
                 return;
             }
 
-            string mime = MimeTypes.TryGetValue(info.Extension, out string? found) ? found : "application/octet-stream";
-            long total = info.Length;
-            string? rangeHeader = null;
-            try
-            {
-                if (args.Request.Headers.Contains("Range"))
-                    rangeHeader = args.Request.Headers.GetHeader("Range");
-            }
-            catch (COMException) { }
-
-            if (!string.IsNullOrWhiteSpace(rangeHeader) && TryParseRange(rangeHeader, total, out long start, out long end))
-            {
-                long count = Math.Min(end - start + 1, VideoRangeChunkBytes);
-                var deferral = args.GetDeferral();
-                _ = ServeRangeAsync(core, args, deferral, filePath, mime, total, start, count);
-                return;
-            }
-
-            if (total > AsyncReadThresholdBytes)
-            {
-                var deferral = args.GetDeferral();
-                _ = ServeFullAsync(core, args, deferral, filePath, mime);
-                return;
-            }
-
-            byte[] data = File.ReadAllBytes(filePath);
-            string fullHeaders = $"Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {data.Length}\r\nCache-Control: no-cache";
-            args.Response = core.Environment.CreateWebResourceResponse(ToStream(data), 200, "OK", fullHeaders);
+            string headers = $"Content-Type: {resource.Mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {resource.Bytes.Length}\r\nCache-Control: no-cache";
+            bool partial = resource.Range is not null;
+            if (partial)
+                headers += $"\r\nContent-Range: {resource.Range}";
+            args.Response = core.Environment.CreateWebResourceResponse(ToStream(resource.Bytes),
+                partial ? 206 : 200, partial ? "Partial Content" : "OK", headers);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or
+            InvalidOperationException or ArgumentException or NotSupportedException or System.Security.SecurityException)
         {
-            args.Response = CreateTextResponse(core, 500, "Internal Server Error", "text/plain; charset=utf-8", "Read failed");
-        }
-    }
-
-    private async Task ServeRangeAsync(
-        CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs args, Deferral deferral,
-        string filePath, string mime, long total, long start, long count)
-    {
-        try
-        {
-            byte[] slice = await Task.Run(() =>
-            {
-                byte[] buf = new byte[count];
-                using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                fs.Seek(start, SeekOrigin.Begin);
-                int read = 0;
-                while (read < buf.Length)
-                {
-                    int n = fs.Read(buf, read, buf.Length - read);
-                    if (n <= 0) break;
-                    read += n;
-                }
-                if (read < buf.Length)
-                    Array.Resize(ref buf, read);
-                return buf;
-            });
-            if (_disposed)
+            if (_disposed || generation != _loadGeneration || !ReferenceEquals(core, _core))
                 return;
-            long actualEnd = start + Math.Max(0, slice.Length - 1);
-            string headers = $"Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{actualEnd}/{total}\r\nContent-Length: {slice.Length}\r\nCache-Control: no-cache";
-            args.Response = core.Environment.CreateWebResourceResponse(ToStream(slice), 206, "Partial Content", headers);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or ObjectDisposedException)
-        {
-            if (!_disposed)
-            {
-                try { args.Response = CreateTextResponse(core, 500, "Internal Server Error", "text/plain; charset=utf-8", "Read failed"); }
-                catch (Exception) { }
-            }
+            try { args.Response = CreateTextResponse(core, 500, "Internal Server Error", "text/plain; charset=utf-8", "Read failed"); }
+            catch (Exception) { }
         }
         finally
         {
-            try { deferral.Complete(); } catch (Exception) { }
-        }
-    }
-
-    private async Task ServeFullAsync(
-        CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs args, Deferral deferral,
-        string filePath, string mime)
-    {
-        try
-        {
-            byte[] data = await Task.Run(() => File.ReadAllBytes(filePath));
-            if (_disposed)
-                return;
-            string headers = $"Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {data.Length}\r\nCache-Control: no-cache";
-            args.Response = core.Environment.CreateWebResourceResponse(ToStream(data), 200, "OK", headers);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or ObjectDisposedException)
-        {
-            if (!_disposed)
-            {
-                try { args.Response = CreateTextResponse(core, 500, "Internal Server Error", "text/plain; charset=utf-8", "Read failed"); }
-                catch (Exception) { }
-            }
-        }
-        finally
-        {
+            _resourceSlots.Release();
             try { deferral.Complete(); } catch (Exception) { }
         }
     }

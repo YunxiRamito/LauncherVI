@@ -139,9 +139,7 @@ public sealed partial class MainWindow
 
     private void RefreshDanmakuBrushes()
     {
-        string? color = _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null;
-        if (!_highContrast && (LauncherPalette.TryParseColor(color, out var accent) ||
-            LauncherPalette.TryParseColor(_account?.DanmakuStyle?.DisplayAccent, out accent)))
+        if (!_highContrast && LauncherPalette.TryParseColor(_account?.DanmakuStyle?.DisplayAccent, out var accent))
         {
             _danmakuAccent.Color = accent;
             _danmakuLabel.Color = LauncherPalette.Contrast(accent, Microsoft.UI.Colors.White) >= 4.5

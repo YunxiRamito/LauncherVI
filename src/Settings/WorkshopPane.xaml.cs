@@ -402,7 +402,7 @@ public sealed partial class WorkshopPane : UserControl
         _openingQueued = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             _openingQueued = false;
-            if (_lifetime.IsCancellationRequested || Visibility != Visibility.Visible ||
+            if (_lifetime.IsCancellationRequested || !IsWorkshopPageActive ||
                 _kindFilter is "preset" or "save" || _loading) return;
             _ = _loadedOnce ? RefreshInventoryAsync() : RefreshCatalogAsync();
         });
@@ -412,7 +412,7 @@ public sealed partial class WorkshopPane : UserControl
     {
         try
         {
-            if (!await ReloadInventoryAsync() || Visibility != Visibility.Visible || _kindFilter is "preset" or "save") return;
+            if (!await ReloadInventoryAsync() || !IsWorkshopPageActive || _kindFilter is "preset" or "save") return;
             RenderList();
             ShowPendingResult();
         }
@@ -440,24 +440,31 @@ public sealed partial class WorkshopPane : UserControl
         bool unchanged = string.Equals(_kindFilter, next, StringComparison.OrdinalIgnoreCase)
             && string.IsNullOrEmpty(_searchQuery)
             && !_installedOnly
+            && !_batchSelectMode
             && _highlightedKey is null
             && ItemsHost.Children.Count > 0;
-        if (unchanged)
+        if (!unchanged)
         {
-            OnOpened();
-            return;
+            _batchSelectMode = false;
+            _kindFilter = next;
+            _highlightedKey = null;
+            _scrollToHighlighted = false;
+            _searchQuery = "";
+            SearchBox.Text = "";
+            _installedOnly = false;
+            InstalledOnlyCheckBox.IsChecked = false;
+            // The inventory refresh is queued. Retire old cards and their pending
+            // append callbacks before the new category becomes interactive.
+            ++_cardGeneration;
+            ClearRenderedItems();
+            if (next is not ("preset" or "save"))
+                StatusText.Text = T("workshopLoading", "正在加载创意工坊目录…");
+            UpdateKindFilterVisuals();
         }
-        _batchSelectMode = false;
-        _kindFilter = next;
-        _highlightedKey = null;
-        _scrollToHighlighted = false;
-        _searchQuery = "";
-        SearchBox.Text = "";
         WorkshopScrollViewer.ChangeView(null, 0, null, true);
-        _installedOnly = false;
-        InstalledOnlyCheckBox.IsChecked = false;
-        UpdateKindFilterVisuals();
         OnOpened();
+        if (next == "theme" && IsWorkshopPageActive)
+            FilterThemeButton.Focus(FocusState.Programmatic);
     }
 
     internal async Task FocusItemAsync(string kind, string id)
@@ -996,11 +1003,8 @@ public sealed partial class WorkshopPane : UserControl
         _dynamicButtons.Clear();
     }
 
-    private void RenderList()
+    private void ClearRenderedItems()
     {
-        StopSearchDelay();
-        int generation = ++_cardGeneration;
-        if (_lifetime.IsCancellationRequested || !IsWorkshopPageActive) return;
         NoMatches.Visibility = Visibility.Collapsed;
         ClearDynamicButtons();
         _presetLikeButtons.Clear();
@@ -1009,6 +1013,14 @@ public sealed partial class WorkshopPane : UserControl
         ItemsHost.Children.Clear();
         foreach (var row in _states.Values)
             row.ProgressBar = null;
+    }
+
+    private void RenderList()
+    {
+        StopSearchDelay();
+        int generation = ++_cardGeneration;
+        if (_lifetime.IsCancellationRequested || !IsWorkshopPageActive) return;
+        ClearRenderedItems();
 
         if (_kindFilter == "preset")
         {
@@ -1093,7 +1105,7 @@ public sealed partial class WorkshopPane : UserControl
         void AppendCards()
         {
             if (generation != _cardGeneration || _lifetime.IsCancellationRequested ||
-                Visibility != Visibility.Visible) return;
+                !IsWorkshopPageActive) return;
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             int first = index;
             while (index < filtered.Count)

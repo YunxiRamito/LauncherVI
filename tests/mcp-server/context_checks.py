@@ -127,7 +127,7 @@ def check_wallpaper_accent(exe, parent):
         path = root / "appearance.json"
         source = str(root / "fixture.png")
 
-        def check_label(expected_id, customizable, override=False):
+        def check_label(expected_id, customizable):
             # Read in a fresh process to exercise the persisted appearance file.
             result = call_tools(exe, root, [("get_all_settings", {})])[2]
             assert not result.get("isError"), result
@@ -136,7 +136,7 @@ def check_wallpaper_accent(exe, parent):
             assert appearance.get("launcherAccentId") == expected_id, appearance
             assert appearance["accentMode"] == ("custom" if expected_id else "wallpaper")
             assert appearance["canCustomizeLauncherAccent"] is customizable
-            assert appearance["useThemeColorOverride"] is override
+            assert "useThemeColorOverride" not in appearance
             assert body["uiLabels"]["launcherAccentId"] == zh["styleSky" if expected_id else "themeColorFollowWallpaper"]
 
         def update(fields, error=None):
@@ -165,13 +165,14 @@ def check_wallpaper_accent(exe, parent):
 
         path.write_text(json.dumps({"wallpaperMode": "custom", "wallpaperSource": source,
                                     "launcherAccentId": "repository", "useThemeColorOverride": True}), encoding="utf-8")
-        check_label(None, True, override=True)
+        check_label(None, True)
         update({"launcherAccentId": "sky"})
-        check_label("sky", True, override=True)
+        check_label("sky", True)
         for invalid in ("repository", "unknown-accent", False, 123, {}):
             update({"launcherAccentId": invalid}, "invalid_accent")
         update({"launcherAccentId": "sky", "accentMode": "wallpaper"}, "invalid_accent")
-        update({"useThemeColorOverride": False})
+        update({"useThemeColorOverride": False}, "unsupported_setting")
+        update({"theme": "Light", "useThemeColorOverride": True}, "unsupported_setting")
         check_label("sky", True)
         update({"launcherAccentId": None})
         check_label(None, True)

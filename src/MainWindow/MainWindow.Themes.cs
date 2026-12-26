@@ -205,6 +205,7 @@ public sealed partial class MainWindow
         if (_closed || _wallpaperImportPending)
             return;
         _wallpaperImportPending = true;
+        int generation = PreferencesPane.WallpaperImportGeneration;
         try
         {
             string? selectedPath = LauncherWallpaperStore.PickMediaFile(
@@ -218,7 +219,7 @@ public sealed partial class MainWindow
 
             PreferencesPane.SetWallpaperStatus(_text.Get("wallpaperImporting"));
             ImportedWallpaperResult imported = await Task.Run(() => LauncherWallpaperStore.ImportCustomFile(selectedPath));
-            if (_closed)
+            if (_closed || generation != PreferencesPane.WallpaperImportGeneration)
             {
                 LauncherWallpaperStore.RemoveImportedCopy(imported.StoredFileName);
                 return;
@@ -228,7 +229,7 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException
             or System.Runtime.InteropServices.COMException or System.ComponentModel.Win32Exception)
         {
-            if (!_closed)
+            if (!_closed && generation == PreferencesPane.WallpaperImportGeneration)
                 PreferencesPane.SetWallpaperStatus(string.Format(_text.Get("wallpaperImportFailedFormat"), error.Message), error: true);
         }
         finally
@@ -239,7 +240,7 @@ public sealed partial class MainWindow
 
     private async void ThemePreviewRequested(LauncherThemePreviewKind kind)
     {
-        if (_closed || _launchLoadingScreenOpen || _inlineLaunchLoading || _activeThemePack is null)
+        if (_closed || _launchLoadingScreenOpen || _inlineLaunchLoading || _activeThemePack is not { } pack)
             return;
         if (_highContrast)
         {
@@ -249,17 +250,17 @@ public sealed partial class MainWindow
 
         if (PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync())
             return;
-        if (MainInteractionBlocked || _inlineLaunchLoading || _activeThemePack is null)
+        if (_closed || MainInteractionBlocked || _inlineLaunchLoading || _launchInFlight || _activeThemePack?.Id != pack.Id)
             return;
 
         if (kind == LauncherThemePreviewKind.LauncherIntro)
         {
-            if (_activeThemePack.LauncherIntroFrames.Count == 0 && _activeThemePack.LauncherIntroVideo is null && !_activeThemePack.SupportsLayeredScenePlayback)
+            if (pack.LauncherIntroFrames.Count == 0 && pack.LauncherIntroVideo is null && !pack.SupportsLayeredScenePlayback)
                 return;
             SetMainInteractive(false);
             try
             {
-                await ThemePlayback.PlayLauncherIntroAsync(_activeThemePack, _text.Get, reduceMotion: false);
+                await ThemePlayback.PlayLauncherIntroAsync(pack, _text.Get, reduceMotion: false, isPreview: true);
             }
             finally
             {
@@ -376,8 +377,6 @@ public sealed partial class MainWindow
             await ReturnFromLaunchLoadingAsync();
     }
 
-    private async void ThemePackUninstallRequested(string id) => await UninstallThemePackAsync(id);
-
     /// <summary>在线主题包已下载并通过校验安装：重新读目录，让已安装列表与当前主题立刻生效。</summary>
     private void ThemePackStoreInstalled(object? sender, EventArgs args)
     {
@@ -408,33 +407,20 @@ public sealed partial class MainWindow
         RequestLauncherThemeRendererSync("主题包存储变更");
     }
 
-    private async Task UninstallThemePackAsync(string id)
+    private void ThemePackUninstallRequested(string id)
     {
-        var theme = LauncherDialogTheme.FromPalette(_palette,
-            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-        var dialog = LauncherDialog.Create(Root.XamlRoot, theme, _text.Get("themePackConfirmRemoveTitle"),
-            LauncherDialog.Text(_text.Get("themePackConfirmRemoveBody"), theme),
-            primaryButtonText: _text.Get("themePackRemove"),
-            closeButtonText: _text.Get("close"),
-            defaultButton: ContentDialogButton.Close);
-        if (await LauncherDialog.ShowSerializedAsync(dialog, "themes") != ContentDialogResult.Primary || _closed)
-            return;
-
-        var store = _themePackStore;
-        if (store is null)
+        if (_closed || _themePackStore is not { } store || !_installedThemePacks.Any(pack => pack.Id == id))
             return;
         try
         {
-            if (!store.Uninstall(id))
-                return;
-
+            bool removed = store.Uninstall(id);
             ApplyThemePackStoreChange();
-            PreferencesPane.SetThemePackStatus(_text.Get("themePackRemoved"));
+            PreferencesPane.SetThemePackStatus(_text.Get(removed ? "themePackRemoved" : "themePackRemoveFailed"), error: !removed);
         }
         catch (Exception error) when (IsThemeStoreError(error) || error is InvalidDataException)
         {
             if (!_closed)
-                PreferencesPane.SetThemePackStatus(_text.Get("themePackInstallFailed"), error: true);
+                PreferencesPane.SetThemePackStatus(_text.Get("themePackRemoveFailed"), error: true);
         }
     }
 
@@ -492,7 +478,7 @@ public sealed partial class MainWindow
             return;
         }
         PlayThemeSound("back");
-        if (_portUpdateRunning) _portUpdateAction?.Cancel();
+        if (_themePreviewCancellation is null && _portUpdateRunning) _portUpdateAction?.Cancel();
         _ = ReturnFromLaunchLoadingAsync();
     }
 

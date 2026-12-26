@@ -320,7 +320,8 @@ public sealed partial class LauncherThemePlayback : UserControl
         }
     }
 
-    internal async Task PlayLauncherIntroAsync(LauncherThemePack theme, Func<string, string> text, bool reduceMotion)
+    internal async Task PlayLauncherIntroAsync(LauncherThemePack theme, Func<string, string> text, bool reduceMotion,
+        bool isPreview = false)
     {
         bool useLayeredRenderer = theme.SupportsLayeredScenePlayback;
         if (reduceMotion || _highContrast ||
@@ -332,7 +333,7 @@ public sealed partial class LauncherThemePlayback : UserControl
             await existing.Closed.Task;
             return;
         }
-        if (BeginPlayback(theme, text, isIntro: true, reduceMotion: reduceMotion) is not { } run)
+        if (BeginPlayback(theme, text, isIntro: true, reduceMotion, isPreview) is not { } run)
             return;
         try
         {
@@ -371,7 +372,7 @@ public sealed partial class LauncherThemePlayback : UserControl
     internal async Task<bool> ShowGameLaunchAsync(LauncherThemePack? theme, Func<string, string> text,
         bool reduceMotion, int statusBarScalePercent, bool isPreview = false)
     {
-        if (BeginPlayback(theme, text, isIntro: false, reduceMotion) is not { } run)
+        if (BeginPlayback(theme, text, isIntro: false, reduceMotion, isPreview) is not { } run)
             return false;
 
         SetLoadingScale(statusBarScalePercent);
@@ -519,7 +520,8 @@ public sealed partial class LauncherThemePlayback : UserControl
         _windowRoot = null;
     }
 
-    private PlaybackRun? BeginPlayback(LauncherThemePack? theme, Func<string, string> text, bool isIntro, bool reduceMotion)
+    private PlaybackRun? BeginPlayback(LauncherThemePack? theme, Func<string, string> text, bool isIntro,
+        bool reduceMotion, bool isPreview)
     {
         if (_disposed || !EnsurePlaybackLayer())
             return null;
@@ -527,6 +529,14 @@ public sealed partial class LauncherThemePlayback : UserControl
         ResetPlayback();
         var run = new PlaybackRun(isIntro, reduceMotion);
         _run = run;
+        if (isPreview)
+        {
+            // The preview owns both the shell caption row and the page below it.
+            // Restore in ResetPlayback, even when a real launch replaces this run.
+            run.PreviewViewport = (Grid.GetRow(this), Grid.GetRowSpan(this));
+            Grid.SetRow(this, 0);
+            Grid.SetRowSpan(this, Math.Max(1, _windowRoot!.RowDefinitions.Count));
+        }
         _windowRoot!.PreviewKeyDown += Playback_PreviewKeyDown;
         _windowRoot.PreviewKeyUp += Playback_PreviewKeyUp;
         _text = text;
@@ -681,6 +691,11 @@ public sealed partial class LauncherThemePlayback : UserControl
         {
             try
             {
+                if (run?.PreviewViewport is { } viewport)
+                {
+                    Grid.SetRow(this, viewport.Row);
+                    Grid.SetRowSpan(this, viewport.Span);
+                }
                 if (run is { IsPresented: true })
                     PlaybackPresentationChanged?.Invoke(false);
             }
@@ -1006,7 +1021,7 @@ public sealed partial class LauncherThemePlayback : UserControl
             return;
         HideStatusPanel();
         // 播放层已在装载素材前打开，逐帧主题从本次播放的首图解码完成时起计时。
-        if (_frames.Length != 0)
+        if (_frames.Length > 1 || (_frames.Length == 1 && run.IsIntro))
             _renderClock.Start();
         if (!run.IsIntro)
             PublishLoadingStatus(run);
@@ -1264,12 +1279,16 @@ public sealed partial class LauncherThemePlayback : UserControl
     private bool TryStartFrames(PlaybackRun run, int intervalMilliseconds, string[] intro, string[] loop)
     {
         string[] frames = [.. intro, .. loop];
-        if (frames.Length < 2 || !frames.All(File.Exists))
+        bool stillPreview = run.PreviewViewport.HasValue && frames.Length == 1;
+        if ((!stillPreview && frames.Length < 2) || !frames.All(File.Exists))
             return false;
 
         _frames = frames;
         _loopStartIndex = intro.Length;
         _frameDurationMilliseconds = Math.Clamp(intervalMilliseconds > 0 ? intervalMilliseconds : DefaultFrameDurationMilliseconds, 16, 10_000);
+        // The intro clock starts on ImageOpened. Loading stills stay up until the preview closes.
+        if (stillPreview && run.IsIntro)
+            _frameDurationMilliseconds = Math.Max(_frameDurationMilliseconds, 3_000);
         // Bind readiness to this run's bitmap, not to events on the shared Image control.
         var first = new BitmapImage();
         first.ImageOpened += (_, _) => MarkFirstFrame(run);
@@ -1502,6 +1521,9 @@ public sealed partial class LauncherThemePlayback : UserControl
             if (args.Key is VirtualKey.Space or VirtualKey.Tab or VirtualKey.Enter or VirtualKey.Escape or VirtualKey.Back
                 or VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down)
                 args.Handled = true;
+            if (run.PreviewViewport.HasValue && args.Key is (VirtualKey.Escape or VirtualKey.Back)
+                && !args.KeyStatus.WasKeyDown)
+                RequestReturn();
             if (args.Key == VirtualKey.Space && !args.KeyStatus.WasKeyDown && IsActive(run))
                 run.SkipArmed = true;
             return;
@@ -1552,6 +1574,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         }
 
         internal bool IsIntro { get; }
+        internal (int Row, int Span)? PreviewViewport { get; set; }
         internal bool FailureReported { get; set; }
         internal bool MediaFailed { get; set; }
         internal string Mode => IsIntro ? "launcher" : "game";
