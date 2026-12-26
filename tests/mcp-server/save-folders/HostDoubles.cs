@@ -73,6 +73,7 @@ namespace LauncherVI.Engine
     internal sealed class SaveSettings
     {
         public string Dir { get; set; } = "";
+        public int Profile { get; set; }
         public string BackupDir { get; set; } = "";
         public int KeepBackups { get; set; } = 10;
         public bool AutoBackup { get; set; }
