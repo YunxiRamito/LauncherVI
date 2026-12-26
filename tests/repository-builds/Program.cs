@@ -3418,9 +3418,9 @@ try
           && PortIniDocument.Load(sidecarPath).Get("Settings", "Multiplier") == "4",
         "launch mode writes sidecar RTX40MFG-UI.ini atomically and syncs dark theme");
 
-    // 4. 真实内嵌 launch-profiles.json.gz：7 份自动匹配配置档和 1 份版本专用配置档。
+    // 4. 真实内嵌 launch-profiles.json.gz：8 份自动匹配配置档和 2 份版本专用配置档。
     var builtIn = LauncherPortProfiles.BuiltInProfiles;
-    Check(builtIn.Count == 9, $"embedded launch-profiles.json loads all 9 audited profiles (got {builtIn.Count})");
+    Check(builtIn.Count == 10, $"embedded launch-profiles.json loads all 10 audited profiles (got {builtIn.Count})");
     Check(LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka") is { Id: "vodka" }
           && LauncherPortProfiles.ResolveForRepo("Decbuan/Larp-D") is { Id: "larp-d" }
           && LauncherPortProfiles.ResolveForRepo("ReTerryDavis/ReVIctory") is { Id: "revictory" }
@@ -3428,8 +3428,9 @@ try
           && LauncherPortProfiles.ResolveForRepo("Zelbrad/VIda") is { Id: "vida" }
           && LauncherPortProfiles.ResolveForRepo("gamingwithhomie/larp") is { Id: "larp-upstream" }
           && LauncherPortProfiles.ResolveForRepo("larpcity/larp") is { Id: "larp-upstream" }
-          && LauncherPortProfiles.ResolveForRepo("ByBogdy/victory-bogdy") is { Id: "victory-bogdy" },
-        "all 7 dedicated profiles match their exact repos");
+          && LauncherPortProfiles.ResolveForRepo("ByBogdy/victory-bogdy") is { Id: "victory-bogdy" }
+          && LauncherPortProfiles.ResolveForRepo("VGLALALA/vodka-rdna") is { Id: "vodka-rdna" },
+        "all 8 dedicated profiles match their exact repos");
 
     string[] untouchedRepos =
     [
@@ -3587,7 +3588,7 @@ try
           && !vodkaInt8Plan.Env.ContainsKey("LARP_MFG_UNLOCKER"),
         "VODKA DLSS INT8 emits LARP_DLSS_INT8 + DIR and suppresses LARP_MFG_UNLOCKER to avoid crash");
 
-    // 0.8.x 只通过版本级 launchProfile 启用，旧版及 RDNA 不自动继承。
+    // 0.8.x 只通过版本级 launchProfile 启用，旧版 VODKA 不自动继承；RDNA 使用独立配置档。
     var vodka08Repo = RepositoryCatalog.Parse("""
     {"repos":[{"repo":"skuza-oss/vodka","versions":[
       {"name":"0.8.1.1","launchProfile":"vodka-08","builds":[
@@ -3595,11 +3596,43 @@ try
     ]}]}
     """).Find("skuza-oss/vodka")!;
     var vodka08 = LauncherPortProfiles.ResolveForRepo(vodka08Repo.Repo, vodka08Repo.Versions[0], vodka08Repo)!;
+    var vodkaRdna = LauncherPortProfiles.ResolveForRepo("VGLALALA/vodka-rdna")!;
     Check(vodka08.Id == "vodka-08"
-          && LauncherPortProfiles.ResolveForRepo("VGLALALA/vodka-rdna") is null
+          && vodkaRdna.Id == "vodka-rdna"
           && vodkaProfile.FindOption("dlssInt8Fg") is null
           && vodkaPlan.Env.GetValueOrDefault("LARP_SUBRENDER_WORKERS") == "8",
-        "VODKA 0.8 profile is selected explicitly and leaves legacy and RDNA presets unchanged");
+        "VODKA 0.8 profile is selected explicitly while Vodka-RDNA resolves to its dedicated AMD profile");
+    Check(vodkaRdna.FindOption("resolution") is { Target: "env", TargetKey: "LARP_RESOLUTION" } rdnaRes
+          && rdnaRes.Choices.Count == 15
+          && rdnaRes.Choices.Any(c => c.Value == "3440x1440")
+          && vodkaRdna.FindOption("fsr_version") is { Target: "ini", Section: "picture", TargetKey: "fsr_version" } rdnaFsr
+          && vodkaRdna.FindOption("anti_lag") is { Target: "ini", Section: "picture", TargetKey: "anti_lag" } rdnaAntiLag
+          && vodkaRdna.FindOption("upscaler")!.Choices.All(c => c.Value != "dlss")
+          && vodkaRdna.FindOption("frame_generator")!.Choices.All(c => c.Value != "dlss")
+          && vodkaRdna.FindOption("dlssPreset") is null
+          && vodkaRdna.FindOption("useMfgUnlocker") is null
+          && vodkaRdna.Storage.Sidecars.Count == 0
+          && vodkaRdna.SidecarRule is null
+          && GameSettingPins.EnvKey(vodkaRdna, rdnaFsr) == "LARP_FSR_VERSION"
+          && GameSettingPins.EnvKey(vodkaRdna, rdnaAntiLag) == "LARP_ANTI_LAG",
+        "Vodka-RDNA profile exposes 14 resolutions + AMD options, strips NVIDIA-only controls, and supports pin env mapping");
+    var rdnaPlan = LauncherPortProfiles.ApplyToLaunchPlan(
+        vodkaRdna,
+        new LaunchPlan { Args = ["run", "vodka.exe"], Env = { ["LARP_GAME_DIR"] = vodkaData, ["LARP_FSR_PATH"] = vodkaInstall } },
+        new Dictionary<string, string>
+        {
+            ["console"] = "series-x", ["resolution"] = "2560x1440", ["ultrawide"] = "true",
+            ["noLetterbox"] = "true", ["pipelineWorkers"] = "6",
+        },
+        vodkaInstall, vodkaData, @"D:\Games\GTA6", applySidecars: false);
+    Check(rdnaPlan.Env.GetValueOrDefault("LARP_RESOLUTION") == "2560x1440"
+          && rdnaPlan.Env.GetValueOrDefault("LARP_ULTRAWIDE") == "1"
+          && rdnaPlan.Env.GetValueOrDefault("LARP_NO_LETTERBOX") == "1"
+          && rdnaPlan.Env.GetValueOrDefault("LARP_PIPELINE_WORKERS") == "6"
+          && rdnaPlan.Env.GetValueOrDefault("LARP_SKIP_INTRO") == "1"
+          && rdnaPlan.Env.GetValueOrDefault("LARP_FSR_PATH") == vodkaInstall
+          && !rdnaPlan.Env.ContainsKey("LARP_MFG_UNLOCKER"),
+        "Vodka-RDNA launch plan emits LARP_RESOLUTION/ultrawide/letterbox/workers without NVIDIA overrides");
     var picture08 = vodka08.AllOptions().Where(o => o.Target == "ini" && o.Section == "picture").ToArray();
     Check(picture08.Length == 41 && picture08.Select(o => o.TargetKey).Distinct().Count() == 41
           && new[] { "panel_position", "panel_scale", "menu_scale", "overlay_opacity", "perf_alerts" }
@@ -3912,8 +3945,8 @@ try
     try
     {
         LauncherPortProfiles.ResetCatalogStateForTesting(cloudCacheDir);
-        Check(LauncherPortProfiles.BuiltInProfiles.Count == 9,
-            "initial state loads 9 embedded profiles when cloud cache absent");
+        Check(LauncherPortProfiles.BuiltInProfiles.Count == 10,
+            "initial state loads 10 embedded profiles when cloud cache absent");
 
         int cloudUpdatedEvents = 0;
         EventHandler onCloudUpdated = (_, _) => cloudUpdatedEvents++;
@@ -4022,7 +4055,7 @@ try
             string metaPath = Path.Combine(cloudCacheDir, "launch-profiles-cache.meta.json");
             File.WriteAllText(metaPath, """{"etag":"\"old\"","contentHash":"abc","bundledHash":"OUTDATED_BUNDLED_HASH"}""", new UTF8Encoding(false));
             LauncherPortProfiles.ResetCatalogStateForTesting(cloudCacheDir);
-            Check(LauncherPortProfiles.BuiltInProfiles.Count == 9
+            Check(LauncherPortProfiles.BuiltInProfiles.Count == 10
                   && LauncherPortProfiles.ResolveForRepo("cloud/demo-port") is null
                   && LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka") is { Id: "vodka" },
                 "stale cloud cache from older bundledHash never shadows newer embedded launch-profiles.json");
