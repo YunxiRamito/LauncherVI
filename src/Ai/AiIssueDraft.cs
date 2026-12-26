@@ -6,6 +6,9 @@ namespace LauncherVI.Ai;
 // arbitrary first sentence or mix the fields of separate reports.
 internal sealed class AiIssueDraft
 {
+    // Prefix the local version so the final IPv4 scrub can stay strict for user text.
+    internal static string VersionHeader(string displayVersion) => $"Launcher VI v{displayVersion}";
+
     internal string Title { get; set; }
     internal string Body { get; set; }
     internal string Preview { get; }
