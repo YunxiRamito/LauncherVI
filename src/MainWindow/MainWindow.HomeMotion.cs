@@ -155,6 +155,7 @@ public sealed partial class MainWindow
         OnMaximizeAllowedChanged(IsMaximizeAllowed);
         TitleBarContent.Opacity = TitleBarRight.Opacity = show ? 1 : 0;
         TransitionHomeWidgets(show);
+        Move(TitleBarScrim, -48);
         Move(TitleBarContainer, -48);
         Move(DashboardCardsHost, -Math.Max(64, DashboardCardsHost.ActualHeight + 24));
         Move(BottomDock, Math.Max(112, BottomDock.ActualHeight + 24));

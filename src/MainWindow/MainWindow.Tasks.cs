@@ -30,6 +30,10 @@ public sealed partial class MainWindow
         ControlPanel.ColumnDefinitions[0].Width = new GridLength(dock ? 100 : gear ? 60 : 0);
         ControlPanel.MaxWidth = dock ? 486 : 384;
         ControlPanel.Width = _compactLayout ? double.NaN : ControlPanel.MaxWidth;
+        Grid.SetColumn(LaunchProgressCard, gear ? 1 : 0);
+        Grid.SetColumnSpan(LaunchProgressCard, gear ? 2 : 3);
+        Grid.SetColumn(ContinueSaveCard, gear ? 1 : 0);
+        Grid.SetColumnSpan(ContinueSaveCard, gear ? 2 : 3);
         Grid.SetColumn(RepositoryPicker, gear ? 1 : 0);
         Grid.SetColumnSpan(RepositoryPicker, gear ? 2 : 3);
         Grid.SetColumn(LaunchActionHost, gear ? 1 : 0);

@@ -67,6 +67,7 @@ public sealed partial class MainWindow
         if (_themeStoreUnavailable)
             PreferencesPane.SetThemePackStatus(_text.Get("themePackInvalidInstalled"), error: true);
         PreferencesPane.ThemePackInstallRequested += ThemePackInstallRequested;
+        PreferencesPane.WallpaperImportRequested += WallpaperImportRequested;
         PreferencesPane.ThemePreviewRequested += ThemePreviewRequested;
         PreferencesPane.ThemePackUninstallRequested += ThemePackUninstallRequested;
         PreferencesPane.ThemePackStoreInstalled += ThemePackStoreInstalled;
@@ -199,6 +200,35 @@ public sealed partial class MainWindow
             _themeImportPending = false;
         }
     }
+
+    private async void WallpaperImportRequested(object? sender, EventArgs args)
+    {
+        if (_closed)
+            return;
+        try
+        {
+            string? selectedPath = LauncherWallpaperStore.PickMediaFile(
+                Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id),
+                _text.Get("wallpaperImport"),
+                _text.Get("wallpaperFilterMediaFiles"),
+                _text.Get("wallpaperFilterVideoFiles"),
+                _text.Get("wallpaperFilterImageFiles"));
+            if (selectedPath is null || _closed)
+                return;
+
+            PreferencesPane.SetWallpaperStatus(_text.Get("wallpaperImporting"));
+            ImportedWallpaperResult imported = await Task.Run(() => LauncherWallpaperStore.ImportCustomFile(selectedPath));
+            if (_closed)
+                return;
+            PreferencesPane.ApplyImportedWallpaper(imported);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException
+            or System.Runtime.InteropServices.COMException or System.ComponentModel.Win32Exception)
+        {
+            if (!_closed)
+                PreferencesPane.SetWallpaperStatus(string.Format(_text.Get("wallpaperImportFailedFormat"), error.Message), error: true);
+        }
+    }
     private async void ThemePreviewRequested(LauncherThemePreviewKind kind)
     {
         if (_closed || _launchLoadingScreenOpen || _inlineLaunchLoading || _activeThemePack is null)
@@ -301,6 +331,7 @@ public sealed partial class MainWindow
             // 取消 / 失败 / 正常结束都按真实状态重算文案，避免停在「启动游戏」。
             UpdateLaunchAvailability();
         }
+        RefreshContinueSaveCard();
         UpdateForceStopButton();
     }
 
