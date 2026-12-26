@@ -138,6 +138,11 @@ Check(Error(await McpSaveTools.ChangeDirectoryAsync(Change(source), session, def
 choice = () => true;
 Check(!(await McpSaveTools.ChangeDirectoryAsync(Change(source), session, default)).IsError &&
     McpSaveTools.ReadSettings().Saves.Dir == source && preview is { IsDirectoryChange: true }, "confirmed settings");
+var grouped = McpSaveTools.ReadSettings();
+grouped.Saves.Profile = 1;
+McpToolHelpers.SaveSettingsWithBackup(grouped);
+Check(Error(await McpSaveTools.ChangeDirectoryAsync(Change(target), session, default)) == "invalid_saves_directory" &&
+      McpSaveTools.ReadSettings().Saves.Dir == source, "a portable profile cannot change the original save path");
 string custom = Path.Combine(root, "absent", "saves");
 Configure(custom);
 Check(Error(await Run(Import(first))) == "unsafe_directory" && !Directory.Exists(custom), "no implicit custom destination");

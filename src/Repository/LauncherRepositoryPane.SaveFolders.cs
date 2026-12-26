@@ -81,7 +81,7 @@ public sealed partial class LauncherRepositoryPane
 
     private async Task RunSaveFolderAsync(bool import, string? path = null, bool fromArchive = false)
     {
-        if (_savesBusy || XamlRoot is null)
+        if (_savesBusy || XamlRoot is null || (!import && LauncherRuntime.Settings.Saves.Profile != 0))
             return;
         string? work = null;
         _savesBusy = true;
@@ -89,10 +89,11 @@ public sealed partial class LauncherRepositoryPane
         {
             var settings = LauncherRuntime.Settings;
             string repo = settings.Ui.SelectedRepo;
+            int profile = settings.Saves.Profile;
             string previous = settings.Saves.Dir;
             string target = SavesDirNow();
             bool StillCurrent() => IsLoaded && _showSaves && ReferenceEquals(settings, LauncherRuntime.Settings)
-                && repo == settings.Ui.SelectedRepo && previous == settings.Saves.Dir
+                && repo == settings.Ui.SelectedRepo && previous == settings.Saves.Dir && profile == settings.Saves.Profile
                 && string.Equals(target, SavesDirNow(), StringComparison.OrdinalIgnoreCase);
             bool Busy() => PortInUse?.Invoke() == true || McpToolHelpers.DetectRunningGameProcesses(settings).Running;
 

@@ -294,6 +294,8 @@ internal static class McpSaveTools
             return Task.FromResult(McpToolResult.Fail("invalid_saves_directory", "Pass directories.savesDir alone."));
         return WithApprovalAsync(session, ct, async (settings, approve) =>
         {
+            if (settings.Saves.Profile != 0)
+                return McpToolResult.Fail("invalid_saves_directory", "Select the original save profile before changing its directory.");
             string approvedRoot = ActiveRoot(settings);
             if (approvedRoot.Length > 0) McpLocalPath.Parse(approvedRoot.Replace('/', '\\').TrimEnd('\\'));
             var target = raw.Length == 0 ? null : Local(raw, McpLauncherFilePolicy.Load());
@@ -326,7 +328,7 @@ internal static class McpSaveTools
 
     private static bool SameTarget(LauncherSettings before, LauncherSettings after, string approvedRoot) =>
         before.Ui.SelectedRepo == after.Ui.SelectedRepo && before.Ui.SelectedVersion == after.Ui.SelectedVersion &&
-        before.Saves.Dir == after.Saves.Dir && before.Saves.BackupDir == after.Saves.BackupDir &&
+        before.Saves.Profile == after.Saves.Profile && before.Saves.Dir == after.Saves.Dir && before.Saves.BackupDir == after.Saves.BackupDir &&
         before.Saves.KeepBackups == after.Saves.KeepBackups && Paths.Equals(approvedRoot, ActiveRoot(after));
 
     private static McpToolResult? Guard(LauncherSettings settings, CancellationToken ct)

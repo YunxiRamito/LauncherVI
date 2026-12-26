@@ -955,7 +955,8 @@ public sealed partial class LauncherRepositoryPane : UserControl
         var settings = LauncherRuntime.Settings;
         // Navigation (including AI page requests) and automatic refreshes must stay read-only.
         // Only an explicit local refresh may recover a displaced slot before discovery.
-        if (recover && settings.Saves.Dir.Length > 0)
+        bool customRoot = settings.Saves.Profile == 0 && settings.Saves.Dir.Length > 0;
+        if (recover && customRoot)
             LauncherSaves.EnsureReplacementsRecovered(settings.Saves.Dir);
         RefreshProfiles(settings.Saves.Profile);
         var roots = new List<SaveRoot> { new() { SavesDir = SavesDirNow(), Label = ProfileLabel(settings.Saves.Profile) } };
@@ -971,7 +972,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
         // 优先展示当前仓库实际生效的 saves 目录；未手动锁定存档目录时，再补充其它根中不同槽位或不同进度的存档
         // （按 SlotId + Title + Size 去重，既避免导入/同步后出现两份完全相同的副本，也能及时看到游戏内新建或跨仓库的存档）。
-        var activeSlots = activeRoot is not null ? LauncherSaves.ListSlots(activeRoot.SavesDir, recover: recover && settings.Saves.Dir.Length == 0) : [];
+        var activeSlots = activeRoot is not null ? LauncherSaves.ListSlots(activeRoot.SavesDir, recover: recover && !customRoot) : [];
         var seenSignatures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (activeRoot is not null)
         {
@@ -1018,7 +1019,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         SavesEmptyBody.Text = Get("savesEmptyBody");
         _saveFolderHint?.Cancel();
         SavesRepairButton.Visibility = Visibility.Collapsed;
-        if (slots.Count == 0 && settings.Saves.Dir.Length > 0)
+        if (slots.Count == 0 && customRoot)
             _ = CheckConfiguredFolderAsync(currentSavesDir);
 
         SaveSlotCardView? matchPrevious = null;
