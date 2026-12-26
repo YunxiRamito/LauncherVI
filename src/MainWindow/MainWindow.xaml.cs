@@ -229,6 +229,7 @@ public sealed partial class MainWindow : Window
             RefreshMainInteractive();
             ApplySettingsRail();
             RefreshRepositoryList();
+            RefreshContinueSaveCard();
             ScheduleAutoPruneShaders("settings");
             ScheduleAutoCleanCrashDumps("settings");
         };
@@ -393,6 +394,7 @@ public sealed partial class MainWindow : Window
             return;
 
         _themePlaybackHidesCaption = hideCaption;
+        UpdateWallpaperPlaybackState();
         int restoreVersion = ++_themePlaybackRestoreVersion;
         bool startup = _startupHomePending;
         if (hideCaption && !startup)
@@ -449,6 +451,7 @@ public sealed partial class MainWindow : Window
         {
             TitleBarContainer.Visibility = !_themePlaybackHidesCaption && CaptionEntrance.Visibility == Visibility.Visible
                 ? Visibility.Visible : Visibility.Collapsed;
+            TitleBarScrim.Visibility = !_highContrast ? TitleBarContainer.Visibility : Visibility.Collapsed;
             if (_customTitleBarRegistered)
             {
                 SetTitleBar(null);
@@ -465,6 +468,7 @@ public sealed partial class MainWindow : Window
         {
             if (!presenter.HasTitleBar) presenter.SetBorderAndTitleBar(true, true);
             TitleBarContainer.Visibility = Visibility.Collapsed;
+            TitleBarScrim.Visibility = Visibility.Collapsed;
             return;
         }
 
@@ -474,6 +478,7 @@ public sealed partial class MainWindow : Window
             presenter.SetBorderAndTitleBar(true, true);
 
         TitleBarContainer.Visibility = Visibility.Visible;
+        TitleBarScrim.Visibility = !_highContrast ? Visibility.Visible : Visibility.Collapsed;
         if (!ExtendsContentIntoTitleBar)
             ExtendsContentIntoTitleBar = true;
         if (!_customTitleBarRegistered)
@@ -957,11 +962,13 @@ public sealed partial class MainWindow : Window
         // 标题栏的「运行日志 / 更新」两个按钮同样是 Tab 目标，之前漏登记了。
         _spatialControls.AddRange(new Control[]
         {
-            GreetingAvatarButton, RepositoryPicker.FocusTargetButton, AiAssistantButton, SettingsButton, LaunchButton, ForceStopButton,
+            GreetingAvatarButton, ContinueSaveButton, ContinueSaveMenuButton, RepositoryPicker.FocusTargetButton, AiAssistantButton, SettingsButton, LaunchButton, ForceStopButton,
             ParamsButton, AiTitleButton, ConsoleButton
         });
         _spatialControls.AddRange(_titleUpdates.Buttons);
         _mainFocusFrost.Attach(GreetingAvatarButton);
+        _mainFocusFrost.Attach(ContinueSaveButton);
+        _mainFocusFrost.Attach(ContinueSaveMenuButton);
         _mainFocusFrost.Attach(RepositoryPicker.FocusTargetButton);
         _mainFocusFrost.Attach(AiAssistantButton);
         _mainFocusFrost.Attach(SettingsButton);

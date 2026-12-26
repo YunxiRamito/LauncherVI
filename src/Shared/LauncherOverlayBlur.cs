@@ -15,9 +15,11 @@ namespace LauncherVI;
 /// not the effect strength, so text never passes through a nearly sharp blur.
 /// </summary>
 internal sealed class LauncherOverlayBlur(
-    FrameworkElement host, UIElement tint, string diagnosticName, FrameworkElement? leftOccluder = null)
+    FrameworkElement host, UIElement tint, string diagnosticName, FrameworkElement? leftOccluder = null,
+    float blurAmount = 42f, bool preserveBaseAlpha = false)
 {
-    private const float BlurAmount = 42f;
+    private readonly float _blurAmount = blurAmount;
+    private readonly bool _preserveBaseAlpha = preserveBaseAlpha;
     private CompositionEffectBrush? _brush;
     private CompositionColorBrush? _base;
     private CompositionBackdropBrush? _backdrop;
@@ -56,7 +58,7 @@ internal sealed class LauncherOverlayBlur(
             return;
         try
         {
-            _base.Color = color;
+            _base.Color = _preserveBaseAlpha ? color : Color.FromArgb(255, color.R, color.G, color.B);
         }
         catch (Exception error) when (error is ObjectDisposedException or COMException or InvalidOperationException)
         {
@@ -70,19 +72,20 @@ internal sealed class LauncherOverlayBlur(
         var compositor = ElementCompositionPreview.GetElementVisual(host).Compositor;
         using var blur = new GaussianBlurEffect
         {
-            BlurAmount = BlurAmount,
+            BlurAmount = _blurAmount,
             BorderMode = EffectBorderMode.Hard,
             Source = new CompositionEffectSourceParameter("Backdrop"),
         };
-        // Mica may leave transparent pixels. Fill them before compositing over
-        // the live view so the original sharp text cannot show through twice.
+        // Fill transparent backdrop pixels with baseColor. Overlays that opt into
+        // preserveBaseAlpha use a translucent base so underlying WebView2 wallpapers
+        // and system Mica remain visible through the frosted glass.
         using var result = new CompositeEffect
         {
             Sources = { new CompositionEffectSourceParameter("Base"), blur },
         };
         using var factory = compositor.CreateEffectFactory(result);
         _brush = factory.CreateBrush();
-        _base = compositor.CreateColorBrush(baseColor);
+        _base = compositor.CreateColorBrush(_preserveBaseAlpha ? baseColor : Color.FromArgb(255, baseColor.R, baseColor.G, baseColor.B));
         _backdrop = compositor.CreateBackdropBrush();
         _brush.SetSourceParameter("Base", _base);
         _brush.SetSourceParameter("Backdrop", _backdrop);

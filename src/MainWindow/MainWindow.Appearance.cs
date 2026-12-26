@@ -34,6 +34,9 @@ public sealed partial class MainWindow
     private SystemBackdropConfiguration? _backdropConfiguration;
     private AppearanceMaterial _appliedMaterial;
     private AppearanceMotionEffects? _appliedMotionEffects;
+    private string? _wallpaperAccentHex;
+    private string _wallpaperColorKey = string.Empty;
+    private int _wallpaperColorVersion;
     private bool _windowActive;
     private bool _highContrast;
 
@@ -51,13 +54,21 @@ public sealed partial class MainWindow
             Mcp.McpToolHelpers.DetectRunningGameProcesses(LauncherRuntime.Settings).Running);
         PreferencesPane.BindPortInUse(() => _closed || LauncherProcess.IsRunningNoPump(_gameProcess));
         PreferencesPane.AppearanceChanged += AppearanceChanged;
+        WallpaperLayer.WallpaperColorExtracted += OnWallpaperColorExtracted;
+        GameSettingsSession.Changed += OnGameSessionChangedForWallpaper;
         _systemColors.ColorValuesChanged += SystemColorsChanged;
         ContentViewport.SizeChanged += AdaptiveViewportChanged;
         // 圆角同步要补几次：构造期那一遍跑在首次布局之前，XAML 里的字面角这时候有的还没进
         // 可视树；Root.Loaded 补一次，各覆盖层（设置页 / 画面参数 / 运行日志 / 仓库面板）
         // 每次展开再补一次 —— UserControl 的模板要到那时才实例化，否则 Win10 档会留着圆角。
         Root.Loaded += (_, _) => SyncCornerRadii(Root);
-        PreferencesPane.Opened += (_, _) => SyncCornerRadiiAfterLayout(PreferencesPane);
+        PreferencesPane.Opened += (_, _) =>
+        {
+            SyncCornerRadiiAfterLayout(PreferencesPane);
+            UpdateWallpaperFrostState(opening: true);
+        };
+        PreferencesPane.Closing += (_, _) => UpdateWallpaperFrostState(opening: false);
+        PreferencesPane.Dismissed += (_, _) => UpdateWallpaperFrostState(opening: false);
         PreferencesPane.Loaded += (_, _) => SyncCornerRadiiAfterLayout(PreferencesPane);
         ParamsFlyout.Loaded += (_, _) => SyncCornerRadiiAfterLayout(ParamsFlyout);
         ConsolePane.Loaded += (_, _) => SyncCornerRadiiAfterLayout(ConsolePane);
@@ -78,6 +89,9 @@ public sealed partial class MainWindow
         if (_appearanceSubclass is not null)
             RemoveWindowSubclass(_appearanceHwnd, _appearanceSubclass, 1);
         PreferencesPane.AppearanceChanged -= AppearanceChanged;
+        WallpaperLayer.WallpaperColorExtracted -= OnWallpaperColorExtracted;
+        GameSettingsSession.Changed -= OnGameSessionChangedForWallpaper;
+        WallpaperLayer.DisposeWallpaper();
         ReleaseBackdrop();
     }
 
@@ -146,7 +160,8 @@ public sealed partial class MainWindow
         _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
         var accountStyle = _account?.DanmakuStyle;
         string? themeAccent = _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null;
-        _palette = LauncherPalette.Create(_systemColors, dark, _highContrast, accountStyle, themeAccent, _appearance.LauncherAccentId);
+        _palette = LauncherPalette.Create(_systemColors, dark, _highContrast, accountStyle, themeAccent,
+            _appearance.LauncherAccentId, _appearance.AccentMode, _wallpaperAccentHex);
         ApplySystemAccentResources();
         ThemePlayback.SetPalette(_palette, _highContrast, themeAccent);
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
@@ -219,7 +234,7 @@ public sealed partial class MainWindow
                 ? VerticalGradient(_palette.Accent, LauncherPalette.Mix(_palette.Accent, Colors.Black, 0.16))
                 : VerticalGradient(LauncherPalette.Mix(_palette.Accent, Colors.White, 0.14), _palette.Accent);
         Root.Background = new SolidColorBrush(translucent ? Colors.Transparent : _palette.Background);
-        TitleBar.Background = new SolidColorBrush(translucent ? LauncherPalette.WithAlpha(_palette.Title, _palette.IsDark ? (byte)112 : (byte)138) : _palette.Title);
+        ApplyTitleBarGradient();
         SetCaptionColors();
         ApplyStageAppearance();
         if (_appearance.ScaleMode == AppearanceScaleMode.Adaptive)
@@ -328,6 +343,48 @@ public sealed partial class MainWindow
     private void ApplySystemAccentResources()
     {
         Application.Current.Resources["SystemAccentColor"] = _palette.Accent;
+    }
+
+    private void ApplyTitleBarGradient()
+    {
+        if (_highContrast)
+        {
+            TitleBarContainer.BorderThickness = new Thickness(0, 0, 0, 1);
+            TitleBar.Background = new SolidColorBrush(_palette.Title);
+            TitleBarScrim.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        TitleBarContainer.BorderThickness = new Thickness(0);
+        // Keep a non-null Transparent brush on TitleBar so SetTitleBar hit-testing stays active
+        // while the full-bleed wallpaper and vertical scrim gradient flow seamlessly behind it.
+        TitleBar.Background = new SolidColorBrush(Colors.Transparent);
+        Color scrimBase = _palette.IsDark
+            ? LauncherPalette.Mix(_palette.Title, Colors.Black, 0.42)
+            : LauncherPalette.Mix(_palette.Title, Colors.White, 0.24);
+        var gradient = new LinearGradientBrush
+        {
+            StartPoint = new Windows.Foundation.Point(0, 0),
+            EndPoint = new Windows.Foundation.Point(0, 1),
+        };
+        if (_palette.IsDark)
+        {
+            gradient.GradientStops.Add(new GradientStop { Offset = 0.00, Color = LauncherPalette.WithAlpha(scrimBase, 216) });
+            gradient.GradientStops.Add(new GradientStop { Offset = 0.36, Color = LauncherPalette.WithAlpha(scrimBase, 168) });
+            gradient.GradientStops.Add(new GradientStop { Offset = 0.56, Color = LauncherPalette.WithAlpha(scrimBase, 104) });
+            gradient.GradientStops.Add(new GradientStop { Offset = 0.78, Color = LauncherPalette.WithAlpha(scrimBase, 36) });
+            gradient.GradientStops.Add(new GradientStop { Offset = 1.00, Color = LauncherPalette.WithAlpha(scrimBase, 0) });
+        }
+        else
+        {
+            gradient.GradientStops.Add(new GradientStop { Offset = 0.00, Color = LauncherPalette.WithAlpha(scrimBase, 224) });
+            gradient.GradientStops.Add(new GradientStop { Offset = 0.36, Color = LauncherPalette.WithAlpha(scrimBase, 178) });
+            gradient.GradientStops.Add(new GradientStop { Offset = 0.56, Color = LauncherPalette.WithAlpha(scrimBase, 112) });
+            gradient.GradientStops.Add(new GradientStop { Offset = 0.78, Color = LauncherPalette.WithAlpha(scrimBase, 38) });
+            gradient.GradientStops.Add(new GradientStop { Offset = 1.00, Color = LauncherPalette.WithAlpha(scrimBase, 0) });
+        }
+        TitleBarScrim.Background = gradient;
+        TitleBarScrim.Visibility = TitleBarContainer.Visibility;
     }
 
     private void SetCaptionColors()
@@ -530,18 +587,26 @@ public sealed partial class MainWindow
             baseColor = LauncherPalette.Mix(_palette.Background, color, _palette.IsDark ? 0.22 : 0.4);
         }
 
-        Stage.Background = !hasColor ? null : new SolidColorBrush(_backdropController is null ? baseColor
+        var activeWallpaper = !_highContrast ? LauncherWallpaperStore.ResolveActive(_appearance) : null;
+        bool hasUserWallpaper = activeWallpaper is not null;
+        WallpaperLayer.ApplyWallpaper(activeWallpaper, _palette.IsDark, _highContrast, _reduceMotion);
+        PreferencesPane.SetHasWebWallpaper(WallpaperLayer.HasWebWallpaper);
+        UpdateWallpaperPlaybackState();
+        UpdateWallpaperFrostState();
+        SyncWallpaperAccentExtraction(activeWallpaper);
+
+        Stage.Background = hasUserWallpaper || !hasColor ? null : new SolidColorBrush(_backdropController is null ? baseColor
             : LauncherPalette.WithAlpha(baseColor, 145));
-        // Operator-supplied media and OS contrast settings take precedence over the default artwork.
-        bool showImage = !_highContrast && BackdropImage.Source is not null;
+        // User-selected dynamic wallpaper takes precedence over operator backdrop and default artwork.
+        bool showImage = !hasUserWallpaper && !_highContrast && BackdropImage.Source is not null;
         BackdropLayer.Visibility = showImage ? Visibility.Visible : Visibility.Collapsed;
         // 极速档的材质生效值是纯色，背景也要跟着变成纯色：不铺渐变底图。
         // 完整档保留原来的渐变熏陶底图（就是那层随主题色走的背景）。
         bool speedEffects = _appearance.MotionEffects == AppearanceMotionEffects.Speed;
-        bool showArtwork = !speedEffects && !_highContrast && !showImage && !hasColor &&
+        bool showArtwork = !hasUserWallpaper && !speedEffects && !_highContrast && !showImage && !hasColor &&
             _appearance.EffectiveMaterial == AppearanceMaterial.Solid;
         BrandArtwork.Visibility = showArtwork ? Visibility.Visible : Visibility.Collapsed;
-        if (speedEffects)
+        if (speedEffects && !hasUserWallpaper)
             Stage.Background = new SolidColorBrush(_palette.Background);
         if (showArtwork)
         {
@@ -550,6 +615,94 @@ public sealed partial class MainWindow
                 LauncherPalette.Mix(_palette.Background, _palette.Accent, _palette.IsDark ? 0.16 : 0.06));
         }
         UpdateSettingsRailSurface();
+    }
+
+    private void OnGameSessionChangedForWallpaper()
+    {
+        if (_closed)
+            return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_closed)
+            {
+                UpdateWallpaperPlaybackState();
+                RefreshContinueSaveCard();
+            }
+        });
+    }
+
+    private void UpdateWallpaperPlaybackState()
+    {
+        if (_closed)
+            return;
+        bool minimized = _themeSurfaceSuspended;
+        bool paused = minimized || _themePlaybackHidesCaption || GameSettingsSession.IsRunning;
+        WallpaperLayer.SetPaused(paused, collapseSurface: minimized);
+    }
+
+    private void UpdateWallpaperFrostState(bool? opening = null)
+    {
+        if (_closed)
+            return;
+        bool settingsOpen = opening ?? PreferencesPane.IsOpen;
+        bool frost = settingsOpen && !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
+        WallpaperLayer.SetFrosted(frost);
+    }
+
+    private void SyncWallpaperAccentExtraction(ActiveWallpaper? wallpaper)
+    {
+        string key = wallpaper is null
+            ? string.Empty
+            : $"{wallpaper.Mode}|{wallpaper.ProjectDir}|{wallpaper.MainPath}|{wallpaper.PreviewPath}";
+        if (string.Equals(_wallpaperColorKey, key, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        _wallpaperColorKey = key;
+        int version = ++_wallpaperColorVersion;
+        if (wallpaper is null)
+        {
+            if (_wallpaperAccentHex is not null)
+            {
+                _wallpaperAccentHex = null;
+                if (string.Equals(_appearance.AccentMode, "wallpaper", StringComparison.OrdinalIgnoreCase))
+                    QueueSystemAppearance();
+            }
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            string? hex = await LauncherWallpaperColorExtractor.ExtractAsync(wallpaper, _lifetime.Token).ConfigureAwait(false);
+            if (_closed || hex is null)
+                return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_closed || version != _wallpaperColorVersion)
+                    return;
+                ApplyExtractedWallpaperColor(hex);
+            });
+        });
+    }
+
+    private void OnWallpaperColorExtracted(string hex)
+    {
+        if (_closed || !LauncherPalette.TryParseColor(hex, out _))
+            return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_closed)
+                ApplyExtractedWallpaperColor(hex);
+        });
+    }
+
+    private void ApplyExtractedWallpaperColor(string hex)
+    {
+        if (string.Equals(_wallpaperAccentHex, hex, StringComparison.OrdinalIgnoreCase))
+            return;
+        _wallpaperAccentHex = hex;
+        LauncherLog.Write("wallpaper", $"已提取壁纸主题色：{hex}");
+        if (string.Equals(_appearance.AccentMode, "wallpaper", StringComparison.OrdinalIgnoreCase))
+            ApplyAppearance();
     }
 
     private static LinearGradientBrush VerticalGradient(Color top, Color bottom)

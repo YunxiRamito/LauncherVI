@@ -84,7 +84,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         SizeChanged += (_, _) => UpdateAdaptivePaneWidth();
         UpdateAdaptivePaneWidth();
         PaneTranslation.X = _paneWidth;
-        _focusStops = [CloseButton, OverrideGameSettingsToggle, PerRepoToggle, ResSelector, DlssSelector, RayTracingSelector,
+        _focusStops = [CloseButton, GraphicsTierSlider, GraphicsTierApplyButton, OverrideGameSettingsToggle, PerRepoToggle, ResSelector, DlssSelector, RayTracingSelector,
             TextureQualitySelector, VSyncSelector, FgTypeSelector, FramegenSelector, FpsSlider,
             SeriesSToggle, ApplyButton];
         foreach (Control stop in _focusStops)
@@ -141,6 +141,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         AutomationProperties.SetName(PerRepoToggle, Text("launchParamsPerRepoTitle"));
         AutomationProperties.SetName(CloseButton, Text("close"));
         AutomationProperties.SetName(ApplyButton, Text("paramsFlyoutApply"));
+        ApplyGraphicsTierLabels();
         FillSelectors();
         Refresh();
     }
@@ -227,6 +228,8 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         _highContrast = highContrast;
         ApplySurfaceEffects();
         RefreshPortProfilePalette();
+        if (_tierGpu is not null && GraphicsTierCard.Visibility == Visibility.Visible)
+            UpdateGraphicsTierPreview((int)Math.Round(GraphicsTierSlider.Value));
     }
 
     /// <summary>
@@ -475,6 +478,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         string repo = settings.Ui.SelectedRepo;
         if (RefreshPortProfileMode(repo, pageId))
         {
+            RefreshGraphicsTierCard();
             UpdateAdaptivePaneWidth();
             return;
         }
@@ -505,6 +509,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
             _loading = false;
         }
         UpdateAdvisoryHints();
+        RefreshGraphicsTierCard();
     }
 
     private static void SelectByValue(ComboBox combo, string value)

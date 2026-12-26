@@ -1,0 +1,237 @@
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security;
+using LauncherVI.Engine;
+
+namespace LauncherVI;
+
+internal sealed record ActiveWallpaper(
+    string Mode,
+    WallpaperMediaKind Kind,
+    string MainPath,
+    string ProjectDir,
+    string PreviewPath,
+    string WeType,
+    string Title,
+    int DimPercent,
+    int Fps,
+    string Fit);
+
+internal sealed record ImportedWallpaperResult(
+    string StoredFileName,
+    WallpaperMediaKind Kind,
+    string Title);
+
+/// <summary>
+/// Manages user-imported custom wallpapers (images, GIFs, and videos) under
+/// <c>&lt;DataDir&gt;\wallpapers\</c>, plus native Win32 file picking and
+/// active wallpaper resolution for both custom files and Wallpaper Engine projects.
+/// </summary>
+internal static class LauncherWallpaperStore
+{
+    private const long MaxImageBytes = 32L * 1024 * 1024;
+    private const long MaxVideoBytes = 512L * 1024 * 1024;
+    private const string FolderMemoryFile = "wallpaper-import-folder.txt";
+
+    private const int DialogCancelled = unchecked((int)0x800704C7);
+    private const uint NoChangeDirectory = 0x00000008;
+    private const uint ForceFileSystem = 0x00000040;
+    private const uint PathMustExist = 0x00000800;
+    private const uint FileMustExist = 0x00001000;
+    private const uint FileSystemPath = 0x80058000;
+    private static string? _lastFolder;
+
+    internal static string WallpapersDir => Path.Combine(LauncherPaths.DataDir, "wallpapers");
+
+    internal static ImportedWallpaperResult ImportCustomFile(string sourcePath)
+    {
+        if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+            throw new FileNotFoundException("Selected wallpaper file does not exist.", sourcePath);
+
+        string ext = Path.GetExtension(sourcePath).ToLowerInvariant();
+        bool isVideo = LauncherWallpaperEngine.IsVideoFile(sourcePath);
+        bool isImage = LauncherWallpaperEngine.IsImageFile(sourcePath);
+        if (!isVideo && !isImage)
+            throw new NotSupportedException($"Unsupported wallpaper format: {ext}");
+
+        var info = new FileInfo(sourcePath);
+        long limit = isVideo ? MaxVideoBytes : MaxImageBytes;
+        if (info.Length <= 0 || info.Length > limit)
+            throw new InvalidDataException($"Wallpaper file size out of range ({info.Length} bytes, limit {limit}).");
+
+        string dir = WallpapersDir;
+        Directory.CreateDirectory(dir);
+        ClearCustomFiles(dir);
+
+        string storedName = $"custom-{DateTime.UtcNow:yyyyMMddHHmmss}{ext}";
+        string dest = Path.Combine(dir, storedName);
+        File.Copy(sourcePath, dest, overwrite: true);
+
+        string title = Path.GetFileNameWithoutExtension(sourcePath);
+        if (string.IsNullOrWhiteSpace(title))
+            title = storedName;
+
+        LauncherLog.Write("wallpaper", $"已导入自定义壁纸：{storedName} ({info.Length} bytes, kind={(isVideo ? "video" : "image")})");
+        return new ImportedWallpaperResult(storedName, isVideo ? WallpaperMediaKind.Video : WallpaperMediaKind.Image, title);
+    }
+
+    internal static void ClearCustomFiles(string? dirOverride = null)
+    {
+        string dir = dirOverride ?? WallpapersDir;
+        if (!Directory.Exists(dir))
+            return;
+        try
+        {
+            foreach (string file in Directory.EnumerateFiles(dir, "custom-*"))
+            {
+                try { File.Delete(file); }
+                catch (Exception error) when (IsIoError(error)) { }
+            }
+        }
+        catch (Exception error) when (IsIoError(error)) { }
+    }
+
+    internal static ActiveWallpaper? ResolveActive(LauncherAppearanceSettings appearance)
+    {
+        string mode = (appearance.WallpaperMode ?? string.Empty).Trim().ToLowerInvariant();
+        string source = (appearance.WallpaperSource ?? string.Empty).Trim();
+        if (mode is "" or "none" || source.Length == 0)
+            return null;
+
+        int dim = Math.Clamp(appearance.WallpaperDimPercent, 0, 80);
+        int fps = appearance.WallpaperFps switch
+        {
+            <= 20 => 15,
+            >= 45 => 60,
+            _ => 30,
+        };
+        string fit = appearance.WallpaperFit is "cover" or "contain" ? appearance.WallpaperFit : "stretch";
+
+        if (mode == "custom")
+        {
+            string full = Path.IsPathFullyQualified(source) ? source : Path.Combine(WallpapersDir, source);
+            if (!File.Exists(full))
+                return null;
+            bool isVideo = LauncherWallpaperEngine.IsVideoFile(full);
+            bool isImage = LauncherWallpaperEngine.IsImageFile(full);
+            if (!isVideo && !isImage)
+                return null;
+            string title = !string.IsNullOrWhiteSpace(appearance.WallpaperTitle)
+                ? appearance.WallpaperTitle!
+                : Path.GetFileNameWithoutExtension(full);
+            return new ActiveWallpaper(
+                Mode: "custom",
+                Kind: isVideo ? WallpaperMediaKind.Video : WallpaperMediaKind.Image,
+                MainPath: full,
+                ProjectDir: string.Empty,
+                PreviewPath: isImage ? full : string.Empty,
+                WeType: isVideo ? "video" : "image",
+                Title: title,
+                DimPercent: dim,
+                Fps: fps,
+                Fit: fit);
+        }
+
+        if (mode == "we")
+        {
+            string projectDir = source;
+            if (!Directory.Exists(projectDir))
+                return null;
+            WallpaperEngineItem? item = LauncherWallpaperEngine.TryReadProject(projectDir);
+            if (item is null)
+                return null;
+            return new ActiveWallpaper(
+                Mode: "we",
+                Kind: item.Kind,
+                MainPath: item.MainPath,
+                ProjectDir: item.ProjectDir,
+                PreviewPath: item.PreviewPath,
+                WeType: item.Type,
+                Title: !string.IsNullOrWhiteSpace(appearance.WallpaperTitle) ? appearance.WallpaperTitle! : item.Title,
+                DimPercent: dim,
+                Fps: fps,
+                Fit: fit);
+        }
+
+        return null;
+    }
+
+    internal static string? PickMediaFile(IntPtr owner, string commitLabel, string allMediaLabel, string videoLabel, string imageLabel)
+    {
+        var dialog = (LauncherThemeFilePicker.IFileDialog)new LauncherThemeFilePicker.FileOpenDialog();
+        try
+        {
+            dialog.GetOptions(out uint options);
+            dialog.SetOptions(options | NoChangeDirectory | ForceFileSystem | PathMustExist | FileMustExist);
+            LauncherThemeFilePicker.FileTypeFilter[] filters =
+            [
+                new() { Name = allMediaLabel, Pattern = "*.mp4;*.webm;*.mov;*.m4v;*.mkv;*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp" },
+                new() { Name = videoLabel, Pattern = "*.mp4;*.webm;*.mov;*.m4v;*.mkv" },
+                new() { Name = imageLabel, Pattern = "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp" },
+            ];
+            dialog.SetFileTypes((uint)filters.Length, filters);
+            dialog.SetFileTypeIndex(1);
+            dialog.SetOkButtonLabel(commitLabel);
+            LauncherThemeFilePicker.TrySetFolder(dialog, _lastFolder ?? ReadRememberedFolder());
+
+            int result = dialog.Show(owner);
+            if (result == DialogCancelled)
+                return null;
+            Marshal.ThrowExceptionForHR(result, new IntPtr(-1));
+
+            dialog.GetResult(out LauncherThemeFilePicker.IShellItem item);
+            try
+            {
+                item.GetDisplayName(FileSystemPath, out IntPtr name);
+                try
+                {
+                    string? path = Marshal.PtrToStringUni(name);
+                    if (path is not null)
+                        RememberFolder(Path.GetDirectoryName(path));
+                    return path;
+                }
+                finally
+                {
+                    Marshal.FreeCoTaskMem(name);
+                }
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(item);
+            }
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(dialog);
+        }
+    }
+
+    private static string? ReadRememberedFolder()
+    {
+        try
+        {
+            string path = Path.Combine(LauncherPaths.DataDir, FolderMemoryFile);
+            return File.Exists(path) ? File.ReadAllText(path).Trim() : null;
+        }
+        catch (Exception error) when (IsIoError(error))
+        {
+            return null;
+        }
+    }
+
+    private static void RememberFolder(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder))
+            return;
+        _lastFolder = folder;
+        try
+        {
+            Directory.CreateDirectory(LauncherPaths.DataDir);
+            File.WriteAllText(Path.Combine(LauncherPaths.DataDir, FolderMemoryFile), folder);
+        }
+        catch (Exception error) when (IsIoError(error)) { }
+    }
+
+    private static bool IsIoError(Exception error) =>
+        error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException;
+}
