@@ -57,7 +57,8 @@ public sealed partial class SettingsPane
 
     private void ArrangeLauncherWallpaperTiles(double width)
     {
-        int columns = width >= 430 ? 3 : 2;
+        // Allow at least 176 DIP per preview plus the two 8 DIP gaps.
+        int columns = width >= 3 * 176 + 2 * 8 ? 3 : 2;
         if (LauncherWallpaperTiles.ColumnDefinitions.Count == columns)
             return;
         LauncherWallpaperTiles.ColumnDefinitions.Clear();
