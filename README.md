@@ -18,7 +18,7 @@
 
 ---
 
-[使用与开发文档](docs/README.md) · [版本记录](CHANGELOG.md) · [历史归档](docs/archive/README.md)
+[开发总规范](docs/development/README.md) · [贡献指南](CONTRIBUTING.md) · [使用与开发文档](docs/README.md) · [版本记录](CHANGELOG.md) · [历史归档](docs/archive/README.md)
 
 ## 项目介绍
 

@@ -1,0 +1,91 @@
+# 验证方法
+
+[开发总规范](README.md) · [架构与代码](architecture.md) · [WinUI 设计](design.md)
+
+从改动可能造成的用户损失选择检查。只改文档时核对命令、链接和公开范围。改动运行代码时，先复现原问题，再用同一输入验证修复。每项测试说明它能证明什么。
+
+## 按改动选最小验证
+
+| 改动 | 至少观察到的结果 | 相关检查入口 |
+| --- | --- | --- |
+| 改一项设置或迁移配置 | 缺键能读取，旧值保留，拒写有提示，重读与界面一致 | [部署检查](../../tests/engine-operations/deploy/Program.cs) 与对应设置页 |
+| 异步更新 | 阻塞请求，修改另一个字段后放行。新值保留，旧请求晚到不覆盖，取消不伪报成功 | [仓库检查](../../tests/repository-builds/Program.cs)，按改动补交错用例 |
+| 上传、下载、安装和卸载 | 校验失败不发布，目标变化停止，未登记同名文件保留。文件已变而登记失败时只重试缺失步骤 | [工坊检查](../../tests/workshop-store/Program.cs)、仓库与部署检查 |
+| 并发与锁 | 两个仓库指向同一目录或父子目录时，写入串行或被拒绝。独立目标可并行。等待中取消、第二把锁获取失败后，下一次能取得所有锁 | 用临时目录、屏障和可控任务驱动交错，避免靠固定延迟猜时序 |
+| 启动、退出与插件 | 假时钟准备 30 秒、游戏运行 120 秒，报告 120 秒。创建失败无启动事件，迟到退出不关闭新会话 | [插件检查](../../tests/plugin-manifest/Program.cs)，按需替换时钟与进程 |
+| 上报、AI 与 MCP | 正常字段保留，地址与凭据脱敏。关闭权限后各入口都不能继续操作 | [AI 检查](../../tests/ai-assistant/Program.cs)、[MCP 检查](../../tests/mcp-server/Program.cs) |
+| 设置与管理界面 | 正常、等待、空、失败、取消、返回都可操作，四语不截断关键动作 | 本页的界面验收和 [WinUI 设计](design.md) |
+
+这张表说明要验证的行为。链接是测试入口，不能据此认定每种组合已有自动覆盖。补新用例时确认测试项目会编译该文件，运行入口也确实执行到断言。显式列出 `Compile` 的项目需同时检查项目文件和调用点。
+
+## 本地命令
+
+以下示例在 Windows 的启动器仓库根目录用 PowerShell 7 执行。构建环境见 [快速开始](../../README.md#快速开始)。选择相关命令即可。测试数据只用隔离目录和合成样本，不指向日常游戏、存档或登录目录。
+
+```powershell
+# 运行代码有变化时构建宿主
+dotnet build LauncherVI.csproj -c Debug -p:Platform=x64
+
+# 触及对应领域时选用
+dotnet run --project tests/repository-builds/RepositoryBuildChecks.csproj -c Debug
+dotnet run --project tests/adapter-contract/AdapterContractChecks.csproj -c Debug
+dotnet run --project tests/workshop-store/WorkshopStoreChecks.csproj -c Debug
+dotnet run --project tests/plugin-manifest/PluginManifestChecks.csproj -c Debug
+
+# 仅验证 AI 展示与草稿，不覆盖工具授权或 MCP 宿主
+dotnet run --project tests/ai-assistant/AiAssistantChecks.csproj -c Debug -- --presentation-only
+
+# 部署用例需要项目盘上的绝对临时目录
+$testRoot = Join-Path $PWD '.build-state/deploy-tests'
+New-Item -ItemType Directory -Force -Path $testRoot | Out-Null
+dotnet run --project tests/engine-operations/deploy/DeployChecks.csproj -c Debug -- $testRoot
+```
+
+只给宿主传 `-p:Platform=x64`。涉及工具权限、管理操作或 MCP 交互时，按需使用下面的宿主检查。这里沿用 [CI 工作流](../../.github/workflows/ci.yml) 的 RID 构建方式和输出路径，和上面的 x64 目录分开。测试结束仅清理自己创建的数据。
+
+```powershell
+dotnet build LauncherVI.csproj -c Debug -r win-x64 -warnaserror
+$launcher = (Resolve-Path 'bin/Debug/net8.0-windows10.0.22621.0/win-x64/LauncherVI.exe').Path
+$tmp = Join-Path $PWD ('.build-state/vi-mcp-' + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+dotnet run --project tests/ai-assistant/AiAssistantChecks.csproj -c Debug -- $launcher
+dotnet run --project tests/mcp-server/McpServerChecks.csproj -c Debug -- $tmp $launcher
+```
+
+### 界面和资源
+
+```powershell
+# 修改弹窗工厂、使用方式或模板后
+pwsh -NoProfile -File tools/Test-DialogTheme.ps1
+
+# 修改脚本映射中的 JSON 后
+pwsh -NoProfile -File tools/Compress-Resources.ps1 -Root .
+git diff --stat -- Resources/compiled
+```
+
+- [VI0001](../../tools/Test-DialogTheme.ps1) 在构建时检查常见的直接创建 `ContentDialog` 的写法。它不能验证可读性、焦点或按钮行为。
+- [压缩脚本](../../tools/Compress-Resources.ps1) 生成多份资源。只提交与源文件对应的变化。二进制冲突先合并 JSON，再重压并解压核对正文，允许换行符差异。CI 的资源检查只覆盖工作流列出的映射。
+- 四语键、占位符、重复模板、文本尺寸、并发顺序和存储补偿都要结合实际改动复核。没有对应检查的项目请写明人工证据，不能用一次绿色构建代替。
+
+## 界面验收
+
+按改动选受影响的场景，记录实际窗口尺寸、缩放、语言和主题。可从 1322 × 745 与 938 × 529 两档窗口、150% 缩放开始。涉及控件模板时覆盖明暗、高对比度、减少动效、Win10 直角和 Win11 圆角。涉及输入时检查键盘和讲述人。
+
+| 操作 | 观察 |
+| --- | --- |
+| 展开通知组，再切换开关 | 展开未改值，切换未折叠，讲述人分别读出两种操作 |
+| 窄窗切换代理模式，输入长地址 | 说明和控件换行，主操作仍能到达，未产生嵌套滚动陷阱 |
+| 从搜索进入受限项再返回 | 只定位前置条件，未自动授权，返回后搜索和焦点仍在 |
+| 取消删除共享缓存 | 在确认前能看清影响范围，取消后文件与登记均未变化 |
+
+## 记录证据
+
+PR 里写明测试基线、执行命令、观察结果、跳过原因和剩余风险。下表是填写示例，不代表某次真实运行。
+
+| 用例 | 预期与实际 | 结论 |
+| --- | --- | --- |
+| 更新检查返回前把音量从 20 改到 80 | 放行后重读设置，音量仍为 80 | 通过 |
+| 链接目录保护 | 环境不允许创建链接，未进入断言 | 跳过，需在支持链接的环境复核 |
+| 讲述人读出展开状态 | 只做了静态检查 | 未测，不能声称实机通过 |
+
+基线也失败时记录同一最小复现方式及差异。失败影响数据安全或关键授权时，先处理风险再合并。回退说明应区分撤销代码、恢复配置和恢复磁盘文件，避免把撤回提交当作数据恢复。

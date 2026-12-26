@@ -1231,7 +1231,9 @@ internal static class LauncherPortProfiles
         // The pre-0.9 cloud catalog can arrive after startup or from disk. Retain
         // its 0.8 edits when building the variant. Explicit cloud profiles win.
         if (FindById("vodka-08", profiles) is not { } basis
-            || (FindById("vodka-09", profiles) is not null && FindById("victory-bogdy", profiles) is not null))
+            || (FindById("vodka-09", profiles) is not null
+                && FindById("victory-bogdy", profiles) is not null
+                && FindById("vodka-rdna", profiles) is not null))
             return profiles;
 
         string embedded = ReadEmbeddedCatalogJson();
@@ -1243,7 +1245,8 @@ internal static class LauncherPortProfiles
             string id = Text(node["id"]);
             if (FindById(id, profiles) is not null) continue;
             if (id == "vodka-09") result.Add(MergeOverride(basis, node));
-            if (id == "victory-bogdy" && ParseProfile(node) is { } bogdy) result.Add(bogdy);
+            if (id is "victory-bogdy" or "vodka-rdna" && ParseProfile(node) is { } bundledProfile)
+                result.Add(bundledProfile);
         }
         return result;
     }
