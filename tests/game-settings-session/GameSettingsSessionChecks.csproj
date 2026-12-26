@@ -8,6 +8,9 @@
   <ItemGroup>
     <Compile Include="../../src/Engine/LauncherContractPlans.cs" Link="LauncherContractPlans.cs" />
     <Compile Include="../../src/MainWindow/GameSettingsSession.cs" Link="GameSettingsSession.cs" />
+    <Compile Include="../../src/MainWindow/LaunchSessions.cs" Link="LaunchSessions.cs" />
+    <Compile Include="../../LauncherVI.PluginApi/Mods.cs" Link="Mods.cs" />
+    <Compile Include="../../LauncherVI.PluginApi/PluginSettings.cs" Link="PluginSettings.cs" />
     <Compile Include="../../src/MainWindow/LarpSafeMode.cs" Link="LarpSafeMode.cs" />
   </ItemGroup>
 </Project>

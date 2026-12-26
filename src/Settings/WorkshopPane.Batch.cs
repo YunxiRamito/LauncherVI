@@ -117,7 +117,7 @@ internal static class WorkshopBatch
                     var progress = onStep?.Invoke(label, itemIndex);
                     rootTask.ReportStatus(source);
                     using var byteScope = LauncherWorkshopStore.PushByteProgress((r, t) => rootTask.ReportBytes(r, t));
-                    var result = await LauncherWorkshopStore.SyncModAcrossReposAsync(step, [target], [], progress, itemCts.Token,
+                    var result = await LauncherWorkshopStore.SyncModUnderOperationAsync(step, [target], [], progress, itemCts.Token,
                         language: language, dependencyCatalog: catalog);
                     if (!result.Ok) return result.Summary;
                     if (result.InstalledCount > 0)

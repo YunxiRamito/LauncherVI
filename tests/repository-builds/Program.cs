@@ -400,6 +400,17 @@ if (args is ["--download-404"])
     finally { Directory.Delete(removalRoot, recursive: true); }
 }
 
+if (args is ["--repository-deployment"])
+{
+    try
+    {
+        await RepositoryDeploymentChecks.RunAsync(Check);
+        Console.WriteLine($"Repository deployment: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args is ["--download-cache"])
 {
     try

@@ -1570,13 +1570,13 @@ internal sealed class RepositoryDownloader
         Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(body)));
 
     /// <summary>
-    /// Downloads <paramref name="asset"/> into <paramref name="directory"/>. An already
-    /// verified copy is reused; an interrupted transfer resumes from its <c>.part</c>.
+    /// Writes only to the caller's staging directory. RepositoryDeployment owns final publication.
+    /// An interrupted transfer resumes from its <c>.part</c>.
     /// </summary>
     internal async Task<RepositoryDownloadOutcome> DownloadAsync(RepositoryBuildAsset asset, string directory,
         string? accessToken, IProgress<(long Received, long Total)>? progress, CancellationToken cancellation,
         string? deployRoot = null, TimeSpan? idleTimeout = null, RepositoryDownloadTrace? trace = null,
-        bool reusePackage = false)
+        bool reusePackage = false, bool resumeByDigest = false)
     {
         if (trace != null) trace.AssetId = asset.AssetId;
         using var online = new OnlineOperation(OnlineFeature.Downloads, cancellation);
@@ -1628,10 +1628,14 @@ internal sealed class RepositoryDownloader
 
         using var package = await DownloadPackageCache.AcquireAsync(reusePackage ? asset.Sha256 : null, cancellation)
             .ConfigureAwait(false);
+        // GUID staging directories are retired after every attempt. A single digest lease
+        // owns the resumable bytes outside all build directories, including across repos.
+        // Each caller still receives its own verified copy before this lease is released.
+        if (resumeByDigest && package != null)
+            part = Path.Combine(root, $".launchervi-{asset.Sha256.ToLowerInvariant()}.part");
         ValidatePaths();
 
-        // File.Move is the commit point. A late cancellation may abandon the optional
-        // cache copy but must still return the published build for registration.
+        // This move completes the download. The installer checks cancellation again before publishing.
         async Task CachePublishedBuildAsync()
         {
             if (package is null || cancellation.IsCancellationRequested) return;

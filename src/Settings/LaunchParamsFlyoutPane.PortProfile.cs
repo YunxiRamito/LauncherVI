@@ -647,16 +647,12 @@ public sealed partial class LaunchParamsFlyoutPane
         }
         else
         {
-            settings.PortProfileValuesFor(_activeFlyoutRepo).TryGetValue(option.Key, out string? previous);
             bool isDefault = LauncherPortProfiles.IsBooleanKind(option.Kind)
                 ? IsFlyoutTruthy(newValue) == IsFlyoutTruthy(option.DefaultValue)
                 : string.Equals(newValue, option.DefaultValue, StringComparison.OrdinalIgnoreCase)
                   || (option.Nullable && string.IsNullOrWhiteSpace(newValue));
-            settings.SetPortProfileValue(_activeFlyoutRepo, option.Key, isDefault ? null : newValue);
-            saved = LauncherSettingsStore.Save(settings);
+            saved = LauncherSettingsChanges.SetProfileValue(_activeFlyoutRepo, option.Key, isDefault ? null : newValue);
             error = System.IO.Path.GetFileName(LauncherPaths.SettingsFile);
-            if (!saved)
-                settings.SetPortProfileValue(_activeFlyoutRepo, option.Key, previous);
 
             if (saved && target == "sidecar-ini")
             {

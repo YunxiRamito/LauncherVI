@@ -1971,7 +1971,7 @@ public sealed partial class WorkshopPane : UserControl
                     T("workshopDepInstalling", "正在安装前置依赖「{0}」…"), dep.LocalizedTitle(_language));
                 RenderList();
 
-                var depResult = await LauncherWorkshopStore.SyncModAcrossReposAsync(
+                var depResult = await LauncherWorkshopStore.SyncModUnderOperationAsync(
                     dep,
                     missingTargets,
                     removeRecords: [],
@@ -1999,7 +1999,7 @@ public sealed partial class WorkshopPane : UserControl
             cancellation.ThrowIfCancellationRequested();
             state.Progress = 0;
             state.Activity?.Stage(item.LocalizedTitle(_language));
-            var batchResult = await LauncherWorkshopStore.SyncModAcrossReposAsync(
+            var batchResult = await LauncherWorkshopStore.SyncModUnderOperationAsync(
                 item,
                 picker.InstallTargets,
                 picker.RemoveRecords,

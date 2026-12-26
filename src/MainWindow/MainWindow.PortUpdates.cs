@@ -124,9 +124,8 @@ public sealed partial class MainWindow
                 LauncherRuntime.Settings.Updates, true, _text.Get("portUpdateChecking"), null);
             if (!automatic) PreferencesPane.ShowContentCheckStatus(_text.Get("contentChecking"));
 
-            bool includeSourceBuilds = !automatic || LauncherRuntime.Settings.Build.AutoUpdate;
             var workshop = automatic ? CheckWorkshopUpdatesAsync() : PreferencesPane.CheckModUpdatesAsync(action.Token);
-            var repositories = LauncherUpdates.CheckAsync(action.Token, LogPortUpdate, includeSourceBuilds);
+            var repositories = LauncherUpdates.CheckAsync(action.Token, LogPortUpdate);
             await Task.WhenAll(repositories, workshop).ConfigureAwait(true);
             var result = await repositories.ConfigureAwait(true);
             if (_closed || action.IsCancellationRequested)
@@ -296,9 +295,8 @@ public sealed partial class MainWindow
                     acquireWriteLock: () =>
                     {
                         taskHandle.ReportStatus(_text.Get("updatesInstalling"));
-                        // The downloader has already moved the files into place. Finish the
-                        // installation record even if cancellation arrived during the move.
-                        return coordinator.AcquireRepoWriteLockAsync(repo, CancellationToken.None);
+                        // The download is still private. Cancellation is safe until publication.
+                        return coordinator.AcquireRepoWriteLockAsync(repo, linked.Token);
                     }).ConfigureAwait(true);
 
                 // Component downloads acquire their own slots, even with a limit of one.
@@ -364,8 +362,7 @@ public sealed partial class MainWindow
             return;
 
         // Re-check so the list reflects what actually changed.
-        bool includeSourceBuilds = !silent || LauncherRuntime.Settings.Build.AutoUpdate;
-        var result = await LauncherUpdates.CheckAsync(cancellation, LogPortUpdate, includeSourceBuilds)
+        var result = await LauncherUpdates.CheckAsync(cancellation, LogPortUpdate)
             .ConfigureAwait(true);
         if (_closed || cancellation.IsCancellationRequested) return;
         UpdatePortUpdateChip(result);

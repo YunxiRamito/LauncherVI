@@ -9,35 +9,18 @@ namespace LauncherVI;
 /// <summary>Shared by the full editor and the quick panel. A pin never edits the game's INI.</summary>
 internal static class GameSettingControls
 {
-    private sealed record Override(string Label, Action? Remove, bool Selected = false);
+    private sealed record Override(string Label, Action<LauncherSettings>? Remove, bool Selected = false);
     internal sealed record PinControl(Button Button, Action Refresh);
 
     internal static bool ReadOnly(PortProfileOption option) =>
         GameSettingsSession.IsRunning && option.Target is "ini" or "sidecar-ini";
-
-    internal static bool Save(string repo, Action change)
-    {
-        var settings = LauncherRuntime.Settings;
-        var previous = new Dictionary<string, string>(settings.PortProfileValuesFor(repo), StringComparer.OrdinalIgnoreCase);
-        bool hadWorkaround = settings.Launch.Rdna4DisableUpscalerRepos.Contains(repo);
-        var extra = settings.EffectiveParamsFor(repo).ExtraSets.Select(e => (Entry: e, e.Enabled)).ToArray();
-        change();
-        if (LauncherSettingsStore.Save(settings)) return true;
-        if (hadWorkaround) settings.Launch.Rdna4DisableUpscalerRepos.Add(repo);
-        settings.ClearPortProfileValues(repo);
-        foreach (var (key, value) in previous)
-            settings.SetPortProfileValue(repo, key, value);
-        foreach (var (entry, enabled) in extra)
-            entry.Enabled = enabled;
-        return false;
-    }
 
     internal static bool? EditPin(string repo, PortLaunchProfile profile, PortProfileOption option, string value)
     {
         var settings = LauncherRuntime.Settings;
         if (GameSettingPins.PinnedValue(profile, option, settings.PortProfileValuesFor(repo)) is null)
             return null;
-        return Save(repo, () => GameSettingPins.SetPin(settings, repo, profile, option,
+        return LauncherSettingsChanges.EditProfile(repo, draft => GameSettingPins.SetPin(draft, repo, profile, option,
             GameSettingPins.CanPinValue(profile, option, value) ? value : null));
     }
 
@@ -169,7 +152,7 @@ internal static class GameSettingControls
             }
             var settings = LauncherRuntime.Settings;
             if (GameSettingPins.PinnedValue(profile, option, settings.PortProfileValuesFor(repo)) is not null)
-                changed(Save(repo, () => GameSettingPins.SetPin(settings, repo, profile, option, null)));
+                changed(LauncherSettingsChanges.EditProfile(repo, draft => GameSettingPins.SetPin(draft, repo, profile, option, null)));
         };
         pin.Click += (_, _) =>
         {
@@ -178,7 +161,7 @@ internal static class GameSettingControls
             bool remove = GameSettingPins.PinnedValue(profile, option, settings.PortProfileValuesFor(repo)) is not null;
             string? value = remove ? null : current();
             if (value != null && !GameSettingPins.CanPinValue(profile, option, value)) return;
-            changed(Save(repo, () => GameSettingPins.SetPin(settings, repo, profile, option, value)));
+            changed(LauncherSettingsChanges.EditProfile(repo, draft => GameSettingPins.SetPin(draft, repo, profile, option, value)));
         };
         return grid;
     }
@@ -198,20 +181,25 @@ internal static class GameSettingControls
             if (GameSettingPins.PinnedValue(profile, option, stored) is not { } value) continue;
             string display = option.Choices.FirstOrDefault(c => c.Value == value)?.Label(locale) ?? value;
             items.Add(new($"{option.Label(locale)} · {display}",
-                () => GameSettingPins.SetPin(settings, repo, profile, option, null), true));
+                draft => GameSettingPins.SetPin(draft, repo, profile, option, null), true));
         }
         if (keys.Count == 0) return items;
         if (settings.Launch.Rdna4DisableUpscalerRepos.Contains(repo))
             items.Add(new($"AMD RDNA 4 · LARP_UPSCALER · {text("gamePinCompat")}",
-                () => settings.Launch.Rdna4DisableUpscalerRepos.Remove(repo)));
+                draft => draft.Launch.Rdna4DisableUpscalerRepos.Remove(repo)));
         if (profile.FindOption("disableUpscalerEnv") is { TargetKey: "LARP_UPSCALER" } workaround
             && stored.TryGetValue(workaround.Key, out string? enabled) && LauncherPortProfiles.IsTruthy(enabled))
             items.Add(new($"{workaround.Label(locale)} · {text("gamePinCompat")}",
-                () => settings.SetPortProfileValue(repo, workaround.Key, null)));
+                draft => draft.SetPortProfileValue(repo, workaround.Key, null)));
         foreach (var entry in parameters.ExtraSets.Where(e => e.Enabled && keys.Contains(e.Name.Trim())))
         {
             string source = text(settings.HasRepoParamsOverride(repo) ? "gamePinUser" : "gamePinGlobal");
-            items.Add(new($"{entry.Name} · {source}", () => entry.Enabled = false));
+            items.Add(new($"{entry.Name} · {source}", draft =>
+            {
+                foreach (var item in draft.EffectiveParamsFor(repo).ExtraSets)
+                    if (item.Name.Equals(entry.Name, StringComparison.OrdinalIgnoreCase) && item.Value == entry.Value)
+                        item.Enabled = false;
+            }));
         }
         foreach (string key in keys)
         {
@@ -285,7 +273,8 @@ internal static class GameSettingControls
         if (items.Count == 0 || GameSettingsSession.IsRunning) return null;
         var body = new StackPanel { Spacing = 8 };
         body.Children.Add(LauncherDialog.Text(text("gamePinBody"), theme));
-        var checks = new List<(CheckBox Check, Action Remove)>();
+        bool independent = LauncherRuntime.Settings.HasRepoParamsOverride(repo);
+        var checks = new List<(CheckBox Check, Action<LauncherSettings> Remove)>();
         foreach (var item in items)
         {
             var label = LauncherDialog.Text(item.Label, theme);
@@ -308,10 +297,10 @@ internal static class GameSettingControls
         Update();
         if (await LauncherDialog.ShowSerializedAsync(dialog) != ContentDialogResult.Primary ||
             !active() || GameSettingsSession.IsRunning) return null;
-        return Save(repo, () =>
+        var selected = checks.Where(item => item.Check.IsChecked == true).Select(item => item.Remove).ToArray();
+        return LauncherSettingsChanges.EditProfile(repo, draft =>
         {
-            foreach (var (check, remove) in checks)
-                if (check.IsChecked == true) remove();
-        });
+            foreach (var remove in selected) remove(draft);
+        }, overrideSource: independent);
     }
 }

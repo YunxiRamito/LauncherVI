@@ -28,6 +28,9 @@
     <Compile Include="../../src/Ai/AiErrorContext.cs" Link="AiErrorContext.cs" />
     <Compile Include="LauncherLogShim.cs" />
     <Compile Include="InstallShims.cs" />
+    <Compile Include="RepositoryDeploymentChecks.cs" />
+    <Compile Include="../../src/Engine/LauncherUpdateCoordinator.cs" Link="LauncherUpdateCoordinator.cs" />
+    <Compile Include="../../src/Engine/RepositoryDeployment.cs" Link="RepositoryDeployment.cs" />
     <Compile Include="../../src/Engine/LauncherRepositoryInstall.cs" Link="LauncherRepositoryInstall.cs" />
     <Compile Include="../../src/Engine/LauncherOptionSets.cs" Link="LauncherOptionSets.cs" />
     <Compile Include="../../src/Engine/LauncherLocalRepository.cs" Link="LauncherLocalRepository.cs" />

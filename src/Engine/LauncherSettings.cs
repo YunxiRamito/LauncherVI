@@ -491,7 +491,7 @@ internal sealed class CrashDumpSettings
     public int MaxTotalMb { get; set; } = DefaultMaxTotalMb;
 }
 
-internal sealed class TelemetrySettings
+internal sealed record TelemetrySettings
 {
     /// <summary>Privacy consent state: "unset" | "accepted" | "declined".</summary>
     public string ConsentState { get; set; } = "unset";
@@ -510,6 +510,11 @@ internal sealed class TelemetrySettings
 /// </summary>
 internal sealed class LauncherSettings
 {
+    // Only documents read from disk or saved by this store have a revision. Explicit
+    // imports and undo retain their own validation and replacement path.
+    internal bool HasDiskRevision { get; set; }
+    internal string? DiskRevision { get; set; }
+
     internal const int SchemaVersion = 1;
 
     public int Schema { get; set; } = SchemaVersion;
@@ -1396,6 +1401,8 @@ internal static class LauncherSettingsStore
 
     private static readonly object Gate = new();
     private static LauncherSettings? _cached;
+    private static TelemetrySettings? _pendingWithdrawal;
+    private static string WithdrawalFile => LauncherPaths.SettingsFile + ".scout-withdrawal";
 
     internal static LauncherSettings Current
     {
@@ -1407,6 +1414,31 @@ internal static class LauncherSettingsStore
     }
 
     internal static LauncherSettings Load(bool persistMigration = true)
+    {
+        lock (Gate)
+        {
+            // A failed withdrawal must survive both explicit reloads and restarts
+            // when the settings file itself is read-only.
+            if (_pendingWithdrawal is null && File.Exists(WithdrawalFile))
+            {
+                try
+                {
+                    long.TryParse(File.ReadAllText(WithdrawalFile), CultureInfo.InvariantCulture, out long uid);
+                    _pendingWithdrawal = Withdrawal(uid);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    _pendingWithdrawal = Withdrawal(0);
+                }
+            }
+            var settings = ReadDocument(persistMigration);
+            if (_pendingWithdrawal is not null)
+                settings.Telemetry = _pendingWithdrawal with { };
+            return settings;
+        }
+    }
+
+    private static LauncherSettings ReadDocument(bool persistMigration)
     {
         try
         {
@@ -1422,6 +1454,8 @@ internal static class LauncherSettingsStore
                     int defaultsVersionBefore = parsed.Precompile?.DefaultsVersion ?? 0;
                     bool migrateUpdateMode = parsed.Updates is { IndependentMode: false };
                     var settings = parsed.Normalize();
+                    settings.HasDiskRevision = true;
+                    settings.DiskRevision = text;
                     if (persistMigration && (settings.Precompile.DefaultsVersion != defaultsVersionBefore || migrateUpdateMode)
                         && LauncherSettingsStore.Save(settings))
                     {
@@ -1431,23 +1465,23 @@ internal static class LauncherSettingsStore
                     // 旧布局按版本分的缓存留在 <数据目录>\ports\<端口>\<版本>\home\cache 里白占地方。
                     // 这里只在日志里报一句"发现可清理的 N 份 / X"（后台线程量大小），绝不自动删：
                     // 清理入口是设置 → 通用 → 旧版缓存，用户点了才动磁盘。
-                    LauncherPrecompile.LogOldCacheHint(settings);
+                    if (persistMigration) LauncherPrecompile.LogOldCacheHint(settings);
                     return settings;
                 }
             }
             else
             {
                 // Only new installs need the full setup. Upgrades check individual topics.
-                return new LauncherSettings { WelcomePending = true }.Normalize();
+                return new LauncherSettings { WelcomePending = true, HasDiskRevision = true }.Normalize();
             }
         }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException
                                           or NotSupportedException or ArgumentException)
         {
             LauncherLog.Write("settings", $"读取设置失败，改用默认值：{error.Message}");
-            QuarantineCorruptSettings();
+            if (persistMigration && error is JsonException) QuarantineCorruptSettings();
         }
-        return new LauncherSettings().Normalize();
+        return new LauncherSettings { HasDiskRevision = true }.Normalize();
     }
 
     /// <summary>
@@ -1505,17 +1539,76 @@ internal static class LauncherSettingsStore
         }
     }
 
+    internal static bool TryRecordLaunch() => TryCommit(draft =>
+    {
+        draft.Stats.Launches++;
+        draft.Stats.LastLaunchAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture);
+        return true;
+    }, (live, draft) =>
+    {
+        live.Stats.Launches = draft.Stats.Launches;
+        live.Stats.LastLaunchAt = draft.Stats.LastLaunchAt;
+    });
+
     internal static void RecordLaunchedDirectory(string repo, string directory)
     {
         if (string.IsNullOrWhiteSpace(repo) || !Path.IsPathFullyQualified(directory)) return;
+        if (string.Equals(Current.Stats.LastLaunchedDirectory(repo), directory, StringComparison.OrdinalIgnoreCase))
+            return;
+        if (!TryCommit(draft =>
+        {
+            draft.Stats.LastLaunchedDirectories[repo] = directory;
+            return true;
+        }, (live, draft) => live.Stats.LastLaunchedDirectories =
+            new(draft.Stats.LastLaunchedDirectories, StringComparer.OrdinalIgnoreCase)))
+            LauncherLog.Write("launch", "未能保存最近启动目录，保留上一次登记。");
+    }
+
+    // Callbacks must be synchronous, in-memory operations. Only the named fields
+    // are published, preserving live UI references and unrelated pending edits.
+    internal static bool TryCommit(Func<LauncherSettings, bool> edit,
+        Action<LauncherSettings, LauncherSettings> publish)
+    {
         lock (Gate)
         {
-            var settings = Current;
-            if (string.Equals(settings.Stats.LastLaunchedDirectory(repo), directory, StringComparison.OrdinalIgnoreCase))
-                return;
-            settings.Stats.LastLaunchedDirectories = new(settings.Stats.LastLaunchedDirectories,
-                StringComparer.OrdinalIgnoreCase) { [repo] = directory };
-            Save(settings);
+            var live = Current;
+            // The UI may already have mutated a slider or text field whose own
+            // debounce has not expired. Start from the last committed document.
+            var draft = live.DiskRevision is { } saved
+                ? JsonSerializer.Deserialize<LauncherSettings>(saved, Json)!.Normalize()
+                : new LauncherSettings { WelcomePending = live.WelcomePending }.Normalize();
+            if (_pendingWithdrawal is not null) draft.Telemetry = _pendingWithdrawal with { };
+            if (!edit(draft)) return false;
+            // Normalize drops installations with no directory. Never report success
+            // and then ask a registration callback to publish a missing entry.
+            if (draft.Installed.Values.Any(port => string.IsNullOrWhiteSpace(port?.PortDir))) return false;
+            draft.Normalize();
+            if (!TryWrite(live, draft)) return false;
+            publish(live, draft);
+            return true;
+        }
+    }
+
+    private static bool TryWrite(LauncherSettings owner, LauncherSettings document)
+    {
+        try
+        {
+            string text = JsonSerializer.Serialize(document, Json);
+            string path = LauncherPaths.SettingsFile;
+            if (owner.HasDiskRevision && (File.Exists(path) ? File.ReadAllText(path) : null) != owner.DiskRevision)
+            {
+                LauncherLog.Write("settings", "设置文件已被其他操作修改，请重新载入后重试");
+                return false;
+            }
+            LauncherPaths.WriteAllTextAtomic(path, text);
+            owner.DiskRevision = text;
+            owner.HasDiskRevision = true;
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+        {
+            LauncherLog.Write("settings", $"写入设置失败：{error.Message}");
+            return false;
         }
     }
 
@@ -1524,17 +1617,52 @@ internal static class LauncherSettingsStore
         lock (Gate)
         {
             settings.Normalize();
+            if (_pendingWithdrawal is not null) settings.Telemetry = _pendingWithdrawal with { };
+            if (!TryWrite(settings, settings)) return false;
+            _cached = settings;
+            return true;
+        }
+    }
+
+    private static TelemetrySettings Withdrawal(long uid) => new()
+    {
+        ConsentState = "declined", ConsentVersion = 2, StarScoutSyncUid = uid,
+        StarScoutChoicePending = uid > 0,
+    };
+
+    internal static bool TrySetScoutConsent(bool accepted, bool initialPrompt, long uid)
+    {
+        lock (Gate)
+        {
+            var live = Current;
+            if (!accepted)
+            {
+                _pendingWithdrawal = Withdrawal(initialPrompt ? 0 : uid);
+                live.Telemetry = _pendingWithdrawal with { };
+            }
+            var choice = accepted
+                ? new TelemetrySettings { ConsentState = "accepted", ConsentVersion = 2,
+                    StarScoutSyncUid = uid, StarScoutChoicePending = true }
+                : live.Telemetry;
+            bool saved = TryCommit(draft => { draft.Telemetry = choice; return true; },
+                (current, draft) => current.Telemetry = draft.Telemetry);
             try
             {
-                LauncherPaths.WriteAllTextAtomic(LauncherPaths.SettingsFile, JsonSerializer.Serialize(settings, Json));
-                _cached = settings;
-                return true;
+                if (saved)
+                {
+                    if (File.Exists(WithdrawalFile)) File.Delete(WithdrawalFile);
+                    _pendingWithdrawal = null;
+                }
+                else if (!accepted)
+                    LauncherPaths.WriteAllTextAtomic(WithdrawalFile, choice.StarScoutSyncUid.ToString(CultureInfo.InvariantCulture));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                LauncherLog.Write("settings", $"写入设置失败：{error.Message}");
+                LauncherLog.Write("settings", $"星探撤回状态未能写入：{error.Message}");
+                if (_pendingWithdrawal is not null) live.Telemetry = _pendingWithdrawal with { };
                 return false;
             }
+            return saved;
         }
     }
 
@@ -1565,16 +1693,7 @@ internal static class LauncherSettingsStore
         lock (Gate)
         {
             var fresh = new LauncherSettings().Normalize();
-            _cached = fresh;
-            try
-            {
-                LauncherPaths.WriteAllTextAtomic(LauncherPaths.SettingsFile, JsonSerializer.Serialize(fresh, Json));
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                LauncherLog.Write("settings", $"重置设置失败：{error.Message}");
-            }
-            return fresh;
+            return Save(fresh) ? fresh : Current;
         }
     }
 }

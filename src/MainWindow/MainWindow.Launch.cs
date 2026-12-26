@@ -13,9 +13,6 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    private Process? _gameProcess;
-    private Process? _watchedGameProcess;
-    private readonly HashSet<Process> _forceStoppedProcesses = new(ReferenceEqualityComparer.Instance);
     private CancellationTokenSource? _launchCancellation;
     /// <summary>最近一次从目录接口读到的仓库目录，启动/预编译从这里取 version.json 契约。</summary>
     private RepositoryCatalog? _repositoryCatalog;
@@ -1043,7 +1040,7 @@ public sealed partial class MainWindow
         bool openFullProfileSettingsAfterExit = false;
         bool askGraphicsAfterExit = false;
         TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null;
-        Process? startedProcess = null;
+        LaunchSessions.Attempt? attempt = null;
         bool memoryCleanedThisLaunch = false;
         bool lowMemoryWarnedThisLaunch = false;
         async Task PrepareMemoryAsync(string stageLabel, string nextStageText)
@@ -1089,11 +1086,12 @@ public sealed partial class MainWindow
             // a replacement download into an implicit game launch.
             installAction ??= RepositoryInstallAction(LauncherRuntime.InstalledFor(repo), requestedVersion);
             using var cacheBatch = DownloadPackageCache.BeginBatch();
-            var installed = await EnsureInstalledAsync(job, adapter, repo, requestedVersion, requiredExtras, token,
+            var installed = await EnsureInstalledAsync(job, repo, requestedVersion, requiredExtras, token,
                 () => installAction ??= "launchDeployNow")
                 .ConfigureAwait(true);
             if (installed is null)
                 return;
+            settings = LauncherRuntime.Settings;
             if (installAction is not null)
             {
                 token.ThrowIfCancellationRequested();
@@ -1359,7 +1357,8 @@ public sealed partial class MainWindow
 
             // 插件 Mod 与会话记账统一走 MainWindow.PluginSession：
             // ApplyMods → NotifyLaunching 在这里，NotifyStarted 在进程起来之后，NotifyExited 在退出监视里。
-            await BeginPluginLaunchAsync(plan, repo, installed.Version, note => job.Log(note));
+            attempt = await BeginPluginLaunchAsync(plan, repo, installed.Version, note => job.Log(note));
+            if (!attempt.IsVisible) throw new OperationCanceledException();
             token.ThrowIfCancellationRequested();
 
             job.Log($"启动：{plan.Exe}");
@@ -1385,8 +1384,8 @@ public sealed partial class MainWindow
             string runVersion = installed.Version;
             benchmarkExitTcs = new TaskCompletionSource<GameRunExitOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
             int gameGeneration = _stageGeneration;
-            var settingsRun = new GameSettingsSession.Run(repo);
-            startedProcess = _gameProcess = LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir,
+            var settingsRun = attempt.Settings;
+            var startedProcess = LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir,
                 LarpSafeMode.EnvironmentFor(plan, mode),
                 line =>
                 {
@@ -1400,6 +1399,7 @@ public sealed partial class MainWindow
                 }, showConsole);
             if (nerrNative)
             {
+                attempt.AttachWrapper(startedProcess);
                 // Nerr.exe may exit or minimize as soon as the game opens. A preparation-only
                 // larp.exe has no game window. Keep the wrapper cancellable during setup.
                 UpdateForceStopButton();
@@ -1420,16 +1420,14 @@ public sealed partial class MainWindow
                     job.Finish(LauncherJobState.Cancelled);
                     return;
                 }
-                _closeRequests.Clear(startedProcess);
-                startedProcess.Dispose();
-                startedProcess = _gameProcess = game;
+                startedProcess = game;
                 runStartedAt = DateTimeOffset.UtcNow;
-                job.Log("已识别 Nerr Native 游戏窗口。");
             }
-            settingsRun.Started(startedProcess);
+            attempt.AttachGame(startedProcess, startedProcess.Id);
+            if (nerrNative) job.Log("已识别 Nerr Native 游戏窗口。");
             // 进程一拉起即挂载遥测采集，避免启动期崩溃被记录成 0 秒，同时通过 benchmarkExitTcs 接收真实退出码与脱敏崩溃原因。
             _ = LauncherBenchmarkCollector.TrackGameRunAsync(
-                _gameProcess,
+                startedProcess,
                 repo,
                 installed.Version,
                 LauncherLaunch.DescribeArgv(plan.Args),
@@ -1442,21 +1440,19 @@ public sealed partial class MainWindow
                 benchmarkExitTcs.Task,
                 feedback => scoutDispatcher.TryEnqueue(() =>
                     ShowScoutCaptureFeedback(feedback, launchGeneration, scoutEpoch)));
-            MarkPluginSessionStarted(_gameProcess);
             UpdateForceStopButton();
-            settings.Stats.Launches++;
-            settings.Stats.LastLaunchAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture);
-            LauncherRuntime.Save();
+            if (!LauncherSettingsStore.TryRecordLaunch())
+                LauncherLog.Write("launch", "游戏已启动，本次启动统计未保存。");
             _ = LauncherTelemetryClient.ReportGameLaunchAsync(repo, LauncherBuildInfo.DisplayVersion, CancellationToken.None);
             job.SetProgress(100, "started", plan.Exe);
             job.Finish();
 
             // 等游戏自己的窗口出来再收起动画；进程提前退出或超时就照常收尾。
-            var windowObservation = await ObserveStartupWindowAsync(_gameProcess, token).ConfigureAwait(true);
+            var windowObservation = await ObserveStartupWindowAsync(startedProcess, token).ConfigureAwait(true);
             token.ThrowIfCancellationRequested();
             bool exitedBeforeWindow = windowObservation == StartupWindowObservation.ExitedBeforeWindow;
             if (CanSampleRun()) benchmarkFpsObserver.StartupWindow = windowObservation;
-            if (_gameProcess is null)
+            if (!ReferenceEquals(_gameProcess, startedProcess))
             {
                 benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(null, _forceStoppedByUser, string.Empty));
                 return;
@@ -1470,8 +1466,7 @@ public sealed partial class MainWindow
                 SetLaunchHint(_text.Get("launchRunning"));
                 MinimizeToTaskbarForGame();
             }
-            _watchedGameProcess = _gameProcess;
-            _ = WatchGameExitAsync(_gameProcess, plan, repo, larpOutput, larpGpu,
+            _ = WatchGameExitAsync(attempt, plan, repo, larpOutput, larpGpu,
                 larpRetried: false,
                 benchmarkExitTcs: benchmarkExitTcs,
                 benchmarkFpsObserver: benchmarkFpsObserver, exitedBeforeWindow: exitedBeforeWindow, runVersion: runVersion,
@@ -1479,6 +1474,7 @@ public sealed partial class MainWindow
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested || failureStage != "deploy-install")
         {
+            attempt?.AbortPreparation();
             benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(null, true, string.Empty));
             job.Finish(LauncherJobState.Cancelled);
             await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
@@ -1488,6 +1484,7 @@ public sealed partial class MainWindow
                                           or ArgumentException or HttpRequestException or InvalidDataException
                                           or System.ComponentModel.Win32Exception or OperationCanceledException)
         {
+            attempt?.AbortPreparation();
             if (job.State != LauncherJobState.Done)
                 ReportLaunchJobFailure(job, error is OperationCanceledException ? "deploy-download" : failureStage,
                     error: error, operation: error is OperationCanceledException ? "Timeout" : null);
@@ -1497,7 +1494,7 @@ public sealed partial class MainWindow
         }
         finally
         {
-            EnsureStartupWatcher(startedProcess, repo);
+            EnsureStartupWatcher(attempt);
             _launchInFlight = false;
             if (_resumeSilentUpdate) ResumeSilentUpdate();
             _forceStoppedByUser = false;
@@ -1635,7 +1632,7 @@ public sealed partial class MainWindow
     /// 部署段：把选中仓库的（选中或最新）版本下到一个按仓库 / 版本 / 构建隔离的目录，
     /// 校验通过后登记，同时补一条旧版启动路径需要的 InstalledPort。
     /// </summary>
-    private async Task<InstalledPort?> EnsureInstalledAsync(LauncherJob job, LauncherAdapter? adapter, string repo,
+    private async Task<InstalledPort?> EnsureInstalledAsync(LauncherJob job, string repo,
         string wanted, RequiredExtraPolicy requiredExtras, CancellationToken token, Action onDeployment)
     {
         var settings = LauncherRuntime.Settings;
@@ -1643,35 +1640,14 @@ public sealed partial class MainWindow
         string targetVersion = wanted.Length > 0 ? wanted : installed?.Version ?? string.Empty;
         var download = new RepositoryDownloadTrace(VersionFor(repo, targetVersion)?.Name);
         bool needsInstall = RepositoryInstallAction(installed, wanted) is not null;
-        if (!needsInstall && installed!.IsAdopted && VersionFor(repo, targetVersion) is not { Retired: true })
-        {
-            var verified = await LauncherRepositoryInstall.FindVerifiedLocalAsync(ActiveRepositoryCatalog, settings,
-                repo, targetVersion, token).ConfigureAwait(true);
-            if (verified is null)
-            {
-                // A damaged imported executable may have a verified official build beside it,
-                // or can be repaired from the catalog. Re-enter the normal install path below.
-                wanted = targetVersion;
-                needsInstall = true;
-            }
-            else if (!string.Equals(installed.PortDir, verified.Directory, StringComparison.OrdinalIgnoreCase)
-                     || !string.Equals(installed.Exe, verified.FileName, StringComparison.OrdinalIgnoreCase)
-                     || !string.Equals(installed.Source, verified.Source, StringComparison.OrdinalIgnoreCase))
-            {
-                installed = LauncherRuntime.RegisterInstalledPort(settings, repo, verified, adapter);
-                LauncherRuntime.Save();
-                return installed;
-            }
-        }
         if (!needsInstall)
         {
-            // 退役版本没有线上副本可以重新校验或重下：即使端口记录写着同一个版本号，
-            // 每次启动也要重新核对安装登记、目录和 SHA-256，不能绕过本地校验。
-            if (VersionFor(repo, targetVersion) is not { Retired: true })
-                return installed;
-            var verified = await LauncherRepositoryInstall.FindVerifiedLocalAsync(ActiveRepositoryCatalog, settings,
-                repo, targetVersion, token).ConfigureAwait(true);
-            if (verified is null)
+            bool retired = VersionFor(repo, targetVersion) is { Retired: true };
+            if (!retired && !installed!.IsAdopted) return installed;
+            var verified = await LauncherRepositoryRegistration.VerifyCurrentAsync(
+                ActiveRepositoryCatalog, installed!, repo, targetVersion, token);
+            if (verified is not null) return verified;
+            if (retired)
             {
                 const string localInvalid = "已下架版本的本地文件未通过校验，无法启动。请重新选择仓库版本或重新安装。";
                 ReportLaunchJobFailure(job, "deploy-install", localInvalid, operation: "NoVersion", download: download);
@@ -1679,16 +1655,8 @@ public sealed partial class MainWindow
                 await FailAsync(_text.Get("launchDeployFailedTitle"), localInvalid).ConfigureAwait(true);
                 return null;
             }
-            if (!string.Equals(installed!.Version, verified.Version, StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(installed.PortDir, verified.Directory, StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(installed.Exe, verified.FileName, StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(installed.Source, verified.Source, StringComparison.OrdinalIgnoreCase))
-            {
-                // 以校验通过的安装登记为准，避免端口记录过期后指向未校验的文件。
-                installed = LauncherRuntime.RegisterInstalledPort(settings, repo, verified, adapter);
-                LauncherRuntime.Save();
-            }
-            return installed;
+            // A damaged imported executable may still be repaired from the catalog.
+            wanted = targetVersion;
         }
 
         // A same-version repair also follows the deployment / one-click setting.
@@ -1712,10 +1680,20 @@ public sealed partial class MainWindow
 
         RepositoryInstallResult result;
         bool deploymentCancelled = false;
-        var local = await LauncherRepositoryInstall.FindVerifiedLocalAsync(ActiveRepositoryCatalog, settings,
-            repo, wanted, token).ConfigureAwait(true);
+        InstalledBuild? local;
+        InstalledPort? registered = null;
+        void Register(InstalledBuild build) =>
+            registered = LauncherRepositoryRegistration.Commit(build, select: true, resetExtras: true);
+        using (await LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(repo, token))
+        {
+            local = await LauncherRepositoryInstall.FindVerifiedLocalAsync(ActiveRepositoryCatalog, LauncherRuntime.Settings,
+                repo, wanted, token).ConfigureAwait(true);
+            token.ThrowIfCancellationRequested();
+            if (local is not null) Register(local);
+        }
         if (local is not null)
-            result = new RepositoryInstallResult(RepositoryInstallFailure.None, string.Empty, local);
+            result = new RepositoryInstallResult(RepositoryInstallFailure.None, string.Empty, local)
+                { Stage = RepositoryInstallStage.SettingsRegistered };
         else
         {
             using var unifiedDeployBatch = BeginUnifiedDownloadBatch();
@@ -1752,10 +1730,8 @@ public sealed partial class MainWindow
                         acquireWriteLock: () =>
                         {
                             coordTask.ReportStatus(_text.Get("updatesInstalling"));
-                            // The verified file is already published. Finish registration even
-                            // if cancellation arrived during the optional cache copy.
-                            return LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(repo, CancellationToken.None);
-                        })
+                            return LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(repo, coordCts.Token);
+                        }, commitSettings: Register)
                     .ConfigureAwait(true);
                 coordTask.Complete(result.Ok, result.Ok ? _text.Get("updatesDone") : result.Message);
                 deploymentCancelled = coordTask.Token.IsCancellationRequested;
@@ -1781,7 +1757,7 @@ public sealed partial class MainWindow
         }
         if (!result.Ok)
         {
-            token.ThrowIfCancellationRequested();
+            if (result.Failure != RepositoryInstallFailure.Settings) token.ThrowIfCancellationRequested();
             string stage = result.Failure is RepositoryInstallFailure.Network or RepositoryInstallFailure.Quota
                 or RepositoryInstallFailure.Authorization ? "deploy-download" : "deploy-install";
             if (result.Failure != RepositoryInstallFailure.MirrorQuota)
@@ -1799,25 +1775,23 @@ public sealed partial class MainWindow
             job.SetProgress(VerifyBandEnd, "校验通过", result.Build?.Directory ?? string.Empty);
         }
 
-        var port = LauncherRuntime.RegisterInstalledPort(settings, repo, result.Build!, adapter);
-        settings.ForgetShaderCompiled(repo);
-        ClearExtraStates(settings, repo);
+        var port = registered ?? throw new IOException("仓库安装登记未完成");
+        settings = LauncherRuntime.Settings;
         // 更新版本后按契约与本地已有缓存判断是否可直接复用，避免无谓提示重跑着色器。
-        if (VersionFor(repo, port.Version) is { ShaderCache.Supported: false })
+        bool unsupported = VersionFor(repo, port.Version) is { ShaderCache.Supported: false };
+        if (unsupported || (settings.Precompile.CacheMode != "perPort" && HasReusableLocalCache(settings, repo)))
         {
-            settings.MarkPrecompileUnsupported(repo, port.Version);
+            if (!LauncherRepositoryRegistration.TryMarkCache(port, settings, unsupported))
+                job.Log("仓库已安装，着色器状态未保存，下次启动时重新检查", "warn");
+            else if (!unsupported)
+                job.Log($"本地缓存已有可复用的着色器产物（{PrecompileDirectories(settings, repo).Cache}），升级版本后无需重跑着色器预编译");
         }
-        else if (settings.Precompile.CacheMode != "perPort" && HasReusableLocalCache(settings, repo))
-        {
-            settings.MarkShaderCompiled(repo, port.Version);
-            job.Log($"本地缓存已有可复用的着色器产物（{PrecompileDirectories(settings, repo).Cache}），升级版本后无需重跑着色器预编译");
-        }
-        LauncherRuntime.Save();
         token.ThrowIfCancellationRequested();
 
         // 装完立刻对齐选择并落盘：即使后续用户取消可选组件安装，主按钮与副标题也与磁盘实际装好的版本保持一致。
         RepositoryPickerPanel.AdoptSelection(repo, port.Version);
-        PersistSelectedRepository();
+        _pluginHost?.NotifyModBridgeChanged();
+        _pluginHost?.Events.RaiseRepositoryChanged(repo, repo);
         UpdateLaunchAvailability();
 
         // 部署登记已完成。取消补装只结束本次启动，保留已安装的端口供下次修复。
@@ -2120,70 +2094,35 @@ public sealed partial class MainWindow
         settings.LaunchProfileFor(repo).TryGetValue(key, out string? value) ? value ?? string.Empty : string.Empty;
 
     /// <summary>把「记住我的选择」连同这次的勾选一起写进仓库配置档。</summary>
-    private static bool RememberExtraChoice(LauncherSettings settings, string repo,
-        IReadOnlyList<PendingRepositoryExtra> selected, IReadOnlyList<PendingRepositoryExtra> unselected)
-    {
-        var previous = new Dictionary<string, string>(settings.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase);
-        var values = new Dictionary<string, string>(previous, StringComparer.OrdinalIgnoreCase);
-        RequiredExtraPolicy.MergeChoices(values, selected.Select(item => item.Extra.Id),
-            unselected.Select(item => item.Extra.Id));
-        settings.SaveLaunchProfile(repo, values);
-        if (LauncherRuntime.Save())
-            return true;
-        settings.SaveLaunchProfile(repo, previous);
-        return false;
-    }
+    private static bool RememberExtraChoice(string repo, IReadOnlyList<PendingRepositoryExtra> selected,
+        IReadOnlyList<PendingRepositoryExtra> unselected) =>
+        LauncherSettingsChanges.EditExtras(repo, values =>
+            RequiredExtraPolicy.MergeChoices(values, selected.Select(item => item.Extra.Id),
+                unselected.Select(item => item.Extra.Id)));
 
-    private static bool ClearRememberedExtraChoice(LauncherSettings settings, string repo)
-    {
-        var values = new Dictionary<string, string>(settings.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase);
-        values.Remove(RepositoryExtras.RememberKey);
-        values.Remove(RepositoryExtras.ChosenKey);
-        values.Remove(RepositoryExtras.UnchosenKey);
-        settings.SaveLaunchProfile(repo, values);
-        return LauncherRuntime.Save();
-    }
-
-    private static void MarkExtraState(LauncherSettings settings, string repo, string id, string state) =>
-        MarkExtraStates(settings, repo, [(id, state)]);
-
-    private static void MarkExtraStates(LauncherSettings settings, string repo,
-        IEnumerable<(string Id, string State)> updates)
-    {
-        var values = new Dictionary<string, string>(settings.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase);
-        bool changed = false;
-        foreach ((string id, string state) in updates)
+    private static bool ClearRememberedExtraChoice(string repo) =>
+        LauncherSettingsChanges.EditExtras(repo, values =>
         {
-            values[ExtraStateKey(id)] = state;
-            changed = true;
-        }
-        if (!changed)
-            return;
-        settings.SaveLaunchProfile(repo, values);
-        LauncherRuntime.Save();
-    }
+            values.Remove(RepositoryExtras.RememberKey);
+            values.Remove(RepositoryExtras.ChosenKey);
+            values.Remove(RepositoryExtras.UnchosenKey);
+        });
 
-    /// <summary>
-    /// 清除某仓库的组件结算状态，供重装/切版或清理旧版永久跳过标记使用。用户点过
-    /// 「记住我的选择」的 remember / chosen / unchosen 偏好保留；恢复询问由设置页显式处理。
-    /// </summary>
-    private static bool ClearExtraStates(LauncherSettings settings, string repo, IEnumerable<string>? onlyIds = null)
+    private static void MarkExtraState(string repo, string id, string state) =>
+        MarkExtraStates(repo, [(id, state)]);
+
+    private static void MarkExtraStates(string repo, IEnumerable<(string Id, string State)> updates)
     {
-        var current = settings.LaunchProfileFor(repo);
-        if (current.Count == 0)
-            return true;
-
-        var kept = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in current)
-            kept[entry.Key] = entry.Value;
-        if (!RepositoryExtras.RemoveExtraStates(kept, onlyIds))
-            return true;
-        settings.SaveLaunchProfile(repo, kept);
-        if (LauncherSettingsStore.Save(settings))
-            return true;
-        settings.SaveLaunchProfile(repo, current);
-        return false;
+        if (!LauncherSettingsChanges.EditExtras(repo, values =>
+        {
+            foreach ((string id, string state) in updates)
+                values[ExtraStateKey(id)] = state;
+        }))
+            LauncherLog.Write("launch", "未能保存组件状态，下次启动时重新检查。");
     }
+
+    private static bool ClearExtraStates(string repo, IEnumerable<string> onlyIds) =>
+        LauncherSettingsChanges.EditExtras(repo, values => RepositoryExtras.RemoveExtraStates(values, onlyIds));
 
     /// <summary>日志里写清楚这条 extras 走哪条路装，省得用户以为又在让端口裸连。</summary>
     private static string DescribeExtra(RepositoryExtra extra)
@@ -2322,7 +2261,7 @@ public sealed partial class MainWindow
             }
             string state = RepositoryExtras.InstalledState(extra, target);
             if (ExtraState(LauncherRuntime.Settings, repo, extra.Id) != state)
-                MarkExtraState(LauncherRuntime.Settings, repo, extra.Id, state);
+                MarkExtraState(repo, extra.Id, state);
         }
         return true;
     }
@@ -2474,9 +2413,9 @@ public sealed partial class MainWindow
         }
 
         if (staleLegacySkips.Count > 0)
-            ClearExtraStates(settings, repo, staleLegacySkips);
+            ClearExtraStates(repo, staleLegacySkips);
         if (detectedDone.Count > 0)
-            MarkExtraStates(settings, repo, detectedDone);
+            MarkExtraStates(repo, detectedDone);
 
         var mods = deployment == null ? null :
             await DeploymentMods.AddChoicesAsync(deployment, _text, pending, token);
@@ -2587,7 +2526,7 @@ public sealed partial class MainWindow
         {
             if (rememberSelected is not null && rememberUnselected is not null)
             {
-                if (RememberExtraChoice(settings, repo, rememberSelected, rememberUnselected))
+                if (RememberExtraChoice(repo, rememberSelected, rememberUnselected))
                     job.Log("可选组件：已记住这次勾选，下次启动不再询问", "info");
                 else
                     job.Log("可选组件：保存记住的勾选失败，下次启动仍会询问", "warn");
@@ -2611,7 +2550,7 @@ public sealed partial class MainWindow
                 job.Log("可选文件目标与必需文件目标冲突，已停止安装以避免覆盖文件", "error");
                 if (rememberChoice)
                 {
-                    bool cleared = ClearRememberedExtraChoice(settings, repo);
+                    bool cleared = ClearRememberedExtraChoice(repo);
                     job.Log(cleared
                         ? "已清除这组记住的勾选，下次启动会重新询问可选组件"
                         : "当前会话已清除这组记住的勾选，但无法保存清除结果；请在设置里恢复询问后重试",
@@ -2623,7 +2562,7 @@ public sealed partial class MainWindow
 
         if (rememberSelected is not null && rememberUnselected is not null)
         {
-            if (RememberExtraChoice(settings, repo, rememberSelected, rememberUnselected))
+            if (RememberExtraChoice(repo, rememberSelected, rememberUnselected))
                 job.Log("可选组件：已记住这次勾选，下次启动不再询问", "info");
             else
                 job.Log("可选组件：保存记住的勾选失败，下次启动仍会询问", "warn");
@@ -2660,7 +2599,7 @@ public sealed partial class MainWindow
                 job.Log($"可选文件 {extra.Id}：开始安装到 {target} —— {DescribeExtra(extra)}");
                 extraTask.ReportStatus(_text.Get("workshopDownloading"));
 
-                var outcome = extra.Source is { Files.Count: > 0 } && !ClearExtraStates(settings, repo, [extra.Id])
+                var outcome = extra.Source is { Files.Count: > 0 } && !ClearExtraStates(repo, [extra.Id])
                     ? new RepositoryExtraInstallOutcome(false, "无法清除旧的组件安装记录")
                     : await RepositoryExtras.EnsureAsync(extra, target, exe, installed.PortDir,
                         contractEnvironment,
@@ -2679,7 +2618,7 @@ public sealed partial class MainWindow
 
                 if (outcome.Ok)
                 {
-                    MarkExtraState(settings, repo, extra.Id, RepositoryExtras.InstalledState(extra, target));
+                    MarkExtraState(repo, extra.Id, RepositoryExtras.InstalledState(extra, target));
                     job.Log($"可选文件 {extra.Id}：装好了 —— {outcome.Message}");
                     return;
                 }
@@ -2930,12 +2869,14 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Wait for the game to exit, then explain the exit code when it is not 0.</summary>
-    private async Task WatchGameExitAsync(Process process, LaunchPlan? plan, string repo,
+    private async Task WatchGameExitAsync(LaunchSessions.Attempt attempt, LaunchPlan? plan, string repo,
         LauncherLarpLaunch.Output? larpOutput = null, GpuAdapter? larpGpu = null, bool larpRetried = false,
         TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null,
         FallbackFpsCollector? benchmarkFpsObserver = null, bool exitedBeforeWindow = false, string? runVersion = null,
         RepositoryVersion? runContract = null, string? runPortDir = null)
     {
+        if (!attempt.TryWatch()) return;
+        var process = attempt.Process!;
         bool forceStopped = false;
         bool wasCurrent = false;
         int code = 0;
@@ -2967,7 +2908,7 @@ public sealed partial class MainWindow
                 // "No process is associated with this object" once it has been disposed.
                 code = process.ExitCode;
                 exitCodeKnown = true;
-                if (knownStart && code != 0)
+                if (knownStart)
                 {
                     // ExitTime avoids counting UI delay and the transition out of the loading screen.
                     try
@@ -2976,7 +2917,7 @@ public sealed partial class MainWindow
                         processExitedAt = new DateTimeOffset(exitedUtc);
                         processSeconds = Math.Max(0, (exitedUtc - startedUtc).TotalSeconds);
                         // A custom executable's filename may itself contain private information.
-                        if (repo != CustomRepositoryId && plan is not null)
+                        if (code != 0 && repo != CustomRepositoryId && plan is not null)
                             nativeExit = new LauncherNativeFault(process.Id, startedUtc, exitedUtc, code,
                                 Path.GetFileName(plan.Exe));
                     }
@@ -2990,15 +2931,12 @@ public sealed partial class MainWindow
             }
             finally
             {
-                forceStopped = _forceStoppedProcesses.Remove(process);
-                wasCurrent = ReferenceEquals(_gameProcess, process);
-                ReleaseGameProcess(process);
+                forceStopped = attempt.Forced;
+                wasCurrent = attempt.CanHandleExit;
+                ReleaseGameProcess(attempt, exitCodeKnown ? code : null, processSeconds);
             }
 
             if (!wasCurrent) return;
-            EndPluginSession(code, _launchFlowStartedAt is { } startedAt
-                ? Math.Max(0, (DateTime.UtcNow - startedAt).TotalSeconds)
-                : 0);
 
             // WM_CLOSE is a request, not proof of a forced exit. Keep genuine crash diagnostics.
             if (forceStopped || code == 0)
@@ -3304,8 +3242,7 @@ public sealed partial class MainWindow
             }
         }
         _forceStoppedByUser = target is not null;
-        // 会话若还开着（加载中/已拉起），这里先收口：插件不该永远停在 running。
-        EndPluginSessionIfOpen();
+        // The watcher owns the terminal notification even if Kill fails or exit is delayed.
         CancelLaunchPreparation();
         if (target is not null)
             KillTrackedPortProcesses(target, "强行停止");
@@ -3393,7 +3330,7 @@ public sealed partial class MainWindow
             if (!ReferenceEquals(process, _gameProcess) || !LauncherProcess.IsRunningNoPump(process))
                 return;
             LauncherLog.Write("launch", $"{reason}：结束端口进程树（pid {process.Id}）");
-            _forceStoppedProcesses.Add(process);
+            Sessions.Active!.Forced = true;
             process.Kill(entireProcessTree: true);
             // Do not dispose or forget a process until its watcher observes the exit.
         }
@@ -3402,7 +3339,7 @@ public sealed partial class MainWindow
         {
             if (LauncherProcess.IsRunningNoPump(process))
             {
-                _forceStoppedProcesses.Remove(process);
+                if (Sessions.Active is { } active && active.Process == process) active.Forced = false;
                 if (!_closed) SetLaunchHint(GameText("游戏仍在运行，请重试", "遊戲仍在執行，請重試",
                     "The game is still running. Try again.", "ゲームはまだ実行中です。もう一度お試しください。"));
             }

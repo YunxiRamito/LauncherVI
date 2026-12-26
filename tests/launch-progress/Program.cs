@@ -216,9 +216,11 @@ Assert(!playback.Contains("LauncherThemePreview.Open(") && !playback.Contains("S
     "intro playback skips reduced motion, reports failures and never substitutes cover art");
 
 Assert(launchCs.Contains("() => installAction ??= \"launchDeployNow\"") &&
-    Regex.IsMatch(launchCs, @"installed!\.IsAdopted[\s\S]*?wanted = targetVersion;\s*needsInstall = true;[\s\S]*?onDeployment\(\);[\s\S]*?StartStage\(action\);") &&
+    Regex.IsMatch(launchCs, @"!retired && !installed!\.IsAdopted[\s\S]*?VerifyCurrentAsync\([\s\S]*?if \(verified is not null\) return verified;[\s\S]*?if \(retired\)[\s\S]*?return null;[\s\S]*?wanted = targetVersion;[\s\S]*?onDeployment\(\);[\s\S]*?StartStage\(action\);") &&
     Regex.IsMatch(launchCs, @"if \(installAction is not null\)[\s\S]*?RenderRepositorySelection\(\);[\s\S]*?if \(!oneClickLaunch\)[\s\S]*?job\.Finish\(LauncherJobState\.Done, installed\);[\s\S]*?return;"),
     "Repairing a damaged import must pin the chosen version and stop after deployment by default");
-Assert(Regex.Matches(launchCs, @"!string\.Equals\(installed\.Source, verified\.Source, StringComparison\.OrdinalIgnoreCase\)").Count >= 2,
+string registration = File.ReadAllText(Path.Combine(repoRoot, "src", "Engine", "LauncherRepositoryRegistration.cs"));
+Assert(MethodBody(registration, "VerifyCurrentAsync(").Contains("Same(current.Source, verified.Source)") &&
+    registration.Contains("? current : Commit(verified)"),
     "Both adopted and retired installs must recheck the verified source before choosing dependency policy");
 Console.WriteLine("LaunchProgressChecks: ALL PASSED");

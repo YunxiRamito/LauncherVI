@@ -473,7 +473,7 @@ public sealed partial class RepositoryManagePane
     }
 
     /// <summary>把某个已装版本设为当前版本（不动文件，只改登记与首页选择）。</summary>
-    private void SwitchToVersion(LocalRepository repository, LocalVersion version)
+    private async void SwitchToVersion(LocalRepository repository, LocalVersion version)
     {
         var record = (LauncherRuntime.RepositoryCatalog ?? _catalog)?.Find(repository.Repo);
         if (RepositoryLaunchCheck.FindVersion(record, version.Version) is { IsLauncherCompatible: false } contract)
@@ -488,26 +488,29 @@ public sealed partial class RepositoryManagePane
             Notice(_loc("shaderCleanupBusy"));
             return;
         }
-        var settings = LauncherRuntime.Settings;
-        var build = LauncherInstalledBuilds.Load().FirstOrDefault(entry =>
-            Same(entry.Repo, repository.Repo) && Same(entry.Version, version.Version) &&
-            LauncherInstalledBuilds.Find(entry.Repo, entry.Version, entry.BuildId) is not null);
+        InstalledBuild? build;
+        try
+        {
+            using var write = await LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(
+                repository.Repo, CancellationToken.None);
+            build = await LauncherRepositoryInstall.FindVerifiedLocalAsync(LauncherRuntime.RepositoryCatalog ?? _catalog,
+                LauncherRuntime.Settings, repository.Repo, version.Version, CancellationToken.None);
+            if (build is not null)
+                LauncherRepositoryRegistration.Commit(build, select: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
+                                           or InvalidOperationException or ArgumentException)
+        {
+            Notice(string.Format(CultureInfo.CurrentCulture, _loc("repoManageFailed"), error.Message));
+            Reload();
+            return;
+        }
         if (build is null)
         {
             Notice(_loc("repoManageSwitchMissing"));
             Reload();
             return;
         }
-
-        var adapter = LauncherRuntime.AdapterFor(repository.Repo);
-        LauncherRuntime.RegisterInstalledPort(settings, repository.Repo, build, adapter);
-
-        // 旧版本的编译完成标记不能冒充新版本；首页的选择也要指向真正装上的这个版本，
-        // 否则启动按钮会停在上一个版本上显示「切换版本」。
-        settings.ForgetShaderCompiled(repository.Repo);
-        settings.Ui.SelectedRepo = repository.Repo;
-        settings.Ui.SelectedVersion = build.Version;
-        LauncherSettingsStore.Save(settings);
 
         Notice(string.Format(CultureInfo.CurrentCulture, _loc("repoManageSwitchDone"), version.Title));
         Reload();

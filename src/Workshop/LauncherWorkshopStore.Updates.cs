@@ -33,7 +33,7 @@ internal static partial class LauncherWorkshopStore
         item.PackageSha256 == LauncherWorkshopCatalogParser.PandaMartV8Hash &&
         IsMisplacedPandaMart(prior);
 
-    private static bool IsMisplacedPandaMart(WorkshopInstalledRecord prior) =>
+    internal static bool IsMisplacedPandaMart(WorkshopInstalledRecord prior) =>
         prior is { Kind: "mod", SourceType: "workshop", Id: "PandaMart", Version: "8",
             TargetRepo: "skuza-oss/vodka", InstallLayout: LauncherWorkshopCatalogParser.LayoutModsDir,
             ProxyFiles.Count: 0 } &&

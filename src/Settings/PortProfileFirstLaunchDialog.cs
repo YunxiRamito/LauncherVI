@@ -294,16 +294,14 @@ internal static class PortProfileFirstLaunchDialog
         {
             if (GameSettingsSession.IsRunning)
                 return new(PortProfileFirstLaunchAction.OpenFullSettings, 0, text.Get("workshopPresetGameRunning"));
-            var (saved, warning) = PersistEdits(repo, profile, options, draftValues, editedKeys, settings, installDir);
-            if (!manualTrigger && warning == null) settings.MarkPortProfilePrompted(repo);
-            LauncherRuntime.Save();
+            var (saved, warning) = PersistEdits(repo, profile, options, draftValues, editedKeys, !manualTrigger, installDir);
             return new(warning == null ? action : PortProfileFirstLaunchAction.OpenFullSettings, saved, warning);
         }
         // Only mark prompted when the user explicitly clicked Ignore while a recommendation was actually available.
         if (!manualTrigger && action == PortProfileFirstLaunchAction.SkipAndLaunch && hasRecommendation)
         {
-            settings.MarkPortProfilePrompted(repo);
-            LauncherRuntime.Save();
+            if (!LauncherSettingsChanges.EditProfile(repo, _ => { }, markPrompted: true))
+                return new(action, 0, string.Format(text.Get("portProfileSaveFailedFormat"), "settings.json"));
         }
         return new(action, 0);
     }
@@ -331,17 +329,16 @@ internal static class PortProfileFirstLaunchDialog
         IReadOnlyList<PortProfileOption> options,
         IReadOnlyDictionary<string, string> draftValues,
         IReadOnlySet<string> editedKeys,
-        LauncherSettings settings,
+        bool markPrompted,
         string? installDir)
     {
-        if (editedKeys.Count == 0)
-            return (0, null);
-
         // The game or another editor may have changed the files while the recommendation was open.
+        var settings = LauncherRuntime.Settings;
+        var changes = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         PortIniDocument? settingsIni = null;
         ControlsIniDocument? controlsIni = null;
-        bool iniDirty = false;
-        bool controlsDirty = false;
+        int iniEdits = 0;
+        int controlsEdits = 0;
         int savedCount = 0;
 
         foreach (PortProfileOption option in options)
@@ -370,37 +367,46 @@ internal static class PortProfileFirstLaunchDialog
                 {
                     settingsIni.SetOrElide(option.Section, targetKey, newValue, defaultKeyword, elide);
                 }
-                iniDirty = true;
-                savedCount++;
+                iniEdits++;
             }
             else if (target == "controls-ini")
             {
                 controlsIni ??= LauncherControlsIni.Load(profile, installDir: installDir);
                 bool elide = profile.Storage.ControlsIni?.ElideDefault ?? false;
                 controlsIni.SetSetting(targetKey, newValue, option.Section, option.DefaultValue, elide);
-                controlsDirty = true;
-                savedCount++;
+                controlsEdits++;
             }
             else
             {
                 bool clearToDefault = MatchesDefault(option, newValue) || (option.Nullable && newValue.Length == 0);
-                settings.SetPortProfileValue(repo, option.Key, clearToDefault ? null : newValue);
-                savedCount++;
+                changes[option.Key] = clearToDefault ? null : newValue;
             }
         }
 
         var warnings = new List<string>();
-        if (iniDirty && settingsIni is not null
+        if (settingsIni is not null
             && !LauncherPortIniStore.SaveSettings(profile, settingsIni, out string iniError, installDir: installDir))
         {
             warnings.Add($"settings.ini: {iniError}");
         }
-        if (controlsDirty && controlsIni is not null
+        else savedCount += iniEdits;
+        if (controlsIni is not null
             && !LauncherControlsIni.Save(profile, controlsIni, out string controlsError, installDir: installDir))
         {
             warnings.Add($"controls.ini: {controlsError}");
         }
 
+        else savedCount += controlsEdits;
+        bool remember = markPrompted && warnings.Count == 0;
+        if (changes.Count != 0 || remember)
+        {
+            if (LauncherSettingsChanges.EditProfile(repo, draft =>
+            {
+                foreach (var (key, value) in changes) draft.SetPortProfileValue(repo, key, value);
+            }, markPrompted: remember))
+                savedCount += changes.Count;
+            else warnings.Add("settings.json");
+        }
         string? warning = warnings.Count > 0 ? string.Join("; ", warnings) : null;
         return (savedCount, warning);
     }

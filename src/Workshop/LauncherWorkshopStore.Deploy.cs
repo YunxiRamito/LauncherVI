@@ -205,7 +205,8 @@ internal static partial class LauncherWorkshopStore
         LauncherPaths.TryResolveFileInside(record.InstalledPath, fullPath, out string path) &&
         string.Equals(hash, ComputeFileSha256(path), StringComparison.OrdinalIgnoreCase);
 
-    private static WorkshopOperationResult DeployModPackageToTarget(
+    private static Task<WorkshopOperationResult> DeployModPackageToTargetAsync(
+        CancellationToken cancellation,
         string packagePath,
         string packageFileName,
         string packageSha256,
@@ -226,7 +227,15 @@ internal static partial class LauncherWorkshopStore
         IReadOnlyList<string>? dependencies = null, ModSyncStep? sync = null,
         WorkshopInstalledRecord? repair = null, IReadOnlyList<WorkshopCompanionPlugin>? companions = null)
     {
-        lock (LauncherWorkshopRegistry.MutationGate)
+        // Local migration already holds the gate around its shadow registry and
+        // owns compensation for the entire selection. Never wait for a lease inside it.
+        if (migration != null)
+        {
+            lock (LauncherWorkshopRegistry.MutationGate) return Task.FromResult(Publish());
+        }
+        return PublishModAsync(target, cancellation, language, Publish);
+
+        WorkshopOperationResult Publish()
         {
             if (sync != null && !SyncCurrent(sync, registry.ReadInventory())) return new(false, SyncChanged(language));
             if (LegacyExtraPending(id, target)) return new(false, LegacyExtraNotice(language));
@@ -238,7 +247,7 @@ internal static partial class LauncherWorkshopStore
                 return DependencyMissing(language, missing);
             return DeployChecked(packagePath, packageFileName, packageSha256, id, displayName, version, sourceType,
                 installLayout, proxyFiles, proxyMarker, configPath, target, registry, runningProcessChecker,
-                language, migration, update, required, sync, repair, companions);
+                language, migration, update, required, sync, repair, companions, cancellation);
         }
     }
 
@@ -247,7 +256,7 @@ internal static partial class LauncherWorkshopStore
         string sourceType, string installLayout, IReadOnlyList<string> proxyFiles, string proxyMarker, string configPath,
         ModTargetBuild target, LauncherWorkshopRegistry registry, Func<string, string?>? runningProcessChecker,
         string language, LocalModMigration? migration, WorkshopModUpdate? update, IReadOnlyList<string> dependencies, ModSyncStep? sync,
-        WorkshopInstalledRecord? repair, IReadOnlyList<WorkshopCompanionPlugin>? companions)
+        WorkshopInstalledRecord? repair, IReadOnlyList<WorkshopCompanionPlugin>? companions, CancellationToken cancellation)
     {
         string layout = LauncherWorkshopCatalogParser.NormalizeInstallLayout(installLayout);
         bool isAppDataMods = string.Equals(layout, LauncherWorkshopCatalogParser.LayoutAppDataMods, StringComparison.OrdinalIgnoreCase);
@@ -327,13 +336,10 @@ internal static partial class LauncherWorkshopStore
         var proxySet = new HashSet<string>(proxyFiles, StringComparer.OrdinalIgnoreCase);
 
         // Stage extraction plan into a temporary folder first so we can verify hashes & proxy conflicts BEFORE touching target!
-        string tempStage = preview ? "" : Path.Combine(LauncherPaths.CacheDir, "workshop-staging", $"stage-{Guid.NewGuid():N}");
-        if (!preview) Directory.CreateDirectory(tempStage);
-        var backups = new List<(string Original, string Backup)>();
-        var created = new List<string>();
-        var createdDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        bool committed = false;
-        bool restored = true;
+        string tempStage = preview ? "" : PackageStage.CreateStage();
+        var publication = new ModPublication(baseFull, tempStage);
+        LauncherModRollback.PendingSnapshot? snapshot = null;
+        ModSnapshotState snapshotState = ModSnapshotState.NotRequested;
         string failure;
 
         try
@@ -379,7 +385,7 @@ internal static partial class LauncherWorkshopStore
                     ResolvedModDeployMode.DllLoaderDir => "DLL_Loader/dlls/" + safeFile,
                     _ => "mods/" + safeFile,
                 };
-                string staged = Path.Combine(tempStage, safeFile);
+                string staged = Path.Combine(tempStage, "file-0");
                 if (!preview) File.Copy(packagePath, staged, overwrite: true);
                 plannedFiles.Add((staged, rel, isProxyFile, preview ? packageSha256 : ComputeFileSha256(staged)));
             }
@@ -388,6 +394,7 @@ internal static partial class LauncherWorkshopStore
             {
                 if (plannedFiles is not [{ IsProxy: true, TargetRel: Sdl, Sha256: TriggerDll }])
                     return TriggerConflict(language);
+                cancellation.ThrowIfCancellationRequested();
                 return InstallXboxTrigger(target, plannedFiles[0].StagedPath, displayName, registry, language, sync?.Enabled ?? true);
             }
 
@@ -608,29 +615,6 @@ internal static partial class LauncherWorkshopStore
                 }
             }
 
-            if (migration is null)
-            {
-                if (!protectFiles)
-                {
-                    foreach (var pf in plannedFiles)
-                    {
-                        if (keepConfigs.Contains(pf.TargetRel)) continue;
-                        string actual = preserveDisabledState && IsToggleablePlugin(pf.TargetRel)
-                            ? pf.TargetRel + DisabledSuffix : pf.TargetRel;
-                        if (LauncherPaths.TryResolveFileInside(baseFull, actual, out var path)) owned.Add(path);
-                    }
-                }
-                foreach (string path in owned)
-                {
-                    if (!LauncherPaths.TryResolveFileInside(baseFull, path, out _))
-                        throw new InvalidDataException("Mod file changed before backup.");
-                    string backup = Path.Combine(tempStage, $"prior-{backups.Count}");
-                    File.Move(path, backup);
-                    backups.Add((path, backup));
-                }
-            }
-
-            // Never overwrite a file created after preflight. Track partial writes for rollback.
             var trackedRelFiles = new List<string>(plannedFiles.Count);
             var disabledRelFiles = new List<string>();
             var fileHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -646,26 +630,8 @@ internal static partial class LauncherWorkshopStore
                 }
                 bool writeDisabled = preserveDisabledState && IsToggleablePlugin(pf.TargetRel);
                 string actualRel = writeDisabled ? pf.TargetRel + DisabledSuffix : pf.TargetRel;
-                string destFull = Path.Combine(baseFull, actualRel.Replace('/', Path.DirectorySeparatorChar));
-                string? destParent = Path.GetDirectoryName(destFull);
-                if (LauncherPaths.HasReparsePoint(baseFull, destParent ?? baseFull))
-                    throw new InvalidDataException("Mod destination changed during installation.");
-                if (migration is null && !string.IsNullOrEmpty(destParent))
-                {
-                    for (var dir = destParent; dir != null && !Directory.Exists(dir); dir = Path.GetDirectoryName(dir))
-                        createdDirs.Add(dir);
-                    Directory.CreateDirectory(destParent);
-                }
-                if (migration is not null)
-                    migration.CreateFile(pf.StagedPath, destFull, pf.Sha256);
-                else
-                {
-                    using var input = File.OpenRead(pf.StagedPath);
-                    using var output = new FileStream(destFull, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    created.Add(destFull);
-                    input.CopyTo(output);
-                }
-
+                if (migration is null && !protectFiles &&
+                    LauncherPaths.TryResolveFileInside(baseFull, actualRel, out var existing)) owned.Add(existing);
                 trackedRelFiles.Add(pf.TargetRel);
                 if (writeDisabled)
                     disabledRelFiles.Add(actualRel);
@@ -678,7 +644,7 @@ internal static partial class LauncherWorkshopStore
                 }
             }
 
-            if (copiedPlayerIni != null) keepConfigs.Add(copiedPlayerIni);
+            var playerConfigs = trackedRelFiles.Where(f => keepConfigs.Contains(f) || f == copiedPlayerIni).ToList();
             var modRecord = new WorkshopInstalledRecord
             {
                 Id = id,
@@ -693,7 +659,7 @@ internal static partial class LauncherWorkshopStore
                 InstalledPath = baseFull,
                 Files = trackedRelFiles,
                 FileHashes = fileHashes,
-                PlayerConfigs = keepConfigs.Count == 0 ? null : trackedRelFiles.Where(keepConfigs.Contains).ToList(),
+                PlayerConfigs = playerConfigs.Count == 0 ? null : playerConfigs,
                 Enabled = !preserveDisabledState,
                 DisabledFiles = disabledRelFiles,
                 InstallLayout = layout,
@@ -708,37 +674,72 @@ internal static partial class LauncherWorkshopStore
                 InstalledAt = DateTimeOffset.UtcNow.ToString("O"),
             };
 
+            // Capture only after target, ownership and layout preflight. Keep the
+            // old rollback point live until both files and ledger have committed.
+            cancellation.ThrowIfCancellationRequested();
+            if (migration == null && repair == null && previous?.SourceType == "workshop" && sourceType == "workshop" &&
+                (update != null || previous.Version != version || previous.InstallLayout != layout ||
+                 !string.Equals(previous.Sha256, packageSha256, StringComparison.OrdinalIgnoreCase) ||
+                 !plannedPaths.SetEquals(previous.Files.Select(f => Path.GetFullPath(Path.Combine(previous.InstalledPath, f))))))
+            {
+                snapshotState = ModSnapshotState.Unavailable;
+                try { snapshot = CaptureRollbackSnapshot(previous, modRecord); }
+                catch (Exception error) when (InventoryError(error))
+                {
+                    LauncherLog.Write("workshop", $"Snapshot unavailable for {id}: {error.Message}");
+                }
+            }
+
+            cancellation.ThrowIfCancellationRequested();
+            if (migration == null) publication.Backup(owned);
+            foreach (var pf in plannedFiles)
+            {
+                if (keepConfigs.Contains(pf.TargetRel)) continue;
+                string actual = LauncherModRollback.RecordedPath(modRecord, pf.TargetRel);
+                string destination = Path.GetFullPath(Path.Combine(baseFull, actual));
+                if (migration != null)
+                    migration.CreateFile(pf.StagedPath, destination, pf.Sha256);
+                else
+                    publication.Create(pf.StagedPath, destination,
+                        pf.TargetRel == copiedPlayerIni ? ComputeFileSha256(pf.StagedPath) : pf.Sha256);
+            }
+
             if (repair != null && GetModHealth(modRecord, verifyHashes: true) != ModHealth.Ready)
                 throw new InvalidDataException(Loc(language,
                     "修复后文件校验失败。", "修復後檔案驗證失敗。",
                     "Repaired files did not pass verification.", "修復後のファイルの検証に失敗しました。"));
-            if (previous != null) records.Remove(previous);
-            records.Add(modRecord);
-            registry.Save(records);
-            committed = true;
-            if (!preview && migration is null)
+            publication.Register(registry, records, previous, modRecord);
+            if (snapshot?.Publish() == true) snapshotState = ModSnapshotState.Available;
+
+            bool configurationWarning = false;
+            try
             {
-                foreach (var (origPath, _) in backups)
-                {
-                    if (!File.Exists(origPath))
-                        PruneEmptyParents(Path.GetDirectoryName(origPath), baseFull);
-                }
+                publication.Prune();
+                if (migration is null && sourceType == "workshop" && keepConfigs.Count == 0 && copiedPlayerIni == null)
+                    ModMenu.ApplyPreferences(modRecord);
+                if (sync?.Source is { } sourceRecord)
+                    configurationWarning = CopyGeneratedConfigs(sourceRecord, modRecord, records).Count != 0;
             }
-            if (migration is null && sourceType == "workshop" && keepConfigs.Count == 0)
-                ModMenu.ApplyPreferences(modRecord);
-            if (sync?.Source is { } sourceRecord)
-                CopyGeneratedConfigs(sourceRecord, modRecord, records);
+            catch (Exception error) when (InventoryError(error))
+            {
+                configurationWarning = true;
+                LauncherLog.Write("workshop", $"Post-install configuration failed for {id}: {error.Message}");
+            }
 
             LauncherLog.Write("workshop",
                 $"Deployed mod {id} ({version}, layout={layout}, proxy={useProxy}, {trackedRelFiles.Count} files) -> {target.Repo} ({baseFull})");
 
+            var deployment = new ModDeploymentResult(publication.Stage, Snapshot: snapshotState,
+                ConfigurationWarning: configurationWarning);
+            string warning = DeploymentWarning(language, deployment);
             return new WorkshopOperationResult(true, Loc(language,
                 $"Mod「{displayName}」已安装至 {target.Repo}。",
                 $"Mod「{displayName}」已安裝至 {target.Repo}。",
                 $"Mod \"{displayName}\" installed to {target.Repo}.",
-                $"Mod「{displayName}」を {target.Repo} にインストールしました。"), baseFull, modRecord);
+                $"Mod「{displayName}」を {target.Repo} にインストールしました。") + (warning.Length == 0 ? "" : " " + warning), baseFull, modRecord)
+                { Deployment = deployment };
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception error) when (InventoryError(error))
         {
             if (!preview) LauncherLog.Write("workshop", $"Deploy mod {id} to {target.Repo} failed: {error.Message}");
             failure = Loc(language,
@@ -749,50 +750,15 @@ internal static partial class LauncherWorkshopStore
         }
         finally
         {
-            if (!preview && migration is null && !committed)
-            {
-                foreach (string file in created)
-                {
-                    try
-                    {
-                        if (LauncherPaths.TryResolveFileInside(baseFull, file, out _)) File.Delete(file);
-                        else restored = false;
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { restored = false; }
-                }
-                foreach (string dir in createdDirs.OrderByDescending(d => d.Length))
-                {
-                    try
-                    {
-                        if (!LauncherPaths.HasReparsePoint(baseFull, dir) && Directory.Exists(dir))
-                            Directory.Delete(dir, recursive: false);
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { restored = false; }
-                }
-                foreach (var (original, backup) in backups)
-                {
-                    try
-                    {
-                        if (LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(original) ?? baseFull))
-                            restored = false;
-                        else
-                        {
-                            string? parent = Path.GetDirectoryName(original);
-                            if (!string.IsNullOrEmpty(parent))
-                                Directory.CreateDirectory(parent);
-                            File.Move(backup, original, overwrite: false);
-                        }
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { restored = false; }
-                }
-                if (!restored)
-                    LauncherLog.Write("workshop", $"Mod rollback incomplete, retained staged backups at {tempStage}");
-                else
-                    LauncherPaths.DeleteTree(tempStage);
-            }
+            snapshot?.Dispose();
+            if (migration == null) publication.Finish();
             else if (!preview) LauncherPaths.DeleteTree(tempStage);
         }
-        return new(false, restored ? failure : IncompleteRollback(language, tempStage), baseFull);
+        bool incomplete = publication.Compensation == ModCompensation.Incomplete;
+        return new(false, incomplete ? IncompleteRollback(language, tempStage) : failure, baseFull)
+        {
+            Deployment = new(publication.Stage, publication.Compensation, RecoveryDirectory: incomplete ? tempStage : null)
+        };
     }
 
     private static string IncompleteRollback(string language, string folder) => Loc(language,

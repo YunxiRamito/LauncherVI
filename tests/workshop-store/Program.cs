@@ -972,6 +972,14 @@ try
         });
         if (args.Length != 0) return failed == 0 ? 0 : 1;
     }
+    if (args.Length == 0 || args is ["--mod-publication"])
+    {
+        Check("Mod publication locks, staging, compensation and warnings",
+            () => ModPublicationChecks.RunAsync(testRoot).GetAwaiter().GetResult());
+        Check("Mod change lease order and acquisition failure", () => ModPublicationChecks.ChangeOrder(testRoot));
+        Check("PandaMart same-version layout snapshot and restore", () => ModPublicationChecks.Layout(testRoot));
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args.Length == 0 || args is ["--mod-updates"])
     {
         Check("Mod rollback ownership, integrity and recovery", () => ModRollbackChecks.Run(testRoot));

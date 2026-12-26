@@ -151,4 +151,5 @@ Check(exitRequest.Request() && !exitRequest.TryComplete() &&
 exitRequest.Cancel();
 GameSettingsSession.Ended(first);
 Check(!exitRequest.TryComplete(), "reopening launcher cancels deferred exit");
+LaunchSessionChecks.Run(Check);
 Console.WriteLine($"{checks} game session checks passed");

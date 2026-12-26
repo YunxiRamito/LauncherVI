@@ -218,21 +218,39 @@ public sealed partial class MainWindow
         if (!_closed) _ = SetStarScoutChoiceAsync(accepted, initialPrompt: false);
     }
 
-    private Task SetStarScoutChoiceAsync(bool accepted, bool initialPrompt)
+    private async Task SetStarScoutChoiceAsync(bool accepted, bool initialPrompt)
     {
         // A run spanning any change of consent is never uploaded, even after quick off/on.
-        Interlocked.Increment(ref _scoutEpoch);
-        var telemetry = LauncherRuntime.Settings.Telemetry;
-        telemetry.ConsentState = accepted ? "accepted" : "declined";
-        telemetry.ConsentVersion = 2;
-        telemetry.StarScoutHardwareV2Sent = false;
-        telemetry.StarScoutSynced = false;
-        telemetry.StarScoutSyncUid = _account?.Uid ?? 0;
-        // A guest opt-in follows the next sign-in. Declining the first prompt or turning
-        // off while signed out must never withdraw a future account's grant.
-        telemetry.StarScoutChoicePending = accepted || (!initialPrompt && telemetry.StarScoutSyncUid > 0);
-        LauncherRuntime.Save();
-        return SyncStarScoutAsync();
+        int epoch = Interlocked.Increment(ref _scoutEpoch);
+        long uid = _account?.Uid ?? 0;
+        while (!_closed && epoch == Volatile.Read(ref _scoutEpoch) && uid == (_account?.Uid ?? 0))
+        {
+            bool saved = LauncherSettingsStore.TrySetScoutConsent(accepted, initialPrompt, uid);
+            PreferencesPane.SetStarScoutConsent(LauncherRuntime.Settings.Telemetry.ConsentState == "accepted");
+            if (saved)
+            {
+                await SyncStarScoutAsync();
+                return;
+            }
+            if (Root.XamlRoot is not { } root) return;
+            var theme = LauncherDialogTheme.FromPalette(_palette,
+                _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+            string message = (_text.Language, accepted) switch
+            {
+                ("en", true) => "Consent could not be saved. Collection has not started.",
+                ("en", false) => "Collection has stopped. Withdrawal could not be saved. Retry before restarting.",
+                ("ja", true) => "同意を保存できなかったため、収集を開始していません。",
+                ("ja", false) => "収集を停止しました。撤回を保存できませんでした。再起動前に再試行してください。",
+                ("zh-Hant", true) => "未能儲存授權，尚未開始收集。",
+                ("zh-Hant", false) => "已停止收集，但未能儲存撤回決定，請在重新啟動前重試。",
+                (_, true) => "未能保存授权，尚未开始采集。",
+                _ => "已停止采集，但未能保存撤回决定，请在重启前重试。",
+            };
+            var dialog = LauncherDialog.Create(root, theme, _text.Get("scoutTitle"),
+                LauncherDialog.Text(message, theme), primaryButtonText: _text.Get("themeStoreRetry"),
+                closeButtonText: _text.Get("close"));
+            if (await LauncherDialog.ShowSerializedAsync(dialog, "ui") != ContentDialogResult.Primary) return;
+        }
     }
 
     private async Task SyncStarScoutAsync()
@@ -254,8 +272,12 @@ public sealed partial class MainWindow
             {
                 if (action == ScoutAccountAction.Grant && telemetry.StarScoutSyncUid == 0)
                 {
-                    telemetry.StarScoutSyncUid = uid;
-                    LauncherRuntime.Save();
+                    if (!LauncherSettingsChanges.EditScoutSync(telemetry, t => t.StarScoutSyncUid = uid))
+                    {
+                        ScoutSyncSaveFailed();
+                        return;
+                    }
+                    telemetry = LauncherRuntime.Settings.Telemetry;
                 }
                 // Existing installations only reconcile existing grants. Only a new explicit
                 // choice may grant access, so an older device cannot restore a revoked badge.
@@ -264,10 +286,17 @@ public sealed partial class MainWindow
                 if (_closed || epoch != Volatile.Read(ref _scoutEpoch)) return;
                 if (synced)
                 {
-                    telemetry.StarScoutSynced = accepted;
-                    telemetry.StarScoutChoicePending = false;
-                    telemetry.StarScoutSyncUid = uid;
-                    LauncherRuntime.Save();
+                    if (!LauncherSettingsChanges.EditScoutSync(telemetry, t =>
+                    {
+                        t.StarScoutSynced = accepted;
+                        t.StarScoutChoicePending = false;
+                        t.StarScoutSyncUid = uid;
+                    }))
+                    {
+                        ScoutSyncSaveFailed();
+                        return;
+                    }
+                    telemetry = LauncherRuntime.Settings.Telemetry;
                     if (_account?.Uid == uid)
                     {
                         RefreshAccountPreferences(force: true);
@@ -276,13 +305,14 @@ public sealed partial class MainWindow
                 }
             }
 
-            if (!accepted || telemetry.StarScoutHardwareV2Sent || epoch != Volatile.Read(ref _scoutEpoch)) return;
+            if (!accepted || telemetry.StarScoutHardwareV2Sent || epoch != Volatile.Read(ref _scoutEpoch)
+                || telemetry != LauncherRuntime.Settings.Telemetry || telemetry.ConsentState != "accepted") return;
             var spec = LauncherBenchmarkCollector.GetHardwareSpec() with { ConsentVersion = telemetry.ConsentVersion };
             bool sent = await LauncherTelemetryClient.ReportHardwareAsync(spec, _lifetime.Token).ConfigureAwait(true);
             if (sent && !_closed && epoch == Volatile.Read(ref _scoutEpoch))
             {
-                telemetry.StarScoutHardwareV2Sent = true;
-                LauncherRuntime.Save();
+                if (!LauncherSettingsChanges.EditScoutSync(telemetry, t => t.StarScoutHardwareV2Sent = true))
+                    ScoutSyncSaveFailed();
             }
         }
         catch (Exception error)
@@ -294,4 +324,8 @@ public sealed partial class MainWindow
             _scoutSync.Release();
         }
     }
+
+    private void ScoutSyncSaveFailed() =>
+        ShowLauncherNotice("scout.save", _text.Get("scoutTitle"),
+            string.Format(_text.Get("portProfileSaveFailedFormat"), "settings.json"));
 }

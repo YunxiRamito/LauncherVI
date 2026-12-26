@@ -815,57 +815,35 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
         try
         {
-            string directory = LauncherRuntime.Settings.RepoDirFor(repository.Repo, version.Name, build.Id);
             stage = "deploy-download";
-            var outcome = await _downloader.DownloadAsync(build.Asset, directory, AccessToken(), coordProgress,
-                coordCts.Token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir, trace: download, reusePackage: true).ConfigureAwait(true);
-            if (!ReferenceEquals(_job, job))
+            string installing = Get("updatesInstalling");
+            var result = await LauncherRepositoryInstall.InstallSelectedAsync(repository, version, build,
+                LauncherRuntime.Settings, _downloader, AccessToken(), coordProgress, coordCts.Token,
+                download, deferMods: false, acquireWriteLock: () =>
+                {
+                    coordTask.ReportStatus(installing);
+                    return LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(repository.Repo, coordCts.Token);
+                }, commitSettings: record => LauncherRepositoryRegistration.Commit(record, select: true))
+                .ConfigureAwait(true);
+            if (result.Stage != RepositoryInstallStage.Download) stage = "deploy-install";
+            if (!result.Ok || result.Build is not { } installedRecord)
             {
-                coordTask.Complete(false, Get("consoleStateCancelled"));
-                return;
+                if (result.Cause is RepositoryMirrorQuotaException or RepositoryQuotaException
+                    or RepositoryAuthorizationException)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(result.Cause).Throw();
+                throw new IOException(result.Message, result.Cause);
             }
-            coordCts.Token.ThrowIfCancellationRequested();
-            coordTask.ReportStatus(Get("updatesInstalling"));
-            stage = "deploy-install";
-            var installedRecord = LauncherRepositoryContractCache.RecordInstalled(version, new InstalledBuild
+            if (result.Migration is { } migrated)
             {
-                Repo = repository.Repo,
-                Version = version.Name,
-                BuildId = build.Id,
-                Directory = directory,
-                FileName = build.Asset.FileName,
-                SizeBytes = build.Asset.SizeBytes,
-                Sha256 = build.Asset.Sha256,
-                InstalledAt = DateTime.UtcNow.ToString("o"),
-            });
-            var settings = LauncherRuntime.Settings;
-            var port = LauncherRuntime.RegisterInstalledPort(settings, repository.Repo, installedRecord,
-                LauncherRuntime.AdapterFor(repository.Repo));
-            settings.Ui.SelectedRepo = port.Repo;
-            settings.Ui.SelectedVersion = port.Version;
-            settings.ForgetShaderCompiled(port.Repo);
-            if (!LauncherSettingsStore.Save(settings))
-                throw new IOException(Get("dashboardSettingsSaveUnavailable"));
-            try
-            {
-                var profile = settings.LaunchProfileFor(repository.Repo);
-                var excluded = RepositoryExtras.MigrationExclusions(profile);
-                var chosen = excluded == null ? null : RepositoryExtras.ParseIdList(profile.GetValueOrDefault(RepositoryExtras.ChosenKey));
-                var migrated = await Task.Run(() => LauncherWorkshopStore.MigrateDefaultMods(installedRecord,
-                    settings.Stats.LastLaunchedDirectory(repository.Repo), excluded, chosen));
                 foreach (var warning in migrated.Warnings) job.Log(warning, "warn");
                 if (migrated.MigratedCount > 0)
                     job.Log(string.Format(Get("modsTransferCounts"), migrated.MigratedCount, migrated.SkippedCount) + " · " +
                         string.Format(Get("modsTransferSettings"), migrated.Configs.Copied, migrated.Configs.Preserved,
                             migrated.Configs.Missing, migrated.Configs.Failed));
             }
-            catch (Exception migrateError)
-            {
-                LauncherLog.Write("repository", $"自动迁移 Mod 时发生异常（不影响仓库部署）：{migrateError.Message}");
-            }
             installed = true;
             coordTask.Complete(true, Get("updatesDone"));
-            job.SetProgress(100, "完成", outcome.File);
+            job.SetProgress(100, "完成", Path.Combine(installedRecord.Directory, installedRecord.FileName));
             row.DemoStatus.Text = string.Format(Get("repositoryDownloadDoneFormat"), version.DisplayName);
             row.InstallIcon.Glyph = "\uE73C";
         }
@@ -885,7 +863,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 : $"{quota} {Get("repositoryQuotaGuestHint")}";
             DemoProgressStep.Text = row.DemoStatus.Text;
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested || job.State == LauncherJobState.Cancelled)
+        catch (OperationCanceledException) when (coordCts.IsCancellationRequested || job.State == LauncherJobState.Cancelled)
         {
             // Do not report voluntary cancellation as a failure. If the mirror already
             // failed, record the transport failure and how the subsequent fallback ended.

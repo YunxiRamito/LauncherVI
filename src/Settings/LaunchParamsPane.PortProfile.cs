@@ -1213,16 +1213,13 @@ public sealed partial class LaunchParamsPane
         else
         {
             var settings = LauncherRuntime.Settings;
-            string? previousValue = settings.GetPortProfileValue(_activeRepo, option.Key);
             bool isDefault = LauncherPortProfiles.IsBooleanKind(option.Kind)
                 ? LauncherPortProfiles.IsTruthy(newValue) == LauncherPortProfiles.IsTruthy(option.DefaultValue)
                 : string.Equals(newValue, option.DefaultValue, StringComparison.OrdinalIgnoreCase)
                   || (option.Nullable && string.IsNullOrWhiteSpace(newValue));
-            settings.SetPortProfileValue(_activeRepo, option.Key, isDefault ? null : newValue);
-            saveOk = LauncherRuntime.Save();
+            saveOk = LauncherSettingsChanges.SetProfileValue(_activeRepo, option.Key, isDefault ? null : newValue);
             if (!saveOk)
             {
-                settings.SetPortProfileValue(_activeRepo, option.Key, previousValue);
                 _profileLoading = true;
                 try
                 {
@@ -1347,7 +1344,8 @@ public sealed partial class LaunchParamsPane
         var settings = LauncherRuntime.Settings;
         bool touchedIni = false;
         bool touchedControls = false;
-        bool touchedSettings = false;
+        var resets = new List<Action<LauncherSettings>>();
+        string repo = _activeRepo;
 
         string? installDir = CurrentProfileInstallDir();
         _settingsIni = LauncherPortIniStore.LoadSettings(profile, installDir: installDir);
@@ -1366,8 +1364,7 @@ public sealed partial class LaunchParamsPane
                 {
                     if (GameSettingPins.PinnedValue(profile, option, settings.PortProfileValuesFor(_activeRepo)) is not null)
                     {
-                        GameSettingPins.SetPin(settings, _activeRepo, profile, option, null);
-                        touchedSettings = true;
+                        resets.Add(draft => GameSettingPins.SetPin(draft, repo, profile, option, null));
                     }
                     if (_settingsIni.Remove(option.Section, targetKey))
                         touchedIni = true;
@@ -1380,8 +1377,7 @@ public sealed partial class LaunchParamsPane
                 }
                 else
                 {
-                    settings.SetPortProfileValue(_activeRepo, option.Key, null);
-                    touchedSettings = true;
+                    resets.Add(draft => draft.SetPortProfileValue(repo, option.Key, null));
                 }
 
                 binding.SyncControl(defaultVal);
@@ -1399,12 +1395,16 @@ public sealed partial class LaunchParamsPane
             ok &= LauncherPortIniStore.SaveSettings(profile, _settingsIni, out saveError, installDir: installDir);
         if (touchedControls && _controlsIni is not null)
             ok &= LauncherControlsIni.Save(profile, _controlsIni, out saveError, installDir: installDir);
-        if (touchedSettings && !LauncherRuntime.Save())
+        if (resets.Count != 0 && !LauncherSettingsChanges.EditProfile(repo, draft =>
+            {
+                foreach (var reset in resets) reset(draft);
+            }))
         {
             ok = false;
-            if (string.IsNullOrWhiteSpace(saveError))
-                saveError = "无法写入启动配置文件";
+            saveError = string.IsNullOrWhiteSpace(saveError) ? "settings.json" : saveError + " / settings.json";
         }
+        if (!ok) Refresh();
+        else foreach (var binding in _activeOptionBindings) UpdateBindingModifiedVisual(profile, binding);
 
         SetProfileSyncStatus(ok
             ? TextOr("portProfileResetPageDone", "已将该页全部参数恢复为默认值")

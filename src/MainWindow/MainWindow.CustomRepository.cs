@@ -308,34 +308,45 @@ public sealed partial class MainWindow
         try
         {
             var result = await LauncherDialog.ShowSerializedAsync(dialog, "repository");
+            var current = LauncherRuntime.Settings.Ui;
+            string repo = current.SelectedRepo, version = current.SelectedVersion;
+            string? executable = null;
             if (result == ContentDialogResult.Primary && IsLocal() && IsCustomExecutable(path))
             {
-                ui.CustomRepositoryExecutable = path;
-                ui.CustomRepositoryArguments = LauncherLocalRepository.ParseArguments(arguments.Text);
-                ui.CustomRepositoryPassLaunchParams = passLaunchParams.IsChecked == true;
-                ui.CustomRepositoryEnvironment = new Dictionary<string, string>(environment, StringComparer.OrdinalIgnoreCase);
-                RepositoryPickerPanel.AdoptSelection(CustomRepositoryId, string.Empty);
+                executable = path;
+                (repo, version) = (CustomRepositoryId, string.Empty);
             }
             else if (result == ContentDialogResult.Primary && verifiedRepo is not null)
             {
-                string version = string.Equals(ui.SelectedRepo, verifiedRepo, StringComparison.OrdinalIgnoreCase)
-                    ? ui.SelectedVersion : string.Empty;
-                RepositoryPickerPanel.AdoptSelection(verifiedRepo, version);
+                if (!string.Equals(repo, verifiedRepo, StringComparison.OrdinalIgnoreCase)) version = string.Empty;
+                repo = verifiedRepo;
             }
             else if (result == ContentDialogResult.Secondary)
             {
-                ui.CustomRepositoryExecutable = string.Empty;
-                ui.CustomRepositoryArguments = [];
-                ui.CustomRepositoryPassLaunchParams = false;
-                ui.CustomRepositoryEnvironment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                if (ui.SelectedRepo == CustomRepositoryId)
-                    RepositoryPickerPanel.ClearSelection();
+                executable = string.Empty;
+                if (repo == CustomRepositoryId) (repo, version) = (string.Empty, string.Empty);
             }
-            else
-                return;
+            else return;
 
+            bool local = !string.IsNullOrEmpty(executable);
+            bool selectionChanged = repo != current.SelectedRepo || version != current.SelectedVersion;
+            if (!LauncherSettingsChanges.SaveCustomRepository(repo, version, executable,
+                local ? LauncherLocalRepository.ParseArguments(arguments.Text) : [],
+                local && passLaunchParams.IsChecked == true, local ? environment : []))
+            {
+                ShowLauncherNotice("repository.save", _text.Get("customRepository"),
+                    GameText("未能保存，请重新加载设置后重试。", "未能儲存，請重新載入設定後重試。",
+                        "Could not save. Reload settings and retry.", "保存できませんでした。設定を再読み込みして再試行してください。"));
+                return;
+            }
+            if (repo.Length == 0) RepositoryPickerPanel.ClearSelection();
+            else RepositoryPickerPanel.AdoptSelection(repo, version);
             RefreshSelectionAfterCatalog();
-            LauncherRuntime.Save();
+            if (selectionChanged)
+            {
+                _pluginHost?.NotifyModBridgeChanged();
+                _pluginHost?.Events.RaiseRepositoryChanged(repo, repo);
+            }
         }
         finally
         {
@@ -371,7 +382,8 @@ public sealed partial class MainWindow
         _launchFlowStartedAt = DateTime.UtcNow;
         bool reported = false;
         string failureStage = "launch-plan";
-        Process? process = null;
+        LaunchSessions.Attempt? attempt = null;
+        Process process;
         void ReportCustomFailure(string stage, string? detail = null, Exception? error = null, int? code = null)
         {
             if (reported || _closed || _forceStoppedByUser || _lifetime.IsCancellationRequested)
@@ -428,14 +440,14 @@ public sealed partial class MainWindow
                 LauncherLaunch.SyncRuntimeMenuSettings(localPlan, settings.Params, LauncherPaths.DataDir);
             var output = isLarp ? new LauncherLarpLaunch.Output() : null;
             failureStage = "launch-process";
-            var settingsRun = new GameSettingsSession.Run(CustomRepositoryId);
             if (output is null)
             {
                 // 脚本/解释器仓库（powershell -File launch.ps1 之类）缺配置时会秒退，端口日志一条都不会留；
                 // 把子进程的 stdout/stderr 收下来，两秒内退出就把它当成原因直接念出来。
                 EnsureScriptPackageGameDir(localPlan);
                 await CleanMemoryBeforeGameAsync(token);
-                await BeginPluginLaunchAsync(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
+                attempt = await BeginPluginLaunchAsync(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
+                if (!attempt.IsVisible) throw new OperationCanceledException(token);
                 token.ThrowIfCancellationRequested();
                 var tail = new Queue<string>();
                 int generation = _stageGeneration;
@@ -451,8 +463,8 @@ public sealed partial class MainWindow
                             tail.Enqueue(line);
                         }
                     }, settings.Ui.LogMode, IsConsoleHost(localPlan.Exe) ? ConsoleOutputEncoding() : null);
-                _gameProcess = process;
-                settingsRun.Started(process);
+                // Keep the legacy two-second script grace before notifying Started.
+                attempt.AttachGame(process, process.Id, deferStarted: true);
                 UpdateForceStopButton();
                 var exit = await ExitCodeSoonAsync(process, TimeSpan.FromSeconds(2));
                 token.ThrowIfCancellationRequested();
@@ -466,18 +478,20 @@ public sealed partial class MainWindow
                     }
                     if (early != unchecked((int)0xC000013A))
                         ReportCustomFailure("launch-early-exit", detail, code: early);
-                    ReleaseGameProcess(process);
-                    EndPluginSession(early, 0);
+                    ReleaseGameProcess(attempt, early);
                     await ReturnFromLaunchLoadingAsync();
                     await ShowErrorDialogAsync(_text.Get("launchExitTitle"), detail);
                     return;
                 }
+                attempt.ReportStarted(process.Id);
             }
             else
             {
                 await PrepareLarpShaderHeapAsync(localPlan, gpu, token);
                 await CleanMemoryBeforeGameAsync(token);
-                await BeginPluginLaunchAsync(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
+                attempt = await BeginPluginLaunchAsync(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
+                if (!attempt.IsVisible) throw new OperationCanceledException(token);
+                var settingsRun = attempt.Settings;
                 token.ThrowIfCancellationRequested();
                 var dispatcher = DispatcherQueue;
                 int generation = _stageGeneration;
@@ -491,41 +505,34 @@ public sealed partial class MainWindow
                         ApplyGameStartupLine(line, generation);
                         LauncherLog.Write("larp", line);
                     }, settings.Ui.LogMode);
-                _gameProcess = process;
-                settingsRun.Started(process);
+                attempt.AttachGame(process, process.Id);
             }
-            if (process is null)
-                throw new InvalidOperationException(_text.Get("launchFailedTitle"));
-            _gameProcess = process;
-            MarkPluginSessionStarted(process);
             _forceStoppedByUser = false;
             UpdateForceStopButton();
             if (autoLmb || isLarp)
                 await ObserveStartupWindowAsync(process, token);
             await ReturnFromLaunchLoadingAsync();
             token.ThrowIfCancellationRequested();
-            _watchedGameProcess = process;
             if (!_closeRequests.Requested(process))
             {
                 SetLaunchHint(_text.Get("customRepositoryRunning"));
             }
-            _ = WatchGameExitAsync(process, localPlan, CustomRepositoryId, output, gpu);
+            _ = WatchGameExitAsync(attempt, localPlan, CustomRepositoryId, output, gpu);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested || attempt is { IsVisible: false })
         {
         }
         catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException
                                            or InvalidOperationException or ArgumentException or InvalidDataException)
         {
+            attempt?.AbortPreparation();
             ReportCustomFailure(failureStage, error: error);
             await ReturnFromLaunchLoadingAsync();
             await ShowErrorDialogAsync(_text.Get("launchFailedTitle"), error.Message);
         }
         finally
         {
-            EnsureStartupWatcher(process, CustomRepositoryId);
-            if (_gameProcess is null)
-                EndPluginSessionIfOpen();
+            EnsureStartupWatcher(attempt);
             _launchInFlight = false;
             if (_resumeSilentUpdate) ResumeSilentUpdate();
             _launchFlowStartedAt = null;

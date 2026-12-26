@@ -128,6 +128,7 @@ string initialSettingsJson = JsonSerializer.Serialize(new
     gameDir = string.Empty,
     deployRoot = string.Empty,
     shaderRoot = Path.Combine(workRoot, "old-shader-root"),
+    build = new { sourceMode = "git", jobs = 7, autoUpdate = false },
     precompile = new
     {
         defaultsVersion = 4,
@@ -314,6 +315,7 @@ try
     var tools = listResp["result"]?["tools"] as JsonArray;
     Check(tools is not null && tools.Count == 24, $"tools/list returns 24 tools (got {tools?.Count})");
     var writableSettings = tools!.Single(t => t?["name"]?.GetValue<string>() == "update_settings")!["inputSchema"]!["properties"]!.AsObject();
+    Check(!writableSettings.ContainsKey("build"), "Retired source builds are absent from the settings schema");
     Check(!writableSettings.ContainsKey("telemetry"), "Consent is not advertised as a writable setting");
 
     // 2f. get_launcher_status
@@ -392,6 +394,7 @@ try
         @params = new { name = "get_all_settings", arguments = new { } }
     }), out bool settingsErr);
     Check(!settingsErr && settingsPayload["ok"]?.GetValue<bool>() == true, "get_all_settings ok");
+    Check(!settingsPayload.ContainsKey("build"), "Legacy source build preferences stay private");
     Check(!settingsPayload.ToJsonString().Contains("accessToken", StringComparison.OrdinalIgnoreCase), "get_all_settings never leaks tokens");
 
     // 2h. update_settings -> verifies .bak + persistence + unsafe dir rejection
@@ -436,6 +439,10 @@ try
           settingsAfter["precompile"]?["autoPruneMaxGb"]?.GetValue<int>() == 25,
         "precompile auto-prune settings persisted");
     JsonObject persistedSettings = JsonNode.Parse(File.ReadAllText(Path.Combine(dataDir, "settings.json")))!.AsObject();
+    Check(persistedSettings["build"]?["sourceMode"]?.GetValue<string>() == "git" &&
+          persistedSettings["build"]?["jobs"]?.GetValue<int>() == 7 &&
+          persistedSettings["build"]?["autoUpdate"]?.GetValue<bool>() == false,
+        "Updating other settings preserves legacy source build preferences");
     Check(settingsAfter["directories"]?["shaderRoot"]?.GetValue<string>() == Path.Combine(workRoot, "new-shader-root") &&
           settingsAfter["precompile"]?["cacheMode"]?.GetValue<string>() == "perPort" &&
           persistedSettings["precompile"]?["compiled"]?.AsObject().Count == 0 &&
@@ -443,6 +450,15 @@ try
         "MCP shader path and cache mode changes clear completion state for the previous cache");
 
     string beforeRejectedChanges = File.ReadAllText(Path.Combine(dataDir, "settings.json"));
+    var deniedBuild = UnwrapToolResult(await SendAsync(new
+    {
+        jsonrpc = "2.0", id = 74, method = "tools/call",
+        @params = new { name = "update_settings", arguments = new { language = "ja", build = new { autoUpdate = true } } }
+    }), out bool deniedBuildError);
+    Check(deniedBuildError && deniedBuild["error"]?.GetValue<string>() == "unsupported_build_settings"
+        && File.ReadAllText(Path.Combine(dataDir, "settings.json")) == beforeRejectedChanges,
+        "A retired source build option rejects the entire update");
+
     var deniedConsent = UnwrapToolResult(await SendAsync(new
     {
         jsonrpc = "2.0", id = 55, method = "tools/call",
