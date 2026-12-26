@@ -580,7 +580,7 @@ internal static partial class LauncherWorkshopStore
             active.Add(r);
             if (r.Enabled)
                 enabled++;
-            if (HasModUpdate(r, item.Version) && LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
+            if (CanUpdateMod(r, item) && LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
                 IsCompatibleWorkshopPackage(item))
                 outdated++;
         }
@@ -953,7 +953,7 @@ internal static partial class LauncherWorkshopStore
             throw new InvalidOperationException("Invalid mod sync selection.");
 
         if (update is not null && (item != update.Item || installTargets is not [var only] ||
-            only != update.Build || removeRecords.Count > 0 || !HasModUpdate(update.Installed, item.Version)))
+            only != update.Build || removeRecords.Count > 0 || !CanUpdateMod(update.Installed, item)))
             throw new InvalidOperationException("Invalid workshop update selection.");
 
         if (installTargets.Count > 0 && !LauncherVersionRequirement.Allows(item.MinLauncherVersion))
@@ -1052,7 +1052,7 @@ internal static partial class LauncherWorkshopStore
                         using var repoWriteLock = AcquireRepoWriteLock is null
                             ? null
                             : await AcquireRepoWriteLock(target.Repo, cancellation).ConfigureAwait(false);
-                        if (update is not null)
+                        if (update is not null && update.Installed.Version != item.Version)
                             CaptureRollbackSnapshot?.Invoke(update.Installed, item.Version);
                         var res = DeployModPackageToTarget(
                             packagePath: downloadedFile,

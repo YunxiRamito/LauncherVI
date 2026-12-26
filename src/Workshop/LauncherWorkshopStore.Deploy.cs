@@ -77,8 +77,33 @@ internal static partial class LauncherWorkshopStore
     }
 
     private static readonly string[] ViseLocations = ["", "bin/", "bin/vise/"];
-    private static readonly string[] ViseRuntimeFiles =
+    private const string ViseBundle = "vise-bundle.json";
+    private static readonly string[] RequiredViseRuntimeFiles =
         ["xinput1_4.dll", "vise_core.dll", "ViceHook.dll", "vise.ini", "profiles/1.0.2.1.json", "profiles/natives.1.0.2.1.json"];
+    private static readonly string[] ViseRuntimeFiles = [.. RequiredViseRuntimeFiles, ViseBundle];
+
+    private static void ValidateViseBundle(ZipArchiveEntry entry, string version)
+    {
+        // VISE reads this manifest beside vise_core.dll. Its optional plugins
+        // describe the upstream distribution and never authorize extra files.
+        if (entry.Length is <= 0 or > 65536) throw new InvalidDataException("Invalid VISE manifest size.");
+        try
+        {
+            using var input = entry.Open();
+            byte[] bytes = new byte[(int)entry.Length];
+            input.ReadExactly(bytes);
+            if (input.ReadByte() != -1) throw new InvalidDataException("Invalid VISE manifest size.");
+            using var document = JsonDocument.Parse(bytes);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.String ||
+                !schema.ValueEquals("vise.bundle_manifest.v1") ||
+                !root.TryGetProperty("version", out var value) || value.ValueKind != JsonValueKind.String ||
+                !value.ValueEquals(version) || root.EnumerateObject().Count(p => p.NameEquals("version")) != 1)
+                throw new InvalidDataException("Invalid VISE bundle version.");
+        }
+        catch (JsonException ex) { throw new InvalidDataException("Invalid VISE manifest.", ex); }
+    }
 
     private static bool IsViseRuntime(string id) =>
         string.Equals(id, LauncherWorkshopCatalogParser.ViseRuntimeId, StringComparison.OrdinalIgnoreCase);
@@ -324,11 +349,12 @@ internal static partial class LauncherWorkshopStore
                     visePrefix,
                     proxySet,
                     plannedFiles, migration is not null || runtime, HasWheelFonts(sourceType, id, version, packageSha256),
-                    sourceType == "workshop" ? id : "");
+                    sourceType == "workshop" ? id : "", runtime ? version : null);
                 if (runtime)
                 {
-                    if (plannedFiles.Count != ViseRuntimeFiles.Length || !plannedFiles.Select(f => f.TargetRel)
-                        .ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(ViseRuntimeFiles) ||
+                    var files = plannedFiles.Select(f => f.TargetRel).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    if (files.Count != plannedFiles.Count || !files.IsSupersetOf(RequiredViseRuntimeFiles) ||
+                        !files.IsSubsetOf(ViseRuntimeFiles) ||
                         !plannedFiles.Any(f => f.IsProxy && f.TargetRel.Equals("xinput1_4.dll", StringComparison.OrdinalIgnoreCase)))
                         throw new InvalidDataException("Invalid VISE runtime file list.");
                     for (int i = 0; i < plannedFiles.Count; i++)
@@ -426,22 +452,49 @@ internal static partial class LauncherWorkshopStore
                     throw new InvalidDataException($"Invalid Mod destination: {pf.TargetRel}");
             }
 
+            HashSet<string>? pandaLegacyPaths = null;
+            string? copiedPlayerIni = null;
             if (previous != null)
             {
-                if (protectFiles && previous.InstallLayout != layout)
+                if (sourceType == "workshop" && id == "PandaMart" && version == "8" &&
+                    layout == LauncherWorkshopCatalogParser.LayoutVisePlugins && IsMisplacedPandaMart(previous) &&
+                    target.Repo == previous.TargetRepo && MatchesTargetBuild(previous, target) &&
+                    LauncherWorkshopRegistry.SameNormalizedPath(previous.InstalledPath, baseFull) &&
+                    string.Equals(packageSha256, LauncherWorkshopCatalogParser.PandaMartV8Hash, StringComparison.OrdinalIgnoreCase))
+                {
+                    // The old mods-dir installer also tracked the archive's licenses and source.
+                    // Only files explicitly present in this exact ZIP can be retired.
+                    using var archive = OpenPackage(packagePath);
+                    pandaLegacyPaths = archive.Entries.Where(e => e.Name.Length != 0)
+                        .Select(e => "mods/" + e.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    if (previous.Files.Any(rel => !pandaLegacyPaths.Contains(rel))) return RepairChanged(language);
+                }
+                if (protectFiles && previous.InstallLayout != layout && pandaLegacyPaths == null)
                     throw new InvalidDataException("Mod layout conflict.");
                 foreach (string rel in previous.Files)
                 {
                     string actual = previous.DisabledFiles.Contains(rel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)
                         ? rel + DisabledSuffix : rel;
-                    if ((vise && !(runtime ? ViseRuntimeFiles.Contains(WithoutVisePrefix(rel), StringComparer.OrdinalIgnoreCase)
+                    if ((vise && pandaLegacyPaths == null && !(runtime ? ViseRuntimeFiles.Contains(WithoutVisePrefix(rel), StringComparer.OrdinalIgnoreCase)
                                   : SafeVisePath(WithoutVisePrefix(rel), previous))) ||
                         !LauncherPaths.TryResolveInside(previous.InstalledPath, actual, out string path) ||
                         LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(path) ?? baseFull) ||
                         new FileInfo(path).LinkTarget is not null)
                         throw new InvalidDataException("Invalid Mod ledger path.");
-                    if (keepConfigs.Contains(rel) || !File.Exists(path)) continue;
+                    if (!File.Exists(path)) continue;
+                    if (pandaLegacyPaths != null && rel.Equals("mods/plugins/pandamart.ini", StringComparison.OrdinalIgnoreCase) &&
+                        (keepConfigs.Contains(rel) || !ViseFileMatches(previous, rel, path)))
+                    {
+                        // Copy only the user's INI into staging. Keep its original in
+                        // place and retain the vendor digest for future maintenance.
+                        copiedPlayerIni = visePrefix + "plugins/pandamart.ini";
+                        var iniFile = plannedFiles.Single(p => p.TargetRel == copiedPlayerIni);
+                        File.Copy(path, iniFile.StagedPath, overwrite: true);
+                        continue;
+                    }
+                    if (keepConfigs.Contains(rel)) continue;
                     bool verified = ViseFileMatches(previous, rel, path);
+                    if (pandaLegacyPaths != null && !verified && IsToggleablePlugin(rel)) return RepairChanged(language);
                     if (!verified && IsNativeSetting(previous, rel))
                     {
                         keepConfigs.Add(rel);
@@ -476,8 +529,12 @@ internal static partial class LauncherWorkshopStore
                 plannedPaths.Remove(ini);
             }
 
+            // Older ledgers omitted the bundle manifest. Only the original verified
+            // runtime archive may fill that slot, subject to normal ownership checks.
             if (repair != null && plannedFiles.Any(p =>
-                !repair.Files.Contains(p.TargetRel, StringComparer.OrdinalIgnoreCase) ||
+                (!repair.Files.Contains(p.TargetRel, StringComparer.OrdinalIgnoreCase) &&
+                 !(runtime && p.TargetRel == visePrefix + ViseBundle &&
+                   string.Equals(repair.Sha256, packageSha256, StringComparison.OrdinalIgnoreCase))) ||
                 (repair.FileHashes.TryGetValue(p.TargetRel, out var oldHash) &&
                  !oldHash.Equals(p.Sha256, StringComparison.OrdinalIgnoreCase))))
                 return RepairChanged(language);
@@ -500,7 +557,7 @@ internal static partial class LauncherWorkshopStore
                         owned.Remove(path + DisabledSuffix);
                         continue;
                     }
-                    if (viceHook || repair != null || sync != null || migration != null || IsXboxTrigger(other.Id) ||
+                    if (pandaLegacyPaths != null || viceHook || repair != null || sync != null || migration != null || IsXboxTrigger(other.Id) ||
                         other.SourceType == sourceType || IsProxyRelativePath(rel, other.ProxyFiles))
                         return RepairChanged(language);
 
@@ -621,6 +678,7 @@ internal static partial class LauncherWorkshopStore
                 }
             }
 
+            if (copiedPlayerIni != null) keepConfigs.Add(copiedPlayerIni);
             var modRecord = new WorkshopInstalledRecord
             {
                 Id = id,
@@ -750,7 +808,7 @@ internal static partial class LauncherWorkshopStore
         string? visePrefix,
         HashSet<string> proxySet,
         List<(string StagedPath, string TargetRel, bool IsProxy, string Sha256)> plannedFiles,
-        bool migration = false, bool wheelFonts = false, string workshopId = "")
+        bool migration = false, bool wheelFonts = false, string workshopId = "", string? viseBundleVersion = null)
     {
         using var archive = OpenPackage(zipPath);
         if (migration && archive.Entries.Count > 512) throw new InvalidDataException("Too many Mod files.");
@@ -852,6 +910,11 @@ internal static partial class LauncherWorkshopStore
                 }
                 case ResolvedModDeployMode.ProxyRoot:
                 {
+                    if (viseBundleVersion != null && norm.Equals(ViseBundle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetRel = ViseBundle;
+                        break;
+                    }
                     if (hasProxyFolder)
                     {
                         // Unified archive with dedicated standalone proxy/ folder (e.g. proxy/winmm.dll):
@@ -896,6 +959,12 @@ internal static partial class LauncherWorkshopStore
                 continue;
 
             string cleanRel = targetRel.Replace('\\', '/').TrimStart('/');
+            if (viseBundleVersion != null && cleanRel.Equals(ViseBundle, StringComparison.OrdinalIgnoreCase))
+            {
+                if (norm != ViseBundle || !IsViseRuntime(workshopId))
+                    throw new InvalidDataException("Unexpected VISE manifest path.");
+                ValidateViseBundle(entry, viseBundleVersion);
+            }
             if (cleanRel.Length == 0 || !seenRel.Add(cleanRel))
             {
                 if (vise || migration) throw new InvalidDataException($"Duplicate Mod entry: {cleanRel}");

@@ -24,6 +24,26 @@ internal sealed record WorkshopModUpdate(WorkshopItem Item, WorkshopInstalledRec
 
 internal static partial class LauncherWorkshopStore
 {
+    // v8 was published as a VODKA mods/ package before its VISE layout was
+    // identified. Never infer a layout transition from a version alone.
+    internal static bool IsPandaMartLayoutFix(WorkshopInstalledRecord prior, WorkshopItem? item) =>
+        item is { Kind: "mod", PackageMode: "mod-package", Id: "PandaMart", Version: "8",
+            InstallLayout: LauncherWorkshopCatalogParser.LayoutVisePlugins,
+            TargetRepos: ["skuza-oss/vodka"], EffectiveProxyFiles.Count: 0 } &&
+        item.PackageSha256 == LauncherWorkshopCatalogParser.PandaMartV8Hash &&
+        IsMisplacedPandaMart(prior);
+
+    private static bool IsMisplacedPandaMart(WorkshopInstalledRecord prior) =>
+        prior is { Kind: "mod", SourceType: "workshop", Id: "PandaMart", Version: "8",
+            TargetRepo: "skuza-oss/vodka", InstallLayout: LauncherWorkshopCatalogParser.LayoutModsDir,
+            ProxyFiles.Count: 0 } &&
+        string.Equals(prior.Sha256, LauncherWorkshopCatalogParser.PandaMartV8Hash, StringComparison.OrdinalIgnoreCase) &&
+        prior.Files.Contains("mods/plugins/phonemod.asi", StringComparer.OrdinalIgnoreCase);
+
+    internal static bool CanUpdateMod(WorkshopInstalledRecord record, WorkshopItem item) =>
+        (record.InstallLayout == item.InstallLayout && HasModUpdate(record, item.Version)) ||
+        IsPandaMartLayoutFix(record, item);
+
     // Workshop versions include v6, dotted dates and prereleases. Opaque labels and
     // cosmetic changes are not evidence that a package is newer than the local copy.
     private static readonly Regex ModVersion = new(
@@ -74,8 +94,7 @@ internal static partial class LauncherWorkshopStore
 
             foreach (var record in records)
             {
-                if (!record.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) || !HasModUpdate(record, item.Version) ||
-                    record.InstallLayout != item.InstallLayout ||
+                if (!record.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) || !CanUpdateMod(record, item) ||
                     (item.TargetRepos.Count > 0 && !item.TargetRepos.Contains(record.TargetRepo, StringComparer.OrdinalIgnoreCase)) ||
                     !IsRecordPresentOnDisk(record)) continue;
                 // A shared appdata-mods installation can serve multiple builds. Offer it only once.
