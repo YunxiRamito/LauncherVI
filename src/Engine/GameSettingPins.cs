@@ -29,6 +29,8 @@ internal static partial class GameSettingPins
         "upscaler" => "LARP_UPSCALER",
         "upscaler_mode" => "LARP_UPSCALER_SCALE",
         "upscaler_sharpening" => "LARP_SHARPENING",
+        "fsr_version" => "LARP_FSR_VERSION",
+        "anti_lag" => "LARP_ANTI_LAG",
         "frame_generator" => "LARP_FRAME_GENERATOR",
         "frame_generation" => "LARP_FRAME_GENERATION",
         "reflex" => "LARP_REFLEX",
@@ -43,7 +45,7 @@ internal static partial class GameSettingPins
             return string.Empty;
         string key = profile.Id switch
         {
-            "larp-upstream" or "larp-d" or "vodka" or "vodka-08" or "vodka-09" => option.Key,
+            "larp-upstream" or "larp-d" or "vodka" or "vodka-08" or "vodka-09" or "vodka-rdna" => option.Key,
             NerrId => NerrKey(option.Key),
             _ => string.Empty,
         };
