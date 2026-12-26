@@ -27,6 +27,18 @@ void Apply(params ModConfigEdit[] edits) => ModConfigFiles.Apply(edits, () => { 
 try
 {
     var ini = new ModConfigEdit(root, "native-input.ini", "ini", "", "MenuKey", "F24", "string");
+    // A path short enough to read can exceed MAX_PATH when the transaction appends its backup suffix.
+    foreach (int length in new[] { 235, 300 })
+    {
+        string parent = root;
+        while (Path.Combine(parent, "settings.ini").Length < length)
+            parent = Path.Combine(parent, new string('x', Math.Min(64, length - Path.Combine(parent, "settings.ini").Length)));
+        var deep = ini with { Root = Directory.CreateDirectory(parent).FullName, File = "settings.ini" };
+        Put(deep, "MenuKey=F3\ncustom=keep\n");
+        Apply(deep);
+        Check(Text(deep) == "MenuKey=F24\ncustom=keep\n" && Directory.GetFiles(parent).Length == 1,
+            $"long config transaction ({At(deep).Length} chars)");
+    }
     var phone = ini with { Key = "PhoneOnly", Value = "1", ValueType = "boolean" };
     var sale = new ModConfigEdit(second, "pandamart.ini", "ini", "empire", "sale_at_operation_percent", "81", "number");
     var json = new ModConfigEdit(root, "vi_emotes.json", "json", "settings", "wheel_key", "F9", "string");

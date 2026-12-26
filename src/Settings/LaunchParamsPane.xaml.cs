@@ -745,7 +745,7 @@ public sealed partial class LaunchParamsPane : UserControl
             LaunchPlan? plan = null;
             if (contractVersion is not null)
                 plan = LauncherLaunch.BuildContractLaunchPlan(contractVersion, settings, installed, adapter, out _, applySidecars: false);
-            plan ??= adapter is not null
+            plan ??= adapter is not null && !LauncherPortRegistry.IsNerrNative(repo, installed.Version)
                 ? LauncherLaunch.BuildLaunch(adapter, settings, installed, LauncherRuntime.GameExePath(), cacheDir, applySidecars: false)
                 : null;
             if (plan is null)

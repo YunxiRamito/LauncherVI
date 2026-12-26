@@ -862,7 +862,12 @@ internal static partial class LauncherPrecompile
 
         // 开局没有索引 + 端口报 0 pipelines known（或 larp 尚无管线清单且未产出 blob/清单）=
         // 这一趟根本没看见"账本"，不该消耗「管线预热 2 次尝试」的额度。
-        if (isLarp)
+        if (LauncherNerrNative.IsPreparation(plan))
+        {
+            // Native --prepare reports success through its exit code, not a legacy pipeline index.
+            job.Log("Nerr Native 已完成运行时与管线准备。");
+        }
+        else if (isLarp)
         {
             bool produced = LauncherPipelineWarmup.OutputLarp(plan.CacheDir, startedAt).Produced;
             LauncherSettings.SkipNextWarmAttemptCredit = !hadPipelineIndex && !produced;
@@ -930,6 +935,11 @@ internal static partial class LauncherPrecompile
 
         string pipelineDir = PipelineDirectory(settings, repo, effectiveCacheDir, plan);
         int attempt = settings.RecordPipelineWarmAttempt(repo, installed.Version, pipelineDir);
+        if (LauncherPortRegistry.IsNerrNative(repo, installed.Version) && LauncherNerrNative.IsPreparation(plan))
+        {
+            settings.MarkPipelineWarmed(repo, installed.Version, pipelineDir);
+            return new PrecompileCompletionResult(true, attempt, "Nerr.exe --prepare", effectiveCacheDir);
+        }
         bool isLarpRepo = LauncherPipelineWarmup.IsLarpRepo(repo);
         var produced = LauncherPipelineWarmup.Output([pipelineDir], stageStartedAt, isLarpRepo);
         // larp 全部管线已命中旧缓存 blob 时不会重写磁盘文件，只要本次确切收到 preload done 回执且已有缓存产出即算完成。

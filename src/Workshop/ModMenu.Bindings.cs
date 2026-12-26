@@ -112,15 +112,24 @@ internal sealed partial record ModMenu
         return anchors.Length == 1 ? anchors[0] : null;
     }
 
+    private static bool MatchesRelease(Profile profile, string version, string sha256, bool allowCompatible) =>
+        profile.Version == version && profile.Sha256.Equals(sha256, StringComparison.OrdinalIgnoreCase) ||
+        allowCompatible && !string.IsNullOrEmpty(version) &&
+        profile.CompatibleReleases?.TryGetValue(version, out var digest) == true &&
+        digest.Equals(sha256, StringComparison.OrdinalIgnoreCase);
+
+    // For Kerosene only, these embedded pairs authorize the reviewed LARP archive as well as its
+    // menu. Never derive authorization from the downloaded catalog or a third-party menu.
+    internal static bool IsReviewedKeroseneRelease(string version, string sha256) =>
+        Profiles.Value.Any(p => p.Id == LauncherWorkshopStore.KeroseneId && p.Anchor == "Kerosene.asi" &&
+            MatchesRelease(p, version, sha256, allowCompatible: true));
+
     private static ModMenu? FromProfile(WorkshopInstalledRecord record, bool extra = false)
     {
         if (record.Kind != "mod" || record.SourceType != (extra ? "extra" : "workshop")) return null;
         var profile = Profiles.Value.FirstOrDefault(p => (!extra || p.LegacyExtra) &&
             p.Id.Equals(record.Id, StringComparison.OrdinalIgnoreCase) &&
-            (p.Version == record.Version && p.Sha256.Equals(record.Sha256, StringComparison.OrdinalIgnoreCase) ||
-             !extra && !string.IsNullOrEmpty(record.Version) &&
-             p.CompatibleReleases?.TryGetValue(record.Version, out var digest) == true &&
-             digest.Equals(record.Sha256, StringComparison.OrdinalIgnoreCase)));
+            MatchesRelease(p, record.Version, record.Sha256, allowCompatible: !extra));
         if (profile == null || AnchorDirectory(record, profile.Anchor) is not { } root) return null;
         if (profile.LocalAppData != null)
         {

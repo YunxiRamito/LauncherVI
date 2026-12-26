@@ -32,6 +32,19 @@ void Check(bool condition, string name)
     Console.Error.WriteLine($"FAIL {name}");
 }
 
+if (args is ["--nerr-native", ..])
+{
+    try
+    {
+        if (args.Length > 2)
+            throw new ArgumentException("Usage: --nerr-native [repos.json]");
+        NerrNativeChecks.Run(removalRoot, Check, args.ElementAtOrDefault(1));
+        Console.WriteLine($"Nerr Native: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args is ["--catalog-routes"])
 {
     try

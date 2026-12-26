@@ -50,6 +50,9 @@ internal static class LauncherNvidiaProfile
     {
         if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
             return false;
+        // Desktop Nerr doesn't implement nvprofile or nv-profile. Probing opens another launcher.
+        if (string.Equals(Path.GetFileName(exe), "Nerr.exe", StringComparison.OrdinalIgnoreCase))
+            return false;
         if (LauncherPipelineWarmup.IsLarpRepo(repo))
             return true;
         if (LauncherLarpLaunch.IsPackage(exe))

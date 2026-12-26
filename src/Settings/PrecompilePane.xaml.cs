@@ -444,7 +444,8 @@ public sealed partial class PrecompilePane : UserControl
                 contractVersion, settings, installed, adapter, out contractError);
         }
 
-        if (contractPlan is null && (adapter is null || !LauncherPrecompile.Support(adapter).Supported))
+        if (contractPlan is null && (LauncherPortRegistry.IsNerrNative(repo, installed.Version)
+            || adapter is null || !LauncherPrecompile.Support(adapter).Supported))
         {
             if (contractError.Length > 0)
             {

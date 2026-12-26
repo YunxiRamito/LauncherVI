@@ -546,6 +546,10 @@ internal static class LauncherPortProfiles
     internal static PortLaunchProfile? ResolveForRepo(string? repo, IReadOnlyList<PortLaunchProfile> catalog,
         RepositoryVersion? version = null, RepositoryRecord? record = null, string? portDir = null)
     {
+        // The native launcher owns settings.ini and options.ini. Do not inherit nerr-54 from the repo.
+        if (LauncherPortRegistry.IsNerrNative(repo, version?.Name))
+            return null;
+
         // Published 0.9 builds still reference the 0.8 profile, including in offline snapshots.
         bool use09 = string.Equals(repo?.Trim(), "skuza-oss/vodka", StringComparison.OrdinalIgnoreCase)
             && version is not null && (Is09(version.Name) || Is09(version.Label));

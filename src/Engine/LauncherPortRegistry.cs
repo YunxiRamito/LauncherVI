@@ -20,6 +20,11 @@ namespace LauncherVI.Engine;
 /// </summary>
 internal static class LauncherPortRegistry
 {
+    // Nerr 7.x ships a desktop entry point, while the 5.x/6.x releases run larp.exe directly.
+    internal static bool IsNerrNative(string? repo, string? version) =>
+        string.Equals(repo, "kodachromez/nerr-kodachrome", StringComparison.OrdinalIgnoreCase)
+        && Version.TryParse(version?.TrimStart('v', 'V'), out var parsed) && parsed.Major == 7;
+
     /// <summary>端口主进程名（大小写不敏感），工作坊用它判断 Mod 该挂到哪个进程。</summary>
     internal static readonly string[] KnownProcessNames =
     [
