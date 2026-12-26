@@ -305,6 +305,9 @@
         </Grid>
         <local:LauncherWallpaperLayer x:Name="WallpaperLayer" Grid.RowSpan="2" Visibility="Collapsed" IsHitTestVisible="False"
                                       AutomationProperties.AccessibilityView="Raw" />
+        <!-- One stationary background behind both rows. Only page content moves during navigation. -->
+        <Border x:Name="SectionBackground" Grid.RowSpan="2" Visibility="Collapsed"
+                IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
         <Border x:Name="TitleBarScrim" Grid.RowSpan="2" VerticalAlignment="Top" Height="92" Opacity="0"
                 IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
 
@@ -380,9 +383,6 @@
         </Border>
 
         <Grid x:Name="ContentViewport" Grid.Row="1">
-          <!-- The stationary reading surface also covers the edges exposed by a horizontal slide. -->
-          <Border x:Name="PageTransitionSurface" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
-          <!-- 首屏主内容直接随窗口首次绘制显示，避免启动时先闪出一帧纯白空窗再加载。 -->
           <Grid x:Name="PageMotionHost">
           <Viewbox x:Name="ScaledViewport" Stretch="None" StretchDirection="Both">
             <Grid x:Name="ScaledContent" Width="1280" Height="720" UseLayoutRounding="False"
@@ -843,7 +843,7 @@
                 </Grid>
             </Grid>
               </Grid>
-              <Grid x:Name="DatabaseHost" Visibility="Collapsed" Background="{StaticResource SurfaceBrush}"
+              <Grid x:Name="DatabaseHost" Visibility="Collapsed" Background="Transparent"
                     SizeChanged="DatabaseHost_SizeChanged" AutomationProperties.AutomationId="ScoutDatabase">
                   <Grid x:Name="DatabaseContent">
                       <Grid.ColumnDefinitions>
@@ -879,12 +879,8 @@
                           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                           <Grid ColumnSpacing="12">
                               <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                              <StackPanel Spacing="4">
-                                  <TextBlock x:Name="DatabaseHeading" FontSize="32" Foreground="{StaticResource TextBrush}"
-                                             AutomationProperties.HeadingLevel="Level2" TextTrimming="CharacterEllipsis"/>
-                                  <Rectangle HorizontalAlignment="Left" Margin="1,5,0,0" Height="3" Width="44" Fill="{StaticResource AccentBrush}"
-                                             AutomationProperties.AccessibilityView="Raw"/>
-                              </StackPanel>
+                              <TextBlock x:Name="DatabaseHeading" FontSize="32" VerticalAlignment="Center" Foreground="{StaticResource TextBrush}"
+                                         AutomationProperties.HeadingLevel="Level2" TextTrimming="CharacterEllipsis"/>
                               <TextBox x:Name="DatabaseSearch" Grid.Column="1" Width="228" VerticalAlignment="Center" Visibility="Collapsed"
                                        TextChanged="DatabaseSearch_TextChanged" AutomationProperties.AutomationId="DatabaseSearch"/>
                           </Grid>

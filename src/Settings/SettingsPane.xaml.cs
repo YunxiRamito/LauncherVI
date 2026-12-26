@@ -454,6 +454,12 @@ public sealed partial class SettingsPane : UserControl
 
     private void UpdateBackdropGlassTint()
     {
+        if (_usesShellBackground)
+        {
+            // Keep the tap target, but don't tint the content row independently of the title bar.
+            Backdrop.Background = (Brush)Resources["TransparentBrush"];
+            return;
+        }
         bool fullEffects = !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
         BackdropAcrylic.TintOpacity = _highContrast
             ? 1
@@ -465,36 +471,28 @@ public sealed partial class SettingsPane : UserControl
         ApplyPaneTint(Backdrop, BackdropAcrylic, _backdropSpeedTint, full: false, opaque: _highContrast);
     }
 
-    /// <summary>
-    /// 完整档在压暗层后虚化主页，极速和高对比度只保留压暗层。
-    /// </summary>
-    private Brush? _readingSurface;
-    internal void SetReadingSurface(Brush? surface)
+    private bool _usesShellBackground;
+    internal void SetShellBackgroundEnabled(bool enabled)
     {
-        _readingSurface = surface;
+        if (_usesShellBackground == enabled) return;
+        _usesShellBackground = enabled;
         ApplyMotionEffects(_appearance.MotionEffects, _highContrast);
     }
 
     private void ApplyMotionEffects(AppearanceMotionEffects effects, bool highContrast)
     {
-        bool integrated = _readingSurface is not null && !highContrast && effects == AppearanceMotionEffects.Full;
-        bool useAcrylic = !integrated && !highContrast && effects == AppearanceMotionEffects.Full;
+        bool useAcrylic = !_usesShellBackground && !highContrast && effects == AppearanceMotionEffects.Full;
         if (!useAcrylic)
             ReleaseHomeBlur();
         else if (_isOpen && !_isClosing)
             EnsureHomeBlur();
-        // 遮罩层固定实色：它是覆盖整窗的最大一层，还要做透明度动画；挂亚克力时
-        // 合成层会随动画/摘挂重建，导致主界面闪一下或留下没刷新的方块。
-        // 面板两层（左侧抽屉 / 二级页底板）仅在完整动效且非高对比度下使用亚克力，极速与高对比度退回实色。
         UpdateBackdropGlassTint();
-        PaneSurface.BorderThickness = integrated ? new Thickness(0) : new Thickness(0, 0, 1, 0);
-        if (integrated)
+        PaneSurface.BorderThickness = _usesShellBackground ? new Thickness(0) : new Thickness(0, 0, 1, 0);
+        if (_usesShellBackground)
         {
-            DrawerHost.Background = _readingSurface;
             NavigationSurface.Background = DetailPane.Background = (Brush)Resources["TransparentBrush"];
             return;
         }
-        DrawerHost.Background = null;
         ApplyPaneTint(DetailPane, DetailPaneAcrylic, _detailSpeedTint, full: useAcrylic, opaque: true);
         ApplyPaneTint(NavigationSurface, PaneAcrylic, _navigationSpeedTint, full: useAcrylic, opaque: true);
     }
@@ -1691,7 +1689,7 @@ public sealed partial class SettingsPane : UserControl
         CategoryList.Margin = compact || overview ? new Thickness(0) : new Thickness(2, 0, 8, 2);
         CategoryNavigation.Margin = overview ? new Thickness(20, 0, 20, 14)
             : compact ? new Thickness(9, 0, 9, 8) : new Thickness(12, 0, 12, 8);
-        SettingsHeadingBlock.Visibility = overview || compact ? Visibility.Collapsed : Visibility.Visible;
+        PaneHeading.Visibility = overview || compact ? Visibility.Collapsed : Visibility.Visible;
         BackButton.Margin = compact ? new Thickness(0) : new Thickness(0, 0, 12, 0);
         foreach (var link in _libraryLinks)
         {
@@ -1712,7 +1710,6 @@ public sealed partial class SettingsPane : UserControl
         LauncherGroup.Spacing = horizontal ? 8 : 1;
         PaneSurface.VerticalAlignment = horizontal ? VerticalAlignment.Top : VerticalAlignment.Stretch;
         PaneSurface.Height = horizontal ? 64 : double.NaN;
-        HeadingAccent.Visibility = Visibility.Collapsed;
         if (horizontal)
         {
             foreach (var button in NavigationButtons())
@@ -1809,7 +1806,7 @@ public sealed partial class SettingsPane : UserControl
             double inset = Math.Max(detailHostWidth < 640 ? 16 : 24, (detailHostWidth - 1000) / 2);
             double leftMargin = IsSettingsDetail ? inset : compactNavigation ? 12 : detailHostWidth < 900 ? 24 : 32;
             double rightMargin = IsSettingsDetail ? inset : compactNavigation ? 6 : detailHostWidth < 900 ? 28 : detailHostWidth < 1300 ? 44 : 68;
-            var contentMargin = new Thickness(leftMargin, InWorkshop ? 4 : shortPane ? 10 : 22, rightMargin, shortPane ? 10 : 22);
+            var contentMargin = new Thickness(leftMargin, InWorkshop ? 4 : ShellPageHeader.DetailTop(shortPane), rightMargin, shortPane ? 10 : 22);
             if (ContentArea.Margin != contentMargin)
                 ContentArea.Margin = contentMargin;
             double detailWidth = Math.Max(0, detailHostWidth - leftMargin - rightMargin);
@@ -3039,9 +3036,9 @@ public sealed partial class SettingsPane : UserControl
         _activeStoryboard = null;
         Backdrop.Opacity = progress;
         LogBackdropState(opening ? "打开动画开始" : "返回主界面动画开始", opening, generation);
-        double closedDrawerOffset = _readingSurface is null
+        double closedDrawerOffset = !_usesShellBackground
             ? -(PaneWidth + (DetailPane.Visibility == Visibility.Visible ? DetailWidth : 0)) : -22;
-        if (opening && _readingSurface is null) EnsureHomeBlur();
+        if (opening && !_usesShellBackground) EnsureHomeBlur();
         double target = opening ? 1 : 0;
         double durationMs = (opening ? 250 : 240) * Math.Abs(target - progress);
         DrawerTranslation.X = closedDrawerOffset * (1 - progress);
@@ -3060,7 +3057,7 @@ public sealed partial class SettingsPane : UserControl
         // 位移和压暗共享时长、曲线；合成器从压暗进度派生模糊强度与裁剪边界。
         AddSpline(DrawerTranslation, nameof(TranslateTransform.X), DrawerTranslation.X, opening ? 0 : closedDrawerOffset);
         AddSpline(Backdrop, nameof(UIElement.Opacity), progress, target);
-        if (_readingSurface is not null)
+        if (_usesShellBackground)
             AddSpline(DrawerHost, nameof(UIElement.Opacity), progress, target);
         storyboard.Completed += (_, _) => CompleteAnimation(opening, generation);
         _activeStoryboard = storyboard;

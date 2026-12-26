@@ -24,24 +24,13 @@ public sealed partial class MainWindow
     private LinearGradientBrush? _readingSurface;
 
     private void SyncTitleBarScrimVisibility() =>
-        TitleBarScrim.Visibility = !_highContrast && (!_horizonEnabled || _visiblePage == ShellPage.Home)
+        TitleBarScrim.Visibility = !_highContrast && _visiblePage == ShellPage.Home
             ? TitleBarContainer.Visibility : Visibility.Collapsed;
 
     private void SyncShellTitleSurface()
     {
-        // Keep the 2.0 reading surface continuous on the other pages.
-        if (!_horizonEnabled || _visiblePage == ShellPage.Home)
-        {
-            TitleBar.BackgroundTransition = null;
-            ApplyTitleBarGradient();
-            return;
-        }
-        TitleBarScrim.Visibility = Visibility.Collapsed;
-        var color = _readingSurface?.GradientStops[0].Color ?? _shellPalette.Background;
-        if (TitleBar.Background is SolidColorBrush current && current.Color == color) return;
-        TitleBar.BackgroundTransition = _horizonEnabled && ShellMotion
-            ? new BrushTransition { Duration = TimeSpan.FromMilliseconds(180) } : null;
-        TitleBar.Background = new SolidColorBrush(color);
+        SectionBackground.Visibility = _visiblePage == ShellPage.Home ? Visibility.Collapsed : Visibility.Visible;
+        SyncTitleBarScrimVisibility();
     }
 
     private void SyncReadingSurface()
@@ -64,16 +53,18 @@ public sealed partial class MainWindow
             _readingSurface.GradientStops[0].Color = Shade(sky, _palette.IsDark ? .26 : .12);
             _readingSurface.GradientStops[1].Color = _shellPalette.Background;
             _readingSurface.GradientStops[2].Color = Shade(light, _palette.IsDark ? .08 : .10);
-            SyncShellTitleSurface();
             if (!initial) return;
+            SectionBackground.Background = _readingSurface;
         }
         else
         {
+            // Preserve system materials. Wallpapers stay on Home behind an opaque reading surface.
+            SectionBackground.Background = _appearance.WallpaperMode == "material" && !_highContrast
+                ? DbBrush("SurfaceBrush")
+                : new SolidColorBrush(LauncherPalette.WithAlpha(_shellPalette.Background, 255));
             if (_readingSurface is null) return;
             _readingSurface = null;
         }
-        DatabaseHost.Background = (Brush?)_readingSurface ?? DbBrush("SurfaceBrush");
-        PreferencesPane.SetReadingSurface(_readingSurface);
         ParamsFlyout.SetReadingSurface(_readingSurface);
         ConsolePane.SetReadingSurface(_readingSurface);
         AiChatDrawer.SetReadingSurface(_readingSurface);
@@ -292,7 +283,8 @@ public sealed partial class MainWindow
             PreferencesPane.QueueProjectPalette(_shellPalette);
             ApplyRepositoryPickerPalette(_shellPalette, _highContrast);
         }
-        TitleBarContainer.BorderThickness = new Thickness(0);
+        PreferencesPane.SetShellBackgroundEnabled(!_highContrast);
+        ApplyTitleBarGradient();
         SyncShellTitleSurface();
         if (changed)
         {

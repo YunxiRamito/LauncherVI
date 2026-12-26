@@ -402,7 +402,7 @@ public sealed partial class MainWindow
             gradient.GradientStops.Add(new GradientStop { Offset = 1.00, Color = LauncherPalette.WithAlpha(scrimBase, 0) });
         }
         TitleBarScrim.Background = gradient;
-        TitleBarScrim.Visibility = TitleBarContainer.Visibility;
+        SyncTitleBarScrimVisibility();
     }
 
     private void SetCaptionColors()

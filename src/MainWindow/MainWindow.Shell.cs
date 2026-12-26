@@ -16,7 +16,8 @@ internal static class ShellPageHeader
 {
     internal const double Left = 24;
     internal const double RowHeight = 40;
-    internal static double Top(bool shortPane) => shortPane ? 4 : 7;
+    internal static double Top(bool shortPane) => shortPane ? 4 : 12;
+    internal static double DetailTop(bool shortPane) => shortPane ? 10 : 28;
 }
 
 // Both navigation levels reuse their live controls. Keep only the departing
@@ -292,7 +293,8 @@ public sealed partial class MainWindow
         // WinUI can apply the parent fade to each child separately. Keep the
         // underlying page arranged for a fast return, but out of the blend.
         Stage.Opacity = page == ShellPage.Home ? 1 : 0;
-        DatabaseHost.Opacity = page == ShellPage.Launch ? 1 : 0;
+        // Repository and save settings share the database tab but own the entire content area.
+        DatabaseHost.Opacity = page == ShellPage.Launch && !PreferencesPane.IsOpen ? 1 : 0;
         SyncServerPolling();
         SyncShellTitleSurface();
         HideFramePreview();
@@ -349,9 +351,8 @@ public sealed partial class MainWindow
             PreferencesPane.ShowCategoryList();
             return;
         }
-        bool betweenSections = previous != ShellPage.Home && page != ShellPage.Home;
         // A rapid second click must not capture the previous home snapshot again.
-        if (betweenSections) FinishPageMotion();
+        if (previous != ShellPage.Home && page != ShellPage.Home) FinishPageMotion();
         var outgoing = direction != 0 && ShellMotion ? await _pageCapture.CaptureAsync(ContentViewport) : null;
         if (ticket != _navigationGeneration || _closed || previous != _visiblePage || _startupHomePending ||
             _themePlaybackHidesCaption || _launchLoadingScreenOpen || _customRepositoryDialogOpen ||
@@ -364,7 +365,7 @@ public sealed partial class MainWindow
             SetSettingsRailVisible(false, animate: false);
             PreferencesPane.Open(_links[(int)page], !ShellMotion, _text.Get,
                 page == ShellPage.Workshop ? "workshopSection" : null, shellTransition: true);
-            AnimatePage(direction, outgoing, betweenSections);
+            AnimatePage(direction, outgoing);
             return;
         }
         // Prepare the destination under the outgoing surface before it fades.
@@ -390,7 +391,7 @@ public sealed partial class MainWindow
         if (ticket != _navigationGeneration || _closed || _themePlaybackHidesCaption || _launchLoadingScreenOpen) return;
         RefreshMainInteractive();
         _links[(int)page].Focus(FocusState.Programmatic);
-        AnimatePage(direction, outgoing, betweenSections);
+        AnimatePage(direction, outgoing);
     }
 
     private static void ShellTween(Storyboard story, DependencyObject target, string property,
@@ -406,16 +407,13 @@ public sealed partial class MainWindow
         story.Children.Add(animation);
     }
 
-    private void AnimatePage(int direction, RenderTargetBitmap? outgoing, bool betweenSections)
+    private void AnimatePage(int direction, RenderTargetBitmap? outgoing)
     {
         if (direction == 0 || !ShellMotion) return;
         var story = new Storyboard { FillBehavior = FillBehavior.HoldEnd };
         _pageMotion = story;
         try
         {
-            if (betweenSections)
-                PageTransitionSurface.Background = _readingSurface ?? (Brush)new SolidColorBrush(
-                    LauncherPalette.WithAlpha(_shellPalette.Background, 255));
             double distance = direction * Math.Clamp(ContentViewport.ActualWidth * .08, 44, 112);
             if (outgoing is not null)
             {
@@ -458,7 +456,6 @@ public sealed partial class MainWindow
             outgoing.Source = null;
         }
         StopHomeStoryboard(motion);
-        PageTransitionSurface.Background = null;
         if (_visiblePage == ShellPage.Home) QueueSyncOverlayGeometry();
     }
 }

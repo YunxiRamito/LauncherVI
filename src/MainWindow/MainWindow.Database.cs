@@ -140,7 +140,7 @@ public sealed partial class MainWindow
         DatabaseHeading.Text = Db(ScoutTabKeys[(int)_scoutSection]);
         DatabaseHeading.FontSize = compact || (search && detail < 700 && _text.Language is "en" or "ja") ? 24 : 32;
         ToolTipService.SetToolTip(DatabaseHeading, DatabaseHeading.Text);
-        DatabaseDetail.Margin = new Thickness(compact ? 12 : detail < 900 ? 24 : 32, shortPane ? 10 : 22,
+        DatabaseDetail.Margin = new Thickness(compact ? 12 : detail < 900 ? 24 : 32, ShellPageHeader.DetailTop(shortPane),
             compact ? 6 : detail < 900 ? 28 : detail < 1300 ? 44 : 68, 0);
         DatabaseSearch.Visibility = search ? Visibility.Visible : Visibility.Collapsed;
         DatabaseSearch.Width = Math.Clamp(detail * .38, 130, 250);

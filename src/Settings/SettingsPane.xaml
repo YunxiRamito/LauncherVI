@@ -300,13 +300,10 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
-                                <TextBlock x:Name="CategoryHeading" FontSize="32" FontFamily="ms-appx:///Resources/fonts/SmileySans-Oblique.ttf#Smiley Sans, Microsoft YaHei UI, Segoe UI"
-                                           AutomationProperties.HeadingLevel="Level1"
-                                           Foreground="{StaticResource TitleBrush}" TextWrapping="Wrap" />
-                                <Rectangle HorizontalAlignment="Left" Margin="1,5,0,0" Height="3" Width="44"
-                                           Fill="{StaticResource AccentBrush}" AutomationProperties.AccessibilityView="Raw" />
-                            </StackPanel>
+                            <TextBlock x:Name="CategoryHeading" Grid.Column="1" VerticalAlignment="Center"
+                                       FontSize="32" FontFamily="ms-appx:///Resources/fonts/SmileySans-Oblique.ttf#Smiley Sans, Microsoft YaHei UI, Segoe UI"
+                                       AutomationProperties.HeadingLevel="Level1"
+                                       Foreground="{StaticResource TitleBrush}" TextWrapping="Wrap" />
                             <Button x:Name="DetailSearchButton" Grid.Column="2" Width="36" Height="36" Padding="0"
                                     Margin="12,0,18,0" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}"
                                     AutomationProperties.AutomationId="SettingsDetailSearchButton" Click="DetailSearchButton_Click">
@@ -1479,10 +1476,8 @@
                             Click="BackButton_Click">
                         <FontIcon Glyph="&#xE72B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
                     </Button>
-                    <StackPanel x:Name="SettingsHeadingBlock" Grid.Column="1" Spacing="3" VerticalAlignment="Center">
-                        <TextBlock x:Name="PaneHeading" Text="设置" FontSize="25" FontFamily="ms-appx:///Resources/fonts/SmileySans-Oblique.ttf#Smiley Sans, Microsoft YaHei UI, Segoe UI" Foreground="{StaticResource TitleBrush}" />
-                        <Border x:Name="HeadingAccent" Height="3" Width="30" HorizontalAlignment="Left" Background="{StaticResource AccentBrush}" CornerRadius="2" />
-                    </StackPanel>
+                    <TextBlock x:Name="PaneHeading" Grid.Column="1" VerticalAlignment="Center" Text="设置" FontSize="25"
+                               FontFamily="ms-appx:///Resources/fonts/SmileySans-Oblique.ttf#Smiley Sans, Microsoft YaHei UI, Segoe UI" Foreground="{StaticResource TitleBrush}" />
                 </Grid>
                 <Grid x:Name="CategoryNavigation" Grid.Row="1" Margin="12,0,12,8">
                     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>

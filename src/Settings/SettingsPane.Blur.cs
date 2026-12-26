@@ -19,7 +19,7 @@ public sealed partial class SettingsPane
 
     private void EnsureHomeBlur()
     {
-        if (_readingSurface is not null) return;
+        if (_usesShellBackground) return;
         // The WebView surface supplies its own blur. A composition backdrop
         // cannot sample that surface and would obscure it with a solid layer.
         if (_hasWebWallpaper)
