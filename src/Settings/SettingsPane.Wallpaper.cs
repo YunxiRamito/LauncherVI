@@ -8,24 +8,19 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
-using Windows.Storage.Streams;
-using Windows.UI;
 
 namespace LauncherVI;
 
 public sealed partial class SettingsPane
 {
     private readonly List<WallpaperEngineItem> _weLibrary = [];
-    private const int WallpaperPageSize = 12;
-    private readonly Dictionary<string, BitmapImage> _weThumbCache = new(StringComparer.OrdinalIgnoreCase);
+    private const int WallpaperThumbnailLimit = 32;
+    private readonly Dictionary<string, WriteableBitmap> _weThumbCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _weThumbOrder = new();
     private readonly SemaphoreSlim _weThumbnailSlots = new(3);
-    private CancellationTokenSource? _wePageLoad;
+    private readonly Dictionary<Button, CancellationTokenSource> _weRealized = [];
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _weSearchTimer;
-    private readonly List<Button> _wePageButtons = [];
-    private int _wePage;
     private int _weScanVersion;
-    private int _weColumns;
     private bool IsWallpaperGalleryOpen => BackgroundDialogOpen && _backgroundSource == BackgroundSource.Engine;
     private bool _wallpaperControlsReady;
     private bool _weScanning;
@@ -33,7 +28,6 @@ public sealed partial class SettingsPane
     private bool _weDetected;
     private string _weFilter = "all";
     private string _weSearchQuery = string.Empty;
-    private int _wallpaperGalleryRenderVersion;
 
     internal event EventHandler? WallpaperImportRequested;
 
@@ -66,8 +60,8 @@ public sealed partial class SettingsPane
         AutomationProperties.SetLabeledBy(WallpaperFpsComboBox, WallpaperFpsLabel);
         AutomationProperties.SetName(WallpaperSearchBox, _text("wallpaperSearchPlaceholder"));
         UpdateWallpaperControls();
-        if (IsWallpaperGalleryOpen && _weLibrary.Count > 0)
-            RenderWallpaperGallery();
+        WallpaperFilterEmpty.Text = _text("wallpaperFilterEmpty");
+        UpdateRealizedWallpaperTiles();
     }
 
     private void UpdateScanButtonLabel()
@@ -195,12 +189,6 @@ public sealed partial class SettingsPane
             _weDetected = info.Installed;
             _weLibrary.Clear();
             _weLibrary.AddRange(items);
-            if (_appearance.WallpaperMode == "we" && _weFilter == "all" && string.IsNullOrWhiteSpace(_weSearchQuery))
-            {
-                int active = _weLibrary.FindIndex(item =>
-                    string.Equals(item.ProjectDir, _appearance.WallpaperSource, StringComparison.OrdinalIgnoreCase));
-                if (active >= 0) _wePage = active / WallpaperPageSize;
-            }
             if (force)
             {
                 _weThumbCache.Clear();
@@ -228,17 +216,9 @@ public sealed partial class SettingsPane
         }
     }
 
-    private void RenderWallpaperGallery(bool focusFirst = false)
+    private void RenderWallpaperGallery()
     {
-        if (!IsWallpaperGalleryOpen || WallpaperGalleryPanel is null || _weLibrary.Count == 0)
-            return;
-
-        string? priorFocus = _wePageButtons.FirstOrDefault(b => b.FocusState != FocusState.Unfocused) is { } focused
-            ? AutomationProperties.GetAutomationId(focused) : null;
-        ClearWallpaperGalleryPage();
-        int renderVersion = _wallpaperGalleryRenderVersion;
-        _weColumns = WallpaperGalleryColumns();
-
+        if (!IsWallpaperGalleryOpen || _weLibrary.Count == 0) return;
         string query = _weSearchQuery.Trim();
         var filtered = _weLibrary.Where(item =>
         {
@@ -258,279 +238,23 @@ public sealed partial class SettingsPane
                 item.Id.Contains(query, StringComparison.OrdinalIgnoreCase);
         }).ToList();
 
+        // Keep one immutable source per repeater. Replacing a live source during recycling
+        // can make WinUI reuse a pending removal for a different filter.
+        ClearWallpaperGallery();
         if (filtered.Count == 0)
         {
-            var empty = new TextBlock
-            {
-                Text = _text("wallpaperFilterEmpty"),
-                FontSize = 12,
-                Foreground = (Brush)Resources["MutedBrush"],
-                Margin = new Thickness(4, 12, 4, 12),
-                HorizontalAlignment = HorizontalAlignment.Center,
-            };
-            WallpaperGalleryPanel.Children.Add(empty);
+            WallpaperFilterEmpty.Visibility = Visibility.Visible;
             return;
         }
-
-        _wePageLoad = new CancellationTokenSource();
-        int columns = _weColumns;
-        bool rounded = _appearance.WindowStyle == AppearanceWindowStyle.Windows11;
-        string activeWeDir = string.Equals(_appearance.WallpaperMode, "we", StringComparison.OrdinalIgnoreCase)
-            ? (_appearance.WallpaperSource ?? string.Empty)
-            : string.Empty;
-
-        int pages = (filtered.Count + WallpaperPageSize - 1) / WallpaperPageSize;
-        _wePage = Math.Clamp(_wePage, 0, pages - 1);
-        AddWallpaperPagination(pages, filtered.Count, rounded);
-        int first = _wePage * WallpaperPageSize;
-        int end = Math.Min(first + WallpaperPageSize, filtered.Count);
-        int firstCard = _wePageButtons.Count;
-        for (int i = first; i < end; i += columns)
-        {
-            var rowGrid = new Grid { ColumnSpacing = 8 };
-            for (int c = 0; c < columns; c++)
-                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            for (int c = 0; c < columns && i + c < end; c++)
-            {
-                WallpaperEngineItem item = filtered[i + c];
-                bool selected = activeWeDir.Length > 0 &&
-                    string.Equals(activeWeDir, item.ProjectDir, StringComparison.OrdinalIgnoreCase);
-                Button card = BuildWallpaperTile(item, selected, rounded, renderVersion);
-                _wePageButtons.Add(card);
-                Grid.SetColumn(card, c);
-                rowGrid.Children.Add(card);
-            }
-
-            WallpaperGalleryPanel.Children.Add(rowGrid);
-        }
-
-        LauncherCornerStyle.Sweep(WallpaperGalleryPanel, rounded);
-        Button? target = focusFirst ? _wePageButtons[firstCard] : _wePageButtons.FirstOrDefault(b =>
-            b.IsEnabled && priorFocus is not null && AutomationProperties.GetAutomationId(b) == priorFocus);
-        if (target is not null)
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (renderVersion != _wallpaperGalleryRenderVersion || !IsWallpaperGalleryOpen)
-                    return;
-                target.Focus(FocusState.Programmatic);
-                if (focusFirst)
-                    WallpaperWeToolbar.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0, AnimationDesired = !_reduceMotion });
-            });
-    }
-
-    private Button BuildWallpaperTile(WallpaperEngineItem item, bool selected, bool rounded, int renderVersion)
-    {
-        var surfaceBrush = (Brush)Resources["SurfaceBrush"];
-        var lineBrush = (Brush)Resources["LineBrush"];
-        var accentBrush = (Brush)Resources["AccentBrush"];
-        var accentSoftBrush = (Brush)Resources["AccentSoftBrush"];
-        var onAccentSoftBrush = (Brush)Resources["OnAccentSoftBrush"];
-        var textBrush = (Brush)Resources["TextBrush"];
-
-        var thumbContainer = new Grid
-        {
-            Height = 88,
-            CornerRadius = new CornerRadius(rounded ? 6 : 0),
-            Background = surfaceBrush,
-        };
-
-        thumbContainer.SizeChanged += (_, args) =>
-        {
-            if (args.NewSize.Width > 0)
-                thumbContainer.Height = Math.Round(args.NewSize.Width * 9 / 16);
-        };
-
-        var placeholderIcon = new FontIcon
-        {
-            Glyph = item.Kind == WallpaperMediaKind.Video ? "\uE714" : "\uE91B",
-            FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-            FontSize = 22,
-            Foreground = (Brush)Resources["MutedBrush"],
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        thumbContainer.Children.Add(placeholderIcon);
-
-        // Use a clipped Border with ImageBrush (UniformToFill + Center) so square/portrait thumbnails
-        // always center cleanly inside the 16:9 card instead of overflowing top-left.
-        var thumbFill = new Border
-        {
-            CornerRadius = new CornerRadius(rounded ? 6 : 0),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Stretch,
-        };
-        thumbContainer.Children.Add(thumbFill);
-
-        if (item.PreviewPath.Length > 0)
-            _ = LoadWallpaperThumbnailAsync(item.PreviewPath, thumbFill, placeholderIcon, renderVersion);
-
-        // Top badges (kind + desktop current indicator)
-        var badgeRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 4,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(5, 5, 5, 0),
-        };
-        badgeRow.Children.Add(CreateTileBadge(WallpaperKindLabel(item.Kind switch
-        {
-            WallpaperMediaKind.Video => "video",
-            WallpaperMediaKind.Web => "web",
-            WallpaperMediaKind.Image => "image",
-            _ => "scene",
-        }), Color.FromArgb(205, 16, 18, 26), Colors.White, rounded));
-
-        if (item.IsDesktopCurrent)
-        {
-            Color desktopBg = (Resources["AccentBrush"] as SolidColorBrush)?.Color ?? Color.FromArgb(255, 214, 43, 108);
-            badgeRow.Children.Add(CreateTileBadge(_text("wallpaperDesktopBadge"), desktopBg, Colors.White, rounded));
-        }
-        thumbContainer.Children.Add(badgeRow);
-
-        if (selected)
-        {
-            var checkBadge = new Border
-            {
-                HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 5, 5, 0),
-                Padding = new Thickness(5, 2, 5, 2),
-                CornerRadius = new CornerRadius(rounded ? 4 : 0),
-                Background = accentBrush,
-                Child = new FontIcon
-                {
-                    Glyph = "\uE73E",
-                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                    FontSize = 12,
-                    Foreground = Brush(Colors.White),
-                },
-            };
-            thumbContainer.Children.Add(checkBadge);
-        }
-
-        var titleText = new TextBlock
-        {
-            Text = item.Title,
-            FontSize = 12,
-            FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
-            Foreground = selected ? onAccentSoftBrush : textBrush,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = 1,
-            Margin = new Thickness(2, 5, 2, 0),
-        };
-
-        var stack = new StackPanel { Spacing = 0 };
-        stack.Children.Add(thumbContainer);
-        stack.Children.Add(titleText);
-
-        var button = new Button
-        {
-            Content = stack,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Top,
-            Padding = new Thickness(5),
-            MinWidth = 0,
-            MinHeight = 0,
-            CornerRadius = new CornerRadius(rounded ? 6 : 0),
-            Background = selected ? accentSoftBrush : surfaceBrush,
-            BorderBrush = selected ? accentBrush : lineBrush,
-            BorderThickness = new Thickness(selected ? 2 : 1),
-        };
-        AutomationProperties.SetName(button, item.Title);
-        AutomationProperties.SetAutomationId(button, "WallpaperTile_" + item.Id);
-        ToolTipService.SetToolTip(button, item.Title);
-        button.Click += (_, _) =>
-        {
-            if (IsWallpaperGalleryOpen && renderVersion == _wallpaperGalleryRenderVersion)
-                SelectWallpaperEngineItem(item);
-        };
-        if (!_reduceMotion)
-            LauncherButtonMotion.AttachFade(button);
-        return button;
-    }
-
-    private static Border CreateTileBadge(string text, Color bg, Color fg, bool rounded) => new()
-    {
-        Padding = new Thickness(5, 1, 5, 2),
-        CornerRadius = new CornerRadius(rounded ? 4 : 0),
-        Background = new SolidColorBrush(bg),
-        Child = new TextBlock
-        {
-            Text = text,
-            FontSize = 12,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(fg),
-        },
-    };
-
-    private async Task LoadWallpaperThumbnailAsync(string path, Border target, FontIcon placeholder, int renderVersion)
-    {
-        if (_wePageLoad is null)
-            return;
-        var cancellation = _wePageLoad.Token;
-        if (_weThumbCache.TryGetValue(path, out BitmapImage? cached))
-        {
-            Show(cached);
-            return;
-        }
-
-        try
-        {
-            await _weThumbnailSlots.WaitAsync(cancellation);
-            try
-            {
-                byte[] bytes = await Task.Run(async () =>
-                {
-                    var info = new FileInfo(path);
-                    if (!info.Exists || info.Length <= 0 || info.Length > 16L * 1024 * 1024)
-                        return Array.Empty<byte>();
-                    return await File.ReadAllBytesAsync(path, cancellation);
-                }, cancellation);
-                if (renderVersion != _wallpaperGalleryRenderVersion || !IsWallpaperGalleryOpen || bytes.Length == 0)
-                    return;
-
-                using var stream = new MemoryStream(bytes, writable: false).AsRandomAccessStream();
-                var bitmap = new BitmapImage { DecodePixelWidth = 260 };
-                await bitmap.SetSourceAsync(stream);
-                if (renderVersion != _wallpaperGalleryRenderVersion || !IsWallpaperGalleryOpen)
-                    return;
-                if (_weThumbCache.TryAdd(path, bitmap))
-                {
-                    _weThumbOrder.Enqueue(path);
-                    if (_weThumbOrder.Count > WallpaperPageSize * 2)
-                        _weThumbCache.Remove(_weThumbOrder.Dequeue());
-                }
-                Show(bitmap);
-            }
-            finally
-            {
-                _weThumbnailSlots.Release();
-            }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException
-            or ArgumentException or OperationCanceledException)
-        {
-            // Keep the placeholder on unreadable images. A later visit can retry.
-        }
-
-        void Show(BitmapImage bitmap)
-        {
-            target.Background = new ImageBrush
-            {
-                ImageSource = bitmap,
-                Stretch = Stretch.UniformToFill,
-                AlignmentX = AlignmentX.Center,
-                AlignmentY = AlignmentY.Center,
-            };
-            placeholder.Visibility = Visibility.Collapsed;
-        }
+        var results = (ItemsRepeater)((DataTemplate)Resources["WallpaperResultsTemplate"]).LoadContent();
+        SizeWallpaperTiles(results, WallpaperGalleryScroller.ActualWidth);
+        results.ItemsSource = filtered;
+        WallpaperGalleryScroller.Children.Add(results);
     }
 
     private void SelectWallpaperEngineItem(WallpaperEngineItem item)
     {
+        if (IsActiveWallpaper(item)) return;
         string kind = item.Kind switch
         {
             WallpaperMediaKind.Video => "video",
@@ -545,7 +269,6 @@ public sealed partial class SettingsPane
             WallpaperKind = kind,
             WallpaperTitle = item.Title,
         });
-        RenderWallpaperGallery();
     }
 
     private string WallpaperKindLabel(string? kind) => (kind ?? string.Empty).ToLowerInvariant() switch
@@ -615,8 +338,6 @@ public sealed partial class SettingsPane
             WallpaperTitle = null,
         });
         SetWallpaperStatus(string.Empty);
-        if (_weLibrary.Count > 0)
-            RenderWallpaperGallery();
     }
 
     private void WallpaperFilterButton_Click(object sender, RoutedEventArgs args)
@@ -624,17 +345,16 @@ public sealed partial class SettingsPane
         if (IsWallpaperGalleryOpen && sender is Button { Tag: string tag } && tag != _weFilter)
         {
             _weSearchTimer?.Stop();
-            _wePage = 0;
             _weFilter = tag;
             UpdateWallpaperFilterVisuals();
-            RenderWallpaperGallery();
+            // Let WinUI finish routing the click and moving focus before recycling results.
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, RenderWallpaperGallery);
         }
     }
 
     private void WallpaperSearchBox_TextChanged(object sender, TextChangedEventArgs args)
     {
         _weSearchQuery = WallpaperSearchBox.Text ?? string.Empty;
-        _wePage = 0;
         if (!IsWallpaperGalleryOpen || _weLibrary.Count == 0)
             return;
         if (_weSearchTimer is null)
@@ -706,9 +426,4 @@ public sealed partial class SettingsPane
         WallpaperFpsComboBox.SelectedIndex = 1;
     }
 
-    private void WallpaperGalleryScroller_SizeChanged(object sender, SizeChangedEventArgs args)
-    {
-        if (IsWallpaperGalleryOpen && _weLibrary.Count > 0 && args.NewSize.Width > 0 && _weColumns != WallpaperGalleryColumns())
-            RenderWallpaperGallery();
-    }
 }

@@ -52,15 +52,50 @@ public sealed partial class SettingsPane
         var host = new Border();
         var dialog = LauncherDialog.Create(root, _appearanceDialogTheme, title, host,
             closeButtonText: _text("close"), defaultButton: ContentDialogButton.None, useNativeTitle: true);
-        // Keep the gallery wide even when the selection, filters or final page contain very little text.
+        // Fit the whole dialog, including its title and footer. Keep native text and pointer targets
+        // at the user's scale and let the ContentDialog scroll its body as the available height changes.
+        const double aspect = 16d / 10;
         double maxWidth = background ? 880 : 760;
         dialog.Resources["ContentDialogMaxWidth"] = maxWidth;
+        FrameworkElement? frame = null;
+
         void SizeForm(XamlRoot sender, XamlRootChangedEventArgs? _)
         {
-            double width = Math.Clamp(sender.Size.Width - 116, 180, maxWidth - 68);
-            if (host.Width != width) host.Width = width;
+            var size = sender.Size;
+            if (size.Width <= 0 || size.Height <= 0) return;
+            double width = Math.Clamp(Math.Min(size.Width - 48, (size.Height - 48) * aspect), 320, maxWidth);
+            if (frame is null)
+            {
+                // Width-only fallback for a different native template.
+                host.Width = width - 68;
+                return;
+            }
+            if (frame.Width != width) frame.Width = width;
+            double height = width / aspect;
+            if (frame.Height != height) frame.Height = height;
         }
+
+        void AttachFrame(object sender, RoutedEventArgs args)
+        {
+            // ContentDialog itself spans the smoke layer. Only constrain its visible frame.
+            for (var node = VisualTreeHelper.GetParent(host); node is not null; node = VisualTreeHelper.GetParent(node))
+            {
+                // WinUI leaves this presenter disabled when the fixed frame is below its normal max height.
+                if (node is ScrollViewer { Name: "ContentScrollViewer" } scroll)
+                {
+                    scroll.VerticalScrollMode = ScrollMode.Enabled;
+                    scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                }
+                if (node is not Border { Name: "BackgroundElement" } border) continue;
+                frame = border;
+                host.ClearValue(FrameworkElement.WidthProperty);
+                SizeForm(root, null);
+                break;
+            }
+        }
+
         SizeForm(root, null);
+        host.Loaded += AttachFrame;
         root.Changed += SizeForm;
         AutomationProperties.SetAutomationId(dialog, background ? "BackgroundDialog" : "ThemePacksDialog");
         _appearanceDialog = dialog;
@@ -78,6 +113,7 @@ public sealed partial class SettingsPane
         finally
         {
             root.Changed -= SizeForm;
+            host.Loaded -= AttachFrame;
             _appearanceDialog = null;
             _afterAppearanceDialog = null;
             if (background)
@@ -90,6 +126,7 @@ public sealed partial class SettingsPane
             }
             host.Child = null;
             AppearanceDialogParts.Children.Add(panel);
+            if (background) FlushPendingAppearance();
         }
         if (!_isOpen || _isClosing || PersonalizationScrollViewer.Visibility != Visibility.Visible) return;
         if (next is not null) next();
@@ -116,12 +153,6 @@ public sealed partial class SettingsPane
     private void WallpaperContent_SizeChanged(object sender, SizeChangedEventArgs args)
     {
         bool compact = args.NewSize.Width < 430;
-        bool stackPager = args.NewSize.Width < 630;
-        Grid.SetColumnSpan(WallpaperFilters, stackPager ? 2 : 1);
-        Grid.SetRow(WallpaperPager, stackPager ? 1 : 0);
-        Grid.SetColumn(WallpaperPager, stackPager ? 0 : 1);
-        Grid.SetColumnSpan(WallpaperPager, stackPager ? 2 : 1);
-        WallpaperPager.Margin = new Thickness(0, stackPager ? 6 : 0, 0, 0);
         var focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
         bool moveFocus = compact ? IsWithin(focused, BackgroundSources) : ReferenceEquals(focused, CompactBackgroundSources);
         BackgroundSources.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;

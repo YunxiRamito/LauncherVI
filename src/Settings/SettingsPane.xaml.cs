@@ -516,6 +516,19 @@ public sealed partial class SettingsPane : UserControl
     internal void ApplyAppearance(LauncherAppearanceSettings settings, LauncherPalette palette, LauncherText text,
         bool highContrast, bool signedIn, LauncherDanmakuStyle? style)
     {
+        // Wallpaper selection and the asynchronous accent can arrive back to back. Only update
+        // the visible controls now and refresh the other settings pages once when the dialog closes.
+        if (BackgroundDialogOpen && _highContrast == highContrast && _backdropIsDark == palette.IsDark &&
+            _launcherText?.Language == text.Language && _appearance.WindowStyle == settings.WindowStyle)
+        {
+            _appearance = settings;
+            _pendingAppearance = (settings, palette, text, highContrast, signedIn, style);
+            SetPaletteResources(palette, highContrast);
+            WallpaperAccentSwatch.Fill = Brush(palette.Accent);
+            UpdateWallpaperControls();
+            UpdateRealizedWallpaperTiles();
+            return;
+        }
         _appearance = settings;
         ApplyMotionEffects(settings.MotionEffects, highContrast);
         _highContrast = highContrast;

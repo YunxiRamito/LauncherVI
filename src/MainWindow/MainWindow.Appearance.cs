@@ -35,7 +35,9 @@ public sealed partial class MainWindow
     private AppearanceMaterial _appliedMaterial;
     private AppearanceMotionEffects? _appliedMotionEffects;
     private string? _wallpaperAccentHex;
-    private string _wallpaperColorKey = string.Empty;
+    private string _wallpaperSourceKey = string.Empty;
+    private ActiveWallpaper? _resolvedWallpaper;
+    private bool _wallpaperResolving;
     private int _wallpaperColorVersion;
     private bool _windowActive;
     private bool _highContrast;
@@ -84,6 +86,7 @@ public sealed partial class MainWindow
 
     private void DisposeAppearance()
     {
+        ++_wallpaperColorVersion;
         _systemColors.ColorValuesChanged -= SystemColorsChanged;
         ContentViewport.SizeChanged -= AdaptiveViewportChanged;
         if (_appearanceSubclass is not null)
@@ -588,8 +591,11 @@ public sealed partial class MainWindow
             baseColor = LauncherPalette.Mix(_palette.Background, color, _palette.IsDark ? 0.22 : 0.4);
         }
 
-        bool hasUserWallpaper = activeWallpaper is not null;
-        WallpaperLayer.ApplyWallpaper(activeWallpaper, _palette.IsDark, _highContrast, _reduceMotion);
+        // Keep the current player alive while resolving the next path. Passing null here would
+        // tear down WebView2 and immediately build it again on every wallpaper switch.
+        bool hasUserWallpaper = activeWallpaper is not null || (_wallpaperResolving && WallpaperLayer.HasActiveWallpaper);
+        if (!_wallpaperResolving)
+            WallpaperLayer.ApplyWallpaper(activeWallpaper, _palette.IsDark, _highContrast, _reduceMotion);
         PreferencesPane.SetHasWebWallpaper(WallpaperLayer.HasWebWallpaper);
         UpdateWallpaperPlaybackState();
         UpdateWallpaperFrostState();
@@ -650,41 +656,75 @@ public sealed partial class MainWindow
 
     private ActiveWallpaper? ResolveStageWallpaper(bool updatingPalette)
     {
-        var wallpaper = _highContrast ? null : LauncherWallpaperStore.ResolveActive(_appearance);
-        string key = wallpaper is null
+        string key = _highContrast || !_appearance.HasWallpaper
             ? string.Empty
-            : $"{wallpaper.Mode}|{wallpaper.ProjectDir}|{wallpaper.MainPath}|{wallpaper.PreviewPath}";
-        if (string.Equals(_wallpaperColorKey, key, StringComparison.OrdinalIgnoreCase))
-            return wallpaper;
+            : $"{_appearance.WallpaperMode}|{_appearance.WallpaperSource}";
+        if (string.Equals(_wallpaperSourceKey, key, StringComparison.OrdinalIgnoreCase))
+        {
+            // Style changes and color callbacks reuse the resolved project, including a pending read.
+            if (_resolvedWallpaper is { } current && (current.DimPercent != _appearance.WallpaperDimPercent ||
+                current.Fit != _appearance.WallpaperFit || current.Fps != _appearance.WallpaperFps))
+                _resolvedWallpaper = current with
+                {
+                    DimPercent = _appearance.WallpaperDimPercent,
+                    Fit = _appearance.WallpaperFit,
+                    Fps = _appearance.WallpaperFps,
+                };
+            return _resolvedWallpaper;
+        }
 
-        // Clear the previous color before painting, including when the new source cannot be decoded.
-        _wallpaperColorKey = key;
+        _wallpaperSourceKey = key;
+        _resolvedWallpaper = null;
         _wallpaperAccentHex = null;
         int version = ++_wallpaperColorVersion;
+        _wallpaperResolving = key.Length > 0;
+        if (_wallpaperResolving)
+            _ = ResolveStageWallpaperAsync(_appearance, version, _lifetime.Token);
         if (!updatingPalette)
             QueueSystemAppearance();
-        if (wallpaper is null)
-            return null;
+        return _resolvedWallpaper;
+    }
 
-        var cancellation = _lifetime.Token;
-        _ = Task.Run(async () =>
+    private async Task ResolveStageWallpaperAsync(LauncherAppearanceSettings settings, int version, CancellationToken cancellation)
+    {
+        ActiveWallpaper? wallpaper;
+        try
         {
-            string? hex = await LauncherWallpaperColorExtractor.ExtractAsync(wallpaper, cancellation).ConfigureAwait(false);
-            if (_closed || hex is null)
-                return;
-            _appearanceDispatcher?.TryEnqueue(() =>
-            {
-                if (_closed || version != _wallpaperColorVersion)
-                    return;
+            wallpaper = await Task.Run(() => LauncherWallpaperStore.ResolveActive(settings), cancellation);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or ArgumentException or
+            NotSupportedException or System.Security.SecurityException or System.Text.Json.JsonException)
+        {
+            LauncherLog.Write("wallpaper", $"背景解析失败：{error.GetType().Name}");
+            wallpaper = null;
+        }
+        if (_closed || cancellation.IsCancellationRequested || version != _wallpaperColorVersion)
+            return;
+        _wallpaperResolving = false;
+        _resolvedWallpaper = wallpaper;
+        // Re-read only live options here: the user may have moved a slider during the file read.
+        ApplyStageAppearance(ResolveStageWallpaper(updatingPalette: true));
+        if (wallpaper is null)
+            return;
+        if (_appearance.EffectiveLauncherAccentId is not null)
+            QueueSystemAppearance();
+
+        try
+        {
+            string? hex = await Task.Run(() => LauncherWallpaperColorExtractor.ExtractAsync(wallpaper, cancellation), cancellation);
+            if (!_closed && !cancellation.IsCancellationRequested && version == _wallpaperColorVersion && hex is not null)
                 ApplyExtractedWallpaperColor(hex);
-            });
-        }, cancellation);
-        return wallpaper;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
     }
 
     private void OnWallpaperColorExtracted(string hex)
     {
-        if (_closed || !LauncherPalette.TryParseColor(hex, out _))
+        if (_closed || _resolvedWallpaper is null || !LauncherPalette.TryParseColor(hex, out _))
             return;
         // WebView2 delivers this on the UI thread. A real frame supersedes a pending preview.
         ++_wallpaperColorVersion;

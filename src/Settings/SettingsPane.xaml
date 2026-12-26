@@ -26,6 +26,49 @@
         <SolidColorBrush x:Key="AccentSoftBrush" Color="#FF2F1D2C" />
         <SolidColorBrush x:Key="OnAccentSoftBrush" Color="#FFFF9EBC" />
         <SolidColorBrush x:Key="TransparentBrush" Color="Transparent" />
+        <DataTemplate x:Key="WallpaperResultsTemplate">
+            <ItemsRepeater ItemTransitionProvider="{x:Null}" VerticalCacheLength="0.8"
+                           ElementPrepared="WallpaperTile_Prepared" ElementClearing="WallpaperTile_Clearing">
+                <ItemsRepeater.Layout>
+                    <UniformGridLayout Orientation="Horizontal"
+                                       MinItemWidth="148" MinItemHeight="130" MinRowSpacing="8" MinColumnSpacing="8"
+                                       ItemsStretch="Fill" MaximumRowsOrColumns="4"/>
+                </ItemsRepeater.Layout>
+                <ItemsRepeater.ItemTemplate>
+                    <DataTemplate>
+                        <Button MinWidth="0" Padding="5" BorderThickness="1" Click="WallpaperTile_Click"
+                                HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                            <Grid RowSpacing="5">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Grid x:Name="TileImage" Background="{StaticResource SurfaceBrush}">
+                                    <FontIcon x:Name="TilePlaceholder" FontSize="20" Foreground="{StaticResource MutedBrush}"
+                                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+                                    <Image x:Name="TilePreview" Stretch="UniformToFill" AutomationProperties.AccessibilityView="Raw"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="4" Margin="5" VerticalAlignment="Top" HorizontalAlignment="Left">
+                                        <Border x:Name="KindBadge" Background="#CC10121A" Padding="5,1,5,2">
+                                            <TextBlock x:Name="KindText" FontSize="12" Foreground="White"/>
+                                        </Border>
+                                        <Border x:Name="DesktopBadge" Padding="5,1,5,2">
+                                            <TextBlock x:Name="DesktopText" FontSize="12"/>
+                                        </Border>
+                                    </StackPanel>
+                                </Grid>
+                                <Grid Grid.Row="1" ColumnSpacing="4">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="TileTitle" FontSize="12" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                    <FontIcon x:Name="TileSelected" Grid.Column="1" Glyph="&#xE73E;" FontSize="12"
+                                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Foreground="{StaticResource AccentStrongBrush}"/>
+                                </Grid>
+                            </Grid>
+                        </Button>
+                    </DataTemplate>
+                </ItemsRepeater.ItemTemplate>
+            </ItemsRepeater>
+        </DataTemplate>
         <!-- One static desktop for all five samples. Only the miniature window changes material. -->
         <DataTemplate x:Key="MaterialDesktop">
             <Viewbox Stretch="Fill" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
@@ -1131,27 +1174,22 @@
                                         <FontIcon Glyph="&#xE72C;" FontSize="16" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"/>
                                     </Button>
                                 </Grid>
-                                <Grid x:Name="WallpaperWeToolbar" Visibility="Collapsed" ColumnSpacing="8">
-                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <local:LauncherRankBadgeWrapPanel x:Name="WallpaperFilters" VerticalAlignment="Center">
-                                        <Button x:Name="WallpaperFilterAllButton" Tag="all" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
-                                                BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterAll" />
-                                        <Button x:Name="WallpaperFilterSceneButton" Tag="scene" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
-                                                BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterScene" />
-                                        <Button x:Name="WallpaperFilterVideoButton" Tag="video" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
-                                                BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterVideo" />
-                                        <Button x:Name="WallpaperFilterWebButton" Tag="web" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
-                                                BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterWeb" />
-                                        <Button x:Name="WallpaperFilterImageButton" Tag="image" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
-                                                BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterImage" />
-                                    </local:LauncherRankBadgeWrapPanel>
-                                    <Border x:Name="WallpaperPager" Grid.Column="1" VerticalAlignment="Center"/>
-                                </Grid>
+                                <local:LauncherRankBadgeWrapPanel x:Name="WallpaperWeToolbar" Visibility="Collapsed">
+                                    <Button x:Name="WallpaperFilterAllButton" Tag="all" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
+                                            BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterAll" />
+                                    <Button x:Name="WallpaperFilterSceneButton" Tag="scene" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
+                                            BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterScene" />
+                                    <Button x:Name="WallpaperFilterVideoButton" Tag="video" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
+                                            BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterVideo" />
+                                    <Button x:Name="WallpaperFilterWebButton" Tag="web" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
+                                            BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterWeb" />
+                                    <Button x:Name="WallpaperFilterImageButton" Tag="image" MinHeight="28" Padding="10,3" FontSize="12" CornerRadius="6"
+                                            BorderThickness="1" Click="WallpaperFilterButton_Click" AutomationProperties.AutomationId="WallpaperFilterImage" />
+                                </local:LauncherRankBadgeWrapPanel>
+                                <TextBlock x:Name="WallpaperFilterEmpty" Visibility="Collapsed" TextWrapping="Wrap"
+                                           FontSize="12" Foreground="{StaticResource MutedBrush}"/>
                                 <Grid x:Name="WallpaperGalleryScroller" Visibility="Collapsed" SizeChanged="WallpaperGalleryScroller_SizeChanged">
-                                    <StackPanel x:Name="WallpaperGalleryPanel" Spacing="8" Padding="0,2,8,4" />
                                 </Grid>
-
                             </StackPanel>
                             <StackPanel x:Name="ThemePacksContent" Spacing="12">
                                 <TextBlock x:Name="ThemePacksDescription" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
