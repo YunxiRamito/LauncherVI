@@ -59,13 +59,14 @@ public sealed partial class PrecompilePane : UserControl
 
     private void OpenCacheDir_Click(object sender, RoutedEventArgs args)
     {
+        CacheOpenStatus.Visibility = Visibility.Collapsed;
         if (!string.IsNullOrWhiteSpace(_currentCachePath) && Directory.Exists(_currentCachePath))
         {
             LauncherPaths.RevealInExplorer(_currentCachePath);
             return;
         }
-        CleanupStatus.Visibility = Visibility.Visible;
-        CleanupStatus.Text = PrecompileTextOr("precompileCacheNotCreatedYet",
+        CacheOpenStatus.Visibility = Visibility.Visible;
+        CacheOpenStatus.Text = PrecompileTextOr("precompileCacheNotCreatedYet",
             "着色器缓存目录尚未生成，将在首次预编译或启动游戏后自动创建。",
             "著色器快取目錄尚未產生，將在首次預編譯或啟動遊戲後自動建立。",
             "Shader cache folder does not exist yet; it will be created on first precompile or launch.",
@@ -113,10 +114,15 @@ public sealed partial class PrecompilePane : UserControl
             _ => "zh-CN",
         };
         ModeTitle.Text = _loc("precompileModeTitle");
-        OnLaunchToggle.Header = _loc("precompileOnLaunchLabel");
+        OnLaunchLabel.Text = _loc("precompileOnLaunchLabel");
+        AutomationProperties.SetLabeledBy(OnLaunchToggle, OnLaunchLabel);
         ModeHint.Text = _loc("precompileModeHint");
         ModeLabel.Text = _loc("precompileModeLabel");
+        AutomationProperties.SetLabeledBy(ModeSelector, ModeLabel);
+        AdvancedExpanderHeader.Text = _loc("precompileAdvancedHeading");
+        AutomationProperties.SetName(AdvancedExpander, AdvancedExpanderHeader.Text);
         JobsLabel.Text = _loc("precompileJobsLabel");
+        AutomationProperties.SetLabeledBy(JobsBox, JobsLabel);
         RunTitle.Text = _loc("precompileRunTitle");
         RunHint.Text = _loc("precompileRunHint");
         RunButton.Content = _loc("precompileRun");
@@ -126,6 +132,7 @@ public sealed partial class PrecompilePane : UserControl
         AutomationProperties.SetName(OpenCacheDirButton, OpenCacheDirButton.Content?.ToString() ?? string.Empty);
         AutomationProperties.SetName(ManageCacheDirButton, ManageCacheDirButton.Content?.ToString() ?? string.Empty);
         ArgsTitle.Text = _loc("precompileArgsTitle");
+        AutomationProperties.SetLabeledBy(ArgsBox, ArgsTitle);
         ArgsHint.Text = _loc("precompileArgsHint");
         NvidiaProfileTitle.Text = _loc("nvidiaProfileTitle");
         NvidiaProfileHint.Text = _loc("nvidiaProfileHint");
@@ -155,9 +162,21 @@ public sealed partial class PrecompilePane : UserControl
         ((SolidColorBrush)Resources["PaneAccentSoftBrush"]).Color = ((SolidColorBrush)accentSoft).Color;
     }
 
+    private void OnLaunchRow_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        bool stacked = args.NewSize.Width < 476;
+        Grid.SetColumnSpan(OnLaunchLabel, stacked ? 2 : 1);
+        Grid.SetRow(OnLaunchToggle, stacked ? 1 : 0);
+        Grid.SetColumn(OnLaunchToggle, stacked ? 0 : 1);
+        OnLaunchToggle.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+    }
+
     internal Control[] FocusStops()
     {
-        Control[] stops = [OnLaunchToggle, ModeSelector, JobsBox, ClearShadersButton, OpenCacheDirButton, ManageCacheDirButton, RunButton, NvidiaProfileApplyButton, NvidiaProfileRecheckButton, ArgsBox];
+        List<Control> stops = [OnLaunchToggle, ModeSelector, ManageCacheDirButton, OpenCacheDirButton,
+            RunButton, NvidiaProfileApplyButton, NvidiaProfileRecheckButton, AdvancedExpander];
+        if (AdvancedExpander.IsExpanded)
+            stops.AddRange([JobsBox, ArgsBox, ClearShadersButton]);
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 
@@ -175,6 +194,7 @@ public sealed partial class PrecompilePane : UserControl
         string cachePath = repo.Length > 0 && repo != LauncherLocalRepository.Id
             ? LauncherPrecompile.PortCacheDir(settings, repo)
             : LauncherPrecompile.ResolveCacheDir(settings);
+        CacheOpenStatus.Visibility = Visibility.Collapsed;
         _currentCachePath = cachePath;
         string modeScope = _loc(settings.Precompile.CacheMode == "perPort"
             ? "gameDirVersionIsolationOn"
@@ -284,6 +304,7 @@ public sealed partial class PrecompilePane : UserControl
 
     private void UpdateSupport()
     {
+        SupportStatus.Style = (Style)Resources["PaneHintStyle"];
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
         if (string.IsNullOrWhiteSpace(repo))
@@ -305,6 +326,7 @@ public sealed partial class PrecompilePane : UserControl
         var contractVersion = ResolveContractVersion(settings, repo, installed, out var record);
         if (contractVersion is { IsLauncherCompatible: false })
         {
+            SupportStatus.Style = (Style)Resources["PaneCautionStyle"];
             SupportStatus.Text = contractVersion.LauncherRequirementLabel(_locale);
             RunButton.IsEnabled = false;
             return;
@@ -345,11 +367,13 @@ public sealed partial class PrecompilePane : UserControl
 
         if (string.IsNullOrWhiteSpace(settings.GameDir))
         {
+            SupportStatus.Style = (Style)Resources["PaneCautionStyle"];
             SupportStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("precompileNeedGameDir"), displayName);
             RunButton.IsEnabled = false;
             return;
         }
 
+        SupportStatus.Style = (Style)Resources["PaneSuccessStyle"];
         SupportStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("precompileSupported"), displayName);
         RunButton.IsEnabled = _job is null && !CleaningShaders;
     }
@@ -429,6 +453,7 @@ public sealed partial class PrecompilePane : UserControl
         _job = LauncherRuntime.Jobs.Start("precompile", repo);
         ClearShadersButton.IsEnabled = false;
         CleanupStatus.Visibility = Visibility.Collapsed;
+        CacheOpenStatus.Visibility = Visibility.Collapsed;
         RunButton.IsEnabled = false;
         RunProgress.Visibility = Visibility.Visible;
         RunProgress.Value = 0;
@@ -544,6 +569,15 @@ public sealed partial class PrecompilePane : UserControl
         _nvidiaProbeCts?.Cancel();
     }
 
+    private void SetNvidiaStatus(string message, string style = "PaneHintStyle", bool needsApply = false)
+    {
+        NvidiaProfileStatus.Style = (Style)Resources[style];
+        NvidiaProfileStatus.Text = message;
+        NvidiaProfileBadge.Visibility = needsApply ? Visibility.Visible : Visibility.Collapsed;
+        NvidiaProfileApplyButton.Visibility = needsApply ? Visibility.Visible : Visibility.Collapsed;
+        NvidiaProfileApplyButton.IsEnabled = needsApply && !_nvidiaApplying;
+    }
+
     private async Task RefreshNvidiaProfileAsync()
     {
         _nvidiaProbeCts?.Cancel();
@@ -580,30 +614,23 @@ public sealed partial class PrecompilePane : UserControl
         var adapters = LauncherGpuInventory.Detect();
         if (!LauncherGpuInventory.HasVendor("Nvidia", adapters))
         {
-            NvidiaProfileBadge.Visibility = Visibility.Collapsed;
-            NvidiaProfileStatus.Text = _loc("nvidiaProfileNonNvidia");
-            NvidiaProfileApplyButton.IsEnabled = false;
+            SetNvidiaStatus(_loc("nvidiaProfileNonNvidia"));
             return;
         }
 
         if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
         {
-            NvidiaProfileBadge.Visibility = Visibility.Collapsed;
-            NvidiaProfileStatus.Text = _loc("nvidiaProfileNoPort");
-            NvidiaProfileApplyButton.IsEnabled = false;
+            SetNvidiaStatus(_loc("nvidiaProfileNoPort"));
             return;
         }
 
         if (!LauncherNvidiaProfile.IsCandidatePort(repo, exe))
         {
-            NvidiaProfileBadge.Visibility = Visibility.Collapsed;
-            NvidiaProfileStatus.Text = _loc("nvidiaProfileUnsupportedPort");
-            NvidiaProfileApplyButton.IsEnabled = false;
+            SetNvidiaStatus(_loc("nvidiaProfileUnsupportedPort"));
             return;
         }
 
-        NvidiaProfileStatus.Text = _loc("nvidiaProfileChecking");
-        NvidiaProfileApplyButton.IsEnabled = false;
+        SetNvidiaStatus(_loc("nvidiaProfileChecking"));
         try
         {
             var probe = await LauncherNvidiaProfile.ProbeAsync(repo, exe, workdir, adapters, cts.Token)
@@ -615,24 +642,16 @@ public sealed partial class PrecompilePane : UserControl
             switch (probe.Status)
             {
                 case Engine.NvidiaProfileStatus.Applied:
-                    NvidiaProfileBadge.Visibility = Visibility.Collapsed;
-                    NvidiaProfileStatus.Text = _loc("nvidiaProfileStatusApplied");
-                    NvidiaProfileApplyButton.IsEnabled = false;
+                    SetNvidiaStatus(_loc("nvidiaProfileStatusApplied"), "PaneSuccessStyle");
                     break;
                 case Engine.NvidiaProfileStatus.NeedsApply:
-                    NvidiaProfileBadge.Visibility = Visibility.Visible;
-                    NvidiaProfileStatus.Text = _loc("nvidiaProfileStatusDefault512");
-                    NvidiaProfileApplyButton.IsEnabled = !_nvidiaApplying;
+                    SetNvidiaStatus(_loc("nvidiaProfileStatusDefault512"), "PaneCautionStyle", needsApply: true);
                     break;
                 case Engine.NvidiaProfileStatus.NotApplicable:
-                    NvidiaProfileBadge.Visibility = Visibility.Collapsed;
-                    NvidiaProfileStatus.Text = _loc("nvidiaProfileNonNvidia");
-                    NvidiaProfileApplyButton.IsEnabled = false;
+                    SetNvidiaStatus(_loc("nvidiaProfileNonNvidia"));
                     break;
                 default:
-                    NvidiaProfileBadge.Visibility = Visibility.Collapsed;
-                    NvidiaProfileStatus.Text = _loc("nvidiaProfileUnsupportedPort");
-                    NvidiaProfileApplyButton.IsEnabled = false;
+                    SetNvidiaStatus(_loc("nvidiaProfileUnsupportedPort"));
                     break;
             }
         }
@@ -643,9 +662,8 @@ public sealed partial class PrecompilePane : UserControl
         {
             if (ReferenceEquals(_nvidiaProbeCts, cts))
             {
-                NvidiaProfileBadge.Visibility = Visibility.Collapsed;
-                NvidiaProfileStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("nvidiaProfileFailedFormat"), error.Message);
-                NvidiaProfileApplyButton.IsEnabled = false;
+                SetNvidiaStatus(string.Format(CultureInfo.CurrentCulture, _loc("nvidiaProfileFailedFormat"), error.Message),
+                    "PaneCriticalStyle");
             }
         }
     }
@@ -659,7 +677,7 @@ public sealed partial class PrecompilePane : UserControl
         _nvidiaApplying = true;
         NvidiaProfileApplyButton.IsEnabled = false;
         NvidiaProfileRecheckButton.IsEnabled = false;
-        NvidiaProfileStatus.Text = _loc("nvidiaProfileApplying");
+        SetNvidiaStatus(_loc("nvidiaProfileApplying"), needsApply: true);
         try
         {
             var outcome = await LauncherNvidiaProfile.ApplyAsync(
@@ -673,24 +691,23 @@ public sealed partial class PrecompilePane : UserControl
                     LauncherRuntime.Settings.Launch.DismissNvidiaProfilePrompt = false;
                     LauncherRuntime.Save();
                 }
-                NvidiaProfileBadge.Visibility = Visibility.Collapsed;
-                NvidiaProfileStatus.Text = _loc("nvidiaProfileAppliedNotice");
+                SetNvidiaStatus(_loc("nvidiaProfileAppliedNotice"), "PaneSuccessStyle");
                 _lastNvidiaProbe = _lastNvidiaProbe with { Status = Engine.NvidiaProfileStatus.Applied };
             }
             else if (outcome.Canceled)
             {
-                NvidiaProfileStatus.Text = _loc("nvidiaProfileCanceledNotice");
-                NvidiaProfileApplyButton.IsEnabled = true;
+                SetNvidiaStatus(_loc("nvidiaProfileCanceledNotice"), "PaneCautionStyle", needsApply: true);
             }
             else
             {
-                NvidiaProfileStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("nvidiaProfileFailedFormat"), outcome.Detail);
-                NvidiaProfileApplyButton.IsEnabled = true;
+                SetNvidiaStatus(string.Format(CultureInfo.CurrentCulture, _loc("nvidiaProfileFailedFormat"), outcome.Detail),
+                    "PaneCriticalStyle", needsApply: true);
             }
         }
         finally
         {
             _nvidiaApplying = false;
+            NvidiaProfileApplyButton.IsEnabled = _lastNvidiaProbe.Status == Engine.NvidiaProfileStatus.NeedsApply;
             NvidiaProfileRecheckButton.IsEnabled = true;
         }
     }

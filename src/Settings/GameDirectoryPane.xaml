@@ -79,7 +79,7 @@
                                 <TextBlock x:Name="DetectTitle" Style="{StaticResource PaneLabelStyle}" />
                                 <Border x:Name="GameCheckBadge" Background="{StaticResource PaneAccentSoftBrush}" CornerRadius="4" Padding="6,1" Visibility="Collapsed">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
-                                        <FontIcon Glyph="&#xE73E;" FontSize="10" Foreground="{StaticResource PaneOnAccentSoftBrush}" />
+                                        <FontIcon Glyph="&#xE73E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Foreground="{StaticResource PaneOnAccentSoftBrush}" />
                                         <TextBlock x:Name="GameCheckText" FontSize="11" Foreground="{StaticResource PaneOnAccentSoftBrush}" />
                                     </StackPanel>
                                 </Border>
@@ -167,7 +167,14 @@
                             <ComboBoxItem x:Name="SharedScope" />
                             <ComboBoxItem x:Name="VersionScope" />
                         </local:LauncherComboBox>
-                        <ToggleSwitch x:Name="AutoPruneShadersToggle" Toggled="AutoPruneShaders_Toggled" AutomationProperties.AutomationId="GameDirectoryAutoPruneShadersToggle" />
+                        <Grid ColumnSpacing="12" SizeChanged="CleanupToggleRow_SizeChanged">
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBlock x:Name="AutoPruneShadersLabel" FontSize="14" Foreground="{StaticResource PaneTextBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <ToggleSwitch x:Name="AutoPruneShadersToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                          HorizontalAlignment="Right" VerticalAlignment="Center"
+                                          Toggled="AutoPruneShaders_Toggled" AutomationProperties.AutomationId="GameDirectoryAutoPruneShadersToggle" />
+                        </Grid>
                         <local:LauncherRankBadgeWrapPanel>
                             <TextBlock x:Name="AutoPruneLimitLabel" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" />
                             <NumberBox x:Name="AutoPruneLimitBox" Minimum="1" Maximum="200" SmallChange="1" LargeChange="5" Value="10" SpinButtonPlacementMode="Compact" MinWidth="116"
@@ -222,7 +229,14 @@
                     </Grid>
                     <TextBlock x:Name="CrashDumpsStatus" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
                     <StackPanel x:Name="CrashDumpsDetails" Spacing="8" Margin="32,0,0,0" Visibility="Collapsed">
-                        <ToggleSwitch x:Name="AutoCleanCrashDumpsToggle" Toggled="AutoCleanCrashDumps_Toggled" AutomationProperties.AutomationId="GameDirectoryAutoCleanCrashDumpsToggle" />
+                        <Grid ColumnSpacing="12" SizeChanged="CleanupToggleRow_SizeChanged">
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBlock x:Name="AutoCleanCrashDumpsLabel" FontSize="14" Foreground="{StaticResource PaneTextBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <ToggleSwitch x:Name="AutoCleanCrashDumpsToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                          HorizontalAlignment="Right" VerticalAlignment="Center"
+                                          Toggled="AutoCleanCrashDumps_Toggled" AutomationProperties.AutomationId="GameDirectoryAutoCleanCrashDumpsToggle" />
+                        </Grid>
                         <local:LauncherRankBadgeWrapPanel>
                             <TextBlock x:Name="CrashDumpsDaysLabel" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" />
                             <NumberBox x:Name="CrashDumpsDaysBox" Minimum="1" Maximum="365" SmallChange="1" LargeChange="7" Value="14" SpinButtonPlacementMode="Compact" MinWidth="104"

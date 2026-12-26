@@ -63,7 +63,7 @@ public sealed partial class SettingsPane
                 {
                     foreach (var box in _railPageCheckBoxes)
                         if (box.Content is string name)
-                            Add(SettingsRailLabel.Text + " · " + name, SettingsRailPagesHeading.Text,
+                            Add(SettingsRailLabel.Text + " · " + name, _text("settingsRailPages"),
                                 () => SettingsRailToggle.IsOn ? box : SettingsRailToggle);
                     Add(AutomationProperties.GetName(UiScaleNumberBox), ScaleLabel.Text,
                         () => UiScaleNumberBox.IsEnabled ? UiScaleNumberBox : UiScaleModeComboBox);
@@ -91,6 +91,7 @@ public sealed partial class SettingsPane
             UserControl { Content: FrameworkElement content } => [content],
             ScrollViewer { Content: FrameworkElement content } => [content],
             Border { Child: FrameworkElement child } => [child],
+            Expander group => new[] { group.Header, group.Content }.OfType<FrameworkElement>(),
             Button { Content: FrameworkElement content } => [content],
             _ => []
         };
@@ -134,6 +135,7 @@ public sealed partial class SettingsPane
             string? caption = item switch
             {
                 ToggleSwitch toggle => toggle.Header as string,
+                Expander group when group.Header is TextBlock header => header.Text,
                 ComboBox combo => combo.Header as string,
                 CheckBox check => check.Content as string,
                 RadioButton radio => radio.Content as string,
@@ -232,8 +234,26 @@ public sealed partial class SettingsPane
         if (_categories[_selectedIndex] == GameDirectoryButton) GameDirectoryControl.RevealSetting(target);
         if (_categories[_selectedIndex] == AiIntegrationButton)
             target = AiIntegrationControl.SearchTarget(target);
+        if (_categories[_selectedIndex] == ConnectionButton)
+            target = ConnectionSettingsControl.SearchTarget(target);
+        // A closed expander can have detached content. Walk the same logical
+        // children used by the index before asking the visual tree for focus.
+        foreach (var group in SettingElements(DetailPane).OfType<Expander>())
+            if (!group.IsExpanded && group.Content is FrameworkElement body && SettingElements(body).Contains(target))
+            {
+                group.IsExpanded = true;
+                _ = RevealExpandedSettingAsync(group, target, _pageTransitionGeneration);
+                return;
+            }
         if (_categories[_selectedIndex] == AccountButton && _nickname is null && !IsWithin(target, StarScoutTelemetryCard))
             target = AccountActionButton;
+        if (target == SettingsRailEditButton && !SettingsRailToggle.IsOn)
+            target = SettingsRailToggle;
+        if (IsWithin(target, SettingsRailPagesGrid) && !_settingsRailPagesExpanded)
+        {
+            _settingsRailPagesExpanded = true;
+            UpdateSettingsRailEditUi();
+        }
         if (IsWithin(target, PortUpdateOptionsCard) && PortUpdateOptionsCard.Visibility == Visibility.Collapsed)
         {
             PortUpdateOptionsCard.Visibility = Visibility.Visible;
@@ -252,5 +272,14 @@ public sealed partial class SettingsPane
             .OrderBy(c => c is Button).FirstOrDefault();
         if (control is { IsEnabled: true, IsTabStop: true }) control.Focus(FocusState.Keyboard);
         target.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = .4, AnimationDesired = !_reduceMotion });
+    }
+
+    private async Task RevealExpandedSettingAsync(Expander group, FrameworkElement target, int generation)
+    {
+        // Expander clips its content until its opening transition completes.
+        await Task.Delay(_reduceMotion ? 16 : 360);
+        if (!_isOpen || _isClosing || !group.IsExpanded || generation != _pageTransitionGeneration ||
+            !string.IsNullOrWhiteSpace(NavSearchBox.Text)) return;
+        RevealSetting(target);
     }
 }

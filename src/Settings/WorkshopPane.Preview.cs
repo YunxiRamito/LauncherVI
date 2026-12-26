@@ -15,10 +15,18 @@ public sealed partial class WorkshopPane
 
     private void AttachPreview(StackPanel root, Grid layout, WorkshopItem item)
     {
+        if (item.PreviewImage is null) return;
+
         var frame = new Border
         {
             Background = _lineBrush, CornerRadius = new CornerRadius(6),
-            Child = new FontIcon { Glyph = item.Kind == "theme" ? "\uE790" : "\uE74C", FontSize = 32, Foreground = _mutedBrush }
+            Child = new FontIcon
+            {
+                Glyph = item.Kind == "theme" ? "\uE790" : "\uE74C",
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize = 32,
+                Foreground = _mutedBrush,
+            }
         };
         AutomationProperties.SetName(frame, item.LocalizedTitle(_language));
         frame.VerticalAlignment = VerticalAlignment.Center;
@@ -34,7 +42,6 @@ public sealed partial class WorkshopPane
                 frame.Height = args.NewSize.Width * 9 / 16;
         };
 
-        if (item.PreviewImage == null) return;
         async void LoadVisible()
         {
             if (started || !root.IsLoaded || root.ActualWidth <= 0 || frame.Child is null) return;

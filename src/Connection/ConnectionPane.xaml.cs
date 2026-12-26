@@ -55,9 +55,8 @@ public sealed partial class ConnectionPane : UserControl
         ToolTipService.SetToolTip(SiteLatencyButton, Get("siteRunTest"));
         AutomationProperties.SetName(SiteLatencyButton, Get("siteRunTest"));
         SiteAutoTitle.Text = Get("autoTitle");
-        SiteAutomaticToggle.OnContent = Get("on");
-        SiteAutomaticToggle.OffContent = Get("off");
         AutomationProperties.SetName(SiteAutomaticToggle, SiteAutoTitle.Text);
+        AutomationProperties.SetLabeledBy(SiteAutomaticToggle, SiteAutoTitle);
         AutomationProperties.SetLabeledBy(SiteSourceSelector, SiteRouteTitle);
         RouteTitle.Text = Get("routeTitle");
         RouteHint.Text = Get("routeHint");
@@ -75,14 +74,12 @@ public sealed partial class ConnectionPane : UserControl
         PortBox.PlaceholderText = "7890";
         DownloadTitle.Text = Get("proxyDownloads");
         DownloadHint.Text = Get("proxyDownloadsHint");
-        DownloadToggle.OnContent = Get("on");
-        DownloadToggle.OffContent = Get("off");
         WebsiteTitle.Text = Get("proxyWebsite");
         WebsiteHint.Text = Get("proxyWebsiteHint");
-        WebsiteToggle.OnContent = Get("on");
-        WebsiteToggle.OffContent = Get("off");
         AutomationProperties.SetName(DownloadToggle, DownloadTitle.Text);
+        AutomationProperties.SetLabeledBy(DownloadToggle, DownloadTitle);
         AutomationProperties.SetName(WebsiteToggle, WebsiteTitle.Text);
+        AutomationProperties.SetLabeledBy(WebsiteToggle, WebsiteTitle);
         AutomationProperties.SetLabeledBy(SourceSelector, RouteTitle);
         AutomationProperties.SetLabeledBy(ProtocolSelector, ProtocolLabel);
         AutomationProperties.SetLabeledBy(HostBox, HostLabel);
@@ -538,6 +535,10 @@ public sealed partial class ConnectionPane : UserControl
 
     private void UpdateCustomPanel(bool animated)
     {
+        bool proxyActive = _settings.ProxyMode != LauncherProxyMode.Disabled;
+        ProxyScopePanel.Visibility = proxyActive ? Visibility.Visible : Visibility.Collapsed;
+        DownloadToggle.IsEnabled = WebsiteToggle.IsEnabled = proxyActive;
+
         bool show = _settings.ProxyMode == LauncherProxyMode.Custom;
         bool wasPresented = _customPanelPresented;
         _proxyStoryboard?.Stop();
@@ -761,6 +762,10 @@ public sealed partial class ConnectionPane : UserControl
                 preferred);
         }
     }
+
+    internal FrameworkElement SearchTarget(FrameworkElement target) =>
+        ProxyScopePanel.Visibility == Visibility.Collapsed && (target == DownloadToggle || target == WebsiteToggle)
+            ? DirectRadio : target;
 
     private void UpdateProxyRouteSummary()
     {

@@ -214,9 +214,7 @@
             </Setter>
         </Style>
     </UserControl.Resources>
-    <ScrollViewer x:Name="Scroller" AutomationProperties.AutomationId="UpdatesScrollViewer"
-                  VerticalScrollBarVisibility="Auto" VerticalScrollMode="Enabled"
-                  HorizontalScrollBarVisibility="Disabled" IsTabStop="False" Padding="0">
+    <Grid x:Name="Scroller" AutomationProperties.AutomationId="UpdatesScrollViewer">
         <StackPanel x:Name="PaneBody" Spacing="10" Margin="0">
             <StackPanel.RenderTransform><TranslateTransform x:Name="PaneMotion" /></StackPanel.RenderTransform>
 
@@ -432,5 +430,5 @@
                 </StackPanel>
             </Border>
         </StackPanel>
-    </ScrollViewer>
+    </Grid>
 </UserControl>

@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace LauncherVI;
 
@@ -28,6 +29,7 @@ public sealed partial class SettingsPane
     private int _lastContributorCols;
     private double _lastRenderedHostWidth;
     private bool _hasIncompletePeopleRow;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _aboutCopyResetTimer;
 
     private string AboutLoc(string key, string fallback)
     {
@@ -78,14 +80,53 @@ public sealed partial class SettingsPane
         AboutStackLabel.Text = AboutLoc("aboutStackLabel", "技术框架");
         AboutBuildLabel.Text = AboutLoc("aboutBuildLabel", "运行环境");
         AboutFooterNote.Text = AboutLoc("aboutFooterNote", "由社区开源共建 · 本项目为非官方工具，与 Rockstar Games 无关联");
+        AboutCopyInfoText.Text = AboutLoc("aboutCopyInfo", "复制版本信息");
         UpdateAboutStaticMetadata();
 
         AutomationProperties.SetName(AboutLinkWebsiteButton, AboutLinkWebsiteText.Text);
         AutomationProperties.SetName(AboutLinkGitHubButton, "GitHub");
         AutomationProperties.SetName(AboutLinkGtaHubButton, "gtahub");
         AutomationProperties.SetName(AboutLinkChangelogButton, AboutLinkChangelogText.Text);
+        AutomationProperties.SetName(AboutCopyInfoButton, AboutCopyInfoText.Text);
 
         RebuildAboutPeopleIfLoaded();
+    }
+
+    private void AboutCopyInfoButton_Click(object sender, RoutedEventArgs args)
+    {
+        string version = LauncherBuildInfo.DisplayVersion;
+        string channel = AboutChannelText(version);
+        string arch = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+        string os = RuntimeInformation.OSDescription.Trim();
+        string repo = LauncherRuntime.Settings.Ui.SelectedRepo;
+        string info = string.IsNullOrWhiteSpace(repo)
+            ? $"Launcher VI {version} ({channel}) | Windows {arch} | {os}"
+            : $"Launcher VI {version} ({channel}) | Windows {arch} | {os} | Repo: {repo}";
+
+        try
+        {
+            var dp = new DataPackage();
+            dp.SetText(info);
+            Clipboard.SetContent(dp);
+            NotificationSoundRequested?.Invoke(this, "selected");
+            AboutCopyInfoText.Text = AboutLoc("aboutCopyInfoDone", "已复制");
+            _aboutCopyResetTimer ??= CreateAboutCopyResetTimer();
+            _aboutCopyResetTimer.Stop();
+            _aboutCopyResetTimer.Start();
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException)
+        {
+            LauncherLog.Write("about", $"复制版本信息失败：{error.Message}");
+        }
+    }
+
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer CreateAboutCopyResetTimer()
+    {
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(1600);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) => AboutCopyInfoText.Text = AboutLoc("aboutCopyInfo", "复制版本信息");
+        return timer;
     }
 
     private string AboutChannelText(string version)
@@ -194,6 +235,7 @@ public sealed partial class SettingsPane
             AboutLinkWebsiteButton, AboutLinkGitHubButton, AboutLinkGtaHubButton, AboutLinkChangelogButton,
         }
         .Concat(_aboutPeopleButtons)
+        .Append(AboutCopyInfoButton)
         .Where(control => control.IsEnabled && control.Visibility == Visibility.Visible)
         .ToArray();
     }
@@ -513,7 +555,7 @@ public sealed partial class SettingsPane
                 Child = new TextBlock
                 {
                     Text = count.ToString(CultureInfo.InvariantCulture),
-                    FontSize = 11,
+                    FontSize = 12,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = BrushOf("OnAccentSoftBrush"),
                 },
@@ -584,28 +626,12 @@ public sealed partial class SettingsPane
         var loginText = new TextBlock
         {
             Text = "@" + person.Login,
-            FontSize = 11,
+            FontSize = 12,
             Foreground = BrushOf("MutedBrush"),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.NoWrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-
-        var roleBadge = new Border
-        {
-            Background = BrushOf("AccentSoftBrush"),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(7, 2, 7, 2),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 2, 0, 0),
-            Child = new TextBlock
-            {
-                Text = AboutLoc("aboutCreatorRole", "主创"),
-                FontSize = 10,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = BrushOf("OnAccentSoftBrush"),
-            },
         };
 
         var stack = new StackPanel
@@ -617,7 +643,6 @@ public sealed partial class SettingsPane
         stack.Children.Add(avatarRing);
         stack.Children.Add(nameText);
         stack.Children.Add(loginText);
-        stack.Children.Add(roleBadge);
 
         string profileUrl = $"https://github.com/{Uri.EscapeDataString(person.Login)}";
         var card = new Button
@@ -666,7 +691,7 @@ public sealed partial class SettingsPane
             names.Children.Add(new TextBlock
             {
                 Text = "@" + person.Login,
-                FontSize = 11,
+                FontSize = 12,
                 Foreground = BrushOf("MutedBrush"),
                 TextWrapping = TextWrapping.NoWrap,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -677,7 +702,7 @@ public sealed partial class SettingsPane
         {
             FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
             Glyph = "\uE8A7",
-            FontSize = 10,
+            FontSize = 12,
             Foreground = BrushOf("MutedBrush"),
             Opacity = 0.55,
             VerticalAlignment = VerticalAlignment.Center,

@@ -585,17 +585,25 @@ internal static class LauncherPaths
 
     /// <summary>Directory size with a hard entry cap so a runaway tree cannot hang the UI.</summary>
     internal static long DirSize(string dir, int maxEntries = 200_000, IReadOnlySet<string>? separateRoots = null,
+        CancellationToken cancellation = default) =>
+        MeasureDirSize(dir, maxEntries, separateRoots, cancellation).Bytes;
+
+    /// <summary>Reports a lower bound when the file limit stops the scan.</summary>
+    internal static (long Bytes, bool Capped) MeasureDirSize(string dir, int maxEntries = 200_000,
+        IReadOnlySet<string>? separateRoots = null,
         CancellationToken cancellation = default)
     {
         cancellation.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
-            return 0;
+            return (0, false);
+        if (maxEntries <= 0)
+            return (0, true);
 
         long total = 0;
         int seen = 0;
         var stack = new Stack<string>();
         stack.Push(dir);
-        while (stack.Count > 0 && seen < maxEntries)
+        while (stack.Count > 0)
         {
             cancellation.ThrowIfCancellationRequested();
             string current = stack.Pop();
@@ -608,7 +616,7 @@ internal static class LauncherPaths
                     try { total += file.Length; }
                     catch (IOException) { }
                     if (++seen >= maxEntries)
-                        return total;
+                        return (total, true);
                 }
                 foreach (var child in info.EnumerateDirectories())
                 {
@@ -623,7 +631,7 @@ internal static class LauncherPaths
                 // A protected subfolder simply does not contribute to the total.
             }
         }
-        return total;
+        return (total, false);
     }
 
     /// <summary>Best-effort delete; reparse points are unlinked, never followed.</summary>

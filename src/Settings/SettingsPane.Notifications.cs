@@ -84,15 +84,15 @@ public sealed partial class SettingsPane
     {
         void Option(NoticeOption option, string section) =>
             add(_text(option.Key), _text(option.Help ?? section), option.Key);
+        Option(MasterOption, "notifications");
         foreach (var option in QuietOptions) Option(option, "noticeQuiet");
         add(_text(VolumeKey), _text("noticeRingtones"), VolumeKey);
         foreach (var option in SoundOptions) Option(option, "noticeRingtones");
-        Option(MasterOption, "notifications");
         var ai = AiReplyChannel;
         add(ai.Title, ai.Help, ai.Key);
         foreach (var (key, title, children) in NotificationGroups())
         {
-            add(title, _text("notifications"), key);
+            add(title, _text("noticeCategories"), key);
             foreach (var channel in children)
                 add(channel.Title, channel.Help.Length == 0 ? title : title + " · " + channel.Help, channel.Key);
         }
@@ -123,11 +123,16 @@ public sealed partial class SettingsPane
             foreach (var update in _noticeAvailability) update();
             client?.Pump();
         }
-        void Heading(string key) => NotificationsContent.Children.Add(new TextBlock
+        void Heading(string key)
         {
-            Text = _text(key), Style = (Style)Resources["AppearanceLabelStyle"], FontSize = 17,
-            Margin = new Thickness(2, NotificationsContent.Children.Count == 0 ? 0 : 8, 0, 0)
-        });
+            var heading = new TextBlock
+            {
+                Text = _text(key), Style = (Style)Resources["AppearanceLabelStyle"], FontSize = 14,
+                Margin = new Thickness(2, NotificationsContent.Children.Count == 0 ? 0 : 10, 0, 0)
+            };
+            AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
+            NotificationsContent.Children.Add(heading);
+        }
 
         StackPanel Card()
         {
@@ -187,18 +192,16 @@ public sealed partial class SettingsPane
         {
             string label = _text(option.Key);
             var row = Row(panel, label, option.Help is null ? "" : _text(option.Help), option.Key);
-            if (option.Tone is { } tone
-#if !DEBUG
-                && tone != "scout"
-#endif
-                )
+#if DEBUG
+            if (option.Tone is "scout")
             {
-                var play = ActionButton(_text("noticePreview"), () => client?.Preview(tone), preview: true);
+                var play = ActionButton(_text("noticePreview"), () => client?.Preview("scout"), preview: true);
                 AutomationProperties.SetAutomationId(play, "Notice.Preview." + option.Key);
                 AutomationProperties.SetName(play, label + " · " + _text("noticePreview"));
                 Grid.SetColumn(play, 1);
                 row.Children.Add(play);
             }
+#endif
             Toggle(row, option.Key, label, option.Read(preferences), v => option.Write(preferences, v),
                 option.Available == null ? null : () => option.Available(preferences));
         }
@@ -248,14 +251,34 @@ public sealed partial class SettingsPane
                     System.Diagnostics.Trace.TraceWarning("Notification animation: " + error.GetType().Name);
                 }
             }
-            var button = ActionButton(label, () => _ = ChangeExpansionAsync());
-            button.HorizontalAlignment = HorizontalAlignment.Stretch;
-            button.Background = (Brush)Resources["TransparentBrush"];
-            button.BorderThickness = new Thickness(0);
-            button.Foreground = (Brush)Resources["TextBrush"];
-            LauncherFocusFrost.SetContentPadding(button, new Thickness(0, 4, 4, 4), HorizontalAlignment.Left);
-            button.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Children =
-                { caret, new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center } } };
+            var content = new Grid { ColumnSpacing = 9 };
+            content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var title = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(title, 1);
+            content.Children.Add(caret);
+            content.Children.Add(title);
+            var button = new Button
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Background = (Brush)Resources["TransparentBrush"],
+                BorderThickness = new Thickness(0),
+                Foreground = (Brush)Resources["TextBrush"],
+                MinHeight = 36, Padding = new Thickness(4, 4, 8, 4), Content = content
+            };
+            void UpdateExpandName() => AutomationProperties.SetName(button,
+                $"{label} · {_text(_noticeExpanded.Contains(key) ? "repositoryPickerCollapse" : "repositoryPickerExpand")}");
+            UpdateExpandName();
+            button.Click += (_, _) =>
+            {
+                if (!Current() || !button.IsLoaded) return;
+                NotificationSoundRequested?.Invoke(this, "selected");
+                _ = ChangeExpansionAsync();
+                UpdateExpandName();
+            };
+            _focusFrost.Attach(button);
+            _noticeControls.Add(button);
             AutomationProperties.SetAutomationId(button, "Notice.Expand." + key);
             row.Children.Add(button);
             if (group) Toggle(row, key, label, preferences.Switches.GetValueOrDefault(key, true),
@@ -264,9 +287,20 @@ public sealed partial class SettingsPane
             if (group) revealGroup[children] = () =>
             {
                 if (!_noticeExpanded.Contains(key)) _ = ChangeExpansionAsync();
+                UpdateExpandName();
             };
             return children;
         }
+
+        var master = Card();
+        Option(master, MasterOption);
+#if DEBUG
+        var test = ActionButton(_text("noticeTest"), () =>
+            client?.Enqueue("test.general", _text("notifications"), _text("noticeTestText")));
+        AutomationProperties.SetAutomationId(test, "Notice.Test");
+        _noticeAvailability.Add(() => test.IsEnabled = preferences.Enabled && !preferences.Quiet);
+        master.Children.Add(test);
+#endif
 
         Heading("noticeQuiet");
         var quiet = Card();
@@ -276,8 +310,14 @@ public sealed partial class SettingsPane
         var sound = Card();
         var volume = Row(sound, _text(VolumeKey), key: VolumeKey);
         var percent = new TextBlock { Text = preferences.Volume + "%", Style = (Style)Resources["AppearanceLabelStyle"] };
-        Grid.SetColumn(percent, 2);
+        percent.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(percent, 1);
         volume.Children.Add(percent);
+        var messagePreview = ActionButton(_text("noticePreview"), () => client?.Preview("message"), preview: true);
+        AutomationProperties.SetAutomationId(messagePreview, "Notice.Preview.noticeSound");
+        AutomationProperties.SetName(messagePreview, _text("noticeRingtones") + " · " + _text("noticePreview"));
+        Grid.SetColumn(messagePreview, 2);
+        volume.Children.Add(messagePreview);
         var slider = new Slider { Minimum = 0, Maximum = 100, Value = preferences.Volume, StepFrequency = 1 };
         AutomationProperties.SetName(slider, _text(VolumeKey));
         AutomationProperties.SetAutomationId(slider, "Notice.Volume");
@@ -315,23 +355,13 @@ public sealed partial class SettingsPane
             row.Children.Add(play);
         }
 #endif
-        Heading("notifications");
-        var master = Card();
-        Option(master, MasterOption);
-#if DEBUG
-        var test = ActionButton(_text("noticeTest"), () =>
-            client?.Enqueue("test.general", _text("notifications"), _text("noticeTestText")));
-        AutomationProperties.SetAutomationId(test, "Notice.Test");
-        _noticeAvailability.Add(() => test.IsEnabled = preferences.Enabled && !preferences.Quiet);
-        master.Children.Add(test);
-#endif
-
+        Heading("noticeCategories");
         void Child(StackPanel panel, string group, NoticeChannel channel) =>
             Toggle(Row(panel, channel.Title, channel.Help, channel.Key), channel.Key, channel.Title,
                 preferences.Switches.GetValueOrDefault(channel.Key, channel.DefaultOn),
                 value => preferences.Switches[channel.Key] = value, () => preferences.Enabled && preferences.Switches.GetValueOrDefault(group, true));
 
-        Child(master, "ai", AiReplyChannel);
+        Child(Card(), "ai", AiReplyChannel);
         foreach (var (group, title, channels) in NotificationGroups())
         {
             var panel = Expand(Card(), group, title, true);

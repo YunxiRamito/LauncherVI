@@ -852,45 +852,37 @@
 
                                     <StackPanel x:Name="InstallMetricBlock" Grid.Row="0" Grid.Column="0" Spacing="2">
                                         <TextBlock x:Name="InstallSizeLabel"
-                                                   FontSize="11.5"
+                                                   FontSize="12"
                                                    Foreground="{StaticResource RepoMutedBrush}" />
                                         <TextBlock x:Name="InstallSizeValue"
                                                    FontSize="14"
                                                    FontWeight="SemiBold"
                                                    Foreground="{StaticResource RepoTextBrush}" />
                                         <TextBlock x:Name="InstallVersionCountHint"
-                                                   FontSize="11"
+                                                   FontSize="12"
                                                    Foreground="{StaticResource RepoMutedBrush}"
                                                    TextWrapping="Wrap" />
                                     </StackPanel>
 
                                     <StackPanel x:Name="ShaderMetricBlock" Grid.Row="0" Grid.Column="1" Spacing="2">
                                         <TextBlock x:Name="ShaderSizeLabel"
-                                                   FontSize="11.5"
+                                                   FontSize="12"
                                                    Foreground="{StaticResource RepoMutedBrush}" />
                                         <TextBlock x:Name="ShaderSizeValue"
                                                    FontSize="14"
                                                    FontWeight="SemiBold"
                                                    Foreground="{StaticResource RepoTextBrush}" />
                                         <TextBlock x:Name="ShaderModeHint"
-                                                   FontSize="11"
+                                                   FontSize="12"
                                                    Foreground="{StaticResource RepoMutedBrush}"
                                                    TextWrapping="Wrap" />
                                     </StackPanel>
                                 </Grid>
 
-                                <Border Height="1" Background="{StaticResource RepoLineBrush}" Opacity="0.65" />
-
-                                <StackPanel Spacing="4">
-                                    <CheckBox x:Name="DeleteShadersCheckBox"
-                                              MinHeight="0"
-                                              FontSize="12"
-                                              AutomationProperties.AutomationId="RepositoryManageDeleteShaders" />
-                                    <TextBlock x:Name="DetailHint"
-                                               FontSize="11.5"
-                                               Foreground="{StaticResource RepoMutedBrush}"
-                                               TextWrapping="Wrap" />
-                                </StackPanel>
+                                <TextBlock x:Name="DetailHint"
+                                           FontSize="12"
+                                           Foreground="{StaticResource RepoMutedBrush}"
+                                           TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
 

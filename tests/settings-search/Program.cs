@@ -35,6 +35,13 @@ foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
     Check(Search(tray.Keywords).Contains(tray), language + " fixed choice");
     Check(Search(items[3].Title)[0] == items[3], language + " notification");
     Check(Search(items[4].Title)[0] == items[4], language + " switch header");
+    foreach (string key in new[] { "precompileAdvancedHeading", "aiAdvancedToolPermissions", "precompileJobsLabel", "aiAllowExtraInstallLabel" })
+    {
+        var option = new SettingSearchResult(8, page, text[key], "", Activate);
+        items.Add(option);
+        Check(!string.IsNullOrWhiteSpace(option.Title) && Search(option.Title)[0] == option,
+            language + " folded option " + key);
+    }
     Check(Search(page)[0] == items[0], language + " category");
     Check(Search("  ").Length == 0 && Search("nonexistent_7953").Length == 0, language + " empty");
     var plugin = new SettingSearchResult(1, text["notifications"], "Plugin event", "Update ready", Activate);
@@ -57,6 +64,13 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
 {
     string folder = Path.Combine(root.FullName, "src", pane == "ConnectionPane" ? "Connection" : "Settings");
     var elements = XDocument.Load(Path.Combine(folder, pane + ".xaml")).Descendants().ToArray();
+    if (pane is "AiIntegrationPane" or "PrecompilePane")
+    {
+        string fieldName = pane == "PrecompilePane" ? "JobsBox" : "AllowExtraInstallToggle";
+        var advanced = elements.Single(e => (string?)e.Attribute(x + "Name") == fieldName)
+            .Ancestors().Single(e => e.Name.LocalName == "Expander");
+        Check((string?)advanced.Attribute("IsExpanded") == "False", pane + " advanced group initially collapsed");
+    }
     var labels = elements.Where(e => e.Name.LocalName == "TextBlock")
         .Select(e => (string?)e.Attribute(x + "Name")).OfType<string>().ToHashSet();
     string code = string.Join("\n", Directory.GetFiles(folder, pane + ".*cs").Select(File.ReadAllText));

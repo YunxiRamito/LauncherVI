@@ -3,6 +3,7 @@ using System.IO;
 using LauncherVI.Engine;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
@@ -74,7 +75,7 @@ public sealed partial class RepositoryManagePane
             return;
         }
 
-        // 选择器没有「同时删除着色器缓存」勾选框，不沿用隐藏页面的勾选状态。
+        // 选择器只卸载指定版本，不提供清理着色器缓存的选项。
         await UninstallCoreAsync(repository, target, report, allowShaderDeletion: false);
     }
 
@@ -124,45 +125,44 @@ public sealed partial class RepositoryManagePane
         bool perPort = settings.Precompile.CacheMode == "perPort";
         var snapshots = repository.Versions.Select(ToSnapshot).ToList();
 
-        // 先按“删文件 + 依据勾选决定是否删着色器”生成预览计划，供确认弹窗准确展示受影响版本与目录。
-        bool hasRemovableShaders = targetVersion is null
-            ? repository.ShaderDirectories.Count > 0
-            : snapshots.Count <= 1
-                ? repository.ShaderDirectories.Count > 0
-                : perPort && targetVersion.ShaderDirectories.Count > 0;
-        bool deleteShadersRequested = allowShaderDeletion && _deleteShaders && hasRemovableShaders;
-
-        var previewPlan = LauncherRepositoryRemoval.PlanVersionRemoval(
+        VersionRemovalPlan Plan(bool deleteFiles, bool deleteShaders) => LauncherRepositoryRemoval.PlanVersionRemoval(
             repository.Repo,
             snapshots,
             targetVersion?.Version,
             repoExtraInstallDirs: [repository.PrimaryDirectory],
             repoLevelShaderDirs: repository.RepoLevelShaderDirectories,
             perVersionShaderIsolation: perPort,
-            deleteFiles: true,
-            deleteShaders: deleteShadersRequested,
+            deleteFiles: deleteFiles,
+            deleteShaders: deleteShaders,
             dataDir: LauncherPaths.DataDir,
             gameDir: settings.GameDir,
             protection: RemovalPaths(settings, repository.Repo, targetVersion?.Version));
 
-        // 也算一份“如果勾选删着色器会删哪些目录”的候选，以便未勾选时向用户提示哪些缓存将被保留。
-        var shaderCandidatePlan = LauncherRepositoryRemoval.PlanVersionRemoval(
-            repository.Repo,
-            snapshots,
-            targetVersion?.Version,
-            repoExtraInstallDirs: [repository.PrimaryDirectory],
-            repoLevelShaderDirs: repository.RepoLevelShaderDirectories,
-            perVersionShaderIsolation: perPort,
-            deleteFiles: true,
-            deleteShaders: true,
-            dataDir: LauncherPaths.DataDir,
-            gameDir: settings.GameDir,
-            protection: RemovalPaths(settings, repository.Repo, targetVersion?.Version));
+        // 两份预览各自保留确认前的目录身份，勾选只切换本次弹窗的删除范围。
+        var previewPlan = Plan(deleteFiles: true, deleteShaders: false);
+        var shaderCandidatePlan = allowShaderDeletion && previewPlan.DiskPlan.BlockedReason is null
+            ? Plan(deleteFiles: true, deleteShaders: true)
+            : previewPlan;
 
         var theme = DialogTheme();
         string dialogTitle = targetVersion is not null
             ? _loc("repoManageConfirmVersionTitle")
             : _loc("repoManageConfirmTitle");
+
+        CheckBox? deleteShadersCheckBox = null;
+        if (allowShaderDeletion && shaderCandidatePlan.DiskPlan.BlockedReason is null &&
+            shaderCandidatePlan.PlannedShaderFolders.Count > 0)
+        {
+            string label = _loc("repoManageDeleteShaders");
+            deleteShadersCheckBox = new CheckBox
+            {
+                Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap },
+                IsChecked = false,
+                MinWidth = 0,
+            };
+            AutomationProperties.SetAutomationId(deleteShadersCheckBox, "RepositoryManageDeleteShaders");
+            AutomationProperties.SetName(deleteShadersCheckBox, label);
+        }
 
         var dialog = LauncherDialog.Create(
             XamlRoot,
@@ -170,15 +170,25 @@ public sealed partial class RepositoryManagePane
             dialogTitle,
             LauncherDialog.Scroll(
                 BuildRemovalConfirmContent(repository, targetVersion, previewPlan, shaderCandidatePlan,
-                    perPort, deleteShadersRequested, theme),
+                    perPort, deleteShadersCheckBox, theme),
                 maxHeight: 380),
             primaryButtonText: _loc("repoManageConfirmDeleteFiles"),
             secondaryButtonText: _loc("repoManageConfirmUnregister"),
             closeButtonText: _loc("cancel"),
             defaultButton: ContentDialogButton.Close);
 
-        dialog.IsPrimaryButtonEnabled = previewPlan.DiskPlan.BlockedReason is null &&
-            previewPlan.DiskPlan.Folders.Count != 0;
+        VersionRemovalPlan SelectedPreview() => deleteShadersCheckBox?.IsChecked == true ? shaderCandidatePlan : previewPlan;
+        void UpdateDeleteButton()
+        {
+            var disk = SelectedPreview().DiskPlan;
+            dialog.IsPrimaryButtonEnabled = disk.BlockedReason is null && disk.Folders.Count != 0;
+        }
+        UpdateDeleteButton();
+        if (deleteShadersCheckBox is not null)
+        {
+            deleteShadersCheckBox.Checked += (_, _) => UpdateDeleteButton();
+            deleteShadersCheckBox.Unchecked += (_, _) => UpdateDeleteButton();
+        }
 
         ContentDialogResult answer;
         _uninstallDialogOpen = true;
@@ -205,31 +215,22 @@ public sealed partial class RepositoryManagePane
         }
 
         bool deleteFiles = answer == ContentDialogResult.Primary;
-        bool deleteShaders = deleteFiles && deleteShadersRequested;
-        var plan = LauncherRepositoryRemoval.PlanVersionRemoval(
-            repository.Repo,
-            snapshots,
-            targetVersion?.Version,
-            repoExtraInstallDirs: [repository.PrimaryDirectory],
-            repoLevelShaderDirs: repository.RepoLevelShaderDirectories,
-            perVersionShaderIsolation: perPort,
-            deleteFiles: deleteFiles,
-            deleteShaders: deleteShaders,
-            dataDir: LauncherPaths.DataDir,
-            gameDir: settings.GameDir,
-            protection: RemovalPaths(settings, repository.Repo, targetVersion?.Version));
+        bool deleteShaders = deleteFiles && allowShaderDeletion && deleteShadersCheckBox?.IsChecked == true;
+        var plan = Plan(deleteFiles, deleteShaders);
 
         if (deleteFiles)
         {
             // Keep the identities from the actual dialog. Replanning after the response
             // must never expand the confirmed set or accept a replacement directory.
-            if (plan.DiskPlan.BlockedReason is not null || previewPlan.DiskPlan.BlockedReason is not null ||
-                !previewPlan.DiskPlan.Folders.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(plan.DiskPlan.Folders))
+            var confirmed = SelectedPreview().DiskPlan;
+            if (plan.DiskPlan.BlockedReason is not null || confirmed.BlockedReason is not null ||
+                confirmed.Folders.Count == 0 ||
+                !confirmed.Folders.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(plan.DiskPlan.Folders))
             {
                 report(_loc("repositoryRemoveFailed"));
                 return "failed";
             }
-            plan = plan with { DiskPlan = plan.DiskPlan with { Identities = previewPlan.DiskPlan.Identities } };
+            plan = plan with { DiskPlan = plan.DiskPlan with { Identities = confirmed.Identities } };
         }
         return await ExecuteRemovalPlanAsync(repository, targetVersion, plan, deleteFiles, report);
     }
@@ -521,7 +522,7 @@ public sealed partial class RepositoryManagePane
         VersionRemovalPlan previewPlan,
         VersionRemovalPlan shaderCandidatePlan,
         bool perPort,
-        bool deleteShaders,
+        CheckBox? deleteShadersCheckBox,
         LauncherDialogTheme theme)
     {
         var panel = new StackPanel { Spacing = 10 };
@@ -551,7 +552,7 @@ public sealed partial class RepositoryManagePane
                 CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
                 Padding = new Thickness(10, 8, 10, 8),
             };
-            box.Child = LauncherDialog.Text(string.Join(Environment.NewLine, paths), theme, monospace: true, fontSize: 11.5);
+            box.Child = LauncherDialog.Text(string.Join(Environment.NewLine, paths), theme, monospace: true, fontSize: 12);
             return box;
         }
 
@@ -615,15 +616,17 @@ public sealed partial class RepositoryManagePane
             panel.Children.Add(sharedSection);
         }
 
-        // 5. 着色器缓存处理
-        if (shaderCandidatePlan.PlannedShaderFolders.Count > 0)
+        // 5. 着色器缓存处理（弹窗内显式勾选，默认不勾选）
+        if (deleteShadersCheckBox is not null)
         {
-            var shaderSection = new StackPanel { Spacing = 4 };
+            var shaderSection = new StackPanel { Spacing = 6 };
             shaderSection.Children.Add(SectionHeader(_loc("repoManageConfirmShaders")));
             shaderSection.Children.Add(PathListBox(shaderCandidatePlan.PlannedShaderFolders));
-            shaderSection.Children.Add(LauncherDialog.Text(
-                deleteShaders ? _loc("repoManageConfirmShadersDelete") : _loc("repoManageConfirmShadersKeep"),
-                theme, fontSize: 12));
+            var shaderHint = LauncherDialog.Text(_loc("repoManageConfirmShadersKeep"), theme, fontSize: 12);
+            deleteShadersCheckBox.Checked += (_, _) => shaderHint.Text = _loc("repoManageConfirmShadersDelete");
+            deleteShadersCheckBox.Unchecked += (_, _) => shaderHint.Text = _loc("repoManageConfirmShadersKeep");
+            shaderSection.Children.Add(deleteShadersCheckBox);
+            shaderSection.Children.Add(shaderHint);
             panel.Children.Add(shaderSection);
         }
         else if (previewPlan.Scope != RepositoryRemovalScope.FullRepository && !perPort)
