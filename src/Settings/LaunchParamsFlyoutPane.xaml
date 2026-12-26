@@ -189,6 +189,55 @@
                 <ScrollViewer x:Name="ParamsScroller" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               VerticalScrollMode="Auto" IsTabStop="False">
                     <StackPanel Spacing="14" Padding="0,0,4,10">
+                        <!-- 一键性能 <-> 画质 5 档滑杆（含本机显卡 / 星探实时预估帧率与显存压力，兼容专项配置档与经典模式） -->
+                        <Border x:Name="GraphicsTierCard" Background="{StaticResource FpListBrush}"
+                                BorderBrush="{StaticResource FpLineBrush}" BorderThickness="1"
+                                CornerRadius="9" Padding="12,10" Visibility="Collapsed"
+                                AutomationProperties.AutomationId="GraphicsTierCard">
+                            <StackPanel Spacing="7">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="1">
+                                        <TextBlock x:Name="GraphicsTierHeading" FontSize="12" Foreground="{StaticResource FpMutedBrush}" />
+                                        <TextBlock x:Name="GraphicsTierNameText" FontSize="14" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource FpTitleBrush}" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <Border Grid.Column="1" VerticalAlignment="Center" Padding="8,4" CornerRadius="6"
+                                            Background="{StaticResource FpAccentSoftBrush}">
+                                        <TextBlock x:Name="GraphicsTierFpsValue" FontSize="13.5" FontWeight="Bold"
+                                                   Foreground="{StaticResource FpAccentStrongBrush}"
+                                                   AutomationProperties.AutomationId="GraphicsTierFpsValue" />
+                                    </Border>
+                                </Grid>
+
+                                <Slider x:Name="GraphicsTierSlider" Minimum="0" Maximum="4" StepFrequency="1"
+                                        TickFrequency="1" TickPlacement="Outside" SnapsTo="StepValues" Value="2"
+                                        ValueChanged="GraphicsTierSlider_ValueChanged"
+                                        AutomationProperties.AutomationId="GraphicsTierSlider" />
+
+                                <Grid Margin="0,-6,0,0">
+                                    <TextBlock x:Name="GraphicsTierPerfEnd" FontSize="11" Foreground="{StaticResource FpMutedBrush}"
+                                               HorizontalAlignment="Left" />
+                                    <TextBlock x:Name="GraphicsTierQualityEnd" FontSize="11" Foreground="{StaticResource FpMutedBrush}"
+                                               HorizontalAlignment="Right" />
+                                </Grid>
+
+                                <TextBlock x:Name="GraphicsTierSummaryText" FontSize="11.5" FontWeight="SemiBold"
+                                           Foreground="{StaticResource FpTextBrush}" TextWrapping="Wrap" />
+                                <TextBlock x:Name="GraphicsTierMetaText" FontSize="11" Foreground="{StaticResource FpMutedBrush}"
+                                           TextWrapping="Wrap" />
+
+                                <Button x:Name="GraphicsTierApplyButton" HorizontalAlignment="Stretch" MinHeight="32"
+                                        Background="{StaticResource FpAccentSoftBrush}" Foreground="{StaticResource FpOnAccentSoftBrush}"
+                                        BorderThickness="0" CornerRadius="6" FontSize="12.5" FontWeight="SemiBold"
+                                        Click="GraphicsTierApplyButton_Click"
+                                        AutomationProperties.AutomationId="GraphicsTierApplyButton" />
+                            </StackPanel>
+                        </Border>
+
                         <!-- 命中专项配置档（如 VODKA / Larp-D / ReVIctory / Mandy / VIda / Larp）时覆盖右栏画面参数 -->
                         <StackPanel x:Name="PortProfileRoot" Spacing="12" Visibility="Collapsed">
                             <TextBlock x:Name="FlyoutPinNote" Foreground="{StaticResource FpMutedBrush}" FontSize="12"

@@ -197,7 +197,6 @@ public sealed partial class SettingsPane
             ThemeStatusBarScaleSlider.Value = Math.Clamp(_appearance.LoadingStatusBarScalePercent, 75, 140);
             ThemeStatusBarScaleValue.Text = string.Format(_text("themeStatusBarScaleFormat"), (int)ThemeStatusBarScaleSlider.Value);
             UpdateLoadingScaleSection();
-            UpdateThemeColorSourceHint(selectedTheme);
             if (_themePacks.Count > 0 && ThemePackStatus.Tag is "themePackEmpty")
             {
                 ThemePackStatus.Tag = null;
@@ -218,42 +217,6 @@ public sealed partial class SettingsPane
         {
             _themeControlsReady = true;
         }
-    }
-
-    private void UpdateThemeColorSourceHint(LauncherThemePack? selectedTheme)
-    {
-        if (ThemeColorSourceHint is null)
-            return;
-        string lang = _launcherText?.Language ?? "zh-CN";
-        bool hasManual = !string.IsNullOrWhiteSpace(_appearance.LauncherAccentId);
-        bool themeOverrideOn = selectedTheme?.DanmakuAccent is not null && _appearance.UseThemeColorOverride;
-        string hint;
-        if (hasManual && themeOverrideOn)
-        {
-            hint = lang switch
-            {
-                "zh-Hant" => $"目前使用手動配色；切回「{_text("launcherAccentFollowCurrent")}」後將套用主題包配色（{selectedTheme!.DisplayName}）。",
-                "en" => $"Manual accent active; switch to \"{_text("launcherAccentFollowCurrent")}\" to apply theme pack accent ({selectedTheme!.DisplayName}).",
-                "ja" => $"手動アクセントを使用中。「{_text("launcherAccentFollowCurrent")}」に戻すとテーマパック色（{selectedTheme!.DisplayName}）が適用されます。",
-                _ => $"当前使用手动配色；切回「{_text("launcherAccentFollowCurrent")}」后将应用主题包配色（{selectedTheme!.DisplayName}）。",
-            };
-        }
-        else if (!hasManual && themeOverrideOn)
-        {
-            hint = lang switch
-            {
-                "zh-Hant" => $"目前由主題包「{selectedTheme!.DisplayName}」覆蓋配色。",
-                "en" => $"Accent currently overridden by theme pack \"{selectedTheme!.DisplayName}\".",
-                "ja" => $"テーマパック「{selectedTheme!.DisplayName}」の配色を適用中です。",
-                _ => $"当前由主题包「{selectedTheme!.DisplayName}」覆盖配色。",
-            };
-        }
-        else
-        {
-            hint = string.Empty;
-        }
-        ThemeColorSourceHint.Text = hint;
-        ThemeColorSourceHint.Visibility = hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ActiveThemePackComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
@@ -298,7 +261,6 @@ public sealed partial class SettingsPane
     {
         if (!_themeControlsReady || !ThemeColorOverrideToggle.IsEnabled) return;
         Commit(_appearance with { UseThemeColorOverride = ThemeColorOverrideToggle.IsOn });
-        UpdateThemeColorSourceHint(SelectedThemePack);
     }
 
     private void UpdateLoadingScaleSection()

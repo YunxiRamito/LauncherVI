@@ -53,7 +53,8 @@ def check(exe, directory, server):
     (root / "settings.json").write_text(json.dumps({"schema": 1, "ui": {"language": "ja"}}), encoding="utf-8")
     (root / "appearance.json").write_text(json.dumps(
         {"theme": "Dark", "windowStyle": "Windows10", "material": "Mica", "motionEffects": "Speed",
-         "launcherAccentId": "vice-city-pink"}), encoding="utf-8")
+         "wallpaperMode": "custom", "wallpaperSource": str(root / "fixture.png"),
+         "accentMode": "custom", "launcherAccentId": "vice-city-pink"}), encoding="utf-8")
     env = dict(os.environ, LAUNCHER_VI_DATA=directory, LAUNCHER_APPEARANCE_DIR=directory,
                LAUNCHER_CONNECTION_DIR=directory, LAUNCHER_SKIP_PROTOCOL_REG="1", LAUNCHER_MCP_NO_GUI_LAUNCH="1",
                LAUNCHER_ALLOW_CATALOG_OVERRIDE="1",

@@ -89,6 +89,14 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
             continue;
         }
         string stem = Regex.Replace(name, "(Toggle|ComboBox|Box|Selector|Slider|Radio)$", "");
+        if (name == "WallpaperSearchBox")
+        {
+            Check(code.Contains("SetName(WallpaperSearchBox, _text(\"wallpaperSearchPlaceholder\"))") &&
+                code.Contains("Add(_text(\"wallpaperSearchPlaceholder\"), WallpaperHeading.Text, () => WallpaperSearchBox)") &&
+                strings.Values.All(lang => !string.IsNullOrWhiteSpace(lang["wallpaperSearchPlaceholder"])),
+                "Wallpaper search has a localized accessible name and explicit search entry");
+            continue;
+        }
         bool covered = labels.Contains(stem + "Label") || labels.Contains(stem + "Title") ||
             Regex.IsMatch(code, $@"Set(LabeledBy|Name)\({name}, \w+(Label|Title|Heading)(\.Text)?\)") ||
             code.Contains(name + ".Header =") || code.Contains("GetName(" + name + ")") ||

@@ -132,6 +132,26 @@ public sealed partial class MainWindow
         ApplyOverlayVisibility();
     }
 
+    // The overlay holds live brushes. Never mutate shared window resources
+    // when account preferences or the local danmaku override change.
+    private readonly SolidColorBrush _danmakuAccent = new();
+    private readonly SolidColorBrush _danmakuLabel = new();
+
+    private void RefreshDanmakuBrushes()
+    {
+        string? color = _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null;
+        if (!_highContrast && (LauncherPalette.TryParseColor(color, out var accent) ||
+            LauncherPalette.TryParseColor(_account?.DanmakuStyle?.DisplayAccent, out accent)))
+        {
+            _danmakuAccent.Color = accent;
+            _danmakuLabel.Color = LauncherPalette.Contrast(accent, Microsoft.UI.Colors.White) >= 4.5
+                ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
+            return;
+        }
+        _danmakuAccent.Color = _palette.Accent;
+        _danmakuLabel.Color = _palette.AccentText;
+    }
+
     private OverlayMount? MountOverlay(LoadedPlugin plugin)
     {
         if (plugin.OverlayProvider is null || _pluginHost is null)
@@ -144,7 +164,12 @@ public sealed partial class MainWindow
             services.AttachLoadSampler(SampleMachineLoad);
 
             var context = new PluginOverlayContext(
-                key => (Brush)ResolvePaletteBrush(key),
+                key => (plugin.IsDanmakuWidget, key) switch
+                {
+                    (true, "AccentBrush") => _danmakuAccent,
+                    (true, "AccentLabelBrush") => _danmakuLabel,
+                    _ => (Brush)ResolvePaletteBrush(key)
+                },
                 _text.Get,
                 _text.Language,
                 services.Snapshot(),
@@ -443,13 +468,13 @@ public sealed partial class MainWindow
         return null;
     }
 
-    /// <summary>浮层内未消费的上下方向键平滑交还主页焦点（下回仓库选择器，上回标题栏按钮）。</summary>
+    /// <summary>浮层内未消费的上下方向键平滑交还主页焦点（下回启动区首项，上回标题栏按钮）。</summary>
     private void PluginOverlayHost_KeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (args.Handled || PreferencesPane.IsOpen || RepositoryPicker.IsOpen || ParamsFlyout.IsOpen || args.KeyStatus.IsMenuKeyDown)
             return;
 
-        if (args.Key == VirtualKey.Down && RepositoryPicker.FocusTargetButton is { Visibility: Visibility.Visible, IsEnabled: true } picker)
+        if (args.Key == VirtualKey.Down && FirstDockButton is { Visibility: Visibility.Visible, IsEnabled: true } picker)
         {
             args.Handled = true;
             if (picker.Focus(FocusState.Keyboard))

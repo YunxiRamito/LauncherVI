@@ -21,7 +21,11 @@ public sealed partial class LaunchParamsFlyoutPane
     private void SessionChanged()
     {
         if (!_isOpen || _isClosing || _activeFlyoutProfile is not { } profile) return;
-        if (GameSettingsSession.IsRunning) RefreshFlyoutDependsOn(profile);
+        if (GameSettingsSession.IsRunning)
+        {
+            RefreshFlyoutDependsOn(profile);
+            RefreshGraphicsTierCard();
+        }
         else Refresh();
     }
 
@@ -680,6 +684,7 @@ public sealed partial class LaunchParamsFlyoutPane
                 : string.Format(CultureInfo.CurrentCulture, Text("portProfileSaveFailedFormat"), error);
         }
         finally { _flyoutProfileLoading = false; }
+        RefreshGraphicsTierCard();
         if (saved)
             ParamsChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -721,6 +726,8 @@ public sealed partial class LaunchParamsFlyoutPane
         var stops = new List<Control>();
         if (FlyoutPins.Visibility == Visibility.Visible && FlyoutPins.IsEnabled) stops.Add(FlyoutPins);
         stops.AddRange([FlyoutWorkshop, FlyoutShare, FlyoutFullButton, CloseButton, FlyoutCategory, FlyoutSearch, FlyoutModifiedOnly]);
+        if (GraphicsTierCard.Visibility == Visibility.Visible)
+            stops.AddRange([GraphicsTierSlider, GraphicsTierApplyButton]);
         if (_flyoutEditor is { HasResults: true } editor)
         {
             bool Visible(Control control)

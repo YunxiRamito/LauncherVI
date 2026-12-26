@@ -162,6 +162,9 @@ internal static partial class McpToolExecutor
     {
         var settings = LauncherSettingsStore.Load(persistMigration: false);
         var appearance = LauncherAppearanceFile.Load();
+        if (!CanCustomizeLauncherAccent(appearance) || appearance.AccentMode != "custom" ||
+            !LauncherPalette.TryGetAccentPresetColor(appearance.LauncherAccentId, out _))
+            appearance = appearance with { LauncherAccentId = null, AccentMode = "wallpaper" };
         var connection = LauncherConnectionFile.Load();
         var activeParams = settings.EffectiveParamsFor(settings.Ui.SelectedRepo);
 
@@ -198,6 +201,8 @@ internal static partial class McpToolExecutor
                 ["useGameLoadingScreen"] = appearance.UseGameLoadingScreen,
                 ["enableSettingsRail"] = appearance.EnableSettingsRail,
                 ["pinnedSettingsPages"] = pinnedPages,
+                ["canCustomizeLauncherAccent"] = CanCustomizeLauncherAccent(appearance),
+                ["accentMode"] = appearance.AccentMode,
                 ["launcherAccentId"] = appearance.LauncherAccentId,
                 ["rememberWindowBounds"] = appearance.RememberWindowBounds
             },
@@ -292,6 +297,9 @@ internal static partial class McpToolExecutor
         return McpToolResult.Ok(result);
     }
 
+    private static bool CanCustomizeLauncherAccent(LauncherAppearanceSettings appearance) =>
+        appearance.WallpaperMode == "custom" && !string.IsNullOrWhiteSpace(appearance.WallpaperSource);
+
     private static JsonObject AppearanceUiLabels(LauncherAppearanceSettings appearance, string language)
     {
         // Use the same embedded resources, language override and accent lookup as SettingsPane.
@@ -306,8 +314,7 @@ internal static partial class McpToolExecutor
         {
             ["language"] = text.Language,
             ["theme"] = Label("appearance" + appearance.Theme),
-            ["launcherAccentId"] = string.IsNullOrEmpty(accent) ? Label("launcherAccentFollowCurrent") :
-                LauncherPalette.IsValidAccentPreset(accent) ? Label(LauncherPreferenceLabels.Color(accent)) : null,
+            ["launcherAccentId"] = Label(accent is null ? "themeColorFollowWallpaper" : LauncherPreferenceLabels.Color(accent)),
             ["material"] = Label("appearance" + appearance.Material),
             ["effectiveMaterial"] = Label("appearance" + appearance.EffectiveMaterial),
             ["motionEffects"] = Label("appearanceMotion" + appearance.MotionEffects),
@@ -821,6 +828,8 @@ internal static partial class McpToolExecutor
                 appearanceChanged = true;
                 updatedFields.Add("appearance.windowRatio");
             }
+            if (appObj.ContainsKey("useThemeColorOverride") && !TryGetBool(appObj, "useThemeColorOverride", out _))
+                return McpToolResult.Fail("invalid_appearance", "useThemeColorOverride must be a boolean for the theme pack's danmaku color.");
             if ((TryGetBool(appObj, "useLauncherIntro", out bool enableIntro) && enableIntro ||
                  TryGetBool(appObj, "useThemeColorOverride", out bool enableColor) && enableColor ||
                  TryGetBool(appObj, "useGameLoadingScreen", out bool enableLoading) && enableLoading) &&
@@ -858,24 +867,30 @@ internal static partial class McpToolExecutor
             }
             if (appObj.TryGetPropertyValue("launcherAccentId", out JsonNode? accentNode))
             {
-                string? accentId = accentNode is JsonValue av && av.TryGetValue(out string? s) ? s?.Trim() : null;
+                string? accentId = null;
+                if (accentNode is not null && !TryGetString(appObj, "launcherAccentId", out accentId))
+                    return McpToolResult.Fail("invalid_accent", "launcherAccentId must be a preset ID, an empty string or null.");
+                accentId = accentId?.Trim();
                 if (string.IsNullOrEmpty(accentId))
-                {
-                    appearance = appearance with { LauncherAccentId = null };
-                    appearanceChanged = true;
-                    updatedFields.Add("appearance.launcherAccentId");
-                }
-                else if (!LauncherPalette.IsValidAccentPreset(accentId))
-                {
-                    return McpToolResult.Fail("invalid_accent", $"Invalid launcherAccentId '{accentId}'. Allowed: {string.Join(", ", LauncherPalette.AccentPresetIds)}.");
-                }
+                    appearance = appearance with { LauncherAccentId = null, AccentMode = "wallpaper" };
                 else
                 {
-                    appearance = appearance with { LauncherAccentId = accentId };
-                    appearanceChanged = true;
-                    updatedFields.Add("appearance.launcherAccentId");
+                    if (accentId == LauncherPalette.RepositoryAccentId || !LauncherPalette.TryGetAccentPresetColor(accentId, out _))
+                    {
+                        var presets = LauncherPalette.AccentPresetIds.Where(id => id != LauncherPalette.RepositoryAccentId);
+                        return McpToolResult.Fail("invalid_accent", $"Invalid launcherAccentId. Allowed: {string.Join(", ", presets)}.");
+                    }
+                    if (!CanCustomizeLauncherAccent(appearance))
+                        return McpToolResult.Fail("custom_wallpaper_required", "Choose a custom wallpaper in Launcher VI before setting launcherAccentId.");
+                    appearance = appearance with { LauncherAccentId = accentId, AccentMode = "custom" };
                 }
+                appearanceChanged = true;
+                updatedFields.Add("appearance.launcherAccentId");
+                updatedFields.Add("appearance.accentMode");
             }
+            if (appObj.ContainsKey("accentMode") &&
+                (!TryGetString(appObj, "accentMode", out var requestedMode) || requestedMode != appearance.AccentMode))
+                return McpToolResult.Fail("invalid_accent", "accentMode follows launcherAccentId. Set a preset for custom or clear it for wallpaper.");
             if (appObj.TryGetPropertyValue("pinnedSettingsPages", out JsonNode? pinnedNode) && pinnedNode is JsonArray pinnedArr)
             {
                 var pages = pinnedArr.Select(n => n?.GetValue<string>() ?? string.Empty).Where(s => s.Length > 0).ToArray();
@@ -1240,6 +1255,13 @@ internal static partial class McpToolExecutor
         if (appearanceChanged)
         {
             if (!McpToolHelpers.SaveAppearanceVerified(appearance)) return SaveFailed("appearance.json");
+            // Raw JSON can match even when the appearance reader discards a preset.
+            if (args["appearance"] is JsonObject patch && patch.ContainsKey("launcherAccentId"))
+            {
+                var saved = LauncherAppearanceFile.Load();
+                if (saved.LauncherAccentId != appearance.LauncherAccentId || saved.AccentMode != appearance.AccentMode)
+                    return SaveFailed("appearance.json");
+            }
             verifiedFiles.Add("appearance.json");
         }
         if (connectionChanged)

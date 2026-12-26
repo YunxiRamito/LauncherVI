@@ -59,6 +59,10 @@ public sealed partial class SettingsPane
                     _ => null
                 };
                 if (root is not null) IndexSettingLabels(root, Add);
+                if (button == PersonalizationButton)
+                {
+                    Add(_text("wallpaperSearchPlaceholder"), WallpaperHeading.Text, () => WallpaperSearchBox);
+                }
                 if (button == GeneralButton)
                 {
                     foreach (var box in _railPageCheckBoxes)
@@ -85,6 +89,8 @@ public sealed partial class SettingsPane
     private static IEnumerable<FrameworkElement> SettingElements(FrameworkElement root)
     {
         yield return root;
+        // The library contains local titles and thumbnails, not setting labels.
+        if (root.Name == nameof(WallpaperGalleryPanel)) yield break;
         IEnumerable<FrameworkElement> children = root switch
         {
             Panel panel => panel.Children.OfType<FrameworkElement>(),
@@ -99,7 +105,7 @@ public sealed partial class SettingsPane
             foreach (var item in SettingElements(child)) yield return item;
     }
 
-    private static void IndexSettingLabels(FrameworkElement root,
+    private void IndexSettingLabels(FrameworkElement root,
         Action<string, string, Func<FrameworkElement?>, string> add)
     {
         var named = SettingElements(root).Where(item => !string.IsNullOrEmpty(item.Name))
@@ -127,7 +133,10 @@ public sealed partial class SettingsPane
                     ?? captions.GetValueOrDefault(label.Text);
                 string description = string.Join(" ", new[] { Help(stem + "Description"), Help(stem + "Hint"),
                     Help(stem + "Subtitle") }.Where(s => s.Length > 0));
-                add(label.Text, description, () => (FrameworkElement?)field ?? label, OptionNames(field));
+                string keywords = field == ThemeColorComboBox
+                    ? string.Join(" ", WallpaperAccentOptions().Select(option => option.Label))
+                    : OptionNames(field);
+                add(label.Text, description, () => (FrameworkElement?)field ?? label, keywords);
                 continue;
             }
             // Header-only switches, radio choices and named command captions are
@@ -236,6 +245,16 @@ public sealed partial class SettingsPane
             target = AiIntegrationControl.SearchTarget(target);
         if (_categories[_selectedIndex] == ConnectionButton)
             target = ConnectionSettingsControl.SearchTarget(target);
+        if (_categories[_selectedIndex] == PersonalizationButton)
+        {
+            if ((target == ThemeColorComboBox && _appearance.WallpaperMode != "custom") ||
+                target == WallpaperHeading || (target == WallpaperClearButton && !_appearance.HasWallpaper) ||
+                (IsWithin(target, WallpaperAdjustPanel) && !_appearance.HasWallpaper))
+                target = WallpaperImportButton;
+            else if ((IsWithin(target, WallpaperWeToolbar) && WallpaperWeToolbar.Visibility == Visibility.Collapsed) ||
+                     (target == WallpaperFpsComboBox && WallpaperFpsRow.Visibility == Visibility.Collapsed))
+                target = WallpaperScanButton.IsEnabled ? WallpaperScanButton : WallpaperImportButton;
+        }
         // A closed expander can have detached content. Walk the same logical
         // children used by the index before asking the visual tree for focus.
         foreach (var group in SettingElements(DetailPane).OfType<Expander>())
@@ -260,6 +279,19 @@ public sealed partial class SettingsPane
             UpdatePortOptionsLabel();
         }
         DetailPane.UpdateLayout();
+        if (target == WallpaperImportButton || target == WallpaperClearButton || target == WallpaperScanButton)
+        {
+            // Focus and StartBringIntoView can both scroll the outer viewer past
+            // the actions when the nested wallpaper gallery is populated.
+            var viewer = PersonalizationScrollViewer;
+            double heading = WallpaperHeading.TransformToVisual(viewer).TransformPoint(default).Y;
+            double bottom = target.TransformToVisual(viewer).TransformPoint(default).Y + target.ActualHeight;
+            double offset = viewer.VerticalOffset + Math.Max(heading - 6, bottom - viewer.ViewportHeight + 6);
+            viewer.ChangeView(null, Math.Clamp(offset, 0, viewer.ScrollableHeight), null, true);
+            if (target is Control { IsEnabled: true, IsTabStop: true } action)
+                action.Focus(FocusState.Keyboard);
+            return;
+        }
         // A login, custom API mode or enabled parent switch can be required. Reveal
         // the nearest visible group without ever changing the user's settings.
         for (var node = target; node is not null; node = node.Parent as FrameworkElement)

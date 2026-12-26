@@ -100,7 +100,7 @@ internal static class McpToolDefinitions
 
             Tool(
                 "get_all_settings",
-                "Read-only sanitized Launcher VI settings (language, appearance, connection, directories, precompile, telemetry, updates, launch, saves, active repo & launch params). updates.effectiveMode is the launcher update mode (silent, prompt or manual). updates.autoApply controls repository updates. For appearance questions quote localized uiLabels, not internal IDs. Never exposes tokens or passwords.",
+                "Read-only sanitized Launcher VI settings (language, appearance, connection, directories, precompile, telemetry, updates, launch, saves, active repo & launch params). updates.effectiveMode is the launcher update mode (silent, prompt or manual). updates.autoApply controls repository updates. For appearance questions quote localized uiLabels. The UI follows the wallpaper unless a custom wallpaper has a preset. useThemeColorOverride affects danmaku only. Never exposes tokens or passwords.",
                 Obj()),
 
             Tool(
@@ -205,7 +205,7 @@ internal static class McpToolDefinitions
                     ["appearance"] = new JsonObject
                     {
                         ["type"] = "object",
-                        ["description"] = "Appearance settings: theme (Light|Dark|System), windowStyle (Windows10|Windows11), material (Solid|Mica|MicaAlt|AcrylicThin|AcrylicBase), motionEffects (Full|Speed), uiScale (75-125), scaleMode (System|Adaptive|Custom), windowRatio (Ratio16x9|Ratio16x10|Free), useLauncherIntro, useThemeColorOverride, useGameLoadingScreen, enableSettingsRail, pinnedSettingsPages, launcherAccentId, rememberWindowBounds."
+                        ["description"] = "Appearance settings: theme (Light|Dark|System), windowStyle (Windows10|Windows11), material (Solid|Mica|MicaAlt|AcrylicThin|AcrylicBase), motionEffects (Full|Speed), uiScale (75-125), scaleMode (System|Adaptive|Custom), windowRatio (Ratio16x9|Ratio16x10|Free), useLauncherIntro, useGameLoadingScreen, enableSettingsRail, pinnedSettingsPages, rememberWindowBounds. Account and theme pack colors affect danmaku only. useThemeColorOverride (boolean) uses the theme pack's danmaku color. The UI follows the wallpaper by default. Set launcherAccentId to a color preset (excluding repository) only when get_all_settings reports appearance.canCustomizeLauncherAccent=true for a custom wallpaper. Null or an empty string restores wallpaper colors. accentMode is derived automatically."
                     },
                     ["connection"] = new JsonObject
                     {

@@ -116,41 +116,73 @@ def check_update_modes(exe, parent):
     print("Launcher update modes, legacy opt-out and separate repository preference passed.")
 
 
-def check_repository_accent(exe, parent):
+def check_wallpaper_accent(exe, parent):
     with TemporaryDirectory(dir=parent) as folder:
         root = Path(folder)
         (root / "settings.json").write_text(json.dumps({
-            "schema": 1, "ui": {"language": "zh-CN"}
+            "schema": 1, "ui": {"language": "zh-CN"}, "saves": {"dir": str(root / "saves")}
         }), encoding="utf-8")
+        strings = Path(__file__).resolve().parents[2] / "launcher-strings.json"
+        zh = json.loads(strings.read_text(encoding="utf-8-sig"))["zh-CN"]
+        path = root / "appearance.json"
+        source = str(root / "fixture.png")
 
-        def check_label(expected_id):
+        def check_label(expected_id, customizable, override=False):
             # Read in a fresh process to exercise the persisted appearance file.
             result = call_tools(exe, root, [("get_all_settings", {})])[2]
             assert not result.get("isError"), result
             body = json.loads(result["content"][0]["text"])
-            assert body["appearance"].get("launcherAccentId") == expected_id, expected_id
-            label = body["uiLabels"]["launcherAccentId"]
-            assert label and label != expected_id, (expected_id, label)
-            return label
+            appearance = body["appearance"]
+            assert appearance.get("launcherAccentId") == expected_id, appearance
+            assert appearance["accentMode"] == ("custom" if expected_id else "wallpaper")
+            assert appearance["canCustomizeLauncherAccent"] is customizable
+            assert appearance["useThemeColorOverride"] is override
+            assert body["uiLabels"]["launcherAccentId"] == zh["styleSky" if expected_id else "themeColorFollowWallpaper"]
 
-        initial = check_label("repository")
-        labels = []
-        for accent in ("sky", None, "repository", "unknown-accent"):
-            result = call_tools(exe, root, [
-                ("update_settings", {"appearance": {"launcherAccentId": accent}})
-            ])[2]
-            if accent == "unknown-accent":
-                assert result.get("isError"), "Invalid accent accepted"
-                assert check_label("repository") == initial
+        def update(fields, error=None):
+            before = path.read_bytes() if path.exists() else None
+            result = call_tools(exe, root, [("update_settings", {"appearance": fields})])[2]
+            body = json.loads(result["content"][0]["text"])
+            if error:
+                assert result.get("isError") and body["error"] == error, body
+                assert (path.read_bytes() if path.exists() else None) == before
             else:
-                assert not result.get("isError"), result
-                labels.append(check_label(accent))
-        assert labels[-1] == initial and len(set(labels)) == 3, labels
-    print("Repository, manual and account colors persisted with distinct localized labels.")
+                assert not result.get("isError") and body["persistedVerified"], body
+                assert "appearance.json" in body["verifiedFiles"]
+                if "launcherAccentId" in fields:
+                    assert {"appearance.launcherAccentId", "appearance.accentMode"} <= set(body["updatedFields"])
+                    saved = json.loads(path.read_text(encoding="utf-8-sig"))
+                    assert saved.get("launcherAccentId") == (fields["launcherAccentId"] or None)
+                    assert saved["accentMode"] == ("custom" if fields["launcherAccentId"] else "wallpaper")
+
+        check_label(None, False)
+        update({"launcherAccentId": "sky"}, "custom_wallpaper_required")
+        for mode, wallpaper in (("none", source), ("we", source), ("custom", None), ("custom", "  ")):
+            path.write_text(json.dumps({"wallpaperMode": mode, "wallpaperSource": wallpaper,
+                                        "accentMode": "custom", "launcherAccentId": "sky"}), encoding="utf-8")
+            check_label(None, False)
+            update({"theme": "Light", "launcherAccentId": "sky"}, "custom_wallpaper_required")
+
+        path.write_text(json.dumps({"wallpaperMode": "custom", "wallpaperSource": source,
+                                    "launcherAccentId": "repository", "useThemeColorOverride": True}), encoding="utf-8")
+        check_label(None, True, override=True)
+        update({"launcherAccentId": "sky"})
+        check_label("sky", True, override=True)
+        for invalid in ("repository", "unknown-accent", False, 123, {}):
+            update({"launcherAccentId": invalid}, "invalid_accent")
+        update({"launcherAccentId": "sky", "accentMode": "wallpaper"}, "invalid_accent")
+        update({"useThemeColorOverride": False})
+        check_label("sky", True)
+        update({"launcherAccentId": None})
+        check_label(None, True)
+        update({"launcherAccentId": "sky"})
+        update({"launcherAccentId": ""})
+        check_label(None, True)
+    print("Wallpaper defaults, custom presets and independent danmaku colors passed.")
 
 
 if __name__ == "__main__":
     with TemporaryDirectory(dir=Path(sys.argv[2]).resolve()) as directory:
         check(Path(sys.argv[1]).resolve(), Path(directory))
         check_update_modes(Path(sys.argv[1]).resolve(), Path(directory))
-        check_repository_accent(Path(sys.argv[1]).resolve(), Path(directory))
+        check_wallpaper_accent(Path(sys.argv[1]).resolve(), Path(directory))

@@ -329,7 +329,7 @@ public sealed partial class MainWindow : Window
         {
             bool open = RepositoryPickerPanel.Visibility == Visibility.Visible;
             // 面板打开时底层触发卡片完全被盖住；隐藏之以避免焦点霜化 1.03x 放大时从浮窗右下角露边。
-            RepositoryStatusRow.Opacity = open ? 0 : 1;
+            ContinueSaveCard.Opacity = RepositoryStatusRow.Opacity = open ? 0 : 1;
             RepositoryStatusRow.IsHitTestVisible = !open;
             if (open)
             {
@@ -401,6 +401,7 @@ public sealed partial class MainWindow : Window
             return;
 
         _themePlaybackHidesCaption = hideCaption;
+        UpdateWallpaperPlaybackState();
         int restoreVersion = ++_themePlaybackRestoreVersion;
         bool startup = _startupHomePending;
         if (hideCaption && !startup)
@@ -461,6 +462,7 @@ public sealed partial class MainWindow : Window
         {
             TitleBarContainer.Visibility = (!_themePlaybackHidesCaption || _revealingHome) && CaptionEntrance.Visibility == Visibility.Visible
                 ? Visibility.Visible : Visibility.Collapsed;
+            SyncTitleBarScrimVisibility();
             if (_customTitleBarRegistered)
             {
                 SetTitleBar(null);
@@ -477,6 +479,7 @@ public sealed partial class MainWindow : Window
         {
             if (!presenter.HasTitleBar) presenter.SetBorderAndTitleBar(true, true);
             TitleBarContainer.Visibility = Visibility.Visible;
+            SyncTitleBarScrimVisibility();
             return;
         }
 
@@ -486,6 +489,7 @@ public sealed partial class MainWindow : Window
             presenter.SetBorderAndTitleBar(true, true);
 
         TitleBarContainer.Visibility = Visibility.Visible;
+        SyncTitleBarScrimVisibility();
         if (!ExtendsContentIntoTitleBar)
             ExtendsContentIntoTitleBar = true;
         if (!_customTitleBarRegistered)
@@ -598,8 +602,8 @@ public sealed partial class MainWindow : Window
         ProfileWords.MaxWidth = words;
         ProfileWords.Visibility = words >= 46 ? Visibility.Visible : Visibility.Collapsed;
         FitGreetingBadge();
-        ControlPanel.RowDefinitions[1].Height = new GridLength(small ? 38 : 42);
-        ControlPanel.RowDefinitions[2].Height = new GridLength(actionHeight);
+        RepositoryRow.Height = new GridLength(small ? 38 : 42);
+        ActionsRow.Height = new GridLength(actionHeight);
         BottomDock.RowSpacing = small ? 4 : 7;
     }
 
@@ -653,15 +657,17 @@ public sealed partial class MainWindow : Window
         HomeMenu.Margin = new Thickness(0, 0, 0, _shortHomeStack ? 0 : 7);
         DashboardCardsHost.Margin = new Thickness(gutter + railGutter, compact ? 12 : 21, 0, 0);
         DashboardCardsHost.Width = compact ? 264 : 300;
-        PluginSurfaceHost.Margin = new Thickness(railGutter, 0, 0, 0);
+        // Let PortWatch use its existing compact layout when the dock grows.
+        double reserve = PluginSurfaceHost.Content is LauncherWidgetsSurface ? ContinueSaveHeight : 0;
+        PluginSurfaceHost.Margin = new Thickness(railGutter, 0, 0, reserve);
         if (OnLaunchPage)
         {
             BottomDock.RowSpacing = _shortHomeStack ? 4 : 18;
             ControlPanel.Width = ControlPanel.MaxWidth = Math.Clamp(space - BottomDock.ColumnSpacing,
                 Math.Min(252, space), 425);
             SelectedFps.Width = Math.Clamp(space - ControlPanel.Width - BottomDock.ColumnSpacing, 0, 242);
-            ControlPanel.RowDefinitions[1].Height = new GridLength(_shortHomeStack ? 48 : 56);
-            ControlPanel.RowDefinitions[2].Height = new GridLength(_shortHomeStack ? 60 : 69);
+            RepositoryRow.Height = new GridLength(_shortHomeStack ? 48 : 56);
+            ActionsRow.Height = new GridLength(_shortHomeStack ? 60 : 69);
         }
         else
         {
@@ -1079,13 +1085,19 @@ public sealed partial class MainWindow : Window
         _spatialControls.AddRange(new Control[]
         {
             HomeGraphics, HomeRepository, HomeSaves,
-            GreetingAvatarButton, RepositoryPicker.FocusTargetButton, InstallWarningButton, AiAssistantButton, LaunchButton, ForceStopButton,
+            GreetingAvatarButton, ContinueSaveButton, ContinueSaveMenuButton,
+            RepositoryPicker.FocusTargetButton, InstallWarningButton, AiAssistantButton, LaunchButton, ForceStopButton,
             ParamsButton, AiTitleButton, ConsoleButton
         });
         _spatialControls.AddRange(_titleUpdates.Buttons);
         foreach (var item in HomeMenu.Children.OfType<Button>())
             _mainFocusFrost.Attach(item);
         _mainFocusFrost.Attach(GreetingAvatarButton);
+        _mainFocusFrost.Attach(ContinueSaveButton);
+        _mainFocusFrost.Attach(ContinueSaveMenuButton);
+        ContinueSaveCard.SizeChanged += (_, _) => UpdateLayoutWidth(ScaledContent.Width);
+        ContinueSaveCard.RegisterPropertyChangedCallback(UIElement.VisibilityProperty,
+            (_, _) => UpdateLayoutWidth(ScaledContent.Width));
         _mainFocusFrost.Attach(RepositoryPicker.FocusTargetButton);
         _mainFocusFrost.Attach(InstallWarningButton);
         _mainFocusFrost.Attach(AiAssistantButton);
@@ -1118,7 +1130,7 @@ public sealed partial class MainWindow : Window
                     return;
                 if (FocusManager.GetFocusedElement(xamlRoot) is Control { IsLoaded: true, IsEnabled: true })
                     return;
-                if (_lastKeyboardFocus is { IsLoaded: true, Visibility: Visibility.Visible } restore)
+                if (_lastKeyboardFocus is { IsLoaded: true, Visibility: Visibility.Visible } restore && !IsHiddenContinueSaveControl(restore))
                     restore.Focus(FocusState.Keyboard);
             });
         };
@@ -1131,7 +1143,7 @@ public sealed partial class MainWindow : Window
 
         foreach (Control source in _spatialControls)
         {
-            if (source.Visibility != Visibility.Visible)
+            if (source.Visibility != Visibility.Visible || IsHiddenContinueSaveControl(source))
             {
                 source.XYFocusLeft = source.XYFocusRight = source.XYFocusUp = source.XYFocusDown = null;
                 continue;
@@ -1171,13 +1183,19 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private bool IsHiddenContinueSaveControl(Control control) =>
+        ContinueSaveCard.Visibility != Visibility.Visible && (control == ContinueSaveButton || control == ContinueSaveMenuButton);
+
+    private Button FirstDockButton => ContinueSaveCard.Visibility == Visibility.Visible
+        ? ContinueSaveButton : RepositoryPicker.FocusTargetButton;
+
     private Control? FindSpatialNeighbor(Control source, FocusNavigationDirection direction)
     {
         bool profileVisible = HomeProfile.Visibility == Visibility.Visible;
         Control? avatar = profileVisible && GreetingAvatarButton.IsEnabled ? GreetingAvatarButton : null;
         if (source is Button command && command.Parent == HomeMenu)
         {
-            if (direction == FocusNavigationDirection.Down) return FirstBuildButton() ?? RepositoryPicker.FocusTargetButton;
+            if (direction == FocusNavigationDirection.Down) return FirstBuildButton() ?? FirstDockButton;
             if (direction == FocusNavigationDirection.Up) return NavLaunch;
             if (direction == FocusNavigationDirection.Left && command == HomeGraphics) return CurrentShelfButton();
         }
@@ -1192,7 +1210,18 @@ public sealed partial class MainWindow : Window
             if (source == InstallWarningButton && direction == FocusNavigationDirection.Down)
                 return ParamsButton;
         }
-        if (source == RepositoryPicker.FocusTargetButton && direction == FocusNavigationDirection.Up)
+        if (ContinueSaveCard.Visibility == Visibility.Visible)
+        {
+            if (source == RepositoryPicker.FocusTargetButton && direction == FocusNavigationDirection.Up)
+                return ContinueSaveButton;
+            if (source == ContinueSaveButton && direction == FocusNavigationDirection.Right)
+                return ContinueSaveMenuButton;
+            if (source == ContinueSaveMenuButton && direction == FocusNavigationDirection.Left)
+                return ContinueSaveButton;
+            if ((source == ContinueSaveButton || source == ContinueSaveMenuButton) && direction == FocusNavigationDirection.Down)
+                return RepositoryPicker.FocusTargetButton;
+        }
+        if ((source == FirstDockButton || source == ContinueSaveMenuButton) && direction == FocusNavigationDirection.Up)
             return OnLaunchPage ? FirstBuildButton() ?? HomeGraphics : NavHome;
         if (source == RepositoryPicker.FocusTargetButton && direction == FocusNavigationDirection.Left && OnLaunchPage)
             return CurrentShelfButton();
@@ -1241,7 +1270,7 @@ public sealed partial class MainWindow : Window
         double bestScore = double.MaxValue;
         foreach (Control candidate in _spatialControls)
         {
-            if (!OnLaunchPage && candidate.Parent == HomeMenu) continue;
+            if ((!OnLaunchPage && candidate.Parent == HomeMenu) || IsHiddenContinueSaveControl(candidate)) continue;
             if (ReferenceEquals(candidate, source) || ReferenceEquals(candidate, GreetingAvatarButton) || !candidate.IsEnabled || !candidate.IsLoaded || candidate.Visibility != Visibility.Visible)
                 continue;
 
@@ -1293,7 +1322,7 @@ public sealed partial class MainWindow : Window
 
         // Consume arrows even at the edge so a closed ComboBox cannot change its selection.
         args.Handled = true;
-        if (!OnLaunchPage && ReferenceEquals(focused, RepositoryPicker.FocusTargetButton) && direction == FocusNavigationDirection.Up &&
+        if (!OnLaunchPage && ReferenceEquals(focused, FirstDockButton) && direction == FocusNavigationDirection.Up &&
             TryFocusOverlayDock())
         {
             PlayThemeSound("select");

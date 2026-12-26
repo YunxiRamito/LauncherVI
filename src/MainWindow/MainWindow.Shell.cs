@@ -186,7 +186,7 @@ public sealed partial class MainWindow
             {
                 VirtualKey.Up => i > 0 ? ShelfItems.Children[i - 1] as Control : ShelfBrowse,
                 VirtualKey.Down when i >= 0 && i + 1 < ShelfItems.Children.Count => ShelfItems.Children[i + 1] as Control,
-                VirtualKey.Right => FirstBuildButton() ?? RepositoryPicker.FocusTargetButton,
+                VirtualKey.Right => FirstBuildButton() ?? FirstDockButton,
                 _ => null
             };
         }
@@ -196,7 +196,7 @@ public sealed partial class MainWindow
         {
             VirtualKey.Left => slot > 0 ? BuildChoices.Children[slot - 1] as Control : CurrentShelfButton(),
             VirtualKey.Right when slot >= 0 && slot + 1 < BuildChoices.Children.Count => BuildChoices.Children[slot + 1] as Control,
-            VirtualKey.Down => RepositoryPicker.FocusTargetButton,
+            VirtualKey.Down => FirstDockButton,
             VirtualKey.Up => HomeGraphics,
             _ => null
         };

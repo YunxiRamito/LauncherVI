@@ -22,17 +22,21 @@ public sealed partial class MainWindow
     private readonly List<TextBlock> _homeMenuLabels = [];
     private LinearGradientBrush? _readingSurface;
 
+    private void SyncTitleBarScrimVisibility() =>
+        TitleBarScrim.Visibility = !_highContrast && (!_horizonEnabled || _visiblePage == ShellPage.Home)
+            ? TitleBarContainer.Visibility : Visibility.Collapsed;
+
     private void SyncShellTitleSurface()
     {
-        // Continue the first colour of the page into the caption. Reusing the
-        // gradient brush here would repeat the whole gradient in just 48 DIP.
-        // Colors.Transparent is transparent white. A BrushTransition interpolates
-        // its RGB channels too, so keep the page tint and fade just its alpha.
-        var tint = _readingSurface?.GradientStops[0].Color ?? _shellPalette.Background;
-        var color = _visiblePage == ShellPage.Home ? LauncherPalette.WithAlpha(tint, 0) : tint;
-        if (!_horizonEnabled)
-            color = _backdropController is null ? _palette.Title :
-                LauncherPalette.WithAlpha(_palette.Title, _palette.IsDark ? (byte)112 : (byte)138);
+        // Keep the 2.0 reading surface continuous on the other pages.
+        if (!_horizonEnabled || _visiblePage == ShellPage.Home)
+        {
+            TitleBar.BackgroundTransition = null;
+            ApplyTitleBarGradient();
+            return;
+        }
+        TitleBarScrim.Visibility = Visibility.Collapsed;
+        var color = _readingSurface?.GradientStops[0].Color ?? _shellPalette.Background;
         if (TitleBar.Background is SolidColorBrush current && current.Color == color) return;
         TitleBar.BackgroundTransition = _horizonEnabled && ShellMotion
             ? new BrushTransition { Duration = TimeSpan.FromMilliseconds(180) } : null;
@@ -80,7 +84,8 @@ public sealed partial class MainWindow
         double room = Math.Max(0, width);
         double headroom = height - (OnLaunchPage ? _shortHomeStack ? 206 : 274
             : BottomDock.Margin.Bottom + BottomDock.RowSpacing +
-              ControlPanel.RowDefinitions[1].Height.Value + ControlPanel.RowDefinitions[2].Height.Value);
+              RepositoryRow.Height.Value + ActionsRow.Height.Value);
+        headroom -= ContinueSaveHeight;
         if (OnLaunchPage && _homeMenuWidth <= 0 && _homeMenuSymbols.Count > 0)
         {
             SetHomeMenuVisible(true);
@@ -163,20 +168,6 @@ public sealed partial class MainWindow
             Background = ground, Surface = surface, Line = line,
             Text = label, Muted = LauncherPalette.ReadableAccent(muted, surface, label)
         };
-        // Explicit user colors and a selected theme-pack override stay authoritative.
-        bool account = _appearance.LauncherAccentId is null &&
-            LauncherPalette.TryParseColor(_account?.DanmakuStyle?.DisplayAccent, out _);
-        bool preset = _appearance.LauncherAccentId is not (null or LauncherPalette.RepositoryAccentId);
-        if (account || preset ||
-            (_appearance.UseThemeColorOverride && LauncherPalette.TryParseColor(_activeThemePack?.DanmakuAccent, out _)))
-        {
-            var userSoft = LauncherPalette.Mix(surface, _palette.Accent, dark ? .20 : .14);
-            return themed with
-            {
-                AccentStrong = LauncherPalette.ReadableAccent(_palette.Accent, surface, label),
-                AccentSoft = userSoft, OnAccentSoft = LauncherPalette.ReadableAccent(_palette.Accent, userSoft, label)
-            };
-        }
         var soft = LauncherPalette.Mix(surface, tone, .16);
         return themed with
         {
@@ -253,6 +244,7 @@ public sealed partial class MainWindow
         _wordmarkEm = (RepositoryHeadline.DesiredSize.Width + 9) / 80;
         _measuredLabel = RepositoryHeadline.Text;
         _shellPalette = GetShellPalette();
+        ThemePlayback.SetPalette(_shellPalette, _highContrast);
         SetShellBrushes();
         ApplyTitleUpdatesAppearance();
         RepositoryHeadline.Foreground = _horizonEnabled
@@ -299,7 +291,7 @@ public sealed partial class MainWindow
             PreferencesPane.QueueProjectPalette(_shellPalette);
             ApplyRepositoryPickerPalette(_shellPalette, _highContrast);
         }
-        TitleBarContainer.BorderThickness = enabled ? new Thickness(0) : new Thickness(0, 0, 0, 1);
+        TitleBarContainer.BorderThickness = new Thickness(0);
         SyncShellTitleSurface();
         if (changed)
         {

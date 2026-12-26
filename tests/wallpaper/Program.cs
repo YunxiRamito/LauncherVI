@@ -1,0 +1,78 @@
+using LauncherVI;
+using LauncherVI.Engine;
+using Store = LauncherVI.LauncherWallpaperStore;
+using Library = LauncherVI.LauncherWallpaperEngine;
+
+int passed = 0;
+void Check(bool result, string name)
+{
+    if (!result) throw new InvalidOperationException(name);
+    Console.WriteLine($"PASS {++passed} {name}");
+}
+
+string root = LauncherPaths.DataDir;
+try
+{
+    string outside = Path.Combine(root, "input.png");
+    File.WriteAllBytes(outside, [1, 2, 3]);
+    var first = Store.ImportCustomFile(outside);
+    var prefs = new LauncherAppearanceSettings("custom", first.StoredFileName, 98, 50, "unknown");
+    var active = Store.ResolveActive(prefs);
+    Check(active is { Kind: WallpaperMediaKind.Image, DimPercent: 80, Fps: 60, Fit: "stretch" }, "image and bounds");
+    Check(Store.ResolveActive(prefs with { WallpaperSource = "../input.png" }) is null, "relative path restricted to imports");
+    Check(Store.ResolveActive(prefs with { WallpaperMode = "none" }) is null, "default has no wallpaper");
+    string unrelated = Path.Combine(Store.WallpapersDir, "custom-family.jpg");
+    File.WriteAllBytes(unrelated, [7]);
+    string video = Path.Combine(root, "sample.mp4");
+    File.WriteAllBytes(video, []);
+    try { Store.ImportCustomFile(video); throw new Exception("empty import accepted"); }
+    catch (InvalidDataException) { }
+    Check(Store.ResolveActive(prefs) != null, "invalid replacement preserves previous selection");
+    File.WriteAllBytes(video, [4, 5, 6]);
+    var second = Store.ImportCustomFile(video);
+    Check(File.Exists(active!.MainPath), "prior wallpaper survives until settings are committed");
+    Store.RemoveImportedCopy(first.StoredFileName);
+    Check(Store.ResolveActive(prefs with { WallpaperSource = second.StoredFileName })?.Kind == WallpaperMediaKind.Video,
+        "custom video selected");
+    Check(!File.Exists(active!.MainPath) && File.Exists(outside), "only old imported copy removed");
+    Store.RemoveImportedCopy("custom-family.jpg");
+    Store.RemoveImportedCopy(second.StoredFileName);
+    Check(File.Exists(unrelated) && !File.Exists(Path.Combine(Store.WallpapersDir, second.StoredFileName)),
+        "restore default preserves unrelated files");
+    string dir = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+    string project = Path.Combine(dir, "project.json");
+    File.WriteAllText(project, """{"type":"image","file":"../input.png"}""");
+    Check(Library.TryReadProject(dir) is null, "external project asset ignored");
+    foreach (var (file, type) in new[] { ("scene.pkg", WallpaperMediaKind.Scene), ("index.html", WallpaperMediaKind.Web),
+        ("movie.webm", WallpaperMediaKind.Video), ("cover.webp", WallpaperMediaKind.Image) })
+    {
+        File.WriteAllText(project, $$"""{"type":"{{type.ToString().ToLowerInvariant()}}","file":"{{file}}"}""");
+        string asset = Path.Combine(dir, file);
+        File.WriteAllBytes(asset, [1]);
+        var item = Library.TryReadProject(dir);
+        Check(item?.Kind == type && item.MainPath == asset, $"local {type} metadata");
+        File.Delete(asset);
+    }
+    File.WriteAllText(project, "invalid");
+    Check(Library.TryReadProject(dir) == null, "corrupt metadata ignored");
+}
+finally { Directory.Delete(root, recursive: true); }
+
+namespace LauncherVI
+{
+    internal sealed record LauncherAppearanceSettings(string WallpaperMode, string WallpaperSource,
+        int WallpaperDimPercent, int WallpaperFps, string WallpaperFit, string? WallpaperTitle = null);
+    internal static class LauncherAppearanceFile
+    {
+        internal static string FilePath() => Path.Combine(LauncherPaths.DataDir, "appearance.json");
+    }
+}
+
+namespace LauncherVI.Engine
+{
+    internal static class LauncherPaths
+    {
+        internal static readonly string DataDir = Directory.CreateTempSubdirectory("launcher-wallpaper-").FullName;
+    }
+    internal static class LauncherLog { internal static void Write(string area, string message) { } }
+}

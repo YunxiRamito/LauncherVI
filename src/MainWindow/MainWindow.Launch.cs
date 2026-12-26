@@ -1035,6 +1035,7 @@ public sealed partial class MainWindow
         _launchCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, job.Token);
         CancellationToken token = _launchCancellation.Token;
         _launchInFlight = true;
+        RefreshContinueSaveCard();
         _launchJob = job;
         _launchFailureReported = false;
         string failureStage = "launch-preflight";
@@ -3440,6 +3441,7 @@ public sealed partial class MainWindow
     {
         if (LaunchLabel is null || RepositoryPickerPanel is null)
             return;
+        RefreshContinueSaveCard();
         // 启动流程进行中时按钮文案由加载态接管（「启动游戏中」），
         // 这里再刷一次会把「编译着色器」之类的中间态写回去，看起来像流程断了。
         if (_launchInFlight)
