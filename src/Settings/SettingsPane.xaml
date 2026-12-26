@@ -71,7 +71,7 @@
         </DataTemplate>
         <!-- One static desktop for all five samples. Only the miniature window changes material. -->
         <DataTemplate x:Key="MaterialDesktop">
-            <Viewbox Stretch="Fill" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+            <Viewbox Stretch="Uniform" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
                 <Canvas Width="160" Height="90">
                     <Canvas.Background>
                         <LinearGradientBrush StartPoint="0.2,0" EndPoint="0.6,1">
@@ -1097,7 +1097,7 @@
                                     <ComboBoxItem/><ComboBoxItem/><ComboBoxItem/>
                                 </local:LauncherComboBox>
                                 <TextBlock x:Name="WallpaperDescription" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
-                                <Grid x:Name="LauncherWallpaperTiles" ColumnSpacing="8" RowSpacing="8"/>
+                                <Grid x:Name="LauncherWallpaperTiles" MaxWidth="688" ColumnSpacing="8" RowSpacing="8"/>
                                 <Expander x:Name="ActiveWallpaperRow" Visibility="Collapsed" HorizontalAlignment="Stretch"
                                           HorizontalContentAlignment="Stretch" AutomationProperties.AutomationId="WallpaperAdjustments">
                                     <Expander.Header>

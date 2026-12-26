@@ -76,7 +76,8 @@ public sealed partial class SettingsPane
 
     private LauncherWallpaperTile CreateLauncherWallpaperTile(AppearanceMaterial material)
     {
-        var preview = new Grid { Height = 78 };
+        // The 160 × 90 desktop sets the height from the available width.
+        var preview = new Grid();
         var desktop = (Viewbox)((DataTemplate)Resources["MaterialDesktop"]).LoadContent();
         var sample = (Border)((DataTemplate)Resources["MaterialWindow"]).LoadContent();
         var check = new Border
@@ -123,7 +124,8 @@ public sealed partial class SettingsPane
     // Illustrative swatches only. Never create extra system backdrops or live acrylic brushes.
     private void UpdateLauncherMaterialSample(LauncherWallpaperTile tile)
     {
-        tile.Desktop.Visibility = _highContrast ? Visibility.Collapsed : Visibility.Visible;
+        // Preserve the same aspect ratio in high contrast without drawing the scene.
+        tile.Desktop.Opacity = _highContrast ? 0 : 1;
         tile.Preview.Background = (Brush)Resources["CardBrush"];
         if (_highContrast)
         {
