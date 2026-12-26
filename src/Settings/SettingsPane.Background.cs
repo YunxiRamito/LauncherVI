@@ -105,7 +105,17 @@ public sealed partial class SettingsPane
             // Keep one instance of the settings controls. The dialog owns scrolling and keyboard navigation.
             AppearanceDialogParts.Children.Remove(panel);
             host.Child = panel;
-            if (background) ShowBackgroundSource(ActiveBackgroundSource);
+            if (background)
+            {
+                ShowBackgroundSource(ActiveBackgroundSource);
+                // SelectorBar keeps an internal selection when the panel is detached.
+                // Reconcile it after layout without restarting the gallery scan.
+                dialog.Opened += (_, _) =>
+                {
+                    panel.UpdateLayout();
+                    SyncBackgroundSourceSelection(_backgroundSource, reattached: true);
+                };
+            }
             else UpdateThemePackControls();
             if (await LauncherDialog.TryShowSerializedAsync(dialog, "settings") is not null)
                 next = _afterAppearanceDialog;
@@ -175,14 +185,12 @@ public sealed partial class SettingsPane
         if (source != _backgroundSource) ShowBackgroundSource(source);
     }
 
-    // Browsing a source never changes the active wallpaper or removes an import.
-    private void ShowBackgroundSource(BackgroundSource source)
+    private void SyncBackgroundSourceSelection(BackgroundSource source, bool reattached = false)
     {
-        _backgroundSource = source;
-        ActiveWallpaperRow.IsExpanded = source == BackgroundSource.Custom;
         _syncingSources = true;
         try
         {
+            if (reattached) BackgroundSources.SelectedItem = null;
             BackgroundSources.SelectedItem = source switch
             {
                 BackgroundSource.Engine => EngineSource,
@@ -192,6 +200,14 @@ public sealed partial class SettingsPane
             CompactBackgroundSources.SelectedIndex = (int)source;
         }
         finally { _syncingSources = false; }
+    }
+
+    // Browsing a source never changes the active wallpaper or removes an import.
+    private void ShowBackgroundSource(BackgroundSource source)
+    {
+        _backgroundSource = source;
+        ActiveWallpaperRow.IsExpanded = source == BackgroundSource.Custom;
+        SyncBackgroundSourceSelection(source);
         SetWallpaperStatus(string.Empty);
         RefreshWallpaperGalleryVisibility();
         if (!_reduceMotion)
