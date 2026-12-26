@@ -37,7 +37,7 @@ public sealed partial class SettingsPane
             SetWallpaperStatus(_text(_weDetected ? "wallpaperWeEmpty" : "wallpaperWeNotFound"));
             return;
         }
-        SetWallpaperStatus(string.Format(CultureInfo.CurrentCulture, _text("wallpaperWeFoundFormat"), _weLibrary.Count));
+        SetWallpaperStatus(string.Empty);
         RenderWallpaperGallery();
     }
 
@@ -49,6 +49,7 @@ public sealed partial class SettingsPane
         _wePageLoad = null;
         _wePageButtons.Clear();
         WallpaperGalleryPanel.Children.Clear();
+        WallpaperPager.Child = null;
     }
 
     private void LeaveWallpaperGallery()
@@ -64,25 +65,11 @@ public sealed partial class SettingsPane
         _weThumbOrder.Clear();
     }
 
-    private IEnumerable<Control> WallpaperGalleryFocusStops()
-    {
-        if (!IsWallpaperGalleryOpen || WallpaperWeToolbar.Visibility != Visibility.Visible)
-            yield break;
-        yield return WallpaperSearchBox;
-        yield return WallpaperFilterAllButton;
-        yield return WallpaperFilterSceneButton;
-        yield return WallpaperFilterVideoButton;
-        yield return WallpaperFilterWebButton;
-        yield return WallpaperFilterImageButton;
-        foreach (Button button in _wePageButtons)
-            if (button.IsEnabled)
-                yield return button;
-    }
-
     private int WallpaperGalleryColumns() => WallpaperGalleryScroller.ActualWidth switch
     {
-        >= 576 => 3,
-        >= 360 => 2,
+        >= 740 => 4,
+        >= 540 => 3,
+        >= 316 => 2,
         _ => 1,
     };
 
@@ -105,13 +92,17 @@ public sealed partial class SettingsPane
         row.Children.Add(status);
         AddButton("wallpaperPreviousPage", _wePage - 1, 0);
         AddButton("wallpaperNextPage", _wePage + 1, 2);
-        WallpaperGalleryPanel.Children.Add(row);
+        WallpaperPager.Child = row;
 
         void AddButton(string key, int page, int column)
         {
             var button = new Button
             {
-                Content = _text(key),
+                Content = new FontIcon
+                {
+                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                    Glyph = column == 0 ? "\uE76B" : "\uE76C", FontSize = 12,
+                },
                 FontSize = 12,
                 MinHeight = 32,
                 Padding = new Thickness(10, 4, 10, 4),
@@ -119,6 +110,7 @@ public sealed partial class SettingsPane
                 IsEnabled = page >= 0 && page < pages,
             };
             AutomationProperties.SetName(button, _text(key));
+            ToolTipService.SetToolTip(button, _text(key));
             AutomationProperties.SetAutomationId(button, key);
             button.Click += (_, _) =>
             {

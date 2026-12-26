@@ -11,10 +11,12 @@ namespace LauncherVI;
 public sealed partial class SettingsPane
 {
     private enum BackgroundSource { Launcher, Engine, Custom }
-    private bool _backgroundPageOpen;
+    private LauncherDialogTheme _appearanceDialogTheme;
+    private ContentDialog? _appearanceDialog;
+    private Action? _afterAppearanceDialog;
+    private bool BackgroundDialogOpen => _appearanceDialog is not null && WallpaperContent.Parent != AppearanceDialogParts;
     private bool _syncingSources;
     private BackgroundSource _backgroundSource;
-    private double _personalizationOffset;
     private string? _previewKey;
     private int _previewVersion;
 
@@ -37,21 +39,70 @@ public sealed partial class SettingsPane
         AutomationProperties.SetName(CompactBackgroundSources, _text("backgroundSourceLabel"));
     }
 
-    private void BackgroundEntry_Click(object sender, RoutedEventArgs args)
+    private async void BackgroundEntry_Click(object sender, RoutedEventArgs args) =>
+        await ShowAppearanceDialogAsync(BackgroundEntry, WallpaperContent, WallpaperHeading.Text);
+
+    private async void ThemePacksEntry_Click(object sender, RoutedEventArgs args) =>
+        await ShowAppearanceDialogAsync(ThemePacksEntry, ThemePacksContent, ThemePacksHeading.Text);
+
+    private async Task ShowAppearanceDialogAsync(Button entry, StackPanel panel, string title)
     {
-        if (_backgroundPageOpen || _isClosing || !_isOpen) return;
-        EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
-        _personalizationOffset = PersonalizationScrollViewer.VerticalOffset;
-        _backgroundPageOpen = true;
-        PersonalizationScrollViewer.Visibility = Visibility.Collapsed;
-        BackgroundScrollViewer.Visibility = Visibility.Visible;
-        CategoryHeading.Text = _text("backgroundPageTitle");
-        ShowBackgroundSource(ActiveBackgroundSource);
-        DispatcherQueue.TryEnqueue(() =>
+        if (_appearanceDialog is not null || _isClosing || !_isOpen || XamlRoot is not { } root) return;
+        bool background = panel == WallpaperContent;
+        var host = new Border();
+        var dialog = LauncherDialog.Create(root, _appearanceDialogTheme, title, host,
+            closeButtonText: _text("close"), defaultButton: ContentDialogButton.None, useNativeTitle: true);
+        // Keep the gallery wide even when the selection, filters or final page contain very little text.
+        double maxWidth = background ? 880 : 760;
+        dialog.Resources["ContentDialogMaxWidth"] = maxWidth;
+        void SizeForm(XamlRoot sender, XamlRootChangedEventArgs? _)
         {
-            if (!_backgroundPageOpen || _isClosing) return;
-            FocusBackgroundSource();
-        });
+            double width = Math.Clamp(sender.Size.Width - 116, 180, maxWidth - 68);
+            if (host.Width != width) host.Width = width;
+        }
+        SizeForm(root, null);
+        root.Changed += SizeForm;
+        AutomationProperties.SetAutomationId(dialog, background ? "BackgroundDialog" : "ThemePacksDialog");
+        _appearanceDialog = dialog;
+        Action? next = null;
+        try
+        {
+            // Keep one instance of the settings controls. The dialog owns scrolling and keyboard navigation.
+            AppearanceDialogParts.Children.Remove(panel);
+            host.Child = panel;
+            if (background) ShowBackgroundSource(ActiveBackgroundSource);
+            else UpdateThemePackControls();
+            if (await LauncherDialog.TryShowSerializedAsync(dialog, "settings") is not null)
+                next = _afterAppearanceDialog;
+        }
+        finally
+        {
+            root.Changed -= SizeForm;
+            _appearanceDialog = null;
+            _afterAppearanceDialog = null;
+            if (background)
+            {
+                _previewKey = null;
+                ++_previewVersion;
+                CurrentWallpaperPreview.Source = null;
+                CurrentWallpaperPreview.Visibility = Visibility.Collapsed;
+                LeaveWallpaperGallery();
+            }
+            host.Child = null;
+            AppearanceDialogParts.Children.Add(panel);
+        }
+        if (!_isOpen || _isClosing || PersonalizationScrollViewer.Visibility != Visibility.Visible) return;
+        if (next is not null) next();
+        else entry.Focus(FocusState.Programmatic);
+    }
+
+    // Release the shared dialog gate before a full-window preview or navigation.
+    private void AfterAppearanceDialog(Action action)
+    {
+        if (_appearanceDialog is null) { action(); return; }
+        if (_afterAppearanceDialog is not null) return;
+        _afterAppearanceDialog = action;
+        _appearanceDialog.Hide();
     }
 
     private void FocusBackgroundSource()
@@ -62,45 +113,25 @@ public sealed partial class SettingsPane
             CompactBackgroundSources.Focus(FocusState.Keyboard);
     }
 
-    private bool CloseBackgroundPage(bool restoreFocus)
-    {
-        if (!_backgroundPageOpen) return false;
-        _backgroundPageOpen = false;
-        _previewKey = null;
-        ++_previewVersion;
-        CurrentWallpaperPreview.Source = null;
-        CurrentWallpaperPreview.Visibility = Visibility.Collapsed;
-        LeaveWallpaperGallery();
-        BackgroundScrollViewer.Visibility = Visibility.Collapsed;
-        PersonalizationScrollViewer.Visibility = Visibility.Visible;
-        if (_selectedIndex == Array.IndexOf(_categories, PersonalizationButton))
-            CategoryHeading.Text = _text("personalization");
-        if (restoreFocus)
-        {
-            AnimateAppearanceCards();
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (_isClosing || !_isOpen || _backgroundPageOpen || PersonalizationScrollViewer.Visibility != Visibility.Visible) return;
-                PersonalizationScrollViewer.ChangeView(null, _personalizationOffset, null, true);
-                BackgroundEntry.Focus(FocusState.Keyboard);
-            });
-        }
-        return true;
-    }
-
     private void WallpaperContent_SizeChanged(object sender, SizeChangedEventArgs args)
     {
         bool compact = args.NewSize.Width < 430;
+        bool stackPager = args.NewSize.Width < 630;
+        Grid.SetColumnSpan(WallpaperFilters, stackPager ? 2 : 1);
+        Grid.SetRow(WallpaperPager, stackPager ? 1 : 0);
+        Grid.SetColumn(WallpaperPager, stackPager ? 0 : 1);
+        Grid.SetColumnSpan(WallpaperPager, stackPager ? 2 : 1);
+        WallpaperPager.Margin = new Thickness(0, stackPager ? 6 : 0, 0, 0);
         var focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
         bool moveFocus = compact ? IsWithin(focused, BackgroundSources) : ReferenceEquals(focused, CompactBackgroundSources);
         BackgroundSources.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         CompactBackgroundSources.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
-        if (moveFocus && _backgroundPageOpen) FocusBackgroundSource();
+        if (moveFocus && BackgroundDialogOpen) FocusBackgroundSource();
     }
 
     private void BackgroundSources_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
-        if (!_backgroundPageOpen || _syncingSources || sender.SelectedItem is null) return;
+        if (!BackgroundDialogOpen || _syncingSources || sender.SelectedItem is null) return;
         var source = sender.SelectedItem == EngineSource ? BackgroundSource.Engine
             : sender.SelectedItem == CustomSource ? BackgroundSource.Custom : BackgroundSource.Launcher;
         if (source != _backgroundSource) ShowBackgroundSource(source);
@@ -108,7 +139,7 @@ public sealed partial class SettingsPane
 
     private void CompactBackgroundSources_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (!_backgroundPageOpen || _syncingSources || CompactBackgroundSources.SelectedIndex < 0) return;
+        if (!BackgroundDialogOpen || _syncingSources || CompactBackgroundSources.SelectedIndex < 0) return;
         var source = (BackgroundSource)CompactBackgroundSources.SelectedIndex;
         if (source != _backgroundSource) ShowBackgroundSource(source);
     }
@@ -117,6 +148,7 @@ public sealed partial class SettingsPane
     private void ShowBackgroundSource(BackgroundSource source)
     {
         _backgroundSource = source;
+        ActiveWallpaperRow.IsExpanded = source == BackgroundSource.Custom;
         _syncingSources = true;
         try
         {
@@ -131,7 +163,6 @@ public sealed partial class SettingsPane
         finally { _syncingSources = false; }
         SetWallpaperStatus(string.Empty);
         RefreshWallpaperGalleryVisibility();
-        BackgroundScrollViewer.ChangeView(null, 0, null, true);
         if (!_reduceMotion)
         {
             var translation = new TranslateTransform { Y = 5 };
@@ -140,7 +171,7 @@ public sealed partial class SettingsPane
         }
     }
 
-    private void UpdateBackgroundPage()
+    private void UpdateBackgroundSection()
     {
         string material = _text(_appearance.EffectiveMaterial switch
         {
@@ -162,9 +193,8 @@ public sealed partial class SettingsPane
         }), label);
         BackgroundSummary.Text = summary;
         AutomationProperties.SetName(BackgroundEntry, $"{_text("wallpaperHeading")} · {summary}");
-        if (!_backgroundPageOpen) return;
-        CategoryHeading.Text = _text("backgroundPageTitle");
-        string? key = _appearance.HasWallpaper ? $"{_appearance.WallpaperMode}|{_appearance.WallpaperSource}" : null;
+        if (!BackgroundDialogOpen) return;
+        string? key = _appearance.HasWallpaper && active == BackgroundSource.Custom && active == _backgroundSource ? $"{_appearance.WallpaperMode}|{_appearance.WallpaperSource}" : null;
         if (_previewKey != key)
         {
             _previewKey = key;
@@ -173,16 +203,12 @@ public sealed partial class SettingsPane
             CurrentWallpaperPreview.Visibility = Visibility.Collapsed;
             if (key is not null) _ = LoadCurrentWallpaperPreviewAsync(_appearance, version);
         }
-        CurrentBackgroundText.Text = $"{_text("backgroundCurrentLabel")} · {summary}";
-        WallpaperDescription.Text = _text(_backgroundSource switch
-        {
-            BackgroundSource.Engine => "backgroundEngineDescription",
-            BackgroundSource.Custom => "backgroundCustomDescription",
-            _ => "backgroundLauncherDescription"
-        });
-        LauncherWallpaperPanel.Visibility = _backgroundSource == BackgroundSource.Launcher ? Visibility.Visible : Visibility.Collapsed;
+        bool launcher = _backgroundSource == BackgroundSource.Launcher;
+        WallpaperDescription.Visibility = _backgroundSource == BackgroundSource.Custom ? Visibility.Visible : Visibility.Collapsed;
+        WallpaperDescription.Text = _text("backgroundCustomDescription");
+        LauncherWallpaperTiles.Visibility = launcher ? Visibility.Visible : Visibility.Collapsed;
         WallpaperImportButton.Visibility = _backgroundSource == BackgroundSource.Custom ? Visibility.Visible : Visibility.Collapsed;
-        WallpaperScanButton.Visibility = IsWallpaperGalleryOpen ? Visibility.Visible : Visibility.Collapsed;
+        WallpaperSearchRow.Visibility = IsWallpaperGalleryOpen ? Visibility.Visible : Visibility.Collapsed;
         if (_backgroundSource == BackgroundSource.Launcher) UpdateLauncherWallpaperTiles();
     }
 
@@ -198,7 +224,7 @@ public sealed partial class SettingsPane
             using var stream = file.AsRandomAccessStream();
             var image = new BitmapImage { DecodePixelWidth = 640, AutoPlay = false };
             await image.SetSourceAsync(stream);
-            if (version != _previewVersion || !_backgroundPageOpen) return;
+            if (version != _previewVersion || !BackgroundDialogOpen) return;
             CurrentWallpaperPreview.Source = image;
             CurrentWallpaperPreview.Visibility = Visibility.Visible;
         }
@@ -218,26 +244,7 @@ public sealed partial class SettingsPane
         UpdateWallpaperControls();
     }
 
-    private Control[] AppearancePageFocusStops()
-    {
-        bool Visible(Control control)
-        {
-            if (!control.IsEnabled) return false;
-            for (DependencyObject? node = control; node != null; node = VisualTreeHelper.GetParent(node))
-            {
-                if (node is UIElement { Visibility: Visibility.Collapsed }) return false;
-                if (node == PersonalizationContent || node == WallpaperContent) break;
-            }
-            return true;
-        }
-        if (!_backgroundPageOpen)
-            return _appearanceFields.Where(field => IsWithin(field, PersonalizationContent) && Visible(field)).ToArray();
-        var fields = new List<Control> { BackgroundSources, CompactBackgroundSources };
-        if (_backgroundSource == BackgroundSource.Launcher) fields.AddRange(LauncherWallpaperFocusStops());
-        fields.AddRange([WallpaperClearButton, WallpaperImportButton, WallpaperScanButton]);
-        if (WallpaperAdjustPanel.Visibility == Visibility.Visible)
-            fields.AddRange([WallpaperDimSlider, WallpaperAccentComboBox, WallpaperFitComboBox, WallpaperFpsComboBox]);
-        fields.AddRange(WallpaperGalleryFocusStops());
-        return fields.Where(Visible).ToArray();
-    }
+    private Control[] AppearancePageFocusStops() => _appearanceFields
+        .Where(field => field.IsEnabled && field.Visibility == Visibility.Visible && IsWithin(field, PersonalizationContent))
+        .ToArray();
 }

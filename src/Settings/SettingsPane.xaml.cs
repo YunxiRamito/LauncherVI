@@ -309,14 +309,14 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(ThemePackRemoveButton);
         _focusFrost.Attach(ThemePackOpenWorkshopButton);
         // 个性化页的控件与卡片顺序必须和 SettingsPane.xaml 一致：
-        // 外观模式 → 窗口风格 → 动态效果 → 背景 → UI 音效 → 主题包。
+        // 外观模式 → 窗口风格 → 动态效果 → UI 音效 → 背景 → 主题包。
         // Up/Down 与 Tab 都直接读这两个数组，任何一处顺序变化都要同步另一处。
-        _appearanceFields = [ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, BackgroundEntry, ThemeKeySoundComboBox, BackgroundSources, CompactBackgroundSources,
+        _appearanceFields = [ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, ThemeKeySoundComboBox, BackgroundEntry, ThemePacksEntry, BackgroundSources, CompactBackgroundSources,
             WallpaperImportButton, WallpaperScanButton, WallpaperClearButton, WallpaperDimSlider, WallpaperAccentComboBox, WallpaperFitComboBox, WallpaperFpsComboBox,
             ActiveThemePackComboBox, ThemeIntroToggle, ThemeLoadingToggle,
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, ThemePackInstallButton, ThemePackRemoveButton,
             ThemePackOpenWorkshopButton, ThemeStatusBarScaleSlider];
-        _appearanceCards = [ThemeCard, WindowStyleCard, MotionEffectsCard, BackgroundEntryCard, ThemeSoundCard, ThemePacksCard];
+        _appearanceCards = [ThemeCard, WindowStyleCard, MotionEffectsCard, ThemeSoundCard, BackgroundEntryCard, ThemePacksCard];
         InitializeSettingsRailCheckBoxes();
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
         // 语言 → 快捷栏 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 内存清理 → 一键启动。
@@ -583,6 +583,7 @@ public sealed partial class SettingsPane : UserControl
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentSoftBrush"], (Brush)Resources["OnAccentSoftBrush"]);
         var dialogTheme = LauncherDialogTheme.FromPalette(palette, settings.WindowStyle == AppearanceWindowStyle.Windows11);
+        _appearanceDialogTheme = dialogTheme;
         GameDirectoryControl.StorageTheme = () => dialogTheme;
         ModsControl.DialogTheme = dialogTheme;
         WorkshopControl.DialogTheme = dialogTheme;
@@ -906,7 +907,6 @@ public sealed partial class SettingsPane : UserControl
         PageTranslation.X = 0;
         var wasVisible = _isOpen;
         _animationGeneration++; _returnFocus = returnFocus; _reduceMotion = reduceMotion; _text = text;
-        CloseBackgroundPage(restoreFocus: false);
         _isClosing = false;
         _isOpen = true;
 // 不指定分类时停在二级列表，不要直接钻进某一页：点「设置」应该先看到分类，
@@ -1027,7 +1027,7 @@ public sealed partial class SettingsPane : UserControl
         }
         AutomationProperties.SetName(BackButton, _text(_selectedIndex < 0 ? "close" : "back"));
         if (_selectedIndex >= 0)
-            CategoryHeading.Text = _backgroundPageOpen ? _text("backgroundPageTitle") : _text((string)_categories[_selectedIndex].Tag);
+            CategoryHeading.Text = _text((string)_categories[_selectedIndex].Tag);
         UsernameLabel.Text = _text("accountUsername"); UidLabel.Text = _text("accountUid"); RankLabel.Text = _text("accountRank");
         AccountDanmakuStyleLabel.Text = _text("accountDanmakuStyle");
         OpenAuthorizationText.Text = _text("accountOpenPage");
@@ -1088,7 +1088,6 @@ public sealed partial class SettingsPane : UserControl
         WindowStyleLabel.Text = _text("appearanceWindowStyle");
         MotionEffectsLabel.Text = _text("appearanceMotionEffects");
         MotionEffectsDescription.Text = _text("appearanceMotionEffectsDescription");
-        MaterialLabel.Text = _text("appearanceMaterial");
         ScaleLabel.Text = _text("appearanceScale");
         WindowRatioLabel.Text = _text("appearanceWindowRatio");
         WindowRatioFreeItem.Content = WidgetText("appearanceWindowRatioFree", "自由");
@@ -1386,7 +1385,6 @@ public sealed partial class SettingsPane : UserControl
         var control = new CornerRadius(rounded ? 6 : 0);
         foreach (var button in _categories)
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, rounded);
-        LauncherCornerStyle.Apply(WallpaperCard, Border.CornerRadiusProperty, surfaceDesign, rounded);
         foreach (var field in _appearanceFields)
             LauncherCornerStyle.Apply(field, Control.CornerRadiusProperty, controlDesign, rounded);
         foreach (var field in _generalAppearanceFields)
@@ -1562,7 +1560,7 @@ public sealed partial class SettingsPane : UserControl
             // 通用页的两张外观卡片（左侧快捷栏、窗口比例）沿用同样的内边距与窄屏堆叠规则。
             foreach (var card in _appearanceCards.Concat(_generalAppearanceCards))
             {
-                if (ReferenceEquals(card, BackgroundEntryCard)) continue;
+                if (card == BackgroundEntryCard || card == ThemePacksCard) continue;
                 card.Padding = shortPane ? new Thickness(16, 9, 16, 9) : new Thickness(16, 13, 16, 13);
                 card.MinHeight = shortPane ? 56 : 64;
                 if (card.Child is not Grid row)
@@ -1613,7 +1611,6 @@ public sealed partial class SettingsPane : UserControl
         if (!_isOpen || _isClosing || index < 0 || index >= _categories.Length)
             return;
 
-        CloseBackgroundPage(restoreFocus: false);
         if (_selectedIndex == index)
         {
             if (focusDetail && FirstCategoryFocusStop(index) is { } currentFirst)
@@ -1708,7 +1705,7 @@ public sealed partial class SettingsPane : UserControl
         }
 
         BackNavigationRequested?.Invoke(this, EventArgs.Empty);
-        if (!CloseBackgroundPage(restoreFocus: true)) ReturnToNavigationWithoutSound();
+        ReturnToNavigationWithoutSound();
     }
 
     internal void HandleEscapeFromOutside()
@@ -1721,14 +1718,13 @@ public sealed partial class SettingsPane : UserControl
     private void NavigateBackOrDismiss()
     {
         BackNavigationRequested?.Invoke(this, EventArgs.Empty);
-        if (CloseBackgroundPage(restoreFocus: true)) return;
         if (_selectedIndex >= 0)
             ReturnToNavigationWithoutSound();
         else
             RequestDismiss();
     }
 
-    internal bool HasOpenTransientPopup => _themeRemovalMenu is not null ||
+    internal bool HasOpenTransientPopup => _appearanceDialog is not null || _themeRemovalMenu is not null ||
         _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
         .Append(PortIntervalComboBox)
         .Append(AccountColorComboBox).Append(AccountTitleModeComboBox).Append(ConnectionSettingsControl.OpenComboBox)
@@ -1758,7 +1754,7 @@ public sealed partial class SettingsPane : UserControl
         if (_selectedIndex >= 0)
         {
             BackNavigationRequested?.Invoke(this, EventArgs.Empty);
-            if (!CloseBackgroundPage(restoreFocus: true)) ShowCategoryList();
+            ShowCategoryList();
             return;
         }
 
@@ -1996,8 +1992,7 @@ public sealed partial class SettingsPane : UserControl
         AccountScrollViewer.Visibility = account ? Visibility.Visible : Visibility.Collapsed;
         NotificationsScrollViewer.Visibility = Is(NotificationsButton) ? Visibility.Visible : Visibility.Collapsed;
         GeneralSettingsScrollViewer.Visibility = general ? Visibility.Visible : Visibility.Collapsed;
-        if (!personalization) CloseBackgroundPage(restoreFocus: false);
-        PersonalizationScrollViewer.Visibility = personalization && !_backgroundPageOpen ? Visibility.Visible : Visibility.Collapsed;
+        PersonalizationScrollViewer.Visibility = personalization ? Visibility.Visible : Visibility.Collapsed;
         WidgetsScrollViewer.Visibility = widgets ? Visibility.Visible : Visibility.Collapsed;
         AboutScrollViewer.Visibility = about ? Visibility.Visible : Visibility.Collapsed;
         if (about)
@@ -2414,9 +2409,6 @@ public sealed partial class SettingsPane : UserControl
             NavigateBackOrDismiss();
             return;
         }
-        if (_backgroundPageOpen && key != VirtualKey.Tab &&
-            (ReferenceEquals(focused, WallpaperSearchBox) || IsWithin(focused as DependencyObject, BackgroundSources)))
-            return;
         if (ReferenceEquals(focused, NavSearchBox))
         {
             if (key == VirtualKey.Tab)
@@ -2672,7 +2664,7 @@ public sealed partial class SettingsPane : UserControl
     private Control? FindAppearanceField(object? focused)
     {
         for (var element = focused as DependencyObject; element is not null && !ReferenceEquals(element, this); element = VisualTreeHelper.GetParent(element))
-            if (element is Control control && (_appearanceFields.Contains(control) || (_backgroundPageOpen && AppearancePageFocusStops().Contains(control)) || IsAccountPreferenceField(control)))
+            if (element is Control control && (_appearanceFields.Contains(control) || IsAccountPreferenceField(control)))
                 return control;
         return null;
     }
@@ -2727,7 +2719,6 @@ public sealed partial class SettingsPane : UserControl
 
     private void FocusControl(Control control)
     {
-        if (ReferenceEquals(control, BackgroundSources)) { FocusBackgroundSource(); return; }
         if (control.Focus(FocusState.Keyboard))
             control.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = !_reduceMotion });
     }
@@ -2785,7 +2776,6 @@ public sealed partial class SettingsPane : UserControl
         if (!ReferenceEquals(args.OriginalSource, Backdrop))
             return;
         BackNavigationRequested?.Invoke(this, EventArgs.Empty);
-        if (CloseBackgroundPage(restoreFocus: true)) return;
         if (_selectedIndex >= 0)
             ReturnToNavigationWithoutSound();
         else
@@ -2856,7 +2846,7 @@ public sealed partial class SettingsPane : UserControl
         _pageTransitionGeneration++;
         ResetDetailComposition();
         _isClosing = true;
-        if (_backgroundPageOpen) LeaveWallpaperGallery();
+        _appearanceDialog?.Hide();
         Closing?.Invoke(this, EventArgs.Empty);
         // 先取消自检，等抽屉滑出后再折叠子页，避免动画中途露出空白底板。
         AiIntegrationControl.Deactivate();

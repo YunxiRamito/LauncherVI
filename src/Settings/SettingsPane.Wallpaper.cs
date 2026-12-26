@@ -26,7 +26,7 @@ public sealed partial class SettingsPane
     private int _wePage;
     private int _weScanVersion;
     private int _weColumns;
-    private bool IsWallpaperGalleryOpen => _backgroundPageOpen && _backgroundSource == BackgroundSource.Engine;
+    private bool IsWallpaperGalleryOpen => BackgroundDialogOpen && _backgroundSource == BackgroundSource.Engine;
     private bool _wallpaperControlsReady;
     private bool _weScanning;
     private bool _weScannedOnce;
@@ -45,7 +45,7 @@ public sealed partial class SettingsPane
         WallpaperHeading.Text = _text("wallpaperHeading");
         ApplyBackgroundLabels();
         WallpaperImportButton.Content = _text("wallpaperImport");
-        WallpaperScanButton.Content = _text(_weScannedOnce ? "wallpaperRescan" : "wallpaperScanWe");
+        UpdateScanButtonLabel();
         WallpaperClearButton.Content = _text("wallpaperClear");
         WallpaperDimLabel.Text = _text("wallpaperDimLabel");
         WallpaperFitLabel.Text = _text("wallpaperFitLabel");
@@ -70,21 +70,27 @@ public sealed partial class SettingsPane
             RenderWallpaperGallery();
     }
 
+    private void UpdateScanButtonLabel()
+    {
+        string label = _text(_weScannedOnce ? "wallpaperRescan" : "wallpaperScanWe");
+        AutomationProperties.SetName(WallpaperScanButton, label);
+        ToolTipService.SetToolTip(WallpaperScanButton, label);
+    }
+
     private void UpdateWallpaperControls()
     {
         if (WallpaperHeading is null)
             return;
 
-        UpdateBackgroundPage();
+        UpdateBackgroundSection();
         _wallpaperControlsReady = false;
         try
         {
-            bool hasWp = _backgroundPageOpen && _appearance.HasWallpaper &&
+            bool hasWp = BackgroundDialogOpen && _appearance.HasWallpaper &&
                 ((_backgroundSource == BackgroundSource.Custom && _appearance.WallpaperMode == "custom") ||
                  (_backgroundSource == BackgroundSource.Engine && _appearance.WallpaperMode == "we"));
             WallpaperClearButton.IsEnabled = hasWp;
-            WallpaperClearButton.Visibility = hasWp ? Visibility.Visible : Visibility.Collapsed;
-            WallpaperAdjustPanel.Visibility = hasWp ? Visibility.Visible : Visibility.Collapsed;
+            ActiveWallpaperRow.Visibility = WallpaperClearButton.Visibility = hasWp ? Visibility.Visible : Visibility.Collapsed;
             bool custom = hasWp && _appearance.CanCustomizeBackgroundAccent;
             WallpaperAccentRow.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
             WallpaperAccentComboBox.IsEnabled = custom;
@@ -201,7 +207,7 @@ public sealed partial class SettingsPane
                 _weThumbOrder.Clear();
             }
 
-            WallpaperScanButton.Content = _text("wallpaperRescan");
+            UpdateScanButtonLabel();
             ShowWallpaperLibrary();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -275,8 +281,7 @@ public sealed partial class SettingsPane
 
         int pages = (filtered.Count + WallpaperPageSize - 1) / WallpaperPageSize;
         _wePage = Math.Clamp(_wePage, 0, pages - 1);
-        if (pages > 1)
-            AddWallpaperPagination(pages, filtered.Count, rounded);
+        AddWallpaperPagination(pages, filtered.Count, rounded);
         int first = _wePage * WallpaperPageSize;
         int end = Math.Min(first + WallpaperPageSize, filtered.Count);
         int firstCard = _wePageButtons.Count;
@@ -310,7 +315,7 @@ public sealed partial class SettingsPane
                     return;
                 target.Focus(FocusState.Programmatic);
                 if (focusFirst)
-                    WallpaperGalleryPanel.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0, AnimationDesired = !_reduceMotion });
+                    WallpaperWeToolbar.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0, AnimationDesired = !_reduceMotion });
             });
     }
 
@@ -328,6 +333,12 @@ public sealed partial class SettingsPane
             Height = 88,
             CornerRadius = new CornerRadius(rounded ? 6 : 0),
             Background = surfaceBrush,
+        };
+
+        thumbContainer.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width > 0)
+                thumbContainer.Height = Math.Round(args.NewSize.Width * 9 / 16);
         };
 
         var placeholderIcon = new FontIcon
@@ -582,7 +593,7 @@ public sealed partial class SettingsPane
 
     private void WallpaperAccentComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (!_wallpaperControlsReady || !_appearanceReady || !_backgroundPageOpen || _backgroundSource != BackgroundSource.Custom ||
+        if (!_wallpaperControlsReady || !_appearanceReady || !BackgroundDialogOpen || _backgroundSource != BackgroundSource.Custom ||
             !_appearance.CanCustomizeBackgroundAccent ||
             WallpaperAccentComboBox.SelectedValue is not string id)
             return;

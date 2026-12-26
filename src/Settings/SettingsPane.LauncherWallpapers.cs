@@ -3,13 +3,14 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
+using Windows.UI;
 
 namespace LauncherVI;
 
 public sealed partial class SettingsPane
 {
     private sealed record LauncherWallpaperTile(AppearanceMaterial Material, Button Button, TextBlock Label,
-        Grid Preview, Border Sample, Border Check);
+        Grid Preview, Viewbox Desktop, Border Sample, Border Check);
 
     private readonly List<LauncherWallpaperTile> _launcherWallpaperTiles = [];
 
@@ -34,9 +35,12 @@ public sealed partial class SettingsPane
         {
             bool selected = !_appearance.HasWallpaper && _appearance.EffectiveMaterial == tile.Material;
             tile.Button.IsEnabled = !speed || tile.Material == AppearanceMaterial.Solid;
-            tile.Button.Background = (Brush)Resources[selected ? "AccentSoftBrush" : "SurfaceBrush"];
+            tile.Button.Background = (Brush)Resources["TransparentBrush"];
+            tile.Button.BorderBrush = (Brush)Resources[selected ? "AccentBrush" : "LineBrush"];
+            tile.Button.BorderThickness = new Thickness(selected ? 2 : 1);
+            tile.Button.Padding = new Thickness(selected ? 4 : 5);
             tile.Label.Foreground = (Brush)Resources[!tile.Button.IsEnabled ? "MutedBrush" :
-                selected ? "OnAccentSoftBrush" : "TextBrush"];
+                "TextBrush"];
             tile.Preview.Opacity = tile.Button.IsEnabled || _highContrast ? 1 : 0.45;
             tile.Label.Text = _text("appearance" + tile.Material);
             tile.Check.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
@@ -51,12 +55,9 @@ public sealed partial class SettingsPane
         }
     }
 
-    private IEnumerable<Control> LauncherWallpaperFocusStops() =>
-        _launcherWallpaperTiles.Where(tile => tile.Button.IsEnabled).Select(tile => tile.Button);
-
     private void ArrangeLauncherWallpaperTiles(double width)
     {
-        int columns = width >= 476 ? 3 : 2;
+        int columns = width >= 570 ? 5 : width >= 360 ? 3 : 2;
         if (LauncherWallpaperTiles.ColumnDefinitions.Count == columns)
             return;
         LauncherWallpaperTiles.ColumnDefinitions.Clear();
@@ -74,13 +75,9 @@ public sealed partial class SettingsPane
 
     private LauncherWallpaperTile CreateLauncherWallpaperTile(AppearanceMaterial material)
     {
-        var preview = new Grid { Height = 68 };
-        var sample = new Border
-        {
-            Margin = new Thickness(14, 13, 14, 13),
-            BorderThickness = new Thickness(1),
-            BorderBrush = (Brush)Resources["LineBrush"],
-        };
+        var preview = new Grid { Height = 78 };
+        var desktop = (Viewbox)((DataTemplate)Resources["MaterialDesktop"]).LoadContent();
+        var sample = (Border)((DataTemplate)Resources["MaterialWindow"]).LoadContent();
         var check = new Border
         {
             HorizontalAlignment = HorizontalAlignment.Right,
@@ -95,6 +92,7 @@ public sealed partial class SettingsPane
                 Foreground = (Brush)ContentArea.Resources["DetailOnAccent"],
             },
         };
+        preview.Children.Add(desktop);
         preview.Children.Add(sample);
         preview.Children.Add(check);
         var label = new TextBlock { FontSize = 14, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 0, 2, 0) };
@@ -111,46 +109,49 @@ public sealed partial class SettingsPane
         AutomationProperties.SetAutomationId(button, "LauncherWallpaper_" + material);
         button.Click += (_, _) =>
         {
-            if (_backgroundPageOpen && _backgroundSource == BackgroundSource.Launcher && button.IsEnabled &&
+            if (BackgroundDialogOpen && _backgroundSource == BackgroundSource.Launcher && button.IsEnabled &&
                 (_appearance.HasWallpaper || _appearance.Material != material))
                 ApplyLauncherWallpaper(material);
         };
         _focusFrost.Attach(button);
         if (!_reduceMotion)
             LauncherButtonMotion.AttachFade(button);
-        return new LauncherWallpaperTile(material, button, label, preview, sample, check);
+        return new LauncherWallpaperTile(material, button, label, preview, desktop, sample, check);
     }
 
-    // Simulate the material over a shared palette swatch. No live acrylic or additional backdrop controllers.
+    // Illustrative swatches only. Never create extra system backdrops or live acrylic brushes.
     private void UpdateLauncherMaterialSample(LauncherWallpaperTile tile)
     {
-        var surface = (SolidColorBrush)Resources["SurfaceBrush"];
-        var accent = (SolidColorBrush)Resources["AccentBrush"];
-        if (_highContrast || tile.Material == AppearanceMaterial.Solid)
+        tile.Desktop.Visibility = _highContrast ? Visibility.Collapsed : Visibility.Visible;
+        tile.Preview.Background = (Brush)Resources["CardBrush"];
+        if (_highContrast)
         {
-            tile.Preview.Background = (Brush)Resources["CardBrush"];
-            tile.Sample.Background = surface;
+            tile.Sample.Background = (Brush)Resources["SurfaceBrush"];
+            tile.Sample.BorderBrush = (Brush)Resources["TextBrush"];
             return;
         }
 
-        if (tile.Preview.Background is not LinearGradientBrush gradient)
+        var surface = LauncherPalette.WithAlpha(((SolidColorBrush)Resources["SurfaceBrush"]).Color, 255);
+        var sky = Color.FromArgb(255, 116, 128, 208);
+        var sunset = Color.FromArgb(255, 190, 128, 178);
+        tile.Sample.BorderBrush = new SolidColorBrush(Color.FromArgb(112, 255, 255, 255));
+        tile.Sample.Background = tile.Material switch
         {
-            gradient = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-            foreach (double offset in new[] { 0d, 0.52, 1d })
-                gradient.GradientStops.Add(new GradientStop { Offset = offset });
-            tile.Preview.Background = gradient;
-            tile.Sample.Background = new SolidColorBrush();
-        }
-        gradient.GradientStops[0].Color = accent.Color;
-        gradient.GradientStops[1].Color = ((SolidColorBrush)Resources["AccentSoftBrush"]).Color;
-        gradient.GradientStops[2].Color = ((SolidColorBrush)Resources["MutedBrush"]).Color;
-        var tint = tile.Material switch
-        {
-            AppearanceMaterial.Mica => LauncherPalette.Mix(surface.Color, accent.Color, 0.08),
-            AppearanceMaterial.MicaAlt => LauncherPalette.Mix(surface.Color, accent.Color, 0.24),
-            AppearanceMaterial.AcrylicThin => LauncherPalette.WithAlpha(surface.Color, 86),
-            _ => LauncherPalette.WithAlpha(surface.Color, 178),
+            AppearanceMaterial.Mica => MicaSample(surface, sky, 0.24),
+            AppearanceMaterial.MicaAlt => MicaSample(surface, sunset, 0.44),
+            AppearanceMaterial.AcrylicThin => new SolidColorBrush(LauncherPalette.WithAlpha(surface, 78)),
+            AppearanceMaterial.AcrylicBase => new SolidColorBrush(LauncherPalette.WithAlpha(surface, 168)),
+            _ => new SolidColorBrush(surface),
         };
-        ((SolidColorBrush)tile.Sample.Background).Color = tint;
+
+        static LinearGradientBrush MicaSample(Color surface, Color tint, double amount) => new()
+        {
+            StartPoint = new Point(0, 0), EndPoint = new Point(0.85, 1),
+            GradientStops =
+            {
+                new GradientStop { Offset = 0, Color = LauncherPalette.Mix(surface, tint, amount) },
+                new GradientStop { Offset = 1, Color = LauncherPalette.Mix(surface, tint, amount * 0.35) },
+            },
+        };
     }
 }

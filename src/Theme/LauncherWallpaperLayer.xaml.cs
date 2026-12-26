@@ -104,15 +104,24 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
     private BitmapImage? _fallbackBitmap;
 
-    private void ApplyFallbackFit(string fit)
+    private void ClearFallback()
     {
-        if (_fallbackBitmap is null)
+        _fallbackBitmap = null;
+        FallbackHost.Background = null;
+        FallbackHost.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApplyFallbackFit()
+    {
+        if (_fallbackBitmap is null || _active is null)
             return;
-        Stretch stretch = (fit ?? "stretch").ToLowerInvariant() switch
+        // Workshop thumbnails can be square even when the live scene fills a wide screen.
+        // Stretch only the user's actual image, never a temporary preview.
+        Stretch stretch = _active.Fit switch
         {
-            "cover" => Stretch.UniformToFill,
             "contain" => Stretch.Uniform,
-            _ => Stretch.Fill,
+            "stretch" when _active.Kind == WallpaperMediaKind.Image => Stretch.Fill,
+            _ => Stretch.UniformToFill,
         };
         FallbackHost.Background = new ImageBrush
         {
@@ -135,7 +144,6 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         }
 
         SetDimColor(isDark, wallpaper.DimPercent);
-        ApplyFallbackFit(wallpaper.Fit);
         string signature = $"{wallpaper.Mode}|{wallpaper.Kind}|{wallpaper.MainPath}|{wallpaper.ProjectDir}";
         bool sameSource = string.Equals(_activeSignature, signature, StringComparison.OrdinalIgnoreCase);
 
@@ -144,6 +152,8 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             bool fpsChanged = _active.Fps != wallpaper.Fps;
             bool fitChanged = !string.Equals(_active.Fit, wallpaper.Fit, StringComparison.OrdinalIgnoreCase);
             _active = wallpaper;
+            if (fitChanged)
+                ApplyFallbackFit();
             Visibility = Visibility.Visible;
             if (fpsChanged && _core is not null && _webReady)
                 _ = ExecuteScriptSafeAsync($"window.__scene?.setFps?.({wallpaper.Fps});");
@@ -155,6 +165,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             return;
         }
 
+        ClearFallback();
         _active = wallpaper;
         _activeSignature = signature;
         _rendererUri = null;
@@ -191,9 +202,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         _activeSignature = string.Empty;
         _webReady = false;
         _webFailed = false;
-        _fallbackBitmap = null;
-        FallbackHost.Background = null;
-        FallbackHost.Visibility = Visibility.Collapsed;
+        ClearFallback();
         TeardownWebView();
         Visibility = Visibility.Collapsed;
     }
@@ -252,15 +261,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     private async Task ShowFallbackImageAsync(string? path, int generation)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            if (generation == _loadGeneration)
-            {
-                _fallbackBitmap = null;
-                FallbackHost.Background = null;
-                FallbackHost.Visibility = Visibility.Collapsed;
-            }
             return;
-        }
 
         try
         {
@@ -284,7 +285,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                 return;
 
             _fallbackBitmap = bitmap;
-            ApplyFallbackFit(_active?.Fit ?? "stretch");
+            ApplyFallbackFit();
             // Only keep fallback visible if web renderer hasn't already completed its first frame.
             FallbackHost.Visibility = _webReady && !_webFailed ? Visibility.Collapsed : Visibility.Visible;
         }
@@ -303,6 +304,9 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             if (_disposed || generation != _loadGeneration)
                 return;
 
+            // A previous source may still be awaiting initialization and will abandon its generation.
+            if (_webView is not null && _core is null)
+                TeardownWebView();
             WebHost.Visibility = _surfaceCollapsed ? Visibility.Collapsed : Visibility.Visible;
             WebHost.Opacity = 1;
 
@@ -432,6 +436,10 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
         try
         {
+            // A late ready/error/color message from a reused WebView must not change the new preview.
+            if (_rendererUri is null || !Uri.TryCreate(args.Source, UriKind.Absolute, out var source) ||
+                !_rendererUri.Equals(source))
+                return;
             using var doc = JsonDocument.Parse(args.WebMessageAsJson);
             if (doc.RootElement.ValueKind != JsonValueKind.Object ||
                 !doc.RootElement.TryGetProperty("type", out var typeProp) ||
@@ -465,10 +473,6 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             }
             else if (msgType == "wallpaper-color")
             {
-                // The same WebView can still deliver a previous video's sampled color after a switch.
-                if (_rendererUri is null || !Uri.TryCreate(args.Source, UriKind.Absolute, out var source) ||
-                    !_rendererUri.Equals(source))
-                    return;
                 string hex = doc.RootElement.TryGetProperty("hex", out var h) && h.ValueKind == JsonValueKind.String
                     ? h.GetString() ?? string.Empty : string.Empty;
                 if (LauncherPalette.TryParseColor(hex, out _))
