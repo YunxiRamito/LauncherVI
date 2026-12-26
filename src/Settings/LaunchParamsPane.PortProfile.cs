@@ -331,7 +331,7 @@ public sealed partial class LaunchParamsPane
 
         foreach (PortProfilePage page in profile.Pages)
         {
-            string? shortTitle = profile.Id is "vodka" or "vodka-08" or "vodka-09"
+            string? shortTitle = profile.Id is "vodka" or "vodka-08" or "vodka-09" or "vodka-rdna"
                 && page.Id is "graphics" or "upscaling" or "engine" or "untested" or "keybinds"
                 ? TextOr("gameTab_" + page.Id, page.Title(CurrentLocale)) : null;
             var tab = new FullProfileTab(page, CurrentLocale, Resources, _profileMotion, shortTitle);

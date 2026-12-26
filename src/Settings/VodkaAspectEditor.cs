@@ -20,7 +20,7 @@ internal static class VodkaAspectEditor
     };
 
     internal static bool Supports(PortLaunchProfile profile, PortProfileOption option) =>
-        profile.Id == "vodka-09" && option.Key == "resolution" && option.Kind == "select";
+        profile.Id is "vodka-09" or "vodka-rdna" && option.Key == "resolution" && option.Kind == "select";
 
     internal static string Label(string locale) => LauncherPortProfiles.Localize(Labels, locale);
 
