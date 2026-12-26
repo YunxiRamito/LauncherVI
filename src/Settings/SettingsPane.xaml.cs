@@ -309,11 +309,12 @@ public sealed partial class SettingsPane : UserControl
         // 个性化页的控件与卡片顺序必须和 SettingsPane.xaml 一致：
         // 主题色 → 外观模式 → 窗口风格 → 动态效果 → 材质 → UI 音效 → 主题包。
         // Up/Down 与 Tab 都直接读这两个数组，任何一处顺序变化都要同步另一处。
-        _appearanceFields = [ThemeColorComboBox, ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, MaterialComboBox, ThemeKeySoundComboBox,
+        _appearanceFields = [ThemeColorAccountButton, ThemeColorWallpaperButton, ThemeColorComboBox, ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, MaterialComboBox, ThemeKeySoundComboBox,
+            WallpaperImportButton, WallpaperScanButton, WallpaperClearButton, WallpaperDimSlider, WallpaperFitComboBox, WallpaperFpsComboBox,
             ActiveThemePackComboBox, ThemeIntroToggle, ThemeColorOverrideToggle, ThemeLoadingToggle,
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, ThemePackInstallButton, ThemePackRemoveButton,
             ThemePackOpenWorkshopButton, ThemeStatusBarScaleSlider];
-        _appearanceCards = [ThemeColorCard, ThemeCard, WindowStyleCard, MotionEffectsCard, MaterialCard, ThemeSoundCard, ThemePacksCard];
+        _appearanceCards = [ThemeColorCard, ThemeCard, WindowStyleCard, MotionEffectsCard, MaterialCard, ThemeSoundCard, WallpaperCard, ThemePacksCard];
         InitializeSettingsRailCheckBoxes();
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
         // 语言 → 快捷栏 → 托盘行为 → 窗口比例 → 记住窗口位置 → 内存清理 → 一键启动 → 界面缩放。
@@ -341,6 +342,7 @@ public sealed partial class SettingsPane : UserControl
 
     public event EventHandler? Dismissed;
     internal event EventHandler? Opened;
+    internal event EventHandler? Closing;
     internal event EventHandler? BackNavigationRequested;
     /// <summary>
     /// 进入二级页（一级分类列表 → 某一页、仓库列表 → 版本列表）。它对应音效里的
@@ -447,6 +449,20 @@ public sealed partial class SettingsPane : UserControl
     private readonly SolidColorBrush _backdropSpeedTint = new();
     private readonly SolidColorBrush _detailSpeedTint = new();
     private readonly SolidColorBrush _navigationSpeedTint = new();
+    private bool _backdropIsDark = true;
+
+    private void UpdateBackdropGlassTint()
+    {
+        bool fullEffects = !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
+        BackdropAcrylic.TintOpacity = _highContrast
+            ? 1
+            : _hasWebWallpaper
+                ? (_backdropIsDark ? 0.34 : 0.38)
+                : fullEffects
+                    ? (_backdropIsDark ? 0.18 : 0.22)
+                    : (_backdropIsDark ? 0.40 : 0.44);
+        ApplyPaneTint(Backdrop, BackdropAcrylic, _backdropSpeedTint, full: false, opaque: _highContrast);
+    }
 
     /// <summary>
     /// 完整档在压暗层后虚化主页，极速和高对比度只保留压暗层。
@@ -625,13 +641,22 @@ public sealed partial class SettingsPane : UserControl
         Color detailTint = highContrast
             ? palette.Background
             : LauncherPalette.Mix(palette.Background, palette.Surface, palette.IsDark ? 0.30 : 0.72);
+        bool fullEffects = !highContrast && settings.MotionEffects == AppearanceMotionEffects.Full;
+        _backdropIsDark = palette.IsDark;
         BackdropAcrylic.TintColor = backdropTint;
-        _homeBlur?.SetBaseColor(backdropTint);
-        BackdropAcrylic.TintOpacity = highContrast ? 1 : palette.IsDark ? 0.48 : 0.50;
-        BackdropAcrylic.TintLuminosityOpacity = highContrast ? 1 : palette.IsDark ? 0.62 : 0.82;
+        _backdropBlurBase = backdropTint;
+        _homeBlur?.SetBaseColor(_backdropBlurBase);
+        BackdropAcrylic.TintOpacity = highContrast
+            ? 1
+            : _hasWebWallpaper
+                ? (palette.IsDark ? 0.34 : 0.38)
+                : fullEffects
+                    ? (palette.IsDark ? 0.18 : 0.22)
+                    : (palette.IsDark ? 0.40 : 0.44);
+        BackdropAcrylic.TintLuminosityOpacity = highContrast ? 1 : palette.IsDark ? 0.34 : 0.52;
         BackdropAcrylic.FallbackColor = highContrast
             ? palette.Background
-            : WithAlpha(LauncherPalette.Mix(backdropTint, palette.Surface, 0.18), palette.IsDark ? (byte)214 : (byte)222);
+            : WithAlpha(LauncherPalette.Mix(backdropTint, palette.Surface, 0.18), palette.IsDark ? (byte)140 : (byte)168);
         PaneAcrylic.TintColor = paneTint;
         PaneAcrylic.TintOpacity = highContrast ? 1 : palette.IsDark ? 0.84 : 0.82;
         PaneAcrylic.TintLuminosityOpacity = highContrast ? 1 : palette.IsDark ? 0.88 : 0.94;
@@ -1071,6 +1096,11 @@ public sealed partial class SettingsPane : UserControl
         WindowRatioFreeItem.Content = WidgetText("appearanceWindowRatioFree", "自由");
         RememberWindowBoundsLabel.Text = WidgetText("settingsRememberWindowBounds", "记住上次窗口大小与位置");
         RememberWindowBoundsDescription.Text = WidgetText("settingsRememberWindowBoundsDescription", "下次启动时恢复上次关闭前的窗口尺寸与屏幕位置");
+        ThemeColorAccountButton.Content = _text("launcherAccentFollowCurrent");
+        ThemeColorWallpaperButton.Content = _text("themeColorFollowWallpaper");
+        ThemeColorComboBox.PlaceholderText = _text("themeColorCustom");
+        AutomationProperties.SetName(ThemeColorAccountButton, _text("launcherAccentFollowCurrent"));
+        AutomationProperties.SetName(ThemeColorWallpaperButton, _text("themeColorFollowWallpaper"));
         AutomationProperties.SetLabeledBy(ThemeColorComboBox, ThemeColorLabel);
         AutomationProperties.SetLabeledBy(ThemeComboBox, ThemeLabel);
         AutomationProperties.SetLabeledBy(WindowStyleComboBox, WindowStyleLabel);
@@ -1091,6 +1121,7 @@ public sealed partial class SettingsPane : UserControl
         SetItemText(MaterialComboBox, ["appearanceMica", "appearanceMicaAlt", "appearanceAcrylicThin", "appearanceAcrylicBase", "appearanceSolid"]);
         SetItemText(MotionEffectsComboBox, ["appearanceMotionFull", "appearanceMotionSpeed"]);
         SetItemText(UiScaleModeComboBox, ["appearanceSystem", "appearanceAdaptive", "appearanceCustom"]);
+        ApplyWallpaperLabels();
         ApplyThemePackLabels();
     }
 
@@ -1110,29 +1141,82 @@ public sealed partial class SettingsPane : UserControl
     }
 
     /// <summary>
-    /// 主题色的候选项：第一项表示跟随账号主题色（清空本地覆盖），其余是启动器预设色。
-    /// 名称取自官网账号颜色的词条，两处入口合并后不再维护第二套本地叫法。
+    /// 自定义主题色列表（不含「跟随账号主题色」，后者由独立模式按钮承载）。
     /// </summary>
-    private LauncherPreferenceOption[] ThemeColorOptions() =>
-        [new LauncherPreferenceOption(string.Empty, _text("launcherAccentFollowCurrent")),
-            .. LauncherPalette.AccentPresetIds.Select(id => new LauncherPreferenceOption(id, _text(LauncherPreferenceLabels.Color(id))))];
+    private LauncherPreferenceOption[] CustomThemeColorOptions() =>
+        LauncherPalette.AccentPresetIds.Select(id => new LauncherPreferenceOption(id, _text(LauncherPreferenceLabels.Color(id)))).ToArray();
 
-    /// <summary>重建主题色列表并回显当前选择；选项内容未变时不重置 ItemsSource，避免 SelectionChanged 期间触发 WinUI ComboBox COMException。</summary>
+    /// <summary>账号页兼容下拉：含跟随账号 / 跟随壁纸 / 全部预设色。</summary>
+    private LauncherPreferenceOption[] AccountThemeColorOptions() =>
+        [new LauncherPreferenceOption(string.Empty, _text("launcherAccentFollowCurrent")),
+            new LauncherPreferenceOption("@wallpaper", _text("themeColorFollowWallpaper")),
+            .. CustomThemeColorOptions()];
+
+    /// <summary>重建主题色列表并回显当前三选一模式与选中项。</summary>
     private void ApplyThemeColorOptions()
     {
         bool ready = _appearanceReady;
         _appearanceReady = false;
         try
         {
-            var options = ThemeColorOptions();
-            string selected = _appearance.LauncherAccentId ?? string.Empty;
-            SyncComboBoxOptions(ThemeColorComboBox, options, selected);
-            SyncComboBoxOptions(AccountLauncherAccentComboBox, options, selected);
+            string mode = _appearance.AccentMode is "account" or "wallpaper" or "custom"
+                ? _appearance.AccentMode
+                : (LauncherPalette.IsValidAccentPreset(_appearance.LauncherAccentId) ? "custom" : "account");
+
+            var customOptions = CustomThemeColorOptions();
+            if (ThemeColorComboBox.ItemsSource is not IReadOnlyList<LauncherPreferenceOption> existingCustom ||
+                !existingCustom.SequenceEqual(customOptions))
+                ThemeColorComboBox.ItemsSource = customOptions;
+
+            if (mode == "custom" && LauncherPalette.IsValidAccentPreset(_appearance.LauncherAccentId))
+            {
+                if (!Equals(ThemeColorComboBox.SelectedValue, _appearance.LauncherAccentId))
+                    ThemeColorComboBox.SelectedValue = _appearance.LauncherAccentId;
+            }
+            else if (ThemeColorComboBox.SelectedIndex != -1)
+            {
+                ThemeColorComboBox.SelectedIndex = -1;
+            }
+
+            var accountOptions = AccountThemeColorOptions();
+            string accountSelected = mode switch
+            {
+                "wallpaper" => "@wallpaper",
+                "custom" => _appearance.LauncherAccentId ?? string.Empty,
+                _ => string.Empty,
+            };
+            SyncComboBoxOptions(AccountLauncherAccentComboBox, accountOptions, accountSelected);
+            UpdateThemeColorModeVisuals(mode);
         }
         finally
         {
             _appearanceReady = ready;
         }
+    }
+
+    private void UpdateThemeColorModeVisuals(string mode)
+    {
+        if (ThemeColorAccountButton is null || ThemeColorWallpaperButton is null)
+            return;
+
+        var accentSoft = (Brush)Resources["AccentSoftBrush"];
+        var onAccentSoft = (Brush)Resources["OnAccentSoftBrush"];
+        var surface = (Brush)Resources["SurfaceBrush"];
+        var text = (Brush)Resources["TextBrush"];
+        var accent = (Brush)Resources["AccentBrush"];
+        var line = (Brush)Resources["LineBrush"];
+
+        void StyleModeButton(Button button, bool active)
+        {
+            button.Background = active ? accentSoft : surface;
+            button.Foreground = active ? onAccentSoft : text;
+            button.BorderBrush = active ? accent : line;
+            button.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+        }
+
+        StyleModeButton(ThemeColorAccountButton, mode == "account");
+        StyleModeButton(ThemeColorWallpaperButton, mode == "wallpaper");
+        ThemeColorComboBox.BorderBrush = mode == "custom" ? accent : line;
     }
 
     private static void SyncComboBoxOptions<T>(ComboBox comboBox, IReadOnlyList<T> options, string selectedValue)
@@ -1297,6 +1381,7 @@ public sealed partial class SettingsPane : UserControl
             UiScaleNumberBox.Value = scale;
         SetScaleFieldVisibility(_appearance.ScaleMode == AppearanceScaleMode.Custom);
         _appearanceReady = true;
+        UpdateWallpaperControls();
         UpdateThemePackControls();
     }
 
@@ -1533,15 +1618,21 @@ public sealed partial class SettingsPane : UserControl
                 card.MinHeight = shortPane ? 56 : 64;
                 if (card.Child is not Grid row)
                     continue;
-                row.ColumnDefinitions[1].Width = new GridLength(stackCards ? 0 : detailWidth < 540 ? 132 : 168);
-                row.ColumnSpacing = stackCards ? 0 : 12;
-                row.RowSpacing = stackCards ? 5 : 0;
+                bool isThemeColorCard = ReferenceEquals(card, ThemeColorCard);
+                bool stackThisCard = isThemeColorCard ? (stackCards || detailWidth < 560) : stackCards;
+                row.ColumnDefinitions[1].Width = isThemeColorCard
+                    ? (stackThisCard ? new GridLength(0) : GridLength.Auto)
+                    : new GridLength(stackThisCard ? 0 : detailWidth < 540 ? 132 : 168);
+                row.ColumnSpacing = stackThisCard ? 0 : 12;
+                row.RowSpacing = stackThisCard ? 5 : 0;
                 if (row.Children[0] is FrameworkElement label && row.Children[1] is FrameworkElement field)
                 {
-                    Grid.SetColumnSpan(label, stackCards ? 2 : 1);
-                    Grid.SetColumn(field, stackCards ? 0 : 1);
-                    Grid.SetColumnSpan(field, stackCards ? 2 : 1);
-                    Grid.SetRow(field, stackCards ? 1 : 0);
+                    Grid.SetColumnSpan(label, stackThisCard ? 2 : 1);
+                    Grid.SetColumn(field, stackThisCard ? 0 : 1);
+                    Grid.SetColumnSpan(field, stackThisCard ? 2 : 1);
+                    Grid.SetRow(field, stackThisCard ? 1 : 0);
+                    if (isThemeColorCard)
+                        field.HorizontalAlignment = stackThisCard ? HorizontalAlignment.Left : HorizontalAlignment.Right;
                 }
             }
             Grid.SetColumn(ScaleValuePanel, stackCards ? 0 : 1);
@@ -2053,6 +2144,7 @@ public sealed partial class SettingsPane : UserControl
         }
         if (personalization)
         {
+            EnsureWallpaperLibraryScanned();
             PersonalizationScrollViewer.ChangeView(null, 0, null, true);
             if (childReduceMotion)
             {
@@ -2752,11 +2844,45 @@ public sealed partial class SettingsPane : UserControl
     }
 
     private void ThemeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(ThemeComboBox) is string tag && Enum.TryParse<AppearanceTheme>(tag, true, out var value)) Commit(_appearance with { Theme = value }); }
+    private void ThemeColorAccountButton_Click(object sender, RoutedEventArgs args)
+    {
+        if (!_appearanceReady)
+            return;
+        if (string.Equals(_appearance.AccentMode, "account", StringComparison.Ordinal))
+            return;
+        EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
+        Commit(_appearance with { AccentMode = "account" });
+    }
+
+    private void ThemeColorWallpaperButton_Click(object sender, RoutedEventArgs args)
+    {
+        if (!_appearanceReady)
+            return;
+        if (string.Equals(_appearance.AccentMode, "wallpaper", StringComparison.Ordinal))
+            return;
+        EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
+        Commit(_appearance with { AccentMode = "wallpaper" });
+    }
+
     private void ThemeColorComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
         if (!_appearanceReady || sender is not ComboBox { SelectedValue: string id })
             return;
-        Commit(_appearance with { LauncherAccentId = string.IsNullOrEmpty(id) ? null : id });
+        if (ReferenceEquals(sender, ThemeColorComboBox))
+        {
+            if (string.IsNullOrEmpty(id))
+                return;
+            Commit(_appearance with { AccentMode = "custom", LauncherAccentId = id });
+            return;
+        }
+
+        // AccountLauncherAccentComboBox compatibility mapping
+        if (string.IsNullOrEmpty(id))
+            Commit(_appearance with { AccentMode = "account" });
+        else if (id == "@wallpaper")
+            Commit(_appearance with { AccentMode = "wallpaper" });
+        else
+            Commit(_appearance with { AccentMode = "custom", LauncherAccentId = id });
     }
     private void WindowStyleComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(WindowStyleComboBox) is string tag && Enum.TryParse<AppearanceWindowStyle>(tag, true, out var value)) Commit(_appearance with { WindowStyle = value }); }
     private void MaterialComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(MaterialComboBox) is string tag && Enum.TryParse<AppearanceMaterial>(tag, true, out var value)) Commit(_appearance with { Material = value }); }
@@ -2822,6 +2948,7 @@ public sealed partial class SettingsPane : UserControl
         _pageTransitionGeneration++;
         ResetDetailComposition();
         _isClosing = true;
+        Closing?.Invoke(this, EventArgs.Empty);
         // 先取消自检，等抽屉滑出后再折叠子页，避免动画中途露出空白底板。
         AiIntegrationControl.Deactivate();
         Animate(false, ++_animationGeneration);

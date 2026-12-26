@@ -1,0 +1,17 @@
+<UserControl
+    x:Class="LauncherVI.LauncherWallpaperLayer"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsHitTestVisible="False"
+    IsTabStop="False"
+    Visibility="Collapsed">
+    <Grid x:Name="WallpaperRoot" Background="Transparent" SizeChanged="WallpaperRoot_SizeChanged">
+        <!-- WebHost MUST stay at Opacity=1 when WebView2 initializes; FallbackHost covers it until first frame is ready. -->
+        <Grid x:Name="WebHost" Visibility="Collapsed" Opacity="1" />
+        <Border x:Name="FallbackHost"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Stretch"
+                Visibility="Collapsed" />
+        <Border x:Name="DimScrim" Background="#FF000000" Opacity="0.35" IsHitTestVisible="False" />
+    </Grid>
+</UserControl>

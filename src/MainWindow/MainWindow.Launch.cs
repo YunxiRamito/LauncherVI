@@ -3435,6 +3435,7 @@ public sealed partial class MainWindow
             LaunchGlyph.Glyph = FolderGlyph;
             LaunchGlyph.Visibility = Visibility.Visible;
             AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
+            RefreshContinueSaveCard();
             return;
         }
 
@@ -3476,6 +3477,7 @@ public sealed partial class MainWindow
         LaunchGlyph.Glyph = glyph ?? string.Empty;
         LaunchGlyph.Visibility = glyph is not null ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
+        RefreshContinueSaveCard();
     }
 
     // ---------------------------------------------------------------- 阶段计时
