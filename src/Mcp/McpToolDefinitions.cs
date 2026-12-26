@@ -205,7 +205,7 @@ internal static class McpToolDefinitions
                     ["appearance"] = new JsonObject
                     {
                         ["type"] = "object",
-                        ["description"] = "Appearance settings: theme (Light|Dark|System), windowStyle (Windows10|Windows11), material (Solid|Mica|MicaAlt|AcrylicThin|AcrylicBase), motionEffects (Full|Speed), uiScale (75-125), scaleMode (System|Adaptive|Custom), windowRatio (Ratio16x9|Ratio16x10|Free), useLauncherIntro, useThemeColorOverride, useGameLoadingScreen, enableSettingsRail, pinnedSettingsPages, launcherAccentId, rememberWindowBounds."
+                        ["description"] = "Appearance settings: theme (Light|Dark|System), windowStyle (Windows10|Windows11), material (Solid|Mica|MicaAlt|AcrylicThin|AcrylicBase), motionEffects (Full|Speed), uiScale (75-125), scaleMode (System|Adaptive|Custom), windowRatio (Ratio16x9|Ratio16x10|Free), useLauncherIntro, useGameLoadingScreen, enableSettingsRail, pinnedSettingsPages, rememberWindowBounds. Only when get_all_settings reports appearance.canCustomizeBackgroundAccent, set launcherAccentId to a preset ID or null to follow the background."
                     },
                     ["connection"] = new JsonObject
                     {

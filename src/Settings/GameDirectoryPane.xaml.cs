@@ -110,18 +110,14 @@ public sealed partial class GameDirectoryPane : UserControl
         VersionScope.Content = _loc("gameDirVersionIsolationOn");
         SharedScope.Content = _loc("gameDirVersionIsolationOff");
         ClearCacheButton.Content = DownloadsClear.Content = CrashDumpsClear.Content = _loc("gameDirClean");
-        AutoPruneShadersToggle.Header = _loc("gameDirAutoPruneShaders");
-        AutoPruneShadersToggle.OnContent = _loc("gameDirAutoPruneOn");
-        AutoPruneShadersToggle.OffContent = _loc("gameDirAutoPruneOff");
+        AutoPruneShadersLabel.Text = _loc("gameDirAutoPruneShaders");
         AutoPruneLimitLabel.Text = _loc("gameDirAutoPruneLimitLabel");
         DownloadsTitle.Text = _loc("gameDirDownloadsTitle");
         DownloadsHint.Text = _loc("gameDirDownloadsHint");
         DownloadsMove.Content = _loc("gameDirDownloadsMove");
         DownloadsReset.Content = _loc("gameDirDownloadsReset");
         CrashDumpsTitle.Text = _loc("gameDirCrashDumpsTitle");
-        AutoCleanCrashDumpsToggle.Header = _loc("gameDirCrashDumpsAuto");
-        AutoCleanCrashDumpsToggle.OnContent = _loc("gameDirAutoPruneOn");
-        AutoCleanCrashDumpsToggle.OffContent = _loc("gameDirAutoPruneOff");
+        AutoCleanCrashDumpsLabel.Text = _loc("gameDirCrashDumpsAuto");
         CrashDumpsDaysLabel.Text = _loc("gameDirCrashDumpsDaysLabel");
         CrashDumpsDaysUnit.Text = _loc("gameDirCrashDumpsDaysUnit");
         CrashDumpsLimitLabel.Text = _loc("gameDirCrashDumpsLimitLabel");
@@ -131,7 +127,8 @@ public sealed partial class GameDirectoryPane : UserControl
         AutomationProperties.SetName(ClearCacheButton, $"{ShaderTitle.Text} · {ClearCacheButton.Content}");
         AutomationProperties.SetName(CrashDumpsClear, $"{CrashDumpsTitle.Text} · {CrashDumpsClear.Content}");
         AutomationProperties.SetName(DownloadsPath, DownloadsTitle.Text);
-        AutomationProperties.SetName(AutoCleanCrashDumpsToggle, AutoCleanCrashDumpsToggle.Header?.ToString() ?? string.Empty);
+        AutomationProperties.SetName(AutoCleanCrashDumpsToggle, AutoCleanCrashDumpsLabel.Text);
+        AutomationProperties.SetLabeledBy(AutoCleanCrashDumpsToggle, AutoCleanCrashDumpsLabel);
         AutomationProperties.SetName(CrashDumpsDaysBox, CrashDumpsDaysLabel.Text);
         AutomationProperties.SetName(CrashDumpsLimitBox, $"{CrashDumpsLimitLabel.Text} (MB)");
         AutomationProperties.SetName(CrashDumpsOpenArchive, $"{CrashDumpsTitle.Text} · {CrashDumpsOpenArchive.Content}");
@@ -157,7 +154,8 @@ public sealed partial class GameDirectoryPane : UserControl
         AutomationProperties.SetName(ShaderBrowseButton, $"{ShaderDirLabel.Text} · {ShaderBrowseButton.Content}");
         AutomationProperties.SetName(ShaderOpenButton, $"{ShaderDirLabel.Text} · {ShaderOpenButton.Content}");
         AutomationProperties.SetName(CacheScope, CacheScope.Header?.ToString() ?? string.Empty);
-        AutomationProperties.SetName(AutoPruneShadersToggle, AutoPruneShadersToggle.Header?.ToString() ?? string.Empty);
+        AutomationProperties.SetName(AutoPruneShadersToggle, AutoPruneShadersLabel.Text);
+        AutomationProperties.SetLabeledBy(AutoPruneShadersToggle, AutoPruneShadersLabel);
         AutomationProperties.SetName(AutoPruneLimitBox, $"{AutoPruneLimitLabel.Text} (GB)");
         UpdateManageButtons();
         // Refresh 里会按新语言把已保存目录的检查结果重算一次（页面可见时）。
@@ -368,10 +366,10 @@ public sealed partial class GameDirectoryPane : UserControl
 
     private async Task MeasureCacheSizeAsync(string dir, int generation)
     {
-        long bytes;
+        (long Bytes, bool Capped) result;
         try
         {
-            bytes = await Task.Run(() => Directory.Exists(dir) ? LauncherPaths.DirSize(dir) : 0)
+            result = await Task.Run(() => Directory.Exists(dir) ? LauncherPaths.MeasureDirSize(dir) : (0L, false))
                 .ConfigureAwait(true);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -383,7 +381,11 @@ public sealed partial class GameDirectoryPane : UserControl
 
         if (generation != _cacheSizeGeneration)
             return;
-        CacheSizeValue.Text = LauncherPaths.FormatBytes(bytes);
+        string formatted = LauncherPaths.FormatBytes(result.Bytes);
+        CacheSizeValue.Text = result.Capped
+            ? string.Format(CultureInfo.CurrentCulture, DataDirTextOr("gameDirSizeAtLeastFormat",
+                "至少 {0}", "至少 {0}", "At least {0}", "{0} 以上"), formatted)
+            : formatted;
     }
 
     private void CacheScope_SelectionChanged(object sender, SelectionChangedEventArgs args)

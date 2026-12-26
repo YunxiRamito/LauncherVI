@@ -68,7 +68,6 @@ public sealed partial class MainWindow
             // 账号换了身份 / 颜色：插件订阅的 IPluginAccount.Changed 在这一次里通知出去，
             // 插件会作废它自己的偏好缓存并按新值重读（谁改都一样，只有一个真相源）。
             UpdateAccountDisplay();
-            ApplyAppearance();
             PreferencesPane.SetAccountDanmakuStyle(saved.DanmakuStyle);
 
             var result = await LauncherAccountClient.GetPreferencesAsync(CancellationToken.None);
@@ -159,7 +158,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// 把一份偏好落到界面：账号样式（色块 / 账号主题色）、昵称旁的徽章、设置页的控件。
+    /// 把一份偏好落到界面：弹幕样式、昵称旁的徽章、设置页的控件。
     /// <paramref name="pushToPane"/> 为假时只更新主窗口，不动玩家正在编辑的那张卡。
     /// </summary>
     private void ApplyAccountPreferences(LauncherAccountPreferencesResponse result, bool pushToPane, string? status = null)
@@ -169,7 +168,6 @@ public sealed partial class MainWindow
         // RankTags = 账号**拥有**的（用于设置页列可选）；装备的那几个单独记在 _wornRankTags。
         // null 表示站点自动档 —— 别拿它去覆盖装备列表，否则界面会把全部称号都挂上。
         LauncherDanmakuStyle? style = LauncherAccountClient.StyleFromPreferences(result);
-        bool styleChanged = style is not null && !Equals(style, _account.DanmakuStyle);
         _account = _account with
         {
             RankTags = result.RankTags,
@@ -178,8 +176,6 @@ public sealed partial class MainWindow
         _wornRankTags = result.Preferences.RankTags;
         RefreshNicknameRankBadges();
         PreferencesPane.SetAccountDanmakuStyle(_account.DanmakuStyle);
-        if (styleChanged)
-            ApplyAppearance();
         if (pushToPane)
             PreferencesPane.SetAccountPreferences(result, status);
     }

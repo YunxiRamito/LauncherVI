@@ -100,16 +100,12 @@ public sealed partial class LauncherThemePlayback : UserControl
     /// </summary>
     internal bool HasLauncherRun => _run is { IsIntro: true, IsClosing: false };
 
-    internal void SetPalette(LauncherPalette palette, bool highContrast, string? themeAccentOverride = null)
+    internal void SetPalette(LauncherPalette palette, bool highContrast)
     {
         _highContrast = highContrast;
-        Color accent = palette.Accent;
-        if (!highContrast && themeAccentOverride is { } themeAccent && LauncherPalette.TryParseColor(themeAccent, out var parsed))
-            accent = parsed;
-
-        SetBrush("AccentBrush", accent);
+        SetBrush("AccentBrush", palette.Accent);
         SetBrush("TextBrush", palette.Text);
-        FallbackProgressRing.Foreground = new SolidColorBrush(accent);
+        FallbackProgressRing.Foreground = new SolidColorBrush(palette.Accent);
         _fallbackBackground = palette.Background;
         if (FallbackPanel.Visibility == Visibility.Visible)
             PlaybackRoot.Background = new SolidColorBrush(_fallbackBackground);

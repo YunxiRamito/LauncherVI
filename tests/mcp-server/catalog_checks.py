@@ -51,9 +51,10 @@ def check(exe, directory, server):
     (root / "repository-filter.json").write_text(json.dumps(
         {"initialized": True, "source": "user", "brands": ["nvidia"]}), encoding="utf-8")
     (root / "settings.json").write_text(json.dumps({"schema": 1, "ui": {"language": "ja"}}), encoding="utf-8")
-    (root / "appearance.json").write_text(json.dumps(
-        {"theme": "Dark", "windowStyle": "Windows10", "material": "Mica", "motionEffects": "Speed",
-         "launcherAccentId": "vice-city-pink"}), encoding="utf-8")
+    appearance_file = root / "appearance.json"
+    appearance = {"theme": "Dark", "windowStyle": "Windows10", "material": "Mica", "motionEffects": "Speed",
+                  "useThemeColorOverride": True, "launcherAccentId": "vice-city-pink"}
+    appearance_file.write_text(json.dumps(appearance), encoding="utf-8")
     env = dict(os.environ, LAUNCHER_VI_DATA=directory, LAUNCHER_APPEARANCE_DIR=directory,
                LAUNCHER_CONNECTION_DIR=directory, LAUNCHER_SKIP_PROTOCOL_REG="1", LAUNCHER_MCP_NO_GUI_LAUNCH="1",
                LAUNCHER_ALLOW_CATALOG_OVERRIDE="1",
@@ -64,24 +65,38 @@ def check(exe, directory, server):
                     "clientInfo": {"name": "catalog-test", "version": "1"}}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
     ]
-    for i, args in enumerate([{}, {}, {"repoId": "FIXTURE/NV"}, {}, {}, {},
-                              {"includeAllBrands": False, "versionLimit": 2},
-                              {"includeAllBrands": True, "versionLimit": 2, "versionOffset": 2},
-                              {"repoId": "fixture/nv", "versionOffset": 4, "versionLimit": 2},
-                              {"versionLimit": 0}], start=2):
-        requests.append({"jsonrpc": "2.0", "id": i, "method": "tools/call",
-                         "params": {"name": "list_repositories", "arguments": args}})
-    requests.append({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
-                     "params": {"name": "get_all_settings", "arguments": {}}})
-    raw = "".join(json.dumps(request) + "\n" for request in requests)
-    run = subprocess.run([str(exe), "--mcp"], cwd=exe.parent, env=env, input=raw.encode(), capture_output=True,
-                         timeout=45, check=True)
-    replies = [json.loads(line)["result"] for line in run.stdout.splitlines()][1:]
-    assert len(replies) == 11 and len(server.RequestHandlerClass.calls) == 9
-    labels = json.loads(replies.pop()["content"][0]["text"])["uiLabels"]
+
+    def run_calls(calls):
+        raw = "".join(json.dumps(request) + "\n" for request in requests + [
+            {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": args}}
+            for i, (name, args) in enumerate(calls, start=2)])
+        run = subprocess.run([str(exe), "--mcp"], cwd=exe.parent, env=env, input=raw.encode(), capture_output=True,
+                             timeout=45, check=True)
+        replies = [json.loads(line)["result"] for line in run.stdout.splitlines()][1:]
+        assert len(replies) == len(calls)
+        return replies
+
+    calls = [("list_repositories", args) for args in [
+        {}, {}, {"repoId": "FIXTURE/NV"}, {}, {}, {},
+        {"includeAllBrands": False, "versionLimit": 2},
+        {"includeAllBrands": True, "versionLimit": 2, "versionOffset": 2},
+        {"repoId": "fixture/nv", "versionOffset": 4, "versionLimit": 2},
+        {"versionLimit": 0}]]
+    read = ("get_all_settings", {})
+    pink = ("update_settings", {"appearance": {"launcherAccentId": "vice-city-pink"}})
+    retired = ("update_settings", {"appearance": {"theme": "Light", "useThemeColorOverride": True}})
+    replies = run_calls(calls + [pink, retired, read])
+    assert len(server.RequestHandlerClass.calls) == 9
+    settings = json.loads(replies.pop()["content"][0]["text"])
+    assert json.loads(replies.pop()["content"][0]["text"])["error"] == "unsupported_setting"
+    assert json.loads(replies.pop()["content"][0]["text"])["error"] == "custom_background_required"
+    assert json.loads(appearance_file.read_text(encoding="utf-8")) == appearance
+    assert "useThemeColorOverride" not in settings["appearance"]
+    assert not settings["appearance"]["canCustomizeBackgroundAccent"] and settings["appearance"]["launcherAccentId"] is None
+    labels = settings["uiLabels"]
     ja = json.loads((Path(__file__).resolve().parents[2] / "launcher-strings.json").read_text(encoding="utf-8-sig"))["ja"]
     assert labels["language"] == "ja" and labels["windowStyle"] == "Windows 10"
-    assert labels["theme"] == ja["appearanceDark"] and labels["launcherAccentId"] == ja["styleViceCityPink"]
+    assert labels["theme"] == ja["appearanceDark"] and labels["launcherAccentId"] == ja["themeColorFollowWallpaper"]
     assert labels["material"] == ja["appearanceMica"] and labels["motionEffects"] == ja["appearanceMotionSpeed"]
     assert replies.pop()["isError"]
     assert replies[0]["isError"] and all(not reply.get("isError") for reply in replies[1:])
@@ -108,6 +123,19 @@ def check(exe, directory, server):
     assert len(versions) == len({v["name"] for v in versions}) == 5
     assert all(v["downloadable"] and v["gpuMatch"] in ("unknown", "no_match") and v["downloadBytes"] == 30 for v in versions)
 
+    appearance.update(wallpaperMode="custom", wallpaperSource="sample.png", wallpaperKind="image", accentMode="wallpaper")
+    appearance_file.write_text(json.dumps(appearance), encoding="utf-8")
+    reset = ("update_settings", {"appearance": {"launcherAccentId": None}})
+    invalid = ("update_settings", {"appearance": {"launcherAccentId": False}})
+    custom = run_calls([pink, invalid, read, reset, read])
+    assert json.loads(custom.pop(1)["content"][0]["text"])["error"] == "invalid_accent"
+    assert all(not reply.get("isError") for reply in custom)
+    selected, restored = (json.loads(reply["content"][0]["text"]) for reply in custom[1::2])
+    assert selected["appearance"]["canCustomizeBackgroundAccent"] and selected["appearance"]["launcherAccentId"] == "vice-city-pink"
+    assert selected["uiLabels"]["launcherAccentId"] == ja["styleViceCityPink"]
+    assert restored["appearance"]["launcherAccentId"] is None
+    assert restored["uiLabels"]["launcherAccentId"] == ja["themeColorFollowWallpaper"]
+
 
 if __name__ == "__main__":
     with TemporaryDirectory(dir=Path.cwd(), prefix=".catalog-check-") as tmp, HTTPServer(("127.0.0.1", 0), Catalog) as http:
@@ -116,4 +144,4 @@ if __name__ == "__main__":
             check(Path(sys.argv[1]).resolve(strict=True), tmp, http)
         finally:
             http.shutdown()
-    print("PASS: cache states, brand selection, independent GPU match, paged versions, response budget and localized UI labels")
+    print("PASS: cache states, brand selection, independent GPU match, paged versions, response budget, localized UI labels and background accents")

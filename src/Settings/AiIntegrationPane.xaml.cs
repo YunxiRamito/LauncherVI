@@ -81,10 +81,15 @@ public sealed partial class AiIntegrationPane : UserControl
             stops.AddRange([PresetDeepSeekButton, PresetOpenAiButton, PresetAnthropicButton, PresetGeminiButton,
                 PresetOllamaButton, ProtocolComboBox, BaseUrlBox, ApiKeyBox, ClearApiKeyButton, ModelComboBox,
                 FetchModelsButton, SaveCustomButton, TestConnectionButton]);
-        stops.AddRange([ShowQuickButtonToggle, AllowToolsToggle, AllowExtraInstallToggle, AllowWebsiteMcpToggle, FileAccessButton,
-            LocalMcpJsonBox, CopyLocalMcpButton, TestLocalMcpButton, RemoteMcpPrimaryBox, CopyRemotePrimaryButton,
-            RemoteMcpMirrorBox, CopyRemoteMirrorButton, SkillsDirBox, OpenSkillsDirButton,
-            OpenOfficialMemePacksButton, ReloadLocalCapabilitiesButton]);
+        stops.AddRange([ShowQuickButtonToggle, AllowToolsToggle, AllowWebsiteMcpToggle, FileAccessButton,
+            AdvancedToolPermissionsExpander]);
+        if (AdvancedToolPermissionsExpander.IsExpanded)
+            stops.Add(AllowExtraInstallToggle);
+        stops.Add(McpExpander);
+        if (McpExpander.IsExpanded)
+            stops.AddRange([LocalMcpJsonBox, CopyLocalMcpButton, TestLocalMcpButton, RemoteMcpPrimaryBox,
+                CopyRemotePrimaryButton, RemoteMcpMirrorBox, CopyRemoteMirrorButton, SkillsDirBox, OpenSkillsDirButton,
+                OpenOfficialMemePacksButton, ReloadLocalCapabilitiesButton]);
         return stops.Where(c => c.IsLoaded && c.Visibility == Visibility.Visible && c.IsEnabled && c.IsTabStop).ToArray();
     }
 
@@ -108,6 +113,8 @@ public sealed partial class AiIntegrationPane : UserControl
         var cardRadius = new CornerRadius(rounded ? 10 : 0);
         foreach (var border in new[] { ModeCard, GuardrailsCard, McpCard })
             border.CornerRadius = cardRadius;
+        McpExpander.CornerRadius = cardRadius;
+        AdvancedToolPermissionsExpander.CornerRadius = controlRadius;
         OfficialIpPausedCard.CornerRadius = new CornerRadius(rounded ? 8 : 0);
         foreach (Control c in new Control[]
         {
@@ -163,17 +170,30 @@ public sealed partial class AiIntegrationPane : UserControl
         GuardrailsCardTitle.Text = T("aiGuardrailsTitle", "助手开关与安全护栏");
         ShowQuickButtonLabel.Text = T("aiShowQuickButtonLabel", "在主界面显示 AI 助手");
         ShowQuickButtonHint.Text = T("aiShowQuickButtonHint", "开启侧边栏时，入口在底部设置齿轮左侧。关闭侧边栏时，入口在顶栏运行日志左侧。");
+        AutomationProperties.SetName(ShowQuickButtonToggle, ShowQuickButtonLabel.Text);
+        AutomationProperties.SetLabeledBy(ShowQuickButtonToggle, ShowQuickButtonLabel);
+        AutomationProperties.SetHelpText(ShowQuickButtonToggle, ShowQuickButtonHint.Text);
         AllowToolsLabel.Text = T("aiAllowToolsLabel", "允许 AI 调用启动器工具");
         AllowToolsHint.Text = T("aiAllowToolsHint", "复用内置 13 个 MCP 工具；修改设置自动创建 .bak 备份，删除仓库强制弹出原生确认窗。");
+        AutomationProperties.SetName(AllowToolsToggle, AllowToolsLabel.Text);
+        AutomationProperties.SetLabeledBy(AllowToolsToggle, AllowToolsLabel);
+        AutomationProperties.SetHelpText(AllowToolsToggle, AllowToolsHint.Text);
+        AdvancedToolPermissionsHeader.Text = T("aiAdvancedToolPermissions", "高级工具权限");
+        AutomationProperties.SetName(AdvancedToolPermissionsExpander, AdvancedToolPermissionsHeader.Text);
         AllowExtraInstallLabel.Text = T("aiAllowExtraInstallLabel", "允许官方 AI 提议安装 MinGW 运行库");
         AllowExtraInstallHint.Text = T("aiAllowExtraInstallHint", "仅限当前已安装版本的清单，每次安装前都需要你确认。");
         AutomationProperties.SetName(AllowExtraInstallToggle, AllowExtraInstallLabel.Text);
+        AutomationProperties.SetLabeledBy(AllowExtraInstallToggle, AllowExtraInstallLabel);
         AutomationProperties.SetHelpText(AllowExtraInstallToggle, AllowExtraInstallHint.Text);
         AllowWebsiteMcpLabel.Text = T("aiAllowWebsiteMcpLabel", "允许 AI 查询官网公开资料（FPS / 排障 / 工坊）");
         AllowWebsiteMcpHint.Text = T("aiAllowWebsiteMcpHint", "通过只读 Remote MCP（vi.ramirinko.top/mcp 及镜像回退）获取最新公开信息。");
+        AutomationProperties.SetName(AllowWebsiteMcpToggle, AllowWebsiteMcpLabel.Text);
+        AutomationProperties.SetLabeledBy(AllowWebsiteMcpToggle, AllowWebsiteMcpLabel);
+        AutomationProperties.SetHelpText(AllowWebsiteMcpToggle, AllowWebsiteMcpHint.Text);
 
         McpCardTitle.Text = T("aiMcpCardTitle", "MCP 外部 AI 接入与内置 Skill");
         McpCardHint.Text = T("aiMcpCardHint", "可将 Launcher VI 直接接入 Claude Desktop、Cursor、Antigravity 等支持 MCP 的外部 AI 客户端。");
+        AutomationProperties.SetName(McpExpander, McpCardTitle.Text);
         LocalMcpLabel.Text = T("aiLocalMcpLabel", "本地启动器 MCP（LauncherVI.exe --mcp）");
         CopyLocalMcpButton.Content = T("aiCopyJson", "一键复制 JSON");
         TestLocalMcpButton.Content = T("aiTestMcpHandshake", "测试 MCP 握手");
@@ -278,7 +298,6 @@ public sealed partial class AiIntegrationPane : UserControl
     {
         bool available = _settings.Mode == AiServiceMode.Official && _settings.AllowLauncherTools;
         AllowExtraInstallToggle.IsEnabled = available;
-        AllowExtraInstallRow.Opacity = available ? 1.0 : 0.6;
     }
 
     private void RefreshLocalMcpAndSkillsPaths()
@@ -358,7 +377,7 @@ public sealed partial class AiIntegrationPane : UserControl
             OfficialModelLockIcon.Glyph = "\uE72E"; // Lock
             OfficialModelTitleText.Text = F("aiQuotaLocked", "官方模型 · 哦鲸鲸（已锁定）");
             OfficialModelStatusText.Text = T("aiQuotaLoginRequired", "请先登录启动器账号解锁官方模型");
-            OfficialModelBadgeText.Text = T("aiLocked", "🔒 登录后解锁");
+            OfficialModelBadgeText.Text = T("aiLocked", "登录后解锁");
             OfficialModelRow.Opacity = 0.78;
 
             OfficialAuthInfoBar.Title = T("aiQuotaLoginRequired", "请先登录启动器账号解锁官方模型");

@@ -107,8 +107,7 @@ public sealed partial class MainWindow
         };
         Root.PreviewKeyDown += InlineLaunch_PreviewKeyDown;
         InitializeThemeSounds();
-        ThemePlayback.SetPalette(_palette, _highContrast,
-            _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null);
+        ThemePlayback.SetPalette(_palette, _highContrast);
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
         ApplyAppearance();
         // 第一次按方向键之前就把当前档位的播放器建好，别让那次按键替我们付开文件的钱。
@@ -435,8 +434,7 @@ public sealed partial class MainWindow
             _installedThemePacks = Array.Empty<LauncherThemePack>();
             _activeThemePack = null;
             PreferencesPane.SetThemePacks(_installedThemePacks);
-            ThemePlayback.SetPalette(_palette, _highContrast,
-                _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null);
+            ThemePlayback.SetPalette(_palette, _highContrast);
             return;
         }
 
@@ -445,8 +443,7 @@ public sealed partial class MainWindow
             PreferencesPane.SetThemePackStatus(_text.Get("themePackInvalidInstalled"), error: true);
         _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
         PreferencesPane.SetThemePacks(_installedThemePacks);
-        ThemePlayback.SetPalette(_palette, _highContrast,
-            _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null);
+        ThemePlayback.SetPalette(_palette, _highContrast);
         PreloadThemeSoundPlayers();
     }
 

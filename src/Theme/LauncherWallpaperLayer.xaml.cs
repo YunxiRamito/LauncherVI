@@ -75,6 +75,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     private bool _surfaceCollapsed;
     private bool _disposed;
     private int _loadGeneration;
+    private Uri? _rendererUri;
 
     internal bool HasActiveWallpaper => _active is not null && Visibility == Visibility.Visible;
     internal bool HasWebWallpaper => HasActiveWallpaper && !_webFailed &&
@@ -156,6 +157,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
         _active = wallpaper;
         _activeSignature = signature;
+        _rendererUri = null;
         _webReady = false;
         _webFailed = false;
         Visibility = Visibility.Visible;
@@ -185,6 +187,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     {
         _loadGeneration++;
         _active = null;
+        _rendererUri = null;
         _activeSignature = string.Empty;
         _webReady = false;
         _webFailed = false;
@@ -340,6 +343,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                 return;
 
             string targetUrl = BuildRendererUrl(wallpaper);
+            _rendererUri = new Uri(targetUrl);
             LauncherLog.Write("wallpaper", $"启动动态壁纸渲染：kind={wallpaper.Kind} fit={wallpaper.Fit} size={WallpaperRoot.ActualWidth:0}x{WallpaperRoot.ActualHeight:0} title={wallpaper.Title}");
             _core.Navigate(targetUrl);
         }
@@ -461,6 +465,10 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             }
             else if (msgType == "wallpaper-color")
             {
+                // The same WebView can still deliver a previous video's sampled color after a switch.
+                if (_rendererUri is null || !Uri.TryCreate(args.Source, UriKind.Absolute, out var source) ||
+                    !_rendererUri.Equals(source))
+                    return;
                 string hex = doc.RootElement.TryGetProperty("hex", out var h) && h.ValueKind == JsonValueKind.String
                     ? h.GetString() ?? string.Empty : string.Empty;
                 if (LauncherPalette.TryParseColor(hex, out _))

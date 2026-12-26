@@ -158,12 +158,11 @@ public sealed partial class MainWindow
         bool dark = _appearance.Theme == AppearanceTheme.Dark || (_appearance.Theme == AppearanceTheme.System &&
             2 * systemForeground.R + 5 * systemForeground.G + systemForeground.B > 8 * 128);
         _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
-        var accountStyle = _account?.DanmakuStyle;
-        string? themeAccent = _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null;
-        _palette = LauncherPalette.Create(_systemColors, dark, _highContrast, accountStyle, themeAccent,
-            _appearance.LauncherAccentId, _appearance.AccentMode, _wallpaperAccentHex);
+        var activeWallpaper = ResolveStageWallpaper(updatingPalette: true);
+        _palette = LauncherPalette.Create(_systemColors, dark, _highContrast,
+            activeWallpaper is null ? null : _appearance.EffectiveLauncherAccentId, _wallpaperAccentHex);
         ApplySystemAccentResources();
-        ThemePlayback.SetPalette(_palette, _highContrast, themeAccent);
+        ThemePlayback.SetPalette(_palette, _highContrast);
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
 
         var requestedTheme = _highContrast ? ElementTheme.Default
@@ -236,11 +235,11 @@ public sealed partial class MainWindow
         Root.Background = new SolidColorBrush(translucent ? Colors.Transparent : _palette.Background);
         ApplyTitleBarGradient();
         SetCaptionColors();
-        ApplyStageAppearance();
+        ApplyStageAppearance(activeWallpaper);
         if (_appearance.ScaleMode == AppearanceScaleMode.Adaptive)
             _appearance = _appearance with { UiScale = _appearance.EffectiveScalePercent(ContentViewport.ActualWidth, ContentViewport.ActualHeight) };
         ResizeScaledContent(ContentViewport.ActualWidth, ContentViewport.ActualHeight);
-        PreferencesPane.ApplyAppearance(_appearance, _palette, _text, _highContrast, _account is not null, accountStyle);
+        PreferencesPane.ApplyAppearance(_appearance, _palette, _text, _highContrast, _account is not null, _account?.DanmakuStyle);
         ApplyMotionEffects();
         ApplyConsolePalette();
         ApplyParamsFlyoutPalette();
@@ -575,7 +574,9 @@ public sealed partial class MainWindow
         (controller as IDisposable)?.Dispose();
     }
 
-    private void ApplyStageAppearance()
+    private void ApplyStageAppearance() => ApplyStageAppearance(ResolveStageWallpaper(updatingPalette: false));
+
+    private void ApplyStageAppearance(ActiveWallpaper? activeWallpaper)
     {
         var configured = _configuration.Background.Color;
         bool hasColor = !_highContrast && !string.Equals(configured, "#FFF7FA", StringComparison.OrdinalIgnoreCase) &&
@@ -587,13 +588,11 @@ public sealed partial class MainWindow
             baseColor = LauncherPalette.Mix(_palette.Background, color, _palette.IsDark ? 0.22 : 0.4);
         }
 
-        var activeWallpaper = !_highContrast ? LauncherWallpaperStore.ResolveActive(_appearance) : null;
         bool hasUserWallpaper = activeWallpaper is not null;
         WallpaperLayer.ApplyWallpaper(activeWallpaper, _palette.IsDark, _highContrast, _reduceMotion);
         PreferencesPane.SetHasWebWallpaper(WallpaperLayer.HasWebWallpaper);
         UpdateWallpaperPlaybackState();
         UpdateWallpaperFrostState();
-        SyncWallpaperAccentExtraction(activeWallpaper);
 
         Stage.Background = hasUserWallpaper || !hasColor ? null : new SolidColorBrush(_backdropController is null ? baseColor
             : LauncherPalette.WithAlpha(baseColor, 145));
@@ -649,50 +648,47 @@ public sealed partial class MainWindow
         WallpaperLayer.SetFrosted(frost);
     }
 
-    private void SyncWallpaperAccentExtraction(ActiveWallpaper? wallpaper)
+    private ActiveWallpaper? ResolveStageWallpaper(bool updatingPalette)
     {
+        var wallpaper = _highContrast ? null : LauncherWallpaperStore.ResolveActive(_appearance);
         string key = wallpaper is null
             ? string.Empty
             : $"{wallpaper.Mode}|{wallpaper.ProjectDir}|{wallpaper.MainPath}|{wallpaper.PreviewPath}";
         if (string.Equals(_wallpaperColorKey, key, StringComparison.OrdinalIgnoreCase))
-            return;
+            return wallpaper;
 
+        // Clear the previous color before painting, including when the new source cannot be decoded.
         _wallpaperColorKey = key;
+        _wallpaperAccentHex = null;
         int version = ++_wallpaperColorVersion;
+        if (!updatingPalette)
+            QueueSystemAppearance();
         if (wallpaper is null)
-        {
-            if (_wallpaperAccentHex is not null)
-            {
-                _wallpaperAccentHex = null;
-                if (string.Equals(_appearance.AccentMode, "wallpaper", StringComparison.OrdinalIgnoreCase))
-                    QueueSystemAppearance();
-            }
-            return;
-        }
+            return null;
 
+        var cancellation = _lifetime.Token;
         _ = Task.Run(async () =>
         {
-            string? hex = await LauncherWallpaperColorExtractor.ExtractAsync(wallpaper, _lifetime.Token).ConfigureAwait(false);
+            string? hex = await LauncherWallpaperColorExtractor.ExtractAsync(wallpaper, cancellation).ConfigureAwait(false);
             if (_closed || hex is null)
                 return;
-            DispatcherQueue.TryEnqueue(() =>
+            _appearanceDispatcher?.TryEnqueue(() =>
             {
                 if (_closed || version != _wallpaperColorVersion)
                     return;
                 ApplyExtractedWallpaperColor(hex);
             });
-        });
+        }, cancellation);
+        return wallpaper;
     }
 
     private void OnWallpaperColorExtracted(string hex)
     {
         if (_closed || !LauncherPalette.TryParseColor(hex, out _))
             return;
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (!_closed)
-                ApplyExtractedWallpaperColor(hex);
-        });
+        // WebView2 delivers this on the UI thread. A real frame supersedes a pending preview.
+        ++_wallpaperColorVersion;
+        ApplyExtractedWallpaperColor(hex);
     }
 
     private void ApplyExtractedWallpaperColor(string hex)
@@ -701,8 +697,8 @@ public sealed partial class MainWindow
             return;
         _wallpaperAccentHex = hex;
         LauncherLog.Write("wallpaper", $"已提取壁纸主题色：{hex}");
-        if (string.Equals(_appearance.AccentMode, "wallpaper", StringComparison.OrdinalIgnoreCase))
-            ApplyAppearance();
+        if (_appearance.EffectiveLauncherAccentId is null)
+            QueueSystemAppearance();
     }
 
     private static LinearGradientBrush VerticalGradient(Color top, Color bottom)

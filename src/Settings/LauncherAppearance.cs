@@ -27,7 +27,7 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
     bool EnableSettingsRail, string[] PinnedSettingsPages, string? LauncherAccentId, bool RememberWindowBounds = true)
 {
     public string? SelectedKeySoundPackId { get; init; }
-    public string AccentMode { get; init; } = "account";
+    public string AccentMode { get; init; } = "wallpaper";
     public string WallpaperMode { get; init; } = "none";
     public string? WallpaperSource { get; init; }
     public string? WallpaperKind { get; init; }
@@ -37,6 +37,9 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
     public string WallpaperFit { get; init; } = "stretch";
     internal bool HasWallpaper => !string.Equals(WallpaperMode, "none", StringComparison.OrdinalIgnoreCase) &&
         !string.IsNullOrWhiteSpace(WallpaperSource);
+    internal bool CanCustomizeBackgroundAccent => WallpaperMode == "custom" && HasWallpaper;
+    internal string? EffectiveLauncherAccentId => CanCustomizeBackgroundAccent && AccentMode == "custom" &&
+        LauncherPalette.IsValidAccentPreset(LauncherAccentId) ? LauncherAccentId : null;
     internal ThemeSoundSelection KeySound => new(SelectedKeySoundProfileId, SelectedKeySoundPackId);
     internal LauncherAppearanceSettings WithKeySound(ThemeSoundSelection sound) =>
         this with { SelectedKeySoundProfileId = sound.ProfileId, SelectedKeySoundPackId = sound.PackId };
@@ -153,7 +156,7 @@ internal static class LauncherAppearanceFile
                 stored.WindowRatio ?? defaults.WindowRatio, mode,
                 stored.ActiveThemePackId is { Length: <= 64 } themeId ? themeId : defaults.ActiveThemePackId,
                 stored.UseLauncherIntro ?? defaults.UseLauncherIntro,
-                stored.UseThemeColorOverride ?? defaults.UseThemeColorOverride,
+                false, // Legacy theme packs describe danmaku colors only.
                 stored.UseGameLoadingScreen ?? defaults.UseGameLoadingScreen,
                 stored.SelectedKeySoundProfileId is { Length: > 64 } ? defaults.SelectedKeySoundProfileId : stored.SelectedKeySoundProfileId,
                 stored.LoadingStatusBarScalePercent is >= 75 and <= 140 ? stored.LoadingStatusBarScalePercent.Value : defaults.LoadingStatusBarScalePercent,
@@ -164,9 +167,8 @@ internal static class LauncherAppearanceFile
             {
                 SelectedKeySoundPackId = stored.SelectedKeySoundProfileId is { Length: > 0 and <= 64 } &&
                     stored.SelectedKeySoundPackId is { Length: > 0 and <= 64 } packId ? packId : null,
-                AccentMode = stored.AccentMode is "account" or "wallpaper" or "custom"
-                    ? stored.AccentMode
-                    : (LauncherPalette.IsValidAccentPreset(stored.LauncherAccentId) ? "custom" : "account"),
+                AccentMode = stored.AccentMode is (null or "custom") && LauncherPalette.IsValidAccentPreset(stored.LauncherAccentId)
+                    ? "custom" : "wallpaper",
                 WallpaperMode = stored.WallpaperMode is "we" or "custom" ? stored.WallpaperMode : "none",
                 WallpaperSource = stored.WallpaperSource is { Length: > 0 and <= 1024 } wpSrc ? wpSrc : null,
                 WallpaperKind = stored.WallpaperKind is "image" or "video" or "scene" or "web" ? stored.WallpaperKind : null,
@@ -312,9 +314,8 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
         return false;
     }
 
-    internal static LauncherPalette Create(UISettings ui, bool dark, bool highContrast, LauncherDanmakuStyle? style = null,
-        string? localAccentOverride = null, string? launcherAccentId = null,
-        string? accentMode = null, string? wallpaperAccentHex = null)
+    internal static LauncherPalette Create(UISettings ui, bool dark, bool highContrast,
+        string? launcherAccentId, string? wallpaperAccentHex)
     {
         if (highContrast)
         {
@@ -326,21 +327,12 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
                 highlight, onHighlight, content, highlight, onHighlight, Luminance(canvas) < 0.5);
         }
 
-        string mode = accentMode is "account" or "wallpaper" or "custom"
-            ? accentMode
-            : (IsValidAccentPreset(launcherAccentId) ? "custom" : "account");
-
-        bool hasThemeAccent = TryParseColor(localAccentOverride, out var themeAccent);
-        Color accountAccent = default;
-        bool hasAccountAccent = style is not null && TryParseColor(style.DisplayAccent, out accountAccent);
+        bool useCustomAccent = TryGetAccentPresetColor(launcherAccentId, out var customAccent);
         Color wallpaperAccent = default;
-        bool useWallpaperPalette = mode == "wallpaper" && TryParseColor(wallpaperAccentHex, out wallpaperAccent);
-        Color customAccent = default;
-        bool useCustomAccent = mode == "custom" && TryGetAccentPresetColor(launcherAccentId, out customAccent);
+        bool useWallpaperPalette = !useCustomAccent && TryParseColor(wallpaperAccentHex, out wallpaperAccent);
 
-        // Neutral base surfaces for local theme pack override or wallpaper-driven palette so the
-        // default purple-pink undertone never clashes with blue/green/gold wallpapers.
-        bool neutralBase = hasThemeAccent || useWallpaperPalette;
+        // Keep the default pink undertone out of wallpaper-driven palettes.
+        bool neutralBase = useWallpaperPalette || useCustomAccent;
         var background = neutralBase
             ? (dark ? Rgb(0x16181C) : Rgb(0xF6F7F9))
             : (dark ? Rgb(0x16121A) : Rgb(0xF8F5F8));
@@ -379,17 +371,6 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
         else if (useCustomAccent)
         {
             accent = customAccent;
-        }
-        else if (hasThemeAccent)
-        {
-            accent = themeAccent;
-        }
-        else if (hasAccountAccent)
-        {
-            accent = accountAccent;
-            background = Mix(background, accent, dark ? 0.05 : 0.08);
-            title = Mix(title, accent, 0.04);
-            line = Mix(line, accent, dark ? 0.10 : 0.16);
         }
         else
         {
