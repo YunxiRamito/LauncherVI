@@ -7,14 +7,14 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
-using XamlPath = Microsoft.UI.Xaml.Shapes.Path;
+using Microsoft.UI.Xaml.Media.Animation;
 
 namespace LauncherVI;
 
 /// <summary>
 /// Built-in responsive WinUI 3 widgets surface hosted in <c>PluginSurfaceHost</c>.
 /// Renders:
-/// 1) PortWatch Playability leaderboard (2-tier compact podium + live viewer count)
+/// 1) PortWatch Playability leaderboard (leader score, two compact rows and a live viewer count)
 /// 2) Plugin-contributed widgets rendered via <see cref="UiNodeRenderer"/>
 ///
 /// Supports direct dragging (when layout is unlocked), normalized ratio persistence in
@@ -33,7 +33,7 @@ internal sealed class LauncherWidgetsSurface : Grid
     private readonly Canvas _stage = new();
     internal IEnumerable<FrameworkElement> Cards => _stage.Children.OfType<FrameworkElement>();
     private readonly Border _playabilityCard;
-    private readonly StackPanel _playabilityBody = new() { Spacing = 8 };
+    private readonly StackPanel _playabilityBody = new() { Spacing = 5 };
     private readonly Dictionary<string, PluginCardEntry> _pluginCards = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly Func<PortWatchSnapshot> _getSnapshot;
@@ -46,6 +46,7 @@ internal sealed class LauncherWidgetsSurface : Grid
     private LauncherWidgetSettings _settings;
     private string _language;
     private string _playabilityStructureKey = string.Empty;
+    private bool _compactPodium;
     private TextBlock? _playabilityLiveBlock;
 
     private readonly Func<bool> _motionEnabled;
@@ -349,26 +350,30 @@ internal sealed class LauncherWidgetsSurface : Grid
         _playabilityLiveBlock = null;
         _playabilityBody.Children.Clear();
 
-        // Header row: icon + title + inline muted "· 4,980 人在看" right beside the title.
-        var headerRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        headerRow.Children.Add(MakeHeader("\uE9D2", PortWatchStrings.Pick(_language, "playabilityTitle")));
-
+        _playabilityBody.ChildrenTransitions = _motionEnabled()
+            ? new TransitionCollection { new AddDeleteThemeTransition() } : null;
+        var headerRow = new Grid { ColumnSpacing = 6 };
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var title = MakeText(PortWatchStrings.Pick(_language, "playabilityTitle"), 12.5, "text", FontWeights.SemiBold);
+        ToolTipService.SetToolTip(title, title.Text);
+        headerRow.Children.Add(title);
         if (hasLive)
         {
-            string formatted = string.Format(
-                CultureInfo.CurrentCulture,
+            var liveRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            liveRow.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse
+            {
+                Width = 5, Height = 5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 78, 201, 147)),
+            });
+            _playabilityLiveBlock = MakeText(string.Format(CultureInfo.CurrentCulture,
                 PortWatchStrings.Pick(_language, "watchingFormat"),
-                snap.LiveViewers!.Value.ToString("N0", CultureInfo.CurrentCulture));
-            var liveBlock = MakeText(formatted, 11.5, "muted");
-            _playabilityLiveBlock = liveBlock;
-            headerRow.Children.Add(liveBlock);
+                snap.LiveViewers!.Value.ToString("N0", CultureInfo.CurrentCulture)), 10.5, "muted");
+            liveRow.Children.Add(_playabilityLiveBlock);
+            Grid.SetColumn(liveRow, 1);
+            headerRow.Children.Add(liveRow);
         }
-
         _playabilityBody.Children.Add(headerRow);
 
         if (snap.TopBuilds.Count == 0)
@@ -380,62 +385,38 @@ internal sealed class LauncherWidgetsSurface : Grid
             return true;
         }
 
-        // Tier 1: #1 Leader (full-width top row with WinUI Path crown icon + bold name + 6px bar).
         var leader = snap.TopBuilds[0];
-        var leaderStack = new StackPanel { Spacing = 4 };
-
-        var leaderTopRow = new Grid();
-        leaderTopRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        leaderTopRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var leaderNameRow = new Grid { ColumnSpacing = 6 };
-        leaderNameRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        leaderNameRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-        var crown = CreateCrownIcon();
-        Grid.SetColumn(crown, 0);
-        leaderNameRow.Children.Add(crown);
-
-        var leaderName = MakeText(leader.Name, 13, "text", FontWeights.Bold);
-        Grid.SetColumn(leaderName, 1);
-        leaderNameRow.Children.Add(leaderName);
-
-        Grid.SetColumn(leaderNameRow, 0);
-        leaderTopRow.Children.Add(leaderNameRow);
-
-        string leaderMetric = leader.Fps.HasValue
-            ? $"{leader.Score:0.#}% · {leader.Fps.Value:0.#} FPS"
-            : $"{leader.Score:0.#}%";
-        var leaderScore = MakeText(leaderMetric, 11.5, "accent", FontWeights.SemiBold);
-        leaderScore.Margin = new Thickness(8, 0, 0, 0);
-        Grid.SetColumn(leaderScore, 1);
-        leaderTopRow.Children.Add(leaderScore);
-
-        leaderStack.Children.Add(leaderTopRow);
-        leaderStack.Children.Add(MakeWideProgressBar(leader.Score, height: 6));
-        _playabilityBody.Children.Add(leaderStack);
-
-        // Tier 2: #2 and #3 side-by-side in a 2-column Grid (ColumnSpacing = 12).
-        if (snap.TopBuilds.Count > 1)
+        var hero = new Grid { ColumnSpacing = 10 };
+        hero.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        hero.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var score = MakeText($"{leader.Score:0.#}", _compactPodium ? 22 : 31, "accent", FontWeights.Bold);
+        score.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "%", FontSize = _compactPodium ? 13 : 17 });
+        hero.Children.Add(score);
+        if (_compactPodium)
         {
-            var runnersGrid = new Grid { ColumnSpacing = 12, Margin = new Thickness(0, 2, 0, 0) };
-            runnersGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            runnersGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            var second = CreateRunnerUpColumn(2, snap.TopBuilds[1]);
-            Grid.SetColumn(second, 0);
-            runnersGrid.Children.Add(second);
-
-            if (snap.TopBuilds.Count > 2)
+            var name = BuildName(leader, 12);
+            Grid.SetColumn(name, 1);
+            hero.Children.Add(name);
+            if (leader.Fps is double compactFps)
             {
-                var third = CreateRunnerUpColumn(3, snap.TopBuilds[2]);
-                Grid.SetColumn(third, 1);
-                runnersGrid.Children.Add(third);
+                hero.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var rate = MakeText($"{compactFps:0.#} FPS", 10.5, "muted");
+                Grid.SetColumn(rate, 2);
+                hero.Children.Add(rate);
             }
-
-            _playabilityBody.Children.Add(runnersGrid);
+            _playabilityBody.Children.Add(hero);
+            return true;
         }
+        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        info.Children.Add(BuildName(leader, 14));
+        if (leader.Fps is double fps)
+            info.Children.Add(MakeText($"{fps:0.#} FPS", 11, "muted"));
+        Grid.SetColumn(info, 1);
+        hero.Children.Add(info);
+        _playabilityBody.Children.Add(hero);
 
+        for (int i = 1; i < Math.Min(snap.TopBuilds.Count, 3); i++)
+            _playabilityBody.Children.Add(CreateRunnerRow(i + 1, snap.TopBuilds[i]));
         return true;
     }
 
@@ -455,75 +436,36 @@ internal sealed class LauncherWidgetsSurface : Grid
         return sb.ToString();
     }
 
-    private FrameworkElement CreateRunnerUpColumn(int rank, PlayabilityBuildEntry build)
+    private TextBlock BuildName(PlayabilityBuildEntry build, double size)
     {
-        var column = new StackPanel { Spacing = 4 };
-
-        var titleRow = new Grid { ColumnSpacing = 5 };
-        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-        var badge = new Border
-        {
-            Width = 16,
-            Height = 16,
-            CornerRadius = new CornerRadius(4),
-            Background = ResolveBrush("soft"),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock
-            {
-                Text = rank.ToString(CultureInfo.InvariantCulture),
-                FontSize = 10,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = ResolveBrush(rank == 2 ? "accent" : "muted"),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-            },
-        };
-        Grid.SetColumn(badge, 0);
-        titleRow.Children.Add(badge);
-
-        var nameBlock = MakeText(build.Name, 11.5, "text", FontWeights.SemiBold);
-        Grid.SetColumn(nameBlock, 1);
-        titleRow.Children.Add(nameBlock);
-
-        column.Children.Add(titleRow);
-
-        string metricText = build.Fps.HasValue
-            ? $"{build.Score:0.#}% · {build.Fps.Value:0} FPS"
-            : $"{build.Score:0.#}%";
-        column.Children.Add(MakeText(metricText, 10.5, "muted"));
-        column.Children.Add(MakeWideProgressBar(build.Score, height: 5));
-        return column;
+        var name = MakeText(build.Name, size, "text", FontWeights.SemiBold);
+        ToolTipService.SetToolTip(name, build.Name);
+        return name;
     }
 
-    private XamlPath CreateCrownIcon()
+    private Grid CreateRunnerRow(int rank, PlayabilityBuildEntry build)
     {
-        var figure = new PathFigure
+        var row = new Grid
         {
-            StartPoint = new Point(1.2, 10.5),
-            IsClosed = true,
-            IsFilled = true,
+            ColumnSpacing = 6, Padding = new Thickness(0, 4, 0, 0),
+            BorderBrush = ResolveBrush("line"), BorderThickness = new Thickness(0, 1, 0, 0),
         };
-        figure.Segments.Add(new LineSegment { Point = new Point(0.4, 3.2) });
-        figure.Segments.Add(new LineSegment { Point = new Point(4.2, 6.2) });
-        figure.Segments.Add(new LineSegment { Point = new Point(7.0, 1.2) });
-        figure.Segments.Add(new LineSegment { Point = new Point(9.8, 6.2) });
-        figure.Segments.Add(new LineSegment { Point = new Point(13.6, 3.2) });
-        figure.Segments.Add(new LineSegment { Point = new Point(12.8, 10.5) });
-
-        var geometry = new PathGeometry();
-        geometry.Figures.Add(figure);
-
-        return new XamlPath
-        {
-            Width = 14,
-            Height = 12,
-            Stretch = Stretch.Uniform,
-            Data = geometry,
-            Fill = ResolveBrush("accent"),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(57) });
+        row.Children.Add(MakeText(rank.ToString("00", CultureInfo.InvariantCulture), 10.5, "muted", FontWeights.SemiBold));
+        var name = BuildName(build, 11.5);
+        Grid.SetColumn(name, 1);
+        row.Children.Add(name);
+        var score = MakeText($"{build.Score:0.#}%", 12, "text", FontWeights.SemiBold);
+        Grid.SetColumn(score, 2);
+        row.Children.Add(score);
+        var rate = MakeText(build.Fps is double fps ? $"{fps:0.#} FPS" : "—", 10.5, "muted");
+        rate.HorizontalAlignment = HorizontalAlignment.Right;
+        Grid.SetColumn(rate, 3);
+        row.Children.Add(rate);
+        return row;
     }
 
     private bool SyncPluginWidgetCards()
@@ -748,11 +690,17 @@ internal sealed class LauncherWidgetsSurface : Grid
             _stage.Height = h;
 
         double usableW = Math.Max(240, w - OuterPaddingX * 2);
-        bool sideBySide = usableW >= 540;
-
-        double playabilityW = sideBySide
-            ? Math.Clamp(usableW * 0.44, 260, 420)
-            : Math.Clamp(usableW, 240, 380);
+        // Leave room for the dock and its editor in short windows. Restore all
+        // three rows as soon as the stage can fit them, without changing the saved position.
+        bool compactPodium = h < 305 || (w < 700 && h < 400);
+        if (_compactPodium != compactPodium)
+        {
+            _compactPodium = compactPodium;
+            _playabilityCard.Padding = compactPodium ? new Thickness(14, 1, 14, 1) : new Thickness(14, 11, 14, 12);
+            _playabilityBody.Spacing = compactPodium ? 1 : 5;
+            if (_settings.EnablePlayability) RenderPlayabilityCard(forceRebuild: true);
+        }
+        double playabilityW = Math.Min(usableW, Math.Clamp(usableW * 0.34, 266, 306));
         bool playabilityVisible = _playabilityCard.Visibility == Visibility.Visible;
 
         var visibleCards = new List<(string Key, Border Card, double Width, double FallbackHeight)>();
@@ -895,32 +843,6 @@ internal sealed class LauncherWidgetsSurface : Grid
         });
         row.Children.Add(MakeText(title, 13, "text", FontWeights.SemiBold));
         return row;
-    }
-
-    private UIElement MakeWideProgressBar(double scorePercent, double height)
-    {
-        double clamped = Math.Clamp(scorePercent, 0, 100);
-        double radius = height / 2.0;
-        var grid = new Grid
-        {
-            Height = height,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            CornerRadius = new CornerRadius(radius),
-            Background = ResolveBrush("soft"),
-        };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.5, clamped), GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0, 100 - clamped), GridUnitType.Star) });
-
-        var fill = new Border
-        {
-            CornerRadius = new CornerRadius(radius),
-            Background = ResolveBrush("accent"),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Stretch,
-        };
-        Grid.SetColumn(fill, 0);
-        grid.Children.Add(fill);
-        return grid;
     }
 
     private TextBlock MakeText(string text, double fontSize, string tone, Windows.UI.Text.FontWeight? weight = null) => new()

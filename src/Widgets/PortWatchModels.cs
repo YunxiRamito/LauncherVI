@@ -904,10 +904,10 @@ internal static class PortWatchStrings
             ("ja", "fpsTitle") => "リポジトリ FPS 予測",
             (_, "fpsTitle") => "仓库 FPS 估算",
 
-            ("zh-Hant", "watchingFormat") => "· {0} 人在看",
-            ("en", "watchingFormat") => "· {0} watching",
-            ("ja", "watchingFormat") => "· {0} 人が閲覧中",
-            (_, "watchingFormat") => "· {0} 人在看",
+            ("zh-Hant", "watchingFormat") => "{0} 人在看",
+            ("en", "watchingFormat") => "{0} watching",
+            ("ja", "watchingFormat") => "{0} 人が閲覧中",
+            (_, "watchingFormat") => "{0} 人在看",
 
             ("zh-Hant", "loading") => "正在同步資料…",
             ("en", "loading") => "Syncing data…",

@@ -121,6 +121,15 @@ public sealed partial class MainWindow
         Ai.AiV2Actions.Attach(_portWatchClient);
         if (!LauncherSingleInstance.NotificationProbe)
             _portWatchClient.Start();
+#if DEBUG
+        else if (Environment.GetEnvironmentVariable("LAUNCHER_VI_PORTWATCH_PROBE") is { Length: > 0 } sample)
+        {
+            // UI automation runs offline and never modifies the regular PortWatch cache.
+            PortWatchParser.ParseCommunity(sample, _portWatchClient.Current);
+            _portWatchClient.Current.LiveViewers = PortWatchParser.ParseLiveViewers(sample);
+            _widgetsSurface?.RefreshPortWatch();
+        }
+#endif
 
         PreferencesPane.WidgetsSettingsChanged += (_, _) =>
         {
