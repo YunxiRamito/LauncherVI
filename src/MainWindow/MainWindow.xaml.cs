@@ -523,12 +523,12 @@ public sealed partial class MainWindow : Window
         if (CaptionEntrance.Visibility == Visibility.Visible)
             inset = MinimizeMark.Width * 3;
         CaptionInset.Width = new GridLength(inset);
-        // Match the native caption in effective pixels, including after a monitor change.
+        // Only the right-hand commands and entrance glyphs follow the native caption height.
         double captionHeight = ExtendsContentIntoTitleBar ? AppWindow.TitleBar.Height / scale : 0;
-        TitleBarContainer.Height = captionHeight is >= 32 and <= 64 ? captionHeight : 48;
+        CaptionEntrance.Height = captionHeight is >= 32 and <= 64 ? captionHeight : 48;
         double slot = inset > 0 ? Math.Clamp(inset / 3, 36, 60) : 48;
         AiTitleButton.Width = ConsoleButton.Width = slot;
-        AiTitleButton.Height = ConsoleButton.Height = TitleBarContainer.Height;
+        AiTitleButton.Height = ConsoleButton.Height = CaptionEntrance.Height;
         UpdateTitleHitRegions();
     }
 

@@ -234,7 +234,7 @@ public sealed partial class MainWindow
         AiTitleButton.MaxWidth = ConsoleButton.MaxWidth = 36 + 24 * t;
 
         // Measure the localized links without the previous frame's column constraints.
-        var space = new Windows.Foundation.Size(double.PositiveInfinity, 48);
+        var space = new Windows.Foundation.Size(double.PositiveInfinity, TitleBarContainer.MinHeight);
         double MeasureLinks(double font, double padding)
         {
             foreach (var link in _links)

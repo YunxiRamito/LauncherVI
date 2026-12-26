@@ -308,7 +308,7 @@
         <Border x:Name="TitleBarScrim" Grid.RowSpan="2" VerticalAlignment="Top" Height="92" Opacity="0"
                 IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
 
-        <Border x:Name="TitleBarContainer" Opacity="0" Height="48" BorderThickness="0,0,0,1" BorderBrush="{StaticResource LineBrush}">
+        <Border x:Name="TitleBarContainer" Opacity="0" MinHeight="56" BorderThickness="0,0,0,1" BorderBrush="{StaticResource LineBrush}">
             <Grid x:Name="TitleBar" Background="#00000000">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -335,7 +335,7 @@
                                 Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Left" />
                 </Grid>
                 <Grid x:Name="ShellNav" Grid.Column="1" Margin="3,0,3,0">
-                    <StackPanel x:Name="ShellLinks" Orientation="Horizontal" Margin="0,5" MaxHeight="32" Spacing="4"
+                    <StackPanel x:Name="ShellLinks" Orientation="Horizontal" Margin="0,8" MaxHeight="40" Spacing="4"
                                 XYFocusKeyboardNavigation="Enabled">
                         <Button x:Name="NavHome" Style="{StaticResource ShellLink}" Content="首页" Click="ShellLink_Click" AutomationProperties.AutomationId="NavHome"/>
                         <Button x:Name="NavLaunch" Style="{StaticResource ShellLink}" Content="数据库" Click="ShellLink_Click" AutomationProperties.AutomationId="NavLaunch"/>
@@ -343,13 +343,13 @@
                         <Button x:Name="NavSettings" Style="{StaticResource ShellLink}" Content="设置" Click="ShellLink_Click" AutomationProperties.AutomationId="NavSettings"/>
                     </StackPanel>
                     <Border x:Name="NavMark" Background="{StaticResource GreetingAccentBrush}" Width="26"
-                            HorizontalAlignment="Left" VerticalAlignment="Bottom" Height="3" Margin="0,0,0,1" CornerRadius="2"
+                            HorizontalAlignment="Left" VerticalAlignment="Bottom" Height="3" Margin="0,0,0,4" CornerRadius="2"
                             IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
                         <Border.RenderTransform><TranslateTransform x:Name="NavMotion"/></Border.RenderTransform>
                     </Border>
                 </Grid>
                 <StackPanel x:Name="TitleBarRight" Opacity="0" Grid.Column="2" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="0"
-                            VerticalAlignment="Center">
+                            VerticalAlignment="Top">
                     <Button x:Name="AiTitleButton" Width="48" Height="48" Style="{StaticResource CaptionCommand}"
                             VerticalAlignment="Center" Visibility="Collapsed"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
@@ -370,7 +370,7 @@
                     </Button>
                 </StackPanel>
                 <!-- During entrance only. The OS takes over hit testing and rendering once settled. -->
-                <StackPanel x:Name="CaptionEntrance" Grid.Column="3" Orientation="Horizontal"
+                <StackPanel x:Name="CaptionEntrance" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Top"
                             Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
                     <FontIcon x:Name="MinimizeMark" Glyph="&#xE921;" Width="46" FontSize="10" Foreground="{StaticResource TextBrush}" />
                     <FontIcon x:Name="MaximizeMark" Glyph="&#xE922;" Width="46" FontSize="10" Foreground="{StaticResource TextBrush}" />
