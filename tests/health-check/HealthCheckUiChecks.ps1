@@ -224,7 +224,15 @@ var depItem = summary.Groups.First(g => g.AreaKey == "dependencies").Items[0];
 Expect(depItem.Message == "缺少必需运行库，请先补装。" && depItem.Advice == "可在设置 -> Mod -> 扩展组件中补装。",
     "Known code resolves description and optional advice");
 var gameItem = summary.Groups.First(g => g.AreaKey == "game").Items[0];
-Expect(gameItem.Advice is null, "Absent optional advice must remain null, never echoing key");
+Expect(gameItem.Advice?.Contains("game_scarlett_master.exe", StringComparison.Ordinal) == true,
+    "Missing game directory must fall back to actionable advice when the translation key is absent");
+foreach (string locale in new[] { "zh-CN", "zh-Hant", "en", "ja" })
+{
+    string? advice = RepositoryHealthCheckModel.ResolveOptionalAdvice(Loc, "game.dir_missing", locale);
+    Expect(advice?.Contains("game_scarlett_master.exe", StringComparison.Ordinal) == true,
+        $"Missing game directory advice must identify the executable ({locale})");
+}
+Expect(unknownAreaItem.Advice is null, "Absent optional advice must remain null, never echoing key");
 
 // B. All-Pass and Empty summaries
 var passSummary = RepositoryHealthCheckModel.BuildSummary(
