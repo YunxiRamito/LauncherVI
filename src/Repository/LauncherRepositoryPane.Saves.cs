@@ -76,6 +76,140 @@ public sealed partial class LauncherRepositoryPane
         };
     }
 
+    private string ProfileLabel(int id) => LauncherSaves.ProfileName(
+        LauncherSaves.ProfileHome(LauncherSaves.ProfilesDir, id),
+        id == 0 ? Get("savesOriginal") : string.Format(Get("savesProfile"), id));
+
+    private void RefreshProfiles(int current)
+    {
+        var ids = new SortedSet<int> { 0, current };
+        try
+        {
+            if (Directory.Exists(LauncherSaves.ProfilesDir))
+                foreach (string path in Directory.EnumerateDirectories(LauncherSaves.ProfilesDir))
+                    if (int.TryParse(Path.GetFileName(path), out int id) && id > 0 &&
+                        LauncherSaves.ProfileHome(LauncherSaves.ProfilesDir, id) == path)
+                        ids.Add(id);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ShowSavesNoticeText(error.Message);
+        }
+        if (!SaveProfiles.Items.OfType<ComboBoxItem>().Select(item => (int)item.Tag).SequenceEqual(ids))
+        {
+            SaveProfiles.Items.Clear();
+            foreach (int id in ids)
+                SaveProfiles.Items.Add(new ComboBoxItem { Tag = id });
+        }
+        foreach (ComboBoxItem item in SaveProfiles.Items)
+            item.Content = ProfileLabel((int)item.Tag);
+        RenameProfileButton.Content = Get("savesRename");
+        DeleteProfileButton.Content = Get("savesDeleteAction");
+        DeleteProfileButton.IsEnabled = current > 0;
+        SaveProfiles.SelectedIndex = ids.ToList().IndexOf(current);
+        NewSaveText.Text = Get("savesNew");
+        AutomationProperties.SetName(NewSaveButton, NewSaveText.Text);
+        AutomationProperties.SetName(SaveProfiles, Get("savesSwitch"));
+        SavesBrowseButton.IsEnabled = current == 0;
+    }
+
+    private async void EditProfileClicked(object sender, RoutedEventArgs args)
+    {
+        if (_savesBusy) return;
+        bool create = sender == NewSaveButton;
+        int current = LauncherRuntime.Settings.Saves.Profile;
+        string parent = LauncherSaves.ProfilesDir;
+        int id = create ? LauncherSaves.NextProfile(parent) : current;
+        var input = new TextBox { MaxLength = 40, Text = ProfileLabel(id), Header = Get("savesName") };
+        AutomationProperties.SetAutomationId(input, "ProfileNameInput");
+        string action = Get(create ? "savesNew" : "savesRename");
+        var dialog = LauncherDialog.Create(XamlRoot, DialogTheme(), action, input,
+            primaryButtonText: action, closeButtonText: Get("cancel"), defaultButton: ContentDialogButton.Primary);
+        void Validate()
+        {
+            string name = input.Text.Trim();
+            dialog.IsPrimaryButtonEnabled = name.Length > 0 && !name.Any(char.IsControl) &&
+                !SaveProfiles.Items.OfType<ComboBoxItem>().Any(item => (int)item.Tag != id &&
+                    string.Equals(item.Content as string, name, StringComparison.OrdinalIgnoreCase));
+        }
+        input.TextChanged += (_, _) => Validate();
+        dialog.Opened += (_, _) => { input.Focus(FocusState.Programmatic); input.SelectAll(); };
+        Validate();
+        ApplySaveDialogPalette(dialog);
+        if (await LauncherDialog.ShowSerializedAsync(dialog, "saves") != ContentDialogResult.Primary ||
+            _savesBusy || current != LauncherRuntime.Settings.Saves.Profile) return;
+        try
+        {
+            string home = LauncherSaves.ProfileHome(parent, id);
+            if (create)
+            {
+                string stage = Path.Combine(parent, Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(LauncherSaves.ProfileSaves(stage));
+                File.WriteAllText(Path.Combine(stage, "name.txt"), input.Text.Trim());
+                Directory.Move(stage, home);
+                SwitchProfile(id);
+            }
+            else
+            {
+                LauncherPaths.WriteAllTextAtomic(Path.Combine(home, "name.txt"), input.Text.Trim());
+                RefreshSaves();
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ShowSavesNoticeText(error.Message);
+        }
+    }
+
+    private async void DeleteProfileClicked(object sender, RoutedEventArgs args)
+    {
+        var settings = LauncherRuntime.Settings;
+        int id = settings.Saves.Profile;
+        if (_savesBusy || id <= 0) return;
+        var theme = DialogTheme();
+        var dialog = LauncherDialog.Create(XamlRoot, theme, Get("savesDeleteAction"),
+            LauncherDialog.Text(string.Format(Get("savesRemoveProfile"), ProfileLabel(id)), theme),
+            primaryButtonText: Get("savesDeleteConfirm"), closeButtonText: Get("cancel"),
+            defaultButton: ContentDialogButton.Close);
+        ApplySaveDialogPalette(dialog);
+        if (await LauncherDialog.ShowSerializedAsync(dialog, "saves") != ContentDialogResult.Primary ||
+            _savesBusy || settings.Saves.Profile != id) return;
+        var result = LauncherSaves.RemoveProfile(settings, LauncherSaves.ProfilesDir,
+            () => LauncherSettingsStore.Save(settings));
+        if (!result.Ok)
+        {
+            ShowSavesNoticeText(result.Error);
+            return;
+        }
+        ClearSaveSelection();
+        RefreshSaves();
+        ShowSavesNotice("savesDeleteDone");
+    }
+
+    private void SaveProfileChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (SaveProfiles.SelectedItem is ComboBoxItem { Tag: int id } && id != LauncherRuntime.Settings.Saves.Profile)
+            SwitchProfile(id);
+    }
+
+    private void SwitchProfile(int id)
+    {
+        var settings = LauncherRuntime.Settings;
+        int previous = settings.Saves.Profile;
+        if (_savesBusy)
+        {
+            RefreshProfiles(previous);
+            return;
+        }
+        settings.Saves.Profile = id;
+        bool saved = LauncherSettingsStore.Save(settings);
+        if (!saved)
+            settings.Saves.Profile = previous;
+        ClearSaveSelection();
+        RefreshSaves();
+        ShowSavesNoticeText(saved ? string.Format(Get("savesSwitched"), ProfileLabel(id)) : Get("savesProfileUnavailable"));
+    }
+
     private string ResolveRevealDir()
     {
         if (_selectedSaveDir.Length > 0 && Directory.Exists(_selectedSaveDir))
@@ -245,7 +379,7 @@ public sealed partial class LauncherRepositoryPane
     private string SavesDirNow()
     {
         var settings = LauncherRuntime.Settings;
-        return LauncherSaves.ResolveSavesDirFor(settings, settings.Ui.SelectedRepo);
+        return LauncherSaves.ResolveSavesDir(settings);
     }
 
     private static async Task<string?> PickOpenFileAsync(string[] extensions, string startFolder = "")

@@ -589,6 +589,47 @@ try
           File.ReadAllText(runtimeFile) == "game progressed",
         "later launches do not copy the imported snapshot over progress written by the game");
 
+    string portableRoot = Path.Combine(AppContext.BaseDirectory, "save");
+    Check(LauncherSaves.ResolveSavesDir(settings) == Path.Combine(portableRoot, "data", "7952987A", "saves")
+          && LauncherSaves.BackupDirOf(null) == Path.Combine(portableRoot, "backups")
+          && LauncherSaves.ProfilesDir == Path.Combine(portableRoot, "profiles"),
+          "default saves, profiles and backups follow the executable");
+    string profileHome = LauncherSaves.ProfileHome(root, 1);
+    string profileDir = LauncherSaves.ProfileSaves(profileHome);
+    var directEnv = new Dictionary<string, string> { ["LARP_DATA_DIR"] = root };
+    var homeEnv = new Dictionary<string, string> { ["DARNER_HOME"] = root, ["JAVA_HOME"] = root, ["XDG_CACHE_HOME"] = root };
+    Check(!LauncherSaves.RouteProfile(directEnv, profileHome, "LARP"), "missing profiles block launch");
+    Directory.CreateDirectory(profileDir);
+    settings.Saves.Profile = 1;
+    Check(LauncherSaves.RouteProfile(directEnv, profileHome, "LARP") && LauncherSaves.RouteProfile(homeEnv, profileHome, "DARNER")
+          && LauncherSaves.ResolveRuntimeSavesDir(directEnv, root) == profileDir
+          && LauncherSaves.ResolveRuntimeSavesDir(homeEnv, root) == profileDir && homeEnv["XDG_CACHE_HOME"] == root && homeEnv["JAVA_HOME"] == root
+          && LauncherSaves.SelectedSlot(settings.Saves, repo) == "", "new profiles start empty in both layouts");
+    SaveFixture(profileDir, oldSlot, "profile progress");
+    Check(LauncherSaves.TryMarkActiveSlot(settings, "", profileDir, oldSlot, () => true)
+          && LauncherSaves.ActiveSlotFor(settings, repo) == oldSlot
+          && LauncherSaves.PendingSlotSourceFor(settings, repo) == profileDir,
+          "a profile selection before choosing a port survives port selection");
+    string profileKey = LauncherSaves.SlotKey(settings.Saves, repo);
+    Check(LauncherSaves.TryMarkActiveSlot(settings, repo, profileDir, oldSlot, () => true)
+          && settings.Saves.PendingSlotSources[profileKey] == profileDir, "profile selection persists independently");
+    var profileBackup = LauncherSaves.Backup(settings, profileDir);
+    Check(LauncherSaves.ApplyPendingSlot(settings, repo, profileDir, () => true)?.Ok == true
+          && profileBackup.Ok && Path.GetDirectoryName(profileBackup.File) == Path.Combine(settings.Saves.BackupDir, "profile-1"),
+          "profile activates and backs up separately");
+    File.WriteAllText(Path.Combine(profileHome, "name.txt"), "第二周目");
+    Check(LauncherSaves.ProfileName(profileHome, "default") == "第二周目", "profile name follows the portable directory");
+    Check(!LauncherSaves.RemoveProfile(settings, root, () => false).Ok && Directory.Exists(profileDir)
+          && settings.Saves.Profile == 1 && settings.Saves.ActiveSlots.ContainsKey(profileKey),
+          "failed profile removal restores both directory and selection");
+    Check(LauncherSaves.RemoveProfile(settings, root, () => true).Ok && settings.Saves.Profile == 0
+          && !settings.Saves.ActiveSlots.ContainsKey(profileKey) && File.Exists(profileBackup.File)
+          && Directory.Exists(Path.Combine(root, "deleted-1")) && LauncherSaves.NextProfile(root) == 2,
+          "removed profile leaves backup and recoverable data without reusing the identifier");
+    Check(!LauncherSaves.RemoveProfile(settings, root, () => true).Ok, "default profile remains available");
+    Check(LauncherSaves.SelectedSlot(settings.Saves, repo) == chosenSlot && File.ReadAllText(runtimeFile) == "game progressed",
+          "switching back preserves original selection and progress");
+
     // 单槽位导出与全量导出计数校验
     string exportSource = Path.Combine(root, "saves-export-src");
     string slot0 = "SARC0000~0123456789abcdef";
@@ -679,18 +720,17 @@ try
 
     var selection = new LauncherSettings();
     string managedDirect = Directory.CreateDirectory(Path.Combine(LauncherPaths.DataDir, "7952987A", "saves")).FullName;
-    string managedNested = Path.Combine(LauncherPaths.DataDir, "data", "7952987A", "saves");
+    string managedNested = Path.Combine(portableRoot, "data", "7952987A", "saves");
     foreach (string portName in new[] { "TrustNo1/Darner", "naixue2233/yukibare", "ByBogdy/victory-bogdy",
                                         "RedLightDOWN/VIvidia", "DKSus17/Suspect" })
     {
         selection.Ui.SelectedRepo = portName;
         Check(LauncherSaves.ResolveSavesDirFor(selection, portName) == managedNested
-            && LauncherSaves.ResolveSavesDir(selection) == managedNested && !Directory.Exists(managedNested),
+            && LauncherSaves.ResolveSavesDir(selection) == managedNested && managedNested != managedDirect,
             $"{portName} targets its missing data subdirectory even when direct saves exist");
     }
-    Directory.CreateDirectory(managedNested);
     selection.Ui.SelectedRepo = larpRepo;
-    Check(LauncherSaves.ResolveSavesDir(selection) == managedDirect, "backup follows selected direct port with both layouts");
+    Check(LauncherSaves.ResolveSavesDir(selection) == managedNested, "direct and nested ports share portable saves");
     selection.Saves.Dir = sourceSaves;
     Check(LauncherSaves.ResolveSavesDir(selection) == sourceSaves
         && LauncherSaves.ResolveSavesDirFor(selection, larpRepo) == sourceSaves, "explicit save directory wins");

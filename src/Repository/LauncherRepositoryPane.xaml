@@ -486,6 +486,8 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -550,6 +552,25 @@
                         </Button>
                     </Grid>
                 </Border>
+
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ComboBox x:Name="SaveProfiles" HorizontalAlignment="Stretch"
+                              SelectionChanged="SaveProfileChanged" AutomationProperties.AutomationId="SaveProfiles" />
+                    <Button x:Name="NewSaveButton" Grid.Column="1" Style="{StaticResource SavesSecondaryButtonStyle}"
+                            Click="EditProfileClicked" AutomationProperties.AutomationId="NewSaveButton">
+                        <TextBlock x:Name="NewSaveText" />
+                    </Button>
+                    <Button x:Name="RenameProfileButton" Grid.Column="2" Style="{StaticResource SavesSecondaryButtonStyle}"
+                            Click="EditProfileClicked" AutomationProperties.AutomationId="RenameProfileButton" />
+                    <Button x:Name="DeleteProfileButton" Grid.Column="3" Style="{StaticResource SavesDangerButtonStyle}"
+                            Click="DeleteProfileClicked" AutomationProperties.AutomationId="DeleteProfileButton" />
+                </Grid>
 
                 <!-- 3. Missing directory state card (visible only when no save roots exist) -->
                 <Border x:Name="SavesStatusCard" Style="{StaticResource RepositoryCardStyle}" Visibility="Collapsed">
