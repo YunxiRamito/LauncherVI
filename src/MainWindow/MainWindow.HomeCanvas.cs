@@ -108,6 +108,7 @@ public sealed partial class MainWindow
         if (_account != null) RefreshNicknameRankBadges();
 
         _frameSettings = LauncherWidgetSettingsStore.Load();
+        RefreshSelectedFps();
         _ = CacheFrameGpuAsync();
         var widgetDispatcher = DispatcherQueue;
         _portWatchClient = new PortWatchClient(
@@ -136,6 +137,7 @@ public sealed partial class MainWindow
             _frameSettings = LauncherWidgetSettingsStore.Load();
             HideFramePreview();
             if (OnLaunchPage) RenderBuildChoices(force: true);
+            else RefreshSelectedFps();
             _widgetsSurface?.ReloadSettings();
             SyncOverlayGeometry();
         };

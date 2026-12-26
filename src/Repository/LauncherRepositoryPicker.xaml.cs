@@ -158,9 +158,16 @@ public sealed partial class LauncherRepositoryPicker : UserControl
         TitleText.Foreground = text;
         DetailText.Foreground = muted;
         Chevron.Foreground = text;
-        IconFallback.Foreground = accent;
+        HomeFrameSummary.Foreground = IconFallback.Foreground = accent;
         UpdateBadge.BorderBrush = surface;
         UpdateBadge.Background = _highContrast ? text : (Brush)Resources["PickerUpdateBrush"];
+    }
+
+    internal void SetFrameSummary(string summary, string status = "")
+    {
+        HomeFrameSummary.Text = summary;
+        HomeFrameSummary.Visibility = summary.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetItemStatus(PickerButton, summary.Length > 0 ? status : "");
     }
 
     private void SetSelectionDescription(string title, string detail)

@@ -1123,6 +1123,20 @@
                                             </local:LauncherComboBox>
                                         </Grid>
                                     </Border>
+                                    <Border x:Name="WallpaperAccentRow" Style="{StaticResource AppearanceCardStyle}">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                                <TextBlock x:Name="WallpaperAccentLabel" Style="{StaticResource AppearanceLabelStyle}"/>
+                                                <Ellipse x:Name="WallpaperAccentSwatch" Width="14" Height="14" VerticalAlignment="Center"
+                                                         Stroke="{StaticResource LineBrush}" StrokeThickness="1"/>
+                                            </StackPanel>
+                                            <local:LauncherComboBox x:Name="WallpaperAccentComboBox" Grid.Column="1"
+                                                Style="{StaticResource AppearanceComboBoxStyle}" DisplayMemberPath="Label" SelectedValuePath="Id"
+                                                SelectionChanged="WallpaperAccentComboBox_SelectionChanged" AutomationProperties.AutomationId="WallpaperAccentComboBox"/>
+                                        </Grid>
+                                    </Border>
                                     <Border x:Name="WindowStyleCard" Style="{StaticResource AppearanceCardStyle}">
                                         <Grid ColumnSpacing="12">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
@@ -1215,21 +1229,6 @@
                                                     </Grid>
                                                     <Slider x:Name="WallpaperDimSlider" Minimum="0" Maximum="80" StepFrequency="5" Value="35"
                                                             ValueChanged="WallpaperDimSlider_ValueChanged" AutomationProperties.AutomationId="WallpaperDimSlider" />
-                                                </StackPanel>
-                                                <StackPanel x:Name="WallpaperAccentRow" Spacing="6" Visibility="Collapsed">
-                                                    <TextBlock x:Name="WallpaperAccentLabel" Style="{StaticResource AppearanceLabelStyle}" />
-                                                    <Grid ColumnSpacing="10">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="Auto" />
-                                                            <ColumnDefinition Width="*" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <Ellipse x:Name="WallpaperAccentSwatch" Width="16" Height="16" Stroke="{StaticResource LineBrush}" VerticalAlignment="Center" />
-                                                        <local:LauncherComboBox x:Name="WallpaperAccentComboBox" Grid.Column="1"
-                                                                Style="{StaticResource AppearanceComboBoxStyle}" HorizontalAlignment="Stretch"
-                                                                DisplayMemberPath="Label" SelectedValuePath="Id"
-                                                                SelectionChanged="WallpaperAccentComboBox_SelectionChanged"
-                                                                AutomationProperties.AutomationId="WallpaperAccentComboBox" />
-                                                    </Grid>
                                                 </StackPanel>
                                                 <Grid x:Name="WallpaperFitRow" ColumnSpacing="12">
                                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="140" /></Grid.ColumnDefinitions>

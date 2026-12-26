@@ -54,6 +54,7 @@ public sealed partial class SettingsPane
         if (_personalizationDialog is not null || _isClosing || !_isOpen || XamlRoot is not { } root) return;
         bool background = panel == WallpaperContent;
         var host = new Border();
+        if (background) host.Background = (Brush)Resources["TransparentBrush"];
         var dialog = LauncherDialog.Create(root, _personalizationTheme, title, host,
             closeButtonText: _text("close"), defaultButton: ContentDialogButton.None, useNativeTitle: true);
         // Fit the whole dialog, including its title and footer. Keep native text and pointer targets
@@ -63,6 +64,24 @@ public sealed partial class SettingsPane
         double maxGridWidth = LauncherWallpaperTiles.MaxWidth;
         dialog.Resources["ContentDialogMaxWidth"] = maxWidth;
         FrameworkElement? frame = null;
+        ScrollViewer? bodyScroll = null;
+
+        bool ScrollBody(int delta)
+        {
+            if (bodyScroll is not { ScrollableHeight: > 0 } scroll || delta == 0) return false;
+            double offset = Math.Clamp(scroll.VerticalOffset - delta * (48d / 120),
+                0, scroll.ScrollableHeight);
+            return offset != scroll.VerticalOffset && scroll.ChangeView(null, offset, null, disableAnimation: true);
+        }
+
+        void ScrollBackground(object sender, PointerRoutedEventArgs args)
+        {
+            // Handle the wheel before the native dialog scroller, including gaps between tiles.
+            // Leave keyboard, touch and horizontal scrolling to WinUI.
+            var pointer = args.GetCurrentPoint(host).Properties;
+            if (!pointer.IsHorizontalMouseWheel && ScrollBody(pointer.MouseWheelDelta))
+                args.Handled = true;
+        }
 
         void SizeForm(XamlRoot sender, XamlRootChangedEventArgs? _)
         {
@@ -94,8 +113,9 @@ public sealed partial class SettingsPane
             for (var node = VisualTreeHelper.GetParent(host); node is not null; node = VisualTreeHelper.GetParent(node))
             {
                 // WinUI leaves this presenter disabled when the fixed frame is below its normal max height.
-                if (node is ScrollViewer { Name: "ContentScrollViewer" } scroll)
+                if (node is ScrollViewer scroll && bodyScroll is null)
                 {
+                    bodyScroll = scroll;
                     scroll.VerticalScrollMode = ScrollMode.Enabled;
                     scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
                 }
@@ -109,6 +129,7 @@ public sealed partial class SettingsPane
 
         SizeForm(root, null);
         host.Loaded += AttachFrame;
+        if (background) host.PointerWheelChanged += ScrollBackground;
         root.Changed += SizeForm;
         AutomationProperties.SetAutomationId(dialog, background ? "BackgroundDialog" : "ThemePacksDialog");
         _personalizationDialog = dialog;
@@ -148,6 +169,7 @@ public sealed partial class SettingsPane
         {
             root.Changed -= SizeForm;
             host.Loaded -= AttachFrame;
+            if (background) host.PointerWheelChanged -= ScrollBackground;
             _personalizationDialog = null;
             _afterAppearanceDialog = null;
             if (background)
@@ -307,7 +329,7 @@ public sealed partial class SettingsPane
         Commit(_appearance with
         {
             Material = material ?? _appearance.Material, WallpaperMode = material is null ? "none" : "material",
-            AccentMode = "wallpaper", LauncherAccentId = null, WallpaperSource = null,
+            WallpaperSource = null,
             WallpaperKind = null, WallpaperTitle = null
         });
         UpdateWallpaperControls();

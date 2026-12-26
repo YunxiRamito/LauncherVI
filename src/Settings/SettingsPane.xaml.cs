@@ -306,15 +306,15 @@ public sealed partial class SettingsPane : UserControl
                      WallpaperFilterVideoButton, WallpaperFilterWebButton, WallpaperFilterImageButton })
             _focusFrost.Attach(button);
         // 个性化页的控件与卡片顺序必须和 SettingsPane.xaml 一致：
-        // 外观模式 → 窗口风格 → 动态效果 → 材质 → UI 音效 → 壁纸 → 主题包。
+        // 外观模式 → 主题色 → 窗口风格 → 动态效果 → 材质 → UI 音效 → 壁纸 → 主题包。
         // Up/Down 与 Tab 都直接读这两个数组，任何一处顺序变化都要同步另一处。
-        _appearanceFields = [ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, BackgroundSummaryButton, ThemePackSummaryButton,
+        _appearanceFields = [ThemeComboBox, WallpaperAccentComboBox, WindowStyleComboBox, MotionEffectsComboBox, BackgroundSummaryButton, ThemePackSummaryButton,
             BackgroundSources, CompactBackgroundSources, WallpaperImportButton, WallpaperScanButton, WallpaperClearButton,
-            WallpaperDimSlider, WallpaperAccentComboBox, WallpaperFitComboBox, WallpaperFpsComboBox,
+            WallpaperDimSlider, WallpaperFitComboBox, WallpaperFpsComboBox,
             ThemeKeySoundComboBox, ActiveThemePackComboBox, ThemeIntroToggle, ThemeLoadingToggle, ThemeStatusBarScaleSlider,
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, ThemePackInstallButton, ThemePackRemoveButton,
             ThemePackOpenWorkshopButton];
-        _appearanceCards = [ThemeCard, WindowStyleCard, MotionEffectsCard];
+        _appearanceCards = [ThemeCard, WallpaperAccentRow, WindowStyleCard, MotionEffectsCard];
         InitializeSettingsRailCheckBoxes();
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
         // 语言 → 快捷栏 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 内存清理 → 一键启动。
@@ -1090,7 +1090,7 @@ public sealed partial class SettingsPane : UserControl
         SetItemText(MotionEffectsComboBox, ["appearanceMotionFull", "appearanceMotionSpeed"]);
         SetItemText(UiScaleModeComboBox, ["appearanceSystem", "appearanceAdaptive", "appearanceCustom"]);
         ApplyWallpaperLabels();
-        WallpaperAccentLabel.Text = _text("wallpaperAccentLabel");
+        WallpaperAccentLabel.Text = _text("appearanceAccountThemeColor");
         AutomationProperties.SetLabeledBy(WallpaperAccentComboBox, WallpaperAccentLabel);
         ApplyThemePackLabels();
     }
@@ -1278,6 +1278,7 @@ public sealed partial class SettingsPane : UserControl
     {
         _appearanceReady = false;
         ThemeComboBox.SelectedIndex = _appearance.Theme switch { AppearanceTheme.Light => 0, AppearanceTheme.Dark => 1, _ => 2 };
+        SyncComboBoxOptions(WallpaperAccentComboBox, WallpaperAccentOptions(), SelectedWallpaperAccent);
         WindowStyleComboBox.SelectedIndex = _appearance.WindowStyle == AppearanceWindowStyle.Windows10 ? 0 : 1;
         MotionEffectsComboBox.SelectedIndex = _appearance.MotionEffects == AppearanceMotionEffects.Speed ? 1 : 0;
         WindowRatioComboBox.SelectedIndex = _appearance.WindowRatio switch

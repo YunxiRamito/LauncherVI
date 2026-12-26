@@ -372,6 +372,7 @@ public sealed partial class MainWindow
             && !string.Equals(installed.Version, latest, StringComparison.OrdinalIgnoreCase);
         RepositoryPicker.SetUpdateAvailable(newer);
         ShowHomeRepository(repo, placeholder);
+        RefreshSelectedFps();
     }
 
     /// <summary>

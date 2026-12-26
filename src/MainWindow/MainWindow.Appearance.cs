@@ -44,11 +44,13 @@ public sealed partial class MainWindow
     private string? _failedCustomPath;
     private DateTime _failedCustomWriteTime;
     private AppearanceMotionEffects? _appliedMotionEffects;
-    private bool UseCustomWallpaperAccent =>
-        _appearance.WallpaperMode == "custom" && _appearance.AccentMode == "custom" &&
-        LauncherPalette.TryGetAccentPresetColor(_appearance.LauncherAccentId, out _);
-
     private string? _wallpaperAccentHex;
+    private bool HasChosenAccent => _appearance.AccentMode switch
+    {
+        "custom" => LauncherPalette.IsFixedAccent(_appearance.LauncherAccentId),
+        "account" => LauncherPalette.TryParseColor(_account?.DanmakuStyle?.DisplayAccent, out _),
+        _ => false,
+    };
     private string _wallpaperColorKey = string.Empty;
     private int _wallpaperColorVersion;
     private bool _windowActive;
@@ -84,13 +86,8 @@ public sealed partial class MainWindow
         // 可视树；Root.Loaded 补一次，各覆盖层（设置页 / 画面参数 / 运行日志 / 仓库面板）
         // 每次展开再补一次 —— UserControl 的模板要到那时才实例化，否则 Win10 档会留着圆角。
         Root.Loaded += (_, _) => SyncCornerRadii(Root);
-        PreferencesPane.Opened += (_, _) =>
-        {
-            SyncCornerRadiiAfterLayout(PreferencesPane);
-            UpdateWallpaperFrostState(opening: true);
-        };
-        PreferencesPane.Closing += (_, _) => UpdateWallpaperFrostState(opening: false);
-        PreferencesPane.Dismissed += (_, _) => UpdateWallpaperFrostState(opening: false);
+        PreferencesPane.Opened += (_, _) => SyncCornerRadiiAfterLayout(PreferencesPane);
+        ArtworkBlur.Loaded += (_, _) => SyncHomePanelShade();
         PreferencesPane.Loaded += (_, _) => SyncCornerRadiiAfterLayout(PreferencesPane);
         ParamsFlyout.Loaded += (_, _) => SyncCornerRadiiAfterLayout(ParamsFlyout);
         ConsolePane.Loaded += (_, _) => SyncCornerRadiiAfterLayout(ConsolePane);
@@ -125,6 +122,7 @@ public sealed partial class MainWindow
             catch (Exception error) when (error is COMException or NotSupportedException or UnauthorizedAccessException) { }
         }
         GameSettingsSession.Changed -= OnGameSessionChangedForWallpaper;
+        _artworkBlur?.Release();
         WallpaperLayer.DisposeWallpaper();
         ReleaseBackdrop();
     }
@@ -208,17 +206,21 @@ public sealed partial class MainWindow
         var contrast = new HighContrastInfo { Size = (uint)Marshal.SizeOf<HighContrastInfo>() };
         _highContrast = SystemParametersInfoW(GetHighContrast, contrast.Size, ref contrast, 0) && (contrast.Flags & HighContrastOn) != 0;
         var systemForeground = _systemColors.GetColorValue(UIColorType.Foreground);
-        bool dark = _appearance.Theme == AppearanceTheme.Dark || (_appearance.Theme == AppearanceTheme.System &&
-            2 * systemForeground.R + 5 * systemForeground.G + systemForeground.B > 8 * 128);
+        bool systemDark = 2 * systemForeground.R + 5 * systemForeground.G + systemForeground.B > 8 * 128;
         _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
         _energySaver = IsEnergySaverOn();
         _stageWallpaper = ResolveStageWallpaper();
         if (_stageWallpaper is not null) _failedCustomPath = null;
         SyncWallpaperAccentExtraction(_stageWallpaper);
-        bool custom = _stageWallpaper is not null && UseCustomWallpaperAccent;
+        bool dark = _appearance.Theme == AppearanceTheme.Dark || (_appearance.Theme == AppearanceTheme.System && systemDark);
+        string? sourceColor = _appearance.AccentMode switch
+        {
+            "account" => _account?.DanmakuStyle?.DisplayAccent,
+            "wallpaper" => _wallpaperAccentHex,
+            _ => null,
+        };
         _palette = LauncherPalette.Create(_systemColors, dark, _highContrast,
-            custom ? _appearance.LauncherAccentId : null, custom ? "custom" : "wallpaper",
-            custom ? null : _wallpaperAccentHex);
+            _appearance.LauncherAccentId, _appearance.AccentMode, sourceColor);
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
 
         var requestedTheme = _highContrast ? ElementTheme.Default
@@ -660,10 +662,10 @@ public sealed partial class MainWindow
             !SolidBackground && !_reduceMotion;
         bool hasUserWallpaper = _stageWallpaper is not null || holdPlayer;
         if (!holdPlayer)
-            WallpaperLayer.ApplyWallpaper(_stageWallpaper, _palette.IsDark, _highContrast, _reduceMotion || SolidBackground);
+            WallpaperLayer.ApplyWallpaper(_stageWallpaper, _palette.IsDark, _highContrast, _reduceMotion || SolidBackground,
+                _appearance.AccentMode == "wallpaper");
         PreferencesPane.SetHasWebWallpaper(WallpaperLayer.HasWebWallpaper);
         UpdateWallpaperPlaybackState();
-        UpdateWallpaperFrostState();
 
         Stage.Background = hasUserWallpaper || !hasColor ? null : new SolidColorBrush(_backdropController is null ? baseColor
             : LauncherPalette.WithAlpha(baseColor, 145));
@@ -710,48 +712,35 @@ public sealed partial class MainWindow
         WallpaperLayer.SetPaused(paused, collapseSurface: minimized);
     }
 
-    private void UpdateWallpaperFrostState(bool? opening = null)
-    {
-        if (_closed)
-            return;
-        bool settingsOpen = opening ?? PreferencesPane.IsOpenAndActive;
-        bool frost = settingsOpen && !SolidBackground && _systemColors.AdvancedEffectsEnabled;
-        WallpaperLayer.SetFrosted(frost);
-    }
-
     private void SyncWallpaperAccentExtraction(ActiveWallpaper? wallpaper)
     {
         string key = wallpaper is null
             ? string.Empty
             : $"{wallpaper.Mode}|{wallpaper.ProjectDir}|{wallpaper.MainPath}|{wallpaper.PreviewPath}|{wallpaper.CustomWriteTimeUtc.Ticks}";
-        if (string.Equals(_wallpaperColorKey, key, StringComparison.OrdinalIgnoreCase))
-            return;
+        if (wallpaper is null && !_wallpaperResolving) _wallpaperAccentHex = null;
+        if (string.Equals(_wallpaperColorKey, key, StringComparison.OrdinalIgnoreCase)) return;
 
         _wallpaperColorKey = key;
         int version = ++_wallpaperColorVersion;
-        _wallpaperAccentHex = null;
         if (wallpaper is null) return;
 
         var token = _lifetime.Token;
         _ = Task.Run(async () =>
         {
             string? hex = await LauncherWallpaperColorExtractor.ExtractAsync(wallpaper, token).ConfigureAwait(false);
-            if (_closed || hex is null)
-                return;
+            // Keep the previous accent until a new poster or live frame is available.
+            if (hex is null && wallpaper.Kind != WallpaperMediaKind.Image)
+                await Task.Delay(2500, token).ConfigureAwait(false);
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (_closed || version != _wallpaperColorVersion)
-                    return;
-                ApplyExtractedWallpaperColor(hex);
+                if (!_closed && version == _wallpaperColorVersion) ApplyExtractedWallpaperColor(hex);
             });
-        });
+        }, token);
     }
 
     private void OnWallpaperColorExtracted(string hex)
     {
-        if (_closed || _stageWallpaper is null || !LauncherPalette.TryParseColor(hex, out _))
-            return;
-        // A live frame supersedes the still-pending preview extraction.
+        if (_closed || _stageWallpaper is null || !LauncherPalette.TryParseColor(hex, out _)) return;
         int version = ++_wallpaperColorVersion;
         DispatcherQueue.TryEnqueue(() =>
         {
@@ -760,14 +749,12 @@ public sealed partial class MainWindow
         });
     }
 
-    private void ApplyExtractedWallpaperColor(string hex)
+    private void ApplyExtractedWallpaperColor(string? hex)
     {
-        if (string.Equals(_wallpaperAccentHex, hex, StringComparison.OrdinalIgnoreCase))
-            return;
+        if (string.Equals(_wallpaperAccentHex, hex, StringComparison.OrdinalIgnoreCase)) return;
         _wallpaperAccentHex = hex;
         LauncherLog.Write("wallpaper", $"已提取壁纸主题色：{hex}");
-        if (!UseCustomWallpaperAccent)
-            ApplyAppearance();
+        if (_appearance.AccentMode == "wallpaper") ApplyAppearance();
     }
 
     private static LinearGradientBrush LaunchGradient(Color top, Color bottom)

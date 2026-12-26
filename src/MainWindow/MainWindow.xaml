@@ -299,8 +299,15 @@
         </Grid>
         <local:LauncherWallpaperLayer x:Name="WallpaperLayer" Grid.RowSpan="2" Visibility="Collapsed" IsHitTestVisible="False"
                                       AutomationProperties.AccessibilityView="Raw" />
+        <!-- Static artwork uses a composition blur. WebView wallpapers blur their own surface. -->
+        <Border x:Name="ArtworkBlur" Grid.RowSpan="2" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+        <Border x:Name="ArtworkTint" Grid.RowSpan="2" Visibility="Collapsed"
+                IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
         <!-- One stationary background behind both rows. Only page content moves during navigation. -->
         <Border x:Name="SectionBackground" Grid.RowSpan="2" Visibility="Collapsed"
+                IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
+        <!-- Home sheets share a single dimmer beneath the title and above the live wallpaper. -->
+        <Border x:Name="HomePanelShade" Grid.RowSpan="2" Background="#30000000" Opacity="0"
                 IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
         <Border x:Name="TitleBarScrim" Grid.RowSpan="2" VerticalAlignment="Top" Height="92" Opacity="0"
                 IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
@@ -382,6 +389,7 @@
             <Grid x:Name="ScaledContent" Width="1280" Height="720" UseLayoutRounding="False"
                   SizeChanged="DashboardCardsViewport_SizeChanged" Loaded="DashboardCards_Loaded">
               <Grid x:Name="Stage">
+                <Grid x:Name="HomeForeground">
 
             <Grid x:Name="HomeWidgets">
             <!-- 插件提供的实时界面挂在这里（画布插件接管整块舞台）。 -->
@@ -836,6 +844,7 @@
 
                 </Grid>
             </Grid>
+                </Grid>
               </Grid>
               <Grid x:Name="DatabaseHost" Visibility="Collapsed" Background="Transparent"
                     SizeChanged="DatabaseHost_SizeChanged" AutomationProperties.AutomationId="ScoutDatabase">

@@ -396,6 +396,14 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         ApplySurfaceEffects();
     }
 
+    private bool _usesShellBackground;
+    internal void SetShellBackgroundEnabled(bool enabled)
+    {
+        if (_usesShellBackground == enabled || _useManualPicker) return;
+        _usesShellBackground = enabled;
+        ApplySurfaceEffects();
+    }
+
     private Brush? _readingSurface;
     internal void SetReadingSurface(Brush? surface)
     {
@@ -408,6 +416,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         // Sheet 位于 <Viewbox>（ScaledViewport）内且随开合做缩放/位移动画；
         // 使用原地改色的半透明实色而非 in-app AcrylicBrush，彻底避免 DirectComposition
         // 合成层在关闭或模态弹窗切换时在底部按钮上残留暗色矩形块。
+        ScrimTint.Opacity = _usesShellBackground ? 0 : 1;
         bool integrated = _readingSurface is not null && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
         Sheet.BorderThickness = new Thickness(integrated ? 0 : 1);
         if (integrated)
@@ -425,7 +434,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (!ReferenceEquals(Sheet.Background, SheetSurfaceBrush))
             Sheet.Background = SheetSurfaceBrush;
 
-        _overlayBlur?.Update(_motionEffects == AppearanceMotionEffects.Full && !_highContrast && Visibility == Visibility.Visible,
+        _overlayBlur?.Update(!_usesShellBackground && _motionEffects == AppearanceMotionEffects.Full && !_highContrast && Visibility == Visibility.Visible,
             _elevatedColor);
     }
 

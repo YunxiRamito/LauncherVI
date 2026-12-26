@@ -29,14 +29,59 @@ public sealed partial class MainWindow
 
     private void SyncShellTitleSurface()
     {
-        SectionBackground.Visibility = _visiblePage == ShellPage.Home ? Visibility.Collapsed : Visibility.Visible;
         SyncTitleBarScrimVisibility();
+        bool shared = _visiblePage == ShellPage.Home && !_highContrast;
+        RepositoryPickerPanel.SetShellBackgroundEnabled(shared);
+        ParamsFlyout.SetShellBackgroundEnabled(shared);
+        ConsolePane.SetShellBackgroundEnabled(shared);
+        SyncHomePanelShade();
+    }
+
+    private void SyncHomePanelShade()
+    {
+        if (_closed) return;
+        // Keep the anchors arranged for the picker. Fade just the home controls,
+        // never the wallpaper or the interactive title row.
+        bool open = _visiblePage == ShellPage.Home && !_highContrast &&
+            (RepositoryPickerPanel.Visibility == Visibility.Visible ||
+             ParamsFlyout.Visibility == Visibility.Visible || ConsolePane.Visibility == Visibility.Visible);
+        SyncArtworkBackground(open);
+        if (HomePanelShade.Opacity == (open ? 1 : 0)) return;
+        var fade = ShellMotion ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(150) } : null;
+        HomeForeground.OpacityTransition = HomePanelShade.OpacityTransition = fade;
+        HomeForeground.Opacity = open ? 0 : 1;
+        HomePanelShade.Opacity = open ? 1 : 0;
+    }
+
+    private LauncherOverlayBlur? _artworkBlur;
+
+    private void SyncArtworkBackground(bool homePanel)
+    {
+        bool reading = _visiblePage is ShellPage.Launch or ShellPage.Workshop;
+        bool showArtwork = !_highContrast && (reading || homePanel) &&
+            (WallpaperLayer.HasActiveWallpaper || BackdropLayer.Visibility == Visibility.Visible || _horizonEnabled);
+        // The Settings page always owns an opaque surface, including the title row.
+        SectionBackground.Visibility = _visiblePage == ShellPage.Settings || (reading && !showArtwork)
+            ? Visibility.Visible : Visibility.Collapsed;
+        ArtworkTint.Visibility = showArtwork ? Visibility.Visible : Visibility.Collapsed;
+        if (showArtwork)
+            ArtworkTint.Background = new SolidColorBrush(LauncherPalette.WithAlpha(_shellPalette.Background,
+                homePanel ? (byte)0 : _shellPalette.IsDark ? (byte)144 : (byte)160));
+
+        bool frost = showArtwork && !SolidBackground && _systemColors.AdvancedEffectsEnabled;
+        bool web = WallpaperLayer.HasWebWallpaper;
+        WallpaperLayer.SetFrosted(frost && web);
+        if (frost && !web)
+        {
+            _artworkBlur ??= new LauncherOverlayBlur(ArtworkBlur, ArtworkTint, "Shell", blurAmount: 12f);
+            _artworkBlur.Update(true, _shellPalette.Background);
+        }
+        else _artworkBlur?.Release();
     }
 
     private void SyncReadingSurface()
     {
-        // Share one opaque, vertically aligned wash across the navigation and content.
-        // No per-panel backdrop sampling. The tint follows the city, independent of the repository.
+        // The opaque reading surface is reserved for Settings and the no-artwork fallback.
         if (_horizonEnabled)
         {
             bool initial = _readingSurface is null;
@@ -58,7 +103,7 @@ public sealed partial class MainWindow
         }
         else
         {
-            // Preserve system materials. Wallpapers stay on Home behind an opaque reading surface.
+            // Settings stays opaque over artwork. Preserve native window materials.
             SectionBackground.Background = _appearance.WallpaperMode == "material" && !_highContrast
                 ? DbBrush("SurfaceBrush")
                 : new SolidColorBrush(LauncherPalette.WithAlpha(_shellPalette.Background, 255));
@@ -142,7 +187,7 @@ public sealed partial class MainWindow
 
     private LauncherPalette GetShellPalette()
     {
-        if (!_horizonEnabled) return _palette;
+        if (!_horizonEnabled || HasChosenAccent) return _palette;
         bool dark = _palette.IsDark;
         var key = RepositoryColors.Highlight(string.Empty, dark);
         var tint = RepositoryColors.Rgb(RepositoryColors.For(string.Empty).Sky);
@@ -239,7 +284,7 @@ public sealed partial class MainWindow
         ThemePlayback.SetPalette(_shellPalette, _highContrast);
         SetShellBrushes();
         ApplyTitleUpdatesAppearance();
-        RepositoryHeadline.Foreground = _horizonEnabled
+        RepositoryHeadline.Foreground = _horizonEnabled && !HasChosenAccent
             ? new SolidColorBrush(LauncherPalette.Mix(_shellPalette.Text, RepositoryColors.Highlight(string.Empty, _palette.IsDark), .55))
             : (Brush)Root.Resources["TextBrush"];
         FitRepositoryName();

@@ -264,10 +264,8 @@ public sealed partial class SettingsPane
             {
                 var source = target == EngineSource || SettingElements(WallpaperSearchRow).Contains(target) ||
                     SettingElements(WallpaperWeToolbar).Contains(target) ? BackgroundSource.Engine :
-                    target == CustomSource || target == WallpaperImportButton || target == WallpaperAccentComboBox
+                    target == CustomSource || target == WallpaperImportButton
                         ? BackgroundSource.Custom : target == LauncherSource ? BackgroundSource.Launcher : ActiveBackgroundSource;
-                if (target == WallpaperAccentComboBox && _appearance.WallpaperMode != "custom")
-                    target = WallpaperImportButton;
                 _ = ShowAppearanceDialogAsync(BackgroundSummaryButton, WallpaperContent, BackgroundSummaryLabel.Text, source, target);
                 return;
             }

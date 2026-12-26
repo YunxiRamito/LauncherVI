@@ -374,6 +374,7 @@ public sealed partial class MainWindow
         bool changed = _basePage != page;
         _basePage = page;
         if (changed || page == ShellPage.Launch) SyncDatabasePage();
+        if (changed) RefreshSelectedFps();
         SelectPageMark(page);
         if (changed)
         {

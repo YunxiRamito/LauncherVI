@@ -1018,7 +1018,7 @@
     "frameCached": "缓存",
     "frameGpuAverage": "同显卡全版本平均 {0:0.#} FPS · {1:N0} 个样本",
     "widgetFpsLabel": "版本帧率预览",
-    "widgetFpsDescription": "将鼠标悬停在版本上或用键盘聚焦，查看社区平均帧率和同显卡参考。",
+    "widgetFpsDescription": "在首页版本号旁显示社区帧率参考。悬停或用键盘聚焦版本可查看样本和同显卡数据。",
     "widgetGpuOverrideLabel": "手动指定显卡型号（留空自动检测）",
     "widgetGpuOverridePlaceholder": "如 RTX 4070 / RX 7800 XT",
     "widgetsPluginHeading": "插件小组件",
@@ -2882,7 +2882,7 @@
     "backgroundSourceLauncher": "启动器壁纸",
     "backgroundSourceEngine": "Wallpaper Engine",
     "backgroundSourceCustom": "自定义",
-    "backgroundCustomDescription": "导入本地图片或视频，随后可调整填充方式和界面强调色。",
+    "backgroundCustomDescription": "导入本地图片或视频，调整填充方式和遮罩。",
     "backgroundUseLauncher": "使用启动器壁纸",
     "backgroundEngineSummary": "Wallpaper Engine · {0}",
     "backgroundCustomSummary": "自定义 · {0}",
@@ -2956,7 +2956,7 @@
     "wallpaperFitCover": "填充（居中铺满）",
     "wallpaperFitStretch": "拉伸（铺满整窗）",
     "wallpaperFitContain": "适应（完整显示）",
-    "themeColorFollowWallpaper": "跟随背景",
+    "themeColorFollowWallpaper": "根据壁纸",
     "customBackground": "自定义背景"
   },
   "en": {
@@ -3978,7 +3978,7 @@
     "frameCached": "Cached",
     "frameGpuAverage": "All versions on this GPU · {0:0.#} FPS avg. · {1:N0} samples",
     "widgetFpsLabel": "Version FPS preview",
-    "widgetFpsDescription": "Hover over or focus a version to see its average FPS and a reference for your GPU.",
+    "widgetFpsDescription": "Show community FPS next to the version on Home. Hover over or focus a version for sample and GPU details.",
     "widgetGpuOverrideLabel": "Manual GPU model override (leave blank to auto-detect)",
     "widgetGpuOverridePlaceholder": "e.g. RTX 4070 / RX 7800 XT",
     "widgetsPluginHeading": "Plugin widgets",
@@ -5842,7 +5842,7 @@
     "backgroundSourceLauncher": "Launcher wallpaper",
     "backgroundSourceEngine": "Wallpaper Engine",
     "backgroundSourceCustom": "Custom",
-    "backgroundCustomDescription": "Import an image or video from your PC, then adjust the fit and interface accent color.",
+    "backgroundCustomDescription": "Import an image or video and adjust the fit and dimming.",
     "backgroundUseLauncher": "Use launcher wallpaper",
     "backgroundEngineSummary": "Wallpaper Engine · {0}",
     "backgroundCustomSummary": "Custom · {0}",
@@ -5916,7 +5916,7 @@
     "wallpaperFitCover": "Fill (centered)",
     "wallpaperFitStretch": "Stretch",
     "wallpaperFitContain": "Fit (contain)",
-    "themeColorFollowWallpaper": "Match background",
+    "themeColorFollowWallpaper": "Match wallpaper",
     "customBackground": "Custom background"
   },
   "ja": {
@@ -6938,7 +6938,7 @@
     "frameCached": "キャッシュ",
     "frameGpuAverage": "同じ GPU の全バージョン平均 {0:0.#} FPS · {1:N0} 件",
     "widgetFpsLabel": "バージョン別 FPS プレビュー",
-    "widgetFpsDescription": "バージョンにポインターやフォーカスを合わせると、平均 FPS と同じ GPU の参考値を表示します。",
+    "widgetFpsDescription": "ホームのバージョン横に参考 FPS を表示します。バージョンにカーソルを合わせるかフォーカスすると、サンプルと同じ GPU のデータを確認できます。",
     "widgetGpuOverrideLabel": "GPU モデルを手動指定（空欄で自動検出）",
     "widgetGpuOverridePlaceholder": "例: RTX 4070 / RX 7800 XT",
     "widgetsPluginHeading": "プラグインウィジェット",
@@ -8802,7 +8802,7 @@
     "backgroundSourceLauncher": "ランチャーの壁紙",
     "backgroundSourceEngine": "Wallpaper Engine",
     "backgroundSourceCustom": "カスタム",
-    "backgroundCustomDescription": "この PC から画像や動画を読み込み、配置方法と画面のアクセントカラーを調整できます。",
+    "backgroundCustomDescription": "画像や動画を読み込み、表示方法と明るさを調整します。",
     "backgroundUseLauncher": "ランチャーの壁紙を使う",
     "backgroundEngineSummary": "Wallpaper Engine · {0}",
     "backgroundCustomSummary": "カスタム · {0}",
@@ -8876,7 +8876,7 @@
     "wallpaperFitCover": "塗りつぶし（中央）",
     "wallpaperFitStretch": "引き伸ばし",
     "wallpaperFitContain": "全体を表示",
-    "themeColorFollowWallpaper": "背景に合わせる",
+    "themeColorFollowWallpaper": "壁紙に合わせる",
     "customBackground": "カスタム背景"
   },
   "zh-Hant": {
@@ -9898,7 +9898,7 @@
     "frameCached": "快取",
     "frameGpuAverage": "同顯示卡全版本平均 {0:0.#} FPS · {1:N0} 個樣本",
     "widgetFpsLabel": "版本幀率預覽",
-    "widgetFpsDescription": "將滑鼠移至版本上或用鍵盤聚焦，查看社群平均幀率和同顯示卡參考。",
+    "widgetFpsDescription": "在首頁版本號旁顯示社群幀率參考。將滑鼠移至版本或用鍵盤聚焦可查看樣本和同顯示卡資料。",
     "widgetGpuOverrideLabel": "手動指定顯示卡型號（留空自動偵測）",
     "widgetGpuOverridePlaceholder": "如 RTX 4070 / RX 7800 XT",
     "widgetsPluginHeading": "外掛小工具",
@@ -11762,7 +11762,7 @@
     "backgroundSourceLauncher": "啟動器桌布",
     "backgroundSourceEngine": "Wallpaper Engine",
     "backgroundSourceCustom": "自定義",
-    "backgroundCustomDescription": "匯入本機圖片或影片，隨後可調整填滿方式和介面強調色。",
+    "backgroundCustomDescription": "匯入本機圖片或影片，調整填滿方式和遮罩。",
     "backgroundUseLauncher": "使用啟動器桌布",
     "backgroundEngineSummary": "Wallpaper Engine · {0}",
     "backgroundCustomSummary": "自定義 · {0}",
@@ -11836,7 +11836,7 @@
     "wallpaperFitCover": "填充（置中鋪滿）",
     "wallpaperFitStretch": "延展（鋪滿整窗）",
     "wallpaperFitContain": "適應（完整顯示）",
-    "themeColorFollowWallpaper": "跟隨背景",
+    "themeColorFollowWallpaper": "根據桌布",
     "customBackground": "自訂背景"
   }
 }

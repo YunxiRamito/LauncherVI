@@ -15,7 +15,7 @@ var strings = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, s
 foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
 {
     var text = strings[language];
-    foreach (var key in new[] { "background", "themePacksHeading", "wallpaperSearchPlaceholder", "wallpaperAccentLabel",
+    foreach (var key in new[] { "themeColorFollowWallpaper", "appearanceAccountThemeColor", "launcherAccentFollowCurrent", "background", "themePacksHeading", "wallpaperSearchPlaceholder", "wallpaperAccentLabel",
         "backgroundCity", "backgroundSourceLauncher", "backgroundSourceEngine", "backgroundSourceCustom", "themeKeySoundOff" })
         Check(!string.IsNullOrWhiteSpace(text[key]), language + " localized " + key);
     Check(!text.ContainsKey("themeColorOverrideGroup") && !text.ContainsKey("themePackColorFormat") &&
@@ -74,6 +74,10 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
     if (pane == "SettingsPane")
     {
         XElement Named(string id) => elements.Single(e => (string?)e.Attribute(x + "Name") == id);
+        Check(Named("ThemeComboBox").Elements().Select(e => (string?)e.Attribute("Tag"))
+            .SequenceEqual(new[] { "Light", "Dark", "System" }), "Light/dark mode stays independent of accent selection");
+        Check(Named("ThemeCard").ElementsAfterSelf().First() == Named("WallpaperAccentRow") &&
+              Named("WallpaperAccentRow").Parent == Named("PersonalizationMainPanel"), "Global accent just below theme mode");
         var detail = Named("WallpaperContent");
         var packs = Named("ThemePacksContent");
         var summary = Named("BackgroundSummaryButton");
@@ -103,7 +107,7 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
         foreach (string id in new[] { "ThemePackPreviewIntroButton", "ThemePackPreviewLoadingButton", "ThemePackRemoveButton",
                      "ThemePackOpenWorkshopButton", "ThemeKeySoundComboBox" })
             Check(Named(id).Ancestors().Contains(packs), id + " stays inside theme packs");
-        Check(Named("WallpaperAccentComboBox").Ancestors().Contains(Named("WallpaperAccentRow")), "Custom wallpaper accent row");
+        Check(Named("WallpaperAccentComboBox").Ancestors().Contains(Named("WallpaperAccentRow")), "Launcher accent selector");
         Check(!packs.Descendants().Any(e =>
             (string?)e.Attribute(x + "Name") is "ThemeColorOverrideToggle" or "ThemePackColorSwatch" or "ThemePackColorValue"),
             "Theme packs do not expose a color override");

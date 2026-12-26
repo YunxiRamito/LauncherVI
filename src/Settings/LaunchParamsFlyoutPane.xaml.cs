@@ -242,6 +242,14 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         ApplySurfaceEffects();
     }
 
+    private bool _usesShellBackground;
+    internal void SetShellBackgroundEnabled(bool enabled)
+    {
+        if (_usesShellBackground == enabled) return;
+        _usesShellBackground = enabled;
+        ApplySurfaceEffects();
+    }
+
     private Brush? _readingSurface;
     internal void SetReadingSurface(Brush? surface)
     {
@@ -255,6 +263,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         // 面板自己的 AcrylicBrush 只在「完整/极速」之间换引用，永远不参与 opacity 动画。
         // 高对比度同样要落成实色（不透明），否则毛玻璃会重新进入 opacity 动画的路径。
         _backdropSpeedTint ??= new SolidColorBrush();
+        _backdropSpeedTint.Opacity = _usesShellBackground ? 0 : 1;
         var backdropTint = _highContrast
             ? LauncherPalette.OpaqueSpeedTint(BackdropAcrylic)
             : LauncherPalette.SpeedTint(BackdropAcrylic);
@@ -273,7 +282,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
             PaneSurface.Background = _readingSurface;
             return;
         }
-        _overlayBlur.Update(_motionEffects == AppearanceMotionEffects.Full && !_highContrast && Visibility == Visibility.Visible,
+        _overlayBlur.Update(!_usesShellBackground && _motionEffects == AppearanceMotionEffects.Full && !_highContrast && Visibility == Visibility.Visible,
             BackdropAcrylic.TintColor);
 
         if (_highContrast)

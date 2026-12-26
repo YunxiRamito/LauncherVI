@@ -44,8 +44,9 @@ public sealed partial class MainWindow
     private void RefreshSelectedFps()
     {
         string repo = _homeRepository;
-        if (!OnLaunchPage || !_frameSettings.EnableFps || repo.Length == 0 || repo == CustomRepositoryId)
+        if (!_frameSettings.EnableFps || repo.Length == 0 || repo == CustomRepositoryId)
         {
+            RepositoryPicker.SetFrameSummary("");
             _compactFps = SelectedKind.Text = SelectedRate.Text = SelectedSource.Text = "";
             PositionSelectedFps();
             return;
@@ -73,13 +74,17 @@ public sealed partial class MainWindow
         SelectedRate.Text = rate > 0 ? $"{(estimate.HasValue ? "≈ " : "")}{rate:0.#} FPS" : "";
         SelectedSource.Text = source;
         _compactFps = $"{SelectedRate.Text}  {SelectedKind.Text}".Trim();
+        // Distinguish a device/project fallback from a measured version average.
+        string summary = rate is not > 0 ? _text.Get("dockEmpty") :
+            version is null ? $"≈ {SelectedRate.Text}" : SelectedRate.Text;
+        RepositoryPicker.SetFrameSummary(OnLaunchPage ? "" : summary, _compactFps);
         AutomationProperties.SetName(SelectedFps, $"{repo} {name} {_compactFps} {source}");
         PositionSelectedFps();
     }
 
     private void RefreshVisiblePreview()
     {
-        if (!_closed && OnLaunchPage) RefreshSelectedFps();
+        if (!_closed) RefreshSelectedFps();
         if (_closed || _frameClosing || _readingPreview || FramePreview.Visibility != Visibility.Visible) return;
         DisplayFramePreview();
     }
@@ -326,13 +331,16 @@ public sealed partial class MainWindow
     {
         string gpu = string.IsNullOrWhiteSpace(_frameSettings.GpuOverride) ? _localGpu : _frameSettings.GpuOverride.Trim();
         var (version, reference) = PortWatchParser.ForPreview(snapshot, target.Repo, target.Name, gpu);
-        var accent = _horizonEnabled ? RepositoryColors.Highlight(target.Repo, _shellPalette.IsDark) : _shellPalette.AccentStrong;
+        var accent = _horizonEnabled && !HasChosenAccent ? RepositoryColors.Highlight(target.Repo, _shellPalette.IsDark) : _shellPalette.AccentStrong;
         var surface = _highContrast ? _shellPalette.Surface : LauncherPalette.Mix(_shellPalette.Surface, accent, .046);
         var tone = LauncherPalette.ReadableAccent(accent, surface, _shellPalette.Text);
         FramePreview.Background = new SolidColorBrush(surface);
         FrameRate.Foreground = new SolidColorBrush(tone);
         FrameVersion.Text = $"{target.Repo}  ·  {target.Name}";
         FrameKind.Text = _text.Get(version is null ? "frameNoSamples" : "frameAverage");
+        if (version is null && reference is null && snapshot?.SiteStats?.Repos
+            .FirstOrDefault(row => SameId(row.Repo, target.Repo))?.AvgFps is double average && average > 0)
+            FrameKind.Text += $"\n{_text.Get("dockRepo")}  ·  {average:0.#} FPS";
         if (snapshot?.PreviewFromCache(target.Repo, reference) == true)
             FrameKind.Text += "  ·  " + _text.Get("frameCached");
         FrameNumbers.Visibility = FrameStats.Visibility = version is not null ? Visibility.Visible : Visibility.Collapsed;

@@ -325,8 +325,11 @@ public sealed partial class MainWindow : Window
         Root.Loaded += Root_Loaded;
         StartActivationListener();
         ContentViewport.SizeChanged += (_, args) => ResizeScaledContent(args.NewSize.Width, args.NewSize.Height);
+        ParamsFlyout.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => SyncHomePanelShade());
+        ConsolePane.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => SyncHomePanelShade());
         RepositoryPickerPanel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) =>
         {
+            SyncHomePanelShade();
             bool open = RepositoryPickerPanel.Visibility == Visibility.Visible;
             // 面板打开时底层触发卡片完全被盖住；隐藏之以避免焦点霜化 1.03x 放大时从浮窗右下角露边。
             ContinueSaveCard.Opacity = RepositoryStatusRow.Opacity = open ? 0 : 1;

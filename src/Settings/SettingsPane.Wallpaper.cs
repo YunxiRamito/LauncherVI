@@ -33,13 +33,17 @@ public sealed partial class SettingsPane
     internal int WallpaperImportGeneration { get; private set; }
 
     private LauncherPreferenceOption[] WallpaperAccentOptions() =>
-        [new LauncherPreferenceOption(string.Empty, _text("themeColorFollowWallpaper")),
+        [new LauncherPreferenceOption("wallpaper", _text("themeColorFollowWallpaper")),
+            new LauncherPreferenceOption("account", _text("launcherAccentFollowCurrent")),
             .. LauncherPalette.AccentPresetIds.Where(id => id != LauncherPalette.RepositoryAccentId)
                 .Select(id => new LauncherPreferenceOption(id, _text(LauncherPreferenceLabels.Color(id))))];
 
-    private string? SelectedWallpaperAccent => _appearance.AccentMode == "custom" &&
-        _appearance.LauncherAccentId is string id && id != LauncherPalette.RepositoryAccentId &&
-        LauncherPalette.IsValidAccentPreset(id) ? id : null;
+    private string SelectedWallpaperAccent => _appearance.AccentMode switch
+    {
+        "account" => "account",
+        "custom" when LauncherPalette.IsFixedAccent(_appearance.LauncherAccentId) => _appearance.LauncherAccentId!,
+        _ => "wallpaper",
+    };
 
     private void ApplyWallpaperLabels()
     {
@@ -95,14 +99,6 @@ public sealed partial class SettingsPane
                  (_backgroundSource == BackgroundSource.Engine && _appearance.WallpaperMode == "we"));
             WallpaperClearButton.IsEnabled = hasWp;
             ActiveWallpaperRow.Visibility = WallpaperClearButton.Visibility = hasWp ? Visibility.Visible : Visibility.Collapsed;
-            bool custom = hasWp && (_appearance.WallpaperMode == "custom" && _appearance.HasWallpaper);
-            WallpaperAccentRow.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
-            WallpaperAccentComboBox.IsEnabled = custom;
-            if (custom)
-            {
-                var options = WallpaperAccentOptions();
-                SyncComboBoxOptions(WallpaperAccentComboBox, options, SelectedWallpaperAccent ?? string.Empty);
-            }
 
             if (hasWp)
             {
@@ -169,8 +165,6 @@ public sealed partial class SettingsPane
         Commit(_appearance with
         {
             WallpaperMode = "custom",
-            AccentMode = "wallpaper",
-            LauncherAccentId = null,
             WallpaperSource = imported.StoredFileName,
             WallpaperKind = imported.Kind == WallpaperMediaKind.Video ? "video" : "image",
             WallpaperTitle = imported.Title,
@@ -271,7 +265,7 @@ public sealed partial class SettingsPane
         };
         Commit(_appearance with
         {
-            WallpaperMode = "we", AccentMode = "wallpaper", LauncherAccentId = null,
+            WallpaperMode = "we",
             WallpaperSource = item.ProjectDir,
             WallpaperKind = kind,
             WallpaperTitle = item.Title,
@@ -323,14 +317,11 @@ public sealed partial class SettingsPane
 
     private void WallpaperAccentComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (!_wallpaperControlsReady || !_appearanceReady || !BackgroundDialogOpen || _backgroundSource != BackgroundSource.Custom ||
-            !(_appearance.WallpaperMode == "custom" && _appearance.HasWallpaper) ||
-            WallpaperAccentComboBox.SelectedValue is not string id)
-            return;
-        string? accent = id.Length == 0 ? null : id;
-        if (accent == SelectedWallpaperAccent)
-            return;
-        Commit(_appearance with { AccentMode = accent is null ? "wallpaper" : "custom", LauncherAccentId = accent });
+        if (!_appearanceReady || WallpaperAccentComboBox.SelectedValue is not string id ||
+            id == SelectedWallpaperAccent) return;
+        bool preset = LauncherPalette.IsFixedAccent(id);
+        if (!preset && id is not ("wallpaper" or "account")) return;
+        Commit(_appearance with { AccentMode = preset ? "custom" : id, LauncherAccentId = preset ? id : null });
     }
 
     private void WallpaperClearButton_Click(object sender, RoutedEventArgs args)
@@ -339,7 +330,7 @@ public sealed partial class SettingsPane
         WallpaperImportGeneration++;
         Commit(_appearance with
         {
-            WallpaperMode = "none", AccentMode = "wallpaper", LauncherAccentId = null,
+            WallpaperMode = "none",
             WallpaperSource = null,
             WallpaperKind = null,
             WallpaperTitle = null,

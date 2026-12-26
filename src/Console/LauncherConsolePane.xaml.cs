@@ -281,6 +281,14 @@ public sealed partial class LauncherConsolePane : UserControl
         ApplySurfaceEffects();
     }
 
+    private bool _usesShellBackground;
+    internal void SetShellBackgroundEnabled(bool enabled)
+    {
+        if (_usesShellBackground == enabled) return;
+        _usesShellBackground = enabled;
+        ApplySurfaceEffects();
+    }
+
     private Brush? _readingSurface;
     internal void SetReadingSurface(Brush? surface)
     {
@@ -293,6 +301,7 @@ public sealed partial class LauncherConsolePane : UserControl
         // 固定实色遮罩叠在共享高斯模糊之上，透明度动画只作用于遮罩。
         // 极速档 / 高对比度释放模糊层，保留现有实色降级。
         _backdropSpeedTint ??= new SolidColorBrush();
+        _backdropSpeedTint.Opacity = _usesShellBackground ? 0 : 1;
         var backdropTint = _highContrast
             ? LauncherPalette.OpaqueSpeedTint(BackdropAcrylic)
             : LauncherPalette.SpeedTint(BackdropAcrylic);
@@ -311,7 +320,7 @@ public sealed partial class LauncherConsolePane : UserControl
             PaneSurface.Background = _readingSurface;
             return;
         }
-        _overlayBlur.Update(_motionEffects == AppearanceMotionEffects.Full && !_highContrast && Visibility == Visibility.Visible,
+        _overlayBlur.Update(!_usesShellBackground && _motionEffects == AppearanceMotionEffects.Full && !_highContrast && Visibility == Visibility.Visible,
             BackdropAcrylic.TintColor);
 
         // 面板层根据动效设置保留亚克力
