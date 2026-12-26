@@ -309,14 +309,14 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(ThemePackRemoveButton);
         _focusFrost.Attach(ThemePackOpenWorkshopButton);
         // 个性化页的控件与卡片顺序必须和 SettingsPane.xaml 一致：
-        // 外观模式 → 窗口风格 → 动态效果 → UI 音效 → 背景 → 主题包。
+        // 外观模式 → 窗口风格 → 动态效果 → 背景 → 主题包。UI 音效位于主题包弹窗。
         // Up/Down 与 Tab 都直接读这两个数组，任何一处顺序变化都要同步另一处。
-        _appearanceFields = [ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, ThemeKeySoundComboBox, BackgroundEntry, ThemePacksEntry, BackgroundSources, CompactBackgroundSources,
+        _appearanceFields = [ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, BackgroundEntry, ThemePacksEntry, BackgroundSources, CompactBackgroundSources,
             WallpaperImportButton, WallpaperScanButton, WallpaperClearButton, WallpaperDimSlider, WallpaperAccentComboBox, WallpaperFitComboBox, WallpaperFpsComboBox,
-            ActiveThemePackComboBox, ThemeIntroToggle, ThemeLoadingToggle,
+            ActiveThemePackComboBox, ThemeIntroToggle, ThemeLoadingToggle, ThemeKeySoundComboBox,
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, ThemePackInstallButton, ThemePackRemoveButton,
             ThemePackOpenWorkshopButton, ThemeStatusBarScaleSlider];
-        _appearanceCards = [ThemeCard, WindowStyleCard, MotionEffectsCard, ThemeSoundCard, BackgroundEntryCard, ThemePacksCard];
+        _appearanceCards = [ThemeCard, WindowStyleCard, MotionEffectsCard, BackgroundEntryCard, ThemePacksCard];
         InitializeSettingsRailCheckBoxes();
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
         // 语言 → 快捷栏 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 内存清理 → 一键启动。

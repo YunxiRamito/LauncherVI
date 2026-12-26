@@ -162,8 +162,7 @@ public sealed partial class SettingsPane
                     var selection = ThemeSoundSelection.From(pack, sound.ProfileId);
                     string label = SoundProfileLabel(sound.ProfileLabel, sound.ProfileId);
                     if (showSource)
-                        label += " · " + (selection.PackId == ThemeSoundSelection.BuiltInPackId
-                            ? _text("pluginsBuiltInBadge") : pack.DisplayName);
+                        label += " · " + pack.DisplayName;
                     sounds.Add(new ThemeSoundOption(selection, label));
                 }
             }
@@ -171,7 +170,8 @@ public sealed partial class SettingsPane
                 sounds.Add(new ThemeSoundOption(selectedSound,
                     string.Format(_text("themeKeySoundUnavailableFormat"), selectedSound.ProfileId)));
             SyncComboBoxOptions(ThemeKeySoundComboBox, sounds, selectedSound.Key);
-            ThemeKeySoundComboBox.IsEnabled = true;
+            ThemeKeySoundComboBox.IsEnabled = sounds.Count > 1;
+            AutomationProperties.SetHelpText(ThemeKeySoundComboBox, ThemeSoundDescription.Text);
             ThemePackPreviewIntroButton.IsEnabled = selectedTheme is not null && (selectedTheme.LauncherIntroFrames.Count > 0 || selectedTheme.LauncherIntroVideo is not null || selectedTheme.SupportsLayeredScenePlayback);
             ThemePackPreviewLoadingButton.IsEnabled = selectedTheme is not null;
             ThemePackRemoveButton.Content = _text(supported ? "themePackRemove" : "workshopUninstall");

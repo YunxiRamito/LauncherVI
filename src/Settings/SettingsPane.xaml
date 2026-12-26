@@ -1229,6 +1229,14 @@
                                     <Slider x:Name="ThemeStatusBarScaleSlider" Minimum="75" Maximum="140" StepFrequency="5" Value="100"
                                             ValueChanged="ThemeStatusBarScaleSlider_ValueChanged" AutomationProperties.AutomationId="ThemeStatusBarScaleSlider" />
                                 </StackPanel>
+                                <StackPanel Spacing="6">
+                                    <TextBlock x:Name="ThemeKeySoundLabel" FontSize="14" Foreground="{StaticResource TextBrush}" />
+                                    <local:LauncherComboBox x:Name="ThemeKeySoundComboBox" Style="{StaticResource AppearanceComboBoxStyle}"
+                                              DisplayMemberPath="Label" SelectedValuePath="Id" IsEnabled="False"
+                                              SelectionChanged="ThemeKeySoundComboBox_SelectionChanged"
+                                              AutomationProperties.AutomationId="ThemeKeySoundComboBox" />
+                                    <TextBlock x:Name="ThemeSoundDescription" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
                                 <Grid ColumnSpacing="8">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                     <Button x:Name="ThemePackPreviewIntroButton" MinHeight="42" HorizontalAlignment="Stretch" IsEnabled="False" Click="ThemePackPreviewIntroButton_Click"
@@ -1298,18 +1306,6 @@
                                             <ComboBoxItem Tag="Full"/><ComboBoxItem Tag="Speed"/>
                                         </local:LauncherComboBox>
                                     </Grid>
-                                </Border>
-                                <Border x:Name="ThemeSoundCard" Style="{StaticResource AppearanceCardStyle}">
-                                    <StackPanel Spacing="8">
-                                        <StackPanel Spacing="3">
-                                            <TextBlock x:Name="ThemeKeySoundLabel" Style="{StaticResource AppearanceLabelStyle}" />
-                                            <TextBlock x:Name="ThemeSoundDescription" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
-                                        </StackPanel>
-                                        <local:LauncherComboBox x:Name="ThemeKeySoundComboBox" Style="{StaticResource AppearanceComboBoxStyle}"
-                                                  DisplayMemberPath="Label" SelectedValuePath="Id" IsEnabled="False"
-                                                  SelectionChanged="ThemeKeySoundComboBox_SelectionChanged"
-                                                  AutomationProperties.AutomationId="ThemeKeySoundComboBox" />
-                                    </StackPanel>
                                 </Border>
                                 <Border x:Name="BackgroundEntryCard" Style="{StaticResource AppearanceCardStyle}" Padding="0">
                                     <Button x:Name="BackgroundEntry" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
