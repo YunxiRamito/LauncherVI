@@ -46,9 +46,10 @@ internal sealed record AiQuotaStatus
         : percent is double value ? string.Format(System.Globalization.CultureInfo.CurrentCulture,
             t("aiQuotaPercentLeft", "还剩 {0}"), FormatPercent(value)) : "—";
 
-    internal string FormatPersonalSummary(Func<string, string, string> t) =>
-        $"{t("aiQuotaFiveHours", "5 小时额度")} {FormatRemaining(FiveHourPercent, t)}\n" +
-        $"{t("aiQuotaSevenDays", "7 天额度")} {FormatRemaining(WeeklyPercent, t)}";
+    internal string FormatPersonalSummary(Func<string, string, string> t) => IsUnlimited
+        ? $"{t("aiQuotaPersonal", "个人额度")} {t("aiNoCap", "不限额")}"
+        : $"{t("aiQuotaFiveHours", "5 小时额度")} {FormatRemaining(FiveHourPercent, t)}\n" +
+          $"{t("aiQuotaSevenDays", "7 天额度")} {FormatRemaining(WeeklyPercent, t)}";
 
     internal string FormatSummary(Func<string, string, string> t) =>
         FormatPersonalSummary(t) + $"\n{t("aiQuotaGlobalDay", "全站今日额度")} {FormatRemaining(GlobalDailyPercent, t, personal: false)}";

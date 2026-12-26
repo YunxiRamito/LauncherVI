@@ -46,7 +46,7 @@ foreach ($node in $xaml.SelectNodes('//*')) {
         if ($focusBlock -notmatch "\b$name\b") { throw "FocusStops() missing control: $name" }
     }
 }
-foreach ($requiredDetailStop in @('OpenFolderButton','UninstallButton','DeleteShadersCheckBox','HealthCheckRunButton','HealthCheckCancelButton')) {
+foreach ($requiredDetailStop in @('OpenFolderButton','UninstallButton','HealthCheckRunButton','HealthCheckCancelButton')) {
     if ($detailFocusBlock -notmatch "\b$requiredDetailStop\b") {
         throw "DetailFocusStops() missing control: $requiredDetailStop"
     }

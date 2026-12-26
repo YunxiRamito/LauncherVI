@@ -299,6 +299,8 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(AboutLinkGitHubButton);
         _focusFrost.Attach(AboutLinkGtaHubButton);
         _focusFrost.Attach(AboutLinkChangelogButton);
+        _focusFrost.Attach(AboutCopyInfoButton);
+        _focusFrost.Attach(SettingsRailEditButton);
         _focusFrost.Attach(WidgetsResetLayoutButton);
         _focusFrost.Attach(WidgetDanmakuSettingsButton);
         _focusFrost.Attach(ThemePackPreviewIntroButton);
@@ -316,11 +318,12 @@ public sealed partial class SettingsPane : UserControl
         _appearanceCards = [ThemeColorCard, ThemeCard, WindowStyleCard, MotionEffectsCard, MaterialCard, ThemeSoundCard, ThemePacksCard];
         InitializeSettingsRailCheckBoxes();
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
-        // 语言 → 快捷栏 → 托盘行为 → 窗口比例 → 记住窗口位置 → 内存清理 → 一键启动 → 界面缩放。
-        _generalAppearanceFields = [LanguageSelector, SettingsRailToggle, TrayCloseComboBox, WindowRatioComboBox,
-            RememberWindowBoundsToggle, MemoryCleanupToggle, OneClickLaunchToggle, UiScaleModeComboBox, UiScaleNumberBox,
-            .. _railPageCheckBoxes];
-        _generalAppearanceCards = [LanguageCard, SettingsRailCard, TrayBehaviorCard, WindowRatioCard, RememberWindowBoundsCard, MemoryCleanupCard, OneClickLaunchCard, ScaleCard];
+        // 语言 → 快捷栏 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 内存清理 → 一键启动。
+        _generalAppearanceFields = [LanguageSelector, SettingsRailToggle, SettingsRailEditButton, .. _railPageCheckBoxes,
+            WindowRatioComboBox, RememberWindowBoundsToggle, UiScaleModeComboBox, UiScaleNumberBox,
+            TrayCloseComboBox, MemoryCleanupToggle, OneClickLaunchToggle];
+        _generalAppearanceCards = [LanguageCard, SettingsRailCard, WindowRatioCard, RememberWindowBoundsCard, ScaleCard,
+            TrayBehaviorCard, MemoryCleanupCard, OneClickLaunchCard];
         _sliderRepeatTimer = DispatcherQueue.CreateTimer();
         _sliderRepeatTimer.Interval = TimeSpan.FromMilliseconds(50);
         _sliderRepeatTimer.Tick += (_, _) =>
@@ -657,8 +660,6 @@ public sealed partial class SettingsPane : UserControl
     internal void SetAppearanceSaveFailed(bool failed)
     {
         AppearanceSaveStatus.Text = _text("appearanceSaveUnavailable");
-        AccountLauncherAccentSaveStatus.Text = AppearanceSaveStatus.Text;
-        AccountLauncherAccentSaveStatus.Visibility = failed ? Visibility.Visible : Visibility.Collapsed;
         _saveStatusStoryboard?.Stop();
         _saveStatusStoryboard = null;
         if (_reduceMotion)
@@ -1003,9 +1004,6 @@ public sealed partial class SettingsPane : UserControl
             CategoryHeading.Text = _text((string)_categories[_selectedIndex].Tag);
         UsernameLabel.Text = _text("accountUsername"); UidLabel.Text = _text("accountUid"); RankLabel.Text = _text("accountRank");
         AccountDanmakuStyleLabel.Text = _text("accountDanmakuStyle");
-        AccountLauncherAccentLabel.Text = _text("accountLauncherAccent");
-        AccountLauncherAccentSaveStatus.Text = _text("appearanceSaveUnavailable");
-        AutomationProperties.SetLabeledBy(AccountLauncherAccentComboBox, AccountLauncherAccentLabel);
         OpenAuthorizationText.Text = _text("accountOpenPage");
         AuthorizationPageHint.Text = _text("accountOpenHint");
         AutomationProperties.SetName(OpenAuthorizationButton, OpenAuthorizationText.Text);
@@ -1021,7 +1019,7 @@ public sealed partial class SettingsPane : UserControl
         TrayCloseOptionTray.Content = _text("settingsTrayCloseTray");
         TrayCloseOptionExit.Content = _text("settingsTrayCloseExit");
         AutomationProperties.SetName(TrayCloseComboBox, _text("settingsTrayCloseLabel"));
-        SettingsRailPagesHeading.Text = _text("settingsRailPages");
+        UpdateSettingsRailEditUi();
         foreach (var pageCheckBox in _railPageCheckBoxes)
         {
             string pageId = pageCheckBox.Tag as string ?? string.Empty;
@@ -1127,7 +1125,6 @@ public sealed partial class SettingsPane : UserControl
             var options = ThemeColorOptions();
             string selected = _appearance.LauncherAccentId ?? string.Empty;
             SyncComboBoxOptions(ThemeColorComboBox, options, selected);
-            SyncComboBoxOptions(AccountLauncherAccentComboBox, options, selected);
         }
         finally
         {
@@ -1144,6 +1141,39 @@ public sealed partial class SettingsPane : UserControl
     }
 
     private CheckBox[] _railPageCheckBoxes = Array.Empty<CheckBox>();
+    private bool _settingsRailPagesExpanded;
+
+    private void SettingsRailEditButton_Click(object sender, RoutedEventArgs args)
+    {
+        if (!_appearance.EnableSettingsRail)
+            return;
+        _settingsRailPagesExpanded = !_settingsRailPagesExpanded;
+        NotificationSoundRequested?.Invoke(this, "toggle");
+        UpdateSettingsRailEditUi();
+    }
+
+    private void UpdateSettingsRailEditUi()
+    {
+        if (SettingsRailPagesContainer is null || SettingsRailPagesGrid is null)
+            return;
+        bool railEnabled = _appearance.EnableSettingsRail;
+        if (!railEnabled)
+            _settingsRailPagesExpanded = false;
+        SettingsRailPagesContainer.Visibility = railEnabled ? Visibility.Visible : Visibility.Collapsed;
+        SettingsRailPagesGrid.Visibility = railEnabled && _settingsRailPagesExpanded ? Visibility.Visible : Visibility.Collapsed;
+        SettingsRailEditChevron.Glyph = _settingsRailPagesExpanded ? "\uE70E" : "\uE70D";
+        int pinnedCount = _appearance.PinnedSettingsPages?.Length ?? 0;
+        string heading = _text("settingsRailPages");
+        string label = _launcherText?.Language switch
+        {
+            "zh-Hant" => $"{heading} · 已固定 {pinnedCount} 項",
+            "en" => $"{heading} · {pinnedCount} pinned",
+            "ja" => $"{heading} · {pinnedCount} 件固定",
+            _ => $"{heading} · 已固定 {pinnedCount} 项",
+        };
+        SettingsRailPagesHeading.Text = label;
+        AutomationProperties.SetName(SettingsRailEditButton, label);
+    }
 
     private void InitializeSettingsRailCheckBoxes()
     {
@@ -1175,7 +1205,10 @@ public sealed partial class SettingsPane : UserControl
     private void SettingsRailToggle_Toggled(object sender, RoutedEventArgs args)
     {
         if (_appearanceReady)
+        {
             Commit(_appearance with { EnableSettingsRail = SettingsRailToggle.IsOn });
+            UpdateSettingsRailEditUi();
+        }
     }
 
     private void MemoryCleanupToggle_Toggled(object sender, RoutedEventArgs args)
@@ -1255,6 +1288,7 @@ public sealed partial class SettingsPane : UserControl
         if (_appearance.PinnedSettingsPages.SequenceEqual(pages, StringComparer.Ordinal))
             return;
         Commit(_appearance with { PinnedSettingsPages = pages });
+        UpdateSettingsRailEditUi();
     }
 
     private void SetItemText(ComboBox comboBox, string[] keys, string[]? fallback = null)
@@ -1287,6 +1321,7 @@ public sealed partial class SettingsPane : UserControl
         var pinned = _appearance.PinnedSettingsPages.ToHashSet(StringComparer.Ordinal);
         foreach (var pageCheckBox in SettingsRailPageCheckBoxes())
             pageCheckBox.IsChecked = pageCheckBox.Tag is string page && pinned.Contains(page);
+        UpdateSettingsRailEditUi();
         UiScaleModeComboBox.SelectedIndex = _appearance.ScaleMode switch
         {
             AppearanceScaleMode.Adaptive => 1,
@@ -1382,13 +1417,15 @@ public sealed partial class SettingsPane : UserControl
         LauncherCornerStyle.Apply(AboutChannelBadge, Border.CornerRadiusProperty, badgeDesign, rounded);
         foreach (var button in new[] { BackButton, AccountActionButton, OpenAuthorizationButton,
                      AccountPreferencesSaveButton, StarScoutAdviceButton, PortCheckNowButton, PortUpdateAllButton,
-                     AboutLinkWebsiteButton, AboutLinkGitHubButton, AboutLinkGtaHubButton, AboutLinkChangelogButton })
+                     AboutLinkWebsiteButton, AboutLinkGitHubButton, AboutLinkGtaHubButton, AboutLinkChangelogButton,
+                     AboutCopyInfoButton, SettingsRailEditButton })
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, rounded);
         UpdateControl.ApplyCornerRadius(control);
         LaunchParamsControl.ApplyCornerRadius(control);
         ModsControl.ApplyCornerRadius(control);
         WorkshopControl.ApplyCornerRadius(control);
         AiIntegrationControl.ApplyCornerRadius(control);
+        LauncherCornerStyle.Sweep(PrecompileControl, rounded);
         LauncherCornerStyle.Sweep(PluginsControl, rounded);
         LauncherCornerStyle.Sweep(AboutPeopleHost, rounded);
         _focusFrost.SyncAllCornerRadii();
@@ -1695,7 +1732,7 @@ public sealed partial class SettingsPane : UserControl
     internal bool HasOpenTransientPopup => _themeRemovalMenu is not null ||
         _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
         .Append(PortIntervalComboBox)
-        .Append(AccountLauncherAccentComboBox).Append(AccountColorComboBox).Append(AccountTitleModeComboBox).Append(ConnectionSettingsControl.OpenComboBox)
+        .Append(AccountColorComboBox).Append(AccountTitleModeComboBox).Append(ConnectionSettingsControl.OpenComboBox)
         .Any(combo => combo?.IsDropDownOpen == true) || RepositorySettingsControl.IsMenuOpen;
 
     internal bool IsFocusWithinPane(object? focused)
@@ -2234,13 +2271,13 @@ public sealed partial class SettingsPane : UserControl
         AccountExpiresText.Text = _expiresText ?? string.Empty;
         AccountExpiresText.Visibility = _expiresText is null || _nickname is null ? Visibility.Collapsed : Visibility.Visible;
         AuthorizationPageHint.Visibility = canAuthorize ? Visibility.Visible : Visibility.Collapsed;
-        AccountDetails.Visibility = AccountLauncherAccentCard.Visibility = _nickname is null ? Visibility.Collapsed : Visibility.Visible;
+        AccountDetails.Visibility = _nickname is null ? Visibility.Collapsed : Visibility.Visible;
         AccountPreferencesCard.Visibility = _nickname is null || !_accountPreferencesReady ? Visibility.Collapsed : Visibility.Visible;
         UsernameValue.Text = _username ?? string.Empty;
         UidValue.Text = _uid ?? string.Empty;
         RankValue.Text = _text("accountNoRank");
         AccountActionText.Text = _text(_nickname is not null ? "accountSignOut" : _pending ? "accountCancel" : "accountSignIn");
-        AccountActionIcon.Glyph = _pending ? "\uE711" : _nickname is null ? "\uE774" : "\uE8AC";
+        AccountActionIcon.Glyph = _pending ? "\uE711" : _nickname is null ? "\uE774" : "\uF3B1";
         UpdateAccountPreferenceControls();
         AccountActionButton.IsEnabled = !disabled || _nickname is not null || _pending;
         OpenAuthorizationButton.IsEnabled = canAuthorize;
@@ -2341,7 +2378,7 @@ public sealed partial class SettingsPane : UserControl
             return;
         var openCombo = _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
             .Append(PortIntervalComboBox)
-            .Append(AccountLauncherAccentComboBox).Append(AccountColorComboBox).Append(AccountTitleModeComboBox)
+            .Append(AccountColorComboBox).Append(AccountTitleModeComboBox)
             .Append(ConnectionSettingsControl.OpenComboBox)
             .Append(LaunchParamsControl.OpenComboBox)
             .Append(AiIntegrationControl.OpenComboBox).FirstOrDefault(combo => combo?.IsDropDownOpen == true);
@@ -2646,7 +2683,7 @@ public sealed partial class SettingsPane : UserControl
     }
 
     private bool IsAccountPreferenceField(Control control) =>
-        ReferenceEquals(control, AccountLauncherAccentComboBox) || ReferenceEquals(control, AccountColorComboBox) ||
+        ReferenceEquals(control, AccountColorComboBox) ||
         ReferenceEquals(control, AccountTitleModeComboBox) || ReferenceEquals(control, AccountTitleListView) ||
         ReferenceEquals(control, AccountPreferencesSaveButton) || ReferenceEquals(control, OpenAuthorizationButton) ||
         ReferenceEquals(control, AccountActionButton) || ReferenceEquals(control, StarScoutAdviceButton) ||
@@ -2655,11 +2692,10 @@ public sealed partial class SettingsPane : UserControl
     private Control[] AccountPreferenceStops()
     {
         var stops = new List<Control>();
-        if (AccountLauncherAccentCard.Visibility == Visibility.Visible)
-            stops.Add(AccountLauncherAccentComboBox);
+        stops.AddRange([OpenAuthorizationButton, AccountActionButton]);
         if (_accountPreferencesReady && AccountPreferencesCard.Visibility == Visibility.Visible)
             stops.AddRange([AccountColorComboBox, AccountTitleModeComboBox, AccountTitleListView, AccountPreferencesSaveButton]);
-        stops.AddRange([OpenAuthorizationButton, AccountActionButton, StarScoutAdviceButton, StarScoutTelemetryToggle]);
+        stops.AddRange([StarScoutAdviceButton, StarScoutTelemetryToggle]);
         return stops.Where(control => control.Visibility == Visibility.Visible && control.IsEnabled).ToArray();
     }
 

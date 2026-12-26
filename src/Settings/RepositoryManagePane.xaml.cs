@@ -130,7 +130,6 @@ public sealed partial class RepositoryManagePane : UserControl
     private bool _building;
     private bool _ready;
     private bool _fetching;
-    private bool _deleteShaders = true;
     private bool _busy;
     private int _reloadGeneration;
     private CancellationTokenSource? _launchCheck;
@@ -170,9 +169,6 @@ public sealed partial class RepositoryManagePane : UserControl
         AddHandler(KeyDownEvent, new KeyEventHandler(Pane_KeyDown), true);
         SizeChanged += (_, _) => UpdateSplitLayout();
         DetailCard.SizeChanged += (_, _) => UpdateDetailResponsiveLayout();
-        DeleteShadersCheckBox.IsChecked = _deleteShaders;
-        DeleteShadersCheckBox.Checked += (_, _) => _deleteShaders = true;
-        DeleteShadersCheckBox.Unchecked += (_, _) => _deleteShaders = false;
         ApplyCornerStyle(LauncherDialogTheme.RoundedFromResources());
     }
 
@@ -206,7 +202,6 @@ public sealed partial class RepositoryManagePane : UserControl
         ShaderSizeLabel.Text = _loc("repoManageShaderSize");
         OpenFolderButtonText.Text = _loc("repoManageOpenFolderShort");
         UninstallButtonText.Text = _loc("repoManageUninstallRepo");
-        DeleteShadersCheckBox.Content = _loc("repoManageDeleteShaders");
         VersionsSectionHeading.Text = _loc("repoManageVersionsHeading");
         AutomationProperties.SetName(OpenFolderButton, _loc("repoManageOpenFolder"));
         ToolTipService.SetToolTip(OpenFolderButton, _loc("repoManageOpenFolder"));
@@ -325,7 +320,7 @@ public sealed partial class RepositoryManagePane : UserControl
         Add(SearchBox);
         Add(ImportLocalButton);
         Add(RefreshButton);
-        if (_items.Count > 0)
+        if (_items.Count > 0 && ListCard.Visibility == Visibility.Visible)
             Add(List);
         Add(ChooseRepositoryButton);
         Add(EmptyImportLocalButton);
@@ -335,7 +330,6 @@ public sealed partial class RepositoryManagePane : UserControl
         {
             Add(OpenFolderButton);
             Add(UninstallButton);
-            Add(DeleteShadersCheckBox);
             Add(HealthCheckRunButton);
             Add(HealthCheckCancelButton);
             foreach (var btn in _versionActionButtons)
@@ -347,15 +341,15 @@ public sealed partial class RepositoryManagePane : UserControl
     /// <summary>
     /// 设置页先看这里再决定要不要把按键让给分类导航：
     /// 方向键、翻页与 Enter/Space 归本页内部主从区域协调；
-    /// Esc / Backspace 仅在焦点位于右侧详情卡时由本页吃掉（退回左侧仓库列表），
-    /// 回到左侧仓库列表后再按 Esc / Backspace 交还设置页返回分类导航。
+    /// Esc / Backspace 仅在焦点位于右侧详情卡且左侧列表可见时由本页吃掉（退回左侧仓库列表），
+    /// 回到左侧仓库列表或单仓隐藏列表后再按 Esc / Backspace 交还设置页返回分类导航。
     /// </summary>
     internal bool WantsKey(VirtualKey key) => key switch
     {
         VirtualKey.Up or VirtualKey.Down or VirtualKey.Left or VirtualKey.Right
             or VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown
             or VirtualKey.Enter or VirtualKey.Space => true,
-        VirtualKey.Back or VirtualKey.Escape => IsFocusInDetail(),
+        VirtualKey.Back or VirtualKey.Escape => IsFocusInDetail() && ListCard.Visibility == Visibility.Visible,
         _ => false,
     };
 
@@ -853,7 +847,6 @@ public sealed partial class RepositoryManagePane : UserControl
 
         OpenFolderButton.IsEnabled = !_busy && !repository.FolderMissing;
         UninstallButton.IsEnabled = !_busy && (repository.CurrentVersion.Length > 0 || repository.Versions.Count > 0);
-        DeleteShadersCheckBox.IsEnabled = !_busy && hasAnyRemovableShaders;
 
         // 已安装版本清单
         VersionsSectionCount.Text = string.Format(CultureInfo.CurrentCulture,
@@ -973,7 +966,7 @@ public sealed partial class RepositoryManagePane : UserControl
             body.Children.Add(new TextBlock
             {
                 Text = string.Join(" · ", metaParts),
-                FontSize = 11.5,
+                FontSize = 12,
                 Foreground = mutedBrush,
                 TextWrapping = TextWrapping.Wrap,
             });
@@ -994,13 +987,16 @@ public sealed partial class RepositoryManagePane : UserControl
                 _ => string.Format(CultureInfo.CurrentCulture, _loc("repoCheckExtrasDeclared"),
                     contract.Extras.Count(item => item.Required)),
             };
+            string fullCheckText = launcherRequirement ?? $"{prefix} · {_loc("repoCheckGameUnknown")} · {requirements}";
+            bool conciseNonCurrent = !registered && launcherRequirement is null && contract?.InvalidRequiredExtras != true;
             var checkText = new TextBlock
             {
-                Text = launcherRequirement ?? $"{prefix} · {_loc("repoCheckGameUnknown")} · {requirements}",
-                FontSize = 11.5,
-                Foreground = launcherRequirement is null ? textBrush : mutedBrush,
+                Text = conciseNonCurrent ? $"{_loc("repoCheckTitle")} · {source}" : fullCheckText,
+                FontSize = 12,
+                Foreground = registered && launcherRequirement is null ? textBrush : mutedBrush,
                 TextWrapping = TextWrapping.Wrap,
             };
+            ToolTipService.SetToolTip(checkText, fullCheckText);
             AutomationProperties.SetAutomationId(checkText, $"RepositoryVersionCheck_{safeId}");
             body.Children.Add(checkText);
             if (registered && contract is { IsLauncherCompatible: true })
@@ -1011,7 +1007,8 @@ public sealed partial class RepositoryManagePane : UserControl
                 var pathText = new TextBlock
                 {
                     Text = version.Directory,
-                    FontSize = 11,
+                    FontSize = 12,
+                    Opacity = 0.82,
                     FontFamily = new FontFamily("Consolas, Segoe UI Variable Text, Segoe UI"),
                     Foreground = mutedBrush,
                     MaxLines = 1,
@@ -1205,6 +1202,8 @@ public sealed partial class RepositoryManagePane : UserControl
         }
 
         bool detailVisible = DetailCard.Visibility == Visibility.Visible;
+        bool hideSingleRepoList = detailVisible && _repositories.Count == 1 && string.IsNullOrWhiteSpace(SearchBox.Text);
+        ListCard.Visibility = hideSingleRepoList ? Visibility.Collapsed : Visibility.Visible;
         bool stacked = ActualWidth > 0 && ActualWidth < 720;
         List.MaxHeight = stacked ? 260 : 520;
 
@@ -1215,6 +1214,17 @@ public sealed partial class RepositoryManagePane : UserControl
             Grid.SetRow(ListCard, 0);
             Grid.SetColumn(ListCard, 0);
             Grid.SetColumnSpan(ListCard, 2);
+            return;
+        }
+
+        if (hideSingleRepoList)
+        {
+            SplitCol0.Width = new GridLength(0);
+            SplitCol1.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(DetailCard, 0);
+            Grid.SetColumn(DetailCard, 0);
+            Grid.SetColumnSpan(DetailCard, 2);
+            UpdateDetailResponsiveLayout();
             return;
         }
 
@@ -1251,7 +1261,7 @@ public sealed partial class RepositoryManagePane : UserControl
 
         double detailWidth = DetailCard.ActualWidth;
         if (detailWidth <= 0 && ActualWidth > 0)
-            detailWidth = ActualWidth < 720 ? ActualWidth : ActualWidth * 0.58;
+            detailWidth = ActualWidth < 720 || ListCard.Visibility != Visibility.Visible ? ActualWidth : ActualWidth * 0.58;
 
         bool stackHeaderActions = detailWidth > 0 && detailWidth < 490;
         if (stackHeaderActions)
@@ -1420,7 +1430,10 @@ public sealed partial class RepositoryManagePane : UserControl
                     if (args.Key == VirtualKey.Down && _items.Count > 0)
                     {
                         args.Handled = true;
-                        FocusList();
+                        if (ListCard.Visibility == Visibility.Visible)
+                            FocusList();
+                        else
+                            FocusFirstDetailControl();
                     }
                     return;
                 }
@@ -1437,7 +1450,12 @@ public sealed partial class RepositoryManagePane : UserControl
                 }
                 args.Handled = true;
                 if (!inList)
-                    FocusList();
+                {
+                    if (ListCard.Visibility == Visibility.Visible)
+                        FocusList();
+                    else
+                        FocusFirstDetailControl();
+                }
                 return;
 
             case VirtualKey.Home:
@@ -1448,7 +1466,7 @@ public sealed partial class RepositoryManagePane : UserControl
 
             case VirtualKey.Escape:
             case VirtualKey.Back:
-                if (inSearch || !inDetail)
+                if (inSearch || !inDetail || ListCard.Visibility != Visibility.Visible)
                     return;
                 args.Handled = true;
                 FocusList();
@@ -1461,7 +1479,7 @@ public sealed partial class RepositoryManagePane : UserControl
                 if (inDetail)
                 {
                     args.Handled = true;
-                    if (!MoveDetailFocus(-1))
+                    if (!MoveDetailFocus(-1) && ListCard.Visibility == Visibility.Visible)
                     {
                         FocusList();
                         BackRequested?.Invoke(this, EventArgs.Empty);
@@ -1517,7 +1535,6 @@ public sealed partial class RepositoryManagePane : UserControl
 
         Add(OpenFolderButton);
         Add(UninstallButton);
-        Add(DeleteShadersCheckBox);
         Add(HealthCheckRunButton);
         Add(HealthCheckCancelButton);
         foreach (var btn in _versionActionButtons)

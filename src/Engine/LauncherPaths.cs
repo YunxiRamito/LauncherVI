@@ -584,13 +584,18 @@ internal static class LauncherPaths
     }
 
     /// <summary>Directory size with a hard entry cap so a runaway tree cannot hang the UI.</summary>
-    internal static long DirSize(string dir, int maxEntries = 200_000, IReadOnlySet<string>? separateRoots = null)
+    internal static long DirSize(string dir, int maxEntries = 200_000, IReadOnlySet<string>? separateRoots = null) =>
+        MeasureDirSize(dir, maxEntries, separateRoots).Bytes;
+
+    /// <summary>Directory size with a hard entry cap, reporting whether the cap was reached.</summary>
+    internal static (long Bytes, bool Capped) MeasureDirSize(string dir, int maxEntries = 200_000, IReadOnlySet<string>? separateRoots = null)
     {
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
-            return 0;
+            return (0, false);
 
         long total = 0;
         int seen = 0;
+        bool capped = false;
         var stack = new Stack<string>();
         stack.Push(dir);
         while (stack.Count > 0 && seen < maxEntries)
@@ -603,10 +608,15 @@ internal static class LauncherPaths
                 {
                     seen += 1;
                     if (seen >= maxEntries)
+                    {
+                        capped = true;
                         break;
+                    }
                     try { total += file.Length; }
                     catch (IOException) { }
                 }
+                if (capped)
+                    break;
                 foreach (var child in info.EnumerateDirectories())
                 {
                     if (child.Attributes.HasFlag(FileAttributes.ReparsePoint) || separateRoots?.Contains(child.FullName) == true)
@@ -619,7 +629,7 @@ internal static class LauncherPaths
                 // A protected subfolder simply does not contribute to the total.
             }
         }
-        return total;
+        return (total, capped);
     }
 
     /// <summary>Best-effort delete; reparse points are unlinked, never followed.</summary>

@@ -1,6 +1,7 @@
 <UserControl x:Class="LauncherVI.LauncherRepositoryPane"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:LauncherVI"
     IsTabStop="False" Loaded="Pane_Loaded" Unloaded="Pane_Unloaded">
     <UserControl.Resources>
         <!-- 默认全透明：真实颜色由 SettingsPane 传入的调色板写在元素上。
@@ -560,7 +561,7 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <ComboBox x:Name="SaveProfiles" HorizontalAlignment="Stretch"
+                    <local:LauncherComboBox x:Name="SaveProfiles" HorizontalAlignment="Stretch"
                               SelectionChanged="SaveProfileChanged" AutomationProperties.AutomationId="SaveProfiles" />
                     <Button x:Name="NewSaveButton" Grid.Column="1" Style="{StaticResource SavesSecondaryButtonStyle}"
                             Click="EditProfileClicked" AutomationProperties.AutomationId="NewSaveButton">

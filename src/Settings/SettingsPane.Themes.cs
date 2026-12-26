@@ -63,11 +63,16 @@ public sealed partial class SettingsPane
         _themePackStatusStoryboard?.Stop();
         _themePackStatusStoryboard = null;
         ThemePackStatus.Text = message;
-        if (error && !_highContrast && LauncherPalette.TryParseColor("#B42318", out var errorColor))
-            ThemePackStatus.Foreground = Brush(errorColor);
+        if (error && !_highContrast)
+        {
+            var criticalColor = ActualTheme == ElementTheme.Dark
+                ? Color.FromArgb(255, 0xFF, 0x99, 0xA4)
+                : Color.FromArgb(255, 0xC4, 0x2B, 0x1C);
+            ThemePackStatus.Foreground = Brush(criticalColor);
+        }
         else
             ThemePackStatus.Foreground = (Brush)Resources["AccentStrongBrush"];
-        ThemePackStatus.Visibility = Visibility.Visible;
+        ThemePackStatus.Visibility = string.IsNullOrWhiteSpace(message) ? Visibility.Collapsed : Visibility.Visible;
         if (_reduceMotion || !_isOpen)
         {
             ThemePackStatus.Opacity = 1;
@@ -103,11 +108,12 @@ public sealed partial class SettingsPane
         ThemePacksHeading.Text = _text("themePacksHeading");
         ThemePackLabel.Text = _text("themePackLabel");
         ThemeGroupsLabel.Text = _text("themeGroupsLabel");
-        ThemeIntroToggle.Header = _text("themeIntroGroup");
-        ThemeColorOverrideToggle.Header = _text("themeColorOverrideGroup");
-        ThemeLoadingToggle.Header = _text("themeLoadingGroup");
-        ThemeIntroToggle.OnContent = ThemeColorOverrideToggle.OnContent = ThemeLoadingToggle.OnContent = _text("themeGroupOn");
-        ThemeIntroToggle.OffContent = ThemeColorOverrideToggle.OffContent = ThemeLoadingToggle.OffContent = _text("themeGroupOff");
+        ThemeIntroLabel.Text = _text("themeIntroGroup");
+        ThemeColorOverrideLabel.Text = _text("themeColorOverrideGroup");
+        ThemeLoadingLabel.Text = _text("themeLoadingGroup");
+        AutomationProperties.SetLabeledBy(ThemeIntroToggle, ThemeIntroLabel);
+        AutomationProperties.SetLabeledBy(ThemeColorOverrideToggle, ThemeColorOverrideLabel);
+        AutomationProperties.SetLabeledBy(ThemeLoadingToggle, ThemeLoadingLabel);
         ThemePackInstallButton.Content = _text("themePackInstall");
         ThemePackPreviewIntroButton.Content = _text("themePackPreviewLauncher");
         ThemePackPreviewLoadingButton.Content = _text("themePackPreviewGame");
@@ -190,20 +196,59 @@ public sealed partial class SettingsPane
             ThemePackRemoveButton.IsEnabled = supported ? selectedTheme is not null : _themePacks.Count > 0;
             ThemeStatusBarScaleSlider.Value = Math.Clamp(_appearance.LoadingStatusBarScalePercent, 75, 140);
             ThemeStatusBarScaleValue.Text = string.Format(_text("themeStatusBarScaleFormat"), (int)ThemeStatusBarScaleSlider.Value);
+            ThemeStatusBarScaleSection.Visibility = supported && ThemeLoadingToggle.IsEnabled && ThemeLoadingToggle.IsOn
+                ? Visibility.Visible : Visibility.Collapsed;
+            UpdateThemeColorSourceHint(selectedTheme);
             if (_themePacks.Count == 0 && string.IsNullOrEmpty(ThemePackStatus.Text))
             {
                 // 首帧可能在本地化之前就跑过一次，记下占位 key，等拿到真 localizer 再翻一遍。
                 ThemePackStatus.Tag = "themePackEmpty";
                 ThemePackStatus.Text = _text("themePackEmpty");
             }
-            if (!ThemePackStatus.Visibility.Equals(Visibility.Visible))
-                ThemePackStatus.Visibility = Visibility.Visible;
+            ThemePackStatus.Visibility = string.IsNullOrWhiteSpace(ThemePackStatus.Text)
+                ? Visibility.Collapsed : Visibility.Visible;
             WorkshopControl.SetActiveThemeId(selectedTheme?.Id);
         }
         finally
         {
             _themeControlsReady = true;
         }
+    }
+
+    private void UpdateThemeColorSourceHint(LauncherThemePack? selectedTheme)
+    {
+        if (ThemeColorSourceHint is null)
+            return;
+        string lang = _launcherText?.Language ?? "zh-CN";
+        bool hasManual = !string.IsNullOrWhiteSpace(_appearance.LauncherAccentId);
+        bool themeOverrideOn = selectedTheme?.DanmakuAccent is not null && _appearance.UseThemeColorOverride;
+        string hint;
+        if (hasManual && themeOverrideOn)
+        {
+            hint = lang switch
+            {
+                "zh-Hant" => $"目前使用手動配色；切回「{_text("launcherAccentFollowCurrent")}」後將套用主題包配色（{selectedTheme!.DisplayName}）。",
+                "en" => $"Manual accent active; switch to \"{_text("launcherAccentFollowCurrent")}\" to apply theme pack accent ({selectedTheme!.DisplayName}).",
+                "ja" => $"手動アクセントを使用中。「{_text("launcherAccentFollowCurrent")}」に戻すとテーマパック色（{selectedTheme!.DisplayName}）が適用されます。",
+                _ => $"当前使用手动配色；切回「{_text("launcherAccentFollowCurrent")}」后将应用主题包配色（{selectedTheme!.DisplayName}）。",
+            };
+        }
+        else if (!hasManual && themeOverrideOn)
+        {
+            hint = lang switch
+            {
+                "zh-Hant" => $"目前由主題包「{selectedTheme!.DisplayName}」覆蓋配色。",
+                "en" => $"Accent currently overridden by theme pack \"{selectedTheme!.DisplayName}\".",
+                "ja" => $"テーマパック「{selectedTheme!.DisplayName}」の配色を適用中です。",
+                _ => $"当前由主题包「{selectedTheme!.DisplayName}」覆盖配色。",
+            };
+        }
+        else
+        {
+            hint = string.Empty;
+        }
+        ThemeColorSourceHint.Text = hint;
+        ThemeColorSourceHint.Visibility = hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ActiveThemePackComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)

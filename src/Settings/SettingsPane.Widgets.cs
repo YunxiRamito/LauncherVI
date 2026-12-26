@@ -124,6 +124,8 @@ public sealed partial class SettingsPane
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+            bool samePluginName = string.Equals(title.Trim(), pluginName.Trim(), StringComparison.OrdinalIgnoreCase);
+
             var textStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
             textStack.Children.Add(new TextBlock
             {
@@ -133,13 +135,16 @@ public sealed partial class SettingsPane
                 Foreground = textBrush,
                 TextWrapping = TextWrapping.Wrap,
             });
-            textStack.Children.Add(new TextBlock
+            if (!samePluginName)
             {
-                Text = pluginName,
-                FontSize = 12,
-                Foreground = mutedBrush,
-                TextWrapping = TextWrapping.Wrap,
-            });
+                textStack.Children.Add(new TextBlock
+                {
+                    Text = pluginName,
+                    FontSize = 12,
+                    Foreground = mutedBrush,
+                    TextWrapping = TextWrapping.Wrap,
+                });
+            }
             Grid.SetColumn(textStack, 0);
             grid.Children.Add(textStack);
 
@@ -151,7 +156,7 @@ public sealed partial class SettingsPane
                 MinWidth = 0,
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            AutomationProperties.SetName(toggle, $"{title} ({pluginName})");
+            AutomationProperties.SetName(toggle, samePluginName ? title : $"{title} ({pluginName})");
             string capturedKey = key;
             toggle.Toggled += (_, _) =>
             {

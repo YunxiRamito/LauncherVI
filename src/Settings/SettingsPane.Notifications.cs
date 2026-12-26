@@ -45,11 +45,16 @@ public sealed partial class SettingsPane
             foreach (var update in _noticeAvailability) update();
             client?.Pump();
         }
-        void Heading(string key) => NotificationsContent.Children.Add(new TextBlock
+        void Heading(string key)
         {
-            Text = _text(key), Style = (Style)Resources["AppearanceLabelStyle"], FontSize = 17,
-            Margin = new Thickness(2, NotificationsContent.Children.Count == 0 ? 0 : 8, 0, 0)
-        });
+            var heading = new TextBlock
+            {
+                Text = _text(key), Style = (Style)Resources["AppearanceLabelStyle"], FontSize = 14,
+                Margin = new Thickness(2, NotificationsContent.Children.Count == 0 ? 0 : 10, 0, 0)
+            };
+            AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
+            NotificationsContent.Children.Add(heading);
+        }
 
         StackPanel Card()
         {
@@ -151,14 +156,39 @@ public sealed partial class SettingsPane
                     System.Diagnostics.Trace.TraceWarning("Notification animation: " + error.GetType().Name);
                 }
             }
-            var button = ActionButton(label, () => _ = ChangeExpansionAsync());
-            button.HorizontalAlignment = HorizontalAlignment.Stretch;
-            button.HorizontalContentAlignment = HorizontalAlignment.Left;
-            button.Background = (Brush)Resources["TransparentBrush"];
-            button.Foreground = (Brush)Resources["TextBrush"];
-            button.Padding = new Thickness(0, 4, 4, 4);
-            button.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Children =
-                { caret, new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center } } };
+            var button = new Button
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Background = (Brush)Resources["TransparentBrush"],
+                BorderThickness = new Thickness(0),
+                Foreground = (Brush)Resources["TextBrush"],
+                CornerRadius = new CornerRadius(6),
+                MinHeight = 36,
+                Padding = new Thickness(4, 4, 8, 4),
+                Content = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 9,
+                    Children =
+                    {
+                        caret,
+                        new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center }
+                    }
+                }
+            };
+            void UpdateExpandName() => AutomationProperties.SetName(button,
+                $"{label} · {_text(_noticeExpanded.Contains(key) ? "repositoryPickerCollapse" : "repositoryPickerExpand")}");
+            UpdateExpandName();
+            button.Click += (_, _) =>
+            {
+                if (!Current() || !button.IsLoaded) return;
+                NotificationSoundRequested?.Invoke(this, "selected");
+                _ = ChangeExpansionAsync();
+                UpdateExpandName();
+            };
+            _focusFrost.Attach(button);
+            _noticeControls.Add(button);
             AutomationProperties.SetAutomationId(button, "Notice.Expand." + key);
             row.Children.Add(button);
             if (group) Toggle(row, key, label, preferences.Switches.GetValueOrDefault(key, true),
@@ -166,6 +196,16 @@ public sealed partial class SettingsPane
             panel.Children.Add(children);
             return children;
         }
+
+        var master = Card();
+        Option(master, "noticeEnabled", preferences.Enabled, v => preferences.Enabled = v);
+#if DEBUG
+        var test = ActionButton(_text("noticeTest"), () =>
+            client?.Enqueue("test.general", _text("notifications"), _text("noticeTestText")));
+        AutomationProperties.SetAutomationId(test, "Notice.Test");
+        _noticeAvailability.Add(() => test.IsEnabled = preferences.Enabled && !preferences.Quiet);
+        master.Children.Add(test);
+#endif
 
         Heading("noticeQuiet");
         var quiet = Card();
@@ -178,9 +218,15 @@ public sealed partial class SettingsPane
         Heading("noticeRingtones");
         var sound = Card();
         var volume = Row(sound, _text("noticeVolume"));
-        var percent = new TextBlock { Text = preferences.Volume + "%", Style = (Style)Resources["AppearanceLabelStyle"] };
-        Grid.SetColumn(percent, 2);
+        var percent = new TextBlock { Text = preferences.Volume + "%", Style = (Style)Resources["AppearanceLabelStyle"],
+            VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(percent, 1);
         volume.Children.Add(percent);
+        var messagePreview = ActionButton(_text("noticePreview"), () => client?.Preview("message"), preview: true);
+        AutomationProperties.SetAutomationId(messagePreview, "Notice.Preview.noticeSound");
+        AutomationProperties.SetName(messagePreview, _text("noticeRingtones") + " · " + _text("noticePreview"));
+        Grid.SetColumn(messagePreview, 2);
+        volume.Children.Add(messagePreview);
         var slider = new Slider { Minimum = 0, Maximum = 100, Value = preferences.Volume, StepFrequency = 1 };
         AutomationProperties.SetName(slider, _text("noticeVolume"));
         AutomationProperties.SetAutomationId(slider, "Notice.Volume");
@@ -203,9 +249,8 @@ public sealed partial class SettingsPane
         void Sound(string key, string tone, bool initial, Action<bool> set)
         {
             var row = Row(sound, _text(key));
-#if !DEBUG
-            if (tone != "scout")
-#endif
+#if DEBUG
+            if (tone == "scout")
             {
                 var play = ActionButton(_text("noticePreview"), () => client?.Preview(tone), preview: true);
                 AutomationProperties.SetAutomationId(play, "Notice.Preview." + key);
@@ -213,6 +258,7 @@ public sealed partial class SettingsPane
                 Grid.SetColumn(play, 1);
                 row.Children.Add(play);
             }
+#endif
             Toggle(row, key, _text(key), initial, set);
         }
         Sound("noticeSound", "message", preferences.MessageSound, v => preferences.MessageSound = v);
@@ -234,22 +280,14 @@ public sealed partial class SettingsPane
             row.Children.Add(play);
         }
 #endif
-        Heading("notifications");
-        var master = Card();
-        Option(master, "noticeEnabled", preferences.Enabled, v => preferences.Enabled = v);
-#if DEBUG
-        var test = ActionButton(_text("noticeTest"), () =>
-            client?.Enqueue("test.general", _text("notifications"), _text("noticeTestText")));
-        AutomationProperties.SetAutomationId(test, "Notice.Test");
-        _noticeAvailability.Add(() => test.IsEnabled = preferences.Enabled && !preferences.Quiet);
-        master.Children.Add(test);
-#endif
+        Heading("noticeCategories");
+        var aiCard = Card();
 
         void Child(StackPanel panel, string group, string key, string label, bool defaultOn, string help = "") =>
             Toggle(Row(panel, label, help), key, label, preferences.Switches.GetValueOrDefault(key, defaultOn),
                 value => preferences.Switches[key] = value, () => preferences.Enabled && preferences.Switches.GetValueOrDefault(group, true));
 
-        Child(master, "ai", LauncherInfoWindowClient.AiReplyId, _text("notice.ai.reply"), true, _text("noticeAiReplyHelp"));
+        Child(aiCard, "ai", LauncherInfoWindowClient.AiReplyId, _text("notice.ai.reply"), true, _text("noticeAiReplyHelp"));
         foreach (var (group, keys) in new[] { ("account","welcome denied timeout failure center"), ("mention","direct all"),
             ("directory","missing exe ambiguous archives"), ("game","retry"), ("nvidia","success failure"),
             ("ports","available check failure done"), ("launcher","check reinstall failure"), ("scout","progress success failure") })

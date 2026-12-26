@@ -68,9 +68,9 @@ if (args.Contains("--quota-only") || args.Length == 0)
         low.FormatPersonalSummary(Fallback) == "5 小时额度 还剩 6%\n7 天额度 还剩 85%",
         "The upper and lower halves retain their own percentages regardless of the site balance");
     var unlimited = snapshot with { Unlimited = true };
-    Check(unlimited.FormatPersonalSummary(Fallback) == "5 小时额度 不限额\n7 天额度 不限额" &&
+    Check(unlimited.FormatPersonalSummary(Fallback) == "个人额度 不限额" &&
         unlimited.FormatSummary(Fallback).EndsWith("全站今日额度 还剩 25%", StringComparison.Ordinal),
-        "Personal exemption never hides or overrides the site allowance");
+        "Personal exemption collapses duplicate personal windows without hiding the site allowance");
     var unknown = AiProtocolParsers.ParseQuotaJson("""{"ok":true,"dailyTokenLimit":500,"remainingTokens":50}""");
     Check(unknown.FormatSummary(Fallback) == "5 小时额度 —\n7 天额度 —\n全站今日额度 —", "Legacy daily data does not impersonate site or rolling data");
     var depleted = AiProtocolParsers.ParseOfficialSseEvent("quota",
