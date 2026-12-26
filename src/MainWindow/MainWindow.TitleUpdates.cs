@@ -17,6 +17,10 @@ public sealed partial class MainWindow
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _activityTimer;
     private bool _activityDirty;
 
+    private void ApplyTitleUpdatesAppearance() =>
+        _titleUpdates?.ApplyAppearance(_shellPalette, _highContrast,
+            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+
     private void InitializeTitleUpdates()
     {
         _titleUpdates = new LauncherTitleUpdates(
@@ -169,7 +173,7 @@ public sealed partial class MainWindow
 
     private async void OnTitleUpdateRequested(TitleUpdateKind kind)
     {
-        if (MainInteractionBlocked || _activeTitleDialogs.Contains(kind) || _updateDialogOpen || Root.XamlRoot is not { } root)
+        if (TitleUpdateInteractionBlocked || _activeTitleDialogs.Contains(kind) || _updateDialogOpen || Root.XamlRoot is not { } root)
             return;
         _activeTitleDialogs.Add(kind);
         try

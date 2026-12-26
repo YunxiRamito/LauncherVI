@@ -248,6 +248,7 @@ public sealed partial class MainWindow
         _measuredLabel = RepositoryHeadline.Text;
         _shellPalette = GetShellPalette();
         SetShellBrushes();
+        ApplyTitleUpdatesAppearance();
         RepositoryHeadline.Foreground = _horizonEnabled
             ? new SolidColorBrush(LauncherPalette.Mix(_shellPalette.Text, RepositoryColors.Highlight(_homeRepository, _palette.IsDark), .55))
             : (Brush)Root.Resources["TextBrush"];

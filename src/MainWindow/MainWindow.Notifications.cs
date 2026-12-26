@@ -290,9 +290,6 @@ public sealed partial class MainWindow
                 MinHeight = 30,
                 Padding = new Thickness(12, 4, 12, 5),
                 CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
-                Background = new SolidColorBrush(_palette.Surface),
-                Foreground = new SolidColorBrush(_palette.Text),
-                BorderBrush = new SolidColorBrush(_palette.Line),
                 BorderThickness = new Thickness(1),
                 HorizontalAlignment = HorizontalAlignment.Left,
             };
@@ -304,8 +301,8 @@ public sealed partial class MainWindow
             };
             crashOuterStack.Children.Add(new Border
             {
-                Background = new SolidColorBrush(_palette.AccentSoft),
-                BorderBrush = new SolidColorBrush(_palette.AccentStrong),
+                Background = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, .16)),
+                BorderBrush = new SolidColorBrush(theme.Accent),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
                 Padding = new Thickness(12, 10, 12, 10),
@@ -328,9 +325,6 @@ public sealed partial class MainWindow
             MinHeight = 32,
             Padding = new Thickness(12, 5, 12, 5),
             CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
-            Background = new SolidColorBrush(theme.Surface),
-            Foreground = new SolidColorBrush(theme.Text),
-            BorderBrush = new SolidColorBrush(theme.Line),
             BorderThickness = new Thickness(1),
             FontSize = 12,
         };
@@ -349,9 +343,6 @@ public sealed partial class MainWindow
                 MinHeight = 32,
                 Padding = new Thickness(12, 5, 12, 5),
                 CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
-                Background = new SolidColorBrush(theme.Surface),
-                Foreground = new SolidColorBrush(theme.Text),
-                BorderBrush = new SolidColorBrush(theme.Line),
                 BorderThickness = new Thickness(1),
                 FontSize = 12,
                 HorizontalAlignment = HorizontalAlignment.Left,
@@ -471,7 +462,7 @@ public sealed partial class MainWindow
             if (!_closed && crashAskAiContext is not null)
                 _ = AiChatDrawer.OpenWithErrorContextAsync(crashAskAiContext, LaunchButton, _reduceMotion);
             else if (!_closed && openRepoSettingsAfterClose)
-                OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory, LaunchButton, "repository");
+                OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory, LaunchButton, "repositorySection");
             else if (!_closed && LaunchButton.XamlRoot is not null)
                 LaunchButton.Focus(FocusState.Keyboard);
         }

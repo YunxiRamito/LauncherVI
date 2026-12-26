@@ -51,10 +51,15 @@ internal sealed class LauncherTitleUpdates
     private readonly TextBlock _availableHeader = new() { FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
     private readonly StackPanel _availableList = new() { Spacing = 4 };
     private readonly Dictionary<string, ActivityRow> _rows = new(StringComparer.Ordinal);
-    private readonly Brush _progressBrush;
-    private readonly Brush _cardBorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(40, 128, 128, 128));
-    private readonly Brush _cardBgBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(16, 128, 128, 128));
-    private readonly Brush _errorBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 220, 68, 55));
+    private readonly SolidColorBrush _progressBrush = new();
+    private readonly SolidColorBrush _cardBorderBrush = new();
+    private readonly SolidColorBrush _cardBgBrush = new();
+    private readonly SolidColorBrush _mutedBrush = new();
+    private readonly SolidColorBrush _errorBrush = new();
+    private readonly SolidColorBrush _glowBrush = new();
+    private readonly SolidColorBrush _glowEdgeBrush = new();
+    private LauncherDialogTheme _theme;
+    private bool _highContrast;
     private readonly ScaleTransform _activityScale = new() { ScaleX = 1, ScaleY = 1 };
     private readonly bool _reduceMotion;
     private Storyboard? _pulseStoryboard;
@@ -78,7 +83,6 @@ internal sealed class LauncherTitleUpdates
 
     internal LauncherTitleUpdates(StackPanel host, Style style, Brush progressBrush, bool reduceMotion)
     {
-        _progressBrush = progressBrush;
         _reduceMotion = reduceMotion;
         if (!reduceMotion)
             host.ChildrenTransitions = new TransitionCollection { new RepositionThemeTransition() };
@@ -128,8 +132,8 @@ internal sealed class LauncherTitleUpdates
         {
             CornerRadius = new CornerRadius(5),
             BorderThickness = new Thickness(1.5),
-            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 110, 198, 255)),
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(56, 110, 198, 255)),
+            BorderBrush = _glowEdgeBrush,
+            Background = _glowBrush,
             Margin = new Thickness(-4, -3, -4, -3),
             Opacity = 0,
             IsHitTestVisible = false,
@@ -192,7 +196,7 @@ internal sealed class LauncherTitleUpdates
             var tip = new TextBlock
             {
                 FontSize = 11,
-                Opacity = 0.7,
+                Foreground = _mutedBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis,
             };
             var textStack = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center, Children = { label, tip } };
@@ -203,7 +207,7 @@ internal sealed class LauncherTitleUpdates
             var icon = Icon(glyph, 14);
             icon.VerticalAlignment = VerticalAlignment.Center;
             var chevron = Icon("\uE76C", 10);
-            chevron.Opacity = 0.6;
+            chevron.Foreground = _mutedBrush;
             chevron.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(textStack, 1);
             Grid.SetColumn(chevron, 2);
@@ -232,6 +236,45 @@ internal sealed class LauncherTitleUpdates
             _availableList.Children.Add(button);
             return new AvailableEntry(kind, id, glyph, button, label, tip);
         }
+    }
+
+    internal void ApplyAppearance(LauncherPalette palette, bool highContrast, bool rounded)
+    {
+        var theme = LauncherDialogTheme.FromPalette(palette, rounded);
+        if (_theme == theme && _highContrast == highContrast) return;
+        _theme = theme;
+        _highContrast = highContrast;
+
+        // The title chip uses the badge ink. The flyout needs contrast against its own surface.
+        _cardBgBrush.Color = highContrast ? theme.Surface : LauncherControlFill.Rest(theme.IsDark);
+        _cardBorderBrush.Color = highContrast ? theme.Line : LauncherControlFill.Stroke(theme.IsDark);
+        _mutedBrush.Color = theme.Muted;
+        _progressBrush.Color = theme.Accent;
+        _glowEdgeBrush.Color = theme.Accent;
+        _glowBrush.Color = LauncherPalette.WithAlpha(theme.Accent, 56);
+        var critical = Application.Current.Resources.TryGetValue("SystemFillColorCriticalBrush", out var value)
+            && value is SolidColorBrush brush ? brush.Color : palette.NewBadge;
+        _errorBrush.Color = highContrast ? theme.Text : LauncherPalette.ReadableAccent(critical, theme.Surface, theme.Text);
+
+        // This flyout has a separate resource scope and reuses the same rows across theme changes.
+        if (highContrast)
+        {
+            _pulseStoryboard?.Stop();
+            _activityFlyout.ClearValue(Flyout.FlyoutPresenterStyleProperty);
+            if (_activityFlyout.Content is FrameworkElement content)
+            {
+                content.Resources.Clear();
+                content.RequestedTheme = ElementTheme.Default;
+            }
+        }
+        else
+        {
+            LauncherDialog.ApplyFlyoutPalette(_activityFlyout, theme);
+        }
+        LauncherCornerStyle.Sweep(_activeSection, rounded);
+        LauncherCornerStyle.Sweep(_availableSection, rounded);
+        LauncherCornerStyle.Apply(_activityGlowBorder, Border.CornerRadiusProperty, new CornerRadius(5), rounded);
+        LauncherCornerStyle.Apply(_activityButton, Control.CornerRadiusProperty, new CornerRadius(4), rounded);
     }
 
     internal void Refresh(LauncherText text, string? version, int repos, int mods,
@@ -348,7 +391,7 @@ internal sealed class LauncherTitleUpdates
 
         var icon = Icon(task.Kind == "repo" ? "\uE8B7" : "\uE7FC", 13);
         icon.VerticalAlignment = VerticalAlignment.Center;
-        icon.Opacity = 0.85;
+        icon.Foreground = _mutedBrush;
         header.Children.Add(icon);
 
         var title = new TextBlock
@@ -362,7 +405,7 @@ internal sealed class LauncherTitleUpdates
         {
             Text = task.Subtitle,
             FontSize = 10.5,
-            Opacity = 0.65,
+            Foreground = _mutedBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Visibility = string.IsNullOrWhiteSpace(task.Subtitle) ? Visibility.Collapsed : Visibility.Visible,
         };
@@ -418,7 +461,7 @@ internal sealed class LauncherTitleUpdates
         var detail = new TextBlock
         {
             FontSize = 10,
-            Opacity = 0.65,
+            Foreground = _mutedBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
 
@@ -426,6 +469,7 @@ internal sealed class LauncherTitleUpdates
         stack.Children.Add(bar);
         stack.Children.Add(detail);
         card.Child = stack;
+        LauncherCornerStyle.Sweep(card, _theme.Rounded);
         var row = new ActivityRow
         {
             Card = card,
@@ -499,7 +543,7 @@ internal sealed class LauncherTitleUpdates
             row.StatusButton.IsHitTestVisible = false;
             ToolTipService.SetToolTip(row.StatusButton, null);
             row.Status.Foreground = _progressBrush;
-            row.Status.Opacity = 0.9;
+            row.Status.Opacity = _highContrast ? 1 : 0.9;
             row.CancelButton.Visibility = Visibility.Visible;
             row.CancelButton.IsEnabled = !task.IsCancelling;
             row.Bar.Visibility = Visibility.Visible;
@@ -537,6 +581,7 @@ internal sealed class LauncherTitleUpdates
                 ToolTipService.SetToolTip(row.StatusButton, null);
             }
             row.Status.Foreground = task.IsError ? _errorBrush : _progressBrush;
+            row.Status.FontWeight = task.IsError ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
             row.Status.Opacity = 1;
             row.CancelButton.Visibility = Visibility.Collapsed;
             row.Bar.Visibility = Visibility.Collapsed;
@@ -599,7 +644,7 @@ internal sealed class LauncherTitleUpdates
 
     internal void PulseAttention()
     {
-        if (_reduceMotion || _activityButton.Visibility != Visibility.Visible)
+        if (_reduceMotion || _highContrast || _activityButton.Visibility != Visibility.Visible)
             return;
         _pulseStoryboard?.Stop();
         var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };

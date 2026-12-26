@@ -38,8 +38,8 @@ internal static class RepositoryColors
         ["EternalEXE/coroq"] = new("coroq", 0x613652, 0xD07A3D, 0xFFE486, Wide, -23, -5, -18, Coast.Keys, -5, 0.87)
     };
 
-    // Use the repository face for Latin display text. Pair it with a readable
-    // local CJK face in the same style. Body copy stays in the system UI font.
+    // Chinese page headings keep the bundled display face regardless of repository.
+    // The home wordmark gets its own typeface from Identity in ApplyProjectIdentity.
     internal static (string Family, int Spacing, bool Bold) Heading(Identity? identity, string language)
     {
         if (identity is null) return (Han, 0, false);
@@ -47,15 +47,7 @@ internal static class RepositoryColors
         if (language == "ja")
             return (identity.Typeface == Serif ? "Yu Mincho, Yu Gothic UI" : "Yu Gothic UI, Meiryo UI",
                 identity.Tracking / 2, true);
-        return identity.Typeface switch
-        {
-            Serif => ("STZhongsong, SimSun, Microsoft JhengHei UI, Microsoft YaHei UI", 38, true),
-            Narrow => (Han, 48, false),
-            Speed => (Han, 8, false),
-            Han => (Han, 28, false),
-            Wide => ("Microsoft JhengHei UI, Microsoft YaHei UI, Segoe UI", 44, true),
-            _ => ("Microsoft YaHei UI, Microsoft JhengHei UI, Segoe UI", 2, true)
-        };
+        return (Han, 0, false);
     }
 
     internal static Identity? Style(string repository) => Identities.GetValueOrDefault(repository);

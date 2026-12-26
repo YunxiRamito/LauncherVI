@@ -949,11 +949,19 @@ public sealed partial class MainWindow : Window
 
     // The in-place progress indicator deliberately leaves ForceStopButton accessible.
     // Only full-screen playback and overlaid panes own all home interactions.
-    private bool MainOverlayOpen => PreferencesPane.IsOpen || ConsolePane.IsOpen || ParamsFlyout.IsOpen
+    private bool TransientOverlayOpen => ConsolePane.IsOpen || ParamsFlyout.IsOpen
         || AiChatDrawer.IsOpen || RepositoryPicker.IsOpen;
 
-    private bool MainInteractionBlocked => _closed || _startupHomePending || _themePlaybackHidesCaption || _launchLoadingScreenOpen
-        || _customRepositoryDialogOpen || MainOverlayOpen;
+    private bool MainOverlayOpen => PreferencesPane.IsOpen || TransientOverlayOpen;
+
+    private bool ShellInteractionBlocked => _closed || _startupHomePending || _themePlaybackHidesCaption
+        || _launchLoadingScreenOpen || _customRepositoryDialogOpen || TransientOverlayOpen;
+
+    private bool MainInteractionBlocked => ShellInteractionBlocked || PreferencesPane.IsOpen;
+
+    // The title bar can route between top-level pages, but never through a closing pane.
+    private bool TitleUpdateInteractionBlocked => ShellInteractionBlocked
+        || (PreferencesPane.IsOpen && !PreferencesPane.IsOpenAndActive);
 
     private void SetMainInteractive(bool enabled)
     {

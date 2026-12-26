@@ -44,6 +44,7 @@ public sealed partial class UpdatePane : UserControl
     internal event EventHandler? InstallRequested;
     internal event EventHandler<(bool AutoProbe, string PreferredSource)>? SourcePreferenceChanged;
     internal event EventHandler<string>? UpdateModeChanged;
+    internal ComboBox ModeSelector => UpdateModeComboBox;
 
     public UpdatePane()
     {
@@ -836,9 +837,9 @@ public sealed partial class UpdatePane : UserControl
     private void RefreshOptionsLabel()
     {
         bool expanded = LauncherOptions.Visibility == Visibility.Visible;
-        OptionsButton.Background = (Brush)Resources[expanded ? "PaneAccentSoftBrush" : "PaneSurfaceBrush"];
+        OptionsButton.Background = (Brush)Resources[expanded ? "PaneAccentSoftBrush" : "PaneCommandBrush"];
         OptionsButton.Foreground = (Brush)Resources[expanded ? "PaneOnAccentSoftBrush" : "PaneTextBrush"];
-        OptionsButton.BorderBrush = (Brush)Resources[expanded ? "PaneAccentBrush" : "PaneLineBrush"];
+        OptionsButton.BorderBrush = (Brush)Resources[expanded ? "PaneAccentBrush" : "PaneCommandStrokeBrush"];
         string hint = _loc(expanded ? "updatesHideSources" : "updatesShowSources");
         AutomationProperties.SetName(OptionsButton, hint);
         ToolTipService.SetToolTip(OptionsButton, hint);

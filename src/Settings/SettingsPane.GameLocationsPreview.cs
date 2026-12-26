@@ -9,7 +9,7 @@ public sealed partial class SettingsPane
     /// <summary>
     /// Focus order for the general page: interface language selector, dashboard card toggles,
     /// left quick-access rail, tray close behavior, window ratio, remember window bounds,
-    /// pre-launch memory cleanup and interface scale.
+    /// pre-launch memory cleanup, one-click launch and interface scale.
     /// 顺序必须与 SettingsPane.xaml 中 GeneralSettingsContent 的视觉顺序一致。
     /// </summary>
     private Control[] GeneralSettingsFocusStops()
@@ -17,7 +17,7 @@ public sealed partial class SettingsPane
         Control[] controls = [LanguageSelector,
             SettingsRailToggle, .. SettingsRailPageCheckBoxes(),
             TrayCloseComboBox, WindowRatioComboBox, RememberWindowBoundsToggle,
-            MemoryCleanupToggle, UiScaleModeComboBox, UiScaleNumberBox];
+            MemoryCleanupToggle, OneClickLaunchToggle, UiScaleModeComboBox, UiScaleNumberBox];
         return controls.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 

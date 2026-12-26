@@ -1370,6 +1370,12 @@ public sealed partial class SettingsPane : UserControl
         ModsControl.ApplyExtendedPalette((Brush)Resources["SurfaceBrush"], (Brush)Resources["OnAccentSoftBrush"], highContrast);
     }
 
+    // Keep the closed controls and the dropdowns that own keyboard input in sync.
+    private IEnumerable<ComboBox> PanelComboBoxes() =>
+        _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
+            .Append(UpdateControl.ModeSelector).Append(PortIntervalComboBox).Append(PortConcurrencyComboBox)
+            .Append(AccountLauncherAccentComboBox).Append(AccountColorComboBox).Append(AccountTitleModeComboBox);
+
     // Only style the closed control. Leave popup surfaces, focus and disabled states to WinUI.
     private void InitializePanelControls()
     {
@@ -1388,10 +1394,9 @@ public sealed partial class SettingsPane : UserControl
             button.Foreground = (Brush)Resources["TextBrush"];
         }
         SetPanelControlStates(BackButton);
-        foreach (var field in _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
-                     .Append(PortIntervalComboBox).Append(AccountLauncherAccentComboBox)
-                     .Append(AccountColorComboBox).Append(AccountTitleModeComboBox))
+        foreach (var field in PanelComboBoxes())
             Apply(field);
+        Apply(NavSearchBox);
         Apply(WidgetGpuOverrideBox);
         Apply(UiScaleNumberBox);
     }
@@ -1485,7 +1490,8 @@ public sealed partial class SettingsPane : UserControl
             row.CornerRadius = new CornerRadius(0);
         foreach (var card in new[] { PortUpdateOptionsCard, PortUpdateListCard, WidgetsLayoutCard, BuiltInWidgetsCard, PluginWidgetsCard })
             LauncherCornerStyle.Apply(card, Border.CornerRadiusProperty, surfaceDesign, rounded);
-        foreach (var field in new Control[] { PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox, WidgetsResetLayoutButton, WidgetDanmakuSettingsButton, WidgetGpuOverrideBox })
+        foreach (var field in new Control[] { NavSearchBox, PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox,
+                     PortConcurrencyComboBox, WidgetsResetLayoutButton, WidgetDanmakuSettingsButton, WidgetGpuOverrideBox })
             LauncherCornerStyle.Apply(field, Control.CornerRadiusProperty, controlDesign, rounded);
         LauncherCornerStyle.Apply(AccountDetails, Border.CornerRadiusProperty, surfaceDesign, rounded);
         LauncherCornerStyle.Apply(AccountPreferencesCard, Border.CornerRadiusProperty, surfaceDesign, rounded);
@@ -1946,9 +1952,7 @@ public sealed partial class SettingsPane : UserControl
     }
 
     internal bool HasOpenTransientPopup => _themeRemovalMenu is not null ||
-        _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
-        .Append(PortIntervalComboBox)
-        .Append(AccountLauncherAccentComboBox).Append(AccountColorComboBox).Append(AccountTitleModeComboBox).Append(ConnectionSettingsControl.OpenComboBox)
+        PanelComboBoxes().Append(ConnectionSettingsControl.OpenComboBox)
         .Any(combo => combo?.IsDropDownOpen == true) || RepositorySettingsControl.IsMenuOpen;
 
     internal bool IsFocusWithinPane(object? focused)
@@ -2611,9 +2615,7 @@ public sealed partial class SettingsPane : UserControl
             IsWithin(focused as DependencyObject, RepositoryManageControl) &&
             RepositoryManageControl.WantsKey(key))
             return;
-        var openCombo = _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
-            .Append(PortIntervalComboBox)
-            .Append(AccountLauncherAccentComboBox).Append(AccountColorComboBox).Append(AccountTitleModeComboBox)
+        var openCombo = PanelComboBoxes()
             .Append(ConnectionSettingsControl.OpenComboBox)
             .Append(LaunchParamsControl.OpenComboBox)
             .Append(AiIntegrationControl.OpenComboBox).FirstOrDefault(combo => combo?.IsDropDownOpen == true);
