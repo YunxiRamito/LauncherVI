@@ -7,15 +7,10 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    /// <summary>Win11 设计稿里的控制圆角（WinUI 主题资源 ControlCornerRadius）。</summary>
-    private const double ControlDesignCornerRadius = 6;
+    private const double ControlDesignCornerRadius = HomeCorners.Control;
 
     /// <summary>Win11 设计稿里的浮层圆角（WinUI 主题资源 OverlayCornerRadius）。</summary>
     private const double OverlayDesignCornerRadius = 10;
-
-    // 仅主操作比普通控件略圆，展开动画和焦点层均读取按钮的实际圆角。
-    private const double PrimaryActionDesignCornerRadius = 8;
-    private const double VersionBadgeDesignCornerRadius = 4;
 
     private int _cornerRadiiSynced;
     private readonly HashSet<FrameworkElement> _pendingCornerSync = new(ReferenceEqualityComparer.Instance);
@@ -37,10 +32,9 @@ public sealed partial class MainWindow
         resources["OverlayCornerRadius"] = new CornerRadius(rounded ? OverlayDesignCornerRadius : 0);
 
         // ② 代码里显式设过的圆角：原值用常量登记，不去读控件当时的值（那一刻可能已经被折成 0）。
-        ApplyDesignCornerRadius(LaunchButton, Control.CornerRadiusProperty,
-            PrimaryActionDesignCornerRadius, rounded);
-        ApplyDesignCornerRadius(ForceStopButton, Control.CornerRadiusProperty,
-            PrimaryActionDesignCornerRadius, rounded);
+        foreach (var button in new[] { LaunchButton, ForceStopButton, ContinueSaveButton, ContinueSaveMenuButton })
+            ApplyDesignCornerRadius(button, Control.CornerRadiusProperty, HomeCorners.Card, rounded);
+        ApplyDesignCornerRadius(LaunchProgressCard, Border.CornerRadiusProperty, HomeCorners.Card, rounded);
         ApplyDesignCornerRadius(ParamsButton, Control.CornerRadiusProperty,
             ControlDesignCornerRadius, rounded);
         ApplyDesignCornerRadius(RepositoryPicker, Control.CornerRadiusProperty,
@@ -49,7 +43,7 @@ public sealed partial class MainWindow
             ControlDesignCornerRadius, rounded);
         ApplyDesignCornerRadius(FramePreview, Border.CornerRadiusProperty, OverlayDesignCornerRadius, rounded);
         ApplyDesignCornerRadius(VersionBadge, Border.CornerRadiusProperty,
-            VersionBadgeDesignCornerRadius, rounded);
+            HomeCorners.Badge, rounded);
         // 面板自己管内部元素（行、搜索框、下拉），原来写死 true，现在跟着窗口风格走。
         RepositoryPickerPanel.ApplyCornerStyle(rounded);
 

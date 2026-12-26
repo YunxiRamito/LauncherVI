@@ -200,17 +200,11 @@
                                     <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
                                         <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource LaunchHoverBrush}" />
                                     </ObjectAnimationUsingKeyFrames>
-                                    <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
-                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource LaunchBorderBrush}" />
-                                    </ObjectAnimationUsingKeyFrames>
                                 </Storyboard>
                             </VisualState>
                             <VisualState x:Name="Pressed">
                                 <Storyboard>
                                     <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
-                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource LaunchPressedBrush}" />
-                                    </ObjectAnimationUsingKeyFrames>
-                                    <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
                                         <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource LaunchPressedBrush}" />
                                     </ObjectAnimationUsingKeyFrames>
                                 </Storyboard>
@@ -576,8 +570,8 @@
 
                     <!-- 无主题内联启动进度卡片：与上方仓库卡片左右齐平，独立充足宽度承载可换行副文案、真进度条与独立计时，待机时完全收起零占位。 -->
                     <Border x:Name="LaunchProgressCard" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3"
-                            Margin="0,0,0,8" Padding="12,10" CornerRadius="12"
-                            Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                            Margin="0,0,0,8" Padding="12,10"
+                            Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
                             Visibility="Collapsed" AutomationProperties.AutomationId="LaunchProgressCard">
                         <Border.RenderTransform>
                             <TranslateTransform x:Name="LaunchProgressCardTransform" />
@@ -626,8 +620,8 @@
                         <Button x:Name="ContinueSaveButton" Grid.Column="0" MinHeight="42" Padding="11,6"
                                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
-                                Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                                Foreground="{StaticResource TextBrush}" CornerRadius="{ThemeResource ControlCornerRadius}" RenderTransformOrigin="0.5,0.5"
+                                Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
+                                Foreground="{StaticResource TextBrush}" RenderTransformOrigin="0.5,0.5"
                                 Template="{StaticResource SolidSurfaceButtonTemplate}"
                                 FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
                                 AutomationProperties.AutomationId="ContinueSaveButton"
@@ -652,8 +646,8 @@
                         <Button x:Name="ContinueSaveMenuButton" Grid.Column="1" MinHeight="42" Padding="0"
                                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                                Foreground="{StaticResource MutedBrush}" CornerRadius="{ThemeResource ControlCornerRadius}" RenderTransformOrigin="0.5,0.5"
+                                Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
+                                Foreground="{StaticResource MutedBrush}" RenderTransformOrigin="0.5,0.5"
                                 Template="{StaticResource SolidSurfaceButtonTemplate}"
                                 FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
                                 AutomationProperties.AutomationId="ContinueSaveMenuButton"
@@ -793,7 +787,7 @@
 
                         <Button x:Name="LaunchButton" Grid.Column="0" Padding="9,2" SizeChanged="LaunchButton_SizeChanged" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                Background="{StaticResource AccentBrush}" BorderBrush="{StaticResource LaunchBorderBrush}" BorderThickness="1"
+                                Background="{StaticResource AccentBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
                                 Foreground="{StaticResource AccentLabelBrush}"
                                 Template="{StaticResource LaunchButtonTemplate}"
                                 FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
@@ -824,7 +818,7 @@
                         <Button x:Name="ForceStopButton" Grid.Column="1" Margin="6,0,0,0" MinWidth="68" Padding="6,3"
                                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                                Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
                                 Foreground="{ThemeResource SystemFillColorCriticalBrush}"
                                 Template="{StaticResource SolidSurfaceButtonTemplate}"
                                 FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"

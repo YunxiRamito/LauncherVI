@@ -196,11 +196,11 @@ internal sealed class LauncherWidgetsSurface : Grid
     {
         var card = new Border
         {
-            CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(1),
             Padding = new Thickness(14, 11, 14, 12),
             Child = body,
         };
+        ApplyCardCorners(card);
         ApplyCardBrushes(card);
         UpdateCardContextMenu(card, cardKey);
 
@@ -535,14 +535,18 @@ internal sealed class LauncherWidgetsSurface : Grid
         if (entry.View is not { } old)
             return;
         entry.View = null;
+        entry.ViewRoot = null;
         entry.MenuClip?.Dispose();
         entry.MenuClip = null;
         entry.Body.Children.Clear();
         entry.Card.BorderThickness = new Thickness(1);
-        LauncherCornerStyle.Apply(entry.Card, Border.CornerRadiusProperty, new CornerRadius(10));
+        ApplyCardCorners(entry.Card);
         try { old.Dispose(); }
         catch (Exception ex) { LauncherLog.Write("widgets", $"View cleanup ({entry.Key}): {ex.GetType().Name}"); }
     }
+
+    private static void ApplyCardCorners(Border card) =>
+        LauncherCornerStyle.Apply(card, Border.CornerRadiusProperty, new CornerRadius(HomeCorners.Card));
 
     private bool TryShowView(PluginCardEntry entry, IWidgetContext widget, UiNode node)
     {
@@ -572,12 +576,20 @@ internal sealed class LauncherWidgetsSurface : Grid
             if (!view.Update(node, context))
                 return false;
             var root = view.Root;
-            if (entry.Body.Children.Count != 1 || !ReferenceEquals(entry.Body.Children[0], root))
+            if (!ReferenceEquals(entry.ViewRoot, root))
             {
+                bool radio = c.PluginId == "com.betterradio.quick";
                 entry.MenuClip?.Dispose();
-                entry.MenuClip = c.PluginId == "com.betterradio.quick" ? BetterRadioMenuClip.Attach(view, root) : null;
                 entry.Body.Children.Clear();
-                entry.Body.Children.Add(root);
+                FrameworkElement content = root;
+                if (radio)
+                {
+                    content = BetterRadioMenuClip.CreateFrame(root, _brush(ThemeBrushKeys.Surface),
+                        _brush("CommandEdgeBrush"), ApplyCardCorners, out var edge);
+                    entry.MenuClip = BetterRadioMenuClip.Attach(view, root, edge);
+                }
+                entry.Body.Children.Add(content);
+                entry.ViewRoot = root;
             }
             // A rounded Border clips the child hit-test region even if the web surface paints below it.
             LauncherCornerStyle.Apply(entry.Card, Border.CornerRadiusProperty, default);
@@ -865,7 +877,7 @@ internal sealed class LauncherWidgetsSurface : Grid
     {
         bool blend = card == _playabilityCard && _isSeamless?.Invoke() == true;
         var surface = blend ? _clearSurface : _brush(ThemeBrushKeys.Surface);
-        var line = blend ? _clearSurface : _brush(ThemeBrushKeys.Line);
+        var line = _brush("CommandEdgeBrush");
         if (!ReferenceEquals(card.Background, surface))
             card.Background = surface;
         if (!ReferenceEquals(card.BorderBrush, line))
@@ -889,6 +901,7 @@ internal sealed class LauncherWidgetsSurface : Grid
     {
         // 危险色复用了外壳的角标红色：主题包里没有单独定义这个拾取色。
         ThemeBrushKeys.Danger => _brush("RepositoryNewBadgeBrush"),
+        ThemeBrushKeys.Line => _brush("CommandEdgeBrush"),
         _ => _brush(paletteKey),
     };
 
@@ -899,6 +912,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         public StackPanel Body { get; }
         public HostWidgetContribution Contribution { get; set; }
         public IWidgetView? View { get; set; }
+        public FrameworkElement? ViewRoot { get; set; }
         public BetterRadioMenuClip? MenuClip { get; set; }
         public bool Failed { get; set; }
 

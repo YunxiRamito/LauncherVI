@@ -89,10 +89,7 @@ public sealed partial class MainWindow
         var surfaceColor = glassCards
             ? LauncherPalette.WithAlpha(palette.Surface, palette.IsDark ? (byte)204 : (byte)222)
             : palette.Surface;
-        var lineColor = glassCards
-            ? LauncherPalette.WithAlpha(palette.Line, palette.IsDark ? (byte)196 : (byte)224)
-            : palette.Line;
-        ApplyDashboardCardsPalette(new SolidColorBrush(surfaceColor), new SolidColorBrush(lineColor),
+        ApplyDashboardCardsPalette(new SolidColorBrush(surfaceColor), (Brush)Root.Resources["CommandEdgeBrush"],
             new SolidColorBrush(palette.Text), new SolidColorBrush(palette.Muted), new SolidColorBrush(accent),
             new SolidColorBrush(accentSoft));
     }
