@@ -18,6 +18,8 @@
 
 ---
 
+[使用与开发文档](docs/README.md) · [版本记录](CHANGELOG.md) · [历史归档](docs/archive/README.md)
+
 ## 项目介绍
 
 Launcher VI 是一款基于 WinUI 3 的 Windows 桌面客户端，将社区构建目录、账号个性化设置、部署工具、主题包、连接设置与更新信息集中在一个应用中。

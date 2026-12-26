@@ -1,8 +1,8 @@
 # VI All-in-one Launcher → LauncherV 功能适配方案
 
 日期：2026-12-01
-来源项目（只读，不改动）：`D:\DEEPSEEK\GTA6\launcher\dist\VI All-in-one Launcher`
-目标项目：`D:\DEEPSEEK\GTA6\New\LauncherV`
+来源项目（只读）：VI All-in-one Launcher
+目标项目：LauncherV
 
 ---
 
