@@ -64,7 +64,8 @@ public sealed partial class SettingsPane
 
     private void ArrangeLauncherWallpaperTiles(double width)
     {
-        int columns = width >= 704 ? 6 : width >= 360 ? 3 : 2;
+        const double minTileWidth = 176;
+        int columns = width >= 3 * minTileWidth + 2 * LauncherWallpaperTiles.ColumnSpacing ? 3 : 2;
         if (LauncherWallpaperTiles.ColumnDefinitions.Count == columns)
             return;
         LauncherWallpaperTiles.ColumnDefinitions.Clear();
