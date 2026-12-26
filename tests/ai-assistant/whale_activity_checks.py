@@ -118,8 +118,10 @@ saves = (root / 'src/Repository/LauncherRepositoryPane.xaml.cs').read_text('utf-
 check('void RefreshSaves(bool recover = false)' in saves and
       saves.count('RefreshSaves(recover: true)') == 1 and
       'SavesRefresh_Click(object sender, RoutedEventArgs args) => RefreshSaves(recover: true)' in saves and
-      'if (recover && settings.Saves.Dir.Length > 0)' in saves and
-      'recover: recover && settings.Saves.Dir.Length == 0' in saves and
+      'bool customRoot = settings.Saves.Profile == 0 && settings.Saves.Dir.Length > 0;' in saves and
+      'if (recover && customRoot)' in saves and
+      'if (settings.Saves.Profile == 0 && settings.Saves.Dir.Length == 0)' in saves and
+      'recover: recover && !customRoot' in saves and
       'ListSlots(root.SavesDir, recover: recover)' in saves,
       'AI navigation and automatic refresh leave interrupted saves untouched until a local refresh')
 print(f'Whale activity checks: {sum(ok for ok,_ in checks)} passed, {sum(not ok for ok,_ in checks)} failed.')
