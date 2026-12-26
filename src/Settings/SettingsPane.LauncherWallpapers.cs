@@ -10,7 +10,7 @@ namespace LauncherVI;
 public sealed partial class SettingsPane
 {
     private sealed record LauncherWallpaperTile(AppearanceMaterial? Material, Button Button, TextBlock Label,
-        Grid Preview, Viewbox Desktop, Border Sample, Border Check);
+        Grid Preview, Viewbox Desktop, Border Sample, Border Check, RepositoryHorizon? City);
 
     private readonly List<LauncherWallpaperTile> _launcherWallpaperTiles = [];
 
@@ -62,10 +62,11 @@ public sealed partial class SettingsPane
         }
     }
 
+    private double ThreeColumnWallpaperWidth => 3 * 176 + 2 * LauncherWallpaperTiles.ColumnSpacing;
+
     private void ArrangeLauncherWallpaperTiles(double width)
     {
-        const double minTileWidth = 176;
-        int columns = width >= 3 * minTileWidth + 2 * LauncherWallpaperTiles.ColumnSpacing ? 3 : 2;
+        int columns = width >= ThreeColumnWallpaperWidth ? 3 : 2;
         if (LauncherWallpaperTiles.ColumnDefinitions.Count == columns)
             return;
         LauncherWallpaperTiles.ColumnDefinitions.Clear();
@@ -83,15 +84,23 @@ public sealed partial class SettingsPane
 
     private LauncherWallpaperTile CreateLauncherWallpaperTile(AppearanceMaterial? material)
     {
-        var preview = new Grid { Height = 78 };
+        // The 160 × 90 desktop sets the height from the available width.
+        var preview = new Grid();
         var desktop = (Viewbox)((DataTemplate)Resources["MaterialDesktop"]).LoadContent();
         var sample = (Border)((DataTemplate)Resources["MaterialWindow"]).LoadContent();
+        RepositoryHorizon? city = null;
         if (material is null && sample.Child is Grid miniWindow)
         {
-            // Render the real city inside the same miniature window as the other materials.
-            var city = new RepositoryHorizon();
-            Grid.SetColumnSpan(city, 2);
-            miniWindow.Children.Insert(0, city);
+            // Keep the horizon's own 1440 × 840 canvas out of the tile's desired size.
+            city = new RepositoryHorizon();
+            var scene = new Canvas { Children = { city } };
+            scene.SizeChanged += (_, args) =>
+            {
+                city.Width = args.NewSize.Width;
+                city.Height = args.NewSize.Height;
+            };
+            Grid.SetColumnSpan(scene, 2);
+            miniWindow.Children.Insert(0, scene);
         }
         var check = new Border
         {
@@ -131,13 +140,14 @@ public sealed partial class SettingsPane
         _focusFrost.Attach(button);
         if (!_reduceMotion)
             LauncherButtonMotion.AttachFade(button);
-        return new LauncherWallpaperTile(material, button, label, preview, desktop, sample, check);
+        return new LauncherWallpaperTile(material, button, label, preview, desktop, sample, check, city);
     }
 
     // Illustrative swatches only. Never create extra system backdrops or live acrylic brushes.
     private void UpdateLauncherMaterialSample(LauncherWallpaperTile tile)
     {
-        tile.Desktop.Visibility = _highContrast ? Visibility.Collapsed : Visibility.Visible;
+        tile.Desktop.Opacity = _highContrast ? 0 : 1;
+        if (tile.City is not null) tile.City.Opacity = tile.Desktop.Opacity;
         tile.Preview.Background = (Brush)Resources["CardBrush"];
         if (_highContrast)
         {
@@ -146,8 +156,7 @@ public sealed partial class SettingsPane
             return;
         }
 
-        if (tile.Material is null && tile.Sample.Child is Grid miniWindow &&
-            miniWindow.Children[0] is RepositoryHorizon city)
+        if (tile.City is { } city)
         {
             var light = _appearance.Theme == AppearanceTheme.Light;
             if (!Equals(city.Tag, light))

@@ -86,6 +86,14 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
         Check(detail.Parent == bodies && packs.Parent == bodies &&
             (string?)bodies.Attribute("Visibility") == "Collapsed", "Dialog controls stay off the page");
         Check(!bodies.Descendants().Any(e => e.Name.LocalName == "ScrollViewer"), "Only native dialog scrolling");
+        var desktop = elements.Single(e => (string?)e.Attribute(x + "Key") == "MaterialDesktop").Elements().Single();
+        var canvas = desktop.Elements().Single();
+        Check(desktop.Name.LocalName == "Viewbox" && (string?)desktop.Attribute("Stretch") == "Uniform" &&
+            (int)canvas.Attribute("Width")! * 9 == (int)canvas.Attribute("Height")! * 16,
+            "Launcher wallpaper previews scale their 16:9 desktop uniformly");
+        var tiles = Named("LauncherWallpaperTiles");
+        Check((int?)tiles.Attribute("MaxWidth") == 688 && (int?)tiles.Attribute("ColumnSpacing") == 8,
+            "Launcher wallpaper grid leaves room for both label rows at the standard dialog size");
         Check(Named("WallpaperGalleryScroller").Ancestors().Contains(detail) &&
             elements.Any(e => e.Name.LocalName == "ItemsRepeater" &&
                 (string?)e.Attribute("ElementPrepared") == "WallpaperTile_Prepared" &&

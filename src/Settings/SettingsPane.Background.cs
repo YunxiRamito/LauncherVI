@@ -60,6 +60,7 @@ public sealed partial class SettingsPane
         // at the user's scale and let the ContentDialog scroll its body as the available height changes.
         const double aspect = 16d / 10;
         double maxWidth = background ? 880 : 760;
+        double maxGridWidth = LauncherWallpaperTiles.MaxWidth;
         dialog.Resources["ContentDialogMaxWidth"] = maxWidth;
         FrameworkElement? frame = null;
 
@@ -77,6 +78,14 @@ public sealed partial class SettingsPane
             if (frame.Width != width) frame.Width = width;
             double height = width / aspect;
             if (frame.Height != height) frame.Height = height;
+            if (background)
+            {
+                // Split lost height across two rows of 16:9 previews. At the three-column
+                // minimum let the native dialog scroll instead of shrinking text or controls.
+                double lostPerRow = (maxWidth / aspect - height) / 2;
+                LauncherWallpaperTiles.MaxWidth = Math.Max(ThreeColumnWallpaperWidth,
+                    maxGridWidth - 3 * lostPerRow * 16 / 9);
+            }
         }
 
         void AttachFrame(object sender, RoutedEventArgs args)
@@ -143,6 +152,7 @@ public sealed partial class SettingsPane
             _afterAppearanceDialog = null;
             if (background)
             {
+                LauncherWallpaperTiles.MaxWidth = maxGridWidth;
                 WallpaperImportGeneration++;
                 _previewKey = null;
                 ++_previewVersion;
