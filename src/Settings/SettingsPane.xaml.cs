@@ -1833,7 +1833,9 @@ public sealed partial class SettingsPane : UserControl
                 card.MinHeight = shortPane ? 56 : 64;
                 if (card.Child is not Grid row)
                     continue;
-                row.ColumnDefinitions[1].Width = new GridLength(stackCards ? 0 : detailWidth < 540 ? 132 : 168);
+                // The material picker includes longer localized wallpaper names.
+                bool compactField = detailWidth < 540 && card != MaterialCard;
+                row.ColumnDefinitions[1].Width = new GridLength(stackCards ? 0 : compactField ? 132 : 168);
                 row.ColumnSpacing = stackCards ? 0 : 12;
                 row.RowSpacing = stackCards ? 5 : 0;
                 if (row.Children[0] is FrameworkElement label && row.Children[1] is FrameworkElement field)
