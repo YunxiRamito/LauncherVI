@@ -8,7 +8,9 @@ namespace LauncherVI;
 
 public sealed partial class SettingsPane
 {
-    private sealed record OverviewEntry(Button Button, FontIcon Icon, TextBlock Title, TextBlock Description);
+    // Keep one Button per command, including its automation ID, click handler and focus layer.
+    private sealed record OverviewEntry(Button Button, StackPanel Group, int Position, Grid Row,
+        StackPanel Tile, FontIcon Icon, TextBlock Title, TextBlock Description);
 
     private readonly List<OverviewEntry> _overviewEntries = [];
     private bool _showingOverview;
@@ -22,29 +24,41 @@ public sealed partial class SettingsPane
         {
             if (_showingOverview) LayoutOverviewTiles();
         };
-        foreach (var button in OverviewTiles.Children.OfType<Button>())
+        foreach (var group in new[] { BasicsGroup, GameGroup, LauncherGroup })
         {
-            var glyph = new FontIcon
+            for (int position = 0; position < group.Children.Count; position++)
             {
-                Glyph = (string)button.Content,
-                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                Foreground = (Brush)Resources["AccentStrongBrush"]
-            };
-            var title = new TextBlock
-            {
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                TextWrapping = TextWrapping.WrapWholeWords, MaxLines = 2,
-                TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
-                Foreground = (Brush)Resources["TextBrush"]
-            };
-            var description = new TextBlock
-            {
-                FontSize = 12, TextAlignment = TextAlignment.Center, Margin = new Thickness(0, 3, 0, 0),
-                TextTrimming = TextTrimming.CharacterEllipsis, Foreground = (Brush)Resources["MutedBrush"]
-            };
-            button.Content = new StackPanel { Children = { glyph, title, description } };
-            SetPanelControlStates(button);
-            _overviewEntries.Add(new(button, glyph, title, description));
+                if (group.Children[position] is not Button button) continue;
+                int index = Array.IndexOf(_categories, button);
+                if (index < 0 || SectionOf(index) != ShellPage.Settings) continue;
+                var glyph = new FontIcon
+                {
+                    Glyph = button == GeneralButton ? "\uE713" : (_categoryIcons[index] as FontIcon)?.Glyph ?? "\uE8F2",
+                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                    Foreground = (Brush)Resources["AccentStrongBrush"]
+                };
+                var title = new TextBlock
+                {
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    TextWrapping = TextWrapping.WrapWholeWords, MaxLines = 2,
+                    TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+                    Foreground = (Brush)Resources["TextBrush"]
+                };
+                var description = new TextBlock
+                {
+                    FontSize = 12, TextAlignment = TextAlignment.Center, Margin = new Thickness(0, 3, 0, 0),
+                    TextTrimming = TextTrimming.CharacterEllipsis, Foreground = (Brush)Resources["MutedBrush"]
+                };
+                var tile = new StackPanel
+                {
+                    VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
+                    Children = { glyph, title, description }
+                };
+                var row = (Grid)button.Content;
+                button.Content = null;
+                button.Content = new Grid { Children = { row, tile } };
+                _overviewEntries.Add(new(button, group, position, row, tile, glyph, title, description));
+            }
         }
     }
 
@@ -63,6 +77,29 @@ public sealed partial class SettingsPane
     {
         if (_showingOverview == overview) return;
         _showingOverview = overview;
+        foreach (var item in _overviewEntries)
+        {
+            if (overview)
+            {
+                item.Group.Children.Remove(item.Button);
+                OverviewTiles.Children.Add(item.Button);
+            }
+            else
+            {
+                OverviewTiles.Children.Remove(item.Button);
+                item.Group.Children.Insert(item.Position, item.Button);
+            }
+            item.Row.Visibility = overview ? Visibility.Collapsed : Visibility.Visible;
+            item.Tile.Visibility = overview ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (!overview)
+        {
+            NavSearchHost.MaxWidth = double.PositiveInfinity;
+            NavSearchHost.Margin = new Thickness(2, 2, 8, 8);
+            NavSearchBox.MinHeight = 32;
+        }
+        NavSearchBox.FontSize = overview ? 14 : 12.5;
+        NavSearchEmptyText.TextAlignment = overview ? TextAlignment.Center : TextAlignment.Left;
         OverviewTiles.Visibility = overview ? Visibility.Visible : Visibility.Collapsed;
     }
 
