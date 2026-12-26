@@ -379,6 +379,7 @@
                                                     </Grid.ColumnDefinitions>
                                                     <TextBlock Text="{x:Bind Title, Mode=OneTime}"
                                                                Style="{StaticResource PickerItemTitle}"
+                                                               Opacity="{x:Bind VersionOpacity, Mode=OneTime}"
                                                                VerticalAlignment="Center" />
                                                     <TextBlock Grid.Column="1"
                                                                Text="{x:Bind InlineRetiredText, Mode=OneTime}"
@@ -425,6 +426,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <TextBlock Text="{x:Bind Summary, Mode=OneTime}"
                                                            Style="{StaticResource PickerItemMeta}"
+                                                           Opacity="{x:Bind VersionOpacity, Mode=OneTime}"
                                                            VerticalAlignment="Center" />
                                                 <Button Grid.Column="1" Padding="6,2" MinHeight="22" MinWidth="0"
                                                         Margin="0,-2,-6,-2" VerticalAlignment="Center"
@@ -450,6 +452,33 @@
                                                                 <RotateTransform Angle="{x:Bind NotesChevronAngle, Mode=OneTime}" />
                                                             </FontIcon.RenderTransform>
                                                         </FontIcon>
+                                                    </StackPanel>
+                                                </Button>
+                                            </Grid>
+
+                                            <!-- 仅禁用版本选择。更新入口、更新日志和卸载仍可操作。 -->
+                                            <Grid Margin="0,5,0,0" ColumnSpacing="8"
+                                                  Visibility="{x:Bind LauncherUpdateVisibility, Mode=OneTime}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{x:Bind LauncherRequirement, Mode=OneTime}"
+                                                           Foreground="{StaticResource PanelTextBrush}"
+                                                           FontSize="11.5" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                                <Button Grid.Column="1" Padding="8,2" MinHeight="26" MinWidth="0"
+                                                        CornerRadius="{x:Bind ChipCornerRadius, Mode=OneTime}"
+                                                        Background="{StaticResource PanelAccentSoftBrush}"
+                                                        Foreground="{StaticResource PanelAccentBrush}"
+                                                        BorderBrush="{StaticResource PanelLineBrush}"
+                                                        AutomationProperties.AutomationId="{x:Bind LauncherUpdateId, Mode=OneTime}"
+                                                        AutomationProperties.Name="{x:Bind LauncherUpdateName, Mode=OneTime}"
+                                                        Click="LauncherUpdate_Click">
+                                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                                        <FontIcon Glyph="&#xE895;" FontSize="11"
+                                                                  FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" />
+                                                        <TextBlock Text="{x:Bind LauncherUpdateText, Mode=OneTime}"
+                                                                   FontSize="11.5" VerticalAlignment="Center" />
                                                     </StackPanel>
                                                 </Button>
                                             </Grid>

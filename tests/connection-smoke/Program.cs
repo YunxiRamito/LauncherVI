@@ -459,9 +459,9 @@ try
         "Manual IP only affects anonymous Workshop catalog reads and leaves local fixtures isolated");
     var repositoryRoutes = LauncherCatalogRoutes.Repositories(LauncherCatalogRoutes.RepositoryUrl);
     var themeRoutes = LauncherCatalogRoutes.Themes(new Uri(LauncherCatalogRoutes.ThemeUrl));
-    Check(repositoryRoutes[0] == new Uri($"https://{LauncherConnectionHttp.DirectEdgeIpHost}/api/launcher/catalog/repos") &&
+    Check(repositoryRoutes[0] == new Uri($"https://{LauncherConnectionHttp.DirectEdgeIpHost}/api/launcher/catalog/repos-v2") &&
           themeRoutes[0] == new Uri($"https://{LauncherConnectionHttp.DirectEdgeIpHost}/api/launcher/catalog/themes.json") &&
-          repositoryRoutes[1].AbsoluteUri == LauncherCatalogRoutes.RepositoryUrl && themeRoutes[1].AbsoluteUri == LauncherCatalogRoutes.ThemeUrl,
+          repositoryRoutes.Any(r => r.AbsoluteUri == LauncherCatalogRoutes.RepositoryUrl) && themeRoutes[1].AbsoluteUri == LauncherCatalogRoutes.ThemeUrl,
         "Restricted direct IP serves anonymous catalogs first and preserves the canonical fallback");
     Check(LauncherCatalogRoutes.Repositories(LauncherCatalogRoutes.RepositoryUrl + "?test").Count == 1 &&
           LauncherCatalogRoutes.Themes(new Uri("https://custom.test/theme-packs/themes.json")).Count == 1,

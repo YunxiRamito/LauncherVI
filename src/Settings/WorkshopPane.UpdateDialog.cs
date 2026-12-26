@@ -117,6 +117,8 @@ public sealed partial class WorkshopPane
                 string name = item.LocalizedTitle(_language);
                 string from = "v" + installed.Version.TrimStart('v', 'V');
                 string to = "v" + item.Version.TrimStart('v', 'V');
+                if (LauncherWorkshopStore.IsPandaMartLayoutFix(installed, item))
+                    (from, to) = ("mods/plugins/", "VISE plugins/");
                 var content = new StackPanel { Spacing = 3 };
                 content.Children.Add(UpdateVersionRow(name, from, to, highContrast, muted, accent));
                 if (details.Count > 0)

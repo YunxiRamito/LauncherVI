@@ -127,6 +127,7 @@ internal static class LauncherConnectionRuntime
 
 internal sealed class SaveSettings
 {
+    public int Profile { get; set; }
     internal string Dir { get; set; } = string.Empty;
     internal string BackupDir { get; set; } = string.Empty;
     internal bool AutoBackup { get; set; } = true;

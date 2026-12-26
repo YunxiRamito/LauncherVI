@@ -81,6 +81,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             Control[][] groups =
             [
                 [SavesRefreshButton, SaveRevealActionButton],
+                [SaveProfiles, NewSaveButton, RenameProfileButton, DeleteProfileButton],
                 [SaveSetActiveActionButton, SavesExportButton, SaveShareActionButton, SaveDeleteActionButton],
                 [SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesImportFolderButton],
             ];
@@ -336,7 +337,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         DemoBannerIcon.Foreground = onAccentSoft;
         foreach (var button in new[]
                  {
-                     SavesRefreshButton, SaveRevealActionButton, SavesNoticeCloseButton,
+                     SavesRefreshButton, SaveRevealActionButton, SavesNoticeCloseButton, NewSaveButton, RenameProfileButton, DeleteProfileButton,
                      SaveSetActiveActionButton, SavesExportButton, SaveShareActionButton, SaveDeleteActionButton,
                      SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesBrowseButton,
                      SavesRepairButton, SavesImportFolderButton,
@@ -422,6 +423,10 @@ public sealed partial class LauncherRepositoryPane : UserControl
             stops.Add(SavesNoticeCloseButton);
         if (SavesEmptyCard.Visibility == Visibility.Visible)
             stops.Add(SavesRepairButton);
+        stops.Add(SaveProfiles);
+        stops.Add(NewSaveButton);
+        stops.Add(RenameProfileButton);
+        stops.Add(DeleteProfileButton);
         stops.AddRange(_saveRowStops);
         stops.Add(SaveSetActiveActionButton);
         stops.Add(SavesExportButton);
@@ -515,7 +520,8 @@ public sealed partial class LauncherRepositoryPane : UserControl
             bool installed = LauncherInstalledBuilds.IsVersionInstalled(repository.Repo, version.Name);
             var item = new ComboBoxItem
             {
-                Content = $"{version.DisplayName} · {(installed ? Get(version.Retired ? "repositoryVersionRetired" : "repositoryVersionInstalled") : Get("repositoryVersionAvailable"))}",
+                Content = $"{version.DisplayName} · {(!version.IsLauncherCompatible ? version.LauncherRequirementLabel(_language) : installed ? Get(version.Retired ? "repositoryVersionRetired" : "repositoryVersionInstalled") : Get("repositoryVersionAvailable"))}",
+                IsEnabled = version.IsLauncherCompatible,
                 Tag = version,
                 FontSize = 11,
                 Foreground = installed ? _installedBrush : _availableBrush,
@@ -527,9 +533,10 @@ public sealed partial class LauncherRepositoryPane : UserControl
             if (row.VersionBox.SelectedItem is ComboBoxItem { Tag: RepositoryVersion version })
                 PopulateBuildBox(row, repository, version);
         };
-        if (visibleVersions.Count > 0)
+        var firstCompatible = row.VersionBox.Items.OfType<ComboBoxItem>().FirstOrDefault(item => item.IsEnabled);
+        if (firstCompatible is not null)
         {
-            row.VersionBox.SelectedIndex = 0;
+            row.VersionBox.SelectedItem = firstCompatible;
         }
         else if (repository.Versions.Count > 0)
         {
@@ -537,7 +544,8 @@ public sealed partial class LauncherRepositoryPane : UserControl
             row.BuildBox.Visibility = Visibility.Collapsed;
             row.InstallButton.IsEnabled = false;
             row.DemoStatus.Visibility = Visibility.Visible;
-            row.DemoStatus.Text = Get("repositoryNoCompatibleVersions");
+            row.DemoStatus.Text = visibleVersions.FirstOrDefault()?.LauncherRequirementLabel(_language)
+                ?? Get("repositoryNoCompatibleVersions");
         }
 
         row.InstallButton.Click += (_, _) =>
@@ -570,7 +578,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
     /// <summary>多构建版本展开第二个下拉框；单构建隐藏，并把自动匹配结果写进状态行。</summary>
     private void PopulateBuildBox(RepositoryRow row, RepositoryRecord repository, RepositoryVersion version)
     {
-        row.InstallButton.IsEnabled = !version.Retired && _job is null;
+        row.InstallButton.IsEnabled = version.IsLauncherCompatible && !version.Retired && _job is null;
         row.BuildBox.Items.Clear();
         var builds = version.Builds;
         // 默认构建也按选中的牌子挑：牌子切到 AMD 时不该默认选中本机那张 NVIDIA 卡的构建。
@@ -711,6 +719,12 @@ public sealed partial class LauncherRepositoryPane : UserControl
     private async void StartApiInstall(RepositoryRecord repository, RepositoryVersion version, RepositoryBuild build,
         RepositoryRow row)
     {
+        if (!version.IsLauncherCompatible)
+        {
+            row.DemoStatus.Text = version.LauncherRequirementLabel(_language);
+            row.DemoStatus.Visibility = Visibility.Visible;
+            return;
+        }
         using var operation = LauncherRuntime.PortOperation.TryEnter();
         if (operation is null || _job is not null || PortInUse?.Invoke() == true)
         {
@@ -885,7 +899,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 _job = null;
                 _cancelledByButton = null;
                 DemoCancelButton.Visibility = Visibility.Collapsed;
-                row.InstallButton.IsEnabled = SelectedVersion(row) is { Retired: false };
+                row.InstallButton.IsEnabled = SelectedVersion(row) is { Retired: false, IsLauncherCompatible: true };
                 row.DemoBar.Visibility = Visibility.Collapsed;
                 BuildRepositoryRows();
                 if (installed)
@@ -943,7 +957,10 @@ public sealed partial class LauncherRepositoryPane : UserControl
         // Only an explicit local refresh may recover a displaced slot before discovery.
         if (recover && settings.Saves.Dir.Length > 0)
             LauncherSaves.EnsureReplacementsRecovered(settings.Saves.Dir);
-        var roots = LauncherSaves.DiscoverRoots(settings);
+        RefreshProfiles(settings.Saves.Profile);
+        var roots = new List<SaveRoot> { new() { SavesDir = SavesDirNow(), Label = ProfileLabel(settings.Saves.Profile) } };
+        if (settings.Saves.Profile == 0 && settings.Saves.Dir.Length == 0)
+            roots.AddRange(LauncherSaves.DiscoverRoots(settings));
         var slots = new List<(SaveRoot Root, SaveSlot Slot)>();
         string currentSavesDir = SavesDirNow();
         _currentSavesDir = currentSavesDir;

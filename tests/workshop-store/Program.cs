@@ -61,6 +61,60 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    if (args is ["--pandamart-v8", var archivePath])
+    {
+        Check("PandaMart v8 original archive, legacy layout and player settings", () =>
+        {
+            var target = new ModTargetBuild("skuza-oss/vodka", "0.9.2.1", "universal",
+                Directory.CreateDirectory(Path.Combine(testRoot, "vodka")).FullName);
+            string At(string rel) => Path.Combine(target.Directory, rel);
+            var registry = new LauncherWorkshopRegistry(Path.Combine(testRoot, "panda.json"));
+            var bytes = File.ReadAllBytes(archivePath);
+            Assert(Sha256Hex(bytes) == LauncherWorkshopCatalogParser.PandaMartV8Hash, "use the original PandaMart-v8.zip");
+            using var http = new HttpClient(new MockZipHandler(() => bytes));
+            var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(JsonSerializer.Serialize(new
+            {
+                items = new[] { new { kind = "mod", id = "PandaMart", version = "8", packageMode = "mod-package",
+                    installLayout = "mods-dir", targetRepos = new[] { target.Repo }, minLauncherVersion = "1.0.3",
+                    package = new { url = "workshop/mods/PandaMart/PandaMart-v8.zip", sha256 = Sha256Hex(bytes), sizeBytes = bytes.Length } } }
+            })).Items.Single() with { MinLauncherVersion = "" };
+            Assert(item.InstallLayout == "vise-plugins" && item.EffectiveDependencies is ["community.vise"], "catalog layout");
+            ModBatchOperationResult Apply(WorkshopItem package, WorkshopModUpdate? update = null) =>
+                LauncherWorkshopStore.SyncModAcrossReposAsync(package, [target], [], null, default, registry, http,
+                    _ => null, update: update).GetAwaiter().GetResult();
+            var legacy = Apply(item with { InstallLayout = "mods-dir" });
+            Assert(legacy.Ok && File.Exists(At("mods/plugins/phonemod.asi")), "reproduce old layout: " + legacy.Summary);
+            var old = registry.Load().Single();
+            Assert(LauncherWorkshopStore.FindModUpdates([item], [old], [target]).Count == 0, "missing VISE");
+            Directory.CreateDirectory(At("bin/vise/plugins"));
+            File.WriteAllText(At("bin/vise/vise_core.dll"), "test");
+            Assert(LauncherWorkshopStore.SetModEnabled(old, false, registry, _ => null).Ok, "disable legacy installation");
+            old = registry.Load().Single();
+            var update = LauncherWorkshopStore.FindModUpdates([item], [old], [target]).Single();
+            Assert(LauncherWorkshopStore.InspectModInstalls(item, [old]).HasUpdate, "show correction");
+            Assert(!LauncherWorkshopStore.IsPandaMartLayoutFix(old, item with { PackageSha256 = new string('0', 64) }), "reject repack");
+            File.WriteAllText(At("mods/plugins/pandamart.ini"), "custom=42");
+            Directory.CreateDirectory(At("mods/phonemod-saves"));
+            File.WriteAllText(At("mods/phonemod-saves/test"), "save");
+            var ini = At("bin/vise/plugins/pandamart.ini");
+            File.WriteAllText(ini, "foreign");
+            Assert(!Apply(item, update).Ok && File.ReadAllText(ini) == "foreign" &&
+                registry.Load().Single().InstallLayout == "mods-dir", "must not overwrite an occupied destination");
+            File.Delete(ini);
+            var result = Apply(item, update);
+            Assert(result.Ok, "correct layout: " + result.Summary + string.Join(" ", result.Details));
+            var current = registry.Load().Single();
+            Assert(!current.Enabled && current.Files.Count == 274 && current.DisabledFiles.Count == 1 &&
+                current.Files.All(f => f.StartsWith("bin/vise/plugins/")) &&
+                current.Dependencies is ["community.vise"], "disabled payload and dependency");
+            Assert(File.ReadAllText(ini) == "custom=42" && File.ReadAllText(At("mods/phonemod-saves/test")) == "save" &&
+                current.PlayerConfigs is ["bin/vise/plugins/pandamart.ini"], "preserve personal files");
+            Assert(LauncherWorkshopStore.GetModHealth(current, verifyHashes: true) == ModHealth.Ready &&
+                !old.DisabledFiles.Any(f => File.Exists(At(f))) &&
+                LauncherWorkshopStore.FindModUpdates([item], [current], [target]).Count == 0, "verified and idempotent");
+        });
+        return failed == 0 ? 0 : 1;
+    }
     if (args is ["--inventory-records", var originalData, var recoveryOutput])
     {
         Check("Verified inventory candidates", () => InventoryChecks.Preview(testRoot, originalData, recoveryOutput));
@@ -1964,11 +2018,14 @@ try
 
     Check("VISE automatic prerequisite installs once across fresh targets, preserving external loaders and settings", () =>
     {
-        byte[] runtimeZip = CreateZipBytes(
+        const string bundleName = "vise-bundle.json";
+        const string manifest = """{"schema":"vise.bundle_manifest.v1","version":"0.9.1","bundled_kerosene":{"version":"v0.14.5-alpha"}}""";
+        (string, byte[])[] coreFiles = [
             ("proxy/xinput1_4.dll", "xinput"u8.ToArray()), ("proxy/vise_core.dll", "core"u8.ToArray()),
             ("proxy/ViceHook.dll", "compat"u8.ToArray()), ("proxy/vise.ini", "defaults"u8.ToArray()),
             ("proxy/profiles/1.0.2.1.json", "{}"u8.ToArray()), ("proxy/profiles/natives.1.0.2.1.json", "{}"u8.ToArray()),
-            ("licenses/VISE.txt", "license"u8.ToArray()));
+            ("licenses/VISE.txt", "license"u8.ToArray())];
+        byte[] runtimeZip = CreateZipBytes([.. coreFiles, (bundleName, Encoding.UTF8.GetBytes(manifest))]);
         byte[] pluginZip = CreateZipBytes(("plugins/sample.asi", "sample"u8.ToArray()));
         var (items, _, _) = LauncherWorkshopCatalogParser.ParseExtensionsJson(JsonSerializer.Serialize(new
         {
@@ -2022,6 +2079,46 @@ try
             LauncherWorkshopStore.SyncModAcrossReposAsync(item, builds, [], null, default, reg, client, _ => null).GetAwaiter().GetResult();
         var install = Install(runtime, fresh, http);
         Assert(install.Ok && requests == 1 && install.InstalledCount == 2, install.Summary);
+        string directBundle = Path.Combine(direct.Directory, bundleName);
+        Assert(File.ReadAllText(directBundle) == manifest &&
+            File.ReadAllText(Path.Combine(nested.Directory, "bin", bundleName)) == manifest &&
+            !File.Exists(Path.Combine(nested.Directory, bundleName)) &&
+            !File.Exists(Path.Combine(direct.Directory, "licenses/VISE.txt")), "wrong VISE manifest location or leaked documentation");
+
+        // A pre-fix installation has the same package digest but no metadata in its ledger.
+        var records = reg.Load();
+        var oldRecord = records.Single(r => r.TargetRepo == direct.Repo);
+        Assert(oldRecord.Files.Remove(bundleName) && oldRecord.FileHashes.Remove(bundleName), "missing manifest ownership");
+        reg.Save(records);
+        File.Delete(directBundle);
+        LauncherInstalledBuilds.Record(new InstalledBuild { Repo = direct.Repo, Version = direct.Version,
+            BuildId = direct.BuildId, FileName = direct.FileName, Directory = direct.Directory, SizeBytes = 6 });
+        try
+        {
+            var repaired = LauncherWorkshopStore.RepairModRecordAsync(oldRecord, [runtime], registry: reg,
+                httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
+            Assert(repaired.Ok && File.ReadAllText(directBundle) == manifest, "legacy manifest repair failed: " + repaired.Message);
+        }
+        finally { LauncherInstalledBuilds.ForgetRepository(direct.Repo); }
+
+        var manual = NewBuild("manual-manifest", "game.exe");
+        string manualBundle = Path.Combine(manual.Directory, bundleName);
+        File.WriteAllText(manualBundle, "external");
+        Assert(!Install(runtime, [manual], http).Ok && File.ReadAllText(manualBundle) == "external" &&
+            !File.Exists(Path.Combine(manual.Directory, "vise_core.dll")), "adopted a manual VISE manifest");
+        var legacy = NewBuild("legacy-package", "game.exe");
+        ModBatchOperationResult TryPackage(byte[] zip)
+        {
+            using var client = new HttpClient(new MockZipHandler(() => zip));
+            return Install(runtime with { PackageSha256 = Sha256Hex(zip), SizeBytes = zip.Length }, [legacy], client);
+        }
+        Assert(!TryPackage(CreateZipBytes([.. coreFiles, (bundleName, Encoding.UTF8.GetBytes(manifest.Replace("0.9.1", "1.0.0")))])).Ok &&
+            !File.Exists(Path.Combine(legacy.Directory, "vise_core.dll")), "accepted inconsistent VISE metadata");
+        Assert(!TryPackage(CreateZipBytes([.. coreFiles, (bundleName, new byte[65537])])).Ok &&
+            !TryPackage(CreateZipBytes([.. coreFiles, ("proxy/" + bundleName, Encoding.UTF8.GetBytes(manifest))])).Ok,
+            "accepted oversized or misplaced VISE metadata");
+        Assert(TryPackage(CreateZipBytes(coreFiles)).Ok && !File.Exists(Path.Combine(legacy.Directory, bundleName)),
+            "legacy packages without a manifest must still install");
         Assert(!Install(runtime, [standalone], http).Ok && !File.Exists(Path.Combine(standalone.Directory, "vise_core.dll")),
             "standalone ViceHook must block direct installation");
         Assert(File.ReadAllText(settings) == "mine" && !File.Exists(Path.Combine(nested.Directory, "vise_core.dll")), "user settings or bin prefix");
@@ -2045,6 +2142,7 @@ try
                 File.WriteAllText(Path.Combine(loader, "ViceHook.dll"), "replacement");
                 Assert(LauncherWorkshopStore.UninstallModRecord(runtimeRecord, reg, _ => null).Ok &&
                     File.ReadAllText(Path.Combine(loader, "ViceHook.dll")) == "replacement" &&
+                    !File.Exists(Path.Combine(loader, bundleName)) &&
                     !File.Exists(Path.Combine(loader, "xinput1_4.dll")), "incorrect runtime ownership");
             }
         }
@@ -2058,6 +2156,7 @@ try
             Directory = next.Directory, FileName = next.FileName };
         var result = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(upgraded, reg, _ => null);
         Assert(result.MigratedCount == 2 && File.Exists(Path.Combine(next.Directory, "xinput1_4.dll")) &&
+            File.ReadAllText(Path.Combine(next.Directory, bundleName)) == manifest &&
             File.Exists(Path.Combine(next.Directory, "plugins/sample.asi")) &&
             !Directory.Exists(Path.Combine(next.Directory, "bin")), "runtime and plugin must migrate in order to the new runner directory");
         var tracked = reg.FindForTarget("mod", runtime.Id, old.Repo, next.Directory)!;

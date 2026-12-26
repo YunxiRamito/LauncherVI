@@ -438,6 +438,7 @@ internal sealed class UpdateSettings
 
 internal sealed class SaveSettings
 {
+    public int Profile { get; set; }
     public string Dir { get; set; } = string.Empty;
     public string BackupDir { get; set; } = string.Empty;
     public bool AutoBackup { get; set; } = true;

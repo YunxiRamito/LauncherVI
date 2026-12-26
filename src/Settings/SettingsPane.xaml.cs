@@ -179,6 +179,7 @@ public sealed partial class SettingsPane : UserControl
         RepositoryManageControl.RepositoryStateChanged += (_, _) => RepositoryStateChanged?.Invoke(this, EventArgs.Empty);
         RepositoryManageControl.RepositoryPickerRequested += (_, _) => RepositoryPickerRequested?.Invoke(this, EventArgs.Empty);
         RepositoryManageControl.GameDirectorySettingsRequested += (_, _) => SelectGameDirectoryCategory();
+        RepositoryManageControl.LauncherUpdateRequested += (_, _) => SelectUpdatesCategory();
         PrecompileControl.ManageStorageRequested += (_, _) => SelectGameDirectoryCategory();
         ConnectionSettingsControl.OpenUpdateSourcesRequested += (_, _) =>
         {

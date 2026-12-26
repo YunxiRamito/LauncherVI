@@ -276,6 +276,7 @@ internal static class WorkshopModDialogs
         {
             var existing = FindExisting(build);
             bool alreadyInstalled = existing is not null;
+            bool fixLayout = alreadyInstalled && LauncherWorkshopStore.IsPandaMartLayoutFix(existing!, targetItem);
             bool isOutdated = alreadyInstalled && LauncherWorkshopStore.HasModUpdate(existing!, targetVersion);
             bool defaultChecked = isManagingExisting
                 ? alreadyInstalled
@@ -286,7 +287,9 @@ internal static class WorkshopModDialogs
                 metaParts.Add(build.Version);
             if (alreadyInstalled)
             {
-                if (isOutdated)
+                if (fixLayout)
+                    metaParts.Add("mods/plugins/ → VISE plugins/");
+                else if (isOutdated)
                     metaParts.Add(string.Format(CultureInfo.CurrentCulture,
                         loc("workshopModRepoOutdated", "已装 v{0} → 更新至 v{1}"), existing!.Version, targetVersion));
                 else if (!existing!.Enabled)
@@ -527,7 +530,8 @@ internal static class WorkshopModDialogs
                     {
                         toInstall.Add(build);
                     }
-                    else if (LauncherWorkshopStore.HasModUpdate(existing, targetVersion))
+                    else if (LauncherWorkshopStore.HasModUpdate(existing, targetVersion) ||
+                             LauncherWorkshopStore.IsPandaMartLayoutFix(existing, targetItem))
                     {
                         toInstall.Add(build);
                     }
