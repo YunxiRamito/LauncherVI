@@ -4,7 +4,7 @@ Date: 2026-12-14. Built on LauncherVI PR #117 (`codex/launcher-ai-harness`, insp
 
 ## Upstream and asset permission
 
-Reference: [yyh-001/dsh-meme](https://github.com/yyh-001/dsh-meme), inspected through the configured `http://127.0.0.1:7890` proxy at revision `ae5db1a20446d94842f4b795ad117955db38d4bc` (2026-12-14 local date). See its pinned [README](https://github.com/yyh-001/dsh-meme/blob/ae5db1a20446d94842f4b795ad117955db38d4bc/README.md), [LICENSE](https://github.com/yyh-001/dsh-meme/blob/ae5db1a20446d94842f4b795ad117955db38d4bc/LICENSE), and [remote-pack specification](https://github.com/yyh-001/dsh-meme/blob/ae5db1a20446d94842f4b795ad117955db38d4bc/docs/remote-pack-spec.md).
+Reference: [yyh-001/dsh-meme](https://github.com/yyh-001/dsh-meme), inspected at revision `ae5db1a20446d94842f4b795ad117955db38d4bc` (2026-12-14 local date). See its pinned [README](https://github.com/yyh-001/dsh-meme/blob/ae5db1a20446d94842f4b795ad117955db38d4bc/README.md), [LICENSE](https://github.com/yyh-001/dsh-meme/blob/ae5db1a20446d94842f4b795ad117955db38d4bc/LICENSE), and [remote-pack specification](https://github.com/yyh-001/dsh-meme/blob/ae5db1a20446d94842f4b795ad117955db38d4bc/docs/remote-pack-spec.md).
 
 The upstream README says its **code** is MIT and directs image permission questions to individual pack descriptions. This change copies no upstream implementation or artwork. It adapts the text-token idea to a small native C# component. It does not load upstream JavaScript, install the plugin, query a marketplace, subscribe to remote manifests, learn uploaded images or execute any shell/process.
 
@@ -107,17 +107,7 @@ Missing/invalid packs fail closed without disabling chat. Duplicate manifest/ent
 Run only the new focused console harness with the project's pinned .NET SDK 8.0.425:
 
 ```powershell
-$env:DOTNET_ROOT = 'G:/DeepSeek DSH/.tools/dotnet'
-$env:DOTNET_CLI_HOME = Join-Path $PWD '.build-state/official-memes/dotnet-home'
-$env:DOTNET_NOLOGO = '1'
-$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
-$env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
-$env:TEMP = Join-Path $PWD '.build-state/official-memes'
-$env:TMP = $env:TEMP
-$env:NUGET_PACKAGES = 'G:/DeepSeek DSH/DSH Works/Project/GTAVI/GTAVI_LAUNCHER/.build-state/nuget-packages'
-$env:NUGET_HTTP_CACHE_PATH = Join-Path $env:TEMP 'nuget-http'
-New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
-& "$env:DOTNET_ROOT/dotnet.exe" run --project tests/ai-official-memes/AiOfficialMemesChecks.csproj -c Release --property:NuGetAudit=false
+dotnet run --project tests/ai-official-memes/AiOfficialMemesChecks.csproj -c Release --property:NuGetAudit=false
 ```
 
 The harness links the production component and supplies only the existing mode enum as a test double. No test packages or WinUI build are required. Fixtures are generated pixels with no upstream artwork, kept under the test output directory and deleted by the harness. Windows hard-link and directory-junction fixtures use native APIs without a shell or administrator-only symbolic-link privileges.

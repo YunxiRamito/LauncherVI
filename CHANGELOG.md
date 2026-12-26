@@ -4,6 +4,7 @@
 
 - 新增 `VGLALALA/vodka-rdna`（Vodka-RDNA / AMD）内置专项启动配置档，支持 14 档 `LARP_RESOLUTION`（含宽高比筛选与超宽屏）、去过场黑边、FSR 4 / 3.1 版本、AMD Anti-Lag 2、FSR / XeSS / MVFG 帧生成、编译线程数与 `[picture]` 项环境变量锁定，移除 NVIDIA 专属选项。
 - 修复 `LauncherIcons` 将 0 字节损坏缓存图标误判为有效缓存导致仓库图标长期空白的问题，并拒绝落盘空图标响应。
+- 新增[文档目录](docs/README.md)，按使用场景整理说明，并将阶段性调查、评审和验收记录移入[历史归档](docs/archive/README.md)。
 
 ## 1.1.0.2 · 2026-12-26
 
@@ -538,7 +539,7 @@
 - 说明：PR #95 与已合入的 #92 / #93 在 `CHANGELOG.md` 和 `tests/repository-builds/Program.cs` 上有重叠，已手动保留双方改动解决冲突，`RepositoryBuildChecks` 513 项全过。
 
 - **插件契约 v8：核心接口 + 兼容承诺**。新增 `IPluginHostV8`（`Manifest` / `Log` / `Launcher` / `Services` / `HasCapability` / `RequestRefresh`），并把 `IPluginHost` **冻结**——19 个旧成员全部保留、不再新增、v9 之前不删。宿主 facade **同时实现两代接口**：v6/v7 插件拿到的 `IPluginHost` 仍是全功能对象（零改动），v8 插件用 `host.Services.Get<IPluginHostV8>()` 拿干净核心。契约 `Version` 7 → 8，测试新增 v8 历史条目断言。
-- **Mod 层：依赖/冲突、覆盖备份、参数冲突可见、工作坊拆分**（详见 `docs/mod-layer-optimization-2026-12-13.md`）：
+- **Mod 层：依赖/冲突、覆盖备份、参数冲突可见、工作坊拆分**（详见 [Mod 层优化说明](docs/archive/2026-12/2026-12-13-mod-layer-optimization.md)）：
   - `ModDefinition` 新增 `DependsOn` / `ConflictsWith`，`ModContribution` 新增 `ActiveMods`；合并前先校验，**不合规整份拒绝**并把原因写进启动备注（以前是后写的赢、缺依赖静默失效）；
   - `Copy` 首次覆盖前把原件存成 `<file>.pre-mod`，新增 `ModFileActionKind.Restore` 供卸载还原（以前卸载后玩家的原文件永久变成 Mod 版本）；
   - 两个 Mod 给同一开关设不同值时写一条可见备注，**不重排 argv**（端口各自的解析方式不同，宿主擅自删改参数更容易坏事）；
@@ -565,7 +566,7 @@
 
 - **设置收根 · 步 1（读路径统一）**：`appearance.json` / `connection.json` 的读取改为「`DataDir` 下优先、缺失回退 `%LOCALAPPDATA%\Ramirinko`」；写入位置**不动**，所以这一步不碰任何用户数据，只是让代码先能读合并后的布局。`LAUNCHER_APPEARANCE_DIR` / `LAUNCHER_CONNECTION_DIR` 这类隔离运行的环境变量仍然优先，不受影响。4 条用例锁住语义（覆盖优先 / 新缺失回退 / 新存在优先 / 统一位置在数据目录下）。
 - **端口画像收敛到一份 registry**：同一个端口的"家族判定 / 主进程名 / 存档 home / 无窗口入口"以前分散在四份手写清单里（`LauncherSaves.PortHints`、`LauncherPipelineWarmup.IsLarpRepo`、`LauncherWorkshopStore` 的进程名表、`LauncherHeadless.Known`）——新增端口要同时命中四张表才算完整支持，漏一张就是某个功能静默失效。现在表住在 `LauncherPortRegistry`，四处只做查询；19 条快照用例锁住每张表的项数、关键条目与匹配语义，防止搬家漏项。
-- **设置收根迁移方案**（`docs/settings-consolidation-plan.md`）：外观 / 连接 / 托盘偏好目前钉在 `%LOCALAPPDATA%\Ramirinko`，"迁移数据目录"带不走它们。方案分三步（先统一读路径 → 迁移器 + 状态文件 + 旧档留名 → 收尾清理），核心规则：版本号驱动、逐份验证、新位置优先、旧文件改名留档、失败不写状态并下次重试，附 8 条测试矩阵。
+- **设置收根迁移方案**（[迁移方案](docs/settings-consolidation-plan.md)）：外观 / 连接 / 托盘偏好目前钉在 `%LOCALAPPDATA%\Ramirinko`，"迁移数据目录"带不走它们。方案分三步（先统一读路径 → 迁移器 + 状态文件 + 旧档留名 → 收尾清理），核心规则：版本号驱动、逐份验证、新位置优先、旧文件改名留档、失败不写状态并下次重试，附 8 条测试矩阵。
 - **tone 词表与画笔键收进契约**：`UiNode` 的 tone（text/muted/accent/danger/line/soft）以前是隐式的——渲染器接受任意字符串，宿主用自己的表映射，其中 `danger` 指向 `RepositoryNewBadgeBrush`，一个在契约画笔表与宿主可覆盖集合里都不存在的键。现在契约里新增 `UiNodeTones`（词表 + `PaletteKey` 映射）并把 `ThemeBrushKeys` 抽成不含 WinUI 的独立文件（补上 `Danger`），宿主只负责把契约键解析成画刷（唯一的宿主特例：`DangerBrush` 复用角标红色）。测试里 11 条用例把每个 tone 钉到契约键上。
 - **迁移状态机**（设计审查里风险最高的一组）：
   - **设置迁移落盘**：`LauncherSettings.Load` 里的 v1/v2/v3 迁移以前只改内存、不写回，于是「只迁一次」实际是「每次启动重跑」——v3 清 `Compiled` 标记时只要中间任何一次 Save 失败，用户就永久回到「每次启动重新编译着色器」。现在迁移后立即 `Save`，并记一条日志；
@@ -584,7 +585,7 @@
 - **插件契约的版本边界改成双向**：`IsLoadable` 以前只拒绝「契约版本太高」，从不拒绝「太低」——插件用了 v6 才有的成员、宿主又太旧时，会被放行然后在 `Initialize` 里抛 `MissingMethodException`，只剩一条"加载失败"日志。现在清单可以声明 `minimumContractVersion`，宿主低于它就直接拒绝并给出明确原因；同时拒绝「`contractVersion` 低于 `minimumContractVersion`」的自相矛盾清单。
 - **`contractVersion` 的缺省值从「宿主当前版本」改成 0（= 未声明）**：旧缺省值让版本门禁形同虚设——忘记写这个字段的清单永远通过检查，且每次升版本都会静默"变成"新版本，宿主从此失去"这是哪个版本编译的"这条归因信息。现在 0 表示未声明，照常加载但记一条 Warn。
 - **契约版本历史变成数据**：`PluginContract.History` 记录每个版本新增了什么，`tests/plugin-manifest` 断言「历史递增 + 终点与 `Version` 一致 + 每条有说明」——只 bump `Version` 不写历史会直接构建失败。
-- 附带：`docs/design-review-compat-2026-12-12.md`（兼容层设计审查：插件契约 / 端口契约 / 存档设置迁移三路，36 条问题与优先级）。
+- 附带：[兼容层设计审查](docs/archive/2026-12/2026-12-12-compatibility-review.md)（兼容层设计审查：插件契约 / 端口契约 / 存档设置迁移三路，36 条问题与优先级）。
 - 验证：`LauncherVI.csproj` Debug 0 警告 0 错误；`PluginManifestChecks` **83/83**（新增 7 条版本边界与历史一致性用例）、`AdapterContractChecks` 55/55、`RepositoryBuildChecks` 388/388。
 - **启动参数的三源合并优先级写下来了，并用真实配置档冻结**：`version.json`（契约）/ `adapters.json`（适配器）/ `launch-profiles.json`（端口配置档）三方会给同一个环境变量或参数赋值，此前的胜负由「配置档在不在」这种存在性判断隐式决定，且只写在控制流里。现在新增 `LauncherLaunchMerge`：
   - 优先级顺序作为数据（`PrecedenceOrder` + `DescribePrecedence()`）：**端口配置档（玩家选择） > 契约预设（启动参数页） > 契约默认值**；
@@ -668,7 +669,7 @@
   - 将 `skuza-oss/vodka`、`recklessfish/CNF-Larp`、`Decbuan/Larp-D`、`Androtim/MiniXS`、`kodachromez/nerr-kodachrome` 纳入 `IsLarpRepo()` 识别，读取 `<cacheDir>/pipelines/created-pipelines.bin` 与 `blobs*` / `warm-manifest-v1.bin`，消除启动日志与诊断报告中误报「没有 `known-pipelines.bin` / `0 pipelines known`」的问题；
   - 同步将 `vodka` / `minixs` / `nerr` 纳入 `LauncherSaves.PortHints`（`UsesDirectDataDir`），与在线契约 `LARP_DATA_DIR={dataDir}` 的直挂存档路径保持一致。
 
-- **插件层审计修复（三批，详见 `docs/plugin-layer-audit-2026-12-11.md`）**：
+- **插件层审计修复（三批，详见 [插件层审计](docs/archive/2026-12/2026-12-11-plugin-layer-audit.md)）**：
   - **边界收敛**：`IsLoadable` 放行「没有入口程序集、但带了 widgets」的声明式插件（此前该分支永远不可达，README 承诺的「一个 plugin.json 就能用」实际装不上）；`ActivateThemePack` 补 `theme.override` 检查；存储写权限改为每次现读（关掉开关立即生效）；`FolderFor` 找不到插件时返回空而不是回退到共享根；`UiNodeRenderer` 补空值兜底与深度/节点上限；`Guard` 接到 surface / overlay 创建点，失败计数真正开始工作。
   - **启动与退出记账**：新增 `MainWindow.PluginSession` 会话助手（`BeginPluginLaunch` / `MarkPluginSessionStarted` / `EndPluginSession`），自定义仓库启动、Series S 重试、Larp 恢复启动统一走它——此前自定义仓库完全绕过插件管线却仍会发出 Exited，重试则有 Started 无 Launching；强停与关窗时补发一次 `NotifyExited`（退出码 -1），插件不再永远停在 running。
   - **安全与语义**：Mod 文件操作改用 `LauncherPaths.TryResolveInside` / `HasReparsePoint`（修掉尾分隔符误拒与 junction 穿透），复制源限定为插件目录或数据目录；主题覆盖表加锁；总线注释改为「同步、在发布线程执行」并写明 64 000 字符截断；高对比度下忽略插件画刷覆盖；`LoadOne` 失败路径不再重复登记插件。

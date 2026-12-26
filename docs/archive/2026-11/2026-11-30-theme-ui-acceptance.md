@@ -2,7 +2,7 @@
 
 Date: 2026-11-30
 Build: Debug, `net8.0-windows10.0.22621.0`, x64
-Evidence root: `.build-state/live-acceptance-20261130/`
+Evidence paths refer to local test artifacts from this run and are not included in the repository.
 
 ## Summary
 

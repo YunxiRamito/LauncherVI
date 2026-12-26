@@ -1,5 +1,7 @@
 # 仓库分发系统（公开说明）
 
+[返回文档目录](../README.md) · [端口版本与启动契约](../repository-launch-contracts.md)
+
 启动器（Launcher VI）的仓库、版本和构建不打包进客户端，而是运行时从本站目录接口读取。这一套东西分三块：
 
 | 组成 | 作用 | 谁提供 |
@@ -14,6 +16,8 @@
 - 发布一个构建：[publishing.md](publishing.md)
 - 下载端点行为：[endpoint-contract.md](endpoint-contract.md)
 - 主题包上云与在线下载：[themes.md](themes.md)
+- [工坊 VISE 脚本包](vise-scripts.md)
+- [运维手册（脱敏版）](operations.md)
 
 ## 想一起维护，先看这三条
 
@@ -23,5 +27,5 @@
 
 ## 示例
 
-`data/catalog-example/` 里有一份真实形状的版本元数据（Darner `20261202_3`），可以直接照抄结构。
-`scripts/publishing/` 里是发布、清理、切换索引、修正契约的脚本，默认路径都改成了占位符，按自己的部署替换。
+[目录样例](../../data/catalog-example/) 里有一份真实形状的版本元数据（Darner `20261202_3`），可以直接照抄结构。
+[发布脚本目录](../../scripts/publishing/) 里是发布、清理、切换索引、修正契约的脚本，默认路径都改成了占位符，按自己的部署替换。
