@@ -152,7 +152,7 @@ internal static class McpRepositoryCatalog
     }
 
     private static bool Deployable(RepositoryVersion version) =>
-        !version.Retired && version.Builds.Any(build => build.Asset.IsUsable);
+        !version.Retired && version.IsLauncherCompatible && version.Builds.Any(build => build.Asset.IsUsable);
 
     private static bool MatchesFilter(RepositoryRecord repo, IReadOnlyList<string> brands) =>
         brands.Count == 0 || repo.Categories.Count == 0 ||

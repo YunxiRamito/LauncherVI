@@ -317,7 +317,7 @@ public sealed partial class PrecompilePane : UserControl
         RepositoryVersion? match = targetVersion.Length > 0
             ? record.Versions.FirstOrDefault(item => string.Equals(item.Name, targetVersion, StringComparison.OrdinalIgnoreCase))
             : null;
-        return match ?? record.Versions.FirstOrDefault();
+        return match ?? record.LatestCompatible ?? record.Versions.FirstOrDefault();
     }
 
     private void UpdateSupport()
@@ -341,6 +341,12 @@ public sealed partial class PrecompilePane : UserControl
         var adapter = LauncherRuntime.AdapterFor(repo);
         var installed = ResolveInstalled(settings, repo, adapter);
         var contractVersion = ResolveContractVersion(settings, repo, installed, out var record);
+        if (contractVersion is { IsLauncherCompatible: false })
+        {
+            SupportStatus.Text = contractVersion.LauncherRequirementLabel(_locale);
+            RunButton.IsEnabled = false;
+            return;
+        }
         string displayName = record?.Title(_locale) ?? adapter?.Title ?? repo;
 
         bool contractSupported = contractVersion is { ShaderCache: { Supported: true, Precompile: not null } };
@@ -348,7 +354,8 @@ public sealed partial class PrecompilePane : UserControl
         var adapterSupport = adapter is not null
             ? LauncherPrecompile.Support(adapter)
             : (Supported: false, Reason: string.Empty);
-        bool supported = contractSupported || adapterSupport.Supported;
+        bool supported = contractSupported || (contractVersion?.Requirement.AllowsLegacyFallback != false &&
+            adapterSupport.Supported);
 
         if (!supported)
         {
@@ -444,7 +451,8 @@ public sealed partial class PrecompilePane : UserControl
                 contractVersion, settings, installed, adapter, out contractError);
         }
 
-        if (contractPlan is null && (LauncherPortRegistry.IsNerrNative(repo, installed.Version)
+        if (contractPlan is null && (contractVersion?.Requirement.AllowsLegacyFallback == false ||
+            LauncherPortRegistry.IsNerrNative(repo, installed.Version)
             || adapter is null || !LauncherPrecompile.Support(adapter).Supported))
         {
             if (contractError.Length > 0)

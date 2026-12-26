@@ -147,6 +147,13 @@ public sealed partial class MainWindow : Window
         Ai.LauncherAiSettingsStore.SettingsChanged += OnAiSettingsChanged;
         // 目录刷新后记住的版本可能已经不存在，面板会清掉它；这里跟着把按钮与副标题重算一遍。
         RepositoryPickerPanel.SelectionAdjusted += (_, _) => RefreshSelectionAfterCatalog();
+        // The selected version can stay in the catalog while its launch requirements change.
+        RepositoryPickerPanel.CatalogChanged += (_, _) =>
+        {
+            if (!_closed) UpdateLaunchAvailability();
+        };
+        RepositoryPickerPanel.LauncherUpdateRequested += (_, _) =>
+            OpenSettingsCategory(PreferencesPane.SelectUpdatesCategory, initialCategory: "updates");
         RepositoryPickerPanel.CustomRepositoryRequested += async (_, _) => await ConfigureCustomRepositoryAsync();
         RepositoryPickerPanel.RetiredVersionUninstallRequested += async (repo, version) =>
             await PreferencesPane.RequestRetiredVersionUninstallAsync(repo, version,

@@ -116,6 +116,10 @@ internal static class NerrNativeChecks
             ?? throw new InvalidDataException("Missing Nerr repo");
         var old = repo.Versions.Single(v => v.Name == "6.0.1");
         var current = repo.Versions.Single(v => v.Name == "7.1");
+        check(current.IsLauncherCompatible && old.IsLauncherCompatible &&
+            current.Requirement.Contract == "nerr-native-v1" && current.MinLauncherVersion == "1.1.0.1" &&
+            !RepositoryLaunchRequirement.Read(Repo, current.ContractSource!.Value.Version, new Version(1, 1, 0, 0)).Allowed,
+            "native contract is gated, 6.0.1 stays available");
         check(!LauncherPortRegistry.IsNerrNative(Repo, old.Name)
             && old.Launch.Arguments.FirstOrDefault() == "run"
             && old.ShaderCache.Precompile?.Arguments.FirstOrDefault() == "precompile"

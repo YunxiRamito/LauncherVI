@@ -745,7 +745,8 @@ public sealed partial class LaunchParamsPane : UserControl
             LaunchPlan? plan = null;
             if (contractVersion is not null)
                 plan = LauncherLaunch.BuildContractLaunchPlan(contractVersion, settings, installed, adapter, out _, applySidecars: false);
-            plan ??= adapter is not null && !LauncherPortRegistry.IsNerrNative(repo, installed.Version)
+            plan ??= adapter is not null && contractVersion?.Requirement.AllowsLegacyFallback != false &&
+                !LauncherPortRegistry.IsNerrNative(repo, installed.Version)
                 ? LauncherLaunch.BuildLaunch(adapter, settings, installed, LauncherRuntime.GameExePath(), cacheDir, applySidecars: false)
                 : null;
             if (plan is null)
@@ -897,7 +898,7 @@ public sealed partial class LaunchParamsPane : UserControl
             versionName = LauncherRuntime.InstalledFor(repo)?.Version ?? string.Empty;
         var version = versionName.Length > 0
             ? record?.Versions.FirstOrDefault(item => string.Equals(item.Name, versionName, StringComparison.OrdinalIgnoreCase))
-            : record?.Versions.FirstOrDefault();
+            : record?.LatestCompatible;
         if (version is null)
         {
             RepositoryOptionsStatus.Text = _loc("repositoryOptionsUnavailable");

@@ -143,6 +143,7 @@ public sealed partial class RepositoryManagePane : UserControl
 
     /// <summary>健康检查项请求跳转到「目录与存储」页。</summary>
     internal event EventHandler? GameDirectorySettingsRequested;
+    internal event EventHandler? LauncherUpdateRequested;
 
     /// <summary>焦点从右侧详情回到左侧列表（Esc / ←）。播放归设置页，这里只报告手势。</summary>
     internal event EventHandler? BackRequested;
@@ -979,6 +980,8 @@ public sealed partial class RepositoryManagePane : UserControl
 
             string safeId = SanitizeAutomationId($"{repository.Repo}_{version.Version}");
             var contract = RepositoryLaunchCheck.FindVersion(record, version.Version);
+            var launcherRequirement = contract is { IsLauncherCompatible: false }
+                ? contract.LauncherRequirementLabel(_launcherText?.Language ?? "zh-CN") : null;
             bool registered = port is not null && version.Version.Length > 0 && Same(port.Version, version.Version);
             string registration = registered ? _loc("repoCheckRegistered") : _loc("repoCheckNotCurrent");
             string source = _loc(RepositoryLaunchCheck.ContractKey(contract));
@@ -993,14 +996,14 @@ public sealed partial class RepositoryManagePane : UserControl
             };
             var checkText = new TextBlock
             {
-                Text = $"{prefix} · {_loc("repoCheckGameUnknown")} · {requirements}",
+                Text = launcherRequirement ?? $"{prefix} · {_loc("repoCheckGameUnknown")} · {requirements}",
                 FontSize = 11.5,
-                Foreground = textBrush,
+                Foreground = launcherRequirement is null ? textBrush : mutedBrush,
                 TextWrapping = TextWrapping.Wrap,
             };
             AutomationProperties.SetAutomationId(checkText, $"RepositoryVersionCheck_{safeId}");
             body.Children.Add(checkText);
-            if (registered && contract is not null)
+            if (registered && contract is { IsLauncherCompatible: true })
                 _ = RefreshLaunchCheckAsync(checkText, prefix, contract, port!.PortDir, settings.GameDir, settings.GameExe);
 
             if (version.Directory.Length > 0)
@@ -1027,7 +1030,16 @@ public sealed partial class RepositoryManagePane : UserControl
                 Margin = new Thickness(0, 2, 0, 0),
             };
 
-            if (!version.Current)
+            if (launcherRequirement is not null)
+            {
+                var update = CreateActionButton("\uE895", _loc("repositoryOpenLauncherUpdates"), accentStyle,
+                    $"RepositoryVersionLauncherUpdate_{safeId}", $"{_loc("repositoryOpenLauncherUpdates")} · {launcherRequirement}");
+                update.IsEnabled = !_busy;
+                update.Click += (_, _) => LauncherUpdateRequested?.Invoke(this, EventArgs.Empty);
+                actions.Children.Add(update);
+                _versionActionButtons.Add(update);
+            }
+            else if (!version.Current)
             {
                 var switchBtn = CreateActionButton(
                     "\uE73E",

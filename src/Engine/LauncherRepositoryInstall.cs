@@ -43,12 +43,14 @@ internal static class LauncherRepositoryInstall
     internal static RepositoryVersion? PickVersion(RepositoryRecord repository, string? versionName)
     {
         if (versionName is { Length: > 0 })
-            return repository.Versions.FirstOrDefault(version => !version.Retired && Same(version.Name, versionName));
+            return repository.Versions.FirstOrDefault(version => version.IsLauncherCompatible &&
+                !version.Retired && Same(version.Name, versionName));
+        var available = repository.Versions.Where(v => v.IsLauncherCompatible && !v.Retired).ToList();
         IReadOnlyList<RepositoryVersion> compatible = RepositoryBuildMatcher.FilterCompatibleVersions(
-            repository.Versions.Where(version => !version.Retired).ToList(), LauncherGpuInventory.Detect());
+            available, LauncherGpuInventory.Detect());
         IReadOnlyList<RepositoryVersion> candidates = compatible.Count > 0
             ? compatible
-            : repository.Versions.Where(version => !version.Retired).ToList();
+            : available;
         return candidates
             .OrderByDescending(version => LauncherVersionNames.TryParse(version.Name, out var stamp)
                 ? (stamp.Date, stamp.Ordinal)
@@ -59,6 +61,8 @@ internal static class LauncherRepositoryInstall
     /// <summary>单构建直接用；多构建（NVIDIA / AMD 分开的 EXE）按本机显卡匹配，匹配不上回退第一个可用的。</summary>
     internal static (RepositoryBuild? Build, string Reason) PickBuild(RepositoryVersion version)
     {
+        if (!version.IsLauncherCompatible)
+            return (null, version.LauncherRequirementLabel("zh-CN"));
         if (version.Retired)
             return (null, "该版本已下架，仅可启动本地已安装的构建");
         var usable = version.Builds.Where(build => build.Asset.IsUsable).ToList();
@@ -82,6 +86,7 @@ internal static class LauncherRepositoryInstall
 
         var repository = catalog?.Find(repo);
         var version = repository?.Versions.FirstOrDefault(v => Same(v.Name, wanted));
+        if (version is { IsLauncherCompatible: false }) return null;
         var installed = LauncherInstalledBuilds.Load()
             .Where(item => Same(item.Repo, repo) && Same(item.Version, wanted)).ToList();
 
@@ -161,6 +166,10 @@ internal static class LauncherRepositoryInstall
                 $"仓库目录里没有 {repo}");
 
         var version = PickVersion(repository, versionName);
+        if (version is null && repository.Versions.FirstOrDefault(v => !v.IsLauncherCompatible &&
+            (string.IsNullOrEmpty(versionName) || Same(v.Name, versionName))) is { } blocked)
+            return new RepositoryInstallResult(RepositoryInstallFailure.NoVersion,
+                blocked.LauncherRequirementLabel(settings.Ui.Language));
         if (version is null)
             return new RepositoryInstallResult(RepositoryInstallFailure.NoVersion,
                 versionName is { Length: > 0 } ? "所选版本已不可下载，请刷新目录后重新选择" : "这个仓库还没有可用版本");

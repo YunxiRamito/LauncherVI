@@ -297,8 +297,11 @@ internal static class LauncherPortAdoption
         }
         if (expectedSha256 is not null && !string.Equals(sha, expectedSha256, StringComparison.OrdinalIgnoreCase))
             return new PortAdoptOutcome { ErrorKey = "repoAdoptChanged" };
-        if (cleanBuildId != "adopt" && catalog?.Find(cleanRepo)?.Versions
-                .FirstOrDefault(v => string.Equals(v.Name, cleanVersion, StringComparison.OrdinalIgnoreCase))?.Builds
+        var matched = catalog?.Find(cleanRepo)?.Versions
+            .FirstOrDefault(v => string.Equals(v.Name, cleanVersion, StringComparison.OrdinalIgnoreCase));
+        if (matched is { IsLauncherCompatible: false })
+            return new PortAdoptOutcome { ErrorKey = "repositoryNeedsLauncherUpdate" };
+        if (cleanBuildId != "adopt" && matched?.Builds
                 .Any(b => string.Equals(b.Id, cleanBuildId, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(b.Asset.Sha256, sha, StringComparison.OrdinalIgnoreCase)) != true)
             return new PortAdoptOutcome { ErrorKey = "repoAdoptChanged" };
