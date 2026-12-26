@@ -9,8 +9,21 @@ internal static class LauncherCatalogRoutes
     internal const string RepositoryUrl = "https://api.ramirinko.top/repos";
     internal const string ThemeUrl = "https://dl.ramirinko.top/theme-packs/themes.json";
 
-    internal static IReadOnlyList<Uri> Repositories(string url) =>
-        Resolve(new Uri(url), RepositoryUrl, "/api/launcher/catalog/repos");
+    internal const string RepositoryV2Path = "/api/launcher/catalog/repos-v2";
+
+    internal static IReadOnlyList<Uri> Repositories(string url)
+    {
+        if (url != RepositoryUrl) return [new Uri(url)];
+        // Only the website assembles a complete v2 listing. The storage object is
+        // a delta, never a standalone catalog. Fall back to the old listing last.
+        var origins = LauncherSiteRoutes.OrderedWorkshopOrigins(
+            new Uri("https://vi.ramirinko.top"), anonymousCatalog: true);
+        var routes = new List<Uri>(2 * origins.Count + 1);
+        foreach (var origin in origins) routes.Add(new Uri(origin, RepositoryV2Path));
+        routes.Add(new Uri(RepositoryUrl));
+        foreach (var origin in origins) routes.Add(new Uri(origin, "/api/launcher/catalog/repos"));
+        return routes;
+    }
 
     internal static IReadOnlyList<Uri> Themes(Uri url) =>
         Resolve(url, ThemeUrl, "/api/launcher/catalog/themes.json");

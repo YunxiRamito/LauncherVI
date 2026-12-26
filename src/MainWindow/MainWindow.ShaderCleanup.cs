@@ -29,8 +29,8 @@ public sealed partial class MainWindow
         int limitGb = Math.Clamp(settings.Precompile.AutoPruneMaxGb <= 0 ? 10 : settings.Precompile.AutoPruneMaxGb, 1, 200);
         string selectedRepo = settings.Ui.SelectedRepo;
         string[] protect = [LauncherPaths.DataDir, AppContext.BaseDirectory, settings.GameDir,
-            settings.EffectivePortsDir, LauncherPaths.SaveBackupDir,
-            .. (string.IsNullOrWhiteSpace(selectedRepo) ? [] : new[] { LauncherSaves.ResolveSavesDirFor(settings, selectedRepo) }),
+            settings.EffectivePortsDir, LauncherPaths.SaveRootDir,
+            .. (string.IsNullOrWhiteSpace(selectedRepo) ? [] : new[] { LauncherSaves.ResolveSavesDir(settings) }),
             .. settings.Installed.Values.Select(port => port.PortDir)];
 
         _ = Task.Run(() =>
@@ -126,7 +126,7 @@ public sealed partial class MainWindow
                 .Where(key => string.Equals(path, Path.TrimEndingDirectorySeparator(Path.GetFullPath(
                     LauncherPrecompile.PortCacheDir(settings, key))), StringComparison.OrdinalIgnoreCase)).ToArray();
             string[] protect = [LauncherPaths.DataDir, AppContext.BaseDirectory, settings.GameDir,
-                settings.EffectivePortsDir, LauncherPaths.SaveBackupDir, LauncherSaves.ResolveSavesDirFor(settings, repo),
+                settings.EffectivePortsDir, LauncherPaths.SaveRootDir, LauncherSaves.ResolveSavesDir(settings),
                 .. settings.Installed.Values.Select(port => port.PortDir)];
             var result = await Task.Run(() => LauncherShaderCleanup.Clear(directory, larp, protect));
             // A partial cleanup also invalidates the previous success marks. Keep capability records.

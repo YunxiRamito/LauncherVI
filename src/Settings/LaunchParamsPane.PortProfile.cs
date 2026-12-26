@@ -196,7 +196,7 @@ public sealed partial class LaunchParamsPane
             versionName = installed?.Version ?? string.Empty;
         var version = versionName.Length > 0
             ? record?.Versions.FirstOrDefault(item => string.Equals(item.Name, versionName, StringComparison.OrdinalIgnoreCase))
-            : record?.Versions.FirstOrDefault();
+            : record?.LatestCompatible;
 
         return forSearch
             ? LauncherPortProfiles.ResolveForRepo(repo, LauncherPortProfiles.ProfilesForSearch, version, record)

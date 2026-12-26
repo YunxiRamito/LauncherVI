@@ -32,6 +32,50 @@ void Check(bool condition, string name)
     Console.Error.WriteLine($"FAIL {name}");
 }
 
+// Offline preflight. Never start a downloaded executable or write to a game directory.
+if (args is ["--check-launch-contracts", var catalogPath])
+{
+    try
+    {
+        string document = File.ReadAllText(catalogPath);
+        var parsed = RepositoryCatalog.Parse(document);
+        var rows = JsonNode.Parse(document)!.AsArray();
+        int expected = rows.Sum(r => r!["versions"]!.AsArray().Count);
+        int starts = 0, preparations = 0;
+        var paths = new VersionContractContext
+        {
+            InstallDir = Path.Combine(removalRoot, "端口 & builds"),
+            DataDir = removalDataDir, GameDir = Path.Combine(removalRoot, "game data"),
+            GameExe = Path.Combine(removalRoot, "game data", "game_scarlett_master.exe"),
+            CacheDir = Path.Combine(removalRoot, "cache"), Jobs = 4,
+        };
+        foreach (var record in parsed.Repositories)
+        foreach (var version in record.Versions)
+        {
+            string key = record.Repo + "/" + version.Name;
+            var raw = version.ContractSource!.Value.Version.DeepClone().AsObject();
+            // Also check which existing entries can opt into the stricter v1 layout.
+            if (!raw.ContainsKey("launchContract")) raw["launchContract"] = "standard-v1";
+            Check(RepositoryLaunchRequirement.Read(record.Repo, raw).Allowed, key + " entry and workdir");
+            Check(!version.InvalidRequiredExtras, key + " required components");
+            var play = LauncherVersionContract.BuildLaunchPlan(version, paths, out string startError);
+            string entry = Path.Combine(paths.InstallDir, version.Executable?.EntryPoint ?? "");
+            Check(play is not null && Path.GetFullPath(play.Exe) == entry &&
+                Path.GetFullPath(play.Workdir) == paths.InstallDir, key + " launch " + startError);
+            starts++;
+            if (version.ShaderCache.Precompile is null) continue;
+            var prep = LauncherVersionContract.BuildPrecompilePlan(version, paths, out string prepError);
+            Check(prep is not null && Path.GetFullPath(prep.Exe) == entry &&
+                Path.GetFullPath(prep.Workdir) == paths.InstallDir, key + " prepare " + prepError);
+            preparations++;
+        }
+        Check(expected > 0 && expected == starts, "catalog parser retained every declared version");
+        Console.WriteLine($"Launch contracts: {starts} versions, {preparations} preparations, {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args is ["--nerr-native", ..])
 {
     try
@@ -75,6 +119,78 @@ if (args is ["--local-lmb"])
     finally { Directory.Delete(removalRoot, recursive: true); }
 }
 
+if (args.Length == 0 || args is ["--launcher-requirements"])
+{
+    try
+    {
+        const string fixture = """
+            [{"repo":"owner/demo","versions":[
+              {"name":"3.0.0","minLauncherVersion":"99.0.0","executable":{"assetId":"hi","fileName":"a.exe","sizeBytes":100}},
+              {"name":"2.0.0","minLauncherVersion":"1.1.0.1","launchContract":"standard-v1",
+               "launch":{"workingDirectory":"{installDir}","executable":"{installDir}/a.exe"},
+               "executable":{"assetId":"ok","fileName":"a.exe","entryPoint":"a.exe","sizeBytes":100}},
+              {"name":"1.0.0","executable":{"assetId":"old","fileName":"a.exe","sizeBytes":100}}]}]
+            """;
+        var repo = RepositoryCatalog.Parse(fixture).Repositories.Single();
+        var future = repo.Versions[0];
+        var compatible = repo.Versions[1];
+        Check(repo.Versions.Count == 3 && !future.IsLauncherCompatible &&
+            repo.LatestCompatible == compatible && repo.Versions[2].IsLauncherCompatible, "visible versions and default");
+        Check(future.LauncherRequirementLabel("zh-CN").Contains("需要更新启动器") &&
+            future.LauncherRequirementLabel("en").Contains("99.0.0") &&
+            future.LauncherRequirementLabel("zh-TW").Contains("啟動器") &&
+            future.LauncherRequirementLabel("ja").Contains("更新"), "localized requirement");
+        Check(LauncherRepositoryInstall.PickVersion(repo, future.Name) is null &&
+            LauncherRepositoryInstall.PickBuild(future).Build is null, "explicit selection never substitutes a version");
+        Check(LauncherRepositoryInstall.PickVersion(repo.WithVersions([future]), null) is null,
+            "all gated, no GPU fallback");
+        Check(LauncherVersionContract.BuildLaunchPlan(future, new(), out string launchError) is null &&
+            launchError.Contains("99.0.0") && LauncherVersionContract.BuildPrecompilePlan(future, new(), out string prepError) is null &&
+            prepError == launchError, "block before launch and preparation");
+        Check(!future.Requirement.AllowsLegacyFallback && !compatible.Requirement.AllowsLegacyFallback &&
+            repo.Versions[2].Requirement.AllowsLegacyFallback, "explicit contract never invokes legacy template");
+        var node = compatible.ContractSource!.Value.Version.DeepClone().AsObject();
+        bool Allows(string key = "owner/demo") => RepositoryLaunchRequirement.Read(key, node).Allowed;
+        Check(Allows() && !RepositoryLaunchRequirement.Read(repo.Repo, node, new Version(1, 1, 0, 0)).Allowed,
+            "fourth component enforced");
+        foreach (string bad in new[] { "1.1", "1.1.0.0.1", "01.0.0", "", "1.0.65536", "1.0.0-beta", "1.1.0 " })
+        {
+            node["minLauncherVersion"] = bad;
+            Check(!Allows(), "invalid minimum " + bad);
+        }
+        node["minLauncherVersion"] = null;
+        Check(!Allows(), "null is not an omitted minimum");
+        node["minLauncherVersion"] = 1;
+        Check(!Allows(), "wrong type");
+        node["minLauncherVersion"] = "1.1.0";
+        Check(Allows(), "three components normalize to zero revision");
+        node["launchContract"] = "future-v2";
+        Check(!Allows(), "higher launcher version does not imply protocol support");
+        node["launchContract"] = "standard-v1";
+        node["launch"]!["executable"] = "{installDir}/b.exe";
+        Check(!Allows(), "entry mismatch");
+        node["name"] = "7.1";
+        node["launchContract"] = "nerr-native-v1";
+        node["launch"] = JsonNode.Parse("""{"executable":"{installDir}/Nerr.exe","workingDirectory":"{installDir}","arguments":["--play"]}""");
+        node["executable"]!["entryPoint"] = "Nerr.exe";
+        node["shaderCache"] = JsonNode.Parse("""{"defaultPath":"{cacheDir}/nerr-native","precompile":{"workingDirectory":"{installDir}","arguments":["--prepare"]}}""");
+        const string native = "kodachromez/nerr-kodachrome";
+        Check(!Allows(native), "native minimum must include the first supported build");
+        node["minLauncherVersion"] = "1.1.0.1";
+        Check(Allows(native) && !Allows(), "native contract belongs to one repository");
+        node["launch"]!["arguments"] = new JsonArray("--play", "--prepare");
+        Check(!Allows(native), "native entry requires one switch");
+        node.Remove("launchContract");
+        Check(!Allows(native), "no implicit native contract for gated versions");
+        if (args.Length > 0)
+        {
+            Console.WriteLine($"Launcher requirements: {passed} passed, {failures} failed");
+            return failures == 0 ? 0 : 1;
+        }
+    }
+    finally { if (args.Length > 0) Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args is ["--catalog-routes"])
 {
     try
@@ -95,7 +211,14 @@ if (args is ["--catalog-routes"])
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("[]") };
             if (mode == "offline")
                 throw new HttpRequestException(HttpRequestError.NameResolutionError);
-            if (route.AbsoluteUri == RepositoryDownloader.CatalogUrl)
+            if (route.Host != "fixture.test")
+            {
+                string current = RepositoryLaunchRequirement.Current.ToString(4);
+                Check(request.Headers.GetValues("X-Launcher-Version").Single() == current &&
+                    request.Headers.UserAgent.ToString() == "LauncherVI/" + current, "real version on catalog request");
+            }
+            else Check(!request.Headers.Contains("X-Launcher-Version"), "no tag on custom catalog");
+            if (route.AbsolutePath == LauncherCatalogRoutes.RepositoryV2Path && mode != "native")
             {
                 if (mode == "slow")
                     await Task.Delay(Timeout.InfiniteTimeSpan, token);
@@ -116,7 +239,8 @@ if (args is ["--catalog-routes"])
         var api = new RepositoryDownloader(client);
         Check(api.LoadListing() is null, "first run has no listing cache");
         var live = await api.FetchCatalogAsync(CancellationToken.None, allowOffline: false);
-        Check(requests.Count == 2 && requests[1].Route.AbsolutePath == "/api/launcher/catalog/repos" &&
+        Check(requests.Count == 2 && requests[0].Route.AbsolutePath == LauncherCatalogRoutes.RepositoryV2Path &&
+              requests[1].Route.AbsoluteUri == RepositoryDownloader.CatalogUrl &&
               live.Find("owner/demo") is not null, "first run succeeds via mirror after TLS failure");
         Check(api.LoadListing() is { Repositories.Count: 1, Previews.Count: 1 } &&
               LauncherRepositoryContractCache.LoadOffline() is null, "complete listing is separate from launch contracts");
@@ -130,6 +254,13 @@ if (args is ["--catalog-routes"])
             await api.FetchCatalogAsync(CancellationToken.None, timeout: TimeSpan.FromSeconds(1));
             Check(requests.Count == requestCount + 2, issue + " primary leaves time for a mirror");
         }
+        mode = "native";
+        int v2Start = requests.Count;
+        _ = await api.RefreshCatalogIfChangedAsync(live, CancellationToken.None);
+        Check(requests.Count == v2Start + 1 && requests[^1].Etag is null &&
+            requests[^1].Route.AbsolutePath == LauncherCatalogRoutes.RepositoryV2Path,
+            "prefer v2 and never forward a legacy ETag to the new route");
+        mode = "slow";
         using var cancel = new CancellationTokenSource(50);
         int started = requests.Count;
         try { await api.FetchCatalogAsync(cancel.Token); Check(false, "caller cancellation propagated"); }

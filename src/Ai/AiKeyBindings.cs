@@ -29,7 +29,7 @@ internal static partial class AiKeyBindings
             var record = LauncherRuntime.RepositoryCatalog?.Find(repo);
             string selected = settings.Ui.SelectedVersion;
             if (selected.Length == 0) selected = installed?.Version ?? "";
-            var version = selected.Length == 0 ? record?.Versions.FirstOrDefault() :
+            var version = selected.Length == 0 ? record?.LatestCompatible :
                 record?.Versions.FirstOrDefault(v => string.Equals(v.Name, selected, StringComparison.OrdinalIgnoreCase));
             bool sameBuild = installed != null && McpLocalPath.SafeName(installed.Version) &&
                 string.Equals(installed.Version, selected, StringComparison.OrdinalIgnoreCase) &&

@@ -64,12 +64,12 @@ internal sealed class LauncherRepositoryPickerItem : INotifyPropertyChanged
     internal Brush? NormalCardBorderBrush { get; init; }
     internal Brush? SelectedCardBorderBrush { get; init; }
 
-    internal Brush? CardBackground => _isSelected
+    internal Brush? CardBackground => RequiresLauncherUpdate ? NormalCardBrush : _isSelected
         ? SelectedCardBrush ?? NormalCardBrush
         : _isHovered
             ? HoverCardBrush ?? NormalCardBrush
             : NormalCardBrush;
-    internal Brush? CardBorderBrush => _isSelected || _isHovered
+    internal Brush? CardBorderBrush => !RequiresLauncherUpdate && (_isSelected || _isHovered)
         ? SelectedCardBorderBrush ?? NormalCardBorderBrush
         : NormalCardBorderBrush;
 
@@ -120,7 +120,14 @@ internal sealed class LauncherRepositoryPickerItem : INotifyPropertyChanged
         !IsVersionItem && InlineVersionText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     internal Visibility RetiredVisibility =>
         IsVersionItem && InlineRetiredText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-    internal bool CanUninstall => IsVersionItem && Retired && Installed;
+    internal string LauncherRequirement { get; init; } = string.Empty;
+    internal string LauncherUpdateText { get; init; } = string.Empty;
+    internal bool RequiresLauncherUpdate => LauncherRequirement.Length > 0;
+    internal Visibility LauncherUpdateVisibility => RequiresLauncherUpdate ? Visibility.Visible : Visibility.Collapsed;
+    internal double VersionOpacity => RequiresLauncherUpdate ? 0.56 : 1;
+    internal string LauncherUpdateId => $"RepositoryPickerUpdateLauncher_{Repo}_{Version}";
+    internal string LauncherUpdateName => $"{LauncherUpdateText} · {Title} · {LauncherRequirement}";
+    internal bool CanUninstall => IsVersionItem && (Retired || RequiresLauncherUpdate) && Installed;
     internal Visibility UninstallVisibility => CanUninstall ? Visibility.Visible : Visibility.Collapsed;
     internal string UninstallText { get; init; } = string.Empty;
     internal string UninstallName => $"{UninstallText} · {Title}";

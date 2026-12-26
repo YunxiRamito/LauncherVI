@@ -450,7 +450,8 @@ internal static class LauncherVersionContract
     internal static LaunchPlan? BuildLaunchPlan(RepositoryVersion version, VersionContractContext context,
         out string error, ContractLaunchExtras? extras)
     {
-        error = string.Empty;
+        error = version.LauncherRequirementLabel("zh-CN");
+        if (!version.IsLauncherCompatible) return null;
         RepositoryLaunchSpec launch = version.Launch;
 
         // 先看命令行会不会是个空壳（`run --execute`）：这种命令发出去只会换来一个 exit 2，
@@ -583,7 +584,8 @@ internal static class LauncherVersionContract
     internal static PrecompilePlan? BuildPrecompilePlan(RepositoryVersion version, VersionContractContext context,
         out string error, bool applyPresets = true)
     {
-        error = string.Empty;
+        error = version.LauncherRequirementLabel("zh-CN");
+        if (!version.IsLauncherCompatible) return null;
         RepositoryPrecompileSpec? precompile = version.ShaderCache.Precompile;
         if (precompile is null)
         {

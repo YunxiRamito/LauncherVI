@@ -1066,6 +1066,13 @@ public sealed partial class MainWindow
             token.ThrowIfCancellationRequested();
             // 每次启动前轻量对比云端契约（If-None-Match + 短超时）：有变更立刻更新，404/断网优雅沿用本地。
             await EnsureRepositoryCatalogAsync(job, token).ConfigureAwait(true);
+            if (BlockedLaunchVersion(repo, requestedVersion) is { } blocked)
+            {
+                string reason = blocked.LauncherRequirementLabel(_text.Language);
+                SetLaunchHint(reason);
+                job.Finish(LauncherJobState.Failed, null, reason);
+                return;
+            }
             LogLaunchDiagnostics(job, repo, requestedVersion);
 
             // 启动前预检游戏路径（issue #39 / #43）：只查这份契约真的用到的路径。
@@ -1244,8 +1251,9 @@ public sealed partial class MainWindow
             if (contractVersion is not null)
                 plan = LauncherLaunch.BuildContractLaunchPlan(contractVersion, settings, installed, adapter, out contractError);
 
-            // A failed native preparation must never fall back to an older larp.exe template.
-            plan ??= adapter is not null && !LauncherPortRegistry.IsNerrNative(repo, installed.Version)
+            // An explicit protocol must never fall back to an older CLI template.
+            plan ??= adapter is not null && contractVersion?.Requirement.AllowsLegacyFallback != false &&
+                !LauncherPortRegistry.IsNerrNative(repo, installed.Version)
                 ? LauncherLaunch.BuildLaunch(adapter, settings, installed, gameExe, cacheDir)
                 : null;
 
@@ -1301,7 +1309,21 @@ public sealed partial class MainWindow
 
             failureStage = "launch-save";
             string activeSlot = LauncherSaves.ActiveSlotFor(settings, repo);
-            string runtimeSavesDir = LauncherSaves.ResolveRuntimeSavesDir(plan.Env, LauncherPaths.DataDir);
+            string runtimeSavesDir;
+            if (settings.Saves.Profile > 0)
+            {
+                string home = LauncherSaves.ProfileHome(LauncherSaves.ProfilesDir, settings.Saves.Profile);
+                if (!LauncherSaves.RouteProfile(plan.Env, home, LauncherVersionContract.PortEnvPrefix(plan.Exe)))
+                {
+                    await FailAsync(_text.Get("launchFailedTitle"), _text.Get("savesProfileUnavailable"));
+                    return;
+                }
+                runtimeSavesDir = LauncherSaves.ProfileSaves(home);
+            }
+            else
+            {
+                runtimeSavesDir = LauncherSaves.ResolveRuntimeSavesDir(plan.Env, LauncherPaths.DataDir);
+            }
             token.ThrowIfCancellationRequested();
             var pendingSave = LauncherSaves.ApplyPendingSlot(settings, repo, runtimeSavesDir,
                 () => LauncherSettingsStore.Save(settings));
@@ -1326,7 +1348,7 @@ public sealed partial class MainWindow
             }
             if (pendingSave is { Ok: true })
                 job.Log($"已从选中的来源同步存档：{activeSlot} → {runtimeSavesDir}");
-            else if (LauncherSaves.TryMigrateLegacySlot(settings, repo, runtimeSavesDir, pendingSave))
+            else if (settings.Saves.Profile == 0 && LauncherSaves.TryMigrateLegacySlot(settings, repo, runtimeSavesDir, pendingSave))
                 job.Log($"已同步存档：{activeSlot} → {runtimeSavesDir}");
 
             await PrepareMemoryAsync("launch", _text.Get("launchStarting")).ConfigureAwait(true);
@@ -1890,7 +1912,8 @@ public sealed partial class MainWindow
 
         if (contract is null)
         {
-            if (adapter is null || LauncherPortRegistry.IsNerrNative(repo, installed.Version))
+            if (adapter is null || version?.Requirement.AllowsLegacyFallback == false ||
+                LauncherPortRegistry.IsNerrNative(repo, installed.Version))
             {
                 // 注意：这里不能标记「已编译」。
                 // 拿不到契约通常不是因为「这个仓库本来就没有预热」，而是仓库目录还没拉到、
@@ -3395,8 +3418,9 @@ public sealed partial class MainWindow
     // Only a supported contract or an adapter fallback can warrant a lightning icon.
     private static bool SupportsLaunchPrecompile(RepositoryVersion? contract, LauncherAdapter? adapter,
         LauncherSettings settings, string repo, string version) =>
-        contract is { ShaderCache: { Supported: true, Precompile: not null } } ||
-        (contract is not { ShaderCache.Supported: false } && !settings.IsPrecompileUnsupported(repo, version)
+        contract is { IsLauncherCompatible: true, ShaderCache: { Supported: true, Precompile: not null } } ||
+        (contract?.Requirement.AllowsLegacyFallback != false &&
+            contract is not { ShaderCache.Supported: false } && !settings.IsPrecompileUnsupported(repo, version)
             && adapter is not null && LauncherPrecompile.Support(adapter).Supported);
 
     private bool LaunchButtonNeedsGameDirectory()
@@ -3431,8 +3455,11 @@ public sealed partial class MainWindow
         return needsGame != false;
     }
 
-    private void SetLaunchSymbol(string? glyph) =>
+    private void SetLaunchSymbol(string? glyph)
+    {
         LaunchGlyph.Glyph = glyph ?? "\u25B6";
+        FitLaunchCaption(LaunchButton.ActualWidth, LaunchLabel.ActualWidth);
+    }
 
     private void LaunchButton_SizeChanged(object sender, SizeChangedEventArgs args)
     {
@@ -3453,19 +3480,40 @@ public sealed partial class MainWindow
         double room = Math.Max(0, width - 2 * 9 -
             LaunchButton.BorderThickness.Left - LaunchButton.BorderThickness.Right - 2);
         double mark = LaunchGlyph.Width + LaunchGlyph.Margin.Right;
-        bool withMark = width >= 186 && textWidth * 16 / LaunchLabel.FontSize <= room - mark;
+        bool withMark = LaunchGlyph.Glyph.Length > 0 && width >= 186 && textWidth * 16 / LaunchLabel.FontSize <= room - mark;
         LaunchGlyph.Visibility = withMark ? Visibility.Visible : Visibility.Collapsed;
         LaunchCaption.MaxWidth = withMark ? room - mark : room;
     }
 
+    private RepositoryVersion? BlockedLaunchVersion(string? repo, string requested)
+    {
+        if (string.IsNullOrEmpty(repo) || repo == CustomRepositoryId) return null;
+        var record = ActiveRepositoryCatalog?.Find(repo);
+        if (record is null) return null;
+        string? target = string.IsNullOrEmpty(requested) ? LauncherRuntime.InstalledFor(repo)?.Version : requested;
+        if (!string.IsNullOrEmpty(target))
+            return record.Versions.FirstOrDefault(v => !v.IsLauncherCompatible &&
+                string.Equals(v.Name, target, StringComparison.OrdinalIgnoreCase));
+        return record.LatestCompatible is null ? record.Versions.FirstOrDefault(v => !v.IsLauncherCompatible) : null;
+    }
+
     private void UpdateLaunchAvailability()
     {
-        if (LaunchLabel is null)
+        if (LaunchLabel is null || RepositoryPickerPanel is null)
             return;
         // 启动流程进行中时按钮文案由加载态接管（「启动游戏中」），
         // 这里再刷一次会把「编译着色器」之类的中间态写回去，看起来像流程断了。
         if (_launchInFlight)
             return;
+
+        if (BlockedLaunchVersion(SelectedRepository, RepositoryPickerPanel.SelectedVersion) is { } blocked)
+        {
+            LaunchButton.IsEnabled = false;
+            LaunchLabel.Text = _text.Get("repositoryNeedsLauncherUpdate");
+            SetLaunchSymbol(string.Empty);
+            AutomationProperties.SetName(LaunchButton, blocked.LauncherRequirementLabel(_text.Language));
+            return;
+        }
 
         // 仅在当前动作需要游戏目录时把按钮切为「选择游戏目录」；无需游戏路径的端口或已配置独立仓库目录时的部署动作不被全局劫持。
         if (LaunchButtonNeedsGameDirectory())

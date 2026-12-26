@@ -55,10 +55,10 @@ public sealed partial class RepositoryManagePane
         if (_busy || _uninstallDialogOpen)
             return;
 
-        // 只接受仍在目录中标为下架的精确版本。空版本或找不到目标时绝不能降级成整仓卸载。
+        // 只接受仍为下架或不兼容的精确版本。空版本或找不到目标时绝不能降级成整仓卸载。
         _catalog = LauncherRuntime.RepositoryCatalog;
         if (string.IsNullOrWhiteSpace(repoId) || string.IsNullOrWhiteSpace(versionId) ||
-            _catalog?.Find(repoId)?.Versions.Any(v => v.Retired && Same(v.Name, versionId)) != true ||
+            _catalog?.Find(repoId)?.Versions.Any(v => (v.Retired || !v.IsLauncherCompatible) && Same(v.Name, versionId)) != true ||
             !LauncherInstalledBuilds.IsVersionInstalled(repoId, versionId))
         {
             report(_loc("repositoryRemoveFailed"));
@@ -475,6 +475,13 @@ public sealed partial class RepositoryManagePane
     /// <summary>把某个已装版本设为当前版本（不动文件，只改登记与首页选择）。</summary>
     private void SwitchToVersion(LocalRepository repository, LocalVersion version)
     {
+        var record = (LauncherRuntime.RepositoryCatalog ?? _catalog)?.Find(repository.Repo);
+        if (RepositoryLaunchCheck.FindVersion(record, version.Version) is { IsLauncherCompatible: false } contract)
+        {
+            Notice(contract.LauncherRequirementLabel(_launcherText?.Language ?? "zh-CN"));
+            Reload();
+            return;
+        }
         using var operation = LauncherRuntime.PortOperation.TryEnter();
         if (operation is null || PortInUse?.Invoke() == true)
         {

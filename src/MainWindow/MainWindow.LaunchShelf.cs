@@ -167,7 +167,9 @@ public sealed partial class MainWindow
             var target = new BuildTarget(_homeRepository, build.Name);
             bool chosen = SameId(selected, build.Name);
             var view = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            if (chosen)
+            if (!build.IsLauncherCompatible)
+                view.Children.Add(new FontIcon { Glyph = "\uE896", FontSize = 13 });
+            else if (chosen)
                 view.Children.Add(new FontIcon { Glyph = "\uE73E", FontSize = 13 });
             view.Children.Add(new TextBlock
             {
@@ -183,7 +185,13 @@ public sealed partial class MainWindow
             };
             AutomationProperties.SetName(button, $"{target.Repo} · {build.DisplayName}");
             AutomationProperties.SetAutomationId(button, "ShelfVersion_" + target.Name);
-            if (chosen) AutomationProperties.SetItemStatus(button, _text.Get("shellActive"));
+            if (!build.IsLauncherCompatible)
+            {
+                string reason = build.LauncherRequirementLabel(_text.Language);
+                AutomationProperties.SetItemStatus(button, reason);
+                ToolTipService.SetToolTip(button, reason);
+            }
+            else if (chosen) AutomationProperties.SetItemStatus(button, _text.Get("shellActive"));
             button.Click += BuildChoice_Click;
             BindFramePreview(button);
             BuildChoices.Children.Add(button);

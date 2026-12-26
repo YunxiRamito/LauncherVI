@@ -26,7 +26,7 @@ internal static class LauncherRepositoryContractCache
 
     private static readonly object Gate = new();
 
-    internal static string StoreFile => Path.Combine(LauncherPaths.DataDir, "repo-contract-cache.json");
+    internal static string StoreFile => Path.Combine(LauncherPaths.DataDir, "repo-contract-v2-cache.json");
 
     /// <summary>一个已装版本的快照：仓库级字段 + 只含该版本的 <c>versions</c> 数组。</summary>
     internal sealed record Entry(string Repo, string Version, string SavedAt, JsonObject Item);
@@ -48,7 +48,7 @@ internal static class LauncherRepositoryContractCache
     /// </summary>
     internal static InstalledBuild RecordInstalled(RepositoryVersion version, InstalledBuild build)
     {
-        if (version.Retired || version.ContractSource is not { } source
+        if (version.Retired || !version.IsLauncherCompatible || version.ContractSource is not { } source
             || string.IsNullOrWhiteSpace(build.Version) || !Same(build.Version, version.Name)
             || !Same(TextOf(source.Repository["repo"]), build.Repo)
             || !version.Builds.Any(item => MatchesBuild(build, item)))
@@ -276,7 +276,10 @@ internal static class LauncherRepositoryContractCache
     {
         try
         {
-            JsonNode? root = JsonNode.Parse(File.ReadAllText(StoreFile));
+            // Import existing installations on first use. Older launchers ignore
+            // requirements, so never write new contracts to their snapshot file.
+            string path = File.Exists(StoreFile) ? StoreFile : Path.Combine(LauncherPaths.DataDir, "repo-contract-cache.json");
+            JsonNode? root = JsonNode.Parse(File.ReadAllText(path));
             var list = new List<Entry>();
             if (root is JsonObject obj && obj["entries"] is JsonArray entries)
             {

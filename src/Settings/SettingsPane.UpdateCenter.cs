@@ -326,8 +326,9 @@ public sealed partial class SettingsPane
             var item = mod.Item;
             string scope = string.Join(" · ", new[] { mod.Build.Repo, mod.Build.Version, mod.Build.BuildId }
                 .Where(s => !string.IsNullOrWhiteSpace(s)));
-            ModSection.Children.Add(BuildContentUpdateRow(item.LocalizedTitle(language), mod.Installed.Version,
-                item.Version, item.SizeBytes, scope, $"ModUpdate_{item.Id}_{mod.Build.Repo}_{mod.Build.BuildId}",
+            bool fixLayout = LauncherWorkshopStore.IsPandaMartLayoutFix(mod.Installed, item);
+            ModSection.Children.Add(BuildContentUpdateRow(item.LocalizedTitle(language), fixLayout ? "mods/plugins/" : mod.Installed.Version,
+                fixLayout ? "VISE plugins/" : item.Version, item.SizeBytes, scope, $"ModUpdate_{item.Id}_{mod.Build.Repo}_{mod.Build.BuildId}",
                 !_applyingContent, () => ApplyWorkshopContentAsync(null, mod), CompanionNote(item)));
         }
     }

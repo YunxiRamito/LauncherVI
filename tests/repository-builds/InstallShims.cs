@@ -4,6 +4,8 @@ namespace LauncherVI.Engine;
 internal sealed class LauncherSettings
 {
     internal LauncherSettings Stats => this;
+    internal LauncherSettings Ui => this;
+    internal string Language => "zh-CN";
     internal string? LastLaunchedDirectory(string repo) => null;
     internal IReadOnlyDictionary<string, string> LaunchProfileFor(string repo) => new Dictionary<string, string>();
     internal string EffectivePortsDir => Path.Combine(LauncherPaths.DataDir, "ports");

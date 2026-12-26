@@ -134,7 +134,7 @@ internal static partial class LauncherPresets
         var installed = settings.FindInstalled(repo);
         var record = (LauncherRuntime.RepositoryCatalog ?? LauncherRepositoryContractCache.LoadOffline())?.Find(repo);
         string build = settings.Ui.SelectedVersion.Length > 0 ? settings.Ui.SelectedVersion
-            : installed?.Version ?? record?.Versions.FirstOrDefault()?.Name ?? "";
+            : installed?.Version ?? record?.LatestCompatible?.Name ?? "";
         if (string.IsNullOrWhiteSpace(build)) return null;
         var version = record?.Versions.FirstOrDefault(v => Same(v.Name, build)) ?? new RepositoryVersion { Name = build };
         string? dir = installed?.PortDir;

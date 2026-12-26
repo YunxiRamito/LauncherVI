@@ -112,6 +112,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     internal event EventHandler? Dismissed;
     internal event EventHandler? CustomRepositoryRequested;
     internal event Action<string, string>? RetiredVersionUninstallRequested;
+    internal event EventHandler? LauncherUpdateRequested;
 
     internal void ClearSelection()
     {
@@ -121,6 +122,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     /// <summary>目录刷新之后发现记住的版本已经不存在，选择被清掉了 —— 外壳要跟着重算按钮。</summary>
     internal event EventHandler? SelectionAdjusted;
+    internal event EventHandler? LaunchRequirementsChanged;
     internal event Action<string, string>? RepositoryIconReady;
     internal event Action? CatalogChanged;
     internal event Action? BeforeShow;
@@ -149,8 +151,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             .ThenByDescending(version => IsDeployed(repo, version.Name));
     }
 
-    private bool CanSelect(string repo, RepositoryVersion version) => IsDeployed(repo, version.Name)
-        || (!_cachedListing && !version.Retired && version.Builds.Any(build => build.Asset.IsUsable));
+    private bool CanSelect(string repo, RepositoryVersion version) => version.IsLauncherCompatible &&
+        (IsDeployed(repo, version.Name) ||
+            (!_cachedListing && !version.Retired && version.Builds.Any(build => build.Asset.IsUsable)));
 
     internal bool SelectFromShelf(string repo, string? name)
     {
@@ -571,7 +574,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         int index = _items.FindIndex(item => Same(item.Version, pending.Version));
         if (index < 0)
             return;
-        List.SelectedItem = _items[index];
+        if (!_items[index].RequiresLauncherUpdate)
+            List.SelectedItem = _items[index];
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
             if (index < _items.Count)
@@ -659,6 +663,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             _repositories.AddRange(catalog.Repositories);
             _previews = catalog.Previews;
             ReconcileUnreadRepositories();
+            LaunchRequirementsChanged?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
                                           or OperationCanceledException or UnauthorizedAccessException)
@@ -677,7 +682,10 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                     _repositories.AddRange(offline.Repositories);
                     _previews = offline.Previews;
                     if (_installedOnly)
+                    {
                         LauncherRuntime.RepositoryCatalog = offline;
+                        LaunchRequirementsChanged?.Invoke(this, EventArgs.Empty);
+                    }
                 }
             }
         }
@@ -1011,6 +1019,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             if (!string.Equals(a.Key, b.Key, StringComparison.Ordinal) ||
                 a.IsVersionItem != b.IsVersionItem ||
                 a.PreviewOnly != b.PreviewOnly ||
+                a.LauncherRequirement != b.LauncherRequirement ||
+                a.LauncherUpdateText != b.LauncherUpdateText ||
                 a.Retired != b.Retired ||
                 !string.Equals(a.Title, b.Title, StringComparison.Ordinal) ||
                 !string.Equals(a.Summary, b.Summary, StringComparison.Ordinal) ||
@@ -1064,9 +1074,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         {
             LauncherRepositoryPickerItem? match = null;
             if (Same(_versionRepo, SelectedRepo) && SelectedVersion.Length > 0)
-                match = _items.FirstOrDefault(item => !item.PreviewOnly && Same(item.Version, SelectedVersion));
-            match ??= _items.FirstOrDefault(item => !item.PreviewOnly && item.Installed);
-            match ??= _items.FirstOrDefault(item => !item.PreviewOnly);
+                match = _items.FirstOrDefault(item => !item.RequiresLauncherUpdate && Same(item.Version, SelectedVersion));
+            match ??= _items.FirstOrDefault(item => !item.RequiresLauncherUpdate && item.Installed);
+            match ??= _items.FirstOrDefault(item => !item.RequiresLauncherUpdate);
             List.SelectedItem = match;
             if (match is not null)
             {
@@ -1088,7 +1098,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     {
         if (key is null || _items.Count == 0)
             return false;
-        int index = _items.FindIndex(item => !item.PreviewOnly && Same(item.Key, key));
+        int index = _items.FindIndex(item => !item.PreviewOnly && !item.RequiresLauncherUpdate && Same(item.Key, key));
         if (index < 0)
             return false;
         List.SelectedItem = _items[index];
@@ -1181,7 +1191,10 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         bool installed = installedVersion is not null;
         bool retired = installedVersion?.Retired == true;
         bool deployable = !_cachedListing && HasDeployableBuild(repository);
-        string status = previewOnly ? _text.Get("repositoryRowPreview") : installed
+        bool updateRequired = !previewOnly && repository.Versions.Count > 0 &&
+            repository.Versions.All(version => !version.IsLauncherCompatible);
+        string status = updateRequired ? _text.Get("repositoryNeedsLauncherUpdate")
+            : previewOnly ? _text.Get("repositoryRowPreview") : installed
             ? string.Format(CultureInfo.CurrentCulture,
                 _text.Get(retired ? "repositoryRowRetired" : "repositoryRowInstalled"),
                 installedVersion!.DisplayName)
@@ -1196,7 +1209,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 : installedVersion!.DisplayName;
 
         var (glyph, iconBrush, iconOpacity) = ResolveStatusIcon(installed, retired, deployable);
-        Brush versionBrush = previewOnly ? _mutedBrush : retired ? _retiredBrush : _installedBrush;
+        Brush versionBrush = previewOnly || updateRequired ? _mutedBrush : retired ? _retiredBrush : _installedBrush;
         string iconPath = LauncherIcons.Resolve(repository.Repo, repository.Icon);
         bool isNew = !previewOnly && _unreadRepos.Contains(repository.Repo);
         var item = new LauncherRepositoryPickerItem
@@ -1211,7 +1224,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             CollapseText = _text.Get("repositoryPickerCollapseDesc"),
             Summary = repository.Description(_text.Language),
             InstalledVersionLabel = installedVersionLabel,
-            InlineVersionText = previewOnly ? status : installedVersionLabel,
+            InlineVersionText = previewOnly || updateRequired ? status : installedVersionLabel,
             VersionTagBrush = versionBrush,
             RetiredBrush = _retiredBrush,
             NormalCardBrush = _cardBrush,
@@ -1248,15 +1261,18 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private LauncherRepositoryPickerItem CreateVersionItem(RepositoryVersion version, bool installed)
     {
-        bool deployable = !_cachedListing && !version.Retired && version.Builds.Any(build => build.Asset.IsUsable);
-        string status = installed
+        bool deployable = version.IsLauncherCompatible && !_cachedListing && !version.Retired && version.Builds.Any(build => build.Asset.IsUsable);
+        string requirement = version.IsLauncherCompatible ? string.Empty : version.LauncherRequirementLabel(_text.Language);
+        string status = requirement.Length > 0 ? requirement : installed
             ? string.Format(CultureInfo.CurrentCulture,
                 _text.Get(version.Retired ? "repositoryRowRetired" : "repositoryRowInstalled"), version.DisplayName)
             : deployable
                 ? _text.Get("repositoryRowAvailableNoStars")
                 : _text.Get("repositoryRowUnavailable");
 
-        var (glyph, iconBrush, iconOpacity) = ResolveStatusIcon(installed, version.Retired, deployable);
+        var (glyph, iconBrush, iconOpacity) = version.IsLauncherCompatible
+            ? ResolveStatusIcon(installed, version.Retired, deployable)
+            : ("\uE72E", _mutedBrush, 0.85);
         IReadOnlyList<string> notes = version.NotesFor(_text.Language);
         string notesText = notes.Count == 0
             ? string.Empty
@@ -1267,6 +1283,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         {
             Key = $"{_versionRepo}|{version.Name}",
             IsVersionItem = true,
+            LauncherRequirement = requirement,
+            LauncherUpdateText = _text.Get("repositoryOpenLauncherUpdates"),
             Retired = version.Retired,
             Repo = _versionRepo,
             Version = version.Name,
@@ -1400,6 +1418,17 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             storyboard.Begin();
             ScheduleSheetHeightSync(animate: true, pendingDelta: collapsedHeight - startHeight);
         }
+    }
+
+    private void LauncherUpdate_Click(object sender, RoutedEventArgs args)
+    {
+        if (_closing || _level != Level.Versions ||
+            sender is not Button { DataContext: LauncherRepositoryPickerItem { RequiresLauncherUpdate: true } item } ||
+            !_items.Contains(item))
+            return;
+        SoundRequested?.Invoke(this, "selected");
+        Dismiss(immediate: true);
+        LauncherUpdateRequested?.Invoke(this, EventArgs.Empty);
     }
 
     private void UninstallVersion_Click(object sender, RoutedEventArgs args)
@@ -1785,7 +1814,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         }).OfType<string>();
 
     private static bool HasDeployableBuild(RepositoryRecord repository) =>
-        repository.Versions.Any(version => !version.Retired && version.Builds.Any(build => build.Asset.IsUsable));
+        repository.Versions.Any(version => version.IsLauncherCompatible && !version.Retired && version.Builds.Any(build => build.Asset.IsUsable));
 
     /// <summary>排序键：版本名 <c>20261203_1</c> 拆成 (日期, 序号)，拆不出来就退回构建时间。</summary>
     private static (DateTime Date, int Ordinal) VersionOrder(RepositoryVersion version) =>
@@ -2246,6 +2275,14 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private void List_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
+        // A disabled ListViewItem would also disable its update and uninstall buttons.
+        // Keep those controls reachable, but never move the selection marker to a blocked build.
+        if (!_rebuilding && List.SelectedItem is LauncherRepositoryPickerItem { RequiresLauncherUpdate: true })
+        {
+            List.SelectedItem = args.RemovedItems.OfType<LauncherRepositoryPickerItem>()
+                .FirstOrDefault(previous => !previous.RequiresLauncherUpdate && _items.Contains(previous));
+            return;
+        }
         SyncSelectedItemState();
         if (_selectionWarningShown && _refreshFailure is null)
             UpdateFooter();
@@ -2279,6 +2316,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             return;
         }
 
+        if (item.RequiresLauncherUpdate)
+        {
+            ShowSelectionWarning(item.LauncherRequirement);
+            return;
+        }
         if (_cachedListing && !item.Installed)
         {
             UpdateFooter();
@@ -2324,7 +2366,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     {
         if (List.SelectedItem is LauncherRepositoryPickerItem selected)
             return selected;
-        return _items.FirstOrDefault(item => !item.PreviewOnly);
+        return _items.FirstOrDefault(item => !item.PreviewOnly && !item.RequiresLauncherUpdate);
     }
 
     private void FocusList()
@@ -2332,7 +2374,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (_items.Count == 0)
             return;
         if (List.SelectedItem is not LauncherRepositoryPickerItem)
-            List.SelectedItem = _items.FirstOrDefault(item => !item.PreviewOnly);
+            List.SelectedItem = _items.FirstOrDefault(item => !item.PreviewOnly && !item.RequiresLauncherUpdate);
         DeferFocus(List, FocusState.Programmatic);
     }
 

@@ -70,6 +70,11 @@ internal sealed class RepositoryVersion
 
     internal string DisplayName => Label.Length > 0 ? Label : Name;
 
+    internal RepositoryLaunchRequirement Requirement { get; init; } = RepositoryLaunchRequirement.Legacy;
+    internal string MinLauncherVersion => Requirement.Minimum;
+    internal bool IsLauncherCompatible => Requirement.Allowed;
+    internal string LauncherRequirementLabel(string language) => Requirement.Label(language);
+
     /// <summary>
     /// 线上目录已经没有这个版本（被保留策略裁掉 / 仓库下架 / 目录不可用），契约来自本机快照
     /// （见 <see cref="LauncherRepositoryContractCache"/>）。只能用来启动已装的构建：不提供下载，也不参与更新判定。
@@ -337,6 +342,9 @@ internal sealed class RepositoryRecord
     internal IReadOnlyDictionary<string, string> Titles { get; init; } = new Dictionary<string, string>();
     internal IReadOnlyDictionary<string, string> Descriptions { get; init; } = new Dictionary<string, string>();
     internal IReadOnlyList<RepositoryVersion> Versions { get; init; } = [];
+    internal RepositoryVersion? LatestCompatible => Versions
+        .Where(version => version.IsLauncherCompatible && !version.Retired)
+        .OrderBy(version => version, LauncherVersionOrder.NewestFirst).FirstOrDefault();
 
     /// <summary>仓库级可选专项启动配置档声明（原始 JSON，版本级优先）。</summary>
     internal string? LaunchProfileJson { get; init; }
@@ -460,6 +468,7 @@ internal sealed class RepositoryCatalog
                     versions.Add(new RepositoryVersion
                     {
                         ContractSource = (item, versionObject),
+                        Requirement = RepositoryLaunchRequirement.Read(repo, versionObject),
                         Name = Text(versionObject["name"]),
                         Label = Text(versionObject["label"]),
                         BuiltAt = Text(versionObject["builtAt"]),
@@ -1377,7 +1386,7 @@ internal sealed class RepositoryDownloader
 
     // Only the picker may read this file. A cached listing must never authorize a deployment,
     // replace the installed contracts or be treated as a successful online update.
-    internal static string ListingFile => Path.Combine(LauncherPaths.DataDir, "repo-listing-cache.txt");
+    internal static string ListingFile => Path.Combine(LauncherPaths.DataDir, "repo-listing-v2-cache.txt");
 
     private static void SaveListing(string body, string hash)
     {
@@ -1440,11 +1449,19 @@ internal sealed class RepositoryDownloader
                 // A complete compressed listing can take over ten seconds on the edge.
                 // Reserve a second full attempt, and roll unused time forward after a reset.
                 double slice = Math.Min(remaining, timeout.TotalMilliseconds / 2);
+                if (route.AbsolutePath == LauncherCatalogRoutes.RepositoryV2Path)
+                    slice = Math.Min(slice, remaining * 0.6);
                 attempt.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(1, slice)));
             }
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, route);
+                if (_catalogUrl == CatalogUrl)
+                {
+                    string version = RepositoryLaunchRequirement.Current.ToString(4);
+                    request.Headers.UserAgent.ParseAdd($"LauncherVI/{version}");
+                    request.Headers.Add("X-Launcher-Version", version);
+                }
                 bool conditional = current?.EtagSource == route && !string.IsNullOrWhiteSpace(current.Etag);
                 if (conditional)
                     request.Headers.TryAddWithoutValidation("If-None-Match", current!.Etag);

@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <AssemblyName>RepositoryBuildChecks</AssemblyName>
+    <AssemblyVersion>1.1.0.1</AssemblyVersion>
     <RootNamespace>LauncherVI.RepositoryBuildChecks</RootNamespace>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -40,9 +41,6 @@
     <Compile Include="../../src/Engine/LauncherGameAssets.cs" Link="LauncherGameAssets.cs" />
     <!-- 端口日志摘录：把「哪个文件坏了、崩在哪」翻成退出对话框上的一行。 -->
     <Compile Include="../../src/Engine/LauncherPortLog.cs" Link="LauncherPortLog.cs" />
-    <!-- 版本列表排序：补发的 AMD / Arc 版本序号比语义版本靠后，排序要以自定义版本号为准。 -->
-    <Compile Include="../../src/Engine/LauncherVersionNames.cs" Link="LauncherVersionNames.cs" />
-    <Compile Include="../../src/Engine/LauncherVersionOrder.cs" Link="LauncherVersionOrder.cs" />
     <!-- 标题自带的崩溃转储：退出后从端口临时目录抄进 logs\crashes。 -->
     <Compile Include="../../src/Engine/LauncherTitleDumps.cs" Link="LauncherTitleDumps.cs" />
     <!-- NVIDIA 驱动着色器堆配置：双协议（nvprofile / nv-profile）探测与 0x887A0005 判定。 -->

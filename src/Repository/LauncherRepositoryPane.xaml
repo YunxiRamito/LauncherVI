@@ -553,6 +553,29 @@
                     </Grid>
                 </Border>
 
+                <Grid x:Name="SaveProfileGrid" ColumnSpacing="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ComboBox x:Name="SaveProfiles" HorizontalAlignment="Stretch"
+                              SelectionChanged="SaveProfileChanged" AutomationProperties.AutomationId="SaveProfiles" />
+                    <StackPanel x:Name="SaveProfileActions" Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="NewSaveButton" Style="{StaticResource SavesSecondaryButtonStyle}"
+                                Click="EditProfileClicked" AutomationProperties.AutomationId="NewSaveButton">
+                            <TextBlock x:Name="NewSaveText" />
+                        </Button>
+                        <Button x:Name="RenameProfileButton" Style="{StaticResource SavesSecondaryButtonStyle}"
+                                Click="EditProfileClicked" AutomationProperties.AutomationId="RenameProfileButton" />
+                        <Button x:Name="DeleteProfileButton" Style="{StaticResource SavesDangerButtonStyle}"
+                                Click="DeleteProfileClicked" AutomationProperties.AutomationId="DeleteProfileButton" />
+                    </StackPanel>
+                </Grid>
+
                 <!-- 3. One folder picker, beside either guidance or the current path. -->
                 <Grid x:Name="SavesDirStrip" ColumnSpacing="14" Padding="2,4,4,16"
                       BorderBrush="{StaticResource RepositoryLineBrush}" BorderThickness="0,0,0,1">
