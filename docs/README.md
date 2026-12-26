@@ -1,6 +1,15 @@
 # Launcher VI 文档
 
-[安装与构建](../README.md) · [版本记录](../CHANGELOG.md) · [历史归档](archive/README.md)
+[开发总规范](development/README.md) · [贡献指南](../CONTRIBUTING.md) · [安装与构建](../README.md#快速开始) · [版本记录](../CHANGELOG.md) · [历史归档](archive/README.md)
+
+## 启动器本体开发
+
+| 我准备做什么 | 从哪里开始 |
+| --- | --- |
+| 第一次修改客户端，判断新功能放在哪里 | [开发总规范](development/README.md) |
+| 写 C#、处理设置保存、安装并发或游戏进程 | [架构与代码](development/architecture.md) |
+| 设计页面、设置项、弹窗和键盘交互 | [WinUI 设计](development/design.md) |
+| 选择测试、验证失败恢复、提交 PR | [验证方法](development/verification.md) · [贡献指南](../CONTRIBUTING.md) |
 
 ## 使用与排障
 
