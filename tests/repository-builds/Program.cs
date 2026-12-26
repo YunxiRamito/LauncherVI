@@ -2724,27 +2724,43 @@ try
     Check(LauncherLarpLaunch.DiagnoseRdna4Crash(
               "skuza-oss/vodka", @"D:\repo\vodka.exe", unchecked((int)0x80000003),
               LauncherLarpLaunch.Failure.None, "crashes.log: 0x80000003 at larp-image.dll+0x19f4f58",
-              new Dictionary<string, string>(), [rdna4Gpu])
+              new Dictionary<string, string>(), startupExit: true, adapters: [rdna4Gpu])
           == LauncherLarpLaunch.Rdna4CrashKind.UpscalerInitBreakpoint,
         "VODKA 0x80000003 on RDNA 4 without LARP_UPSCALER=off is diagnosed as UpscalerInitBreakpoint");
     Check(LauncherLarpLaunch.DiagnoseRdna4Crash(
               "skuza-oss/vodka", @"D:\repo\vodka.exe", unchecked((int)0x80000003),
               LauncherLarpLaunch.Failure.None, "crashes.log: 0x80000003",
-              new Dictionary<string, string> { ["LARP_UPSCALER"] = "off" }, [rdna4Gpu])
+              new Dictionary<string, string> { ["LARP_UPSCALER"] = "off" }, startupExit: true, adapters: [rdna4Gpu])
           == LauncherLarpLaunch.Rdna4CrashKind.None,
         "VODKA 0x80000003 with LARP_UPSCALER=off already set does not suggest the same workaround again");
     Check(LauncherLarpLaunch.DiagnoseRdna4Crash(
               "Androtim/MiniXS", @"D:\repo\minixs.exe", unchecked((int)0x887A0005),
               rdna4Out.Failures, "DXGI_ERROR_DEVICE_REMOVED 0x887A0005 (0x887A0020)",
-              new Dictionary<string, string>(), [rdna4Gpu])
+              new Dictionary<string, string>(), startupExit: false, adapters: [rdna4Gpu])
           == LauncherLarpLaunch.Rdna4CrashKind.MiniXsDriverInternalError,
         "MiniXS 0x887A0005/0x887A0020 on RDNA 4 is diagnosed as MiniXsDriverInternalError");
     Check(LauncherLarpLaunch.DiagnoseRdna4Crash(
               "skuza-oss/vodka", @"D:\repo\vodka.exe", unchecked((int)0x80000003),
               LauncherLarpLaunch.Failure.None, "0x80000003",
-              new Dictionary<string, string>(), [recoveryNvidia])
+              new Dictionary<string, string>(), startupExit: true, adapters: [recoveryNvidia])
           == LauncherLarpLaunch.Rdna4CrashKind.None,
         "non-RDNA 4 GPUs never trigger RDNA 4 crash advisories");
+    Check(LauncherLarpLaunch.DiagnoseRdna4Crash("skuza-oss/vodka", "vodka.exe",
+              unchecked((int)0x80000003), LauncherLarpLaunch.Failure.None,
+              "crashes.log: 0x80000003 at larp-image.dll+0x22106e0", null, startupExit: false, adapters: [rdna4Gpu])
+          == LauncherLarpLaunch.Rdna4CrashKind.None,
+        "A gameplay breakpoint must not suggest an upscaler initialization workaround");
+    foreach (var failure in new[] { LauncherLarpLaunch.Failure.OutOfMemory, LauncherLarpLaunch.Failure.CommitExhausted,
+                 LauncherLarpLaunch.Failure.DriverCapability, LauncherLarpLaunch.Failure.DeviceLost })
+        Check(LauncherLarpLaunch.DiagnoseRdna4Crash("skuza-oss/vodka", "vodka.exe",
+                  unchecked((int)0x80000003), failure, null, null, startupExit: true, adapters: [rdna4Gpu])
+              == LauncherLarpLaunch.Rdna4CrashKind.None,
+            $"Keep the specific {failure} diagnosis on early exit");
+    Check(LauncherLarpLaunch.DiagnoseRdna4Crash("skuza-oss/vodka", "vodka.exe",
+              unchecked((int)0x80000003), LauncherLarpLaunch.Failure.None, null, null, startupExit: true,
+              adapters: [rdna4Gpu, recoveryNvidia with { DedicatedMemoryMiB = 8192 }])
+          == LauncherLarpLaunch.Rdna4CrashKind.None,
+        "Two possible discrete GPUs do not identify the active GPU as RDNA 4");
 
     var rdna4Profiles = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
     var rdna4FallbackRepos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
