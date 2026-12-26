@@ -472,8 +472,8 @@ Check(!AiOfficialOriginPolicy.IsAllowed(new Uri("ftp://localhost")), "Official o
         partialWindow.FormatSummary(QuotaFallback) == "5 小时额度 还剩 39%\n7 天额度 —\n全站今日额度 —",
         "One available allowance does not invent the missing window or ring value");
     var noCap = new AiQuotaStatus { Unlimited = true };
-    Check(noCap.LimitingPercent == 100 && noCap.FormatSummary(QuotaFallback) == "5 小时额度 不限额\n7 天额度 不限额\n全站今日额度 —",
-        "Both exempt windows remain unlimited");
+    Check(noCap.LimitingPercent == 100 && noCap.FormatSummary(QuotaFallback) == "个人额度 不限额\n全站今日额度 —",
+        "Unlimited personal quota is shown once and does not imply an unlimited site allowance");
     Check(AiQuotaStatus.FormatPercent(0) == "0%" && AiQuotaStatus.FormatPercent(100) == "100%" &&
         AiQuotaStatus.FormatPercent(.0001) == $"{.01:0.##}%" && AiQuotaStatus.FormatPercent(.45) == $"{.45:0.##}%" &&
         AiQuotaStatus.FormatPercent(99.9999) == $"{99.99:0.##}%" && AiQuotaStatus.FormatPercent(39) == "39%",
