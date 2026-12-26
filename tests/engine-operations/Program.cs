@@ -590,10 +590,18 @@ try
         "later launches do not copy the imported snapshot over progress written by the game");
 
     string portableRoot = Path.Combine(AppContext.BaseDirectory, "save");
-    Check(LauncherSaves.ResolveSavesDir(settings) == Path.Combine(portableRoot, "data", "7952987A", "saves")
-          && LauncherSaves.BackupDirOf(null) == Path.Combine(portableRoot, "backups")
+    Check(LauncherSaves.BackupDirOf(null) == Path.Combine(LauncherPaths.DataDir, "save-backups")
           && LauncherSaves.ProfilesDir == Path.Combine(portableRoot, "profiles"),
-          "default saves, profiles and backups follow the executable");
+          "default backups remain in the data directory and new profiles follow the executable");
+    var portable = new LauncherSettings();
+    portable.Saves.Profile = 1;
+    portable.Saves.Dir = sourceSaves;
+    Check(LauncherSaves.ResolveSavesDir(portable) == Path.Combine(portableRoot, "profiles", "1", "data", "7952987A", "saves")
+          && LauncherSaves.ResolveSavesDirFor(portable, repo) == LauncherSaves.ResolveSavesDir(portable)
+          && LauncherSaves.BackupDirOf(portable) == Path.Combine(portableRoot, "backups", "profile-1"),
+          "new profiles use their own saves and backups even with a legacy save override");
+    portable.Saves.Profile = 0;
+    Check(LauncherSaves.ResolveSavesDir(portable) == sourceSaves, "returning to original profile restores legacy override");
     string profileHome = LauncherSaves.ProfileHome(root, 1);
     string profileDir = LauncherSaves.ProfileSaves(profileHome);
     var directEnv = new Dictionary<string, string> { ["LARP_DATA_DIR"] = root };
@@ -720,17 +728,18 @@ try
 
     var selection = new LauncherSettings();
     string managedDirect = Directory.CreateDirectory(Path.Combine(LauncherPaths.DataDir, "7952987A", "saves")).FullName;
-    string managedNested = Path.Combine(portableRoot, "data", "7952987A", "saves");
+    string managedNested = Path.Combine(LauncherPaths.DataDir, "data", "7952987A", "saves");
     foreach (string portName in new[] { "TrustNo1/Darner", "naixue2233/yukibare", "ByBogdy/victory-bogdy",
                                         "RedLightDOWN/VIvidia", "DKSus17/Suspect" })
     {
         selection.Ui.SelectedRepo = portName;
         Check(LauncherSaves.ResolveSavesDirFor(selection, portName) == managedNested
-            && LauncherSaves.ResolveSavesDir(selection) == managedNested && managedNested != managedDirect,
+            && LauncherSaves.ResolveSavesDir(selection) == managedNested && !Directory.Exists(managedNested),
             $"{portName} targets its missing data subdirectory even when direct saves exist");
     }
+    Directory.CreateDirectory(managedNested);
     selection.Ui.SelectedRepo = larpRepo;
-    Check(LauncherSaves.ResolveSavesDir(selection) == managedNested, "direct and nested ports share portable saves");
+    Check(LauncherSaves.ResolveSavesDir(selection) == managedDirect, "backup follows selected direct port with both layouts");
     selection.Saves.Dir = sourceSaves;
     Check(LauncherSaves.ResolveSavesDir(selection) == sourceSaves
         && LauncherSaves.ResolveSavesDirFor(selection, larpRepo) == sourceSaves, "explicit save directory wins");

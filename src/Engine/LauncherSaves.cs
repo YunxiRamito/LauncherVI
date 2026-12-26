@@ -544,13 +544,37 @@ internal static partial class LauncherSaves
 
     internal static string ResolveSavesDir(LauncherSettings? settings)
     {
-        int id = settings?.Saves.Profile ?? 0;
-        if (id == 0 && !string.IsNullOrWhiteSpace(settings?.Saves.Dir))
-            return settings.Saves.Dir;
-        return ProfileSaves(ProfileHome(ProfilesDir, id));
+        if (settings?.Saves.Profile is > 0)
+            return ProfileSaves(ProfileHome(ProfilesDir, settings.Saves.Profile));
+        string configured = settings?.Saves.Dir ?? string.Empty;
+        if (configured.Length > 0)
+            return configured;
+        if (!string.IsNullOrWhiteSpace(settings?.Ui.SelectedRepo))
+            return ManagedSavesDir(settings.Ui.SelectedRepo);
+        // 启动器通过 *_HOME={dataDir} 让端口读写 LauncherPaths.DataDir 下的存档，
+        // 即使这里暂时是空的也必须优先作为默认导入/激活目标。
+        if (DescribeRoot(LauncherPaths.DataDir) is { } launcherRoot)
+            return launcherRoot.SavesDir;
+        var roots = DiscoverRoots(settings);
+        return roots.Count > 0 ? roots[0].SavesDir : string.Empty;
     }
 
-    internal static string ResolveSavesDirFor(LauncherSettings? settings, string? repo) => ResolveSavesDir(settings);
+    internal static string HomeHintFor(string? repo) => LauncherPortRegistry.SaveHomeFor(repo);
+
+    /// <summary>The saves directory a given repo should use.</summary>
+    internal static string ResolveSavesDirFor(LauncherSettings? settings, string? repo)
+    {
+        if (settings?.Saves.Profile is > 0)
+            return ProfileSaves(ProfileHome(ProfilesDir, settings.Saves.Profile));
+        string configured = settings?.Saves.Dir ?? string.Empty;
+        if (configured.Length > 0)
+            return configured;
+
+        return string.IsNullOrWhiteSpace(repo) ? ResolveSavesDir(settings) : ManagedSavesDir(repo);
+    }
+
+    private static string ManagedSavesDir(string repo) => ResolveTitleSavesDir(UsesDirectDataDir(repo)
+        ? LauncherPaths.DataDir : Path.Combine(LauncherPaths.DataDir, "data"));
 
     // 其它布局只提供 titleId 提示，不能把另一端口的存档目录当成当前写入目标。
     private static string ResolveTitleSavesDir(string titleRoot)
@@ -596,8 +620,12 @@ internal static partial class LauncherSaves
     internal static string BackupDirOf(LauncherSettings? settings)
     {
         string configured = settings?.Saves.BackupDir ?? string.Empty;
-        string dir = configured.Length > 0 ? configured : LauncherPaths.SaveBackupDir;
-        return settings?.Saves.Profile is > 0 ? Path.Combine(dir, $"profile-{settings.Saves.Profile}") : dir;
+        if (settings?.Saves.Profile is > 0)
+        {
+            string root = configured.Length > 0 ? configured : Path.Combine(LauncherPaths.SaveRootDir, "backups");
+            return Path.Combine(root, $"profile-{settings.Saves.Profile}");
+        }
+        return configured.Length > 0 ? configured : LauncherPaths.SaveBackupDir;
     }
 
     // Recognize legacy second-resolution names as well as the current millisecond format.

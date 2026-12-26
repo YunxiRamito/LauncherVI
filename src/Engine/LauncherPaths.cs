@@ -91,7 +91,7 @@ internal static class LauncherPaths
     internal static string ExtrasCacheDir => Path.Combine(DataDir, "extras-cache");
 
     internal static string SaveRootDir => Path.Combine(AppContext.BaseDirectory, "save");
-    internal static string SaveBackupDir => Path.Combine(SaveRootDir, "backups");
+    internal static string SaveBackupDir => Path.Combine(DataDir, "save-backups");
     internal static string DefaultPortsDir => Path.Combine(DataDir, "ports");
     internal static string SettingsFile => Path.Combine(DataDir, "settings.json");
     internal static string DashboardCacheFile => Path.Combine(CacheDir, "dashboard.json");

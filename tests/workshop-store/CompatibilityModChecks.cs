@@ -92,8 +92,12 @@ internal static partial class LauncherWorkshopStore
         string folder = Directory.CreateDirectory(Path.Combine(root, "game")).FullName;
         var prior = new WorkshopInstalledRecord
         {
-            Id = KeroseneId, Kind = "mod", Version = "0.15.0-alpha", InstalledPath = folder, Sha256 = embedded
+            Id = KeroseneId, Kind = "mod", Version = "0.15.0-alpha", InstalledPath = folder, Sha256 = embedded,
+            InstallLayout = "mods-dir"
         };
+        Require(!InspectModInstalls(kero, [prior]).HasUpdate,
+            "unapproved layout change advertised");
+        prior.InstallLayout = kero.InstallLayout;
         Require(InspectModInstalls(kero, [prior]).HasUpdate, "signed update hidden");
         Require(!InspectModInstalls(kero with { MinLauncherVersion = "999.0" }, [prior]).HasUpdate,
             "blocked update advertised");

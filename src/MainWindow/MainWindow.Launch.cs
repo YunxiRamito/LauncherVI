@@ -1270,14 +1270,20 @@ public sealed partial class MainWindow
 
             failureStage = "launch-save";
             string activeSlot = LauncherSaves.ActiveSlotFor(settings, repo);
-            string home = LauncherSaves.ProfileHome(LauncherSaves.ProfilesDir, settings.Saves.Profile);
-            string runtimeSavesDir = LauncherSaves.ProfileSaves(home);
-            if (settings.Saves.Profile == 0)
-                Directory.CreateDirectory(runtimeSavesDir);
-            if (!LauncherSaves.RouteProfile(plan.Env, home, LauncherVersionContract.PortEnvPrefix(plan.Exe)))
+            string runtimeSavesDir;
+            if (settings.Saves.Profile > 0)
             {
-                await FailAsync(_text.Get("launchFailedTitle"), _text.Get("savesProfileUnavailable"));
-                return;
+                string home = LauncherSaves.ProfileHome(LauncherSaves.ProfilesDir, settings.Saves.Profile);
+                if (!LauncherSaves.RouteProfile(plan.Env, home, LauncherVersionContract.PortEnvPrefix(plan.Exe)))
+                {
+                    await FailAsync(_text.Get("launchFailedTitle"), _text.Get("savesProfileUnavailable"));
+                    return;
+                }
+                runtimeSavesDir = LauncherSaves.ProfileSaves(home);
+            }
+            else
+            {
+                runtimeSavesDir = LauncherSaves.ResolveRuntimeSavesDir(plan.Env, LauncherPaths.DataDir);
             }
             token.ThrowIfCancellationRequested();
             var pendingSave = LauncherSaves.ApplyPendingSlot(settings, repo, runtimeSavesDir,
