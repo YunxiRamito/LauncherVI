@@ -1270,7 +1270,15 @@ public sealed partial class MainWindow
 
             failureStage = "launch-save";
             string activeSlot = LauncherSaves.ActiveSlotFor(settings, repo);
-            string runtimeSavesDir = LauncherSaves.ResolveRuntimeSavesDir(plan.Env, LauncherPaths.DataDir);
+            string home = LauncherSaves.ProfileHome(LauncherSaves.ProfilesDir, settings.Saves.Profile);
+            string runtimeSavesDir = LauncherSaves.ProfileSaves(home);
+            if (settings.Saves.Profile == 0)
+                Directory.CreateDirectory(runtimeSavesDir);
+            if (!LauncherSaves.RouteProfile(plan.Env, home, LauncherVersionContract.PortEnvPrefix(plan.Exe)))
+            {
+                await FailAsync(_text.Get("launchFailedTitle"), _text.Get("savesProfileUnavailable"));
+                return;
+            }
             token.ThrowIfCancellationRequested();
             var pendingSave = LauncherSaves.ApplyPendingSlot(settings, repo, runtimeSavesDir,
                 () => LauncherSettingsStore.Save(settings));
@@ -1295,7 +1303,7 @@ public sealed partial class MainWindow
             }
             if (pendingSave is { Ok: true })
                 job.Log($"已从选中的来源同步存档：{activeSlot} → {runtimeSavesDir}");
-            else if (LauncherSaves.TryMigrateLegacySlot(settings, repo, runtimeSavesDir, pendingSave))
+            else if (settings.Saves.Profile == 0 && LauncherSaves.TryMigrateLegacySlot(settings, repo, runtimeSavesDir, pendingSave))
                 job.Log($"已同步存档：{activeSlot} → {runtimeSavesDir}");
 
             await PrepareMemoryAsync("launch", _text.Get("launchStarting")).ConfigureAwait(true);

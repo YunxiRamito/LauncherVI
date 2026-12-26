@@ -81,6 +81,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             Control[][] groups =
             [
                 [SavesRefreshButton, SaveRevealActionButton],
+                [SaveProfiles, NewSaveButton, RenameProfileButton, DeleteProfileButton],
                 [SaveSetActiveActionButton, SavesExportButton, SaveShareActionButton, SaveDeleteActionButton],
                 [SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesImportFolderButton],
             ];
@@ -336,7 +337,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         DemoBannerIcon.Foreground = onAccentSoft;
         foreach (var button in new[]
                  {
-                     SavesRefreshButton, SaveRevealActionButton, SavesNoticeCloseButton,
+                     SavesRefreshButton, SaveRevealActionButton, SavesNoticeCloseButton, NewSaveButton, RenameProfileButton, DeleteProfileButton,
                      SaveSetActiveActionButton, SavesExportButton, SaveShareActionButton, SaveDeleteActionButton,
                      SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesBrowseButton,
                      SavesRepairButton, SavesImportFolderButton,
@@ -422,6 +423,10 @@ public sealed partial class LauncherRepositoryPane : UserControl
             stops.Add(SavesNoticeCloseButton);
         if (SavesEmptyCard.Visibility == Visibility.Visible)
             stops.Add(SavesRepairButton);
+        stops.Add(SaveProfiles);
+        stops.Add(NewSaveButton);
+        stops.Add(RenameProfileButton);
+        stops.Add(DeleteProfileButton);
         stops.AddRange(_saveRowStops);
         stops.Add(SaveSetActiveActionButton);
         stops.Add(SavesExportButton);
@@ -952,7 +957,10 @@ public sealed partial class LauncherRepositoryPane : UserControl
         // Only an explicit local refresh may recover a displaced slot before discovery.
         if (recover && settings.Saves.Dir.Length > 0)
             LauncherSaves.EnsureReplacementsRecovered(settings.Saves.Dir);
-        var roots = LauncherSaves.DiscoverRoots(settings);
+        RefreshProfiles(settings.Saves.Profile);
+        var roots = new List<SaveRoot> { new() { SavesDir = SavesDirNow(), Label = ProfileLabel(settings.Saves.Profile) } };
+        if (settings.Saves.Profile == 0 && settings.Saves.Dir.Length == 0)
+            roots.AddRange(LauncherSaves.DiscoverRoots(settings));
         var slots = new List<(SaveRoot Root, SaveSlot Slot)>();
         string currentSavesDir = SavesDirNow();
         _currentSavesDir = currentSavesDir;

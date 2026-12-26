@@ -121,7 +121,11 @@ internal static class LauncherRuntime
             LauncherPaths.EnsureDir(LauncherPaths.CacheDir);
             LauncherPaths.EnsureDir(LauncherPaths.IconCacheDir);
             LauncherPaths.EnsureDir(LauncherPaths.DownloadDir);
-            LauncherPaths.EnsureDir(LauncherPaths.SaveBackupDir);
+            try { Directory.CreateDirectory(LauncherSaves.ProfileSaves(LauncherPaths.SaveRootDir)); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                LauncherLog.Write("runtime", error.Message);
+            }
             LauncherPaths.EnsureDir(LauncherPaths.DefaultPortsDir);
             LauncherLog.Write("runtime", $"启动器数据目录：{LauncherPaths.DataDir}");
             var settings = LauncherSettingsStore.Current;

@@ -439,36 +439,118 @@ internal static partial class LauncherSaves
         return found.OrderByDescending(root => root.Modified).ToList();
     }
 
-    /// <summary>The saves directory in effect: configured, else LauncherVI active home, else freshest root.</summary>
+    internal static string ProfilesDir => Path.Combine(LauncherPaths.SaveRootDir, "profiles");
+
+    internal static string ProfileHome(string parent, int id) =>
+        id > 0 ? Path.Combine(parent, id.ToString(CultureInfo.InvariantCulture)) : LauncherPaths.SaveRootDir;
+
+    internal static string ProfileSaves(string home) =>
+        Path.Combine(home, "data", "7952987A", "saves");
+
+    internal static string ProfileName(string home, string fallback)
+    {
+        try
+        {
+            var file = new FileInfo(Path.Combine(home, "name.txt"));
+            if (file.Exists && file.Length <= 256 && SafeSaveEntry(file))
+            {
+                string name = File.ReadAllText(file.FullName).Trim();
+                if (name.Length is > 0 and <= 40 && !name.Any(char.IsControl)) return name;
+            }
+        }
+        catch (Exception error) when (SaveIoError(error)) { }
+        return fallback;
+    }
+
+    internal static int NextProfile(string parent)
+    {
+        int id = 1;
+        while (Path.Exists(ProfileHome(parent, id)) || Path.Exists(Path.Combine(parent, $"deleted-{id}")))
+            id++;
+        return id;
+    }
+
+    internal static SaveOperationResult RemoveProfile(LauncherSettings settings, string parent, Func<bool> persist)
+    {
+        int id = settings.Saves.Profile;
+        if (id <= 0) return SaveOperationResult.Fail("无法删除原始存档");
+        using var lease = LauncherRuntime.PortOperation.TryEnter();
+        if (lease is null || Mcp.McpToolHelpers.DetectRunningGameProcesses(settings).Running) return FolderBusy();
+        try
+        {
+            using var mutex = new Mutex(false, SaveMutationMutex);
+            if (!TryAcquireSaveMutex(mutex)) return FolderBusy();
+            try
+            {
+                string home = ProfileHome(parent, id);
+                string removed = Path.Combine(parent, $"deleted-{id}");
+                if (!TryLocalSavePath(home, out _)) return SaveOperationResult.Fail("存档目录不可用");
+                Directory.Move(home, removed);
+                bool saved = false;
+                try
+                {
+                    string prefix = SlotKey(settings.Saves, string.Empty);
+                    settings.Saves.Profile = 0;
+                    saved = TryChangeSelection(settings, persist, saves =>
+                    {
+                        foreach (var map in new[] { saves.ActiveSlots, saves.PendingSlotSources, saves.PendingSlotActivations })
+                            foreach (string key in map.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList())
+                                map.Remove(key);
+                    });
+                    return saved ? new SaveOperationResult { Ok = true } : SaveOperationResult.Fail("无法保存存档设置");
+                }
+                finally
+                {
+                    if (!saved)
+                    {
+                        settings.Saves.Profile = id;
+                        Directory.Move(removed, home);
+                    }
+                }
+            }
+            finally { mutex.ReleaseMutex(); }
+        }
+        catch (Exception error) when (SaveIoError(error)) { return SaveOperationResult.Fail(error.Message); }
+    }
+
+    internal static string SlotKey(SaveSettings saves, string repo) =>
+        saves.Profile > 0 ? $"profile:{saves.Profile}:{repo}" : repo;
+
+    internal static string SelectedSlot(SaveSettings saves, string repo) =>
+        saves.ActiveSlots.TryGetValue(PendingKey(saves, repo), out var slot)
+            ? slot ?? string.Empty : saves.Profile > 0 ? string.Empty : saves.ActiveSlot;
+
+    // Both layouts share <home>/data so switching ports keeps the same progress.
+    internal static bool RouteProfile(Dictionary<string, string> env, string home, string prefix)
+    {
+        if (!Directory.Exists(ProfileSaves(home)))
+            return false;
+        bool routed = false;
+        foreach (string port in new[] { prefix, "LARP", "LEONIDA", "DARNER" })
+        {
+            if (env.ContainsKey(port + "_DATA_DIR"))
+            {
+                env[port + "_DATA_DIR"] = Path.Combine(home, "data");
+                routed = true;
+            }
+            if (env.ContainsKey(port + "_HOME"))
+            {
+                env[port + "_HOME"] = home;
+                routed = true;
+            }
+        }
+        return routed;
+    }
+
     internal static string ResolveSavesDir(LauncherSettings? settings)
     {
-        string configured = settings?.Saves.Dir ?? string.Empty;
-        if (configured.Length > 0)
-            return configured;
-        if (!string.IsNullOrWhiteSpace(settings?.Ui.SelectedRepo))
-            return ManagedSavesDir(settings.Ui.SelectedRepo);
-        // 启动器通过 *_HOME={dataDir} 让端口读写 LauncherPaths.DataDir 下的存档，
-        // 即使这里暂时是空的也必须优先作为默认导入/激活目标。
-        if (DescribeRoot(LauncherPaths.DataDir) is { } launcherRoot)
-            return launcherRoot.SavesDir;
-        var roots = DiscoverRoots(settings);
-        return roots.Count > 0 ? roots[0].SavesDir : string.Empty;
+        int id = settings?.Saves.Profile ?? 0;
+        if (id == 0 && !string.IsNullOrWhiteSpace(settings?.Saves.Dir))
+            return settings.Saves.Dir;
+        return ProfileSaves(ProfileHome(ProfilesDir, id));
     }
 
-    internal static string HomeHintFor(string? repo) => LauncherPortRegistry.SaveHomeFor(repo);
-
-    /// <summary>The saves directory a given repo should use.</summary>
-    internal static string ResolveSavesDirFor(LauncherSettings? settings, string? repo)
-    {
-        string configured = settings?.Saves.Dir ?? string.Empty;
-        if (configured.Length > 0)
-            return configured;
-
-        return string.IsNullOrWhiteSpace(repo) ? ResolveSavesDir(settings) : ManagedSavesDir(repo);
-    }
-
-    private static string ManagedSavesDir(string repo) => ResolveTitleSavesDir(UsesDirectDataDir(repo)
-        ? LauncherPaths.DataDir : Path.Combine(LauncherPaths.DataDir, "data"));
+    internal static string ResolveSavesDirFor(LauncherSettings? settings, string? repo) => ResolveSavesDir(settings);
 
     // 其它布局只提供 titleId 提示，不能把另一端口的存档目录当成当前写入目标。
     private static string ResolveTitleSavesDir(string titleRoot)
@@ -514,7 +596,8 @@ internal static partial class LauncherSaves
     internal static string BackupDirOf(LauncherSettings? settings)
     {
         string configured = settings?.Saves.BackupDir ?? string.Empty;
-        return configured.Length > 0 ? configured : LauncherPaths.SaveBackupDir;
+        string dir = configured.Length > 0 ? configured : LauncherPaths.SaveBackupDir;
+        return settings?.Saves.Profile is > 0 ? Path.Combine(dir, $"profile-{settings.Saves.Profile}") : dir;
     }
 
     // Recognize legacy second-resolution names as well as the current millisecond format.
@@ -988,13 +1071,14 @@ internal static partial class LauncherSaves
 
     // A missing override inherits the global selection. An explicit empty override
     // records a deletion, so the next launch cannot restore a slot from another root.
-    internal static string ActiveSlotFor(LauncherSettings settings, string repo) =>
-        repo.Length > 0 && settings.Saves.ActiveSlots.TryGetValue(repo, out string? slot)
-            ? slot ?? string.Empty : settings.Saves.ActiveSlot;
+    internal static string ActiveSlotFor(LauncherSettings settings, string repo) => SelectedSlot(settings.Saves, repo);
+
+    private static string PendingKey(SaveSettings saves, string repo) =>
+        saves.ActiveSlots.ContainsKey(SlotKey(saves, repo)) ? SlotKey(saves, repo) : SlotKey(saves, string.Empty);
 
     internal static string PendingSlotSourceFor(LauncherSettings settings, string repo)
     {
-        string key = settings.Saves.ActiveSlots.ContainsKey(repo) ? repo : string.Empty;
+        string key = PendingKey(settings.Saves, repo);
         return settings.Saves.PendingSlotSources.GetValueOrDefault(key) ?? string.Empty;
     }
 
@@ -1022,7 +1106,8 @@ internal static partial class LauncherSaves
     {
         // A global pending source is bound to its original slot, even when a
         // different repository is configured before that request is consumed.
-        if (repo.Length == 0 || !saves.PendingSlotSources.ContainsKey(string.Empty))
+        repo = SlotKey(saves, repo);
+        if (saves.Profile == 0 && (repo.Length == 0 || !saves.PendingSlotSources.ContainsKey(string.Empty)))
             saves.ActiveSlot = slot;
         if (repo.Length > 0) saves.ActiveSlots[repo] = slot;
         QueueSlotSource(settings, repo, source);
@@ -1061,10 +1146,10 @@ internal static partial class LauncherSaves
         bool SameRoot(string path) => string.Equals(root, CanonicalPath(path), StringComparison.OrdinalIgnoreCase);
         bool Affected(string key) => saves.PendingSlotSources.TryGetValue(key, out string? pending)
             ? SameRoot(pending)
-            : key.Equals(repo, StringComparison.OrdinalIgnoreCase) && SameRoot(currentRoot);
+            : key.Equals(SlotKey(saves, repo), StringComparison.OrdinalIgnoreCase) && SameRoot(currentRoot);
         var affected = saves.ActiveSlots.Where(pair => SameSlot(pair.Value) && Affected(pair.Key))
             .Select(pair => pair.Key).ToList();
-        bool clearGlobal = SameSlot(saves.ActiveSlot) &&
+        bool clearGlobal = saves.Profile == 0 && SameSlot(saves.ActiveSlot) &&
             (saves.PendingSlotSources.ContainsKey(string.Empty) ? Affected(string.Empty)
                 : Affected(repo) && SameSlot(ActiveSlotFor(settings, repo)));
         string directory = Path.Combine(root, relative);
@@ -1120,7 +1205,7 @@ internal static partial class LauncherSaves
     /// <summary>清除当前仓库（或继承的全局）待同步存档请求，保留磁盘上已有存档不动。</summary>
     internal static bool ClearPendingSlot(LauncherSettings settings, string repo, Func<bool> persist)
     {
-        string key = settings.Saves.ActiveSlots.ContainsKey(repo) ? repo : string.Empty;
+        string key = PendingKey(settings.Saves, repo);
         if (!settings.Saves.PendingSlotSources.ContainsKey(key)
             && !settings.Saves.PendingSlotActivations.ContainsKey(key))
             return true;
@@ -1209,7 +1294,7 @@ internal static partial class LauncherSaves
         string targetSavesDir, Func<bool> persist)
     {
         var saves = settings.Saves;
-        string key = saves.ActiveSlots.ContainsKey(repo) ? repo : string.Empty;
+        string key = PendingKey(saves, repo);
         string slot = ActiveSlotFor(settings, repo);
         if (!saves.PendingSlotSources.TryGetValue(key, out string? source))
             return null;
