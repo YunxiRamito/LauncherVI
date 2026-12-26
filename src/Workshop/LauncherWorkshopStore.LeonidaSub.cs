@@ -12,7 +12,17 @@ internal static partial class LauncherWorkshopStore
     private const string Leonida027Sha256 = "32d317249f95089f114e45f0adb8455bd4ebcfeba3556794feb2837d8583a47f";
     private const string Leonida028Sha256 = "20fe630a96b66d15a920b35c76980cb8f0ecbd0dfffe81b4110091282248c2cb";
     private const string Leonida029Sha256 = "54faeebe1b2fee9b5fdea89bf53c934fb4c1c132553eea3263d299895e18d7b3";
-    private const string LeonidaManifest = "Subtitle-Manifest-SHA256: 5ab2373fb6c3eeaf8c44610e0f5ae1d67e7e4be94d22f7753eb8b5b3197417f5";
+    // One known 1.0.0 repack. Recompression remains supported by verifying the inner ASI.
+    private const string Leonida100Sha256 = "a1de4e74c89a9b59f0e3fb803a8073ccd9f04bf9987b404c94e8395b6dbcb7f8";
+    private static readonly Dictionary<string, string> LegacyLeonidaPackages = new(StringComparer.Ordinal)
+    {
+        ["0.2.1"] = Leonida021Sha256, ["0.2.2"] = Leonida022Sha256,
+        ["0.2.7"] = Leonida027Sha256, ["0.2.8"] = Leonida028Sha256, ["0.2.9"] = Leonida029Sha256
+    };
+    private static bool IsEmbeddedLeonidaHash(string hash) =>
+        hash.Equals(Leonida100Sha256, StringComparison.OrdinalIgnoreCase) ||
+        LegacyLeonidaPackages.Values.Contains(hash, StringComparer.OrdinalIgnoreCase);
+    private const string LeonidaManifest = "Subtitle-Manifest-SHA256: " + WorkshopCompatibilityManifest.SubtitleDigest;
     private sealed record LeonidaBuild(long AsiBytes, string AsiSha256, string ExampleSha256);
 
     // Pin the installed payload independently of ZIP compression, documentation and timestamps.
@@ -58,13 +68,21 @@ internal static partial class LauncherWorkshopStore
         if (item.Version == "1.0.0")
         {
             build = Leonida100;
-            return item.SizeBytes is > 0 and <= 16 * 1024 * 1024 && HostedDownloads.Digest(item.PackageSha256) &&
+            return item.SizeBytes is > 0 and <= 16 * 1024 * 1024 && item.PackageSha256 is { } hash &&
+                HostedDownloads.Digest(hash) && !LegacyLeonidaPackages.Values.Contains(hash, StringComparer.OrdinalIgnoreCase) &&
+                !ModMenu.IsKnownKeroseneHash(hash) &&
                 item.PackageHosting.Length == 0 &&
                 item.PackageUrl == $"https://dl.ramirinko.top/workshop/mods/community.leonidasub/{item.Version}/LeonidaSub-{item.Version}-vise.zip";
         }
-        return (item.Version, item.PackageSha256?.ToLowerInvariant()) is
-            ("0.2.1", Leonida021Sha256) or ("0.2.2", Leonida022Sha256) or
-            ("0.2.7", Leonida027Sha256) or ("0.2.8", Leonida028Sha256) or ("0.2.9", Leonida029Sha256);
+        if (LegacyLeonidaPackages.TryGetValue(item.Version, out var previous))
+            return previous.Equals(item.PackageSha256, StringComparison.OrdinalIgnoreCase);
+        if (!IsCompatibilityCandidate(item) || item.PackageSha256 is not { } digest ||
+            NewCompatibilityEntry(item.Id, item.Version, digest) is not { } entry ||
+            entry.AsiSha256 == Leonida100.AsiSha256 ||
+            entry.SubtitleManifestSha256 != WorkshopCompatibilityManifest.SubtitleDigest)
+            return false;
+        build = new LeonidaBuild(entry.AsiBytes, entry.AsiSha256, entry.ExampleSha256);
+        return true;
     }
 
     private static async Task<bool> VerifyLeonidaBuildAsync(ZipArchive program, LeonidaBuild build, CancellationToken cancellation)

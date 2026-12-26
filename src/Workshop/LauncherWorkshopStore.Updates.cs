@@ -68,7 +68,7 @@ internal static partial class LauncherWorkshopStore
                 item.PackageSha256 is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit) ||
                 item.SizeBytes > MaxPackageBytes || IsXboxTrigger(item.Id) ||
                 (IsViseRuntime(item.Id) && !IsViseRuntimePackage(item)) ||
-                (item.Id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase) && !IsLeonidaPackage(item)) ||
+                !IsCompatibleWorkshopPackage(item) ||
                 IsModVersionSkipped?.Invoke(item.Id, item.Version) == true)
                 continue;
 
@@ -92,6 +92,7 @@ internal static partial class LauncherWorkshopStore
     }
 
     internal static bool IsCurrentModUpdate(WorkshopModUpdate update) =>
+        IsCompatibleWorkshopPackage(update.Item) &&
         LoadDeployedBuilds().Contains(update.Build) &&
         LauncherWorkshopRegistry.Default().Load().Any(r => update.Matches(r) && IsRecordPresentOnDisk(r));
 

@@ -11,6 +11,7 @@ internal static class WorkshopBatch
 {
     internal static bool Supports(WorkshopItem item, ModTargetBuild build) =>
         item.Kind == "mod" && item.TryPackage(out _) && LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
+        LauncherWorkshopStore.IsCompatibleWorkshopPackage(item) &&
         (item.TargetRepos.Count == 0 || item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase)) &&
         LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, build) &&
         (!LauncherWorkshopStore.IsXboxTrigger(item.Id) || LauncherWorkshopStore.SupportsXboxTrigger(build));

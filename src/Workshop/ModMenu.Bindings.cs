@@ -112,17 +112,36 @@ internal sealed partial record ModMenu
         return anchors.Length == 1 ? anchors[0] : null;
     }
 
-    private static bool MatchesRelease(Profile profile, string version, string sha256, bool allowCompatible) =>
-        profile.Version == version && profile.Sha256.Equals(sha256, StringComparison.OrdinalIgnoreCase) ||
-        allowCompatible && !string.IsNullOrEmpty(version) &&
-        profile.CompatibleReleases?.TryGetValue(version, out var digest) == true &&
-        digest.Equals(sha256, StringComparison.OrdinalIgnoreCase);
+    private static bool MatchesRelease(Profile profile, string version, string sha256, bool allowCompatible,
+        bool allowSigned = true)
+    {
+        if (profile.Version == version)
+            return profile.Sha256.Equals(sha256, StringComparison.OrdinalIgnoreCase);
+        if (!allowCompatible || string.IsNullOrEmpty(version)) return false;
+        if (profile.CompatibleReleases?.TryGetValue(version, out var digest) == true)
+            return digest.Equals(sha256, StringComparison.OrdinalIgnoreCase);
+        // Only extend the existing typed Kerosene menu. Its fields, paths and actions remain local.
+        return allowSigned && IsKeroseneProfile(profile) &&
+            LauncherWorkshopStore.NewCompatibilityEntry(profile.Id, version, sha256) is not null;
+    }
 
-    // For Kerosene only, these embedded pairs authorize the reviewed LARP archive as well as its
-    // menu. Never derive authorization from the downloaded catalog or a third-party menu.
-    internal static bool IsReviewedKeroseneRelease(string version, string sha256) =>
-        Profiles.Value.Any(p => p.Id == LauncherWorkshopStore.KeroseneId && p.Anchor == "Kerosene.asi" &&
-            MatchesRelease(p, version, sha256, allowCompatible: true));
+    private static bool IsKeroseneProfile(Profile profile) =>
+        profile.Id == LauncherWorkshopStore.KeroseneId && profile.Anchor == "Kerosene.asi";
+
+    internal static bool IsEmbeddedKeroseneVersion(string version) =>
+        Profiles.Value.Any(p => IsKeroseneProfile(p) &&
+            (p.Version == version || p.CompatibleReleases?.ContainsKey(version) == true));
+
+    internal static bool IsKnownKeroseneHash(string sha256) =>
+        // The known Darner variant cannot be relabelled as a later LARP archive either.
+        string.Equals(sha256, "81c969857d45c5081376b77d2fdc1965701e415bd3a9864126dd71951efe7224",
+            StringComparison.OrdinalIgnoreCase) ||
+        Profiles.Value.Any(p => IsKeroseneProfile(p) && (p.Sha256.Equals(sha256, StringComparison.OrdinalIgnoreCase) ||
+            p.CompatibleReleases?.Values.Contains(sha256, StringComparer.OrdinalIgnoreCase) == true));
+
+    internal static bool IsReviewedKeroseneRelease(string version, string sha256, bool allowSigned = true) =>
+        Profiles.Value.Any(p => IsKeroseneProfile(p) &&
+            MatchesRelease(p, version, sha256, allowCompatible: true, allowSigned: allowSigned));
 
     private static ModMenu? FromProfile(WorkshopInstalledRecord record, bool extra = false)
     {

@@ -51,13 +51,20 @@ internal static class LauncherWorkshopClient
         using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
         var primary = PrimaryOrigin;
         var origins = LauncherSiteRoutes.OrderedWorkshopOrigins(primary, anonymousCatalog: true);
-        return await LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
+        var result = await LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
             origins,
             CreateWebsiteClient,
             PerOriginCatalogTimeout,
             ExtensionsCacheFile,
             (host, ex) => LauncherLog.Write("workshop", $"Extensions catalog attempt failed ({host}): {LauncherWorkshopCatalogTransport.DescribeFailure(ex)}"),
             cancellation).ConfigureAwait(false);
+        // The optional compatibility feed must not mark a healthy catalog offline.
+        if (result.Items.Any(LauncherWorkshopStore.NeedsCompatibility))
+        {
+            await WorkshopCompatibility.RefreshAsync(CreateWebsiteClient, cancellation).ConfigureAwait(false);
+            online.Complete(true);
+        }
+        return result;
     }
 
     internal static async Task<WorkshopCatalogSnapshot> FetchCatalogAsync(CancellationToken cancellation)

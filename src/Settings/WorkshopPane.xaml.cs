@@ -502,9 +502,9 @@ public sealed partial class WorkshopPane : UserControl
             StatusText.Text = T("workshopRepoExtra", "随仓库可选组件部署");
             return;
         }
-        if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
+        if (InstallationBlock(item) is { } reason)
         {
-            StatusText.Text = LauncherVersionRequirement.Label(item.MinLauncherVersion, _language);
+            StatusText.Text = reason;
             return;
         }
         if (!IsLoaded || XamlRoot is null)
@@ -1149,12 +1149,13 @@ public sealed partial class WorkshopPane : UserControl
 
         var details = new List<string>();
         bool themeBlocked = item.IsThemeBlocked(LauncherThemeSupport.IsSupported);
-        bool compatible = !themeBlocked && LauncherVersionRequirement.Allows(item.MinLauncherVersion);
-        if (!compatible)
+        string? block = InstallationBlock(item);
+        bool compatible = block is null;
+        if (block is not null)
         {
             root.Children.Add(new TextBlock
             {
-                Text = themeBlocked ? ThemeUnavailableMessage : LauncherVersionRequirement.Label(item.MinLauncherVersion, _language),
+                Text = block,
                 FontSize = 11.5,
                 Foreground = _accentBrush,
                 TextWrapping = TextWrapping.Wrap,
@@ -1536,7 +1537,8 @@ public sealed partial class WorkshopPane : UserControl
         var modSummary = LauncherWorkshopStore.InspectModInstalls(item, _installedRecords);
         deployedBuilds = deployedBuilds.Where(b => LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, b) ||
             modSummary.ActiveRecords.Any(r => LauncherWorkshopStore.MatchesTargetBuild(r, b))).ToArray();
-        bool compatible = manageOnly is null && LauncherVersionRequirement.Allows(item.MinLauncherVersion);
+        string? block = InstallationBlock(item);
+        bool compatible = manageOnly is null && block is null;
         if (manageOnly is not null)
         {
             deployedBuilds = deployedBuilds.Where(b => b == manageOnly.Build).ToArray();
@@ -1603,7 +1605,7 @@ public sealed partial class WorkshopPane : UserControl
             manageOnly is not null
                 ? T("workshopDllManageIntro", "仅管理此构建。取消勾选并确认可卸载当前 Mod。完成后请重新选择要安装的 Mod。") +
                     "\n" + manageOnly.Build.Directory
-                : compatible ? intro : LauncherVersionRequirement.Label(item.MinLauncherVersion, _language),
+                : block ?? intro,
             deployedBuilds,
             compatible ? item.TargetRepos : [],
             manageOnly is null ? modSummary.ActiveRecords : modSummary.ActiveRecords.Where(r => SameOwner(r, manageOnly)).ToArray(),
@@ -1669,17 +1671,15 @@ public sealed partial class WorkshopPane : UserControl
                 return;
             }
             // Check the entire plan before downloading or installing any earlier dependency.
-            var incompatible = depPlan.MissingDependencies.FirstOrDefault(
-                dep => dep.IsThemeBlocked(LauncherThemeSupport.IsSupported)
-                    || !LauncherVersionRequirement.Allows(dep.MinLauncherVersion));
-            if (incompatible is not null)
+            var incompatible = depPlan.MissingDependencies
+                .Select(dep => (Item: dep, Reason: InstallationBlock(dep)))
+                .FirstOrDefault(pair => pair.Reason != null);
+            if (incompatible.Reason is not null)
             {
                 state.IsError = true;
                 state.Message = string.Format(CultureInfo.CurrentCulture,
-                    T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"), incompatible.LocalizedTitle(_language),
-                    incompatible.IsThemeBlocked(LauncherThemeSupport.IsSupported)
-                        ? ThemeUnavailableMessage
-                        : LauncherVersionRequirement.Label(incompatible.MinLauncherVersion, _language));
+                    T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"), incompatible.Item.LocalizedTitle(_language),
+                    incompatible.Reason);
                 _states[key] = state;
                 RenderList();
                 return;
@@ -2143,11 +2143,18 @@ public sealed partial class WorkshopPane : UserControl
         return result;
     }
 
+    private string? InstallationBlock(WorkshopItem item)
+    {
+        if (item.IsThemeBlocked(LauncherThemeSupport.IsSupported)) return ThemeUnavailableMessage;
+        if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
+            return LauncherVersionRequirement.Label(item.MinLauncherVersion, _language);
+        return LauncherWorkshopStore.IsCompatibleWorkshopPackage(item)
+            ? null : LauncherWorkshopStore.CompatibilityNotice(_language);
+    }
+
     private async Task<(bool Ok, string Message)> InstallItemAsync(WorkshopItem item, Action<double>? reportProgress = null)
     {
-        if (item.IsThemeBlocked(LauncherThemeSupport.IsSupported)
-            || !LauncherVersionRequirement.Allows(item.MinLauncherVersion))
-            return (false, LauncherVersionRequirement.Label(item.MinLauncherVersion, _language));
+        if (InstallationBlock(item) is { } reason) return (false, reason);
         string key = ItemKey(item.Kind, item.Id);
         var state = _states.TryGetValue(key, out var existing) ? existing : new RowState();
         using var operation = item.Kind == "plugin" ? LauncherRuntime.PortOperation.TryEnter() : null;

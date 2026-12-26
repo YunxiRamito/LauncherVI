@@ -29,6 +29,63 @@ internal static partial class LauncherWorkshopStore
     private static bool NeedsViceHookBridge(string id) =>
         id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase) || id == KeroseneId;
 
+    // The manifest may add a version, never relabel an embedded package. The two callers
+    // resolve all embedded versions first, even when their catalog digest is wrong.
+    internal static WorkshopCompatibilityEntry? NewCompatibilityEntry(string id, string version, string digest)
+    {
+        var entry = WorkshopCompatibility.Find(id, version, digest);
+        if (entry is null || IsEmbeddedLeonidaHash(digest) || ModMenu.IsKnownKeroseneHash(digest))
+            return null;
+        return entry;
+    }
+
+    private static bool SignedVisePackage(WorkshopItem item, string fileName) =>
+        item.Kind == "mod" && item.PackageMode == "mod-package" &&
+        item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
+        item.EffectiveDependencies is [LauncherWorkshopCatalogParser.ViseRuntimeId] &&
+        item.EffectiveProxyFiles.Count == 0 && item.ProxyMarker.Length == 0 && item.ConfigPath.Length == 0 &&
+        item.Capabilities.Count == 0 && item.CompanionPlugins.Count == 0 &&
+        item.SizeBytes is > 0 and <= MaxPackageBytes && item.PackageHosting.Length == 0 &&
+        item.PackageUrl == $"https://dl.ramirinko.top/workshop/mods/{item.Id}/{item.Version}/{fileName}";
+
+    // Decide whether a refresh can help from the catalog and embedded data alone.
+    internal static bool NeedsCompatibility(WorkshopItem item) =>
+        LauncherVersionRequirement.Allows(item.MinLauncherVersion) && IsCompatibilityCandidate(item);
+
+    // The maintenance preflight runs in a test assembly with its own file version.
+    // Installation paths separately check the minimum version of the actual launcher.
+    private static bool IsCompatibilityCandidate(WorkshopItem item)
+    {
+        if (!WorkshopCompatibilityManifest.SupportsVersion(item.Id, item.Version) ||
+            item.PackageSha256 is not { Length: 64 } hash || !HostedDownloads.Digest(hash) ||
+            !item.TryPackage(out _) || IsEmbeddedLeonidaHash(hash) || ModMenu.IsKnownKeroseneHash(hash))
+            return false;
+        return item.Id == KeroseneId
+            ? !ModMenu.IsEmbeddedKeroseneVersion(item.Version) &&
+                SignedVisePackage(item, $"Kerosene-{item.Version}-larp.zip")
+            : item.Version != "1.0.0" && !LegacyLeonidaPackages.ContainsKey(item.Version) &&
+                item.SizeBytes <= 16 * 1024 * 1024 && SignedVisePackage(item, $"LeonidaSub-{item.Version}-vise.zip");
+    }
+
+    internal static bool IsCompatibleWorkshopPackage(WorkshopItem item)
+    {
+        if (item.Id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase))
+            return IsLeonidaPackage(item);
+        if (!item.Id.Equals(KeroseneId, StringComparison.OrdinalIgnoreCase)) return true;
+        if (item.Id != KeroseneId || item.Kind != "mod" || item.PackageMode != "mod-package" ||
+            item.InstallLayout != LauncherWorkshopCatalogParser.LayoutVisePlugins ||
+            item.PackageSha256 is not { Length: 64 } hash) return false;
+        if (ModMenu.IsReviewedKeroseneRelease(item.Version, hash, allowSigned: false)) return true;
+        return IsCompatibilityCandidate(item) &&
+            ModMenu.IsReviewedKeroseneRelease(item.Version, hash);
+    }
+
+    internal static string CompatibilityNotice(string language) => Loc(language,
+        "尚未确认此 Mod 版本与启动器兼容。请刷新创意工坊或检查启动器更新。",
+        "尚未確認此 Mod 版本與啟動器相容。請重新整理創意工坊或檢查啟動器更新。",
+        "Compatibility with this Mod version is unverified. Refresh Workshop or check for launcher updates.",
+        "この Mod バージョンの互換性を確認できません。ワークショップを再読み込みするか、ランチャーの更新を確認してください。");
+
     // Apply the same author preference on install, sync, update and repair. The SHA-keyed
     // cache and CC authorization still belong to the regular package downloader.
     private static Task<(bool Ok, string Error, string Sha256)> DownloadItemAsync(
@@ -92,6 +149,7 @@ internal static partial class LauncherWorkshopStore
                 !files.Any(f => f.NormName == "mods/Kerosene/locales/en-US.ini") ||
                 files.Any(f => f.NormName != "mods/Kerosene.asi" &&
                     (Path.GetExtension(f.NormName) is not (".png" or ".txt" or ".ini" or ".json") ||
+                     f.NormName.EndsWith(".vi-menu.json", StringComparison.OrdinalIgnoreCase) ||
                      f.NormName.Equals("mods/Kerosene/settings.ini", StringComparison.OrdinalIgnoreCase))))
                 throw new InvalidDataException("Invalid Kerosene package layout.");
             for (int i = 0; i < files.Count; i++)

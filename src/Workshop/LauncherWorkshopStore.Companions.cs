@@ -470,7 +470,7 @@ internal static partial class LauncherWorkshopStore
                 (string.IsNullOrEmpty(current.Sha256) || hash.Equals(current.Sha256, StringComparison.OrdinalIgnoreCase)) &&
                 (catalogItem.TargetRepos.Count == 0 || catalogItem.TargetRepos.Contains(current.TargetRepo, StringComparer.OrdinalIgnoreCase)) &&
                 (!IsViseRuntime(current.Id) || IsViseRuntimePackage(catalogItem)) &&
-                (!current.Id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase) || IsLeonidaPackage(catalogItem)) &&
+                IsCompatibleWorkshopPackage(catalogItem) &&
                 catalogItem.TryPackage(out var uri) && LauncherVersionRequirement.Allows(catalogItem.MinLauncherVersion))
             {
                 string fileName = LauncherPaths.SafeSegment(catalogItem.Id) + ".zip";
