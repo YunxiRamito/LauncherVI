@@ -176,6 +176,8 @@ public sealed partial class SettingsPane
         }
         NavSearchBox.PlaceholderText = placeholder;
         AutomationProperties.SetName(NavSearchBox, placeholder);
+        AutomationProperties.SetName(DetailSearchButton, placeholder);
+        ToolTipService.SetToolTip(DetailSearchButton, placeholder);
         AutomationProperties.SetName(SettingResults, placeholder);
         NavSearchEmptyText.Text = empty;
     }
@@ -187,29 +189,8 @@ public sealed partial class SettingsPane
     {
         if (_categories is null || _categories.Length == 0 || NavSearchBox is null)
             return;
-        var section = SectionOf(_selectedIndex);
-        bool showSearch = section == ShellPage.Settings && _navigationLayout?.Compact != true;
-        NavSearchHost.Visibility = showSearch ? Visibility.Visible : Visibility.Collapsed;
-        string query = showSearch ? (NavSearchBox.Text ?? string.Empty).Trim() : string.Empty;
-        ShowSettingResults(query);
-
-        bool basicsVisible = false, gameVisible = false, deployVisible = false;
-        for (int i = 0; i < _categories.Length; i++)
-        {
-            var button = _categories[i];
-            bool match = section == SectionOf(i);
-            button.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
-            if (!match) continue;
-            if (button.Parent == BasicsGroup) basicsVisible = true;
-            else if (button.Parent == GameGroup) gameVisible = true;
-            else deployVisible = true;
-        }
-
-        bool showGroups = showSearch && !IsSettingsOverview;
-        CategoryGroupBasics.Visibility = showGroups && basicsVisible ? Visibility.Visible : Visibility.Collapsed;
-        CategoryGroupGame.Visibility = showGroups && gameVisible ? Visibility.Visible : Visibility.Collapsed;
-        CategoryGroupDeploy.Visibility = showGroups && deployVisible ? Visibility.Visible : Visibility.Collapsed;
+        NavSearchHost.Visibility = IsSettingsOverview ? Visibility.Visible : Visibility.Collapsed;
+        ShowSettingResults(IsSettingsOverview ? NavSearchBox.Text.Trim() : string.Empty);
         if (_showingOverview) LayoutOverviewTiles();
     }
-
 }

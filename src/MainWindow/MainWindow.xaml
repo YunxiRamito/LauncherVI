@@ -281,7 +281,10 @@
                 </Setter>
             </Style>
             <Style x:Key="ShellLink" TargetType="Button" BasedOn="{StaticResource ShellCommand}">
-                <Setter Property="Height" Value="36"/>
+                <Setter Property="Height" Value="Auto"/>
+                <Setter Property="MinHeight" Value="0"/>
+                <Setter Property="VerticalAlignment" Value="Stretch"/>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
                 <Setter Property="MinWidth" Value="46"/>
                 <Setter Property="Padding" Value="16,0"/>
                 <Setter Property="FontSize" Value="16"/>
@@ -331,8 +334,8 @@
                     <StackPanel x:Name="TitleUpdateHost" Grid.Column="1" Orientation="Horizontal"
                                 Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Left" />
                 </Grid>
-                <Grid x:Name="ShellNav" Grid.Column="1" VerticalAlignment="Center" Margin="3,0,3,0" Height="48">
-                    <StackPanel x:Name="ShellLinks" Orientation="Horizontal" VerticalAlignment="Center" Spacing="4"
+                <Grid x:Name="ShellNav" Grid.Column="1" Margin="3,0,3,0">
+                    <StackPanel x:Name="ShellLinks" Orientation="Horizontal" Margin="0,5" MaxHeight="32" Spacing="4"
                                 XYFocusKeyboardNavigation="Enabled">
                         <Button x:Name="NavHome" Style="{StaticResource ShellLink}" Content="首页" Click="ShellLink_Click" AutomationProperties.AutomationId="NavHome"/>
                         <Button x:Name="NavLaunch" Style="{StaticResource ShellLink}" Content="数据库" Click="ShellLink_Click" AutomationProperties.AutomationId="NavLaunch"/>
@@ -340,7 +343,7 @@
                         <Button x:Name="NavSettings" Style="{StaticResource ShellLink}" Content="设置" Click="ShellLink_Click" AutomationProperties.AutomationId="NavSettings"/>
                     </StackPanel>
                     <Border x:Name="NavMark" Background="{StaticResource GreetingAccentBrush}" Width="26"
-                            HorizontalAlignment="Left" VerticalAlignment="Bottom" Height="3" Margin="0,0,0,2" CornerRadius="2"
+                            HorizontalAlignment="Left" VerticalAlignment="Bottom" Height="3" Margin="0,0,0,1" CornerRadius="2"
                             IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
                         <Border.RenderTransform><TranslateTransform x:Name="NavMotion"/></Border.RenderTransform>
                     </Border>
