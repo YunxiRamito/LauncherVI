@@ -1311,6 +1311,26 @@ internal readonly record struct CatalogRefreshResult(
     bool UsedFallback,
     string? Error);
 
+// The installer owns the lease through registration. The downloader enters it only
+// once verified bytes are ready, including the local-file and package-cache paths.
+internal sealed class RepositoryPublication(Func<Task<IDisposable>>? acquire, Func<string> resolveDirectory,
+    string expectedDirectory, CancellationToken cancellation) : IDisposable
+{
+    private IDisposable? _lease;
+
+    internal async Task EnterAsync()
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (acquire is not null && _lease is null)
+            _lease = await acquire().ConfigureAwait(false);
+        cancellation.ThrowIfCancellationRequested();
+        if (!string.Equals(resolveDirectory(), expectedDirectory, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("安装目录已变更，请重新选择目标后重试。");
+    }
+
+    public void Dispose() => Interlocked.Exchange(ref _lease, null)?.Dispose();
+}
+
 /// <summary>
 /// Downloads one build from the console endpoint. Resume, quota and hash handling
 /// live here so the UI only reports progress.
@@ -1576,7 +1596,7 @@ internal sealed class RepositoryDownloader
     internal async Task<RepositoryDownloadOutcome> DownloadAsync(RepositoryBuildAsset asset, string directory,
         string? accessToken, IProgress<(long Received, long Total)>? progress, CancellationToken cancellation,
         string? deployRoot = null, TimeSpan? idleTimeout = null, RepositoryDownloadTrace? trace = null,
-        bool reusePackage = false)
+        bool reusePackage = false, Func<Task>? beforePublish = null)
     {
         if (trace != null) trace.AssetId = asset.AssetId;
         using var online = new OnlineOperation(OnlineFeature.Downloads, cancellation);
@@ -1615,8 +1635,9 @@ internal sealed class RepositoryDownloader
             CheckLeaf(destination);
             CheckLeaf(part);
         }
-        void PublishPartial(DateTime writeTime)
+        async Task PublishPartialAsync(DateTime writeTime)
         {
+            if (beforePublish is not null) await beforePublish().ConfigureAwait(false);
             ValidatePaths();
             var current = new FileInfo(part);
             if (current.Length != asset.SizeBytes || current.LastWriteTimeUtc != writeTime)
@@ -1635,11 +1656,23 @@ internal sealed class RepositoryDownloader
             var existing = new FileInfo(destination);
             if (existing.Length == asset.SizeBytes && await MatchesAsync(destination, asset.Sha256, cancellation)
                     .ConfigureAwait(false))
+            {
+                if (beforePublish is not null)
+                {
+                    await beforePublish().ConfigureAwait(false);
+                    ValidatePaths();
+                    var locked = new FileInfo(destination);
+                    if (!locked.Exists || locked.Length != existing.Length || locked.LastWriteTimeUtc != existing.LastWriteTimeUtc)
+                        throw new InvalidDataException("已安装文件在校验后发生变化，请重试。");
+                    cancellation.ThrowIfCancellationRequested();
+                }
                 return new RepositoryDownloadOutcome(destination, existing.Length, true);
+            }
             // Keep the installed file until a verified replacement can be moved into place.
         }
 
-        if (package != null && await package.RestoreAsync(destination, asset.SizeBytes, cancellation, ValidatePaths)
+        if (package != null && await package.RestoreAsync(destination, asset.SizeBytes, cancellation, ValidatePaths,
+                beforePublish: beforePublish)
             .ConfigureAwait(false))
         {
             if (trace != null) trace.Source = "cache";
@@ -1657,8 +1690,8 @@ internal sealed class RepositoryDownloader
             if (partial == asset.SizeBytes && IsSha256(asset.Sha256)
                 && await MatchesAsync(part, asset.Sha256, cancellation).ConfigureAwait(false))
             {
-                PublishPartial(pending.LastWriteTimeUtc);
-                if (package != null) await package.StoreAsync(destination, asset.SizeBytes, cancellation).ConfigureAwait(false);
+                await PublishPartialAsync(pending.LastWriteTimeUtc).ConfigureAwait(false);
+                if (package != null) await package.StoreAsync(destination, asset.SizeBytes, CancellationToken.None).ConfigureAwait(false);
                 return new RepositoryDownloadOutcome(destination, partial, true);
             }
             if (partial > 0 && partial < asset.SizeBytes)
@@ -1762,8 +1795,8 @@ internal sealed class RepositoryDownloader
             }
 
             if (mirror || attempt.Meter != null) RepositoryDownloadRoutes.ReportRoute(mirror, switched, github != null);
-            PublishPartial(writeTime);
-            if (package != null) await package.StoreAsync(destination, asset.SizeBytes, cancellation).ConfigureAwait(false);
+            await PublishPartialAsync(writeTime).ConfigureAwait(false);
+            if (package != null) await package.StoreAsync(destination, asset.SizeBytes, CancellationToken.None).ConfigureAwait(false);
             attempt.Meter?.Complete();
             return attempt;
         }

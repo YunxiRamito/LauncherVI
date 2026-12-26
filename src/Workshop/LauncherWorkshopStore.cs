@@ -145,7 +145,8 @@ internal sealed record ModBatchOperationResult(
     int UninstalledCount,
     int FailedCount,
     IReadOnlyList<ModRepoOperationDetail> Details,
-    bool ShowBackupNotice = false);
+    bool ShowBackupNotice = false,
+    bool RollbackUnavailable = false);
 
 internal sealed record WorkshopModInstallSummary(
     IReadOnlyList<WorkshopInstalledRecord> ActiveRecords,
@@ -935,6 +936,66 @@ internal static partial class LauncherWorkshopStore
     internal static Func<string, string, bool>? IsModVersionSkipped { get; set; }
     internal static Func<WorkshopInstalledRecord, string, bool>? CaptureRollbackSnapshot { get; set; }
 
+    // Match LauncherUpdateCoordinator's repository key normalization so callers using
+    // either lock helper serialize on the same key.
+    internal static string NormalizeRepoWriteKey(string? repo) =>
+        (repo ?? string.Empty).Trim().ToLowerInvariant();
+
+    /// <summary>
+    /// Acquires repository write locks in canonical key order. The caller owns the returned
+    /// scope, which releases in reverse order. Network waits must happen outside this scope.
+    /// </summary>
+    internal static async Task<IDisposable> AcquireOrderedRepoWriteLocksAsync(
+        IEnumerable<string> repos,
+        CancellationToken cancellation = default)
+    {
+        if (AcquireRepoWriteLock is not { } acquire)
+            return NoopRepoWriteScope.Instance;
+        string[] keys = repos
+            .Select(NormalizeRepoWriteKey)
+            .Where(key => key.Length != 0)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(key => key, StringComparer.Ordinal)
+            .ToArray();
+        var leases = new List<IDisposable>(keys.Length);
+        try
+        {
+            foreach (string key in keys)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                leases.Add(await acquire(key, cancellation).ConfigureAwait(false));
+            }
+            return new OrderedRepoWriteScope(leases);
+        }
+        catch
+        {
+            for (int i = leases.Count - 1; i >= 0; i--)
+                leases[i].Dispose();
+            throw;
+        }
+    }
+
+    private sealed class OrderedRepoWriteScope : IDisposable
+    {
+        private readonly IReadOnlyList<IDisposable> _leases;
+        private int _disposed;
+
+        internal OrderedRepoWriteScope(IReadOnlyList<IDisposable> leases) => _leases = leases;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            for (int i = _leases.Count - 1; i >= 0; i--)
+                _leases[i].Dispose();
+        }
+    }
+
+    private sealed class NoopRepoWriteScope : IDisposable
+    {
+        internal static readonly NoopRepoWriteScope Instance = new();
+        public void Dispose() { }
+    }
+
     internal static async Task<ModBatchOperationResult> SyncModAcrossReposAsync(
         WorkshopItem item,
         IReadOnlyList<ModTargetBuild> installTargets,
@@ -985,6 +1046,7 @@ internal static partial class LauncherWorkshopStore
         int installedCount = 0;
         int uninstalledCount = 0;
         int failedCount = 0;
+        bool rollbackUnavailable = false;
 
         string? downloadedFile = null;
         string actualHash = string.Empty;
@@ -997,10 +1059,10 @@ internal static partial class LauncherWorkshopStore
                 if (!item.TryPackage(out var uri))
                 {
                     string msg = Loc(language,
-                        "该 Mod 没有可信下载地址。",
-                        "該 Mod 沒有可信下載位址。",
-                        "This mod has no trusted download URL.",
-                        "この Mod には信頼できるダウンロード URL がありません。");
+                        "该 Mod 的下载地址、大小或 SHA-256 无效，已取消安装。",
+                        "該 Mod 的下載位址、大小或 SHA-256 無效，已取消安裝。",
+                        "Installation stopped. Check the mod package URL, size and SHA-256.",
+                        "Mod のダウンロード URL、サイズまたは SHA-256 が無効なため、インストールを中止しました。");
                     return new ModBatchOperationResult(false, msg, 0, 0, installTargets.Count, []);
                 }
 
@@ -1052,8 +1114,9 @@ internal static partial class LauncherWorkshopStore
                         using var repoWriteLock = AcquireRepoWriteLock is null
                             ? null
                             : await AcquireRepoWriteLock(target.Repo, cancellation).ConfigureAwait(false);
-                        if (update is not null && update.Installed.Version != item.Version)
-                            CaptureRollbackSnapshot?.Invoke(update.Installed, item.Version);
+                        bool rollbackReady = update is not null &&
+                            update.Installed.Version != item.Version &&
+                            CaptureRollbackSnapshot?.Invoke(update.Installed, item.Version) == true;
                         var res = DeployModPackageToTarget(
                             packagePath: downloadedFile,
                             packageFileName: fileName,
@@ -1074,6 +1137,8 @@ internal static partial class LauncherWorkshopStore
                         if (res.Ok)
                         {
                             installedCount++;
+                            if (update is not null && !rollbackReady)
+                                rollbackUnavailable = true;
                         }
                         else
                             failedCount++;
@@ -1104,7 +1169,20 @@ internal static partial class LauncherWorkshopStore
             bool overallOk = failedCount == 0 && (installedCount > 0 || uninstalledCount > 0 || details.Count == 0);
             string summary = BuildBatchSummary(language, item.LocalizedTitle(language), installedCount, uninstalledCount, failedCount, details);
             bool showBackupNotice = item.BackupNotice && !wasPreviouslyInstalled && installedCount > 0;
-            return new ModBatchOperationResult(overallOk, summary, installedCount, uninstalledCount, failedCount, details, showBackupNotice);
+            if (rollbackUnavailable)
+                summary += "\n" + (update is not null && update.Installed.Version == item.Version
+                    ? Loc(language,
+                        "本次为同版本布局修正，不会建立可回滚点，无法自动回退到旧布局。",
+                        "本次為同版本配置修正，不會建立可回滾點，無法自動回退到舊配置。",
+                        "This same-version layout correction does not create a rollback point; the old layout cannot be restored automatically.",
+                        "同一バージョンの配置修正ではロールバック ポイントを作成しないため、旧配置へ自動で戻せません。")
+                    : Loc(language,
+                        "更新已完成，但未能建立回滚点，无法自动回滚到上一版本。",
+                        "更新已完成，但未能建立回滾點，無法自動回滾到上一版本。",
+                        "The update completed, but no rollback point could be created; the previous version cannot be restored automatically.",
+                        "更新は完了しましたが、ロールバック ポイントを作成できませんでした。前のバージョンへ自動で戻せません。"));
+            return new ModBatchOperationResult(overallOk, summary, installedCount, uninstalledCount, failedCount, details,
+                showBackupNotice, rollbackUnavailable);
         }
         catch (OperationCanceledException)
         {
@@ -1354,10 +1432,10 @@ internal static partial class LauncherWorkshopStore
 
         if (!item.TryPackage(out var uri))
             return new WorkshopOperationResult(false, Loc(language,
-                "该扩展没有可信下载地址。",
-                "該擴充功能沒有可信下載位址。",
-                "This extension has no trusted download URL.",
-                "この拡張機能には信頼できるダウンロード URL がありません。"));
+                "该扩展的下载地址、大小或 SHA-256 无效，已取消安装。",
+                "該擴充功能的下載位址、大小或 SHA-256 無效，已取消安裝。",
+                "Installation stopped. Check the extension package URL, size and SHA-256.",
+                "拡張機能のダウンロード URL、サイズまたは SHA-256 が無効なため、インストールを中止しました。"));
 
         var reg = registry ?? LauncherWorkshopRegistry.Default();
         string stagingDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "workshop-staging"));

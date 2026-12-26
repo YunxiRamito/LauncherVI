@@ -492,6 +492,8 @@ internal sealed class TelemetrySettings
     public bool StarScoutHardwareV2Sent { get; set; }
 }
 
+internal enum ScoutChoiceSave { Saved, WithdrawalMarkerOnly, Failed }
+
 /// <summary>
 /// The launcher settings document.
 /// One JSON file under the data directory, written atomically, every value
@@ -1394,7 +1396,206 @@ internal static class LauncherSettingsStore
         }
     }
 
-    internal static LauncherSettings Load(bool persistMigration = true)
+    // Keep synchronous, in-memory changes and their persistence under the same gate.
+    // Callers acquire any build/operation lease first. Never wait for UI or network here.
+    internal static T WithCurrent<T>(Func<LauncherSettings, T> commit)
+    {
+        lock (Gate) return commit(Current);
+    }
+
+    // Read the latest disk view for tools (including a separate stdio process) without
+    // invalidating live UI references, writing migrations or quarantining the file.
+    internal static LauncherSettings ReadSnapshot()
+    {
+        lock (Gate) return LoadCore(persistMigration: false, readOnly: true);
+    }
+
+    // If settings.json is locked, a separate refusal can still survive restart.
+    // If both writes fail, keep the refusal across Reload for this process.
+    private static long? _unsavedScoutWithdrawal;
+    private static string ScoutOffFile => LauncherPaths.SettingsFile + ".scout-off";
+
+    internal static ScoutChoiceSave CommitScoutChoice(bool accepted, bool initialPrompt, long uid) =>
+        WithCurrent(settings =>
+        {
+            var previous = settings.Telemetry;
+            if (accepted && (_unsavedScoutWithdrawal.HasValue || File.Exists(ScoutOffFile)))
+            {
+                // Never remove the last durable refusal while disk still says "accepted".
+                if (!Save(settings) || !ClearScoutWithdrawal()) return ScoutChoiceSave.Failed;
+            }
+            bool pending = accepted || (!initialPrompt && uid > 0);
+            settings.Telemetry = new TelemetrySettings
+            {
+                ConsentState = accepted ? "accepted" : "declined",
+                ConsentVersion = 2,
+                StarScoutSyncUid = uid,
+                StarScoutChoicePending = pending,
+            };
+            if (Save(settings))
+            {
+                if (!accepted) ClearScoutWithdrawal();
+                return ScoutChoiceSave.Saved;
+            }
+            if (accepted)
+            {
+                settings.Telemetry = previous;
+                return ScoutChoiceSave.Failed;
+            }
+
+            // A first refusal or a guest must never withdraw a future account's grant.
+            _unsavedScoutWithdrawal = pending ? uid : 0;
+            try
+            {
+                LauncherPaths.WriteAllTextAtomic(ScoutOffFile,
+                    _unsavedScoutWithdrawal.Value.ToString(CultureInfo.InvariantCulture));
+                _unsavedScoutWithdrawal = null;
+                return ScoutChoiceSave.WithdrawalMarkerOnly;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                LauncherLog.Write("telemetry", $"Cannot save scout withdrawal: {error.GetType().Name}");
+                return ScoutChoiceSave.Failed;
+            }
+        });
+
+    private static bool ClearScoutWithdrawal()
+    {
+        try
+        {
+            File.Delete(ScoutOffFile);
+            _unsavedScoutWithdrawal = null;
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            LauncherLog.Write("telemetry", $"Cannot clear scout withdrawal: {error.GetType().Name}");
+            return false;
+        }
+    }
+
+    private static LauncherSettings RestoreScoutWithdrawal(LauncherSettings settings)
+    {
+        if (settings.Telemetry.ConsentState == "declined") return settings;
+        long? uid = _unsavedScoutWithdrawal;
+        if (!uid.HasValue)
+        {
+            if (!File.Exists(ScoutOffFile)) return settings;
+            try
+            {
+                uid = long.TryParse(File.ReadAllText(ScoutOffFile), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out long account) ? account : 0;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // An unreadable refusal suppresses local collection only.
+                uid = 0;
+            }
+        }
+        settings.Telemetry = new TelemetrySettings
+        {
+            ConsentState = "declined", ConsentVersion = 2,
+            StarScoutSyncUid = uid.Value, StarScoutChoicePending = uid.Value > 0,
+        };
+        return settings;
+    }
+
+    internal static bool CommitUpdateCheck(UpdateCheckResult result, CancellationToken cancellation) =>
+        WithCurrent(settings =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var updates = settings.Updates;
+            string last = updates.LastCheckAt;
+            var previous = updates.LastResult;
+            if (DateTimeOffset.TryParse(last, CultureInfo.InvariantCulture, DateTimeStyles.None, out var newer)
+                && DateTimeOffset.TryParse(result.CheckedAt, CultureInfo.InvariantCulture, DateTimeStyles.None, out var started)
+                && newer > started)
+                return true; // A later check has already committed.
+            bool saved = false;
+            try
+            {
+                updates.LastCheckAt = result.CheckedAt;
+                updates.LastResult = result;
+                saved = Save(settings);
+                return saved;
+            }
+            finally
+            {
+                if (!saved)
+                {
+                    updates.LastCheckAt = last;
+                    updates.LastResult = previous;
+                }
+            }
+        });
+
+    internal static bool CommitShaderMark(LauncherSettings expected, string repo, string version, bool unsupported) =>
+        WithCurrent(current =>
+        {
+            if (!ReferenceEquals(current, expected)) return false;
+            var precompile = current.Precompile;
+            var marks = unsupported ? precompile.Unsupported : precompile.Compiled;
+            var updated = new Dictionary<string, string>(marks, marks.Comparer);
+            if (unsupported)
+            {
+                precompile.Unsupported = updated;
+                current.MarkPrecompileUnsupported(repo, version);
+            }
+            else
+            {
+                precompile.Compiled = updated;
+                current.MarkShaderCompiled(repo, version);
+            }
+            if (Save(current)) return true;
+            if (unsupported) precompile.Unsupported = marks;
+            else precompile.Compiled = marks;
+            return false;
+        });
+
+    // A build can already be on disk when the settings drive becomes read-only.
+    // Roll back only this registration, leaving the verified build available for a retry.
+    internal static bool CommitPort(InstalledPort port, bool select, bool resetShaders) =>
+        WithCurrent(settings =>
+        {
+            var repo = port.Repo;
+            var installed = settings.Installed;
+            var compiled = settings.Precompile.Compiled;
+            var unsupported = settings.Precompile.Unsupported;
+            var selected = (settings.Ui.SelectedRepo, settings.Ui.SelectedVersion);
+            bool saved = false;
+            try
+            {
+                settings.Installed = new(installed, installed.Comparer) { [repo] = port };
+                if (select)
+                    (settings.Ui.SelectedRepo, settings.Ui.SelectedVersion) = (repo, port.Version);
+                if (resetShaders)
+                {
+                    settings.Precompile.Compiled = new(compiled, compiled.Comparer);
+                    settings.Precompile.Unsupported = new(unsupported, unsupported.Comparer);
+                    settings.ForgetShaderCompiled(repo);
+                }
+                saved = Save(settings);
+                return saved;
+            }
+            finally
+            {
+                if (!saved)
+                {
+                    settings.Installed = installed;
+                    if (select) (settings.Ui.SelectedRepo, settings.Ui.SelectedVersion) = selected;
+                    if (resetShaders)
+                    {
+                        settings.Precompile.Compiled = compiled;
+                        settings.Precompile.Unsupported = unsupported;
+                    }
+                }
+            }
+        });
+
+    internal static LauncherSettings Load(bool persistMigration = true) =>
+        LoadCore(persistMigration, readOnly: false);
+
+    private static LauncherSettings LoadCore(bool persistMigration, bool readOnly)
     {
         try
         {
@@ -1408,7 +1609,7 @@ internal static class LauncherSettingsStore
                     // 于是「只迁一次」实际是「每次启动都重跑」——v3 那次会清 Compiled 标记，
                     // 只要中间任何一次 Save 失败，用户就永久回到「每次启动重新编译着色器」。
                     int defaultsVersionBefore = parsed.Precompile?.DefaultsVersion ?? 0;
-                    var settings = parsed.Normalize();
+                    var settings = RestoreScoutWithdrawal(parsed.Normalize());
                     if (persistMigration && settings.Precompile.DefaultsVersion != defaultsVersionBefore
                         && LauncherSettingsStore.Save(settings))
                     {
@@ -1418,23 +1619,23 @@ internal static class LauncherSettingsStore
                     // 旧布局按版本分的缓存留在 <数据目录>\ports\<端口>\<版本>\home\cache 里白占地方。
                     // 这里只在日志里报一句"发现可清理的 N 份 / X"（后台线程量大小），绝不自动删：
                     // 清理入口是设置 → 通用 → 旧版缓存，用户点了才动磁盘。
-                    LauncherPrecompile.LogOldCacheHint(settings);
+                    if (persistMigration) LauncherPrecompile.LogOldCacheHint(settings);
                     return settings;
                 }
             }
             else
             {
                 // Only new installs need the full setup. Upgrades check individual topics.
-                return new LauncherSettings { WelcomePending = true }.Normalize();
+                return RestoreScoutWithdrawal(new LauncherSettings { WelcomePending = true }.Normalize());
             }
         }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException
                                           or NotSupportedException or ArgumentException)
         {
             LauncherLog.Write("settings", $"读取设置失败，改用默认值：{error.Message}");
-            QuarantineCorruptSettings();
+            if (!readOnly) QuarantineCorruptSettings();
         }
-        return new LauncherSettings().Normalize();
+        return RestoreScoutWithdrawal(new LauncherSettings().Normalize());
     }
 
     /// <summary>

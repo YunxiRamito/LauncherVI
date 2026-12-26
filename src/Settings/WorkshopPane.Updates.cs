@@ -140,6 +140,7 @@ public sealed partial class WorkshopPane
             var coordinator = LauncherRuntime.UpdateCoordinator;
             string summary;
             bool complete;
+            var withoutRollback = new HashSet<WorkshopModUpdate>();
             using (var transfer = StartTransfer())
             {
                 var pending = selected.ToHashSet();
@@ -169,6 +170,7 @@ public sealed partial class WorkshopPane
                                 update: update, approvedDependencies: approved[update], batchToken: modCts.Token);
                         }
                         pending.Remove(update);
+                        if (state.RollbackUnavailable) withoutRollback.Add(update);
                         ReportUpdate(update, state.IsError ? ModUpdatePhase.Failed : ModUpdatePhase.Done, message: state.Message);
                         taskHandle.Complete(!state.IsError,
                             state.IsError ? state.Message : T("updatesDone", "已完成"));
@@ -212,10 +214,11 @@ public sealed partial class WorkshopPane
                         string.Format(T("workshopModUpdateSummary", "已更新 {0} 项，失败 {1} 项，未完成 {2} 项。"),
                         done, results.Count - done, selected.Length - results.Count);
                     if (transfer.Token.IsCancellationRequested) summary = T("consoleStateCancelled", "已取消") + "\n" + summary;
-                    foreach (var (update, _, message) in results.Where(r => !r.Ok))
+                    foreach (var (update, ok, message) in results)
                     {
+                        if (ok && !withoutRollback.Contains(update)) continue;
                         // Failed dependencies can skip ApplyOne entirely.
-                        if (pending.Remove(update)) ReportUpdate(update, ModUpdatePhase.Failed, message: message);
+                        if (!ok && pending.Remove(update)) ReportUpdate(update, ModUpdatePhase.Failed, message: message);
                         summary += $"\n\n{update.Item.LocalizedTitle(_language)} · {update.Build.Repo} · {update.Build.BuildId}\n{message}";
                     }
                 }
@@ -225,7 +228,7 @@ public sealed partial class WorkshopPane
                     _ = RecountModUpdatesAsync();
                 }
             }
-            if (PresentTransferResult(summary) && !complete) await Notice(summary);
+            if (PresentTransferResult(summary) && (!complete || withoutRollback.Count != 0)) await Notice(summary);
         }
         catch (OperationCanceledException) { PresentTransferResult(T("consoleStateCancelled", "已取消")); }
         catch (Exception error)

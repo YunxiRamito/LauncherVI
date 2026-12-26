@@ -17,7 +17,8 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     /// <summary>The launch plugins were told about, while it is still open.</summary>
-    private LaunchSessionInfo? _pluginSession;
+    private readonly PluginLaunchTracker _pluginLaunches = new(TimeProvider.System);
+    private LaunchSessionInfo? _pluginSession => _pluginLaunches.Current;
 
     /// <summary>
     /// Runs the mod pipeline and tells plugins a launch is starting.
@@ -40,7 +41,7 @@ public sealed partial class MainWindow
             WorkingDirectory = plan.Workdir,
             Environment = new Dictionary<string, string>(plan.Env, StringComparer.Ordinal),
         };
-        _pluginSession = session;
+        _pluginLaunches.Begin(session);
 
         if (_pluginHost is null)
             return session;
@@ -72,15 +73,12 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Tells plugins the process exists (and its pid), if a launch is open.</summary>
-    private void MarkPluginSessionStarted(Process? process)
+    private void MarkPluginSessionStarted(LaunchSessionInfo session, Process process)
     {
-        if (_pluginSession is null || process is null || _pluginHost is null)
-            return;
-
         try
         {
-            _pluginSession.ProcessId = process.Id;
-            _pluginHost.NotifyStarted(_pluginSession);
+            if (_pluginLaunches.TryStart(session, process.Id))
+                _pluginHost?.NotifyStarted(session);
         }
         catch (Exception error)
         {
@@ -89,46 +87,28 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Closes the open session, telling plugins how it ended. Safe to call twice.</summary>
-    private void EndPluginSession(int exitCode, double durationSeconds)
+    private void EndPluginSession(LaunchSessionInfo? session, int exitCode = -1, double? processSeconds = null)
     {
-        LaunchSessionInfo? session = _pluginSession;
-        if (session is null)
-            return;
-        _pluginSession = null;
+        var exit = _pluginLaunches.Finish(session, exitCode, processSeconds);
+        if (exit is null) return;
 
         try
         {
-            _pluginHost?.NotifyExited(new GameExitInfo
-            {
-                RepositoryId = session.RepositoryId,
-                Executable = session.Executable,
-                ExitCode = exitCode,
-                DurationSeconds = durationSeconds,
-            });
+            _pluginHost?.NotifyExited(exit);
         }
         catch (Exception error)
         {
             LauncherLog.Write("plugins", $"退出通知失败：{error.Message}");
         }
-
-        if (!_closed)
-        {
-            ScheduleAutoPruneShaders("game-exit");
-            ScheduleAutoCleanCrashDumps("game-exit");
-        }
     }
 
-    /// <summary>
-    /// Closes a session that never reached its natural exit (force stop, window closed, launch
-    /// threw). Uses -1 as the exit code, the same sentinel <see cref="GameExitInfo"/> documents.
-    /// </summary>
-    private void EndPluginSessionIfOpen(int exitCode = -1)
+    // Only the owner of the window can unconditionally close the active launch.
+    private void EndPluginSessionIfOpen() => EndPluginSession(_pluginSession);
+
+    private void ScheduleGameExitMaintenance()
     {
-        if (_pluginSession is null)
-            return;
-        double duration = _launchFlowStartedAt is { } started
-            ? Math.Max(0, (DateTime.UtcNow - started).TotalSeconds)
-            : 0;
-        EndPluginSession(exitCode, duration);
+        if (_closed || _exitRequested) return;
+        ScheduleAutoPruneShaders("game-exit");
+        ScheduleAutoCleanCrashDumps("game-exit");
     }
 }

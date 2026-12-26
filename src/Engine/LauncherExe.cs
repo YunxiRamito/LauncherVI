@@ -196,7 +196,7 @@ internal static class LauncherExe
         var info = LauncherProcess.StartInfo(fileName, arguments, workdir, environment, redirect: false,
             nativeConsole: showConsole);
         var process = new Process { StartInfo = info };
-        process.Start();
+        StartOrDispose(process);
         // redirect:false 时 StandardInput 不存在（访问即抛 InvalidOperationException），
         // 所以"关掉 stdin 让端口不再等交互输入"只能靠重定向来做 —— 见 StartTracked。
         return process;
@@ -240,9 +240,11 @@ internal static class LauncherExe
                 LauncherLog.Write("launch", "控制台已关闭，游戏进程继续运行（输出仍写入日志文件）");
             process.Exited += (_, _) => mirror.Dispose();
         }
-        process.Start();
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
+        StartOrDispose(process, mirror);
+        // Process.Start already succeeded. A closed output pipe must not make
+        // the caller lose ownership of the running game.
+        StartReader(process.BeginOutputReadLine);
+        StartReader(process.BeginErrorReadLine);
         // 重定向模式下我们不留可写的 stdin：立刻关掉，端口读到 EOF 就走非交互分支，
         // 不会卡在"请输入 y/n"这种提问上（redirect:false 的路径根本没这个机会）。
         try
@@ -254,5 +256,30 @@ internal static class LauncherExe
             LauncherLog.Write("launch", $"关闭子进程 stdin 失败：{error.Message}");
         }
         return process;
+    }
+
+    private static void StartOrDispose(Process process, LauncherConsoleMirror? mirror = null)
+    {
+        try
+        {
+            if (!process.Start())
+                throw new InvalidOperationException("未能创建游戏进程。");
+        }
+        catch
+        {
+            // A failed start never produces the Exited event which owns the mirror.
+            mirror?.Dispose();
+            process.Dispose();
+            throw;
+        }
+    }
+
+    private static void StartReader(Action begin)
+    {
+        try { begin(); }
+        catch (Exception error) when (error is InvalidOperationException or IOException)
+        {
+            LauncherLog.Write("launch", $"读取子进程输出失败：{error.Message}");
+        }
     }
 }

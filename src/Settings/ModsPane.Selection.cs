@@ -216,7 +216,24 @@ public sealed partial class ModsPane
             }
             var companions = enable is null
                 ? LauncherWorkshopStore.CaptureModCompanionMap(records, _catalog.Values.ToArray()) : null;
-            var result = await Task.Run(() => LauncherWorkshopStore.ChangeMods(records, enable, approved, language: _language));
+            WorkshopOperationResult result;
+            using (var operation = LauncherRuntime.PortOperation.TryEnterUpdate())
+            {
+                if (operation is null)
+                {
+                    StatusText.Text = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
+                    return;
+                }
+                IEnumerable<string> repos = records.Select(r => r.TargetRepo);
+                if (approved is not null)
+                    repos = repos.Concat(approved.Select(r => r.TargetRepo));
+                using (var repoWriteScope = await LauncherWorkshopStore.AcquireOrderedRepoWriteLocksAsync(repos)
+                           .ConfigureAwait(true))
+                {
+                    result = await Task.Run(() => LauncherWorkshopStore.ChangeMods(records, enable, approved, language: _language))
+                        .ConfigureAwait(true);
+                }
+            }
             Refresh();
             ModsChanged?.Invoke(this, EventArgs.Empty);
             StatusText.Text = result.Message;

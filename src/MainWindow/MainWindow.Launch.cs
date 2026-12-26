@@ -1008,6 +1008,7 @@ public sealed partial class MainWindow
         bool askGraphicsAfterExit = false;
         TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null;
         Process? startedProcess = null;
+        LaunchSessionInfo? pluginSession = null;
         bool memoryCleanedThisLaunch = false;
         bool lowMemoryWarnedThisLaunch = false;
         async Task PrepareMemoryAsync(string stageLabel, string nextStageText)
@@ -1055,6 +1056,7 @@ public sealed partial class MainWindow
                 .ConfigureAwait(true);
             if (installed is null)
                 return;
+            settings = LauncherRuntime.Settings;
             if (installAction is not null)
             {
                 token.ThrowIfCancellationRequested();
@@ -1320,8 +1322,10 @@ public sealed partial class MainWindow
 
             // 插件 Mod 与会话记账统一走 MainWindow.PluginSession：
             // ApplyMods → NotifyLaunching 在这里，NotifyStarted 在进程起来之后，NotifyExited 在退出监视里。
-            await BeginPluginLaunchAsync(plan, repo, installed.Version, note => job.Log(note));
+            pluginSession = await BeginPluginLaunchAsync(plan, repo, installed.Version, note => job.Log(note));
             token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(pluginSession, _pluginSession))
+                throw new OperationCanceledException(token);
 
             job.Log($"启动：{plan.Exe}");
             job.Log($"参数：{LauncherLaunch.DescribeArgv(plan.Args)}");
@@ -1387,6 +1391,7 @@ public sealed partial class MainWindow
                 runStartedAt = DateTimeOffset.UtcNow;
                 job.Log("已识别 Nerr Native 游戏窗口。");
             }
+            MarkPluginSessionStarted(pluginSession, startedProcess);
             settingsRun.Started(startedProcess);
             // 进程一拉起即挂载遥测采集，避免启动期崩溃被记录成 0 秒，同时通过 benchmarkExitTcs 接收真实退出码与脱敏崩溃原因。
             _ = LauncherBenchmarkCollector.TrackGameRunAsync(
@@ -1403,7 +1408,6 @@ public sealed partial class MainWindow
                 benchmarkExitTcs.Task,
                 feedback => scoutDispatcher.TryEnqueue(() =>
                     ShowScoutCaptureFeedback(feedback, launchGeneration, scoutEpoch)));
-            MarkPluginSessionStarted(_gameProcess);
             UpdateForceStopButton();
             settings.Stats.Launches++;
             settings.Stats.LastLaunchAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture);
@@ -1431,8 +1435,8 @@ public sealed partial class MainWindow
                 SetLaunchHint(_text.Get("launchRunning"));
                 MinimizeToTaskbarForGame();
             }
-            _watchedGameProcess = _gameProcess;
-            _ = WatchGameExitAsync(_gameProcess, plan, repo, larpOutput, larpGpu,
+            _watchedGameProcess = startedProcess;
+            _ = WatchGameExitAsync(startedProcess, pluginSession, plan, repo, larpOutput, larpGpu,
                 larpRetried: false,
                 benchmarkExitTcs: benchmarkExitTcs,
                 benchmarkFpsObserver: benchmarkFpsObserver, exitedBeforeWindow: exitedBeforeWindow, runVersion: runVersion,
@@ -1440,6 +1444,7 @@ public sealed partial class MainWindow
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested || failureStage != "deploy-install")
         {
+            if (startedProcess is null) EndPluginSession(pluginSession);
             benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(null, true, string.Empty));
             job.Finish(LauncherJobState.Cancelled);
             await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
@@ -1449,6 +1454,7 @@ public sealed partial class MainWindow
                                           or ArgumentException or HttpRequestException or InvalidDataException
                                           or System.ComponentModel.Win32Exception or OperationCanceledException)
         {
+            if (startedProcess is null) EndPluginSession(pluginSession);
             if (job.State != LauncherJobState.Done)
                 ReportLaunchJobFailure(job, error is OperationCanceledException ? "deploy-download" : failureStage,
                     error: error, operation: error is OperationCanceledException ? "Timeout" : null);
@@ -1458,7 +1464,7 @@ public sealed partial class MainWindow
         }
         finally
         {
-            EnsureStartupWatcher(startedProcess, repo);
+            EnsureStartupWatcher(startedProcess, repo, pluginSession);
             _launchInFlight = false;
             _forceStoppedByUser = false;
             _launchJob = null;
@@ -1615,8 +1621,8 @@ public sealed partial class MainWindow
                      || !string.Equals(installed.Exe, verified.FileName, StringComparison.OrdinalIgnoreCase)
                      || !string.Equals(installed.Source, verified.Source, StringComparison.OrdinalIgnoreCase))
             {
-                installed = LauncherRuntime.RegisterInstalledPort(settings, repo, verified, adapter);
-                LauncherRuntime.Save();
+                installed = LauncherRuntime.CommitInstalledPort(verified, adapter, resetShaders: false)
+                    ?? throw new IOException(_text.Get("dashboardSettingsSaveUnavailable"));
                 return installed;
             }
         }
@@ -1642,8 +1648,8 @@ public sealed partial class MainWindow
                 || !string.Equals(installed.Source, verified.Source, StringComparison.OrdinalIgnoreCase))
             {
                 // 以校验通过的安装登记为准，避免端口记录过期后指向未校验的文件。
-                installed = LauncherRuntime.RegisterInstalledPort(settings, repo, verified, adapter);
-                LauncherRuntime.Save();
+                installed = LauncherRuntime.CommitInstalledPort(verified, adapter, resetShaders: false)
+                    ?? throw new IOException(_text.Get("dashboardSettingsSaveUnavailable"));
             }
             return installed;
         }
@@ -1668,6 +1674,7 @@ public sealed partial class MainWindow
         });
 
         RepositoryInstallResult result;
+        InstalledPort? committedPort = null;
         var local = await LauncherRepositoryInstall.FindVerifiedLocalAsync(ActiveRepositoryCatalog, settings,
             repo, wanted, token).ConfigureAwait(true);
         if (local is not null)
@@ -1709,7 +1716,10 @@ public sealed partial class MainWindow
                         {
                             coordTask.ReportStatus(_text.Get("updatesInstalling"));
                             return LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(repo, coordCts.Token);
-                        })
+                        },
+                        currentSettings: () => LauncherRuntime.Settings,
+                        commitSettings: build => (committedPort = LauncherRuntime.CommitInstalledPort(
+                            build, adapter, select: true)) is not null)
                     .ConfigureAwait(true);
                 coordTask.Complete(result.Ok, result.Ok ? _text.Get("updatesDone") : result.Message);
             }
@@ -1748,22 +1758,22 @@ public sealed partial class MainWindow
         StartStage(_text.Get("launchVerifying"));
         job.SetProgress(VerifyBandEnd, "校验通过", result.Build?.Directory ?? string.Empty);
 
-        var port = LauncherRuntime.RegisterInstalledPort(settings, repo, result.Build!, adapter);
-        settings.ForgetShaderCompiled(repo);
-        ClearExtraStates(settings, repo);
+        var port = committedPort ?? LauncherRuntime.CommitInstalledPort(result.Build!, adapter, select: true)
+            ?? throw new IOException(_text.Get("dashboardSettingsSaveUnavailable"));
+        settings = LauncherRuntime.Settings;
+        if (!ClearExtraStates(settings, repo))
+            throw new IOException(_text.Get("dashboardSettingsSaveUnavailable"));
         // 更新版本后按契约与本地已有缓存判断是否可直接复用，避免无谓提示重跑着色器。
-        if (VersionFor(repo, port.Version) is { ShaderCache.Supported: false })
+        bool unsupported = VersionFor(repo, port.Version) is { ShaderCache.Supported: false };
+        bool reusable = !unsupported && settings.Precompile.CacheMode != "perPort" && HasReusableLocalCache(settings, repo);
+        if ((unsupported || reusable) && !LauncherSettingsStore.CommitShaderMark(settings, repo, port.Version, unsupported))
+            throw new IOException(_text.Get("dashboardSettingsSaveUnavailable"));
+        if (reusable)
         {
-            settings.MarkPrecompileUnsupported(repo, port.Version);
-        }
-        else if (settings.Precompile.CacheMode != "perPort" && HasReusableLocalCache(settings, repo))
-        {
-            settings.MarkShaderCompiled(repo, port.Version);
             job.Log($"本地缓存已有可复用的着色器产物（{PrecompileDirectories(settings, repo).Cache}），升级版本后无需重跑着色器预编译");
         }
-        LauncherRuntime.Save();
 
-        // 装完立刻对齐选择并落盘：即使后续用户取消可选组件安装，主按钮与副标题也与磁盘实际装好的版本保持一致。
+        // 安装登记和当前选择已提交。取消可选组件不应撤销它们。
         RepositoryPickerPanel.AdoptSelection(repo, port.Version);
         PersistSelectedRepository();
         UpdateLaunchAvailability();
@@ -2122,7 +2132,7 @@ public sealed partial class MainWindow
         if (!RepositoryExtras.RemoveExtraStates(kept, onlyIds))
             return true;
         settings.SaveLaunchProfile(repo, kept);
-        if (LauncherSettingsStore.Save(settings))
+        if (LauncherSettingsStore.WithCurrent(live => ReferenceEquals(live, settings) && LauncherSettingsStore.Save(live)))
             return true;
         settings.SaveLaunchProfile(repo, current);
         return false;
@@ -2874,7 +2884,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Wait for the game to exit, then explain the exit code when it is not 0.</summary>
-    private async Task WatchGameExitAsync(Process process, LaunchPlan? plan, string repo,
+    private async Task WatchGameExitAsync(Process process, LaunchSessionInfo? pluginSession, LaunchPlan? plan, string repo,
         LauncherLarpLaunch.Output? larpOutput = null, GpuAdapter? larpGpu = null, bool larpRetried = false,
         TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null,
         FallbackFpsCollector? benchmarkFpsObserver = null, bool exitedBeforeWindow = false, string? runVersion = null,
@@ -2911,7 +2921,7 @@ public sealed partial class MainWindow
                 // "No process is associated with this object" once it has been disposed.
                 code = process.ExitCode;
                 exitCodeKnown = true;
-                if (knownStart && code != 0)
+                if (knownStart)
                 {
                     // ExitTime avoids counting UI delay and the transition out of the loading screen.
                     try
@@ -2920,7 +2930,7 @@ public sealed partial class MainWindow
                         processExitedAt = new DateTimeOffset(exitedUtc);
                         processSeconds = Math.Max(0, (exitedUtc - startedUtc).TotalSeconds);
                         // A custom executable's filename may itself contain private information.
-                        if (repo != CustomRepositoryId && plan is not null)
+                        if (code != 0 && repo != CustomRepositoryId && plan is not null)
                             nativeExit = new LauncherNativeFault(process.Id, startedUtc, exitedUtc, code,
                                 Path.GetFileName(plan.Exe));
                     }
@@ -2937,12 +2947,11 @@ public sealed partial class MainWindow
                 forceStopped = _forceStoppedProcesses.Remove(process);
                 wasCurrent = ReferenceEquals(_gameProcess, process);
                 ReleaseGameProcess(process);
+                EndPluginSession(pluginSession, exitCodeKnown ? code : -1, processSeconds);
             }
 
             if (!wasCurrent) return;
-            EndPluginSession(code, _launchFlowStartedAt is { } startedAt
-                ? Math.Max(0, (DateTime.UtcNow - startedAt).TotalSeconds)
-                : 0);
+            if (pluginSession is { ProcessId: > 0 }) ScheduleGameExitMaintenance();
 
             // WM_CLOSE is a request, not proof of a forced exit. Keep genuine crash diagnostics.
             if (forceStopped || code == 0)

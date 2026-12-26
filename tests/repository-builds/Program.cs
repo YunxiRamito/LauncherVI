@@ -391,6 +391,16 @@ if (args is ["--download-cache"])
         Task<RepositoryDownloadOutcome> Fetch(string version) => repository.DownloadAsync(package,
             Path.Combine(deploy, version), null, null, default, deployRoot: deploy, reusePackage: true);
         var firstInstall = await Fetch("v1");
+        string refusedDirectory = Path.Combine(deploy, "refused");
+        bool refused = false;
+        try
+        {
+            await repository.DownloadAsync(package, refusedDirectory, null, null, default, deployRoot: deploy,
+                reusePackage: true, beforePublish: () => throw new IOException("Refused publication"));
+        }
+        catch (IOException error) when (error.Message == "Refused publication") { refused = true; }
+        Check(refused && transfers == 1 && !File.Exists(Path.Combine(refusedDirectory, package.FileName)),
+            "refusing cached publication cannot fall through to a network request or expose bytes");
         var secondInstall = await Fetch("v2");
         Check(!firstInstall.Reused && secondInstall.Reused && transfers == 1 &&
             File.ReadAllBytes(secondInstall.File).SequenceEqual(content), "two builds, one transfer");
@@ -664,6 +674,37 @@ RepositoryBuildAsset Asset(string id) => new()
 };
 
 var asset = Asset("victory-nvidia-20261203_1-exe");
+
+// Pause after verification but before publication. A refused commit may leave a
+// resumable partial, never a visible build. Retrying must take the same lease.
+{
+    var dir = Path.Combine(root, "publish-lease");
+    var final = Path.Combine(dir, asset.FileName);
+    var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var cancel = new CancellationTokenSource();
+    var pendingPublish = downloader.DownloadAsync(asset, dir, null, null, cancel.Token, beforePublish: async () =>
+    {
+        reached.TrySetResult();
+        await resume.Task;
+    });
+    await reached.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    Check(!File.Exists(final) && File.Exists(final + ".part"), "final file not visible until publication lease");
+    cancel.Cancel();
+    resume.TrySetResult();
+    bool aborted = false;
+    try { await pendingPublish; } catch (OperationCanceledException) { aborted = true; }
+    Check(aborted && !File.Exists(final), "cancel while waiting for the lease does not publish");
+    int entered = 0;
+    Task Enter() { entered++; return Task.CompletedTask; }
+    await downloader.DownloadAsync(asset, dir, null, null, CancellationToken.None, beforePublish: Enter);
+    await downloader.DownloadAsync(asset, dir, null, null, CancellationToken.None, beforePublish: Enter);
+    Check(entered == 2 && File.ReadAllBytes(final).SequenceEqual(payload), "verified partial and reuse both take the lease");
+    using var changed = new RepositoryPublication(null, () => dir + "-other", dir, CancellationToken.None);
+    bool rejectedTarget = false;
+    try { await changed.EnterAsync(); } catch (IOException) { rejectedTarget = true; }
+    Check(rejectedTarget, "revalidate build directory after acquiring the write lease");
+}
 
 string fullDir = Path.Combine(root, "full");
 var full = await downloader.DownloadAsync(asset, fullDir, null, null, CancellationToken.None);
@@ -1540,6 +1581,21 @@ File.WriteAllText(LauncherInstalledBuilds.StoreFile, indexJson.Insert(indexJson.
     """null, {"repo": null}, """));
 Check(LauncherInstalledBuilds.IsVersionInstalled("owner/name", "20261203_1"),
     "null entries cannot hide valid records in the same installation index");
+Check(!LauncherRepositoryRemoval.Execute(withShaders).Ok && Directory.Exists(installDir) && Directory.Exists(shaderDir),
+    "an incomplete index blocks file deletion before any mutation");
+bool invalidChangeRan = false;
+threw = false;
+try
+{
+    LauncherInstalledBuilds.CommitRemoval(() =>
+    {
+        invalidChangeRan = true;
+        return LauncherInstalledBuilds.ForgetRepository(existingBuild.Repo);
+    });
+}
+catch (IOException) { threw = true; }
+Check(threw && !invalidChangeRan && File.ReadAllText(LauncherInstalledBuilds.StoreFile).Contains("null,"),
+    "an incomplete index cannot be silently rewritten by unregistration");
 File.WriteAllText(LauncherInstalledBuilds.StoreFile, indexJson);
 var installedSnapshot = LauncherInstalledBuilds.CaptureInstalledVersions();
 Check(installedSnapshot("OWNER/Name", "20261203_1") && !installedSnapshot("owner/name", "missing"),
@@ -1557,9 +1613,84 @@ Check(!Directory.Exists(Path.Combine(removalGameDir, "repo", "owner_name")),
     "empty repository folders are pruned");
 Check(Directory.Exists(Path.Combine(removalGameDir, "repo")), "pruning stops at the ports root");
 
-LauncherInstalledBuilds.Forget("owner/name", "20261203_1", "universal");
+CheckRegistrationRollback(existingBuild, indexJson);
 Check(LauncherInstalledBuilds.Load().All(entry => entry.Repo != "owner/name"),
     "the build record is cleared once the files are gone");
+
+void CheckRegistrationRollback(InstalledBuild priorBuild, string original)
+{
+    string repo = priorBuild.Repo;
+    string version = priorBuild.Version;
+    var state = new LauncherSettings { SelectedRepo = "another", SelectedVersion = "original" };
+    state.Installed[repo] = priorBuild;
+    state.SeenVersions[repo] = version;
+    state.Ui.LaunchProfiles[repo] = new() { ["option"] = "kept" };
+    state.Ui.PortProfilePromptedRepos.Add(repo);
+    state.Precompile.Compiled[repo] = version;
+    state.Precompile.Unsupported[repo] = "preserve";
+    bool Unchanged() => state.Installed.GetValueOrDefault(repo.ToUpperInvariant()) == priorBuild &&
+        state.SeenVersions.GetValueOrDefault(repo) == version &&
+        state.Ui.LaunchProfiles.GetValueOrDefault(repo)?.GetValueOrDefault("option") == "kept" &&
+        state.Ui.PortProfilePromptedRepos.Contains(repo) && state.Precompile.Compiled.GetValueOrDefault(repo) == version &&
+        state.Precompile.Unsupported.GetValueOrDefault(repo) == "preserve" &&
+        state.Ui.SelectedRepo == "another" && state.Ui.SelectedVersion == "original";
+
+    bool Promote(LauncherSettings current)
+    {
+        current.Installed[repo] = new InstalledBuild { Repo = repo, Version = "new" };
+        current.Precompile.Compiled.Remove(repo);
+        current.Precompile.Unsupported.Remove(repo);
+        current.Ui.SelectedRepo = repo;
+        current.Ui.SelectedVersion = "new";
+        return true;
+    }
+    bool failed = false;
+    try { LauncherRepositoryRemoval.CommitRegistration(state, Promote, _ => false); }
+    catch (IOException) { failed = true; }
+    Check(failed && Unchanged(), "failed fallback promotion restores the current build, shader marks and both picker fields");
+
+    int Remove(LauncherSettings current)
+    {
+        int count = LauncherInstalledBuilds.ForgetRepository(repo);
+        current.Installed.Remove(repo);
+        current.SeenVersions.Remove(repo);
+        current.Ui.LaunchProfiles.Remove(repo);
+        current.Ui.PortProfilePromptedRepos.Remove(repo);
+        current.Precompile.Compiled.Remove(repo);
+        current.Precompile.Unsupported.Remove(repo);
+        return count;
+    }
+    int Commit(Func<LauncherSettings, bool> save) => LauncherInstalledBuilds.CommitRemoval(() =>
+        LauncherRepositoryRemoval.CommitRegistration(state, Remove, save));
+    string prior = original.Replace("\"repo\":", "\"futureFlag\": true, \"repo\":");
+    File.WriteAllText(LauncherInstalledBuilds.StoreFile, prior);
+    if (OperatingSystem.IsWindows())
+    {
+        using var locked = File.Open(LauncherInstalledBuilds.StoreFile, FileMode.Open, FileAccess.Read, FileShare.Read);
+        failed = false;
+        bool saveRan = false;
+        try { Commit(_ => saveRan = true); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { failed = true; }
+        Check(failed && !saveRan && Unchanged() && File.ReadAllText(LauncherInstalledBuilds.StoreFile) == prior,
+            "failed index write leaves registration intact and never saves settings");
+    }
+    foreach (bool throwOnSave in new[] { false, true })
+    {
+        failed = false;
+        try { Commit(_ => throwOnSave ? throw new IOException("save fault") : false); }
+        catch (IOException) { failed = true; }
+        Check(failed && Unchanged() && File.ReadAllText(LauncherInstalledBuilds.StoreFile) == prior,
+            $"uninstall restores in-memory settings and the original index including future fields (throw={throwOnSave})");
+    }
+
+    // A new file may have appeared in the already cleaned directory. Retrying
+    // registration must not run the destructive part of the original plan again.
+    Directory.CreateDirectory(priorBuild.Directory);
+    string replacement = Path.Combine(priorBuild.Directory, "user.txt");
+    File.WriteAllText(replacement, "keep");
+    Check(Commit(_ => true) == 1 && !state.Installed.ContainsKey(repo) && File.ReadAllText(replacement) == "keep",
+        "retrying only the registration leaves a replacement file intact");
+}
 
 // 删不掉的时候必须报失败：调用方据此保留登记，用户还能重试。
 string lockedDir = Path.Combine(removalGameDir, "repo", "locked_repo", "20261203_1");

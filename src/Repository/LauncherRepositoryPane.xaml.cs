@@ -798,14 +798,13 @@ public sealed partial class LauncherRepositoryPane : UserControl
         {
             string directory = LauncherRuntime.Settings.RepoDirFor(repository.Repo, version.Name, build.Id);
             stage = "deploy-download";
+            using var publication = new RepositoryPublication(
+                () => LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(repository.Repo, coordCts.Token),
+                () => LauncherRuntime.Settings.RepoDirFor(repository.Repo, version.Name, build.Id), directory, coordCts.Token);
             var outcome = await _downloader.DownloadAsync(build.Asset, directory, AccessToken(), coordProgress,
-                coordCts.Token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir, trace: download, reusePackage: true).ConfigureAwait(true);
-            if (!ReferenceEquals(_job, job))
-            {
-                coordTask.Complete(false, Get("consoleStateCancelled"));
-                return;
-            }
-            coordCts.Token.ThrowIfCancellationRequested();
+                coordCts.Token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir, trace: download, reusePackage: true,
+                beforePublish: publication.EnterAsync).ConfigureAwait(true);
+            // The verified file has been published. Finish registration even on a late cancellation.
             coordTask.ReportStatus(Get("updatesInstalling"));
             stage = "deploy-install";
             var installedRecord = LauncherRepositoryContractCache.RecordInstalled(version, new InstalledBuild
@@ -819,14 +818,18 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 Sha256 = build.Asset.Sha256,
                 InstalledAt = DateTime.UtcNow.ToString("o"),
             });
-            var settings = LauncherRuntime.Settings;
-            var port = LauncherRuntime.RegisterInstalledPort(settings, repository.Repo, installedRecord,
-                LauncherRuntime.AdapterFor(repository.Repo));
-            settings.Ui.SelectedRepo = port.Repo;
-            settings.Ui.SelectedVersion = port.Version;
-            settings.ForgetShaderCompiled(port.Repo);
-            if (!LauncherSettingsStore.Save(settings))
+            var port = LauncherRuntime.CommitInstalledPort(installedRecord,
+                LauncherRuntime.AdapterFor(repository.Repo), select: ReferenceEquals(_job, job) && !coordCts.IsCancellationRequested);
+            if (port is null)
                 throw new IOException(Get("dashboardSettingsSaveUnavailable"));
+            var settings = LauncherRuntime.Settings;
+            if (!ReferenceEquals(_job, job) || coordCts.IsCancellationRequested)
+            {
+                installed = true;
+                coordTask.Complete(true, Get("updatesDone"));
+                job.Finish(LauncherJobState.Done);
+                return;
+            }
             try
             {
                 var profile = settings.LaunchProfileFor(repository.Repo);
