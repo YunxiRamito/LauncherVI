@@ -343,8 +343,11 @@ public sealed partial class MainWindow
         if (repo.Length == 0)
             RepositoryPicker.ShowSelection(null, string.Empty, string.Empty, string.Empty, placeholder);
         else if (repo == CustomRepositoryId)
-            RepositoryPicker.ShowSelection(repo, _text.Get("customRepository"),
-                Path.GetFileName(LauncherRuntime.Settings.Ui.CustomRepositoryExecutable), string.Empty, placeholder);
+        {
+            string file = Path.GetFileName(LauncherRuntime.Settings.Ui.CustomRepositoryExecutable);
+            RepositoryPicker.ShowSelection(repo, _text.Get("customRepository"), file, string.Empty, placeholder,
+                OnLaunchPage ? null : file);
+        }
         else
         {
             string name = RepositoryColors.Label(repo);
@@ -353,7 +356,12 @@ public sealed partial class MainWindow
             if (OnLaunchPage) detail = $"{name}  ·  {detail}";
             // A published build may not exist in the separate dashboard snapshot.
             string iconPath = LauncherIcons.Resolve(repo);
-            RepositoryPicker.ShowSelection(repo, title, detail, iconPath, placeholder);
+            // The home wordmark already identifies the port. Retain the full localized
+            // build description for the icon tooltip, screen readers and the launch shelf.
+            string version = RepositoryPickerPanel.SelectedVersion;
+            if (version.Length == 0)
+                version = LauncherRuntime.InstalledFor(repo)?.Version ?? detail;
+            RepositoryPicker.ShowSelection(repo, title, detail, iconPath, placeholder, OnLaunchPage ? null : version);
             if (iconPath.Length == 0 && ActiveRepositoryCatalog?.Find(repo) is { } record)
                 _ = LoadSelectedIconAsync(repo, record.Icon);
         }
@@ -793,11 +801,8 @@ public sealed partial class MainWindow
         // 别的面板可能已经刷新过仓库目录：同步过来，状态行与后续启动始终对齐最新契约。
         _repositoryCatalog = ActiveRepositoryCatalog;
 
-        // 这两句与选没选仓库无关：低完整性 / 日志写不进去的时候，用户连仓库那一栏都可能是空的，
-        // 而偏偏这两种情况才是"点了就是不动"的真正原因。
+        // 低完整性有独立的可操作提醒，日志写入问题仍保留原来的诊断提示。
         var warnings = new List<string>();
-        if (LauncherIntegrity.IsLow)
-            warnings.Add(_text.Get("launchStatusLowIntegrity"));
         if (_launchLogBroken || LauncherLog.WriteBroken)
             warnings.Add(_text.Get("launchStatusLogBroken"));
 
@@ -857,6 +862,29 @@ public sealed partial class MainWindow
         if (!LauncherRuntime.GameReady() && needsGame != false)
             return _text.Get("launchStatusWarmSkippedNoGame");
         return _text.Get("launchStatusWarmPending");
+    }
+
+    private async void InstallWarningButton_Click(object sender, RoutedEventArgs args)
+    {
+        if (_closed || Root.XamlRoot is not { } root) return;
+        var theme = LauncherDialogTheme.FromPalette(GetShellPalette(),
+            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        string userFolder = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        // Keep both paths selectable if a low-integrity process cannot open Explorer.
+        string body = $"{_text.Get("homeMoveGuideSteps")}\n\n{AppContext.BaseDirectory}";
+        if (!string.IsNullOrEmpty(userFolder))
+            body += $"\n→ {userFolder}";
+        var dialog = LauncherDialog.Create(root, theme, _text.Get("homeMoveGuide"),
+            LauncherDialog.Scroll(LauncherDialog.Text(body, theme)),
+            primaryButtonText: _text.Get("repoManageOpenFolder"),
+            secondaryButtonText: string.IsNullOrEmpty(userFolder) ? null : _text.Get("homeOpenUserFolder"),
+            closeButtonText: _text.Get("close"), defaultButton: ContentDialogButton.Close);
+        var result = await LauncherDialog.ShowSerializedAsync(dialog, "ui");
+        if (_closed) return;
+        if (result == ContentDialogResult.Primary)
+            LauncherPaths.RevealInExplorer(AppContext.BaseDirectory);
+        else if (result == ContentDialogResult.Secondary)
+            LauncherPaths.RevealInExplorer(userFolder);
     }
 
     /// <summary>把状态行写进按钮副标题；<paramref name="hint"/> 为 null 时用三段状态。</summary>
@@ -3404,7 +3432,7 @@ public sealed partial class MainWindow
     }
 
     private void SetLaunchSymbol(string? glyph) =>
-        LaunchGlyph.Glyph = glyph ?? LaunchProgressPresentation.LaunchGlyph;
+        LaunchGlyph.Glyph = glyph ?? "\u25B6";
 
     private void LaunchButton_SizeChanged(object sender, SizeChangedEventArgs args)
     {

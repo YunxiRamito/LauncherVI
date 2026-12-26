@@ -175,8 +175,6 @@ public sealed partial class MainWindow
         SetBrush(Root.Resources, "SurfacePressedBrush", _highContrast ? _palette.AccentSoft : LauncherControlFill.Pressed(_palette.IsDark));
         SetBrush(Root.Resources, "SurfaceHoverBorderBrush", _highContrast ? _palette.Accent : LauncherControlFill.Stroke(_palette.IsDark));
         SetBrush(Root.Resources, "LineBrush", lineColor);
-        SetBrush(Root.Resources, "GreetingOnlineBrush", _highContrast ? _palette.Text
-            : _palette.IsDark ? ColorHelper.FromArgb(255, 44, 203, 108) : ColorHelper.FromArgb(255, 22, 116, 71));
         SetBrush(Root.Resources, "FocusHaloBrush", _palette.Background);
         // 仓库面板的语义色：浅色主题下「已部署」原来是系统警示黄，白底上几乎看不见，
         // 现在三种颜色都由 LauncherPalette 按当前表面算到 ≥4.5:1。

@@ -11,7 +11,6 @@ public sealed partial class MainWindow
         UpdateAccountIdentityDescription(_account?.Nickname);
         RefreshAvatarAvailability();
         GreetingSignInItem.Text = _text.Get("accountMenuSignIn");
-        GreetingAccountItem.Text = _text.Get("accountMenuOpen");
         GreetingPersonalCenterItem.Text = _text.Get("accountMenuPersonalCenter");
         GreetingSignOutItem.Text = _text.Get("accountMenuSignOut");
     }
@@ -22,7 +21,16 @@ public sealed partial class MainWindow
         GreetingSignInItem.IsEnabled = GreetingPersonalCenterItem.IsEnabled = !disabled;
         string label = _text.Get(disabled ? "accountIpDisabled" : "accountMenu");
         var badges = string.Join(" · ", _nicknameRankBadges.Select(badge => badge.Label));
-        ToolTipService.SetToolTip(GreetingAvatarButton, badges.Length == 0 ? label : $"{label}\n{badges}");
+        var identity = string.IsNullOrWhiteSpace(_account?.Nickname) ? label : $"{_account.Nickname} · {_text.Get("accountMenu")}";
+        GreetingAccountItem.Text = _text.Get("accountMenuOpen");
+        if (_account is { Uid: > 0 } account)
+        {
+            string uid = string.Format(_text.Get("greetingUid"), account.Uid);
+            identity += $" · {uid}";
+            GreetingAccountItem.Text += $" · {uid}";
+        }
+        if (disabled && _account is not null) identity += $"\n{label}";
+        ToolTipService.SetToolTip(GreetingAvatarButton, badges.Length == 0 ? identity : $"{identity}\n{badges}");
         AutomationProperties.SetHelpText(GreetingAvatarButton, label);
     }
 

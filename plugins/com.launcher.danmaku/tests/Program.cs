@@ -160,14 +160,36 @@ if (args is [] or ["--rank-styles"])
 
 // Test actual layout math without creating a XAML window or requesting a live connection.
 {
-    Assert(DanmakuDockLayout.ToggleSize(626, 304) == 32 &&
-        DanmakuDockLayout.ToggleSize(1024, 528) == 38 &&
-        DanmakuDockLayout.ToggleSize(1440, 762) == 44 &&
-        DanmakuDockLayout.ToggleSize(2560, 1392) == 44, "toggle follows the viewport within desktop limits");
+    Assert(DanmakuDockLayout.ToggleSize(626, 304) == new Size(34, 34) &&
+        DanmakuDockLayout.ToggleSize(699, 350) == new Size(35, 35) &&
+        DanmakuDockLayout.ToggleSize(700, 349) == new Size(35, 35) &&
+        DanmakuDockLayout.ToggleSize(700, 350) == new Size(80, 35) &&
+        DanmakuDockLayout.ToggleSize(1024, 528) == new Size(80, 40) &&
+        DanmakuDockLayout.ToggleSize(2560, 1392) == new Size(80, 40), "toggle respects caption breakpoints and height limits");
+    foreach (var (language, closed, open) in new[] {
+        ("zh-CN", "弹幕", "收起"), ("zh-Hant", "彈幕", "收合"), ("en", "Chat", "Hide"), ("ja", "弾幕", "閉じる") })
+    {
+        Assert(DanmakuLocale.DockLabel(language, false) == closed && DanmakuLocale.DockLabel(language, true) == open,
+            "toggle uses the localized editor action");
+        var expand = DanmakuLocale.ExpandDockTooltip(language);
+        var collapse = DanmakuLocale.CollapseDockTooltip(language);
+        Assert(expand.Length > 1 && collapse.Length > 1 && expand != collapse &&
+            expand != DanmakuLocale.ShowFeedTooltip(language) && collapse != DanmakuLocale.HideFeedTooltip(language),
+            "editor actions have distinct accessible labels from feed visibility");
+    }
+    foreach (double gap in new[] { 40d, 42d, 45d, 56d, 79d, 80d, 83d, 85d })
+    {
+        var slot = new Rect(310, 200, gap, 80);
+        var dock = DanmakuDockLayout.BesideAccount(slot, 580, new Size(260, 42), 8, new Size(80, 40));
+        double expectedWidth = gap < 80 ? 40 : 80;
+        Assert(dock.Button.Width == expectedWidth && dock.Button.Left >= slot.Left &&
+            dock.Button.Right == slot.Right - Math.Min(5, gap - expectedWidth),
+            "narrow slots give up the caption or inset before overlapping the launch button");
+    }
     foreach (double viewport in new[] { 320d, 640d, 842d, 1280d, 1920d })
     {
         double right = viewport - 24;
-        double toggleSize = DanmakuDockLayout.ToggleSize(viewport, viewport * .5625 - 48);
+        Size toggleSize = DanmakuDockLayout.ToggleSize(viewport, viewport * .5625 - 48);
         foreach (double gap in new[] { 52d, 115d, 265d, 440d })
         foreach (double height in new[] { 42d, 76d })
         {
@@ -177,8 +199,9 @@ if (args is [] or ["--rank-styles"])
             var dock = DanmakuDockLayout.BesideAccount(slot, right, new Size(width, height), 8, toggleSize);
             var compact = DanmakuDockLayout.BesideAccount(slot, right, new Size(228, 42), 8, toggleSize);
             Assert(dock.Button == compact.Button && dock.Button.Right == accountLeft - 5 &&
-                dock.Button.Left >= slot.Left && dock.Button.Top + toggleSize / 2 == slot.Bottom &&
-                dock.Button.Width == toggleSize && dock.Button.Height == toggleSize,
+                dock.Button.Left >= slot.Left && dock.Button.Top + toggleSize.Height / 2 == slot.Bottom &&
+                dock.Button.Width == (slot.Width < toggleSize.Width ? toggleSize.Height : toggleSize.Width) &&
+                dock.Button.Height == toggleSize.Height,
                 "toggle and collapse share a centred target clear of launch controls");
             Assert(dock.Editor.Bottom <= dock.Button.Top - 8 && dock.Editor.Right == right &&
                 dock.Editor.Left >= 8, "editor opens upwards within the window");

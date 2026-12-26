@@ -23,8 +23,8 @@ namespace LauncherV.Danmaku;
 /// 交互原则：
 /// <list type="bullet">
 /// <item>输入栏初始收起，点击弹幕层以外的区域时收起并保留草稿；</item>
-/// <item>「弹」按钮支持拖动，输入栏沿按钮所在边向内展开，收起时回到原位；</item>
-/// <item>输入栏收起为简洁对称的「弹」按钮时，上方弹幕流<b>保持显示</b>且继续接收实时推送，不中断不重放；</item>
+/// <item>账号旁的评论图标只切换弹幕输入栏，展开后在原位显示收起箭头；</item>
+/// <item>输入栏收起时，上方弹幕流<b>保持显示</b>且继续接收实时推送，不中断不重放；</item>
 /// <item>全面跟随启动器深浅主题、高对比度、主题色与 Win11 圆角 / Win10 方角。</item>
 /// </list>
 /// </summary>
@@ -80,13 +80,15 @@ internal sealed class DanmakuOverlay : IDisposable
     private readonly TextBox _inlineSend = new();
     private readonly Button _sendButton = new();
     private readonly Button _toggleButton = new();
+    private readonly StackPanel _toggleContent = new() { Orientation = Orientation.Horizontal, Spacing = 7 };
+    private readonly TextBlock _toggleLabel = new() { FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
     private readonly Dictionary<string, SolidColorBrush> _bubbleBrushes = new();
 
     /// <summary>历史记录保留原版上拉箭头（Segoe MDL2 / Fluent 的 \uE110）。</summary>
     private readonly FontIcon _historyIcon = new() { Glyph = "\uE81C", FontSize = 13 };
     private readonly FontIcon _styleIcon = new() { Glyph = "\uE790", FontSize = 13 };
     private readonly FontIcon _sendIcon = new() { Glyph = "\uE724", FontSize = 13 };
-    private readonly FontIcon _collapseIcon = new() { Glyph = "\uE70D", FontSize = 14 };
+    private readonly FontIcon _toggleIcon = new();
 
     private string _defaultPlaceholder = string.Empty;
     private string _shownPlaceholder = string.Empty;
@@ -364,6 +366,7 @@ internal sealed class DanmakuOverlay : IDisposable
             return;
 
         _dockExpanded = expanded;
+        ApplyBubbleTheme(_theme.ControlRadius());
         WatchOutsidePress(expanded);
         if (playSound)
             _context.PlaySound(expanded ? "selected" : "back");
@@ -376,7 +379,7 @@ internal sealed class DanmakuOverlay : IDisposable
             CloseMentionPopup();
             HideNoticePopup();
             _styleFlyout?.Hide();
-            _adminFlyout?.Hide();   // 锚点缩成「弹」按钮了，管理面板跟着收
+            _adminFlyout?.Hide();
         }
 
         bool animate = _context.Settings.GetFlag(DanmakuCanvas.EffectsSettingKey, true) &&
@@ -500,17 +503,19 @@ internal sealed class DanmakuOverlay : IDisposable
                 : compositor.CreateCubicBezierEasingFunction(new Vector2(.4f, 0), new Vector2(.8f, .2f));
             var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
             batch.Completed += (_, _) => Finish();
-            void Animate(CompositionObject target, string property, float closed, float open)
+            void Animate(CompositionObject target, string property, float closed, float open, bool reverseOnCollapse = true)
             {
                 var movement = compositor.CreateScalarKeyFrameAnimation();
-                movement.InsertKeyFrame(0, expand ? closed : open);
-                movement.InsertKeyFrame(1, expand ? open : closed, ease);
+                bool reverse = !expand && reverseOnCollapse;
+                movement.InsertKeyFrame(0, reverse ? open : closed);
+                movement.InsertKeyFrame(1, reverse ? closed : open, ease);
                 movement.Duration = TimeSpan.FromMilliseconds(expand ? 220 : 155);
                 target.StartAnimation(property, movement);
             }
             Animate(clip, "TopInset", (float)_dockHeight, 0);
             Animate(visual, "Translation.Y", 8, 0);
             Animate(visual, "Opacity", 0, 1);
+            Animate(ElementCompositionPreview.GetElementVisual(_toggleContent), "Opacity", .45f, 1, reverseOnCollapse: false);
             batch.End();
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException
@@ -543,7 +548,7 @@ internal sealed class DanmakuOverlay : IDisposable
         ApplyModerationTheme();
         _refreshSwatches?.Invoke();
 
-        foreach (FontIcon icon in new[] { _historyIcon, _styleIcon, _adminIcon, _sendIcon, _collapseIcon })
+        foreach (FontIcon icon in new[] { _historyIcon, _styleIcon, _adminIcon, _sendIcon, _toggleIcon })
             icon.FontFamily = iconFont;
 
         var dockRadius = controlRadius;
@@ -632,19 +637,24 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private void ApplyBubbleTheme(CornerRadius radius)
     {
-        // The bubble sits directly on the home artwork. The editor's tinted
-        // surface and accent focus ring can clash with a different repository.
+        // A quiet neutral fill separates the button from the wallpaper. Only
+        // the expanded input uses the repository accent.
         bool highContrast = _theme.IsHighContrast;
         bool dark = _theme.IsDark;
         Color ink = highContrast ? _theme.TextColor : dark ? Colors.White : Colors.Black;
         Color paper = highContrast ? _theme.SurfaceColor : dark ? Colors.Black : Colors.White;
+        bool active = _dockExpanded && !highContrast;
+        Color tint = active ? _theme.AccentStrongColor : ink;
+        Color glyph = active ? DanmakuTheme.ReadableAccent(tint, DanmakuTheme.Mix(_theme.SurfaceColor, tint, .2), _theme.TextColor)
+            : _theme.TextColor;
+        _toggleIcon.Glyph = _dockExpanded ? "\uE70D" : "\uE90A"; // ChevronDown / Comment
+        _toggleLabel.Text = DanmakuLocale.DockLabel(_context.Language, _dockExpanded);
         _toggleButton.CornerRadius = radius;
-        _toggleButton.BorderThickness = new Thickness(1);
         _toggleButton.Background = highContrast ? _theme.SurfaceBrush
-            : new SolidColorBrush(DanmakuTheme.WithAlpha(ink, dark ? (byte)22 : (byte)15));
+            : new SolidColorBrush(DanmakuTheme.WithAlpha(tint, active ? (byte)40 : (byte)19));
         _toggleButton.BorderBrush = highContrast ? _theme.TextBrush
-            : new SolidColorBrush(DanmakuTheme.WithAlpha(ink, 38));
-        _toggleButton.Foreground = _theme.TextBrush;
+            : new SolidColorBrush(DanmakuTheme.WithAlpha(tint, active ? (byte)60 : (byte)28));
+        _toggleButton.Foreground = active ? new SolidColorBrush(glyph) : _theme.TextBrush;
         _toggleButton.FocusVisualPrimaryBrush = highContrast ? _theme.FocusBrush : new SolidColorBrush(ink);
         _toggleButton.FocusVisualSecondaryBrush = highContrast ? _theme.FocusHaloBrush : new SolidColorBrush(paper);
 
@@ -657,12 +667,16 @@ internal sealed class DanmakuOverlay : IDisposable
             else
                 _toggleButton.Resources[key] = _bubbleBrushes[key] = new SolidColorBrush(color);
         }
-        StateBrush("ButtonBackgroundPointerOver", highContrast ? ink : DanmakuTheme.WithAlpha(ink, dark ? (byte)36 : (byte)26));
-        StateBrush("ButtonBackgroundPressed", highContrast ? paper : DanmakuTheme.WithAlpha(ink, dark ? (byte)48 : (byte)36));
-        StateBrush("ButtonBorderBrushPointerOver", highContrast ? ink : DanmakuTheme.WithAlpha(ink, 56));
-        StateBrush("ButtonBorderBrushPressed", highContrast ? ink : DanmakuTheme.WithAlpha(ink, 38));
-        StateBrush("ButtonForegroundPointerOver", highContrast ? paper : _theme.TextColor);
-        StateBrush("ButtonForegroundPressed", _theme.TextColor);
+        StateBrush("ButtonBackgroundPointerOver", highContrast ? ink : DanmakuTheme.WithAlpha(tint, active ? (byte)52 : (byte)32));
+        StateBrush("ButtonBackgroundPressed", highContrast ? paper : DanmakuTheme.WithAlpha(tint, active ? (byte)64 : (byte)43));
+        StateBrush("ButtonBorderBrushPointerOver", highContrast ? ink : DanmakuTheme.WithAlpha(tint, 48));
+        StateBrush("ButtonBorderBrushPressed", highContrast ? ink : DanmakuTheme.WithAlpha(tint, 32));
+        StateBrush("ButtonForegroundPointerOver", highContrast ? paper : glyph);
+        StateBrush("ButtonForegroundPressed", glyph);
+        string hint = _dockExpanded ? DanmakuLocale.CollapseDockTooltip(_context.Language)
+            : DanmakuLocale.ExpandDockTooltip(_context.Language);
+        AutomationProperties.SetName(_toggleButton, hint);
+        ToolTipService.SetToolTip(_toggleButton, hint);
     }
 
     // —— 构建 WinUI 紧凑输入栏 ——
@@ -811,9 +825,12 @@ internal sealed class DanmakuOverlay : IDisposable
             }
         };
 
-        _toggleButton.BorderThickness = new Thickness(0);
-        _toggleButton.Background = new SolidColorBrush(Colors.Transparent);
-        _toggleButton.FontWeight = FontWeights.SemiBold;
+        _toggleButton.BorderThickness = new Thickness(1);
+        _toggleButton.Padding = new Thickness(0);
+        _toggleIcon.VerticalAlignment = VerticalAlignment.Center;
+        _toggleContent.Children.Add(_toggleIcon);
+        _toggleContent.Children.Add(_toggleLabel);
+        _toggleButton.Content = _toggleContent;
         _toggleButton.HorizontalContentAlignment = HorizontalAlignment.Center;
         _toggleButton.VerticalContentAlignment = VerticalAlignment.Center;
         _toggleButton.UseSystemFocusVisuals = true;
@@ -2993,7 +3010,6 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private void ApplyDockVisualState(bool expanded)
     {
-        string lang = _context.Language;
         Visibility expandedVis = expanded ? Visibility.Visible : Visibility.Collapsed;
         _dock.Visibility = expandedVis;
         _historyButton.Visibility = expandedVis;
@@ -3002,13 +3018,6 @@ internal sealed class DanmakuOverlay : IDisposable
         _inlineSend.Visibility = expandedVis;
         _sendButton.Visibility = expandedVis;
         _quoteBar.Visibility = expanded && _replyTarget is not null ? Visibility.Visible : Visibility.Collapsed;
-        _toggleButton.Padding = new Thickness(0);
-        string label = Text("pluginsDanmakuBubble", "弹");
-        _toggleButton.Content = expanded ? _collapseIcon : label.Length == 1 ? label :
-            new FontIcon { FontFamily = _theme.IconFont, Glyph = "\uE8F2", FontSize = 16 };
-        AutomationProperties.SetName(_toggleButton, expanded ? Text("pluginsDanmakuCollapse", "收起") : label);
-        ToolTipService.SetToolTip(_toggleButton, expanded ? DanmakuLocale.CollapseDockTooltip(lang)
-            : DanmakuLocale.ExpandDockTooltip(lang));
     }
 
     // —— 发送可用状态与限制倒计时 ——
@@ -3472,12 +3481,20 @@ internal sealed class DanmakuOverlay : IDisposable
             _dockHeight = Math.Max(42, Math.Ceiling(_dock.DesiredSize.Height));
         }
 
-        double toggleSize = DanmakuDockLayout.ToggleSize(_width, _height);
-        _toggleButton.Width = _toggleButton.Height = _toggleButton.MinWidth = _toggleButton.MinHeight = toggleSize;
-        _toggleButton.FontSize = 14 + (toggleSize - 32) / 4;
-        if (_toggleButton.Content is FontIcon icon)
-            icon.FontSize = _toggleButton.FontSize;
+        Size toggleSize = DanmakuDockLayout.ToggleSize(_width, _height);
         _layout = DanmakuDockLayout.BesideAccount(slot, panelRight, new Size(_dockWidth, _dockHeight), DockGap, toggleSize);
+        var button = _layout.Button;
+        _toggleButton.Width = _toggleButton.MinWidth = button.Width;
+        _toggleButton.Height = _toggleButton.MinHeight = button.Height;
+        _toggleIcon.FontSize = 16;
+        _toggleLabel.Visibility = button.Width > button.Height ? Visibility.Visible : Visibility.Collapsed;
+        if (_toggleLabel.Visibility == Visibility.Visible)
+        {
+            // Respect Windows text scaling without clipping or widening the hit target.
+            _toggleContent.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            if (_toggleContent.DesiredSize.Width > button.Width - 12 || _toggleContent.DesiredSize.Height > button.Height - 4)
+                _toggleLabel.Visibility = Visibility.Collapsed;
+        }
         Canvas.SetLeft(_toggleButton, _layout.Button.Left);
         Canvas.SetTop(_toggleButton, _layout.Button.Top);
         Canvas.SetLeft(_dock, _layout.Editor.Left);

@@ -1,11 +1,6 @@
 using System.Net.Http;
 using LauncherVI.Plugins;
-using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
-using Microsoft.UI.Xaml.Automation.Peers;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
-using Windows.Foundation;
 
 namespace LauncherVI;
 
@@ -84,7 +79,8 @@ public sealed partial class MainWindow
         if (_nicknameRankBadges.SequenceEqual(badges)) return false;
 
         _nicknameRankBadges = badges;
-        GreetingIdentity.SetBadges(badges, (Brush)Root.Resources["MutedBrush"]);
+        GreetingRankLabel.Text = badges.FirstOrDefault()?.Label ?? string.Empty;
+        FitGreetingBadge();
         PreferencesPane.SetWornRankBadges(badges);
         UpdateAccountIdentityDescription(_account?.Nickname);
         return true;
@@ -98,80 +94,5 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(GreetingIdentity, description);
         string menu = _text.Get("accountMenu");
         AutomationProperties.SetName(GreetingAvatarButton, description.Length == 0 ? menu : $"{menu} · {description}");
-    }
-}
-
-// The outer button sizes to its content. Fit against the incoming constraint,
-// never the previous ActualWidth, so a hidden badge cannot keep itself hidden.
-public sealed class HomeAccountIdentityRow : Panel
-{
-    private const double Gap = 5;
-    private int _total, _shown;
-    private double _trailingWidth;
-
-    internal void SetBadges(LauncherRankBadgeData[] badges, Brush muted)
-    {
-        // The first child is the permanent nickname. Measure at most two real
-        // badges and the possible overflow labels using their actual UI fonts.
-        while (Children.Count > 1) Children.RemoveAt(Children.Count - 1);
-        _total = badges.Length;
-        foreach (var data in badges.Take(2))
-            Children.Add(new LauncherRankBadge { DataContext = data });
-        for (int shown = 0; shown <= 2 && shown < _total; shown++)
-        {
-            var more = new TextBlock
-            {
-                Text = $"+{_total - shown}", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Foreground = muted, VerticalAlignment = VerticalAlignment.Center
-            };
-            AutomationProperties.SetAccessibilityView(more, AccessibilityView.Raw);
-            Children.Add(more);
-        }
-        InvalidateMeasure();
-    }
-
-    protected override Size MeasureOverride(Size availableSize)
-    {
-        if (Children.Count == 0) return default;
-        var unconstrained = new Size(double.PositiveInfinity, availableSize.Height);
-        foreach (var child in Children) child.Measure(unconstrained);
-        double width = availableSize.Width;
-        double reserved = Math.Min(Children[0].DesiredSize.Width, Math.Max(84, width * .55));
-        _shown = Math.Min(2, _total);
-        for (; _shown >= 0; _shown--)
-        {
-            _trailingWidth = 0;
-            for (int i = 1; i < Children.Count; i++)
-                if (Include(i)) _trailingWidth += Gap + Math.Ceiling(Children[i].DesiredSize.Width);
-            if (_trailingWidth + (_shown == 0 ? Math.Min(42, reserved) : reserved) <= width) break;
-        }
-        if (_shown < 0) _trailingWidth = 0;
-        Children[0].Measure(new Size(Math.Max(0, width - _trailingWidth), availableSize.Height));
-        return new Size(Math.Min(width, Children[0].DesiredSize.Width + _trailingWidth),
-            Children.Max(child => child.DesiredSize.Height));
-    }
-
-    private bool Include(int index) => _shown >= 0 && (index <= _shown ||
-        (_total > _shown && index == 1 + Math.Min(_total, 2) + _shown));
-
-    protected override Size ArrangeOverride(Size finalSize)
-    {
-        if (Children.Count == 0) return finalSize;
-        double x = Math.Max(0, finalSize.Width - _trailingWidth);
-        Children[0].Arrange(new Rect(0, 0, x, finalSize.Height));
-        for (int i = 1; i < Children.Count; i++)
-        {
-            var child = Children[i];
-            if (!Include(i))
-            {
-                child.Arrange(new Rect(0, 0, 0, 0));
-                continue;
-            }
-            x += Gap;
-            double width = Math.Ceiling(child.DesiredSize.Width);
-            child.Arrange(new Rect(x, 0, width, finalSize.Height));
-            x += width;
-        }
-        return finalSize;
     }
 }

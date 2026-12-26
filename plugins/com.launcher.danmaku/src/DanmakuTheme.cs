@@ -608,6 +608,9 @@ internal static class DanmakuLocale
     internal static string ClearQuoteLabel(string? language) => Pick(language, "取消引用", "取消引用", "Cancel quote", "引用を解除");
     internal static string ShowFeedTooltip(string? language) => Pick(language, "显示弹幕", "顯示彈幕", "Show danmaku", "弾幕を表示");
     internal static string HideFeedTooltip(string? language) => Pick(language, "隐藏弹幕", "隱藏彈幕", "Hide danmaku", "弾幕を非表示");
+    internal static string DockLabel(string? language, bool expanded) => expanded
+        ? Pick(language, "收起", "收合", "Hide", "閉じる")
+        : Pick(language, "弹幕", "彈幕", "Chat", "弾幕");
     internal static string CollapseDockTooltip(string? language) =>
         Pick(language, "收起输入栏（弹幕保持显示）", "收合輸入列（彈幕保持顯示）", "Collapse input bar (keep danmaku visible)", "入力バーをたたむ（弾幕は表示したまま）");
     internal static string ExpandDockTooltip(string? language) =>

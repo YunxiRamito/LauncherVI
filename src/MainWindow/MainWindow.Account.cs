@@ -221,11 +221,12 @@ public sealed partial class MainWindow
             ? _text.Get("accountNoNickname") : _account.Nickname;
 
         var nextName = nickname ?? string.Empty;
-        GreetingIdentity.Visibility = nickname is null ? Visibility.Collapsed : Visibility.Visible;
+        bool nameChanged = NicknameText.Text != nextName;
+        NicknameText.Text = nextName;
         bool badgesChanged = RefreshNicknameRankBadges();
         UpdateGreetingProfile(nickname, _account?.Uid);
-        bool changed = NicknameText.Text != nextName || badgesChanged;
-        NicknameText.Text = nextName;
+        bool changed = nameChanged || badgesChanged;
+        if (nameChanged) FitGreetingBadge();
         if (nickname is not null && changed && NicknameText.IsLoaded && !_reduceMotion)
             AnimateEntrance(GreetingIdentity, TimeSpan.Zero, fadeFrom: 1);
 

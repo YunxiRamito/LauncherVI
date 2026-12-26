@@ -73,7 +73,11 @@ internal sealed class LauncherTitleUpdates
     private int _failedTaskCount;
     private bool _hasActiveDownload;
     private bool _hasActiveUpdate;
-    private LauncherText? _lastText;
+    private string _summary = string.Empty;
+    private string _compactSummary = string.Empty;
+    private readonly double _activityPadding;
+    private const double ActivityIconWidth = 13;
+    private const double ActivitySpacing = 5;
 
     internal Button[] Buttons { get; }
     internal bool IsActivityFlyoutOpen => _activityFlyout.IsOpen;
@@ -118,15 +122,17 @@ internal sealed class LauncherTitleUpdates
 
         _activityLabel = new TextBlock
         {
-            FontSize = 10,
+            FontSize = 11,
             FontWeight = Microsoft.UI.Text.FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        var downloadIcon = Icon("\uE896", ActivityIconWidth);
+        downloadIcon.Width = ActivityIconWidth;
         var row = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 5,
-            Children = { Icon("\uE895", 10), _activityLabel },
+            Spacing = ActivitySpacing,
+            Children = { downloadIcon, _activityLabel },
         };
         _activityGlowBorder = new Border
         {
@@ -150,6 +156,8 @@ internal sealed class LauncherTitleUpdates
         };
         AutomationProperties.SetAutomationId(_activityButton, "UpdateActivityChip");
         host.Children.Add(_activityButton);
+        // FocusFrost later moves this padding into an inner presenter.
+        _activityPadding = _activityButton.Padding.Left + _activityButton.Padding.Right;
         if (!reduceMotion) LauncherButtonMotion.AttachFade(_activityButton);
 
         var activeHeaderGrid = new Grid { ColumnSpacing = 8 };
@@ -280,7 +288,6 @@ internal sealed class LauncherTitleUpdates
     internal void Refresh(LauncherText text, string? version, int repos, int mods,
         double? launcherProgress = null, bool launcherReady = false, int plugins = 0)
     {
-        _lastText = text;
         bool downloading = version != null && launcherProgress.HasValue && !launcherReady;
         int count = 0;
 
@@ -327,7 +334,6 @@ internal sealed class LauncherTitleUpdates
     internal void RefreshActivity(LauncherText text, IReadOnlyList<UpdateTaskSnapshot> tasks,
         int activeCount, double averagePercent, double totalSpeedBps)
     {
-        _lastText = text;
         _activeTaskCount = activeCount;
         _totalTaskCount = tasks.Count;
         _averagePercent = averagePercent;
@@ -599,6 +605,7 @@ internal sealed class LauncherTitleUpdates
 
         if (!showActive && !showAvailable)
         {
+            _summary = string.Empty;
             _activityButton.Visibility = Visibility.Collapsed;
             _activityProgressTrack.Visibility = Visibility.Collapsed;
             _activityProgressScale.ScaleX = 0;
@@ -636,9 +643,14 @@ internal sealed class LauncherTitleUpdates
             _activityProgressScale.ScaleX = 0;
         }
 
-        if (_activityLabel.Text != summary) _activityLabel.Text = summary;
-        AutomationProperties.SetName(_activityButton, summary);
-        ToolTipService.SetToolTip(_activityButton, text.Get("updatesActivityTooltip"));
+        if (_summary == summary) return;
+        _summary = summary;
+        _compactSummary = _activeTaskCount > 0
+            ? $"{(int)Math.Clamp(Math.Round(_averagePercent), 0, 100)}%"
+            : _pendingCount > 0 ? _pendingCount.ToString() : string.Empty;
+        string title = text.Get("updatesActivityTitleMixed");
+        AutomationProperties.SetName(_activityButton, $"{title} · {summary}");
+        ToolTipService.SetToolTip(_activityButton, $"{title}\n{summary}");
         Layout(_width);
     }
 
@@ -700,8 +712,21 @@ internal sealed class LauncherTitleUpdates
     internal void Layout(double width)
     {
         _width = width;
-        _activityLabel.Visibility = width < 140 ? Visibility.Collapsed : Visibility.Visible;
-        if (_lastText != null)
-            _activityButton.MaxWidth = Math.Max(48, width);
+        if (_activityButton.Visibility != Visibility.Visible) return;
+
+        // Shell reserves the icon even when the navigation consumes the rest of this column.
+        _activityButton.MaxWidth = Math.Max(_activityButton.MinWidth, width);
+        double labelBudget = width - _activityPadding - ActivityIconWidth - ActivitySpacing;
+        _activityLabel.Visibility = Visibility.Visible;
+        if (!Fits(_summary) && !Fits(_compactSummary))
+            _activityLabel.Visibility = Visibility.Collapsed;
+
+        bool Fits(string value)
+        {
+            if (value.Length == 0 || labelBudget <= 0) return false;
+            _activityLabel.Text = value;
+            _activityLabel.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            return Math.Ceiling(_activityLabel.DesiredSize.Width) <= labelBudget;
+        }
     }
 }

@@ -41,13 +41,7 @@ public sealed partial class MainWindow
         GreetingAvatar.Initials = hasIdentity ? StringInfo.GetNextTextElement(nickname!) : string.Empty;
         GreetingSignedOutText.Text = _text.Get("greetingSignedOut");
         GreetingSignedOutText.Visibility = hasIdentity ? Visibility.Collapsed : Visibility.Visible;
-        GreetingIdentity.Visibility = GreetingUidText.Visibility = hasIdentity ? Visibility.Visible : Visibility.Collapsed;
-        Grid.SetColumn(GreetingPresenceRow, hasIdentity ? 1 : 0);
-        Grid.SetColumnSpan(GreetingPresenceRow, hasIdentity ? 1 : 2);
-        GreetingUidText.Text = hasIdentity
-            ? string.Format(CultureInfo.CurrentCulture, _text.Get("greetingUid"), uid!.Value.ToString(CultureInfo.InvariantCulture))
-            : string.Empty;
-        ToolTipService.SetToolTip(GreetingUidText, hasIdentity ? GreetingUidText.Text : null);
+        GreetingIdentity.Visibility = hasIdentity ? Visibility.Visible : Visibility.Collapsed;
         UpdateAccountIdentityDescription(hasIdentity ? nickname : null);
 
         if (_greetingProfileHasIdentity == hasIdentity)
@@ -62,7 +56,7 @@ public sealed partial class MainWindow
         // Fade in the replacement content without retaining the old account details or moving the online count.
         _greetingProfileTransition?.Stop();
         GreetingAvatar.Opacity = 1;
-        var status = hasIdentity ? GreetingUidText : GreetingSignedOutText;
+        FrameworkElement status = hasIdentity ? GreetingIdentity : GreetingSignedOutText;
         status.Opacity = 1;
         var storyboard = new Storyboard { FillBehavior = FillBehavior.Stop };
         foreach (var target in new FrameworkElement[] { GreetingAvatar, status })
@@ -212,12 +206,10 @@ public sealed partial class MainWindow
     {
         _lastGreetingPresence = (online, loading);
         string? formatted = online?.ToString("N0", CultureInfo.CurrentCulture);
-        var label = formatted is null ? "—" : string.Format(CultureInfo.CurrentCulture, _text.Get("greetingOnlineCount"), formatted);
         var description = formatted is null ? _text.Get(loading ? "greetingOnlineLoading" : "greetingOnlineUnavailable")
             : string.Format(CultureInfo.CurrentCulture, _text.Get("greetingOnlineDescription"), formatted);
-        var brush = (Brush)Root.Resources[online.HasValue ? "GreetingOnlineBrush" : "MutedBrush"];
-        GreetingPresenceText.Text = label;
-        GreetingPresenceDot.Fill = brush;
+        GreetingPresenceText.Text = $"{_text.Get("homeSiteOnline")} {formatted ?? "—"}";
+        GreetingPresenceText.Foreground = (Brush)Root.Resources[online.HasValue ? "GreetingOnlineBrush" : "MutedBrush"];
         AutomationProperties.SetName(GreetingPresenceText, description);
         ToolTipService.SetToolTip(GreetingPresenceRow, description);
     }

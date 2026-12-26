@@ -322,8 +322,8 @@ public sealed partial class MainWindow : Window
         {
             bool open = RepositoryPickerPanel.Visibility == Visibility.Visible;
             // 面板打开时底层触发卡片完全被盖住；隐藏之以避免焦点霜化 1.03x 放大时从浮窗右下角露边。
-            RepositoryPicker.Opacity = open ? 0 : 1;
-            RepositoryPicker.IsHitTestVisible = !open;
+            RepositoryStatusRow.Opacity = open ? 0 : 1;
+            RepositoryStatusRow.IsHitTestVisible = !open;
             if (open)
             {
                 SetMainInteractive(false);
@@ -552,38 +552,66 @@ public sealed partial class MainWindow : Window
     {
         // The plugin lives outside the scaled viewport. Reserve its slot in addition
         // to the account, before allocating the remaining width to the launch controls.
-        bool danmaku = _overlayMounts.Any(mount => mount.Plugin.IsDanmakuWidget);
-        double between = danmaku ? Math.Max(56 / uiScale, BottomDock.ColumnSpacing) : BottomDock.ColumnSpacing;
+        bool danmaku = _overlayMounts.Any(mount => mount.Plugin.IsDanmakuWidget && !mount.HiddenByPlugin);
+        // Match DanmakuDockLayout.ToggleSize in native DIPs before reserving scaled space.
+        double nativeWidth = PluginOverlayHost.ActualWidth, nativeHeight = PluginOverlayHost.ActualHeight;
+        double toggleHeight = danmaku ? Math.Clamp(Math.Round(24 + nativeWidth / 125 + nativeHeight / 70), 34, 40) : 0;
+        double toggleWidth = nativeWidth < 700 || nativeHeight < 350 ? toggleHeight : 80;
+        double inset = danmaku ? Math.Ceiling((toggleWidth + 10) / uiScale) : 0;
+        DanmakuSeparator.Visibility = danmaku ? Visibility.Visible : Visibility.Collapsed;
+        HomeProfile.Padding = new Thickness(inset, 0, 2, 0);
         // The avatar grows with both dimensions of the home canvas. Unlike the
         // native overlay it already participates in the user's UI scale.
         double avatar = Math.Clamp(Math.Round(24 + width / 125 + height / 70), 34, 46);
         double progress = (avatar - 34) / 12;
         GreetingAvatar.Width = GreetingAvatar.Height = avatar;
-        GreetingAvatarButton.MinHeight = avatar + 10;
+        bool small = width < 820 || height < 420;
+        double actionHeight = small ? 48 : 52;
+        HomeProfile.MinHeight = Math.Max(actionHeight, (toggleHeight + 6) / uiScale);
+        GreetingAvatarButton.MinHeight = actionHeight - 4;
         ProfileContents.ColumnSpacing = 7 + Math.Round(3 * progress);
         ProfileWords.Spacing = 1 + Math.Round(2 * progress);
         NicknameText.FontSize = GreetingSignedOutText.FontSize = 14 + 2 * progress;
-        GreetingUidText.FontSize = GreetingPresenceText.FontSize = 11.5 + progress;
-        GreetingPresenceDot.Width = GreetingPresenceDot.Height = 6 + Math.Round(2 * progress);
+        GreetingPresenceText.FontSize = 11.5 + progress;
         double status = OnlineStatusButton.Visibility == Visibility.Visible
             ? OnlineStatusButton.Width + OnlineStatusButton.Margin.Left : 0;
-        double budget = Math.Max(0, space - between);
-        bool small = width < 820 || height < 420;
+        double budget = Math.Max(0, space - BottomDock.ColumnSpacing - inset - 4);
         bool showAi = AiAssistantButton.Visibility == Visibility.Visible;
         double minPanel = showAi ? 246 : 208;
-        double desiredProfile = _greetingProfileHasIdentity ? 216 : 156;
+        double desiredProfile = _greetingProfileHasIdentity ? 220 : 192;
         double profile = Math.Clamp(budget - minPanel, avatar + 27 + status, desiredProfile + status);
         // Keep two fixed control sizes. A wide monitor should not enlarge the
         // launch command, and an optional AI button needs its own column.
         double preferred = (small ? 248 : 304) + (showAi ? 48 : 0);
         double panel = Math.Min(preferred, Math.Max(0, budget - profile));
         ControlPanel.Width = ControlPanel.MaxWidth = Math.Floor(panel);
-        HomeProfile.MaxWidth = Math.Min(308 + 52 * progress, budget - ControlPanel.Width);
-        GreetingProfileRow.MaxWidth = HomeProfile.MaxWidth;
-        ProfileWords.Visibility = HomeProfile.MaxWidth - status >= avatar + 94 ? Visibility.Visible : Visibility.Collapsed;
+        double divider = danmaku ? 7 : 0;
+        double contentWidth = Math.Min(GreetingAvatarButton.MaxWidth + status + divider, budget - ControlPanel.Width);
+        HomeProfile.MaxWidth = contentWidth + inset + 4;
+        GreetingProfileRow.MaxWidth = contentWidth;
+        double words = Math.Max(0, contentWidth - status - divider - avatar - ProfileContents.ColumnSpacing - 15);
+        ProfileWords.MaxWidth = words;
+        ProfileWords.Visibility = words >= 46 ? Visibility.Visible : Visibility.Collapsed;
+        FitGreetingBadge();
         ControlPanel.RowDefinitions[1].Height = new GridLength(small ? 38 : 42);
-        ControlPanel.RowDefinitions[2].Height = new GridLength(small ? 48 : 52);
+        ControlPanel.RowDefinitions[2].Height = new GridLength(actionHeight);
         BottomDock.RowSpacing = small ? 5 : 9;
+    }
+
+    private void FitGreetingBadge()
+    {
+        // Reserve the full nickname before offering spare space to a single title.
+        bool show = GreetingRankLabel.Text.Length != 0 && ProfileWords.Visibility == Visibility.Visible;
+        if (show)
+        {
+            var unbounded = new Size(double.PositiveInfinity, double.PositiveInfinity);
+            NicknameText.Measure(unbounded);
+            GreetingRankLabel.Measure(unbounded);
+            double badge = GreetingRankLabel.DesiredSize.Width + GreetingRankBadge.Margin.Left
+                + GreetingRankBadge.Padding.Left + GreetingRankBadge.Padding.Right;
+            show = Math.Ceiling(NicknameText.DesiredSize.Width + badge) <= ProfileWords.MaxWidth;
+        }
+        GreetingRankBadge.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateLayoutWidth(double width)
@@ -641,7 +669,7 @@ public sealed partial class MainWindow : Window
         ControlPanel.ColumnDefinitions[2].Width = new GridLength(parameterSize);
         ParamsButton.Height = parameterSize;
         ParamsGlyph.FontSize = OnLaunchPage ? 21 : compactDock ? 17 : 18;
-        RepositoryPicker.Margin = new Thickness(0, 0, 0, OnLaunchPage ? 8 : 6);
+        RepositoryStatusRow.Margin = new Thickness(0, 0, 0, OnLaunchPage ? 8 : 6);
         RepositoryPicker.SetCompactLayout(compactDock);
         FitHomeIdentity(space, height, compact);
         int slots = space >= 514 ? 3 : space >= 333 ? 2 : 1;
@@ -1044,7 +1072,7 @@ public sealed partial class MainWindow : Window
         _spatialControls.AddRange(new Control[]
         {
             HomeGraphics, HomeRepository, HomeSaves,
-            GreetingAvatarButton, RepositoryPicker.FocusTargetButton, AiAssistantButton, LaunchButton, ForceStopButton,
+            GreetingAvatarButton, RepositoryPicker.FocusTargetButton, InstallWarningButton, AiAssistantButton, LaunchButton, ForceStopButton,
             ParamsButton, AiTitleButton, ConsoleButton
         });
         _spatialControls.AddRange(_titleUpdates.Buttons);
@@ -1052,6 +1080,7 @@ public sealed partial class MainWindow : Window
             _mainFocusFrost.Attach(item);
         _mainFocusFrost.Attach(GreetingAvatarButton);
         _mainFocusFrost.Attach(RepositoryPicker.FocusTargetButton);
+        _mainFocusFrost.Attach(InstallWarningButton);
         _mainFocusFrost.Attach(AiAssistantButton);
         _mainFocusFrost.Attach(LaunchButton, isPrimaryAccent: true);
         _mainFocusFrost.Attach(ForceStopButton);
@@ -1146,6 +1175,17 @@ public sealed partial class MainWindow : Window
             if (direction == FocusNavigationDirection.Down) return FirstBuildButton() ?? RepositoryPicker.FocusTargetButton;
             if (direction == FocusNavigationDirection.Up) return NavLaunch;
             if (direction == FocusNavigationDirection.Left && command == HomeGraphics) return CurrentShelfButton();
+        }
+        if (InstallWarningButton.Visibility == Visibility.Visible && !RepositoryPicker.IsOpen)
+        {
+            if (source == RepositoryPicker.FocusTargetButton && direction == FocusNavigationDirection.Right)
+                return InstallWarningButton;
+            if (source == ParamsButton && direction == FocusNavigationDirection.Up)
+                return InstallWarningButton;
+            if (source == InstallWarningButton && direction == FocusNavigationDirection.Left)
+                return RepositoryPicker.FocusTargetButton;
+            if (source == InstallWarningButton && direction == FocusNavigationDirection.Down)
+                return ParamsButton;
         }
         if (source == RepositoryPicker.FocusTargetButton && direction == FocusNavigationDirection.Up)
             return OnLaunchPage ? FirstBuildButton() ?? HomeGraphics : NavHome;

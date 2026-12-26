@@ -18,13 +18,20 @@ internal readonly record struct DanmakuDockLayout(Rect Button, Rect Editor)
         return Math.Min(Math.Max(0, right - 8), width);
     }
 
-    internal static double ToggleSize(double width, double height) =>
-        Math.Clamp(Math.Round(22 + width / 125 + height / 70), 32, 44);
+    // Keep these native DIP dimensions in sync with MainWindow.ArrangeHomeDock.
+    internal static Size ToggleSize(double width, double height)
+    {
+        double side = Math.Clamp(Math.Round(24 + width / 125 + height / 70), 34, 40);
+        return new Size(width < 700 || height < 350 ? side : 80, side);
+    }
 
-    internal static DanmakuDockLayout BesideAccount(Rect slot, double right, Size editor, double gap, double toggleSize)
+    internal static DanmakuDockLayout BesideAccount(Rect slot, double right, Size editor, double gap, Size toggleSize)
     {
         // slot.Right is just left of the account, slot.Bottom is its vertical centre.
-        Rect button = new(slot.Right - 5 - toggleSize, slot.Bottom - toggleSize / 2, toggleSize, toggleSize);
+        // Older hosts may only leave a square slot. Drop the caption before the inset.
+        double width = slot.Width >= toggleSize.Width ? toggleSize.Width : toggleSize.Height;
+        double inset = Math.Clamp(slot.Width - width, 0, 5);
+        Rect button = new(slot.Right - inset - width, slot.Bottom - toggleSize.Height / 2, width, toggleSize.Height);
         double left = right - editor.Width;
         double bottom = Math.Min(button.Top, slot.Bottom - 30);
         if (left < slot.Left - .5) bottom = Math.Min(bottom, slot.Top);

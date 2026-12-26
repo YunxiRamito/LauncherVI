@@ -59,7 +59,12 @@ public sealed partial class MainWindow
         foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, AiChatDrawer, RepositoryPickerPanel })
             panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
 
-        PluginOverlayHost.SizeChanged += (_, _) => SyncOverlayGeometry();
+        PluginOverlayHost.SizeChanged += (_, _) =>
+        {
+            if (!OnLaunchPage && _overlayMounts.Any(mount => mount.Plugin.IsDanmakuWidget))
+                UpdateLayoutWidth(ScaledContent.Width);
+            SyncOverlayGeometry();
+        };
         PluginOverlayHost.Loaded += (_, _) => SyncOverlayGeometry();
         RepositoryPicker.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         BottomDock.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
@@ -159,7 +164,10 @@ public sealed partial class MainWindow
                 },
                 VisibleRequested = visible =>
                 {
+                    bool changed = mount.HiddenByPlugin == visible;
                     mount.HiddenByPlugin = !visible;
+                    if (changed && plugin.IsDanmakuWidget && !OnLaunchPage)
+                        UpdateLayoutWidth(ScaledContent.Width);
                     ApplyOverlayVisibility();
                 },
                 SoundRequested = actionId =>
@@ -284,7 +292,8 @@ public sealed partial class MainWindow
             var corner = stage.TransformPoint(new Windows.Foundation.Point(
                 dock.X + controls.X + ControlPanel.ActualWidth + 2, dock.Y + controls.Y));
             var center = stage.TransformPoint(new Windows.Foundation.Point(
-                dock.X + profile.X - 2, dock.Y + profile.Y + HomeProfile.ActualHeight / 2));
+                dock.X + profile.X + HomeProfile.Padding.Left + HomeProfile.BorderThickness.Left,
+                dock.Y + profile.Y + HomeProfile.ActualHeight / 2));
             if (center.X > corner.X && center.Y > corner.Y)
                 return new Rect(corner.X, corner.Y, center.X - corner.X, center.Y - corner.Y);
         }

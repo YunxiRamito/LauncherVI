@@ -30,19 +30,14 @@ public sealed partial class LauncherRepositoryPicker : UserControl
 
     internal void SetCompactLayout(bool compact)
     {
-        // Fit both lines inside the 32-DIP home button, including its 1-DIP border.
-        double icon = compact ? 20 : 24;
+        double icon = compact ? 20 : 22;
         if (IconHost.Width == icon) return;
         IconHost.Width = IconHost.Height = icon;
         PickerContents.ColumnDefinitions[0].Width = new GridLength(icon);
-        PickerContents.ColumnSpacing = compact ? 7 : 10;
+        PickerContents.ColumnSpacing = compact ? 6 : 8;
         IconFallback.FontSize = compact ? 16 : 18;
         TitleText.FontSize = compact ? 13 : 14;
         TitleText.LineHeight = compact ? 16 : 18;
-        DetailText.FontSize = compact ? 11 : 12;
-        DetailText.LineHeight = compact ? 14 : 16;
-        double inset = compact ? 8 : 12;
-        LauncherFocusFrost.SetContentPadding(PickerButton, new Thickness(inset, 0, inset, 0));
     }
 
     internal bool IsOpen => _panel is { Visibility: Visibility.Visible };
@@ -88,12 +83,14 @@ public sealed partial class LauncherRepositoryPicker : UserControl
     {
         if (SelectedRepository is null)
             SetSelectionDescription(text.Get("repository"), string.Empty);
-        UpdateBadgeText.Text = text.Get("repositoryUpdateBadge");
-        AutomationProperties.SetItemStatus(PickerButton, _updateAvailable ? UpdateBadgeText.Text : string.Empty);
+        _updateLabel = text.Get("repositoryUpdateBadge");
+        AutomationProperties.SetName(UpdateBadge, _updateLabel);
+        ToolTipService.SetToolTip(UpdateBadge, _updateLabel);
+        AutomationProperties.SetItemStatus(PickerButton, _updateAvailable ? _updateLabel : string.Empty);
     }
 
     /// <summary>
-    /// 主页面仓库名右边的「有新版本」角标。只在有更新的构建时露出，
+    /// 主页面仓库图标的「有新版本」角标。只在有更新的构建时露出，
     /// 判定由调用方（主窗口的端口更新检查）给，这里不自己算。
     /// </summary>
     internal void SetUpdateAvailable(bool available)
@@ -102,25 +99,28 @@ public sealed partial class LauncherRepositoryPicker : UserControl
             return;
         _updateAvailable = available;
         UpdateBadge.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetItemStatus(PickerButton, available ? UpdateBadgeText.Text : string.Empty);
+        AutomationProperties.SetItemStatus(PickerButton, available ? _updateLabel : string.Empty);
         // 角标是 XAML 字面量圆角，建好后登记一次，Win10 档才会跟着变直角。
         LauncherCornerStyle.Sweep(UpdateBadge);
     }
 
     private bool _updateAvailable;
+    private string _updateLabel = string.Empty;
     private Brush? _commandFill;
     private Brush? _commandEdge;
+    private bool _highContrast;
+    private bool _isDark;
 
     internal void SetCommandSurface(Brush? fill, Brush? edge)
     {
         _commandFill = fill;
         _commandEdge = edge;
-        PickerButton.Background = fill ?? (Brush)Resources["PickerSurfaceBrush"];
-        // The poster already provides a translucent fill. Reserve its edge for hover.
-        // The standard shell keeps its own stroke, including the high-contrast outline.
-        PickerButton.BorderBrush = (Brush)Resources[edge is null ? "PickerLineBrush" : "PickerPosterEdgeBrush"];
-        if (edge is SolidColorBrush posterEdge && Resources["PickerHoverBorderBrush"] is SolidColorBrush hoverEdge)
-            hoverEdge.Color = posterEdge.Color;
+        // The dock stays unframed at rest. Use the poster's command surface on hover only.
+        if (_highContrast) return;
+        if (Resources["PickerHoverBrush"] is SolidColorBrush hover)
+            hover.Color = (fill as SolidColorBrush)?.Color ?? LauncherControlFill.Hover(_isDark);
+        if (Resources["PickerHoverBorderBrush"] is SolidColorBrush hoverEdge)
+            hoverEdge.Color = (edge as SolidColorBrush)?.Color ?? LauncherControlFill.Stroke(_isDark);
     }
 
     internal void ApplyPalette(Microsoft.UI.Xaml.Media.Brush surface, Microsoft.UI.Xaml.Media.Brush line,
@@ -133,23 +133,21 @@ public sealed partial class LauncherRepositoryPicker : UserControl
 
         // Keep the existing brushes alive for the template. The shell passes its text
         // brush as the accent in high contrast, where the full system surface is needed.
-        bool highContrast = ReferenceEquals(text, accent);
+        _highContrast = ReferenceEquals(text, accent);
         if (surface is SolidColorBrush surfaceSolid && accent is SolidColorBrush accentSolid && line is SolidColorBrush lineSolid)
         {
-            bool isDark = LauncherControlFill.IsDark(surface);
+            _isDark = LauncherControlFill.IsDark(surface);
             if (Resources["PickerSurfaceBrush"] is SolidColorBrush fill)
-                fill.Color = highContrast ? surfaceSolid.Color : LauncherControlFill.Rest(isDark);
+                fill.Color = _highContrast ? surfaceSolid.Color : Microsoft.UI.Colors.Transparent;
             if (Resources["PickerLineBrush"] is SolidColorBrush stroke)
-                stroke.Color = highContrast ? lineSolid.Color : LauncherControlFill.Stroke(isDark);
-            if (Resources["PickerHoverBrush"] is SolidColorBrush hoverBrush)
-                hoverBrush.Color = highContrast ? LauncherPalette.Mix(surfaceSolid.Color, accentSolid.Color, isDark ? 0.10 : 0.05)
-                    : LauncherControlFill.Hover(isDark);
+                stroke.Color = _highContrast ? lineSolid.Color : Microsoft.UI.Colors.Transparent;
+            if (_highContrast && Resources["PickerHoverBrush"] is SolidColorBrush hoverBrush)
+                hoverBrush.Color = LauncherPalette.Mix(surfaceSolid.Color, accentSolid.Color, _isDark ? 0.10 : 0.05);
             if (Resources["PickerPressedBrush"] is SolidColorBrush pressedBrush)
-                pressedBrush.Color = highContrast ? LauncherPalette.Mix(surfaceSolid.Color, accentSolid.Color, isDark ? 0.18 : 0.10)
-                    : LauncherControlFill.Pressed(isDark);
-            if (Resources["PickerHoverBorderBrush"] is SolidColorBrush borderHoverBrush)
-                borderHoverBrush.Color = highContrast ? LauncherPalette.Mix(lineSolid.Color, accentSolid.Color, isDark ? 0.35 : 0.28)
-                    : LauncherControlFill.Stroke(isDark);
+                pressedBrush.Color = _highContrast ? LauncherPalette.Mix(surfaceSolid.Color, accentSolid.Color, _isDark ? 0.18 : 0.10)
+                    : LauncherControlFill.Pressed(_isDark);
+            if (_highContrast && Resources["PickerHoverBorderBrush"] is SolidColorBrush borderHoverBrush)
+                borderHoverBrush.Color = LauncherPalette.Mix(lineSolid.Color, accentSolid.Color, _isDark ? 0.35 : 0.28);
         }
 
         // XAML 里的 {StaticResource} 只在加载时解析一次，换掉资源字典不会重画已经赋值的属性；
@@ -159,10 +157,10 @@ public sealed partial class LauncherRepositoryPicker : UserControl
         PickerButton.FocusVisualSecondaryBrush = accentSoft;
         TitleText.Foreground = text;
         DetailText.Foreground = muted;
-        Chevron.Foreground = muted;
+        Chevron.Foreground = text;
         IconFallback.Foreground = accent;
-        UpdateBadge.BorderBrush = UpdateBadgeText.Foreground = highContrast
-            ? text : (Brush)Resources["PickerUpdateBrush"];
+        UpdateBadge.BorderBrush = surface;
+        UpdateBadge.Background = _highContrast ? text : (Brush)Resources["PickerUpdateBrush"];
     }
 
     private void SetSelectionDescription(string title, string detail)
@@ -177,7 +175,8 @@ public sealed partial class LauncherRepositoryPicker : UserControl
     }
 
     /// <summary>Render the chosen project, or the placeholder when nothing is selected.</summary>
-    internal void ShowSelection(string? repo, string title, string detail, string iconPath, string placeholder)
+    internal void ShowSelection(string? repo, string title, string detail, string iconPath, string placeholder,
+        string? compactLabel = null)
     {
         SelectedRepository = repo is { Length: > 0 } ? repo : null;
         if (SelectedRepository is null)
@@ -190,10 +189,11 @@ public sealed partial class LauncherRepositoryPicker : UserControl
             return;
         }
 
-        TitleText.Text = title.Length > 0 ? title : repo!;
-        DetailText.Text = detail;
-        SetSelectionDescription(TitleText.Text, detail);
-        DetailText.Visibility = detail.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        string name = title.Length > 0 ? title : repo!;
+        TitleText.Text = !string.IsNullOrWhiteSpace(compactLabel) ? compactLabel : name;
+        DetailText.Text = compactLabel is null ? detail : string.Empty;
+        SetSelectionDescription(name, detail);
+        DetailText.Visibility = DetailText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         UpdateSelectionIcon(repo, iconPath);
     }

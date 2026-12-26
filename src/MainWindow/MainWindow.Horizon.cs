@@ -195,6 +195,7 @@ public sealed partial class MainWindow
         SetBrush(Root.Resources, "TextBrush", colors.Text);
         SetBrush(Root.Resources, "MutedBrush", colors.Muted);
         SetBrush(Root.Resources, "GreetingAccentBrush", colors.AccentStrong);
+        SetBrush(Root.Resources, "GreetingOnlineBrush", _highContrast ? colors.Text : colors.AccentStrong);
         SetBrush(Root.Resources, "AccentBrush", colors.Accent);
         SetBrush(Root.Resources, "AccentLabelBrush", colors.AccentText);
         SetBrush(Root.Resources, "BadgeBrush", colors.AccentSoft);
