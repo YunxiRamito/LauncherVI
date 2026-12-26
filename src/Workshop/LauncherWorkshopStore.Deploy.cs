@@ -427,7 +427,17 @@ internal static partial class LauncherWorkshopStore
             }
 
             var keepConfigs = previous == null ? new HashSet<string>() : ModMenu.ModifiedConfigs(previous);
-            bool protectFiles = vise || viceHook || update is not null || sync != null || repair != null || keepConfigs.Count != 0;
+            WorkshopOperationResult FileConflict(string relative) => new(false, Loc(language,
+                $"保留已有或已修改的文件，安装已取消：{relative}",
+                $"保留已有或已修改的檔案，安裝已取消：{relative}",
+                $"Installation stopped to preserve an existing or modified file: {relative}",
+                $"既存または変更済みのファイルを保護するため、導入を中止しました：{relative}"));
+            WorkshopOperationResult ProxyConflict(string path)
+            {
+                LauncherLog.Write("workshop", $"Proxy conflict blocked for {id} in {target.Repo}: {path}");
+                return new(false, FormatProxyConflict(language, Path.GetFileName(path), target.Repo),
+                    baseFull, ProxyConflict: true);
+            }
             if (sync != null)
             {
                 // Missing files still belong to their tracked package.
@@ -469,7 +479,7 @@ internal static partial class LauncherWorkshopStore
                         .Select(e => "mods/" + e.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
                     if (previous.Files.Any(rel => !pandaLegacyPaths.Contains(rel))) return RepairChanged(language);
                 }
-                if (protectFiles && previous.InstallLayout != layout && pandaLegacyPaths == null)
+                if (previous.InstallLayout != layout && pandaLegacyPaths == null)
                     throw new InvalidDataException("Mod layout conflict.");
                 foreach (string rel in previous.Files)
                 {
@@ -507,15 +517,15 @@ internal static partial class LauncherWorkshopStore
                         keepConfigs.Add(rel);
                         continue;
                     }
-                    // A repair may replace damaged bytes only in the recorded slot, never the opposite slot.
-                    if (verified || (repair != null && previous.FileHashes.ContainsKey(rel)) ||
-                        (!protectFiles && !previous.FileHashes.ContainsKey(rel)))
-                    {
-                        if (IsProxyRelativePath(rel, previous.ProxyFiles) &&
-                            !IsOwnedProxyFile(path, previous.ProxyMarker, previous.FileHashes.GetValueOrDefault(rel)))
-                            continue;
-                        owned.Add(path);
-                    }
+                    if (IsProxyRelativePath(rel, previous.ProxyFiles) &&
+                        !IsOwnedProxyFile(path, previous.ProxyMarker, previous.FileHashes.GetValueOrDefault(rel)))
+                        return ProxyConflict(path);
+                    // A repair may replace damaged bytes only in the recorded slot. Never
+                    // silently retire a modified file omitted by the incoming archive.
+                    if (!verified && (repair is null || !previous.FileHashes.ContainsKey(rel) ||
+                        !plannedFiles.Any(p => p.TargetRel.Equals(rel, StringComparison.OrdinalIgnoreCase))))
+                        return FileConflict(actual);
+                    owned.Add(path);
                 }
             }
 
@@ -584,42 +594,26 @@ internal static partial class LauncherWorkshopStore
             {
                 if (keepConfigs.Contains(pf.TargetRel)) continue;
                 string resolvedDest = Path.GetFullPath(Path.Combine(baseFull, pf.TargetRel));
-                if (protectFiles)
-                {
-                    bool Conflict(string path) => Directory.Exists(path) || new FileInfo(path).LinkTarget is not null ||
-                        (File.Exists(path) && !owned.Contains(path));
-                    if (Conflict(resolvedDest) || (IsToggleablePlugin(pf.TargetRel) && Conflict(resolvedDest + DisabledSuffix)))
-                        return new WorkshopOperationResult(false, Loc(language,
-                            $"保留已有或已修改的文件，安装已取消：{pf.TargetRel}",
-                            $"保留已有或已修改的檔案，安裝已取消：{pf.TargetRel}",
-                            $"Installation stopped to preserve an existing or modified file: {pf.TargetRel}",
-                            $"既存または変更済みのファイルを保護するため、導入を中止しました：{pf.TargetRel}"));
-                }
                 if (pf.IsProxy && File.Exists(resolvedDest))
                 {
                     string? trackedSha = null;
                     previous?.FileHashes.TryGetValue(pf.TargetRel, out trackedSha);
                     if (!IsOwnedProxyFile(resolvedDest, proxyMarker, trackedSha, pf.Sha256))
-                    {
-                        string conflict = FormatProxyConflict(language, Path.GetFileName(pf.TargetRel), target.Repo);
-                        LauncherLog.Write("workshop", $"Proxy conflict blocked for {id} in {target.Repo}: {resolvedDest}");
-                        return new WorkshopOperationResult(false, conflict, baseFull, ProxyConflict: true);
-                    }
+                        return ProxyConflict(resolvedDest);
+                    // A recognized legacy proxy may be upgraded on direct install. An ordinary
+                    // planned path, by itself, is never proof of ownership.
+                    if (previous is null && !vise && !viceHook && migration is null &&
+                        sync is null && repair is null && update is null)
+                        owned.Add(resolvedDest);
                 }
+                if ((!owned.Contains(resolvedDest) && Occupied(resolvedDest)) ||
+                    (IsToggleablePlugin(pf.TargetRel) && !owned.Contains(resolvedDest + DisabledSuffix) &&
+                     Occupied(resolvedDest + DisabledSuffix)))
+                    return FileConflict(pf.TargetRel);
             }
 
             if (migration is null)
             {
-                if (!protectFiles)
-                {
-                    foreach (var pf in plannedFiles)
-                    {
-                        if (keepConfigs.Contains(pf.TargetRel)) continue;
-                        string actual = preserveDisabledState && IsToggleablePlugin(pf.TargetRel)
-                            ? pf.TargetRel + DisabledSuffix : pf.TargetRel;
-                        if (LauncherPaths.TryResolveFileInside(baseFull, actual, out var path)) owned.Add(path);
-                    }
-                }
                 foreach (string path in owned)
                 {
                     if (!LauncherPaths.TryResolveFileInside(baseFull, path, out _))
@@ -1014,10 +1008,9 @@ internal static partial class LauncherWorkshopStore
         long declaredSize = 0,
         string hosting = "", bool githubFirst = false, bool allowGithubFallback = false)
     {
-        if (!LauncherWorkshopCatalogParser.TryPackage(uri.OriginalString, hosting, declaredSize, expectedSha256, out _) ||
-            declaredSize is < 0 or > MaxPackageBytes)
-            throw new InvalidDataException(Loc(language, "安装包地址或大小无效。", "安裝包網址或大小無效。",
-                "Invalid package URL or size.", "パッケージの URL またはサイズが無効です。"));
+        if (!LauncherWorkshopCatalogParser.TryPackage(uri.OriginalString, hosting, declaredSize, expectedSha256, out _))
+            throw new InvalidDataException(Loc(language, "安装包地址、大小或 SHA-256 无效。", "安裝包網址、大小或 SHA-256 無效。",
+                "Invalid package URL, size or SHA-256.", "パッケージの URL、サイズまたは SHA-256 が無効です。"));
         double completed = 0;
         var byteSink = CurrentByteProgress.Value;
         void Report(long received, long totalBytes)
@@ -1068,15 +1061,11 @@ internal static partial class LauncherWorkshopStore
             : await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         long? contentLength = response.Content.Headers.ContentLength;
-        if (external && (response.StatusCode != System.Net.HttpStatusCode.OK ||
-            contentLength.HasValue && contentLength != declaredSize))
-            throw new InvalidDataException("External package size or status mismatch.");
-        InvalidDataException TooLarge() => new(Loc(language,
-            "安装包体积超过安全上限（1 GiB）。",
-            "安裝包體積超過安全上限（1 GiB）。",
-            "Package exceeds the 1 GiB safety limit.",
-            "パッケージサイズが 1 GiB の安全上限を超えています。"));
-        if (contentLength is > MaxPackageBytes) throw TooLarge();
+        InvalidDataException SizeMismatch() => new(Loc(language, "安装包大小不符。", "安裝包大小不符。",
+            "Package size mismatch.", "パッケージのサイズが一致しません。"));
+        if (response.StatusCode != System.Net.HttpStatusCode.OK ||
+            contentLength.HasValue && contentLength != declaredSize)
+            throw SizeMismatch();
 
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         long total = 0;
@@ -1090,18 +1079,16 @@ internal static partial class LauncherWorkshopStore
                 int read = await remote.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
                 if (read == 0) break;
                 total += read;
-                if (total > MaxPackageBytes || external && total > declaredSize) throw TooLarge();
+                if (total > declaredSize) throw SizeMismatch();
                 sha.AppendData(buffer, 0, read);
                 await local.WriteAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
-                report(total, declaredSize > 0 ? declaredSize : contentLength ?? 0);
+                report(total, declaredSize);
             }
         }
 
-        if (total <= 0 || (declaredSize > 0 && total != declaredSize) || (contentLength.HasValue && total != contentLength))
-            throw new InvalidDataException(Loc(language, "安装包大小不符。", "安裝包大小不符。", "Package size mismatch.", "パッケージのサイズが一致しません。"));
+        if (total != declaredSize) throw SizeMismatch();
         string actualHash = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
-        if (!string.IsNullOrEmpty(expectedSha256) &&
-            !string.Equals(actualHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(actualHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException(Loc(language,
                 "安装包 SHA-256 校验失败，已中止导入。",

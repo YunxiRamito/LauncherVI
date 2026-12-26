@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using LauncherVI.Engine;
+using LauncherVI.Plugins;
 using Microsoft.UI.Xaml;
 
 namespace LauncherVI;
@@ -55,23 +56,24 @@ public sealed partial class MainWindow
         };
 
         LauncherLog.Write("launch", $"Series S 重试：{repo} {LauncherLaunch.DescribeArgv(args)}");
+        LaunchSessionInfo? pluginSession = null;
+        Process? process = null;
         try
         {
             // 重试同样是"一次启动"：插件要重新拿到 Contribute / Launching / Started，
             // 否则一个启动周期里会出现两次 Exited、零次 Started。
-            await BeginPluginLaunchAsync(retry, repo, string.Empty, note => LauncherLog.Write("plugins", note));
-            if (_closed || _exitRequested || _lifetime.IsCancellationRequested || _forceStoppedByUser)
-            {
-                EndPluginSessionIfOpen();
+            pluginSession = await BeginPluginLaunchAsync(retry, repo, string.Empty, note => LauncherLog.Write("plugins", note));
+            if (_closed || _exitRequested || _lifetime.IsCancellationRequested || _forceStoppedByUser ||
+                !ReferenceEquals(pluginSession, _pluginSession))
                 return;
-            }
-            var process = LauncherExe.StartDetached(retry.Exe, retry.Args, retry.Workdir, retry.Env,
+            process = LauncherExe.StartDetached(retry.Exe, retry.Args, retry.Workdir, retry.Env,
                 LauncherRuntime.Settings.Ui.LogMode);
-            _gameProcess = _watchedGameProcess = process;
+            _gameProcess = process;
+            MarkPluginSessionStarted(pluginSession, process);
             new GameSettingsSession.Run(repo).Started(process);
-            MarkPluginSessionStarted(process);
             UpdateForceStopButton();
-            _ = WatchGameExitAsync(process, retry, repo, runPortDir: runPortDir);
+            _watchedGameProcess = process;
+            _ = WatchGameExitAsync(process, pluginSession, retry, repo, runPortDir: runPortDir);
             var settings = LauncherRuntime.Settings;
             settings.Stats.Launches++;
             settings.Stats.LastLaunchAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture);
@@ -81,12 +83,15 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
                                           or ArgumentException or System.ComponentModel.Win32Exception)
         {
-            EndPluginSessionIfOpen();
             if (!_closed && !_lifetime.IsCancellationRequested && !_forceStoppedByUser)
                 ReportLaunchFailure("launch-process", error: error, repo: repo, operation: "SeriesS",
                     elapsedSeconds: (DateTime.UtcNow - _launchFlowStartedAt)?.TotalSeconds);
             ShowLauncherNotice("game.retry", _text.Get("launchFailedTitle"), error.Message);
             SetLaunchHint(null);
+        }
+        finally
+        {
+            EnsureStartupWatcher(process, repo, pluginSession);
         }
     }
 }

@@ -266,7 +266,18 @@ public sealed partial class RepositoryManagePane
                 return "failed";
             }
 
-            var registryOutcome = CommitRepositoryRemoval(repository, plan);
+            RepositoryRegistryOutcome registryOutcome;
+            try
+            {
+                registryOutcome = CommitRepositoryRemoval(repository, plan);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                LauncherLog.Write("repo", $"卸载登记失败 {targetLabel}：{error}");
+                Reload();
+                report(RegistrationFailure(filesRemoved: deleteFiles && outcome.Deleted.Count > 0));
+                return "failed";
+            }
             if (deleteFiles)
                 LauncherWorkshopStore.ForgetDeletedBuilds(plan.Repo, plan.TargetVersion, plan.PlannedInstallFolders);
             report(FormatRemovalDoneNotice(repository, targetVersion, plan, registryOutcome, deleteFiles));
@@ -290,19 +301,15 @@ public sealed partial class RepositoryManagePane
         }
     }
 
-    private RepositoryRegistryOutcome CommitRepositoryRemoval(LocalRepository repository, VersionRemovalPlan plan)
+    private static RepositoryRegistryOutcome CommitRepositoryRemoval(LocalRepository repository, VersionRemovalPlan plan)
     {
-        var settings = LauncherRuntime.Settings;
-        var outcome = LauncherRepositoryRemoval.CommitRemoval(
+        var adapter = LauncherRuntime.AdapterFor(repository.Repo);
+        RepositoryRegistryOutcome Remove(LauncherSettings settings) => LauncherRepositoryRemoval.CommitRemoval(
             plan,
             currentInstalledVersion: repository.CurrentVersion,
             selectedRepo: settings.Ui.SelectedRepo,
             selectedVersion: settings.Ui.SelectedVersion,
-            setCurrentInstalledBuild: build =>
-            {
-                var adapter = LauncherRuntime.AdapterFor(repository.Repo);
-                LauncherRuntime.RegisterInstalledPort(settings, repository.Repo, build, adapter);
-            },
+            setCurrentInstalledBuild: build => LauncherRuntime.RegisterInstalledPort(settings, repository.Repo, build, adapter),
             clearRepositoryRegistration: () =>
             {
                 settings.UnmarkInstalled(repository.Repo);
@@ -311,8 +318,24 @@ public sealed partial class RepositoryManagePane
             forgetShaderCompiled: () => settings.ForgetShaderCompiled(repository.Repo),
             setSelectedVersion: nextVersion => settings.Ui.SelectedVersion = nextVersion);
 
-        LauncherSettingsStore.Save(settings);
-        return outcome;
+        return LauncherInstalledBuilds.CommitRemoval(() => LauncherSettingsStore.WithCurrent(settings =>
+            LauncherRepositoryRemoval.CommitRegistration(settings, Remove, LauncherSettingsStore.Save)));
+    }
+
+    private string RegistrationFailure(bool filesRemoved)
+    {
+        string retry = _loc("repoManageConfirmUnregister");
+        return (_launcherText?.Language, filesRemoved) switch
+        {
+            ("zh-Hant", true) => $"磁碟已清理，解除安裝登記未完成。請檢查磁碟空間及寫入權限，再選擇「{retry}」。",
+            ("en", true) => $"Files were removed, but the list could not be updated. Check disk space and write access, then select “{retry}”.",
+            ("ja", true) => $"ファイルは削除されましたが、登録の解除に失敗しました。空き容量と書き込み権限を確認し、「{retry}」を選択してください。",
+            (_, true) => $"磁盘已清理，卸载登记未完成。请检查磁盘空间和写入权限，再选择「{retry}」。",
+            ("zh-Hant", false) => "未能更新安裝清單。請檢查磁碟空間及寫入權限後重試。",
+            ("en", false) => "Could not update the installation list. Check disk space and write access, then try again.",
+            ("ja", false) => "インストール一覧を更新できません。空き容量と書き込み権限を確認し、もう一度お試しください。",
+            _ => "未能更新安装列表。请检查磁盘空间和写入权限后重试。",
+        };
     }
 
     private string FormatRemovalDoneNotice(
@@ -419,7 +442,6 @@ public sealed partial class RepositoryManagePane
             Notice(_loc("shaderCleanupBusy"));
             return;
         }
-        var settings = LauncherRuntime.Settings;
         var build = LauncherInstalledBuilds.Load().FirstOrDefault(entry =>
             Same(entry.Repo, repository.Repo) && Same(entry.Version, version.Version) &&
             LauncherInstalledBuilds.Find(entry.Repo, entry.Version, entry.BuildId) is not null);
@@ -430,15 +452,29 @@ public sealed partial class RepositoryManagePane
             return;
         }
 
-        var adapter = LauncherRuntime.AdapterFor(repository.Repo);
-        LauncherRuntime.RegisterInstalledPort(settings, repository.Repo, build, adapter);
-
-        // 旧版本的编译完成标记不能冒充新版本；首页的选择也要指向真正装上的这个版本，
-        // 否则启动按钮会停在上一个版本上显示「切换版本」。
-        settings.ForgetShaderCompiled(repository.Repo);
-        settings.Ui.SelectedRepo = repository.Repo;
-        settings.Ui.SelectedVersion = build.Version;
-        LauncherSettingsStore.Save(settings);
+        bool saved;
+        try
+        {
+            var adapter = LauncherRuntime.AdapterFor(repository.Repo);
+            saved = LauncherRuntime.CommitInstalledPort(build, adapter, select: true, resetShaders: true) is not null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            LauncherLog.Write("repo", $"切换版本登记失败 {repository.Repo}/{build.Version}：{error.Message}");
+            saved = false;
+        }
+        if (!saved)
+        {
+            Reload();
+            Notice(_launcherText?.Language switch
+            {
+                "zh-Hant" => "版本切換未儲存，已保留原選擇。請檢查磁碟空間及寫入權限後重試。",
+                "en" => "Version switch could not be saved. Your previous selection was kept. Check disk space and write access, then try again.",
+                "ja" => "バージョンの切り替えを保存できなかったため、元の選択を維持しました。空き容量と書き込み権限を確認し、もう一度お試しください。",
+                _ => "版本切换未保存，已保留原选择。请检查磁盘空间和写入权限后重试。",
+            });
+            return;
+        }
 
         Notice(string.Format(CultureInfo.CurrentCulture, _loc("repoManageSwitchDone"), version.Title));
         Reload();

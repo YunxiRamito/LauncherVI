@@ -16,6 +16,7 @@ void Check(bool condition, string message)
 }
 
 const string repo = "owner/port";
+ScoutPersistenceChecks.Run(Check);
 await MemoryCleanupChecks.RunAsync(Check);
 Check(LauncherPipelineWarmup.IsLarpRepo("VGLALALA/vodka-rdna")
     && LauncherPipelineWarmup.IsLarpRepo("skuza-oss/vodka")
@@ -231,6 +232,25 @@ try
           UpdateSettings.FilterUnnotifiedUpdates(nextBatch, settings.Updates.NotifiedRepoVersions).Count == 2,
           "Reload preserves source, full panel, and case-insensitive version receipts");
     Console.WriteLine("PASS: persisted repository reminders and preferred update source");
+    settings.Notifications.Volume = 20;
+    Check(LauncherSettingsStore.Save(settings), "Seed an outstanding check");
+    var stale = settings;
+    settings = LauncherSettingsStore.Reload();
+    settings.Notifications.Volume = 80;
+    Check(LauncherSettingsStore.Save(settings) && !ReferenceEquals(stale, settings), "Change volume during the request");
+    var snapshot = LauncherSettingsStore.ReadSnapshot();
+    Check(!ReferenceEquals(snapshot, settings) && ReferenceEquals(settings, LauncherSettingsStore.Current),
+        "A read-only tool must not invalidate live settings");
+    var latest = new UpdateCheckResult { CheckedAt = "2026-12-26T08:01:00Z", CheckedCount = 2 };
+    Check(LauncherSettingsStore.CommitUpdateCheck(latest, CancellationToken.None), "Commit a check against live state");
+    var earlier = new UpdateCheckResult { CheckedAt = "2026-12-26T08:00:00Z" };
+    Check(LauncherSettingsStore.CommitUpdateCheck(earlier, CancellationToken.None), "Discard an out-of-order response");
+    bool cancelledCheck = false;
+    try { LauncherSettingsStore.CommitUpdateCheck(new UpdateCheckResult(), new CancellationToken(true)); }
+    catch (OperationCanceledException) { cancelledCheck = true; }
+    settings = LauncherSettingsStore.Reload();
+    Check(cancelledCheck && settings.Notifications.Volume == 80 && settings.Updates.LastCheckAt == latest.CheckedAt
+          && settings.Updates.LastResult?.CheckedCount == 2, "Check must not revert unrelated settings or newer results");
     settings.DeployRoot = ports;
     var original = await Deploy("v1", "old.exe", "");
     Check(original.Ok && File.ReadAllBytes(oldExe).SequenceEqual(executable), "Single-exe install failed");
@@ -270,6 +290,24 @@ try
     try
     {
         using var held = OperatingSystem.IsWindows() ? File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
+        var selection = (settings.Ui.SelectedRepo, settings.Ui.SelectedVersion);
+        var originalCompiled = settings.Precompile.Compiled;
+        var originalUnsupported = settings.Precompile.Unsupported;
+        var previousCheck = settings.Updates.LastResult;
+        Check(!LauncherSettingsStore.CommitShaderMark(settings, repo, "replacement", unsupported: true)
+              && ReferenceEquals(settings.Precompile.Unsupported, originalUnsupported)
+              && !LauncherSettingsStore.CommitShaderMark(settings, repo, "replacement", unsupported: false)
+              && ReferenceEquals(settings.Precompile.Compiled, originalCompiled),
+            "Failed post-install shader marks restore both original maps");
+        Check(!LauncherSettingsStore.CommitPort(new InstalledPort { Repo = repo, Version = "replacement" },
+                  select: true, resetShaders: true)
+              && selection == (settings.Ui.SelectedRepo, settings.Ui.SelectedVersion)
+              && ReferenceEquals(settings.Precompile.Compiled, originalCompiled)
+              && ReferenceEquals(settings.Precompile.Unsupported, originalUnsupported)
+              && settings.FindInstalled(repo) == original.Port, "Failed switch must restore selection, build and shader maps");
+        Check(!LauncherSettingsStore.CommitUpdateCheck(new UpdateCheckResult { CheckedAt = "2026-12-26T08:02:00Z" },
+                  CancellationToken.None) && ReferenceEquals(settings.Updates.LastResult, previousCheck)
+              && settings.Updates.LastCheckAt == latest.CheckedAt, "A failed update check must not advance the schedule");
         var failed = await Deploy("locked", "wrapper/bin/game.exe", "bin/game.exe");
         Check(!failed.Ok && failed.Error?.Contains("安装登记") == true, "Failed settings write reported as success");
         Check(!LauncherDeploy.Adopt(repo, port).Ok, "Adopt ignored a failed settings write");

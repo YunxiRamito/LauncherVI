@@ -1944,6 +1944,7 @@ public sealed partial class WorkshopPane : UserControl
                 dependencyCatalog: catalog).ConfigureAwait(true);
 
             state.IsError = !batchResult.Ok;
+            state.RollbackUnavailable = batchResult.RollbackUnavailable;
             ownCoordTask?.Complete(batchResult.Ok,
                 batchResult.Ok ? T("updatesDone", "已完成") : batchResult.Summary);
             string message = batchResult.Summary;
@@ -2418,6 +2419,7 @@ public sealed partial class WorkshopPane : UserControl
         }
         public string Message { get; set; } = string.Empty;
         public bool IsError { get; set; }
+        public bool RollbackUnavailable { get; set; }
         public ProgressBar? ProgressBar { get; set; }
         public Transfer? Activity { get; set; }
         public long LastProgressUiTick;

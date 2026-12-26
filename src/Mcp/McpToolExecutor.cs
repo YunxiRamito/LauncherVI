@@ -80,7 +80,7 @@ internal static partial class McpToolExecutor
     private static async Task<McpToolResult> GetLauncherStatusAsync(CancellationToken cancellation)
     {
         var hardware = await GetLocalHardwareAsync(cancellation).ConfigureAwait(false);
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         string activeSavesDir = McpSaveTools.ActiveRoot(settings);
         var (gameRunning, gameProcs) = McpToolHelpers.DetectRunningGameProcesses(settings);
         var activeInstalled = settings.FindInstalled(settings.Ui.SelectedRepo);
@@ -157,7 +157,7 @@ internal static partial class McpToolExecutor
 
     private static McpToolResult GetAllSettings()
     {
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         var appearance = LauncherAppearanceFile.Load();
         var connection = LauncherConnectionFile.Load();
         var activeParams = settings.EffectiveParamsFor(settings.Ui.SelectedRepo);
@@ -349,7 +349,7 @@ internal static partial class McpToolExecutor
             : null;
         cancellation.ThrowIfCancellationRequested();
 
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         var builds = LauncherInstalledBuilds.Load();
 
         var buildsByRepo = builds
@@ -413,7 +413,7 @@ internal static partial class McpToolExecutor
     {
         if (!McpDiagnosticLog.TryParse(args, out var query) || query.Keyword.Length == 0)
             throw new ArgumentException("Expected a crash log filter.", nameof(args));
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         query.Read(LauncherPaths.LogFile, 0, line => LauncherDiagnostics.SanitizeText(line, settings.GameDir),
             out var page, cancellation);
         return new JsonObject { ["launcherPage"] = page, ["runtimeHealth"] = McpToolHelpers.CheckRuntimeHealth() };
@@ -428,7 +428,7 @@ internal static partial class McpToolExecutor
             if (only)
             {
                 cancellation.ThrowIfCancellationRequested();
-                var current = LauncherSettingsStore.Reload();
+                var current = LauncherSettingsStore.ReadSnapshot();
                 string repo = current.Ui.SelectedRepo;
                 string selected = string.IsNullOrWhiteSpace(current.Ui.SelectedVersion)
                     ? current.FindInstalled(repo)?.Version ?? "" : current.Ui.SelectedVersion;
@@ -449,7 +449,7 @@ internal static partial class McpToolExecutor
         if (TryGetInt(args, "logLines", out int requestedLines))
             logLines = Math.Clamp(requestedLines, 1, 500);
 
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         string Sanitize(string line) => LauncherDiagnostics.SanitizeText(line, settings.GameDir);
 
         if (!McpDiagnosticLog.TryParse(args, out var query))
@@ -609,7 +609,7 @@ internal static partial class McpToolExecutor
         if (TryGetInt(args, "timeoutSeconds", out int reqTimeout))
             timeoutSeconds = Math.Clamp(reqTimeout, 3, 30);
 
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
@@ -1747,7 +1747,7 @@ internal static partial class McpToolExecutor
 
     private static McpToolResult BackupSaves(JsonObject args)
     {
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         var (gameRunning, gameProcs) = McpToolHelpers.DetectRunningGameProcesses(settings);
         if (gameRunning)
         {
@@ -1855,7 +1855,7 @@ internal static partial class McpToolExecutor
         if (!LauncherProtocol.IsSafeRepoId(repoId))
             return McpToolResult.Fail("invalid_repo_id", $"Invalid repoId '{repoId}'. Expected 'owner/name'.");
 
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         var installedPort = settings.FindInstalled(repoId);
         var installedBuilds = LauncherInstalledBuilds.Load()
             .Where(b => string.Equals(b.Repo, repoId, StringComparison.OrdinalIgnoreCase))
