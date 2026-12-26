@@ -92,7 +92,7 @@ internal static partial class LauncherWorkshopStore
                             !hash.All(Uri.IsHexDigit) || item.SizeBytes > MaxPackageBytes ||
                             !LauncherVersionRequirement.Allows(item.MinLauncherVersion) ||
                             (IsViseRuntime(id) && !IsViseRuntimePackage(item)) ||
-                            (comparer.Equals(id, "community.leonidasub") && !IsLeonidaPackage(item)))
+                            !IsCompatibleWorkshopPackage(item))
                             return Block(incompatible);
                         if (src != null && (src.SourceType != "workshop" || src.Version != item.Version ||
                             !comparer.Equals(src.Sha256, hash) || src.InstallLayout != item.InstallLayout))

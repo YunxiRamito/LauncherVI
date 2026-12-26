@@ -580,7 +580,8 @@ internal static partial class LauncherWorkshopStore
             active.Add(r);
             if (r.Enabled)
                 enabled++;
-            if (HasModUpdate(r, item.Version))
+            if (HasModUpdate(r, item.Version) && LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
+                IsCompatibleWorkshopPackage(item))
                 outdated++;
         }
 
@@ -958,6 +959,9 @@ internal static partial class LauncherWorkshopStore
         if (installTargets.Count > 0 && !LauncherVersionRequirement.Allows(item.MinLauncherVersion))
             return new ModBatchOperationResult(false, LauncherVersionRequirement.Label(item.MinLauncherVersion, language),
                 0, 0, installTargets.Count, []);
+
+        if (installTargets.Count > 0 && !IsCompatibleWorkshopPackage(item))
+            return new(false, CompatibilityNotice(language), 0, 0, installTargets.Count, []);
 
         if (installTargets.Any(t => LegacyExtraPending(item.Id, t)))
             return new(false, LegacyExtraNotice(language), 0, 0, installTargets.Count, []);
@@ -1344,6 +1348,9 @@ internal static partial class LauncherWorkshopStore
             return BundledWidgetNotice(language);
         if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
             return new WorkshopOperationResult(false, LauncherVersionRequirement.Label(item.MinLauncherVersion, language));
+
+        if (!IsCompatibleWorkshopPackage(item))
+            return new WorkshopOperationResult(false, CompatibilityNotice(language));
 
         if (!item.TryPackage(out var uri))
             return new WorkshopOperationResult(false, Loc(language,

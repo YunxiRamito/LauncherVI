@@ -21,6 +21,9 @@
     <Compile Include="../../src/Connection/RepositoryDownloadRoutes.Packages.cs" Link="RepositoryDownloadRoutes.Packages.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="LeonidaSubChecks.cs" />
+    <Compile Include="../../src/Workshop/WorkshopCompatibility*.cs" />
+    <Compile Include="CompatibilityChecks.cs" />
+    <Compile Include="CompatibilityModChecks.cs" />
     <Compile Include="WorkshopPackageRouteChecks.cs" />
     <Compile Include="WorkshopPreviewChecks.cs" />
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.Upstream.cs" Link="LauncherWorkshopStore.Upstream.cs" />

@@ -1085,6 +1085,17 @@ try
             () => WorkshopPreviewChecks.RunAsync().GetAwaiter().GetResult());
         return failed == 0 ? 0 : 1;
     }
+    if (args is ["--compatibility-catalog", var signedManifest, var workshopCatalog])
+    {
+        Check("Workshop signed compatibility catalog", () => CompatibilityChecks.CheckCatalog(signedManifest, workshopCatalog));
+        return failed == 0 ? 0 : 1;
+    }
+    if (args.Length == 0 || args is ["--compatibility"])
+    {
+        Check("Workshop signed compatibility, rollback and package boundaries",
+            () => CompatibilityChecks.RunAsync(testRoot).GetAwaiter().GetResult());
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args is ["--kerosene", var oldKerosene, var newKerosene])
     {
         Check("Kerosene reviewed LARP archives, upgrade and settings", () =>
