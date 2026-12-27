@@ -796,14 +796,17 @@
                         </Grid.ColumnDefinitions>
 
                         <Button x:Name="LaunchButton" Grid.Column="0" Padding="9,2" SizeChanged="LaunchButton_SizeChanged" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
                                 Background="{StaticResource AccentBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
                                 Foreground="{StaticResource AccentLabelBrush}"
                                 Template="{StaticResource LaunchButtonTemplate}"
                                 FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
                                 AutomationProperties.AutomationId="LaunchButton" Click="LaunchButton_Click" RenderTransformOrigin="0.5,0.5">
+                            <Button.Resources>
+                                <ResourceDictionary Source="ms-appx:///src/MainWindow/GoldLaunch.xaml"/>
+                            </Button.Resources>
                             <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                            <StackPanel VerticalAlignment="Center" Spacing="1">
+                            <StackPanel x:Name="LaunchWording" VerticalAlignment="Center" Spacing="1">
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                     <FontIcon x:Name="LaunchGlyph" Glyph="&#xE768;" FontSize="18" Width="20" Margin="0,0,7,0"
                                               VerticalAlignment="Center" Foreground="{StaticResource AccentLabelBrush}"
@@ -850,6 +853,14 @@
               </Grid>
               <Grid x:Name="DatabaseHost" Visibility="Collapsed" Background="Transparent"
                     SizeChanged="DatabaseHost_SizeChanged" AutomationProperties.AutomationId="ScoutDatabase">
+                  <Grid x:Name="DatabaseArtwork" Visibility="Collapsed" IsHitTestVisible="False"
+                          SizeChanged="DatabaseArtwork_SizeChanged" AutomationProperties.AccessibilityView="Raw">
+                      <Border x:Name="ChartQuietZone" VerticalAlignment="Top" Height="228"
+                              Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw"/>
+                      <BitmapIcon x:Name="SurveyRose" UriSource="ms-appx:///Resources/Horizon/Compass.png"
+                                  Visibility="Collapsed" ShowAsMonochrome="True" Foreground="{StaticResource GreetingAccentBrush}"
+                                  HorizontalAlignment="Left" VerticalAlignment="Bottom" AutomationProperties.AccessibilityView="Raw"/>
+                  </Grid>
                   <Grid x:Name="DatabaseContent">
                       <Grid.ColumnDefinitions>
                           <ColumnDefinition x:Name="DatabaseNavColumn" Width="226"/>

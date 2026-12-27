@@ -230,6 +230,13 @@
         <Grid x:Name="DrawerHost" Canvas.ZIndex="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
             <Grid.RenderTransform><TranslateTransform x:Name="DrawerTranslation" X="-264" /></Grid.RenderTransform>
 
+            <Grid x:Name="DrawerArtwork" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+                <!-- The light stays on the headland without stretching the tower on wide or tall screens. -->
+                <Grid.RowDefinitions><RowDefinition Height="40*"/><RowDefinition Height="50*"/><RowDefinition Height="10*"/></Grid.RowDefinitions>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="42*"/><ColumnDefinition Width="58*"/></Grid.ColumnDefinitions>
+                <Border x:Name="HeadlandLight" Grid.Row="1" Grid.Column="1" AutomationProperties.AccessibilityView="Raw"/>
+            </Grid>
+
         <!-- The reading surface stays still while the navigation and detail content zoom together. -->
         <Grid x:Name="SettingsPages">
         <Grid x:Name="DetailHost" Canvas.ZIndex="1" Margin="264,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Stretch"
@@ -1562,7 +1569,7 @@
                                     </Grid>
                                 </Button>
                             </StackPanel>
-                            <StackPanel x:Name="LauncherGroup" Visibility="Collapsed" Spacing="1">
+                            <StackPanel x:Name="LauncherGroup" SizeChanged="WorkshopTabs_SizeChanged" Visibility="Collapsed" Spacing="1">
                                 <Button x:Name="WorkshopButton" Tag="workshopSection" Click="CategoryButton_Click" AutomationProperties.AutomationId="SettingsWorkshopButton" Style="{StaticResource CategoryButtonStyle}">
                                     <Grid ColumnSpacing="9">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -1579,7 +1586,7 @@
                                         <TextBlock x:Name="ModsText" Grid.Column="2" Text="Mod" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                     </Grid>
                                 </Button>
-                                <Button x:Name="PluginsButton" Tag="pluginsSection" Click="CategoryButton_Click" AutomationProperties.Name="插件" AutomationProperties.AutomationId="SettingsPluginsButton" Style="{StaticResource CategoryButtonStyle}">
+                                <Button x:Name="PluginsButton" SizeChanged="WorkshopTabs_SizeChanged" Tag="pluginsSection" Click="CategoryButton_Click" AutomationProperties.Name="插件" AutomationProperties.AutomationId="SettingsPluginsButton" Style="{StaticResource CategoryButtonStyle}">
                                     <Grid ColumnSpacing="9">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                         <Border x:Name="PluginsMarker" Grid.Column="0" Width="3" Height="16" VerticalAlignment="Center" Background="{StaticResource CategoryMarkerBrush}" Opacity="0" CornerRadius="2"/>

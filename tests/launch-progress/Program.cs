@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using LauncherVI.Shared;
 
 static void Assert(bool condition, string message)
@@ -95,6 +96,19 @@ Assert(xaml.Contains("x:Name=\"LaunchProgressCard\""), "LaunchProgressCard missi
 Assert(xaml.Contains("x:Name=\"LaunchProgressDetailText\"") && xaml.Contains("TextWrapping=\"Wrap\""), "wrappable detail text missing");
 Assert(xaml.Contains("x:Name=\"LaunchCardProgressBar\""), "LaunchCardProgressBar missing");
 Assert(Regex.IsMatch(xaml, @"x:Name=""Disabled""[\s\S]{0,200}To=""0\.82"""), "LaunchButton Disabled opacity should be >= 0.82");
+// Check that the gold presenter preserves the button's shape, content and progress feedback.
+var gold = XDocument.Load(Path.Combine(repoRoot, "src", "MainWindow", "GoldLaunch.xaml"));
+XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+var presenter = gold.Descendants(ui + "ContentPresenter").Single();
+Assert((string?)presenter.Attribute("CornerRadius") == "{TemplateBinding CornerRadius}" &&
+    (string?)presenter.Attribute("Content") == "{TemplateBinding Content}",
+    "the gold presenter must preserve the shell's corner radius and launch content");
+var states = presenter.Descendants(ui + "VisualState").ToDictionary(s => (string)s.Attribute(x + "Name")!);
+Assert(new[] { "Normal", "PointerOver", "Pressed", "Disabled" }.All(states.ContainsKey) &&
+    states["Disabled"].Descendants(ui + "Setter").Any(s =>
+        (string?)s.Attribute("Target") == "ContentPresenter.Opacity" && (string?)s.Attribute("Value") == ".82"),
+    "the gold action must retain input feedback and legible disabled progress");
 Assert(progressCs.Contains("preservePercentWhenNull") && progressCs.Contains("_reduceMotion"), "LaunchProgress.cs must preserve percent and respect _reduceMotion");
 Assert(progressCs.Contains("CompositionTarget.Rendering += RenderLaunchProgress") &&
     progressCs.Contains("CompositionTarget.Rendering -= RenderLaunchProgress") &&
@@ -188,9 +202,10 @@ string first = MethodBody(playback, "void MarkFirstFrame(");
 Assert(first.Contains("PublishLoadingStatus(run)") && first.Contains("run.FirstFrame.TrySetResult()"),
     "the renderer must receive the current status at first frame");
 Assert(MethodBody(playback, "bool TryStartFrames(").Contains("first.ImageOpened += (_, _) => MarkFirstFrame(run)") &&
-    first.Contains("!IsActive(run)") && Regex.IsMatch(first, @"if \(_frames\.Length != 0\)\s*_renderClock\.Start\(\);") &&
+    first.Contains("!IsActive(run)") && Regex.Matches(first, @"_renderClock\.Start\(\);").Count == 1 &&
+    Regex.IsMatch(first, @"if \(_frames\.Length > 1 \|\| \(_frames\.Length == 1 && run\.IsIntro\)\)\s*_renderClock\.Start\(\);") &&
     MethodBody(playback, "void ClearFrames(").Contains("_renderClock.Stop()"),
-    "only the active run's decoded first bitmap starts its clock, and cleanup stops it before reuse");
+    "only decoded animation frames and timed intros start the clock, never a still loading screen");
 
 string startup = MethodBody(playback, "Task StartWebRendererAsync(");
 Assert(startup.Contains("Task.WhenAny(") && startup.Contains("!run.FirstFrame.Task.IsCompleted") &&
@@ -220,7 +235,8 @@ Assert(launchCs.Contains("() => installAction ??= \"launchDeployNow\"") &&
     Regex.IsMatch(launchCs, @"if \(installAction is not null\)[\s\S]*?RenderRepositorySelection\(\);[\s\S]*?if \(!oneClickLaunch\)[\s\S]*?job\.Finish\(LauncherJobState\.Done, installed\);[\s\S]*?return;"),
     "Repairing a damaged import must pin the chosen version and stop after deployment by default");
 string registration = File.ReadAllText(Path.Combine(repoRoot, "src", "Engine", "LauncherRepositoryRegistration.cs"));
-Assert(MethodBody(registration, "VerifyCurrentAsync(").Contains("Same(current.Source, verified.Source)") &&
-    registration.Contains("? current : Commit(verified)"),
-    "Both adopted and retired installs must recheck the verified source before choosing dependency policy");
+string verifyCurrent = MethodBody(registration, "VerifyCurrentAsync(");
+Assert(verifyCurrent.Contains("Same(current.Source, verified.Source)") &&
+    verifyCurrent.Contains("? current : Commit(verified, resetShaders: false)"),
+    "adopted and retired installs must recheck the source without resetting shaders during verification");
 Console.WriteLine("LaunchProgressChecks: ALL PASSED");

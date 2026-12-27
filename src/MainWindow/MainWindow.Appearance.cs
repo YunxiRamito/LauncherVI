@@ -379,7 +379,7 @@ public sealed partial class MainWindow
         // Keep a non-null Transparent brush on TitleBar so SetTitleBar hit-testing stays active
         // while the full-bleed wallpaper and vertical scrim gradient flow seamlessly behind it.
         TitleBar.Background = new SolidColorBrush(Colors.Transparent);
-        Color scrimBase = _palette.IsDark
+        Color scrimBase = _horizonEnabled ? SunsetTheme.Upper(_palette.IsDark) : _palette.IsDark
             ? LauncherPalette.Mix(_palette.Title, Colors.Black, 0.42)
             : LauncherPalette.Mix(_palette.Title, Colors.White, 0.24);
         var gradient = new LinearGradientBrush
@@ -676,16 +676,6 @@ public sealed partial class MainWindow
         // Never paint the city over a material, including an unsupported material on Win10.
         SetHorizonEnabled(_appearance.WallpaperMode != "material" && !SolidBackground &&
             !hasUserWallpaper && !showImage && !hasColor && (!_wallpaperResolving || _horizonEnabled));
-        // System can use dark text on Windows light while the city stays in its night variant.
-        // Back the home labels with the light shell surface, leaving the skyline unobscured.
-        if (_horizonEnabled && _appearance.Theme == AppearanceTheme.System && !_palette.IsDark)
-        {
-            var wash = new LinearGradientBrush { StartPoint = new(0, 1), EndPoint = new(1, 0) };
-            wash.GradientStops.Add(new GradientStop { Offset = 0.0, Color = LauncherPalette.WithAlpha(_shellPalette.Surface, 245) });
-            wash.GradientStops.Add(new GradientStop { Offset = 0.5, Color = LauncherPalette.WithAlpha(_shellPalette.Surface, 224) });
-            wash.GradientStops.Add(new GradientStop { Offset = 0.8, Color = LauncherPalette.WithAlpha(_shellPalette.Surface, 0) });
-            Stage.Background = wash;
-        }
         UpdateSettingsRailSurface();
     }
 

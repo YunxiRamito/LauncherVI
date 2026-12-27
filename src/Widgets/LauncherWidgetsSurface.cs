@@ -55,7 +55,7 @@ internal sealed class LauncherWidgetsSurface : Grid
     private readonly Func<bool> _isDark;
     private readonly Func<bool> _isHighContrast;
     private readonly Func<bool>? _isSeamless;
-    private readonly SolidColorBrush _clearSurface = new(Microsoft.UI.Colors.Transparent);
+    private readonly SolidColorBrush _playabilityShade = new(Microsoft.UI.Colors.Transparent);
     private readonly Func<System.Net.Http.HttpClient>? _createHttpClient;
     private readonly Func<string>? _activePack;
     private readonly Func<string, string, CancellationToken, Task<byte[]?>>? _readFont;
@@ -321,6 +321,7 @@ internal sealed class LauncherWidgetsSurface : Grid
             YRatio = Math.Clamp((y - OuterPaddingTop) / maxY, 0, 1),
         };
         LauncherWidgetSettingsStore.Save(_settings);
+        if (card == _playabilityCard) UpdatePlayabilityShade();
         CardBoundsChanged?.Invoke();
     }
 
@@ -720,6 +721,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         {
             if (double.IsNaN(_playabilityCard.Width) || Math.Abs(_playabilityCard.Width - playabilityW) > 0.01)
                 _playabilityCard.Width = playabilityW;
+            UpdatePlayabilityShade();
             visibleCards.Add((PlayabilityCardKey, _playabilityCard, playabilityW, 148));
         }
         foreach (var entry in _pluginCards.Values)
@@ -873,10 +875,25 @@ internal sealed class LauncherWidgetsSurface : Grid
         ApplyCardBrushes(_playabilityCard);
     }
 
+    private void UpdatePlayabilityShade()
+    {
+        if (_isSeamless?.Invoke() != true) return;
+        // Narrow stages put the live count over the brightest part of the sky.
+        // A moved widget can cross the sun itself. Tint only the existing card.
+        bool moved = _settings.Positions.TryGetValue(PlayabilityCardKey, out var position) && position.Custom;
+        // The last score crosses the rose-coloured horizon earlier with dark ink.
+        bool dark = _isDark();
+        double clearWidth = dark ? 880 : 1112;
+        double shade = moved ? .83 : Math.Clamp((clearWidth - ActualWidth) / 820, 0, .67);
+        var color = LauncherPalette.WithAlpha(SunsetTheme.Upper(dark), (byte)Math.Round(255 * shade));
+        if (_playabilityShade.Color != color) _playabilityShade.Color = color;
+    }
+
     private void ApplyCardBrushes(Border card)
     {
         bool blend = card == _playabilityCard && _isSeamless?.Invoke() == true;
-        var surface = blend ? _clearSurface : _brush("HomeSurfaceBrush");
+        if (blend) UpdatePlayabilityShade();
+        var surface = blend ? _playabilityShade : _brush("HomeSurfaceBrush");
         var line = _brush("CommandEdgeBrush");
         if (!ReferenceEquals(card.Background, surface))
             card.Background = surface;

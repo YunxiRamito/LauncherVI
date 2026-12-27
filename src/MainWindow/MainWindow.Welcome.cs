@@ -450,7 +450,7 @@ public sealed partial class MainWindow
         if (_horizonEnabled)
         {
             var art = new RepositoryHorizon();
-            art.PaintCity(_appearance.Theme);
+            art.PaintCity(_appearance.Theme, _palette.IsDark);
             var ground = _shellPalette.Background;
             edge = new GradientStop { Color = LauncherPalette.WithAlpha(ground, 219) };
             clear = new GradientStop { Color = LauncherPalette.WithAlpha(ground, 0) };

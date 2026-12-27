@@ -156,15 +156,8 @@ public sealed partial class SettingsPane
             return;
         }
 
-        if (tile.City is { } city)
-        {
-            var light = _appearance.Theme == AppearanceTheme.Light;
-            if (!Equals(city.Tag, light))
-            {
-                city.PaintCity(_appearance.Theme);
-                city.Tag = light;
-            }
-        }
+        // PaintCity caches both the scene and the effective system palette.
+        tile.City?.PaintCity(_appearance.Theme, _backdropIsDark);
         var surface = LauncherPalette.WithAlpha(((SolidColorBrush)Resources["SurfaceBrush"]).Color, 255);
         var sky = Color.FromArgb(255, 116, 128, 208);
         var sunset = Color.FromArgb(255, 190, 128, 178);

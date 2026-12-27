@@ -3420,8 +3420,9 @@ public sealed partial class MainWindow
         // FocusFrost moves the button's 9-DIP padding into its presenter.
         double room = Math.Max(0, width - 2 * 9 -
             LaunchButton.BorderThickness.Left - LaunchButton.BorderThickness.Right - 2);
+        LaunchWording.MaxWidth = room;
         double mark = LaunchGlyph.Width + LaunchGlyph.Margin.Right;
-        bool withMark = LaunchGlyph.Glyph.Length > 0 && width >= 186 && textWidth * 16 / LaunchLabel.FontSize <= room - mark;
+        bool withMark = LaunchGlyph.Glyph.Length > 0 && textWidth * 16 / LaunchLabel.FontSize <= room - mark;
         LaunchGlyph.Visibility = withMark ? Visibility.Visible : Visibility.Collapsed;
         LaunchCaption.MaxWidth = withMark ? room - mark : room;
     }
