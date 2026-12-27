@@ -571,9 +571,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 ? _repositories.FirstOrDefault(item =>
                     item.Repo.EndsWith("/" + pending.Repo, StringComparison.OrdinalIgnoreCase))
                 : null);
-        // 已有仓库的旧目录也可能缺少本次更新的版本。等刷新落定后再定位，
-        // 否则进版本页时会提前消耗请求，刷新又会恢复旧版本的选中状态。
-        if (_fetching && (target is null || (pending.Version.Length > 0 &&
+        // 刷新失败时缓存也可能没有目标。保留请求供重试，避免先跳到旧版本。
+        if ((_fetching || _refreshFailure is not null) && (target is null || (pending.Version.Length > 0 &&
             !target.Versions.Any(version => Same(version.Name, pending.Version)))))
             return;
         _pendingFocus = null;
@@ -590,9 +589,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             return;
         if (!requested.RequiresLauncherUpdate)
             List.SelectedItem = requested;
+        var selection = List.SelectedItem;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (!_closing && Visibility == Visibility.Visible && _items.Contains(requested))
+            if (!_closing && Visibility == Visibility.Visible && _items.Contains(requested) &&
+                ReferenceEquals(selection, List.SelectedItem))
                 List.ScrollIntoView(requested, ScrollIntoViewAlignment.Leading);
         });
         FocusList();
@@ -1097,7 +1098,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             {
                 DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
                 {
-                    if (_items.Contains(match))
+                    if (!_closing && Visibility == Visibility.Visible && ReferenceEquals(List.SelectedItem, match) &&
+                        _items.Contains(match))
                         List.ScrollIntoView(match, ScrollIntoViewAlignment.Default);
                 });
             }
@@ -1358,6 +1360,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private void ToggleSummary(LauncherRepositoryPickerItem item, ListViewItem? container)
     {
+        _pendingFocus = null;
         var host = container is null ? null : FindDescendantByName<Grid>(container, "SummaryHost");
         var summaryText = host is null ? null : FindDescendantByName<TextBlock>(host, "SummaryText");
         var chevron = container is null ? null : FindDescendantByName<FontIcon>(container, "SummaryChevron");
@@ -2166,6 +2169,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             // 焦点不要顺着空间导航跑出面板（跑到外壳按钮上，键盘链路就断了）。
             case Windows.System.VirtualKey.Up:
             case Windows.System.VirtualKey.Down:
+                if (inList)
+                    _pendingFocus = null;
                 if (inList && args.Key == Windows.System.VirtualKey.Down && args.KeyStatus.IsMenuKeyDown)
                 {
                     args.Handled = true;
@@ -2197,6 +2202,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             case Windows.System.VirtualKey.End:
                 if (inList)
                 {
+                    _pendingFocus = null;
                     args.Handled = true;
                     MoveSelectionByKey(args.Key);
                 }
@@ -2684,9 +2690,10 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     {
         if (target is null)
             return;
+        int generation = _generation;
         if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             {
-                if (Visibility != Visibility.Visible || _closing)
+                if (generation != _generation || Visibility != Visibility.Visible || _closing)
                     return;
                 if (target.Focus(state))
                     return;

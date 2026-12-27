@@ -147,7 +147,7 @@ public sealed partial class SettingsPane
             AutomationProperties.SetName(button, label);
             button.Click += (_, _) =>
             {
-                if (!Current() || !button.IsLoaded) return;
+                if (!Current() || !button.IsLoaded || !button.IsEnabled) return;
                 if (!preview) NotificationSoundRequested?.Invoke(this, "selected");
                 action();
             };
@@ -234,6 +234,9 @@ public sealed partial class SettingsPane
                             header.Focus(FocusState.Programmatic);
                         child.IsTabStop = show;
                     }
+                    // UI Automation can still activate a non-hit-testable control.
+                    // Reapply the same enablement rules used after preference changes.
+                    foreach (var update in _noticeAvailability) update();
                     if (show) children.Visibility = Visibility.Visible;
                     var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(children);
                     visual.StopAnimation("Opacity");
@@ -361,18 +364,22 @@ public sealed partial class SettingsPane
             var row = Row(tracks, label);
             var play = ActionButton(_text("noticePreview"), () => client?.Preview(tone), preview: true);
             AutomationProperties.SetAutomationId(play, "Notice.Preview." + tone);
+            _noticeAvailability.Add(() => play.IsEnabled = _noticeExpanded.Contains("tracks"));
             AutomationProperties.SetName(play, label);
             Grid.SetColumn(play, 2);
             row.Children.Add(play);
         }
 #endif
         Heading("noticeCategories");
+        var aiCard = Card();
         void Child(StackPanel panel, string group, NoticeChannel channel) =>
             Toggle(Row(panel, channel.Title, channel.Help, channel.Key), channel.Key, channel.Title,
                 preferences.Switches.GetValueOrDefault(channel.Key, channel.DefaultOn),
-                value => preferences.Switches[channel.Key] = value, () => preferences.Enabled && preferences.Switches.GetValueOrDefault(group, true));
+                value => preferences.Switches[channel.Key] = value,
+                () => (panel == aiCard || _noticeExpanded.Contains(group)) &&
+                    preferences.Enabled && preferences.Switches.GetValueOrDefault(group, true));
 
-        Child(Card(), "ai", AiReplyChannel);
+        Child(aiCard, "ai", AiReplyChannel);
         foreach (var (group, title, channels) in NotificationGroups())
         {
             var panel = Expand(Card(), group, title, true);
