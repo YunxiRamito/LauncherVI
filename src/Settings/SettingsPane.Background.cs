@@ -318,11 +318,9 @@ public sealed partial class SettingsPane
         WallpaperDescription.Visibility = _backgroundSource == BackgroundSource.Custom ? Visibility.Visible : Visibility.Collapsed;
         WallpaperDescription.Text = _text("backgroundCustomDescription");
         LauncherThemeOptions.Visibility = launcher ? Visibility.Visible : Visibility.Collapsed;
-        var skin = RememberedTheme?.Skin;
-        bool ownsBackdrop = skin?.Backgrounds.ContainsKey("default") == true ||
-            (_backdropIsDark ? skin?.Appearance.Dark : skin?.Appearance.Light)?.Background is not null;
-        LauncherWallpaperTiles.Visibility = launcher && !ownsBackdrop ? Visibility.Visible : Visibility.Collapsed;
-        ShowInstalledThemePreview(launcher && ownsBackdrop ? RememberedTheme : null);
+        ShowInstalledThemePreview(launcher ? RememberedTheme : null);
+        LauncherWallpaperTiles.Visibility = launcher && InstalledThemePreview.Visibility != Visibility.Visible
+            ? Visibility.Visible : Visibility.Collapsed;
         WallpaperImportButton.Visibility = _backgroundSource == BackgroundSource.Custom ? Visibility.Visible : Visibility.Collapsed;
         WallpaperSearchRow.Visibility = IsWallpaperGalleryOpen ? Visibility.Visible : Visibility.Collapsed;
         if (LauncherWallpaperTiles.Visibility == Visibility.Visible) UpdateLauncherWallpaperTiles();

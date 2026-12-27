@@ -21,7 +21,7 @@ namespace LauncherVI;
 /// <c>widgets.json</c>, and responsive width/position scaling from default 839×472 up to
 /// 1707×912+ maximized windows.
 /// </summary>
-internal sealed class LauncherWidgetsSurface : Grid
+internal sealed partial class LauncherWidgetsSurface : Grid
 {
     internal const string PlayabilityCardKey = "builtin/playability";
 
@@ -107,7 +107,8 @@ internal sealed class LauncherWidgetsSurface : Grid
 
         _playabilityCard = CreateCard(PlayabilityCardKey, _playabilityBody);
 
-        _stage.Children.Add(_playabilityCard);
+        _playabilityFrame.Child = _playabilityCard;
+        _stage.Children.Add(_playabilityFrame);
         Children.Add(_stage);
 
         SizeChanged += (_, _) => ApplyResponsiveLayout();
@@ -138,7 +139,11 @@ internal sealed class LauncherWidgetsSurface : Grid
 
         _playabilityCard.Visibility = _settings.EnablePlayability ? Visibility.Visible : Visibility.Collapsed;
         if (_playabilityCard.Visibility != prevPlayabilityVis)
+        {
+            _playabilityFrame.Visibility = _playabilityCard.Visibility;
+            SkinWidgetPositionChanged?.Invoke();
             layoutDirty = true;
+        }
 
         if (_settings.EnablePlayability)
             layoutDirty |= RenderPlayabilityCard(forceRebuild);
@@ -160,6 +165,7 @@ internal sealed class LauncherWidgetsSurface : Grid
 
         _settings = LauncherWidgetSettingsStore.Load();
         RefreshContent(forceRebuild: true, refreshPlugins: true);
+        SkinWidgetPositionChanged?.Invoke();
     }
 
     internal event Action? LayoutReset;
@@ -181,6 +187,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         LauncherWidgetSettingsStore.Save(_settings);
         LayoutReset?.Invoke();
         ApplyResponsiveLayout();
+        SkinWidgetPositionChanged?.Invoke();
     }
 
     public void SetLanguage(string lang)
@@ -205,30 +212,47 @@ internal sealed class LauncherWidgetsSurface : Grid
         UpdateCardContextMenu(card, cardKey);
 
         card.SizeChanged += (_, _) => CardBoundsChanged?.Invoke();
-        Point start = default;
+        bool podium = ReferenceEquals(body, _playabilityBody);
+        var frame = podium ? _playabilityFrame : card;
+        Point start = default, shift = default;
+        double scale = 1;
         _ = new WidgetHoldGesture(card, card, _stage,
             source => !_settings.LockLayout && !IsInsideInteractiveControl(source, card),
             _motionEnabled, _playSound,
             begin: () =>
             {
-                start = new Point(Canvas.GetLeft(card), Canvas.GetTop(card));
-                Canvas.SetZIndex(card, ++_zCounter);
+                start = new Point(Canvas.GetLeft(frame), Canvas.GetTop(frame));
+                if (podium)
+                {
+                    _draggingPlayability = true;
+                    var adjustment = frame.RenderTransform as CompositeTransform;
+                    shift = adjustment?.TransformPoint(default) ?? default;
+                    scale = adjustment?.ScaleX ?? 1;
+                }
+                Canvas.SetZIndex(frame, ++_zCounter);
             },
             move: delta =>
             {
-                var pos = ClampPosition(card, start.X + delta.X, start.Y + delta.Y);
-                Canvas.SetLeft(card, pos.X);
-                Canvas.SetTop(card, pos.Y);
+                var pos = ClampPosition(card, start.X + shift.X + delta.X, start.Y + shift.Y + delta.Y, scale);
+                PlaceCard(frame, new Point(pos.X - shift.X, pos.Y - shift.Y));
             },
             end: save =>
             {
+                if (podium) _draggingPlayability = false;
                 if (save && !_settings.LockLayout)
-                    SaveCardPosition(card, cardKey);
-                else
                 {
-                    Canvas.SetLeft(card, start.X);
-                    Canvas.SetTop(card, start.Y);
+                    // A manual drag takes over from both the XML anchor and an
+                    // editor offset. Persist the visible position exactly once.
+                    if (podium)
+                        PlaceCard(frame, ClampPosition(card, Canvas.GetLeft(frame) + shift.X, Canvas.GetTop(frame) + shift.Y));
+                    SaveCardPosition(card, cardKey);
                 }
+                else if (podium && _widgetAnchor is null && !HasManualWidgetPosition)
+                {
+                    // A theme may have been detached while a pointer was held.
+                    PlaceCard(frame, ClampPosition(card, OuterPaddingX, OuterPaddingTop));
+                }
+                else PlaceCard(frame, start);
             });
 
         return card;
@@ -309,8 +333,9 @@ internal sealed class LauncherWidgetsSurface : Grid
         double cardH = card.ActualHeight > 0 ? card.ActualHeight : 120;
         double maxX = Math.Max(1, stageW - cardW - OuterPaddingX);
         double maxY = Math.Max(1, MaxTopForCard(stageH, cardH) - OuterPaddingTop);
-        double x = Canvas.GetLeft(card);
-        double y = Canvas.GetTop(card);
+        var frame = card == _playabilityCard ? _playabilityFrame : card;
+        double x = Canvas.GetLeft(frame);
+        double y = Canvas.GetTop(frame);
         if (double.IsNaN(x)) x = OuterPaddingX;
         if (double.IsNaN(y)) y = OuterPaddingTop;
 
@@ -321,7 +346,11 @@ internal sealed class LauncherWidgetsSurface : Grid
             YRatio = Math.Clamp((y - OuterPaddingTop) / maxY, 0, 1),
         };
         LauncherWidgetSettingsStore.Save(_settings);
-        if (card == _playabilityCard) UpdatePlayabilityShade();
+        if (card == _playabilityCard)
+        {
+            UpdatePlayabilityShade();
+            SkinWidgetPositionChanged?.Invoke();
+        }
         CardBoundsChanged?.Invoke();
     }
 
@@ -350,13 +379,15 @@ internal sealed class LauncherWidgetsSurface : Grid
         _playabilityStructureKey = structureKey;
         _playabilityLiveBlock = null;
         _playabilityBody.Children.Clear();
+        _podiumLabels.Clear();
+        _podiumRules.Clear();
 
         _playabilityBody.ChildrenTransitions = _motionEnabled()
             ? new TransitionCollection { new AddDeleteThemeTransition() } : null;
         var headerRow = new Grid { ColumnSpacing = 6 };
         headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var title = MakeText(PortWatchStrings.Pick(_language, "playabilityTitle"), 12.5, "text", FontWeights.SemiBold);
+        var title = PodiumText(PortWatchStrings.Pick(_language, "playabilityTitle"), 12.5, "text", FontWeights.SemiBold);
         ToolTipService.SetToolTip(title, title.Text);
         headerRow.Children.Add(title);
         if (hasLive)
@@ -366,9 +397,10 @@ internal sealed class LauncherWidgetsSurface : Grid
             {
                 Width = 5, Height = 5,
                 VerticalAlignment = VerticalAlignment.Center,
-                Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 78, 201, 147)),
+                Fill = _isHighContrast() ? ResolveBrush("text") :
+                    new SolidColorBrush(Windows.UI.Color.FromArgb(255, 78, 201, 147)),
             });
-            _playabilityLiveBlock = MakeText(string.Format(CultureInfo.CurrentCulture,
+            _playabilityLiveBlock = PodiumText(string.Format(CultureInfo.CurrentCulture,
                 PortWatchStrings.Pick(_language, "watchingFormat"),
                 snap.LiveViewers!.Value.ToString("N0", CultureInfo.CurrentCulture)), 10.5, "muted");
             liveRow.Children.Add(_playabilityLiveBlock);
@@ -382,7 +414,7 @@ internal sealed class LauncherWidgetsSurface : Grid
             string msg = snap.LastError.Length > 0
                 ? PortWatchStrings.Pick(_language, "offline")
                 : PortWatchStrings.Pick(_language, "loading");
-            _playabilityBody.Children.Add(MakeText(msg, 12, "muted"));
+            _playabilityBody.Children.Add(PodiumText(msg, 12, "muted"));
             return true;
         }
 
@@ -390,7 +422,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         var hero = new Grid { ColumnSpacing = 10 };
         hero.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         hero.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var score = MakeText($"{leader.Score:0.#}", _compactPodium ? 22 : 31, "accent", FontWeights.Bold);
+        var score = PodiumText($"{leader.Score:0.#}", _compactPodium ? 22 : 31, "accent", FontWeights.Bold);
         score.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "%", FontSize = _compactPodium ? 13 : 17 });
         hero.Children.Add(score);
         if (_compactPodium)
@@ -401,7 +433,7 @@ internal sealed class LauncherWidgetsSurface : Grid
             if (leader.Fps is double compactFps)
             {
                 hero.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var rate = MakeText($"{compactFps:0.#} FPS", 10.5, "muted");
+                var rate = PodiumText($"{compactFps:0.#} FPS", 10.5, "muted");
                 Grid.SetColumn(rate, 2);
                 hero.Children.Add(rate);
             }
@@ -411,7 +443,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         info.Children.Add(BuildName(leader, 14));
         if (leader.Fps is double fps)
-            info.Children.Add(MakeText($"{fps:0.#} FPS", 11, "muted"));
+            info.Children.Add(PodiumText($"{fps:0.#} FPS", 11, "muted"));
         Grid.SetColumn(info, 1);
         hero.Children.Add(info);
         _playabilityBody.Children.Add(hero);
@@ -439,7 +471,7 @@ internal sealed class LauncherWidgetsSurface : Grid
 
     private TextBlock BuildName(PlayabilityBuildEntry build, double size)
     {
-        var name = MakeText(build.Name, size, "text", FontWeights.SemiBold);
+        var name = PodiumText(build.Name, size, "text", FontWeights.SemiBold);
         ToolTipService.SetToolTip(name, build.Name);
         return name;
     }
@@ -449,20 +481,21 @@ internal sealed class LauncherWidgetsSurface : Grid
         var row = new Grid
         {
             ColumnSpacing = 6, Padding = new Thickness(0, 4, 0, 0),
-            BorderBrush = ResolveBrush("line"), BorderThickness = new Thickness(0, 1, 0, 0),
+            BorderBrush = PodiumBrush("line"), BorderThickness = new Thickness(0, 1, 0, 0),
         };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(57) });
-        row.Children.Add(MakeText(rank.ToString("00", CultureInfo.InvariantCulture), 10.5, "muted", FontWeights.SemiBold));
+        _podiumRules.Add(row);
+        row.Children.Add(PodiumText(rank.ToString("00", CultureInfo.InvariantCulture), 10.5, "muted", FontWeights.SemiBold));
         var name = BuildName(build, 11.5);
         Grid.SetColumn(name, 1);
         row.Children.Add(name);
-        var score = MakeText($"{build.Score:0.#}%", 12, "text", FontWeights.SemiBold);
+        var score = PodiumText($"{build.Score:0.#}%", 12, "text", FontWeights.SemiBold);
         Grid.SetColumn(score, 2);
         row.Children.Add(score);
-        var rate = MakeText(build.Fps is double fps ? $"{fps:0.#} FPS" : "—", 10.5, "muted");
+        var rate = PodiumText(build.Fps is double fps ? $"{fps:0.#} FPS" : "—", 10.5, "muted");
         rate.HorizontalAlignment = HorizontalAlignment.Right;
         Grid.SetColumn(rate, 3);
         row.Children.Add(rate);
@@ -709,7 +742,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         if (_compactPodium != compactPodium)
         {
             _compactPodium = compactPodium;
-            _playabilityCard.Padding = compactPodium ? new Thickness(14, 1, 14, 1) : new Thickness(14, 11, 14, 12);
+            FitPodiumPadding();
             _playabilityBody.Spacing = compactPodium ? 1 : 5;
             if (_settings.EnablePlayability) RenderPlayabilityCard(forceRebuild: true);
         }
@@ -766,7 +799,7 @@ internal sealed class LauncherWidgetsSurface : Grid
     internal void FitDefaultWidgets(FrameworkElement identity, FrameworkElement actions, double editorClearance)
     {
         if (!identity.IsLoaded || !actions.IsLoaded || XamlRoot != identity.XamlRoot) return;
-        Fit(_playabilityCard, PlayabilityCardKey);
+        Fit(_playabilityFrame, PlayabilityCardKey);
         void Fit(Border card, string key)
         {
             if (card.Visibility != Visibility.Visible || !card.IsLoaded) return;
@@ -776,6 +809,7 @@ internal sealed class LauncherWidgetsSurface : Grid
             card.IsHitTestVisible = !overlap;
             bool Overlaps(FrameworkElement other)
             {
+                if (other.Visibility != Visibility.Visible || other.ActualWidth <= 0 || other.ActualHeight <= 0) return false;
                 var bounds = card.TransformToVisual(other).TransformBounds(new Rect(0, 0, card.ActualWidth, card.ActualHeight));
                 return bounds.Right > 0 && bounds.Left < other.ActualWidth && bounds.Top < other.ActualHeight && bounds.Bottom > -editorClearance;
             }
@@ -816,21 +850,24 @@ internal sealed class LauncherWidgetsSurface : Grid
             targetY = OuterPaddingTop + Math.Clamp(ratio.YRatio, 0, 1) * maxY;
         }
 
-        var clamped = ClampPosition(card, targetX, targetY);
-        double curLeft = Canvas.GetLeft(card);
-        double curTop = Canvas.GetTop(card);
-        if (double.IsNaN(curLeft) || Math.Abs(curLeft - clamped.X) > 0.01)
-            Canvas.SetLeft(card, clamped.X);
-        if (double.IsNaN(curTop) || Math.Abs(curTop - clamped.Y) > 0.01)
-            Canvas.SetTop(card, clamped.Y);
+        bool podium = card == _playabilityCard;
+        if (podium && _draggingPlayability) return;
+        if (podium && ratio is not { Custom: true } && _widgetTarget is { } target)
+        {
+            targetX = target.X;
+            targetY = target.Y;
+        }
+        var frame = podium ? _playabilityFrame : card;
+        if (PlaceCard(frame, ClampPosition(card, targetX, targetY)) && podium)
+            SkinWidgetPositionChanged?.Invoke();
     }
 
-    private Point ClampPosition(Border card, double x, double y)
+    private Point ClampPosition(Border card, double x, double y, double scale = 1)
     {
         double stageW = ActualWidth > 0 ? ActualWidth : 839;
         double stageH = ActualHeight > 0 ? ActualHeight : 472;
-        double cardW = card.Width > 0 ? card.Width : 280;
-        double cardH = card.ActualHeight > 0 ? card.ActualHeight : 140;
+        double cardW = (card.Width > 0 ? card.Width : 280) * scale;
+        double cardH = (card.ActualHeight > 0 ? card.ActualHeight : 140) * scale;
 
         double minX = 12;
         double maxX = Math.Max(minX, stageW - cardW - 12);
@@ -891,6 +928,7 @@ internal sealed class LauncherWidgetsSurface : Grid
 
     private void ApplyCardBrushes(Border card)
     {
+        if (card == _playabilityCard && ApplyPodiumSkin()) return;
         bool blend = card == _playabilityCard && _isSeamless?.Invoke() == true;
         if (blend) UpdatePlayabilityShade();
         var surface = blend ? _playabilityShade : _brush("HomeSurfaceBrush");

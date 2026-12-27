@@ -35,15 +35,23 @@ public sealed partial class MainWindow
     }
 
     private bool HasPageSkinBackground => ActiveSkinPack?.Skin is { } skin &&
-        LauncherSkinPolicy.FindBackground(skin, CurrentSkinPageKey) is not null;
+        LauncherSkinPolicy.FindBackground(skin, CurrentSkinPageKey, _palette.IsDark) is not null;
 
     private void InitializeSkinPresentation()
     {
-        PreferencesPane.ThemeArtworkRequested = pack =>
-            _skinBackground?.PreviewAsync(pack) ?? Task.FromResult<Microsoft.UI.Xaml.Media.Imaging.BitmapImage?>(null);
+        PreferencesPane.ThemeArtworkRequested = PreviewSkinArtworkAsync;
+        PreferencesPane.ThemeIconRequested = pack => ReferenceEquals(pack, _iconPack) ? SkinBrandIcon.Source : null;
         PreferencesPane.LayoutEditRequested += EditCurrentSkin;
         PreferencesPane.SkinSectionChanged += QueueSkinPresentation;
         Root.Loaded += SkinRootLoaded;
+    }
+
+    private async Task<SkinArtworkPreview?> PreviewSkinArtworkAsync(LauncherThemePack pack)
+    {
+        if (_skinBackground is { } background && await background.PreviewAsync(pack) is { } current)
+            return current;
+        // A home-only pack has no browser or current frame while Settings is visible.
+        return await SkinBackgroundLayer.PreviewHomeAsync(pack, _palette.IsDark);
     }
 
     private void SkinRootLoaded(object sender, RoutedEventArgs args)
@@ -77,6 +85,7 @@ public sealed partial class MainWindow
         var pack = ActiveSkinPack;
         try
         {
+            UpdateSkinIcon(pack);
             if (pack is null && SkinEditorOpen) CloseSkinEditor();
             string page = CurrentSkinPageKey;
             bool artwork = HasPageSkinBackground;
@@ -150,6 +159,8 @@ public sealed partial class MainWindow
     {
         Root.Loaded -= SkinRootLoaded;
         PreferencesPane.ThemeArtworkRequested = null;
+        PreferencesPane.ThemeIconRequested = null;
+        UpdateSkinIcon(null);
         PreferencesPane.LayoutEditRequested -= EditCurrentSkin;
         PreferencesPane.SkinSectionChanged -= QueueSkinPresentation;
         if (SkinEditorOpen) CloseSkinEditor();

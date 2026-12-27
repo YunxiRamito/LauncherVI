@@ -65,7 +65,12 @@ public sealed partial class MainWindow
         RepositoryPicker.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         BottomDock.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         GreetingPanel.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
-        HomeProfile.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
+        foreach (FrameworkElement target in new FrameworkElement[] { HomeProfile, LaunchActionHost, RepositoryStatusRow })
+        {
+            // XML can move a slot to a new group without changing its size.
+            target.Loaded += (_, _) => QueueSyncOverlayGeometry();
+            target.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
+        }
         ControlPanel.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         ScaledContent.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         PluginOverlayHost.KeyDown += PluginOverlayHost_KeyDown;
@@ -137,8 +142,31 @@ public sealed partial class MainWindow
     private readonly SolidColorBrush _danmakuAccent = new();
     private readonly SolidColorBrush _danmakuLabel = new();
 
+    // Only the bundled overlay can opt into this local resource. Older versions
+    // have no entry. No visual tree search, global resource or PluginApi contract.
+    private void SyncDanmakuWidgetStyle(OverlayMount mount)
+    {
+        if (!mount.Plugin.IsBuiltIn || !mount.Plugin.IsDanmakuWidget) return;
+        try
+        {
+            if (!mount.Element.Resources.TryGetValue("LauncherVI.BuiltIn.Danmaku.Appearance", out var resource) ||
+                resource is not Windows.Foundation.Collections.PropertySet options) return;
+            string style = ActiveSkinPack?.Skin?.Appearance.WidgetStyle ?? "native";
+            if (!options.TryGetValue("widgetStyle", out var old) || !Equals(old, style))
+                options["widgetStyle"] = style;
+        }
+        catch (Exception error)
+        {
+            // A missing or unloading style bridge must never prevent mounting the widget.
+            LauncherLog.Write("plugins", $"弹幕样式同步已跳过（{error.GetType().Name}）");
+        }
+    }
+
     private void RefreshDanmakuBrushes()
     {
+        foreach (var mount in _overlayMounts)
+            SyncDanmakuWidgetStyle(mount);
+
         if (!_highContrast && LauncherPalette.TryParseColor(_account?.DanmakuStyle?.DisplayAccent, out var accent))
         {
             _danmakuAccent.Color = accent;
@@ -209,6 +237,7 @@ public sealed partial class MainWindow
                 return null;
 
             mount.Element = element;
+            SyncDanmakuWidgetStyle(mount);
             PluginOverlayHost.Children.Add(element);
             LauncherLog.Write("plugins", $"已挂载插件浮层：{plugin.Manifest.Id}");
             return mount;
@@ -285,61 +314,72 @@ public sealed partial class MainWindow
             return;
 
         double scale = PluginOverlayHost.XamlRoot?.RasterizationScale ?? 1;
-        Rect anchorRect = ComputeOverlayAnchorRect();
+        Rect anchorRect = ComputeOverlayAnchorRect(out var accountSlot);
         foreach (var mount in _overlayMounts)
         {
             mount.Element.Width = width;
             mount.Element.Height = height;
             mount.Context.UpdateGeometry(width, height, scale, anchorRect);
             if (mount.Plugin.IsDanmakuWidget && !OnLaunchPage && HomeProfile.Visibility == Visibility.Visible)
-                mount.Context.UpdateWidgetLayout(true, null, ComputeDanmakuBounds(anchorRect, 1, besideAccount: true));
+                mount.Context.UpdateWidgetLayout(true, null, accountSlot);
         }
     }
 
-    private Rect ComputeDanmakuBounds(Rect anchor, double x, bool besideAccount = false)
+    // Both layers share PageMotionHost. Stop at the Viewbox to include its layout scale
+    // and the editor's transforms, without applying a page transition a second time.
+    private Rect OverlayLayoutBounds(FrameworkElement element)
+    {
+        if (!element.IsLoaded || element.Visibility != Visibility.Visible ||
+            element.ActualWidth <= 0 || element.ActualHeight <= 0 || element.XamlRoot != ScaledViewport.XamlRoot)
+            return default;
+        try
+        {
+            Rect local = new(0, 0, element.ActualWidth, element.ActualHeight);
+            FrameworkElement source = element;
+            if (_homeMotion != null && BottomDock.RenderTransform is TranslateTransform slide &&
+                (element.Parent == BottomDock || element.Parent == ControlPanel))
+            {
+                // The overlay already performs the same entrance as the native dock.
+                // XML groups outside the dock have no such translation to subtract.
+                local = element.TransformToVisual(BottomDock).TransformBounds(local);
+                local.X -= slide.X;
+                local.Y -= slide.Y;
+                source = BottomDock;
+            }
+            var bounds = source.TransformToVisual(ScaledViewport).TransformBounds(local);
+            return double.IsFinite(bounds.Left) && double.IsFinite(bounds.Top) &&
+                double.IsFinite(bounds.Right) && double.IsFinite(bounds.Bottom) ? bounds : default;
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException or System.Runtime.InteropServices.COMException)
+        {
+            // A skin can detach a group between two layout passes. Loaded will queue another sync.
+            return default;
+        }
+    }
+
+    private Rect ComputeDanmakuBounds(Rect anchor, double x)
     {
         if (anchor.Width <= 0 || anchor.Height <= 0) return default;
-        // Leave the settings rail and the greeting accessible at either left corner.
-        var stage = StageToOverlayLayout();
-        if (besideAccount && !OnLaunchPage && HomeProfile is { Visibility: Visibility.Visible, ActualHeight: > 0 })
-        {
-            // Use arranged positions so that entrance and pointer animations never move the dock.
-            // The top edge also marks where an editor wider than the gap can clear the launcher.
-            var dock = BottomDock.ActualOffset;
-            var profile = HomeProfile.ActualOffset;
-            var controls = ControlPanel.ActualOffset;
-            var corner = stage.TransformPoint(new Windows.Foundation.Point(
-                dock.X + controls.X + ControlPanel.ActualWidth + 2, dock.Y + controls.Y));
-            var center = stage.TransformPoint(new Windows.Foundation.Point(
-                dock.X + profile.X + HomeProfile.Padding.Left + HomeProfile.BorderThickness.Left,
-                dock.Y + profile.Y + HomeProfile.ActualHeight / 2));
-            if (center.X > corner.X && center.Y > corner.Y)
-                return new Rect(corner.X, corner.Y, center.X - corner.X, center.Y - corner.Y);
-        }
-        var start = stage.TransformPoint(new Windows.Foundation.Point(PluginSurfaceHost.Margin.Left + 24, _shortHomeStack ? 3 : 16));
-        double left = start.X, right = anchor.Right, top = start.Y, bottom = anchor.Top - 8;
+        var area = OverlayLayoutBounds(HomeWidgets);
+        if (area.Width <= 0) return default;
+        double scale = area.Width / HomeWidgets.ActualWidth;
+        double left = area.Left + (PluginSurfaceHost.Margin.Left + 24) * scale, right = anchor.Right;
+        double top = area.Top + (_shortHomeStack ? 3 : 16) * scale, bottom = anchor.Top - 8;
         // Reserve the entire editor column even while collapsed. Clicking the bubble
         // must not move its anchor or expand over a visible leaderboard.
         double bubbleLeft = left + x * Math.Max(0, right - left - 50);
         double width = Math.Min(Math.Max(200, anchor.Width), Math.Max(0, right - left));
         double editorLeft = Math.Clamp(x < .5 ? bubbleLeft : bubbleLeft + 50 - width, left, Math.Max(left, right - width));
-        if (GreetingPanel is { Visibility: Visibility.Visible, ActualHeight: > 0 })
-        {
-            var greeting = stage.TransformPoint(new Windows.Foundation.Point(
-                BottomDock.ActualOffset.X + GreetingPanel.ActualOffset.X + GreetingPanel.ActualWidth,
-                BottomDock.ActualOffset.Y + GreetingPanel.ActualOffset.Y));
-            if (editorLeft < greeting.X) bottom = Math.Min(bottom, greeting.Y - 8);
-        }
+        var greeting = OverlayLayoutBounds(GreetingPanel);
+        if (editorLeft < greeting.Right && editorLeft + width > greeting.Left)
+            bottom = Math.Min(bottom, greeting.Top - 8);
         if (_widgetsSurface is not null && ReferenceEquals(PluginSurfaceHost.Content, _widgetsSurface))
         {
             foreach (var card in _widgetsSurface.Cards)
             {
-                if (card.Visibility != Visibility.Visible || card.Opacity == 0 || card.ActualHeight <= 0) continue;
-                double px = Canvas.GetLeft(card), py = Canvas.GetTop(card);
-                if (!double.IsFinite(px) || !double.IsFinite(py)) continue;
-                var bounds = stage.TransformBounds(new Rect(px + PluginSurfaceHost.Margin.Left, py,
-                    card.ActualWidth, card.ActualHeight));
-                if (bounds.Right <= editorLeft || bounds.Left >= editorLeft + width) continue;
+                if (card.Opacity == 0) continue;
+                var bounds = OverlayLayoutBounds(card);
+                if (bounds.Height <= 0 || bounds.Right <= editorLeft || bounds.Left >= editorLeft + width) continue;
                 if (bounds.Top < bottom && bounds.Bottom + 8 <= bottom - 50)
                     top = Math.Max(top, bounds.Bottom + 8);
             }
@@ -347,42 +387,48 @@ public sealed partial class MainWindow
         return new Rect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
     }
 
-    // ScaledViewport and PluginOverlayHost fill the same content row. Stop at
-    // the Viewbox to retain its layout scale but exclude the page slide applied
-    // to its RenderTransform. Both the editor and live feed use this space.
-    private Microsoft.UI.Xaml.Media.GeneralTransform StageToOverlayLayout() =>
-        Stage.TransformToVisual(ScaledViewport);
-
-    private Rect ComputeOverlayAnchorRect()
+    private Rect ComputeOverlayAnchorRect(out Rect accountSlot)
     {
-        if (RepositoryPicker is not { ActualWidth: > 0, ActualHeight: > 0 } ||
-            ControlPanel is not { ActualWidth: > 0, ActualHeight: > 0 })
-        {
-            return default;
-        }
+        accountSlot = default;
+        var stage = OverlayLayoutBounds(Stage);
+        var controls = OverlayLayoutBounds(ControlPanel);
+        if (stage.Width <= 0 || controls.Height <= 0) return default;
 
-        try
-        {
-            // ActualOffset is the arranged position in the direct parent. A transform
-            // from the picker itself would include the dock entrance and press scale.
-            // Convert only once, from the stationary stage to the overlay's DIP space.
-            var dock = BottomDock.ActualOffset;
-            double width = Math.Min(384, Math.Max(0, ScaledContent.ActualWidth - BottomDock.Margin.Left - BottomDock.Margin.Right));
-            double right = ScaledContent.ActualWidth - BottomDock.Margin.Right;
-            double top = HomeProfile.Visibility == Visibility.Visible && HomeProfile.ActualHeight > 0
-                ? dock.Y + HomeProfile.ActualOffset.Y : dock.Y + ControlPanel.ActualOffset.Y + ControlPanel.ActualHeight;
-            // In narrow layouts a full card can extend into the launch controls.
-            // Keep it in the account column and clear only those controls, not the entire title.
-            if (_compactLayout)
-                top = Math.Min(top, dock.Y + ControlPanel.ActualOffset.Y);
-            return StageToOverlayLayout().TransformBounds(new Rect(
-                right - width, top, width, Math.Max(0, ScaledContent.ActualHeight - top)));
-        }
-        catch (Exception error) when (error is InvalidOperationException or ArgumentException)
-        {
-        }
+        var profile = OverlayLayoutBounds(HomeProfile);
+        double scale = stage.Width / Stage.ActualWidth;
+        double width = Math.Min(384 * scale, Math.Max(0, stage.Width - (BottomDock.Margin.Left + BottomDock.Margin.Right) * scale));
+        double right = Math.Max(stage.Right - BottomDock.Margin.Right * scale, profile.Right);
+        right = Math.Min(right, PluginOverlayHost.ActualWidth - 8);
+        double top = profile.Height > 0 ? profile.Top : controls.Bottom;
 
-        return default;
+        if (!OnLaunchPage && profile.Width > 0)
+        {
+            // The plugin consumes slot.Right as the separator and slot.Bottom as the button
+            // centre. The profile's own inset scales with it, unlike the native-DIP button.
+            double inset = (HomeProfile.Padding.Left + HomeProfile.BorderThickness.Left) * profile.Width / HomeProfile.ActualWidth;
+            double separator = Math.Min(right - 1, profile.Left + inset);
+            double center = profile.Top + profile.Height / 2;
+            double start = Math.Min(controls.Right + 2 * scale, profile.Left);
+            double ceiling = Math.Min(controls.Top, profile.Top);
+            if (separator > start && center > ceiling)
+                accountSlot = new Rect(start, ceiling, separator - start, center - ceiling);
+
+            // AccountFeed caps right-aligned cards at 312 native DIPs. A third profile row
+            // no longer keeps them above the launch/repository rows. XML can move each row
+            // independently, so test the real hosts, not the animated picker or button.
+            double feedLeft = right - 312 - 8;
+            if (_compactLayout || (CenteredHome && controls.Right > feedLeft))
+                top = Math.Min(top, controls.Top);
+            ReserveRow(OverlayLayoutBounds(LaunchActionHost));
+            ReserveRow(OverlayLayoutBounds(RepositoryStatusRow));
+
+            void ReserveRow(Rect row)
+            {
+                if (row.Height > 0 && row.Right > feedLeft && row.Left < right)
+                    top = Math.Min(top, row.Top);
+            }
+        }
+        return new Rect(right - width, top, width, Math.Max(0, stage.Bottom - top));
     }
 
     /// <summary>

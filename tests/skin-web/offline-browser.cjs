@@ -38,7 +38,7 @@ async function verifyCoast(page) {
     window.atSun = fraction => Array.from(original.getContext('2d').getImageData(
       Math.floor(fraction * original.width), Math.floor(.607 * original.height), 1, 1).data);
     window.visit = (page, dark) => chrome.webview.dispatchEvent(new MessageEvent('message',
-      { data: { type: 'launcher-skin-context', page, dark } }));
+      { data: { type: 'launcher-skin-context', page, dark, fpsHint: page === "home" ? 30 : 12 } }));
   });
   assert.deepEqual(await page.evaluate(() => atSun(.72)), [255, 208, 165, 255]);
   await page.evaluate(() => { visit('workshop', true); visit('database.detail', true); visit('settings.personalization', true); });
@@ -113,20 +113,28 @@ async function runCase(browser, mode) {
     const updates = await page.evaluate(() => {
       const first = launcherSkin, canvas = document.querySelector('#canvas'), changes = [];
       addEventListener('launchercontextchange', e => changes.push([e.detail.page, e.detail.dark,
-        Object.isFrozen(e.detail), launcherSkin.page, launcherSkin.dark, document.documentElement.style.colorScheme]));
-      const change = (page, dark, type = 'launcher-skin-context') =>
-        window.chrome.webview.dispatchEvent(new MessageEvent('message', { data: {type, page, dark} }));
+        Object.isFrozen(e.detail), launcherSkin.page, launcherSkin.dark, document.documentElement.style.colorScheme,
+        e.detail.fpsHint, launcherSkin.fpsHint]));
+      const change = (page, dark, type = 'launcher-skin-context', fpsHint = page === 'home' ? 30 : 12) =>
+        window.chrome.webview.dispatchEvent(new MessageEvent('message', { data: {type, page, dark, fpsHint} }));
       change('home', true);
       change('database', 1);
       change('settings', true, 'reject');
+      change('home', true, undefined, '0');
+      change('home', true, undefined, 60);
+      change('home', true, undefined, 0);
+      change('home', true, undefined, 0);
+      change('home', true);
       change('workshop.themes', false);
       change('workshop.themes', false);
       change('home', true);
       return [first === launcherSkin, Object.isFrozen(first), canvas === document.querySelector('#canvas'), changes, received];
     });
     assert.deepEqual(updates, [true, true, true, [
-      ['workshop.themes', false, true, 'workshop.themes', false, 'light'],
-      ['home', true, true, 'home', true, 'dark'],
+      ['home', true, true, 'home', true, 'dark', 0, 0],
+      ['home', true, true, 'home', true, 'dark', 30, 30],
+      ['workshop.themes', false, true, 'workshop.themes', false, 'light', 12, 12],
+      ['home', true, true, 'home', true, 'dark', 30, 30],
     ], ['ready', 'navigate:workshop']]);
     assert.deepEqual(requests.sort(), ['/web/index.html', ...assets.keys()].sort());
   } finally {

@@ -71,7 +71,7 @@ internal sealed class SkinLayoutSurface : Panel
 }
 
 internal sealed record SkinLayoutSlot(FrameworkElement Element, FrameworkElement Face,
-    bool Editable = true, TextBlock? Label = null);
+    bool Editable = true, TextBlock? Label = null, Action<SkinLayoutScope, Brush>? ApplyInk = null);
 
 /// <summary>Reverses only values installed by this layout. A later native state change wins.</summary>
 internal sealed class SkinLayoutScope : IDisposable

@@ -39,6 +39,7 @@ public sealed partial class MainWindow
         try
         {
             _tray = new LauncherTrayIcon(icon, "Launcher VI", ShowFromTray, HideToTray, ExitFromTray, ShowTrayMenu);
+            if (_windowIcon is { } custom) _tray.SetThemeIcon(custom.Large);
         }
         catch (Exception error)
         {

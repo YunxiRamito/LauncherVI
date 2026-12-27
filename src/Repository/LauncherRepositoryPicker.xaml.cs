@@ -111,6 +111,20 @@ public sealed partial class LauncherRepositoryPicker : UserControl
     private bool _highContrast;
     private bool _isDark;
 
+    private Brush? _skinInk;
+
+    internal void SetSkinInk(SkinLayoutScope scope, Brush ink)
+    {
+        var previous = _skinInk;
+        _skinInk = ink;
+        scope.OnReset(() => _skinInk = previous);
+        scope.Set(TitleText, TextBlock.ForegroundProperty, ink);
+        scope.Set(DetailText, TextBlock.ForegroundProperty, ink);
+        scope.Set(HomeFrameSummary, TextBlock.ForegroundProperty, ink);
+        scope.Set(Chevron, IconElement.ForegroundProperty, ink);
+        scope.Set(IconFallback, IconElement.ForegroundProperty, ink);
+    }
+
     internal void SetCommandSurface(Brush? fill, Brush? edge)
     {
         _commandFill = fill;
@@ -155,10 +169,10 @@ public sealed partial class LauncherRepositoryPicker : UserControl
         SetCommandSurface(_commandFill, _commandEdge);
         PickerButton.FocusVisualPrimaryBrush = accent;
         PickerButton.FocusVisualSecondaryBrush = accentSoft;
-        TitleText.Foreground = text;
-        DetailText.Foreground = muted;
-        Chevron.Foreground = text;
-        HomeFrameSummary.Foreground = IconFallback.Foreground = accent;
+        TitleText.Foreground = _skinInk ?? text;
+        DetailText.Foreground = _skinInk ?? muted;
+        Chevron.Foreground = _skinInk ?? text;
+        HomeFrameSummary.Foreground = IconFallback.Foreground = _skinInk ?? accent;
         UpdateBadge.BorderBrush = surface;
         UpdateBadge.Background = _highContrast ? text : (Brush)Resources["PickerUpdateBrush"];
     }

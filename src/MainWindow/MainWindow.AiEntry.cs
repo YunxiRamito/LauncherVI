@@ -17,6 +17,10 @@ public sealed partial class MainWindow
     {
         if (_aiEntryHooksWired) return;
         _aiEntryHooksWired = true;
+        AiTitleButton.RegisterPropertyChangedCallback(Control.ForegroundProperty, (_, _) =>
+        {
+            if (!_closed && AiTitleButton.IsLoaded) UpdateAiEntrySweep();
+        });
         AiChatDrawer.OpenConnectionSettingsRequested += (_, _) =>
             OpenSettingsCategory(PreferencesPane.SelectConnectionCategory, AiEntry, initialCategory: "connection");
         AiChatDrawer.RestartLauncherRequested += (_, _) => RestartLauncherForDataMigration();
@@ -86,7 +90,8 @@ public sealed partial class MainWindow
         {
             AutomationProperties.SetItemStatus(button, status);
             ToolTipService.SetToolTip(button, (_text.Get("aiAssistantButton") + " " + status).TrimEnd());
-            star.ShowState(ink, busy, animate && !_closed && button.Visibility == Visibility.Visible,
+            var brush = button == AiTitleButton && button.Foreground is SolidColorBrush custom ? custom : ink;
+            star.ShowState(brush, busy, animate && !_closed && button.Visibility == Visibility.Visible,
                 AiChatDrawer.LastReplySucceeded);
         }
     }

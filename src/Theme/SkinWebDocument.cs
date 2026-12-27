@@ -37,7 +37,8 @@ internal sealed class SkinWebDocument
         else throw new InvalidDataException("Unknown skin background type.");
     }
 
-    internal static string? StillImage(IReadOnlyDictionary<string, string> paths, string page)
+    internal static string? StillImage(IReadOnlyDictionary<string, string> paths, string page, bool dark = false,
+        bool playGif = true)
     {
         for (var key = page; key.Length > 0;)
         {
@@ -46,6 +47,11 @@ internal sealed class SkinWebDocument
             if (dot < 0) break;
             key = key[..dot];
         }
+        // An active default GIF is itself the native playback surface. A mode-specific still
+        // must not replace it except during reduced motion or as the fallback for web content.
+        if (playGif && !paths.ContainsKey(page) && !paths.ContainsKey(page.Split('.')[0]) &&
+            paths.TryGetValue("default", out var gif) && Mime(gif) == "image/gif") return gif;
+        if (paths.TryGetValue(dark ? "default.dark" : "default.light", out var poster)) return poster;
         return paths.TryGetValue("default", out var fallback) && IsImage(fallback) ? fallback : null;
     }
 
@@ -130,8 +136,11 @@ internal sealed class SkinWebDocument
         return true;
     }
 
-    internal static string ContextMessage(string page, bool dark) =>
-        JsonSerializer.Serialize(new { type = "launcher-skin-context", page, dark });
+    // A rendering budget only. Do not expose the reason for suspension (game, battery, focus, etc.).
+    private static int FpsHint(string page, bool paused) => paused ? 0 : page == "home" ? 30 : 12;
+
+    internal static string ContextMessage(string page, bool dark, bool paused = false) =>
+        JsonSerializer.Serialize(new { type = "launcher-skin-context", page, dark, fpsHint = FpsHint(page, paused) });
 
     internal byte[] BuildPage(byte[]? entryBytes)
     {
@@ -169,6 +178,7 @@ internal sealed class SkinWebDocument
                 }
                 let page = {{JsonSerializer.Serialize(_page)}};
                 let dark = {{(_dark ? "true" : "false")}};
+                let fpsHint = {{FpsHint(_page, false)}};
                 const targets = new Set(['home','database','workshop','settings']);
                 let last = -Infinity;
                 function navigate(next) {
@@ -178,16 +188,18 @@ internal sealed class SkinWebDocument
                   post('navigate:' + next);
                 }
                 Object.defineProperty(self,'launcherSkin',{value:Object.freeze({
-                  get page() { return page; }, get dark() { return dark; }, navigate
+                  get page() { return page; }, get dark() { return dark; }, get fpsHint() { return fpsHint; }, navigate
                 })});
                 document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
                 window.chrome.webview.addEventListener('message', ({data}) => {
                   if (data?.type !== 'launcher-skin-context' || typeof data.page !== 'string' ||
-                      typeof data.dark !== 'boolean' || (page === data.page && dark === data.dark)) return;
+                      typeof data.dark !== 'boolean' || ![0,12,30].includes(data.fpsHint) ||
+                      (page === data.page && dark === data.dark && fpsHint === data.fpsHint)) return;
                   page = data.page;
                   dark = data.dark;
+                  fpsHint = data.fpsHint;
                   document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
-                  dispatchEvent(new CustomEvent('launchercontextchange', {detail:Object.freeze({page,dark})}));
+                  dispatchEvent(new CustomEvent('launchercontextchange', {detail:Object.freeze({page,dark,fpsHint})}));
                 });
                 addEventListener('online',fail,{once:true});
                 addEventListener('DOMContentLoaded',() => {

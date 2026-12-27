@@ -24,6 +24,9 @@ internal sealed class DanmakuTheme : IDisposable
 
     private FrameworkElement? _hostRoot;
     private Border? _cornerSentinel;
+    private const string WidgetResourceKey = "LauncherVI.BuiltIn.Danmaku.Appearance";
+    private Windows.Foundation.Collections.PropertySet? _widgetOptions;
+    internal WidgetPaint? Widget { get; private set; }
     private bool _refreshQueued;
     private bool _disposed;
 
@@ -93,8 +96,8 @@ internal sealed class DanmakuTheme : IDisposable
     internal bool IsDark => Luminance(SurfaceColor) < 0.5;
 
     // Keep the reading surface neutral even when the launcher artwork changes hue.
-    internal Color MessageSurface => IsHighContrast ? SurfaceColor :
-        IsDark ? Color.FromArgb(255, 34, 35, 37) : Color.FromArgb(255, 250, 250, 250);
+    internal Color MessageSurface => Widget?.Fill ?? (IsHighContrast ? SurfaceColor :
+        IsDark ? Color.FromArgb(255, 34, 35, 37) : Color.FromArgb(255, 250, 250, 250));
 
     internal bool IsHighContrast
     {
@@ -111,7 +114,7 @@ internal sealed class DanmakuTheme : IDisposable
         }
     }
 
-    internal bool SquareCorners =>
+    internal bool SquareCorners => Widget is not null ||
         Application.Current.Resources.TryGetValue("ControlCornerRadius", out object? value) &&
         value is CornerRadius radius && radius.TopLeft <= 0;
 
@@ -159,6 +162,40 @@ internal sealed class DanmakuTheme : IDisposable
         long token = _cornerSentinel.RegisterPropertyChangedCallback(
             Border.CornerRadiusProperty, (_, _) => ScheduleRefresh());
         _callbacks.Add((_cornerSentinel, Border.CornerRadiusProperty, token));
+
+        // Local opt-in only. A host predating widget styles never writes this resource.
+        try
+        {
+            _widgetOptions = new Windows.Foundation.Collections.PropertySet();
+            _widgetOptions.MapChanged += WidgetOptionsChanged;
+            overlayRoot.Resources[WidgetResourceKey] = _widgetOptions;
+        }
+        catch (Exception error)
+        {
+            _context.Log.Warn($"弹幕沿用原生外观（{error.GetType().Name}）");
+        }
+    }
+
+    private void WidgetOptionsChanged(object sender, object args) => ScheduleRefresh();
+
+    private void RefreshWidgetStyle()
+    {
+        Widget = null;
+        try
+        {
+            if (_widgetOptions?.TryGetValue("widgetStyle", out var value) == true && value is string style &&
+                WidgetPaint.Resolve(style, IsDark, IsHighContrast) is { } next)
+            {
+                // Resolve the two shared brushes before any live card adopts the new style.
+                _ = next.Frame();
+                _ = next.Frame(hover: true);
+                Widget = next;
+            }
+        }
+        catch (Exception error)
+        {
+            _context.Log.Warn($"弹幕样式已还原（{error.GetType().Name}）");
+        }
     }
 
     internal static (Color Background, Color Name, Color Body) HistoryColors(
@@ -180,6 +217,8 @@ internal sealed class DanmakuTheme : IDisposable
     /// </summary>
     internal CardAppearance ResolveCard(DanmakuPalette palette, double opacity, bool history)
     {
+        if (Widget is { } widget)
+            return widget.Card(palette, AccentStrongColor);
         Color surface = SurfaceColor;
         Color line = LineColor;
         Color text = TextColor;
@@ -410,6 +449,7 @@ internal sealed class DanmakuTheme : IDisposable
                 return;
             try
             {
+                RefreshWidgetStyle();
                 Changed?.Invoke(this, EventArgs.Empty);
             }
             catch (Exception error)
@@ -491,6 +531,22 @@ internal sealed class DanmakuTheme : IDisposable
         _disposed = true;
         Changed = null;
 
+        if (_widgetOptions is not null)
+        {
+            try
+            {
+                _widgetOptions.MapChanged -= WidgetOptionsChanged;
+                if (_hostRoot?.Resources.ContainsKey(WidgetResourceKey) == true)
+                    _hostRoot.Resources.Remove(WidgetResourceKey);
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
+            {
+                // An unloading XamlRoot may already have discarded local resources.
+            }
+            _widgetOptions = null;
+            Widget = null;
+        }
+
         if (_hostRoot is not null)
         {
             try
@@ -519,8 +575,80 @@ internal sealed class DanmakuTheme : IDisposable
         _cornerSentinel = null;
     }
 
+    // The skin owns the frame and neutral paper only. Message identity, role tags
+    // and permitted colors still come from the existing DanmakuColors resolver.
+    internal sealed class WidgetPaint(bool bevel, bool dark)
+    {
+        private Brush? _frame;
+        private Brush? _hoverFrame;
+
+        internal static WidgetPaint? Resolve(string? style, bool dark, bool highContrast) =>
+            highContrast || style is not ("bevel" or "flat") ? null : new(style == "bevel", dark);
+
+        private static Color Gray(byte level) => Color.FromArgb(255, level, level, level);
+        internal bool Bevel => bevel;
+        internal Color Fill { get; } = Gray((dark, bevel) switch
+        {
+            (true, true) => 50, (false, true) => 228, (true, false) => 22, _ => 248
+        });
+        internal Color Ink { get; } = Gray(dark ? (byte)250 : (byte)18);
+        internal Color Muted { get; } = Gray(dark ? (byte)204 : (byte)70);
+        internal Color Line { get; } = Gray(dark ? (byte)148 : (byte)100);
+        internal Color Hover => Mix(Fill, Ink, .07);
+        internal Color Pressed => Mix(Fill, Ink, .14);
+        internal Thickness FrameWidth => bevel ? new Thickness(1, 1, 2, 2) : new Thickness(1);
+
+        internal Brush Frame(bool hover = false) => hover
+            ? _hoverFrame ??= MakeFrame(true) : _frame ??= MakeFrame(false);
+
+        private Brush MakeFrame(bool hover)
+        {
+            if (!bevel) return new SolidColorBrush(hover ? Ink : Line);
+            // A hard diagonal stop puts light on the top and left edges only.
+            Color highlight = Gray(dark && !hover ? (byte)148 : (byte)255);
+            Color shadow = Gray(dark || hover ? (byte)6 : (byte)83);
+            return new LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(0, 0),
+                EndPoint = new Windows.Foundation.Point(1, 1),
+                GradientStops =
+                {
+                    new GradientStop { Offset = .5, Color = highlight },
+                    new GradientStop { Offset = .5, Color = shadow }
+                }
+            };
+        }
+
+        internal CardAppearance Card(DanmakuPalette palette, Color accent)
+        {
+            Color? stripe = palette.Name == "default" ? null : palette.Accent;
+            Color name = stripe is { } tint ? ReadableAccent(tint, Hover, Ink) : Ink;
+            Color body = palette.Name switch
+            {
+                "moderation" => name,
+                "default" or "ai-blue" => Ink,
+                _ => ReadableAccent(Mix(Ink, DanmakuColors.ForTheme(palette, dark).Ink, .42), Hover, Ink)
+            };
+            Color ai = ReadableAccent(DanmakuColors.AiBlue.Accent, Hover, Ink);
+            Color link = stripe.HasValue ? name : ReadableAccent(accent, Hover, Ink);
+            Color heart = dark ? Color.FromArgb(255, 255, 114, 148) : Color.FromArgb(255, 214, 43, 108);
+            return new CardAppearance
+            {
+                Widget = this, IsDark = dark, IsHighContrast = false,
+                Background = Fill, Border = Line, HoverBorder = Ink, Stripe = stripe,
+                NameInk = name, GuestNameInk = stripe.HasValue ? name : Muted, BodyInk = body, LinkInk = link,
+                QuoteBackground = Hover, QuoteBorder = stripe ?? link, QuoteInk = Muted,
+                LikeIdle = Muted, LikeActive = ReadableAccent(heart, Hover, Ink), TimeInk = Muted,
+                AvatarBackground = Hover, AvatarInk = name,
+                ThinkingBackground = Hover, ThinkingBorder = ai, ThinkingInk = ai,
+                AnswerPillBackground = Hover, AnswerPillBorder = ai, AnswerPillInk = ai
+            };
+        }
+    }
+
     internal readonly record struct CardAppearance
     {
+        internal WidgetPaint? Widget { get; init; }
         internal required Color Background { get; init; }
         internal required Color Border { get; init; }
         internal required Color HoverBorder { get; init; }

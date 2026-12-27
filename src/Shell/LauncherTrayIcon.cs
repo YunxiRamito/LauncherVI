@@ -54,6 +54,7 @@ internal sealed class LauncherTrayIcon : IDisposable
     private nint _hwnd;
     private nint _icon;
     private bool _iconOwned;
+    private nint _themeIcon;
     private bool _added;
     private bool _disposed;
     private long _lastMenuAt;
@@ -92,6 +93,19 @@ internal sealed class LauncherTrayIcon : IDisposable
 
     /// <summary>Shell 是否接受了 NIM_ADD。失败通常是 explorer 重启期间，图标没进通知区。</summary>
     internal bool IsAttached => _added;
+
+    // The theme owns this handle. Reuse the default icon after a theme change and
+    // retain the current choice across Explorer's TaskbarCreated notification.
+    internal void SetThemeIcon(nint icon)
+    {
+        if (_disposed || _themeIcon == icon) return;
+        _themeIcon = icon;
+        if (!_added) return;
+        var data = NewData();
+        data.uFlags = NIF_ICON;
+        data.hIcon = _themeIcon != 0 ? _themeIcon : _icon;
+        Shell_NotifyIcon(NIM_MODIFY, ref data);
+    }
 
     /// <summary>托盘气泡提示。只在第一次收到“关闭/最小化到托盘”时用。</summary>
     internal void Notify(string title, string message)
@@ -142,7 +156,7 @@ internal sealed class LauncherTrayIcon : IDisposable
         var data = NewData();
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = (int)WM_TRAY;
-        data.hIcon = _icon;
+        data.hIcon = _themeIcon != 0 ? _themeIcon : _icon;
         data.szTip = Truncate(_tip, 127);
         if (!Shell_NotifyIcon(NIM_ADD, ref data))
             return;

@@ -562,10 +562,17 @@ internal sealed class DanmakuOverlay : IDisposable
         CornerRadius smallRadius = _theme.SmallRadius();
 
         var clear = new SolidColorBrush(Colors.Transparent);
-        _dock.Background = _theme.IsHighContrast ? _theme.SurfaceBrush
-            : new SolidColorBrush(DanmakuTheme.WithAlpha(_theme.MessageSurface, 241));
-        _dock.BorderBrush = _theme.IsHighContrast ? _theme.LineBrush
-            : new SolidColorBrush(DanmakuTheme.WithAlpha(_theme.TextColor, 35));
+        var widget = _theme.Widget;
+        var fill = widget is null ? null : new SolidColorBrush(widget.Fill);
+        var frame = widget?.Frame();
+        var text = widget is null ? _theme.TextBrush : new SolidColorBrush(widget.Ink);
+        var muted = widget is null ? _theme.MutedBrush : new SolidColorBrush(widget.Muted);
+        _dock.Background = fill ?? (_theme.IsHighContrast ? _theme.SurfaceBrush
+            : new SolidColorBrush(DanmakuTheme.WithAlpha(_theme.MessageSurface, 241)));
+        _dock.BorderBrush = frame ?? (_theme.IsHighContrast ? _theme.LineBrush
+            : new SolidColorBrush(DanmakuTheme.WithAlpha(_theme.TextColor, 35)));
+        _dock.BorderThickness = widget?.FrameWidth ?? new Thickness(1);
+        _dock.Padding = widget?.Bevel == true ? new Thickness(4, 4, 3, 3) : new Thickness(4);
         _dock.CornerRadius = cardRadius;
 
         ApplyThinkingDockTheme();
@@ -576,74 +583,76 @@ internal sealed class DanmakuOverlay : IDisposable
             icon.FontFamily = iconFont;
 
         var dockRadius = controlRadius;
-        var actionFill = _theme.IsHighContrast ? _theme.SurfaceBrush : clear;
-        var actionLine = _theme.IsHighContrast ? _theme.LineBrush
-            : new SolidColorBrush(DanmakuTheme.WithAlpha(_theme.TextColor, 38));
-        var hoverFill = _theme.IsHighContrast ? _theme.SurfaceHoverBrush
+        var actionFill = fill ?? (_theme.IsHighContrast ? _theme.SurfaceBrush : clear);
+        var actionLine = frame ?? (_theme.IsHighContrast ? _theme.LineBrush
+            : new SolidColorBrush(DanmakuTheme.WithAlpha(_theme.TextColor, 38)));
+        var hoverFill = widget is not null ? new SolidColorBrush(widget.Hover)
+            : _theme.IsHighContrast ? _theme.SurfaceHoverBrush
             : new SolidColorBrush(DanmakuTheme.WithAlpha(_theme.TextColor, 22));
-        var pressedFill = _theme.IsHighContrast ? _theme.SurfacePressedBrush
+        var pressedFill = widget is not null ? new SolidColorBrush(widget.Pressed)
+            : _theme.IsHighContrast ? _theme.SurfacePressedBrush
             : new SolidColorBrush(DanmakuTheme.WithAlpha(_theme.TextColor, 32));
         foreach (Button button in new[] { _historyButton, _styleButton, _adminButton })
         {
             button.Background = actionFill;
-            button.BorderBrush = _theme.IsHighContrast ? _theme.LineBrush : clear;
-            button.BorderThickness = new Thickness(_theme.IsHighContrast ? 1 : 0);
+            button.BorderBrush = frame ?? (_theme.IsHighContrast ? _theme.LineBrush : clear);
+            button.BorderThickness = widget?.FrameWidth ?? new Thickness(_theme.IsHighContrast ? 1 : 0);
             button.CornerRadius = dockRadius;
-            button.Foreground = _theme.TextBrush;
+            button.Foreground = text;
             button.FocusVisualPrimaryBrush = _theme.FocusBrush;
             button.FocusVisualSecondaryBrush = _theme.FocusHaloBrush;
             button.Resources["ButtonBackgroundPointerOver"] = hoverFill;
             button.Resources["ButtonBackgroundPressed"] = pressedFill;
-            button.Resources["ButtonForegroundPointerOver"] = _theme.TextBrush;
-            button.Resources["ButtonForegroundPressed"] = _theme.TextBrush;
+            button.Resources["ButtonForegroundPointerOver"] = text;
+            button.Resources["ButtonForegroundPressed"] = text;
         }
         ApplyBubbleTheme(dockRadius);
 
         _inlineSend.CornerRadius = dockRadius;
         _inlineSend.BorderThickness = new Thickness(1);
         _inlineSend.BorderBrush = actionLine;
-        _inlineSend.Foreground = _theme.TextBrush;
-        _inlineSend.PlaceholderForeground = _theme.MutedBrush;
-        _inlineSend.Background = _theme.IsHighContrast ? _theme.SurfaceBrush
-            : new SolidColorBrush(DanmakuTheme.WithAlpha(_theme.SurfaceColor, 165));
+        _inlineSend.Foreground = text;
+        _inlineSend.PlaceholderForeground = muted;
+        _inlineSend.Background = fill ?? (_theme.IsHighContrast ? _theme.SurfaceBrush
+            : new SolidColorBrush(DanmakuTheme.WithAlpha(_theme.SurfaceColor, 165)));
         _inlineSend.FocusVisualPrimaryBrush = _theme.FocusBrush;
         _inlineSend.FocusVisualSecondaryBrush = _theme.FocusHaloBrush;
 
         _sendButton.CornerRadius = dockRadius;
-        _sendButton.Background = _theme.AccentBrush;
-        _sendButton.BorderBrush = _theme.LaunchBorderBrush;
-        _sendButton.BorderThickness = new Thickness(1);
-        _sendButton.Foreground = _theme.AccentLabelBrush;
-        _sendIcon.Foreground = _sendButton.IsEnabled ? _theme.AccentLabelBrush : _theme.MutedBrush;
+        _sendButton.Background = fill ?? _theme.AccentBrush;
+        _sendButton.BorderBrush = frame ?? _theme.LaunchBorderBrush;
+        _sendButton.BorderThickness = widget?.FrameWidth ?? new Thickness(1);
+        _sendButton.Foreground = widget is null ? _theme.AccentLabelBrush : text;
+        _sendIcon.Foreground = _sendButton.IsEnabled ? _sendButton.Foreground : muted;
         _sendButton.FocusVisualPrimaryBrush = _theme.FocusBrush;
         _sendButton.FocusVisualSecondaryBrush = _theme.FocusHaloBrush;
-        _sendButton.Resources["ButtonBackgroundPointerOver"] = _theme.LaunchHoverBrush;
-        _sendButton.Resources["ButtonBackgroundPressed"] = _theme.LaunchPressedBrush;
+        _sendButton.Resources["ButtonBackgroundPointerOver"] = widget is null ? _theme.LaunchHoverBrush : hoverFill;
+        _sendButton.Resources["ButtonBackgroundPressed"] = widget is null ? _theme.LaunchPressedBrush : pressedFill;
         _sendButton.Resources["ButtonBackgroundDisabled"] = hoverFill;
-        _sendButton.Resources["ButtonBorderBrushDisabled"] = clear;
-        _sendButton.Resources["ButtonBorderBrushPointerOver"] = _theme.LaunchBorderBrush;
-        _sendButton.Resources["ButtonBorderBrushPressed"] = _theme.LaunchPressedBrush;
-        _sendButton.Resources["ButtonForegroundPointerOver"] = _theme.AccentLabelBrush;
-        _sendButton.Resources["ButtonForegroundPressed"] = _theme.AccentLabelBrush;
-        _sendButton.Resources["ButtonForegroundDisabled"] = _theme.MutedBrush;
+        _sendButton.Resources["ButtonBorderBrushDisabled"] = frame ?? clear;
+        _sendButton.Resources["ButtonBorderBrushPointerOver"] = frame ?? _theme.LaunchBorderBrush;
+        _sendButton.Resources["ButtonBorderBrushPressed"] = frame ?? _theme.LaunchPressedBrush;
+        _sendButton.Resources["ButtonForegroundPointerOver"] = _sendButton.Foreground;
+        _sendButton.Resources["ButtonForegroundPressed"] = _sendButton.Foreground;
+        _sendButton.Resources["ButtonForegroundDisabled"] = muted;
 
-        _quoteBar.Background = _theme.BadgeBrush;
+        _quoteBar.Background = fill ?? _theme.BadgeBrush;
         _quoteBar.BorderBrush = _theme.AccentBrush;
         _quoteBar.CornerRadius = _theme.SquareCorners ? new CornerRadius(0) : new CornerRadius(0, 4, 4, 0);
-        _quoteLabel.Foreground = _theme.BadgeLabelBrush;
-        _clearQuoteButton.Foreground = _theme.BadgeLabelBrush;
+        _quoteLabel.Foreground = widget is null ? _theme.BadgeLabelBrush : text;
+        _clearQuoteButton.Foreground = _quoteLabel.Foreground;
         _clearQuoteButton.CornerRadius = smallRadius;
 
         if (_mentionShell is not null)
         {
-            _mentionShell.Background = _theme.SurfaceBrush;
-            _mentionShell.BorderBrush = _theme.LineBrush;
+            _mentionShell.Background = fill ?? _theme.SurfaceBrush;
+            _mentionShell.BorderBrush = frame ?? _theme.LineBrush;
             _mentionShell.CornerRadius = cardRadius;
             PaintMentionSelection();
         }
 
         _historySurface.Color = _theme.MessageSurface;
-        _historyEdge.Color = _theme.IsHighContrast ? _theme.LineColor : DanmakuTheme.WithAlpha(_theme.TextColor, 38);
+        _historyEdge.Color = widget?.Line ?? (_theme.IsHighContrast ? _theme.LineColor : DanmakuTheme.WithAlpha(_theme.TextColor, 38));
         if (_historyFlyout is not null)
         {
             foreach (DanmakuChip.ChipVisual visual in _historyVisuals.Values)
@@ -665,20 +674,24 @@ internal sealed class DanmakuOverlay : IDisposable
         // the expanded input uses the repository accent.
         bool highContrast = _theme.IsHighContrast;
         bool dark = _theme.IsDark;
-        Color ink = highContrast ? _theme.TextColor : dark ? Colors.White : Colors.Black;
-        Color paper = highContrast ? _theme.SurfaceColor : dark ? Colors.Black : Colors.White;
+        var widget = _theme.Widget;
+        Color ink = widget?.Ink ?? (highContrast ? _theme.TextColor : dark ? Colors.White : Colors.Black);
+        Color paper = widget?.Fill ?? (highContrast ? _theme.SurfaceColor : dark ? Colors.Black : Colors.White);
         bool active = _dockExpanded && !highContrast;
         Color tint = active ? _theme.AccentStrongColor : ink;
-        Color glyph = active ? DanmakuTheme.ReadableAccent(tint, DanmakuTheme.Mix(_theme.SurfaceColor, tint, .2), _theme.TextColor)
-            : _theme.TextColor;
+        Color glyph = widget?.Ink ?? (active
+            ? DanmakuTheme.ReadableAccent(tint, DanmakuTheme.Mix(_theme.SurfaceColor, tint, .2), _theme.TextColor)
+            : _theme.TextColor);
         _toggleIcon.Glyph = _dockExpanded ? "\uE70D" : "\uE90A"; // ChevronDown / Comment
         _toggleLabel.Text = DanmakuLocale.DockLabel(_context.Language, _dockExpanded);
         _toggleButton.CornerRadius = radius;
-        _toggleButton.Background = highContrast ? _theme.SurfaceBrush
+        _toggleButton.BorderThickness = widget?.FrameWidth ?? new Thickness(1);
+        _toggleButton.Background = widget is not null ? new SolidColorBrush(active ? widget.Hover : widget.Fill)
+            : highContrast ? _theme.SurfaceBrush
             : new SolidColorBrush(DanmakuTheme.WithAlpha(tint, active ? (byte)40 : (byte)19));
-        _toggleButton.BorderBrush = highContrast ? _theme.TextBrush
-            : new SolidColorBrush(DanmakuTheme.WithAlpha(tint, active ? (byte)60 : (byte)28));
-        _toggleButton.Foreground = active ? new SolidColorBrush(glyph) : _theme.TextBrush;
+        _toggleButton.BorderBrush = widget?.Frame(active) ?? (highContrast ? _theme.TextBrush
+            : new SolidColorBrush(DanmakuTheme.WithAlpha(tint, active ? (byte)60 : (byte)28)));
+        _toggleButton.Foreground = active || widget is not null ? new SolidColorBrush(glyph) : _theme.TextBrush;
         _toggleButton.FocusVisualPrimaryBrush = highContrast ? _theme.FocusBrush : new SolidColorBrush(ink);
         _toggleButton.FocusVisualSecondaryBrush = highContrast ? _theme.FocusHaloBrush : new SolidColorBrush(paper);
 
@@ -691,10 +704,12 @@ internal sealed class DanmakuOverlay : IDisposable
             else
                 _toggleButton.Resources[key] = _bubbleBrushes[key] = new SolidColorBrush(color);
         }
-        StateBrush("ButtonBackgroundPointerOver", highContrast ? ink : DanmakuTheme.WithAlpha(tint, active ? (byte)52 : (byte)32));
-        StateBrush("ButtonBackgroundPressed", highContrast ? paper : DanmakuTheme.WithAlpha(tint, active ? (byte)64 : (byte)43));
-        StateBrush("ButtonBorderBrushPointerOver", highContrast ? ink : DanmakuTheme.WithAlpha(tint, 48));
-        StateBrush("ButtonBorderBrushPressed", highContrast ? ink : DanmakuTheme.WithAlpha(tint, 32));
+        StateBrush("ButtonBackgroundPointerOver", widget?.Hover ?? (highContrast ? ink
+            : DanmakuTheme.WithAlpha(tint, active ? (byte)52 : (byte)32)));
+        StateBrush("ButtonBackgroundPressed", widget?.Pressed ?? (highContrast ? paper
+            : DanmakuTheme.WithAlpha(tint, active ? (byte)64 : (byte)43)));
+        StateBrush("ButtonBorderBrushPointerOver", widget?.Ink ?? (highContrast ? ink : DanmakuTheme.WithAlpha(tint, 48)));
+        StateBrush("ButtonBorderBrushPressed", widget?.Line ?? (highContrast ? ink : DanmakuTheme.WithAlpha(tint, 32)));
         StateBrush("ButtonForegroundPointerOver", highContrast ? paper : glyph);
         StateBrush("ButtonForegroundPressed", glyph);
         string hint = _dockExpanded ? DanmakuLocale.CollapseDockTooltip(_context.Language)
@@ -1419,7 +1434,8 @@ internal sealed class DanmakuOverlay : IDisposable
     private void ApplyThinkingDockTheme()
     {
         DanmakuTheme.CardAppearance appearance = _theme.ResolveCard(DanmakuColors.AiBlue, 1, history: false);
-        _thinkingDock.Background = new SolidColorBrush(DanmakuTheme.WithAlpha(appearance.ThinkingBackground, 236));
+        _thinkingDock.Background = new SolidColorBrush(appearance.Widget?.Fill
+            ?? DanmakuTheme.WithAlpha(appearance.ThinkingBackground, 236));
         _thinkingDock.BorderBrush = new SolidColorBrush(appearance.ThinkingBorder);
         _thinkingDock.CornerRadius = _theme.SquareCorners ? new CornerRadius(0) : new CornerRadius(16);
         _thinkingStage.Foreground = new SolidColorBrush(_theme.TextColor);
@@ -3050,7 +3066,9 @@ internal sealed class DanmakuOverlay : IDisposable
     {
         bool enabled = _inlineSend.IsEnabled && !_sending && !string.IsNullOrWhiteSpace(_inlineSend.Text);
         _sendButton.IsEnabled = enabled;
-        _sendIcon.Foreground = enabled ? _theme.AccentLabelBrush : _theme.MutedBrush;
+        _sendIcon.Foreground = _theme.Widget is null
+            ? (enabled ? _theme.AccentLabelBrush : _theme.MutedBrush)
+            : (enabled ? _sendButton.Foreground : _inlineSend.PlaceholderForeground);
     }
 
     private void RefreshSendAvailability()

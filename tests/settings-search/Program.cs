@@ -40,6 +40,72 @@ double unusedPixels = (248 - compact.TileMinHeight * 4 - compact.RowGap * 3) * 1
 Check(compact.Columns == 2 && unusedPixels is >= 0 and < 4,
     "Four complete rows fit the 960 x 540 window at 150%");
 
+foreach (var width in new[] { 320d, 480d, 625d, 720d, 960d, 1440d, 2160d })
+{
+    foreach (bool inlineBack in new[] { false, true })
+    {
+        var tiles = SettingsOverviewLayout.Frame(width, inlineBack, "tiles");
+        var list = SettingsOverviewLayout.Frame(width, inlineBack, "list");
+        foreach (var frame in new[] { tiles, list })
+        {
+            Check(frame.Left >= (inlineBack ? 62 : 12) && frame.Right >= 12 &&
+                Math.Abs(frame.Left + frame.Width + frame.Right - width) < .01,
+                $"Shared search and scroll frame fits {width}, inline back {inlineBack}");
+        }
+        Check(tiles.Width <= 808 && (inlineBack || Math.Abs(tiles.Left - tiles.Right) < .01),
+            "Tile group is centered and width bounded");
+        Check(list.Width <= 608 && (width < 960 || list.Width == 608 && list.Left < list.Right), "List is narrow and left aligned");
+    }
+}
+foreach (var (width, columns) in new[] { (290, 1), (491, 1), (492, 2), (575, 2), (808, 2), (1280, 2) })
+{
+    foreach (double scale in new[] { 1, 1.25, 1.5, 2 })
+    {
+        var tiles = SettingsOverviewLayout.Measure(width, 349, 14, scale, "tiles");
+        var list = SettingsOverviewLayout.Measure(width, 349, 14, scale, "list");
+        Check(tiles.Columns == columns && tiles.Rows == 14 / columns && tiles.IconBesideText &&
+            tiles.TileMinHeight is >= 56 and <= 62 && tiles.RowGap == 6, "Equal slab keys retain labels and icons");
+        Check(list.Columns == 1 && list.Rows == 14 && list.IconBesideText && list.RowGap == 0 &&
+            list.TileMinHeight is >= 49 and <= 54, "List keeps full-width rows with single thin dividers");
+        foreach (var layout in new[] { tiles, list })
+        {
+            Check(layout.Rows * layout.TileMinHeight + layout.RowGap * (layout.Rows - 1) > 349,
+                "Small windows scroll instead of clipping text");
+            Check(layout.Below(-1, 14) == 0 && layout.Below(13 - layout.Columns, 14) == 13 &&
+                layout.Below(13, 14) == 13, "Search and arrow keys can reach the last skinned entry");
+        }
+        Check(SettingsOverviewLayout.Measure(width, 349, 14, scale, "native") ==
+            SettingsOverviewLayout.Measure(width, 349, 14, scale), "Native layout remains unchanged");
+    }
+}
+var compactTiles = SettingsOverviewLayout.Measure(SettingsOverviewLayout.Frame(625, false, "tiles").Width, 242, 14, 1.5, "tiles");
+Check(compactTiles.Columns == 2 && compactTiles.TileMinHeight * 4 + 3 * compactTiles.RowGap <= 242,
+    "Two columns and four full rows fit the compact preview before wrapping");
+var wideTiles = SettingsOverviewLayout.Measure(SettingsOverviewLayout.Frame(1010, false, "tiles").Width, 436, 14, 1.5, "tiles");
+Check(wideTiles.Rows == 7 && wideTiles.TileMinHeight * 7 + 6 * wideTiles.RowGap <= 436,
+    "All fourteen compact tiles fit the desktop preview before wrapping");
+Check(SettingsOverviewLayout.ScrollHint(240, 0, 0) == default &&
+      SettingsOverviewLayout.ScrollHint(0, 480, 0) == default, "No cue for a hidden or non-scrolling viewport");
+Check(SettingsOverviewLayout.ScrollHint(240, 480, -1) == (0, 80) &&
+      SettingsOverviewLayout.ScrollHint(240, 480, 240) == (80, 80) &&
+      SettingsOverviewLayout.ScrollHint(240, 480, 500) == (160, 80), "Scroll cue follows the viewport and clamps overscroll");
+Check(SettingsOverviewLayout.ScrollHint(12, 640, 0) == (0, 12) &&
+      SettingsOverviewLayout.ScrollHint(120, 1440, 1440) == (102, 18), "Minimum cue size stays inside short windows");
+foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
+{
+    var text = strings[language];
+    var summaries = text.Where(row => row.Key.StartsWith("settingsOverview", StringComparison.Ordinal)).ToArray();
+    Check(summaries.Length == 14 && summaries.All(row => !string.IsNullOrWhiteSpace(row.Value) &&
+        row.Value.Length <= 36 && !row.Value.Contains('\u00b7')), language + " compact overview labels");
+    Check(text["settingsOverviewSaves"] != text["savesDescription"] &&
+          text["settingsOverviewRepository"] != text["repoManageDescription"], language + " separate short management labels");
+}
+if (args.Contains("--overview"))
+{
+    Console.WriteLine($"{checks} settings overview checks passed.");
+    return;
+}
+
 foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
 {
     var text = strings[language];
@@ -54,11 +120,6 @@ foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
           !text.ContainsKey("themePackColorNone"), language + " no obsolete pack colors in search");
     Check(text["skinLockedByTheme"].Contains("{0}") && text["skinRadius"].Contains("{0}"),
           language + " names the theme controlling a setting and its radius");
-    var summaries = text.Where(row => row.Key.StartsWith("settingsOverview", StringComparison.Ordinal)).ToArray();
-    Check(summaries.Length == 14 && summaries.All(row => !string.IsNullOrWhiteSpace(row.Value) &&
-        row.Value.Length <= 36 && !row.Value.Contains('\u00b7')), language + " compact overview labels");
-    Check(text["settingsOverviewSaves"] != text["savesDescription"] &&
-          text["settingsOverviewRepository"] != text["repoManageDescription"], language + " separate short management labels");
     foreach (string key in new[] { "accentPickerPalette", "accentPickerSample", "accentPickerSampling", "accentPickerFailed",
                                    "accentPickerAutomatic", "accentPickerLabel", "confirm", "cancel" })
         Check(!string.IsNullOrWhiteSpace(text[key]), language + " custom background colors " + key);

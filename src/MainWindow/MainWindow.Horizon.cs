@@ -147,6 +147,7 @@ public sealed partial class MainWindow
             : BottomDock.Margin.Bottom + BottomDock.RowSpacing +
               RepositoryRow.Height.Value + ActionsRow.Height.Value);
         headroom -= ContinueSaveHeight;
+        if (CenteredHome) headroom -= HomeProfile.MinHeight + HomeProfile.Margin.Top + BottomDock.RowSpacing;
         bool showMenu = OnLaunchPage || _skinRequestsHomeMenu;
         if (showMenu && _homeMenuWidth <= 0 && _homeMenuSymbols.Count > 0)
         {
@@ -191,10 +192,13 @@ public sealed partial class MainWindow
         double size = OnLaunchPage ? Math.Clamp(headroom / 3.15, 36, 90)
             : Math.Clamp(Math.Min(headroom * .34, room * .105), 36, 124);
         double max = OnLaunchPage ? Math.Min(room, Math.Max(337, room * .93))
+            : CenteredHome ? Math.Min(room * .74, ControlPanel.Width * 1.05)
+            : LeftHome ? Math.Min(room * .48, ControlPanel.Width)
             : Math.Min(room, Math.Min(ControlPanel.Width * 1.25, room * .65));
         if (_wordmarkEm > 0) size = Math.Min(size, max / _wordmarkEm);
-        RepositoryHeadline.FontSize = Math.Max(22, size);
-        RepositoryHeadline.MaxWidth = max;
+        // The author's size is a ceiling. Narrow spaces and long translated names still fit.
+        RepositoryHeadline.FontSize = Math.Min(_skinTitleSize ?? double.PositiveInfinity, Math.Max(22, size));
+        HeadlineFit.MaxWidth = max;
         FitWordmarkShade();
     }
 
@@ -202,12 +206,24 @@ public sealed partial class MainWindow
     {
         if (_activeHorizon is null || !(ScaledContent.Width > 0 && ScaledContent.Height > 0)) return;
         double title = RepositoryHeadline.FontSize;
-        double right = BottomDock.Margin.Left + Math.Min(RepositoryHeadline.MaxWidth, _wordmarkEm * title);
+        double right = BottomDock.Margin.Left + Math.Min(HeadlineFit.MaxWidth, _wordmarkEm * title);
         double bottom = BottomDock.Margin.Bottom + ContinueSaveHeight + RepositoryRow.Height.Value
             + ActionsRow.Height.Value + BottomDock.RowSpacing + title * .64;
         double fraction = ContentViewport.ActualHeight / Math.Max(Root.ActualHeight, 1);
         _activeHorizon.SetWordmark(right / ScaledContent.Width,
             1 - bottom / ScaledContent.Height * fraction, title * fraction / ScaledContent.Height);
+    }
+
+    private double? _skinTitleSize;
+    private void MeasureRepositoryName()
+    {
+        // Measure only when face or name changes. Resizing uses the cached ratio.
+        HeadlineFit.MaxWidth = double.PositiveInfinity;
+        RepositoryHeadline.FontSize = 80;
+        RepositoryHeadline.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        _wordmarkEm = (RepositoryHeadline.DesiredSize.Width + 9) / 80;
+        _measuredLabel = RepositoryHeadline.Text;
+        FitRepositoryName();
     }
 
     private string _measuredLabel = string.Empty;
@@ -343,30 +359,26 @@ public sealed partial class MainWindow
         RepositoryHeadline.CharacterSpacing = artistic ? style?.Tracking ?? -18 : 0;
         WordmarkSkew.AngleX = artistic ? style?.Slant ?? 0 : 0;
         RepositoryHeadline.Margin = new Thickness(Math.Abs(WordmarkSkew.AngleX) * .62, 0, 0, 0);
-        // Measure only when face or name changes. Resizing uses the cached ratio.
-        RepositoryHeadline.MaxWidth = double.PositiveInfinity;
-        RepositoryHeadline.FontSize = 80;
-        RepositoryHeadline.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        _wordmarkEm = (RepositoryHeadline.DesiredSize.Width + 9) / 80;
-        _measuredLabel = RepositoryHeadline.Text;
         _shellPalette = GetShellPalette();
         ThemePlayback.SetPalette(_shellPalette, _highContrast);
         SetShellBrushes();
         ApplyTitleUpdatesAppearance();
         RepositoryHeadline.Foreground = _horizonEnabled && !HasChosenAccent && _sunsetTheme is not null
             ? _sunsetTheme.Wordmark : (Brush)Root.Resources["TextBrush"];
-        FitRepositoryName();
-        RefreshSkinVisuals();
+        MeasureRepositoryName();
     }
 
     private LauncherPalette _nativePalette;
+    private LauncherSkin? _nativeCaptionSkin;
 
     private void CommitNativePalette()
     {
         // The XAML brushes already reflect the new selection. Native caption
         // setters incur synchronous window redraws, so commit the final palette
         // once after the transition. Superseded selections need no native write.
-        if (_closed || _nativePalette == _shellPalette) return;
+        var skin = ActiveSkinPack?.Skin;
+        if (_closed || (_nativePalette == _shellPalette && ReferenceEquals(_nativeCaptionSkin, skin))) return;
+        _nativeCaptionSkin = skin;
         if (_nativePalette == default || _nativePalette.Accent != _shellPalette.Accent)
             Application.Current.Resources["SystemAccentColor"] = _shellPalette.Accent;
         _nativePalette = _shellPalette;
@@ -409,6 +421,7 @@ public sealed partial class MainWindow
                 enabled ? (Brush)Root.Resources["CommandEdgeBrush"] : null);
             _widgetsSurface?.RefreshHomeSurfaces();
         }
+        RefreshSkinVisuals();
         if (!enabled)
         {
             FinishHorizonTransition();
@@ -469,6 +482,7 @@ public sealed partial class MainWindow
                 _toolPalettePending = true;
                 if (_dashboardCards.Count > 0) ApplyDashboardCardsPalette(_shellPalette, _highContrast);
             }
+            RefreshSkinVisuals();
         }
         RefreshShelf();
     }

@@ -1267,21 +1267,53 @@
                                                  Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.AutomationId="InstalledThemePreview">
                                             <Border x:Name="PreviewWindow" Width="960" Height="540" BorderThickness="1" BorderBrush="{StaticResource LineBrush}">
                                                 <Grid AutomationProperties.AccessibilityView="Raw">
-                                                    <Image x:Name="PreviewArtwork" Stretch="UniformToFill"/>
-                                                    <TextBlock x:Name="PreviewBrand" Margin="20,13" FontSize="21" VerticalAlignment="Top"
-                                                               FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI"><Run Text="Launcher "/><Run x:Name="PreviewBrandNumber" Text="VI"/></TextBlock>
-                                                    <StackPanel x:Name="PreviewNavigation" HorizontalAlignment="Center" VerticalAlignment="Top"
-                                                                Orientation="Horizontal" Spacing="28" Margin="0,14"/>
-                                                    <StackPanel Margin="42,0,42,42" HorizontalAlignment="Left" VerticalAlignment="Bottom" Spacing="26">
-                                                        <TextBlock x:Name="PreviewTitle" FontSize="52" Text="Launcher VI"
-                                                                   FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI"/>
-                                                        <Border x:Name="PreviewLaunch" HorizontalAlignment="Left" MinWidth="196" MinHeight="48" Padding="18,8">
-                                                            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Center">
-                                                                <FontIcon x:Name="PreviewPlay" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE768;" FontSize="17"/>
-                                                                <TextBlock x:Name="PreviewLaunchText" FontSize="18" VerticalAlignment="Center"/>
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="52"/>
+                                                        <RowDefinition Height="*"/>
+                                                        <RowDefinition Height="Auto"/>
+                                                    </Grid.RowDefinitions>
+                                                    <Grid x:Name="PreviewArtworkHost" Grid.RowSpan="2"/>
+                                                    <Border x:Name="PreviewShade" Grid.Row="1"/>
+                                                    <Border x:Name="PreviewTitleBar">
+                                                        <Grid>
+                                                            <Viewbox HorizontalAlignment="Left" VerticalAlignment="Center" Margin="14,0,0,0"
+                                                                     MaxWidth="155" Stretch="Uniform" StretchDirection="DownOnly">
+                                                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                                                    <Image x:Name="PreviewBrandIcon" Width="22" Height="22" Stretch="Uniform" Visibility="Collapsed"/>
+                                                                    <TextBlock x:Name="PreviewBrand" FontSize="20" VerticalAlignment="Center" TextTrimming="None"
+                                                                               FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI"><Run Text="Launcher "/><Run x:Name="PreviewBrandNumber" Text="VI"/></TextBlock>
+                                                                </StackPanel>
+                                                            </Viewbox>
+                                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+                                                                <Border x:Name="PreviewAssistant" Width="34" Height="38">
+                                                                    <TextBlock x:Name="PreviewAssistantIcon" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                               FontFamily="Segoe UI Symbol" FontSize="17" Text="&#x2726;"/>
+                                                                </Border>
+                                                                <Border x:Name="PreviewConsole" Width="34" Height="38">
+                                                                    <TextBlock x:Name="PreviewConsoleIcon" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" Text="&#xE9D9;"/>
+                                                                </Border>
+                                                                <Border x:Name="PreviewCaption" Height="38" Width="102">
+                                                                    <TextBlock x:Name="PreviewCaptionIcons" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="10"
+                                                                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" CharacterSpacing="750" Text="&#xE921; &#xE922; &#xE8BB;"/>
+                                                                </Border>
                                                             </StackPanel>
-                                                        </Border>
-                                                    </StackPanel>
+                                                        </Grid>
+                                                    </Border>
+                                                    <Border x:Name="PreviewNavigationStrip" Height="52">
+                                                        <Viewbox x:Name="PreviewNavigationFit" Stretch="Uniform" StretchDirection="DownOnly">
+                                                            <StackPanel x:Name="PreviewNavigation" Orientation="Horizontal" Spacing="4"/>
+                                                        </Viewbox>
+                                                    </Border>
+                                                    <Viewbox x:Name="PreviewDock" Grid.Row="1" VerticalAlignment="Bottom" Stretch="Uniform" StretchDirection="DownOnly">
+                                                        <StackPanel Spacing="16">
+                                                            <Viewbox x:Name="PreviewTitleFit" Stretch="Uniform" StretchDirection="DownOnly">
+                                                                <TextBlock x:Name="PreviewTitle" FontSize="52" Text="Launcher VI" TextTrimming="None"
+                                                                           FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI"/>
+                                                            </Viewbox>
+                                                            <StackPanel x:Name="PreviewCommands" Spacing="8"/>
+                                                        </StackPanel>
+                                                    </Viewbox>
                                                 </Grid>
                                             </Border>
                                         </Viewbox>

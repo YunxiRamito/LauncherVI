@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json.Serialization;
 
@@ -8,6 +9,7 @@ internal sealed partial class LauncherSkin
     // Derived only from validated package XML. Reuse the accepted snapshot when applying
     // a page or changing width, so later disk edits cannot change an active layout.
     [JsonIgnore] internal Dictionary<string, SkinLayoutNode[]> ParsedLayouts { get; } = new(StringComparer.Ordinal);
+    [JsonIgnore] internal Dictionary<string, SkinNavigationBar> NavigationBars { get; } = new(StringComparer.Ordinal);
     [JsonIgnore] internal List<SkinLayoutStyle> ParsedStyles { get; } = new();
     [JsonIgnore] internal HashSet<string> AnimatedWebP { get; } = new(StringComparer.Ordinal);
 }
@@ -19,6 +21,7 @@ internal static class LauncherSkinValidation
     private const int MaxXmlFiles = 48;
     private const int MaxXmlTotalBytes = 4 * 1024 * 1024;
     internal const int MaxHtmlBytes = 4 * 1024 * 1024;
+    internal const int MaxIconBytes = 4 * 1024 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     internal static void Validate(LauncherSkin skin, string rootPath, IReadOnlySet<string> inventory,
@@ -30,6 +33,7 @@ internal static class LauncherSkinValidation
             throw Invalid("A skin needs a positive layoutVersion and non-null collections.", rootPath);
 
         skin.ParsedLayouts.Clear();
+        skin.NavigationBars.Clear();
         skin.ParsedStyles.Clear();
         skin.AnimatedWebP.Clear();
         ValidateAppearance(skin.Appearance, rootPath);
@@ -89,12 +93,22 @@ internal static class LauncherSkinValidation
             Register(path, IsAsset(Extension(path)));
             if (!assets.Add(path)) throw Invalid("Duplicate asset path.", path);
         }
+        if (skin.LauncherIcon is { } icon)
+        {
+            Register(icon, Extension(icon) == ".png");
+            using var stream = OpenResource(rootPath, icon);
+            ValidateIconHeader(stream, icon);
+        }
         foreach (var (page, path) in skin.Backgrounds)
         {
-            if (page != "default" && !IsPage(page))
+            bool poster = page is "default.light" or "default.dark";
+            if (!poster && page != "default" && !IsPage(page))
                 throw Invalid("Unknown background page.", page);
-            Register(path, IsBackground(Extension(path)));
+            Register(path, poster ? Extension(path) is ".png" or ".jpg" or ".jpeg" : IsBackground(Extension(path)));
         }
+        if (skin.ImageAspectRatio is { } aspect && (!double.IsFinite(aspect) || aspect is < 0.25 or > 4 ||
+            !skin.Backgrounds.Values.Any(path => Extension(path) is ".png" or ".jpg" or ".jpeg" or ".gif" or ".webp")))
+            throw Invalid("Invalid image aspect ratio or no image to scale.", rootPath);
         foreach (var (kind, path) in skin.Sounds)
         {
             if (kind is not ("click" or "back" or "select" or "toggleOn" or "toggleOff" or "sliderDrag"
@@ -107,8 +121,9 @@ internal static class LauncherSkinValidation
         {
             foreach (var (page, path) in skin.Layouts)
             {
-                if (!IsPage(page)) throw Invalid("Unknown layout page.", page);
-                skin.ParsedLayouts.Add(page, SkinLayoutXml.ParseLayout(Xml(path), page));
+                if (!IsPage(page) && !IsSubpageNavigation(page)) throw Invalid("Unknown layout page.", page);
+                skin.ParsedLayouts.Add(page, SkinLayoutXml.ParseLayout(Xml(path), page, out var bar));
+                if (bar is not null) skin.NavigationBars.Add(page, bar);
             }
             foreach (var path in skin.Styles)
             {
@@ -126,9 +141,10 @@ internal static class LauncherSkinValidation
             throw new LauncherThemePackValidationException("Invalid skin XML.", rootPath, error);
         }
 
-        if (!hasLegacyContent && skin.Layouts.Count == 0 && skin.Styles.Count == 0 &&
+        if (!hasLegacyContent && skin.LauncherIcon is null && skin.Layouts.Count == 0 && skin.Styles.Count == 0 &&
             skin.Backgrounds.Count == 0 && skin.Animations.Count == 0 && skin.Sounds.Count == 0 &&
-            skin.Appearance is { WindowStyle: "user", Mode: "user", CornerRadius: null, Light: null, Dark: null })
+            skin.Appearance is { WindowStyle: "user", Mode: "user", CornerRadius: null, Light: null, Dark: null,
+                HomeLayout: "native", SettingsLayout: "native", WidgetStyle: "native" })
             throw Invalid("A theme must provide at least one usable feature.", rootPath);
     }
 
@@ -136,12 +152,34 @@ internal static class LauncherSkinValidation
     {
         if (appearance.WindowStyle is not ("user" or "windows10" or "windows11" or "custom") ||
             appearance.Mode is not ("user" or "light" or "dark") ||
+            appearance.HomeLayout is not ("native" or "centered" or "left") ||
+            appearance.SettingsLayout is not ("native" or "tiles" or "list") ||
+            appearance.WidgetStyle is not ("native" or "bevel" or "flat") ||
             (appearance.WindowStyle == "custom") != appearance.CornerRadius.HasValue ||
             appearance.CornerRadius is double radius && (!double.IsFinite(radius) || radius < 0 || radius > 48))
             throw Invalid("Unsupported window style, appearance mode or corner radius.", rootPath);
 
         if (appearance.Light is { IsValid: false } || appearance.Dark is { IsValid: false })
             throw Invalid("A palette must specify at least one #RRGGBB color.", rootPath);
+    }
+
+    // Also check the bytes which will be decoded, in case a file changed after import.
+    internal static void ValidateIconHeader(Stream source, string path)
+    {
+        Span<byte> header = stackalloc byte[24];
+        if (source.Length > MaxIconBytes || source.ReadAtLeast(header, header.Length, throwOnEndOfStream: false) != header.Length ||
+            header[..12] is not [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13] ||
+            !header[12..16].SequenceEqual("IHDR"u8) || !header[16..20].SequenceEqual(header[20..24]) ||
+            BinaryPrimitives.ReadUInt32BigEndian(header[16..]) is < 16 or > 1024)
+            throw Invalid("Launcher icon must be a square PNG (16 to 1024 px, up to 4 MiB).", path);
+        source.Position = 0;
+    }
+
+    private static bool IsSubpageNavigation(string value)
+    {
+        if (!value.StartsWith("navigation.", StringComparison.Ordinal)) return false;
+        var page = value["navigation.".Length..];
+        return page.Contains('.') && !page.StartsWith("navigation.", StringComparison.Ordinal) && IsPage(page);
     }
 
     private static bool IsPage(string value)

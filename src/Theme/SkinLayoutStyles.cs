@@ -12,7 +12,7 @@ internal static class SkinLayoutStyles
 {
     // Skin selectors can only address explicitly registered components, never arbitrary XAML names.
     internal static void Apply(LauncherThemePack pack, bool dark, IReadOnlyDictionary<string, SkinLayoutSlot> slots,
-        SkinLayoutScope scope)
+        SkinLayoutScope scope, string activePage)
     {
         if (pack.Skin is not { } skin) return;
         string scheme = dark ? "dark" : "light";
@@ -33,34 +33,52 @@ internal static class SkinLayoutStyles
             }
             foreach (var entry in rules.Where(entry => entry.Rule.State == "normal"))
                 ApplyRule(slot, entry.Rule, entry.Font, scope);
-            if (slot.Face is not Control control || rules.All(entry => entry.Rule.State == "normal")) continue;
+            // Selection is a persistent layer. Transient states must return to the selected tab's
+            // palette, even when only one or two properties are overridden by the author.
+            if (group.Key == "navigation." + activePage)
+                foreach (var entry in rules.Where(entry => entry.Rule.State == "selected"))
+                    ApplyRule(slot, entry.Rule, entry.Font, scope);
+            if (slot.Face is not Control control || rules.All(entry => entry.Rule.State is "normal" or "selected")) continue;
 
             var interaction = new SkinLayoutScope();
-            bool over = false, pressed = false;
-            string state = "";
+            bool over = control is ButtonBase { IsPointerOver: true }, pressed = control is ButtonBase { IsPressed: true };
+            (string State, bool Focused) previous = ("", false);
             void Refresh()
             {
                 string next = !control.IsEnabled ? "disabled" : pressed ? "pressed" : over ? "hover" : "normal";
-                if (state == next) return;
-                state = next;
+                bool focused = control.IsEnabled && control.FocusState == FocusState.Keyboard;
+                if (previous == (next, focused)) return;
+                previous = (next, focused);
                 interaction.Dispose();
-                if (next == "normal") return;
-                foreach (var entry in rules.Where(entry => entry.Rule.State == next))
-                    ApplyRule(slot, entry.Rule, entry.Font, interaction);
+                if (focused) ApplyState("focused");
+                if (next != "normal") ApplyState(next);
+            }
+            void ApplyState(string state)
+            {
+                foreach (var entry in rules)
+                    if (entry.Rule.State == state) ApplyRule(slot, entry.Rule, entry.Font, interaction);
             }
             void Enter(object sender, PointerRoutedEventArgs args) { over = true; Refresh(); }
             void Leave(object sender, PointerRoutedEventArgs args) { over = pressed = false; Refresh(); }
-            void Enabled(object sender, DependencyPropertyChangedEventArgs args) { pressed = false; Refresh(); }
             control.PointerEntered += Enter;
             control.PointerExited += Leave;
-            control.IsEnabledChanged += Enabled;
+            long enabled = control.RegisterPropertyChangedCallback(Control.IsEnabledProperty, (_, _) =>
+            {
+                pressed = false;
+                Refresh();
+            });
             scope.OnReset(() =>
             {
                 control.PointerEntered -= Enter;
                 control.PointerExited -= Leave;
-                control.IsEnabledChanged -= Enabled;
+                control.UnregisterPropertyChangedCallback(Control.IsEnabledProperty, enabled);
                 interaction.Dispose();
             });
+            if (rules.Any(entry => entry.Rule.State == "focused"))
+            {
+                long focus = control.RegisterPropertyChangedCallback(UIElement.FocusStateProperty, (_, _) => Refresh());
+                scope.OnReset(() => control.UnregisterPropertyChangedCallback(UIElement.FocusStateProperty, focus));
+            }
             if (control is ButtonBase button)
             {
                 long token = button.RegisterPropertyChangedCallback(ButtonBase.IsPressedProperty, (_, _) =>
@@ -104,7 +122,7 @@ internal static class SkinLayoutStyles
         }
     }
 
-    private static SolidColorBrush BrushFor(string hex)
+    internal static SolidColorBrush BrushFor(string hex)
     {
         uint value = uint.Parse(hex.AsSpan(1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
         return new SolidColorBrush(Color.FromArgb(hex.Length == 9 ? (byte)(value >> 24) : (byte)255,
@@ -115,20 +133,22 @@ internal static class SkinLayoutStyles
     {
         var face = slot.Face;
         bool navigation = rule.Target.StartsWith("navigation.", StringComparison.Ordinal);
+        var ink = rule.Foreground is { } color ? BrushFor(color) : null;
         void Surface(DependencyProperty background, DependencyProperty borderBrush, DependencyProperty borderThickness,
             DependencyProperty radius)
         {
             if (rule.Background is { } fill) scope.Set(face, background, BrushFor(fill));
             if (rule.BorderColor is { } line) scope.Set(face, borderBrush, BrushFor(line));
-            if (!navigation && rule.BorderThickness is double thickness) scope.Set(face, borderThickness, new Thickness(thickness));
+            if (rule.BorderThickness is double thickness)
+                scope.Set(face, borderThickness, new Thickness(navigation ? Math.Min(thickness, 2) : thickness));
             if (rule.CornerRadius is double corner) scope.Set(face, radius, new CornerRadius(corner));
         }
         void Typography(FrameworkElement text, DependencyProperty foreground, DependencyProperty size, DependencyProperty family)
         {
-            if (rule.Foreground is { } color) scope.Set(text, foreground, BrushFor(color));
-            if (navigation) return;
-            if (rule.FontSize is double value) scope.Set(text, size, value);
+            if (ink is not null) scope.Set(text, foreground, ink);
+            // The shell measures translated labels in the author's font and owns responsive sizing.
             if (font is not null) scope.Set(text, family, font);
+            if (!navigation && rule.FontSize is double value) scope.Set(text, size, value);
         }
         switch (face)
         {
@@ -154,6 +174,7 @@ internal static class SkinLayoutStyles
         }
         if (slot.Label is { } label)
             Typography(label, TextBlock.ForegroundProperty, TextBlock.FontSizeProperty, TextBlock.FontFamilyProperty);
+        if (ink is not null) slot.ApplyInk?.Invoke(scope, ink);
         if (rule.Opacity is double opacity && !navigation)
             scope.Set(face, UIElement.OpacityProperty, opacity);
     }

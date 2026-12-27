@@ -9,6 +9,8 @@ internal sealed partial class LauncherSkin
     [JsonPropertyName("layouts")] public Dictionary<string, string> Layouts { get; init; } = new();
     [JsonPropertyName("styles")] public List<string> Styles { get; init; } = new();
     [JsonPropertyName("backgrounds")] public Dictionary<string, string> Backgrounds { get; init; } = new();
+    [JsonPropertyName("imageAspectRatio")] public double? ImageAspectRatio { get; init; }
+    [JsonPropertyName("launcherIcon")] public string? LauncherIcon { get; init; }
     [JsonPropertyName("assets")] public List<string> Assets { get; init; } = new();
     [JsonPropertyName("appearance")] public LauncherSkinAppearance Appearance { get; init; } = new();
     [JsonPropertyName("animations")] public Dictionary<string, string> Animations { get; init; } = new();
@@ -19,6 +21,9 @@ internal sealed class LauncherSkinAppearance
 {
     [JsonPropertyName("windowStyle")] public string WindowStyle { get; init; } = "user";
     [JsonPropertyName("cornerRadius")] public double? CornerRadius { get; init; }
+    [JsonPropertyName("homeLayout")] public string HomeLayout { get; init; } = "native";
+    [JsonPropertyName("settingsLayout")] public string SettingsLayout { get; init; } = "native";
+    [JsonPropertyName("widgetStyle")] public string WidgetStyle { get; init; } = "native";
     [JsonPropertyName("mode")] public string Mode { get; init; } = "user";
     [JsonPropertyName("light")] public LauncherSkinColors? Light { get; init; }
     [JsonPropertyName("dark")] public LauncherSkinColors? Dark { get; init; }

@@ -8,5 +8,7 @@
   <ItemGroup>
     <Compile Include="../../src/Theme/SkinLayoutXml.cs" Link="SkinLayoutXml.cs" />
     <Compile Include="../../src/Theme/SkinLayoutBounds.cs" Link="SkinLayoutBounds.cs" />
+    <Compile Include="../../src/Shell/SkinWindowIcon.cs" Link="SkinWindowIcon.cs" />
+    <None Include="../../assets/launcher-vi.ico" Link="launcher-vi.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

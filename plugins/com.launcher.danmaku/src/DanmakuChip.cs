@@ -164,6 +164,7 @@ internal static class DanmakuChip
     internal sealed class ChipVisual
     {
         private readonly Border _card;
+        private readonly Thickness _nativePadding;
         private readonly Border? _stripe;
         private readonly Grid? _avatarFrame;
         private readonly TextBlock? _avatarInitial;
@@ -253,6 +254,8 @@ internal static class DanmakuChip
             _appearance = appearance;
             _zoom = zoom;
             _isHistory = isHistory;
+            _nativePadding = card.Padding;
+            if (appearance.Widget is not null) ApplyFrame();
 
             Root = card;
             HasHead = hasHead;
@@ -287,12 +290,45 @@ internal static class DanmakuChip
         internal string BadgeText { get; }
         internal string QuoteText { get; }
 
+        private Brush FrameBrush()
+        {
+            if (_appearance.Widget is { } widget)
+            {
+                if (_isHistory && _appearance.Stripe is { } stripe) return new SolidColorBrush(stripe);
+                return widget.Frame(_pointerOver);
+            }
+            return new SolidColorBrush(_pointerOver ? _appearance.HoverBorder : _appearance.Border);
+        }
+
+        private void ApplyFrame()
+        {
+            _card.BorderBrush = FrameBrush();
+            int native = _isHistory ? 0 : 1;
+            if (_appearance.Widget is not { } widget)
+            {
+                _card.BorderThickness = new Thickness(native);
+                _card.Padding = _nativePadding;
+                return;
+            }
+
+            // Keep moving messages on the same baseline and in the same lane when
+            // changing themes. The frame takes its extra pixel from the padding.
+            Thickness edge = _isHistory && _appearance.Stripe.HasValue
+                ? new Thickness(3, 0, 0, 0) : widget.FrameWidth;
+            _card.BorderThickness = edge;
+            _card.Padding = new Thickness(
+                Math.Max(0, _nativePadding.Left + native - edge.Left),
+                Math.Max(0, _nativePadding.Top + native - edge.Top),
+                Math.Max(0, _nativePadding.Right + native - edge.Right),
+                Math.Max(0, _nativePadding.Bottom + native - edge.Bottom));
+        }
+
         private void SetHovered(bool hovered)
         {
             if (_pointerOver == hovered)
                 return;
             _pointerOver = hovered;
-            _card.BorderBrush = new SolidColorBrush(hovered ? _appearance.HoverBorder : _appearance.Border);
+            _card.BorderBrush = FrameBrush();
             if (_isHistory)
                 _card.Background = HistoryBackground(_appearance, hovered);
         }
@@ -305,7 +341,7 @@ internal static class DanmakuChip
             bool square = theme.SquareCorners;
 
             _card.Background = _isHistory ? HistoryBackground(next, _pointerOver) : new SolidColorBrush(next.Background);
-            _card.BorderBrush = new SolidColorBrush(_pointerOver ? next.HoverBorder : next.Border);
+            ApplyFrame();
             if (_isHistory)
                 SetHistoryCorners(theme, _hasFollowUp, refresh: true);
             else
@@ -489,6 +525,8 @@ internal static class DanmakuChip
     private static Brush HistoryBackground(DanmakuTheme.CardAppearance appearance, bool hover)
     {
         Color background = appearance.Background;
+        if (appearance.Widget is { } widget)
+            return new SolidColorBrush(hover ? widget.Hover : background);
         if (appearance.Stripe is null)
             return new SolidColorBrush(hover && background.A == 0
                 ? DanmakuTheme.WithAlpha(appearance.BodyInk, 16) : background);

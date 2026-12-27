@@ -185,6 +185,35 @@ internal static partial class Program
                 expectedSchema: 2, expectedTags: ["animation"]);
             Assert(animated.HasAnimations && store.LoadInstalled().Single().HasAnimations,
                 "animated WebP is recognized with shared asset references and after reload");
+            static byte[] IconHeader(int width, int height)
+            {
+                byte[] bytes = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 0, 0, 0, 0, 0];
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(16), width);
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(20), height);
+                return bytes;
+            }
+            var iconOnly = Theme(new { launcherIcon = "brand/icon.png" });
+            await store.UpgradeArchiveAsync(Package(iconOnly, ("brand/icon.png", IconHeader(16, 16))), id);
+            Assert(store.LoadInstalled().Single().Skin!.LauncherIcon == "brand/icon.png", "icon-only skin reload");
+            var sharedIcon = Theme(new { launcherIcon = "icon.png", assets = new[] { "icon.png" } });
+            await store.UpgradeArchiveAsync(Package(sharedIcon, ("icon.png", IconHeader(1024, 1024))), id);
+            await Reject("missing icon", iconOnly);
+            await Reject("icon outside package", Theme(new { launcherIcon = "../icon.png" }));
+            foreach (var malformed in new[] { IconHeader(15, 15), IconHeader(1025, 1025), IconHeader(32, 48),
+                IconHeader(64, 64)[..23], new byte[24] })
+                await Reject("invalid launcher icon", iconOnly, ("brand/icon.png", malformed));
+            byte[] oversizedIcon = IconHeader(16, 16);
+            Array.Resize(ref oversizedIcon, LauncherSkinValidation.MaxIconBytes + 1);
+            await Reject("oversized icon", iconOnly, ("brand/icon.png", oversizedIcon));
+            const string navXml = """<Layout dock="bottom"><Slot id="navigation.home"/></Layout>""";
+            object Nav(string name) => Theme(new { layouts = new Dictionary<string, string> { [name] = "nav.xml" } });
+            const string nested = "navigation.settings.personalization";
+            var subpage = await store.UpgradeArchiveAsync(Package(Nav(nested), ("nav.xml", Bytes(navXml))), id);
+            Assert(subpage.Skin!.NavigationBars[nested].Bottom, "subpage navigation survives import");
+            foreach (string key in new[] { "navigation.navigation.home", "navigation.unknown.home",
+                "navigation.settings.general.more", "navigation.home.", "navigation.database." + new string('a', 65) })
+                await Reject("invalid nested navigation", Nav(key), ("nav.xml", Bytes(navXml)));
+
             byte[] wave = Bytes("RIFF1234WAVE");
             byte[] m4a = Bytes("0123ftypM4A ");
             var audio = await store.UpgradeArchiveAsync(Package(Theme(new
@@ -208,14 +237,18 @@ internal static partial class Program
             var manifest = Theme(new
             {
                 layoutVersion = 3, layouts = new { home = "layouts/home.xml" }, styles = new[] { "styles/theme.xml" },
-                backgrounds = new Dictionary<string, string> { ["default"] = "web/index.html", ["settings.personalization"] = "images/sea.gif" },
+                imageAspectRatio = 16d / 9,
+                backgrounds = new Dictionary<string, string> { ["default"] = "web/index.html", ["settings.personalization"] = "images/sea.gif",
+                    ["default.dark"] = "images/night.png", ["default.light"] = "images/day.jpg" },
                 assets = new[] { "web/main.js", "web/app.css", "fonts/sample.woff2" },
                 sounds = new { click = "c.wav" },
-                appearance = new { light = new { accent = "#123456" }, dark = new { text = "#FEFEFE" } }
+                appearance = new { homeLayout = "centered", settingsLayout = "tiles", widgetStyle = "bevel",
+                    light = new { accent = "#123456" }, dark = new { text = "#FEFEFE" } }
             });
             var archive = Package(manifest, ("layouts/home.xml", Bytes(layout)), ("styles/theme.xml", Bytes(styles)),
                 ("web/index.html", Bytes("<canvas></canvas>")), ("web/main.js", Bytes("void 0;")),
                 ("web/app.css", Bytes("body { margin: 0 }")), ("fonts/sample.woff2", Bytes("wOF2")),
+                ("images/night.png", new byte[] { 137,80,78,71,13,10,26,10 }), ("images/day.jpg", new byte[]{ 255,216,255,224 }),
                 ("images/sea.gif", Bytes("GIF89a")), ("c.wav", wave));
             await AssertThrowsAsync<LauncherThemePackValidationException>(
                 () => store.UpgradeArchiveAsync(archive, id, expectedSchema: 1), "mismatched catalogue schema on update");
@@ -228,6 +261,9 @@ internal static partial class Program
             Assert(updated.RootPath == reopened.RootPath && reopened.Skin?.LayoutVersion == 3 &&
                 LauncherSkinValidation.ReadXml(reopened.RootPath, reopened.Skin.Layouts["home"]) == layout &&
                 reopened.Skin.Backgrounds["settings.personalization"] == "images/sea.gif" &&
+                reopened.Skin.Backgrounds["default.light"] == "images/day.jpg" &&
+                 reopened.Skin.ImageAspectRatio == 16d / 9 &&
+                 reopened.Skin.Appearance is { HomeLayout: "centered", SettingsLayout: "tiles", WidgetStyle: "bevel" } &&
                 reopened.Skin.Assets.Count == 3, "XML, styles, offline resources and media survive publication and reload");
             Assert(reopened.Skin!.ParsedLayouts["home"].Single().Id == "home.launch" &&
                 reopened.Skin.ParsedStyles.Single().CornerRadius == 12 &&
@@ -237,6 +273,12 @@ internal static partial class Program
                 () => LauncherSkinValidation.ResolveResourcePath(reopened.RootPath, "../theme.json"), "runtime path traversal");
 
             await Reject("empty", Theme(new { }));
+            await Reject("only native defaults", Theme(new { appearance = new { homeLayout = "native",
+                settingsLayout = "native", widgetStyle = "native" } }));
+            await Reject("unknown home layout", Theme(new { appearance = new { homeLayout = "hidden" } }));
+            await Reject("unknown settings layout", Theme(new { appearance = new { settingsLayout = "cards" } }));
+            await Reject("null widget style", Theme(new { appearance = new { widgetStyle = (string?)null } }));
+            await Reject("unknown widget style", Theme(new { appearance = new { widgetStyle = "solid" } }));
             await Reject("empty palette", Theme(new { appearance = new { dark = new { } } }));
             await Reject("unsupported schema", new { schemaVersion = 3, id, displayName = "Test", skin = new { appearance } });
             await Reject("legacy schema with skin", new { schemaVersion = 1, id, displayName = "Test", skin = new { appearance } });
@@ -273,6 +315,10 @@ internal static partial class Program
             await Reject("bare assets", Theme(new { assets = new[] { "a.css" } }), ("a.css", Bytes("p {}")));
             await Reject("URL", Theme(new { backgrounds = new { home = "https://example.invalid/test.png" } }));
             await Reject("missing page", Theme(new { backgrounds = new { other = "a.gif" } }), ("a.gif", Bytes("GIF89a")));
+            await Reject("animated poster", Theme(new { backgrounds = new Dictionary<string, string> { ["default.dark"] = "a.gif" } }), ("a.gif", Bytes("GIF89a")));
+            foreach (double ratio in new[] { 0.249, 4.001 })
+                await Reject("out-of-range image aspect", Theme(new { imageAspectRatio = ratio, backgrounds = new { home = "a.gif" } }), ("a.gif", Bytes("GIF89a")));
+            await Reject("aspect without images", Theme(new { imageAspectRatio = 2, backgrounds = new { home = "a.html" } }), ("a.html", Bytes("<p>Ready</p>")));
             await Reject("fragment", Theme(new { backgrounds = new { home = "a#b.gif" } }), ("a#b.gif", Bytes("GIF89a")));
             await Reject("encoded path", Theme(new { backgrounds = new { home = "%2e%2e/a.gif" } }), ("%2e%2e/a.gif", Bytes("GIF89a")));
             await Reject("case collision", Theme(new { appearance }), ("d.txt", wave), ("D.txt", wave));

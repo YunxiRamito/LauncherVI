@@ -580,7 +580,7 @@ public sealed partial class MainWindow : Window
         ProfileWords.Spacing = 1 + Math.Round(2 * progress);
         NicknameText.FontSize = GreetingSignedOutText.FontSize = 14 + 2 * progress;
         GreetingPresenceText.FontSize = 11.5 + progress;
-        double budget = Math.Max(0, space - BottomDock.ColumnSpacing - inset - 4);
+        double budget = Math.Max(0, space - (CenteredHome ? 0 : BottomDock.ColumnSpacing) - inset - 4);
         bool showAi = AiAssistantButton.Visibility == Visibility.Visible;
         double minPanel = showAi ? 246 : 208;
         double desiredProfile = _greetingProfileHasIdentity ? 220 : 192;
@@ -588,11 +588,19 @@ public sealed partial class MainWindow : Window
         // Keep two fixed control sizes. A wide monitor should not enlarge the
         // launch command, and an optional AI button needs its own column.
         double preferred = (small ? 248 : 304) + (showAi ? 48 : 0);
-        double panel = Math.Min(preferred, Math.Max(0, budget - profile));
+        double panel = CenteredHome ? Math.Min(space, Math.Clamp(space * .48, 290, 468))
+            : Math.Min(LeftHome ? Math.Clamp(space * .38, preferred, 440) : preferred, Math.Max(0, budget - profile));
         ControlPanel.Width = ControlPanel.MaxWidth = Math.Floor(panel);
         double divider = danmaku ? 7 : 0;
-        double contentWidth = Math.Min(GreetingAvatarButton.MaxWidth + divider, budget - ControlPanel.Width);
+        double contentWidth = Math.Max(0, Math.Min(GreetingAvatarButton.MaxWidth + divider,
+            CenteredHome ? budget : budget - ControlPanel.Width));
         HomeProfile.MaxWidth = contentWidth + inset + 4;
+        if (CenteredHome)
+        {
+            // Leave room above the centered controls for the ranking, title and any open save.
+            double gap = Math.Round(Math.Clamp((height - 346 - ContinueSaveHeight) * .4, 0, 160));
+            SkinLayoutScope.NativeMargin(HomeProfile, new Thickness(0, gap, 0, 0));
+        }
         GreetingProfileRow.MaxWidth = contentWidth;
         double words = Math.Max(0, contentWidth - divider - avatar - ProfileContents.ColumnSpacing - 15);
         ProfileWords.MaxWidth = words;
@@ -675,7 +683,7 @@ public sealed partial class MainWindow : Window
         ControlPanel.ColumnSpacing = OnLaunchPage ? 8 : 6;
         double parameterSize = OnLaunchPage ? 48 : compactDock ? 40 : 44;
         ControlPanel.ColumnDefinitions[2].Width = new GridLength(parameterSize);
-        ParamsButton.Height = parameterSize;
+        ParamsButton.Height = CenteredHome || LeftHome ? ActionsRow.Height.Value : parameterSize;
         ParamsGlyph.FontSize = OnLaunchPage ? 21 : compactDock ? 17 : 18;
         SkinLayoutScope.NativeMargin(RepositoryStatusRow, new Thickness(0, 0, 0, OnLaunchPage ? 8 : 6));
         double statusWidth = ControlPanel.Width - parameterSize - ControlPanel.ColumnSpacing;
@@ -701,12 +709,18 @@ public sealed partial class MainWindow : Window
                 : ControlPanel.MaxWidth;
         double rightMargin = BottomDock.Margin.Right;
         double bottomGap = 0;
-        if (ControlPanel.IsLoaded && ControlPanel.ActualWidth > 0 && ScaledContent.ActualWidth > 0)
+        // XML may reparent the selector and the editor can transform it in place. Measure
+        // the real row in the popup's coordinate space, including the applied transform.
+        bool moved = RepositoryStatusRow.Parent != ControlPanel ||
+            _skinEditorPage?.Slots.Any(slot => slot.Element == RepositoryStatusRow && slot.IsAdjusted) == true;
+        var anchor = moved ? RepositoryStatusRow : ControlPanel;
+        double? top = null;
+        if (anchor.IsLoaded && anchor.ActualWidth > 0 && ScaledContent.ActualWidth > 0)
         {
             try
             {
-                var bounds = ControlPanel.TransformToVisual(ScaledContent)
-                    .TransformBounds(new Windows.Foundation.Rect(0, 0, ControlPanel.ActualWidth, ControlPanel.ActualHeight));
+                var bounds = anchor.TransformToVisual(ScaledContent)
+                    .TransformBounds(new Windows.Foundation.Rect(0, 0, anchor.ActualWidth, anchor.ActualHeight));
                 if (bounds.Width > 0)
                 {
                     width = bounds.Width;
@@ -715,7 +729,14 @@ public sealed partial class MainWindow : Window
 
                 // 浮窗底边停在启动按钮行上方 6px 处：RowSpacing 为 8px，因此能彻底盖住上方的仓库触发卡片不露底边，
                 // 同时与底部「启动 / 选择目录」和参数按钮保持 6px 净空。
-                if (LaunchActionHost.IsLoaded && LaunchActionHost.ActualHeight > 0 && ScaledContent.ActualHeight > 0)
+                if (moved && bounds.Height > 0 && ScaledContent.ActualHeight > 0)
+                {
+                    if (bounds.Bottom < ScaledContent.ActualHeight * .5)
+                        top = Math.Max(4, bounds.Top);
+                    else
+                        bottomGap = Math.Max(4, ScaledContent.ActualHeight - bounds.Bottom);
+                }
+                else if (LaunchActionHost.IsLoaded && LaunchActionHost.ActualHeight > 0 && ScaledContent.ActualHeight > 0)
                 {
                     var launchBounds = LaunchActionHost.TransformToVisual(ScaledContent)
                         .TransformBounds(new Windows.Foundation.Rect(0, 0, LaunchActionHost.ActualWidth, LaunchActionHost.ActualHeight));
@@ -727,7 +748,7 @@ public sealed partial class MainWindow : Window
             {
             }
         }
-        RepositoryPickerPanel.SetDockAnchor(width, rightMargin, bottomGap);
+        RepositoryPickerPanel.SetDockAnchor(width, rightMargin, bottomGap, top);
     }
 
     private async void Root_Loaded(object sender, RoutedEventArgs args)
@@ -1141,7 +1162,7 @@ public sealed partial class MainWindow : Window
                     return;
                 if (FocusManager.GetFocusedElement(xamlRoot) is Control { IsLoaded: true, IsEnabled: true })
                     return;
-                if (_lastKeyboardFocus is { IsLoaded: true, Visibility: Visibility.Visible } restore && !IsHiddenHomeControl(restore))
+                if (_lastKeyboardFocus is { } restore && CanReceiveShellFocus(restore))
                     restore.Focus(FocusState.Keyboard);
             });
         };
@@ -1152,23 +1173,28 @@ public sealed partial class MainWindow : Window
         if (!ControlPanel.IsLoaded || !GreetingAvatarButton.IsLoaded)
             return;
 
-        foreach (Control source in _spatialControls)
+        BeginSpatialSearch();
+        try
         {
-            if (source.Visibility != Visibility.Visible || IsHiddenHomeControl(source))
+            foreach (Control source in _spatialControls)
             {
-                source.XYFocusLeft = source.XYFocusRight = source.XYFocusUp = source.XYFocusDown = null;
-                continue;
+                if (!CanReceiveShellFocus(source))
+                {
+                    source.XYFocusLeft = source.XYFocusRight = source.XYFocusUp = source.XYFocusDown = null;
+                    continue;
+                }
+                SetDirectionalTarget(source, FocusNavigationDirection.Left);
+                SetDirectionalTarget(source, FocusNavigationDirection.Right);
+                SetDirectionalTarget(source, FocusNavigationDirection.Up);
+                SetDirectionalTarget(source, FocusNavigationDirection.Down);
             }
-            SetDirectionalTarget(source, FocusNavigationDirection.Left);
-            SetDirectionalTarget(source, FocusNavigationDirection.Right);
-            SetDirectionalTarget(source, FocusNavigationDirection.Up);
-            SetDirectionalTarget(source, FocusNavigationDirection.Down);
-        }
 
-        // The rail sits outside the scaled shell, so give the gear an explicit way back
-        // to the account entry instead of leaving the arrow to a window-wide search.
-        SettingsRailButton.XYFocusRight = !IsSettingsRailReachable ? null
-            : OnLaunchPage ? CurrentShelfButton() ?? ShelfBrowse : GreetingAvatarButton;
+            // The rail sits outside the scaled shell. An inactive shelf may still have children.
+            SettingsRailButton.XYFocusRight = !IsSettingsRailReachable ? null
+                : ReachableShelfButton() ?? AvailableButton(ShelfBrowse) ?? AvailableButton(GreetingAvatarButton)
+                    ?? FirstDockButton;
+        }
+        finally { EndSpatialSearch(); }
     }
 
     /// <summary>
@@ -1179,8 +1205,20 @@ public sealed partial class MainWindow : Window
     private bool IsSettingsRailReachable =>
         SettingsRail.Visibility == Visibility.Visible && SettingsRail.IsHitTestVisible;
 
-    private bool IsAiAssistantReachable =>
-        AiAssistantButton.Visibility == Visibility.Visible && AiAssistantButton.IsEnabled && AiAssistantButton.IsLoaded;
+    private readonly Dictionary<Control, bool> _spatialVisibility = new();
+
+    private void BeginSpatialSearch()
+    {
+        _spatialCenters.Clear();
+        _spatialVisibility.Clear();
+        _spatialCentersValid = true;
+    }
+
+    private void EndSpatialSearch()
+    {
+        _spatialCentersValid = false;
+        _spatialVisibility.Clear();
+    }
 
     private void SetDirectionalTarget(Control source, FocusNavigationDirection direction)
     {
@@ -1194,82 +1232,112 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private bool IsHiddenHomeControl(Control control) =>
-        // An InfoBar can own its action button before it has a visual parent for TransformToVisual.
-        control == LauncherAnnouncementDetails
-            ? !control.IsLoaded || _barNotice is null || _visiblePage != ShellPage.Home || !LauncherAnnouncementBar.IsOpen
-            : ContinueSaveCard.Visibility != Visibility.Visible && (control == ContinueSaveButton || control == ContinueSaveMenuButton);
+    // IsLoaded and the child's own Visibility are insufficient. The shell keeps the
+    // other page arranged, and a theme can move a live button under a collapsed host.
+    private bool CanReceiveShellFocus(Control? control)
+    {
+        if (control is null) return false;
+        if (_spatialCentersValid && _spatialVisibility.TryGetValue(control, out bool cached)) return cached;
+        bool available = IsPresented();
+        if (_spatialCentersValid) _spatialVisibility[control] = available;
+        return available;
 
-    private Button FirstDockButton => ContinueSaveCard.Visibility == Visibility.Visible
-        ? ContinueSaveButton : RepositoryPicker.FocusTargetButton;
+        bool IsPresented()
+        {
+            if (!control.IsLoaded || !control.IsEnabled || !control.IsTabStop ||
+                control.ActualWidth <= 0 || control.ActualHeight <= 0 || control.XamlRoot != Root.XamlRoot) return false;
+            if (control == LauncherAnnouncementDetails &&
+                (_barNotice is null || _visiblePage != ShellPage.Home || !LauncherAnnouncementBar.IsOpen)) return false;
+            for (DependencyObject? current = control; current is not null; current = VisualTreeHelper.GetParent(current))
+            {
+                if (current is UIElement element &&
+                    (element.Visibility != Visibility.Visible || !element.IsHitTestVisible || element.Opacity <= 0)) return false;
+                if (current == Root) return true;
+            }
+            return false;
+        }
+    }
+
+    private Button? AvailableButton(Button? button) => CanReceiveShellFocus(button) ? button : null;
+
+    private Button? _lastHomeCommand;
+    private Button? HomeMenuTarget => AvailableButton(_lastHomeCommand) ??
+        HomeMenu.Children.OfType<Button>().FirstOrDefault(CanReceiveShellFocus);
+
+    private Button? HomeActionTarget => AvailableButton(LaunchButton) ?? AvailableButton(ForceStopButton)
+        ?? AvailableButton(ParamsButton);
+
+    private Button? FirstDockButton => AvailableButton(ContinueSaveButton) ?? AvailableButton(ContinueSaveMenuButton)
+        ?? AvailableButton(RepositoryPicker.FocusTargetButton) ?? HomeActionTarget;
 
     private Control? FindSpatialNeighbor(Control source, FocusNavigationDirection direction)
     {
-        bool profileVisible = HomeProfile.Visibility == Visibility.Visible;
-        Control? avatar = profileVisible && GreetingAvatarButton.IsEnabled ? GreetingAvatarButton : null;
+        var picker = RepositoryPicker.FocusTargetButton;
+        var avatar = AvailableButton(GreetingAvatarButton);
+        var top = BottomNavigationActive ? null : ActiveShellLink;
+        var bottom = BottomNavigationActive ? ActiveShellLink : null;
         if (source is Button command && command.Parent == HomeMenu)
         {
-            if (direction == FocusNavigationDirection.Down) return FirstBuildButton() ?? FirstDockButton;
-            if (direction == FocusNavigationDirection.Up) return NavLaunch;
-            if (direction == FocusNavigationDirection.Left && command == HomeGraphics) return CurrentShelfButton();
+            // A home skin can expose this same strip without the repository shelf or builds.
+            return direction switch
+            {
+                FocusNavigationDirection.Left => AdjacentButton(HomeMenu, command, -1) ?? ReachableShelfButton(),
+                FocusNavigationDirection.Right => AdjacentButton(HomeMenu, command, 1),
+                FocusNavigationDirection.Down => ReachableBuildButton() ?? FirstDockButton ?? bottom,
+                FocusNavigationDirection.Up => AvailableButton(LauncherAnnouncementDetails) ?? top,
+                _ => null
+            };
         }
-        if (InstallWarningButton is { Visibility: Visibility.Visible, IsEnabled: true } && !RepositoryPicker.IsOpen)
+        if (source == LauncherAnnouncementDetails)
         {
-            if (source == RepositoryPicker.FocusTargetButton && direction == FocusNavigationDirection.Right)
+            if (direction == FocusNavigationDirection.Down) return HomeMenuTarget ?? FirstDockButton ?? bottom;
+            if (direction == FocusNavigationDirection.Up) return top;
+        }
+        if (CanReceiveShellFocus(InstallWarningButton) && !RepositoryPicker.IsOpen)
+        {
+            if (source == picker && direction == FocusNavigationDirection.Right)
                 return InstallWarningButton;
             if (source == ParamsButton && direction == FocusNavigationDirection.Up)
                 return InstallWarningButton;
             if (source == InstallWarningButton && direction == FocusNavigationDirection.Left)
-                return RepositoryPicker.FocusTargetButton;
+                return AvailableButton(picker);
             if (source == InstallWarningButton && direction == FocusNavigationDirection.Down)
-                return ParamsButton;
+                return AvailableButton(ParamsButton) ?? HomeActionTarget ?? bottom;
         }
-        if (ContinueSaveCard.Visibility == Visibility.Visible)
-        {
-            if (source == RepositoryPicker.FocusTargetButton && direction == FocusNavigationDirection.Up)
-                return ContinueSaveButton;
-            if (source == ContinueSaveButton && direction == FocusNavigationDirection.Right)
-                return ContinueSaveMenuButton;
-            if (source == ContinueSaveMenuButton && direction == FocusNavigationDirection.Left)
-                return ContinueSaveButton;
-            if ((source == ContinueSaveButton || source == ContinueSaveMenuButton) && direction == FocusNavigationDirection.Down)
-                return RepositoryPicker.FocusTargetButton;
-        }
+        if (source == ContinueSaveButton && direction == FocusNavigationDirection.Right)
+            return AvailableButton(ContinueSaveMenuButton);
+        if (source == ContinueSaveMenuButton && direction == FocusNavigationDirection.Left)
+            return AvailableButton(ContinueSaveButton);
+        if ((source == ContinueSaveButton || source == ContinueSaveMenuButton) && direction == FocusNavigationDirection.Down)
+            return AvailableButton(picker) ?? HomeActionTarget ?? bottom;
+        if (source == picker && direction == FocusNavigationDirection.Up && FirstDockButton is { } save && save != picker)
+            return save;
         if ((source == FirstDockButton || source == ContinueSaveMenuButton) && direction == FocusNavigationDirection.Up)
-            return OnLaunchPage ? FirstBuildButton() ?? HomeGraphics : NavHome;
-        if (source == RepositoryPicker.FocusTargetButton && direction == FocusNavigationDirection.Left && OnLaunchPage)
-            return CurrentShelfButton();
-        if (source == GreetingAvatarButton && direction == FocusNavigationDirection.Left)
-            return ParamsButton;
-        if (source == ParamsButton && direction == FocusNavigationDirection.Right && profileVisible)
+            return ReachableBuildButton() ?? HomeMenuTarget ?? AvailableButton(LauncherAnnouncementDetails) ?? top;
+        if (source == picker && direction == FocusNavigationDirection.Left && ReachableShelfButton() is { } shelf)
+            return shelf;
+
+        bool action = source == LaunchButton || source == ForceStopButton || source == ParamsButton || source == AiAssistantButton;
+        if (bottom is not null && direction == FocusNavigationDirection.Down && (action || source == avatar))
+            return CenteredHome && avatar is not null && source != avatar ? avatar : bottom;
+        if (source == avatar && direction == FocusNavigationDirection.Up && CenteredHome)
+            return HomeActionTarget ?? FirstDockButton;
+        if (source == avatar && direction == FocusNavigationDirection.Left)
+            return AvailableButton(ParamsButton);
+        if (source == ParamsButton && direction == FocusNavigationDirection.Right && avatar is not null)
             return avatar;
-
-        if (ReferenceEquals(source, AiAssistantButton))
+        if (source == AiAssistantButton)
         {
-            if (direction == FocusNavigationDirection.Left)
-                return avatar;
-            if (direction == FocusNavigationDirection.Right)
-            {
-                return LaunchButton.Visibility == Visibility.Visible && LaunchButton.IsEnabled ? LaunchButton : null;
-            }
-            return null;
+            if (direction == FocusNavigationDirection.Left) return avatar;
+            if (direction == FocusNavigationDirection.Right) return HomeActionTarget;
         }
-
-        if (ReferenceEquals(source, LaunchButton) && direction == FocusNavigationDirection.Left)
-        {
-            if (IsAiAssistantReachable)
-                return AiAssistantButton;
-            return OnLaunchPage ? CurrentShelfButton() : IsSettingsRailReachable ? SettingsRailButton : null;
-        }
-
-        // The repository selector sits directly above the primary action. Make that
-        // keyboard route explicit so Up works consistently with the wide custom button.
-        if (ReferenceEquals(source, LaunchButton) && direction == FocusNavigationDirection.Up)
-            return RepositoryPicker.FocusTargetButton;
-
-        // Moving down from the wide repository selector should land on the primary action.
-        if (ReferenceEquals(source, RepositoryPicker.FocusTargetButton) && direction == FocusNavigationDirection.Down)
-            return LaunchButton;
+        if (source == LaunchButton && direction == FocusNavigationDirection.Left)
+            return AvailableButton(AiAssistantButton) ?? ReachableShelfButton() ??
+                (IsSettingsRailReachable ? AvailableButton(SettingsRailButton) : null);
+        if (action && direction == FocusNavigationDirection.Up && CanReceiveShellFocus(picker))
+            return picker;
+        if (source == picker && direction == FocusNavigationDirection.Down)
+            return HomeActionTarget ?? bottom;
 
         Point sourceCenter = GetCenter(source);
         Vector2 forward = direction switch
@@ -1284,8 +1352,7 @@ public sealed partial class MainWindow : Window
         double bestScore = double.MaxValue;
         foreach (Control candidate in _spatialControls)
         {
-            if ((!OnLaunchPage && candidate.Parent == HomeMenu) || IsHiddenHomeControl(candidate)) continue;
-            if (ReferenceEquals(candidate, source) || ReferenceEquals(candidate, GreetingAvatarButton) || !candidate.IsEnabled || !candidate.IsLoaded || candidate.Visibility != Visibility.Visible)
+            if (candidate == source || candidate == GreetingAvatarButton || !CanReceiveShellFocus(candidate))
                 continue;
 
             Point center = GetCenter(candidate);
@@ -1323,22 +1390,22 @@ public sealed partial class MainWindow : Window
         if (args.Handled || MainInteractionBlocked || args.KeyStatus.IsMenuKeyDown)
             return;
 
-        FocusNavigationDirection? direction = args.Key switch
+        FocusNavigationDirection? direction = ShellDirectionKey(args.Key) switch
         {
-            VirtualKey.Left or VirtualKey.GamepadDPadLeft => FocusNavigationDirection.Left,
-            VirtualKey.Right or VirtualKey.GamepadDPadRight => FocusNavigationDirection.Right,
-            VirtualKey.Up or VirtualKey.GamepadDPadUp => FocusNavigationDirection.Up,
-            VirtualKey.Down or VirtualKey.GamepadDPadDown => FocusNavigationDirection.Down,
+            VirtualKey.Left => FocusNavigationDirection.Left,
+            VirtualKey.Right => FocusNavigationDirection.Right,
+            VirtualKey.Up => FocusNavigationDirection.Up,
+            VirtualKey.Down => FocusNavigationDirection.Down,
             _ => null
         };
-        if (direction is null || FocusManager.GetFocusedElement(Root.XamlRoot) is not Control focused
-            || !_spatialControls.Contains(focused))
+        if (direction is null || Root.XamlRoot is not { } root || FocusManager.GetFocusedElement(root) is not Control focused
+            || !_spatialControls.Contains(focused) || !CanReceiveShellFocus(focused) || !ShellOwnsShortcut())
             return;
 
         // Consume arrows even at the edge so a closed ComboBox cannot change its selection.
         args.Handled = true;
-        if (!OnLaunchPage && ReferenceEquals(focused, FirstDockButton) && direction == FocusNavigationDirection.Up &&
-            TryFocusOverlayDock())
+        if (!OnLaunchPage && direction == FocusNavigationDirection.Up && focused == FirstDockButton &&
+            HomeMenuTarget is null && TryFocusOverlayDock())
         {
             PlayThemeSound("select");
             return;
@@ -1348,11 +1415,12 @@ public sealed partial class MainWindow : Window
         // 音效判定那条「焦点变了没变」的比对永远是 false。谁移动焦点谁出声，前后才不会一边没声、
         // 一边又叠两声。（481d339 把注册从 Stage 挪到 Root 之后，主界面这段「选择」音就是断在这儿。）
         // 每按一次按键最多重算一轮中心点：缓存一整轮，下一次按键再重新算。
-        _spatialCenters.Clear();
-        _spatialCentersValid = true;
-        Control? neighbor = FindSpatialNeighbor(focused, direction.Value);
-        _spatialCentersValid = false;
+        Control? neighbor;
+        BeginSpatialSearch();
+        try { neighbor = FindSpatialNeighbor(focused, direction.Value); }
+        finally { EndSpatialSearch(); }
         bool moved = neighbor is not null && neighbor.Focus(FocusState.Keyboard);
+        if (moved) RememberShellEntry(focused, neighbor!);
         ThemeKeySoundDiag($"主界面移动 key={args.Key} from={DescribeElement(focused)} " +
                           $"to={DescribeElement(neighbor)} moved={moved}");
         if (moved)
@@ -1372,6 +1440,8 @@ public sealed partial class MainWindow : Window
 
         if (element is Control focusedControl)
             _lastKeyboardFocus = focusedControl;
+        if (element is Button command && command.Parent == HomeMenu)
+            _lastHomeCommand = command;
 
         if (_reduceMotion)
             return;

@@ -99,6 +99,45 @@
                     </VisualStateManager.VisualStateGroups>
                 </ContentPresenter>
             </ControlTemplate>
+            <!-- Decorative edges are overlay-only. The native button retains its hit target, focus and content. -->
+            <ControlTemplate x:Key="SkinBevelButtonTemplate" TargetType="Button">
+                <Grid x:Name="Face">
+                    <VisualStateManager.VisualStateGroups>
+                        <VisualStateGroup x:Name="CommonStates">
+                            <VisualState x:Name="Normal"/>
+                            <VisualState x:Name="PointerOver">
+                                <VisualState.Setters><Setter Target="LightEdge.Opacity" Value="1"/></VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Pressed">
+                                <VisualState.Setters>
+                                    <Setter Target="LightEdge.BorderThickness" Value="0,0,2,2"/>
+                                    <Setter Target="ShadowEdge.BorderThickness" Value="2,3,0,0"/>
+                                    <Setter Target="ContentPresenter.Opacity" Value="0.9"/>
+                                </VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Disabled">
+                                <VisualState.Setters><Setter Target="Face.Opacity" Value="0.48"/></VisualState.Setters>
+                            </VisualState>
+                        </VisualStateGroup>
+                    </VisualStateManager.VisualStateGroups>
+                    <ContentPresenter x:Name="ContentPresenter"
+                                      Background="{TemplateBinding Background}"
+                                      Foreground="{TemplateBinding Foreground}"
+                                      BorderBrush="{TemplateBinding BorderBrush}"
+                                      BorderThickness="{TemplateBinding BorderThickness}"
+                                      CornerRadius="{TemplateBinding CornerRadius}"
+                                      Padding="{TemplateBinding Padding}"
+                                      HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                      VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                      Content="{TemplateBinding Content}"
+                                      ContentTemplate="{TemplateBinding ContentTemplate}"
+                                      ContentTransitions="{TemplateBinding ContentTransitions}"/>
+                    <Border x:Name="LightEdge" IsHitTestVisible="False" Margin="1" Opacity="0.72"
+                            CornerRadius="{TemplateBinding CornerRadius}" BorderBrush="#78FFFFFF" BorderThickness="2,2,0,0"/>
+                    <Border x:Name="ShadowEdge" IsHitTestVisible="False" Margin="1"
+                            CornerRadius="{TemplateBinding CornerRadius}" BorderBrush="#60000000" BorderThickness="0,0,2,3"/>
+                </Grid>
+            </ControlTemplate>
             <ControlTemplate x:Key="SolidSurfaceButtonTemplate" TargetType="Button">
                 <Grid Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}">
                     <VisualStateManager.VisualStateGroups>
@@ -349,7 +388,12 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel x:Name="TitleBrand" Orientation="Horizontal" Spacing="11">
                         <Viewbox x:Name="BrandFit" VerticalAlignment="Center" Stretch="Uniform" StretchDirection="DownOnly">
-                            <TextBlock x:Name="ShellBrand" Foreground="{StaticResource TextBrush}" FontSize="21" FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI" AutomationProperties.Name="Launcher VI"><Run Text="Launcher " /><Run Text="VI" Foreground="{StaticResource GreetingAccentBrush}" /></TextBlock>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Image x:Name="SkinBrandIcon" Visibility="Collapsed" Width="22" Height="22"
+                                       Margin="0,0,7,0" VerticalAlignment="Center" Stretch="Uniform"
+                                       IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+                                <TextBlock x:Name="ShellBrand" VerticalAlignment="Center" Foreground="{StaticResource TextBrush}" FontSize="21" FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI" AutomationProperties.Name="Launcher VI"><Run Text="Launcher " /><Run Text="VI" Foreground="{StaticResource GreetingAccentBrush}" /></TextBlock>
+                            </StackPanel>
                         </Viewbox>
                         <Border x:Name="VersionBadge" VerticalAlignment="Center" Height="{StaticResource TitleBadgeHeight}"
                                 Padding="7,0" CornerRadius="4" Background="{StaticResource CommandFillBrush}">
@@ -403,7 +447,13 @@
             </Grid>
         </Border>
 
-        <Grid x:Name="ContentViewport" Grid.Row="1">
+        <!-- Reserve a separate native row so a relocated tab strip cannot cover page commands. -->
+        <Grid Grid.Row="1">
+          <Grid.RowDefinitions>
+              <RowDefinition Height="*"/>
+              <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <Grid x:Name="ContentViewport">
           <Grid x:Name="PageMotionHost">
           <Viewbox x:Name="ScaledViewport" Stretch="None" StretchDirection="Both">
             <Grid x:Name="ScaledContent" Width="1280" Height="720" UseLayoutRounding="False"
@@ -482,12 +532,14 @@
                 <StackPanel x:Name="GreetingPanel" Grid.Row="0" Grid.ColumnSpan="2" VerticalAlignment="Bottom" HorizontalAlignment="Left">
                     <Grid x:Name="RepositoryIdentity" Margin="0,0,0,3" HorizontalAlignment="Left">
                         <Grid.RenderTransform><TranslateTransform x:Name="RepositoryOffset"/></Grid.RenderTransform>
-                        <TextBlock x:Name="RepositoryHeadline" Foreground="{StaticResource TextBrush}" HorizontalAlignment="Left"
-                                       FontSize="82" CharacterSpacing="-30" MaxLines="1" RenderTransformOrigin=".5,.5"
-                                       TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level1"
-                                       AutomationProperties.AutomationId="HomeRepositoryName">
-                                <TextBlock.RenderTransform><SkewTransform x:Name="WordmarkSkew"/></TextBlock.RenderTransform>
-                        </TextBlock>
+                        <Viewbox x:Name="HeadlineFit" HorizontalAlignment="Left" Stretch="Uniform" StretchDirection="DownOnly">
+                            <TextBlock x:Name="RepositoryHeadline" Foreground="{StaticResource TextBrush}" HorizontalAlignment="Left"
+                                           FontSize="82" CharacterSpacing="-30" MaxLines="1" RenderTransformOrigin=".5,.5"
+                                           AutomationProperties.HeadingLevel="Level1"
+                                           AutomationProperties.AutomationId="HomeRepositoryName">
+                                    <TextBlock.RenderTransform><SkewTransform x:Name="WordmarkSkew"/></TextBlock.RenderTransform>
+                            </TextBlock>
+                        </Viewbox>
                     </Grid>
                     <StackPanel x:Name="HomeMenu" Visibility="Collapsed" Orientation="Horizontal" Spacing="7" Margin="6,0,0,16"
                                 HorizontalAlignment="Left" XYFocusKeyboardNavigation="Enabled">
@@ -970,7 +1022,7 @@
           </Grid>
         </Grid>
         <!-- Optional fixed rail overlays the shell; BottomDock reserves its 80px gutter when enabled. -->
-        <Grid x:Name="SettingsRail" Grid.Row="1" Width="80" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+        <Grid x:Name="SettingsRail" Width="80" HorizontalAlignment="Left" VerticalAlignment="Stretch"
               Canvas.ZIndex="10" Visibility="Collapsed" Opacity="0" IsHitTestVisible="False">
             <Grid.RenderTransform><TranslateTransform x:Name="SettingsRailTranslation" X="-14" /></Grid.RenderTransform>
             <!-- Separate non-interactive surface layer behind the rail controls so pointer hover states
@@ -1005,6 +1057,15 @@
                     </StackPanel>
                 </Grid>
             </Border>
+          </Grid>
+          <Grid x:Name="BottomNavigationHost" Grid.Row="1" Visibility="Collapsed"
+                Background="{StaticResource SurfaceBrush}" Padding="18,0">
+              <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+          </Grid>
         </Grid>
         <!-- One accessible preview for the current selection and all version rows. -->
         <Border x:Name="FramePreview" Grid.RowSpan="2" Canvas.ZIndex="16"

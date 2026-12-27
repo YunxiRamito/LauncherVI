@@ -28,8 +28,10 @@ var html = Encoding.UTF8.GetString(doc.BuildPage(Encoding.UTF8.GetBytes("<body><
 Check(html.Split("</script>").Length == 2 && !html.Contains("<body>"), "author HTML only inside escaped bootstrap");
 Check(html.IndexOf("navigator.onLine", StringComparison.Ordinal) < html.IndexOf("document.write(", StringComparison.Ordinal), "check offline first");
 Check(SkinWebDocument.ContextMessage("settings.personalization", false) ==
-    """{"type":"launcher-skin-context","page":"settings.personalization","dark":false}""", "minimal page context");
-Check(html.Contains("launchercontextchange") && html.Contains("get page()"), "live context");
+    """{"type":"launcher-skin-context","page":"settings.personalization","dark":false,"fpsHint":12}""", "minimal page context");
+Check(SkinWebDocument.ContextMessage("home", true).EndsWith("\"fpsHint\":30}"), "home frame budget");
+Check(SkinWebDocument.ContextMessage("home", true, true).EndsWith("\"fpsHint\":0}"), "paused frame budget");
+Check(html.Contains("launchercontextchange") && html.Contains("get page()") && html.Contains("get fpsHint()"), "live context");
 foreach (var input in new byte[][] { [], [0xf5, 0x80], new byte[SkinWebDocument.HtmlLimit + 1] })
 {
     bool blocked = false;
@@ -42,6 +44,15 @@ var stills = new Dictionary<string, string> { ["default"] = "fallback.png", ["se
 Check(SkinWebDocument.StillImage(stills, "settings.theme") == "options.jpg", "parent fallback");
 Check(SkinWebDocument.StillImage(stills, "database") == "fallback.png", "static default");
 Check(SkinWebDocument.StillImage(new Dictionary<string, string> { ["home"] = "x.mp4" }, "home") is null, "native fallback");
+stills["default.light"] = "day.png";
+stills["default.dark"] = "night.jpg";
+Check(SkinWebDocument.StillImage(stills, "home", false) == "day.png" &&
+    SkinWebDocument.StillImage(stills, "database", true) == "night.jpg", "mode-specific artwork");
+Check(SkinWebDocument.StillImage(stills, "settings.theme", true) == "options.jpg", "explicit parent beats poster");
+stills["default"] = "motion.gif";
+Check(SkinWebDocument.StillImage(stills, "home", true) == "motion.gif", "native GIF plays above its poster");
+Check(SkinWebDocument.StillImage(stills, "home", true, playGif: false) == "night.jpg", "motion reduction shows poster");
+Check(SkinWebDocument.StillImage(stills, "database.detail", false) == "day.png", "video uses a still poster");
 foreach (var suffix in new[] { ".webp", ".gif", ".jpg", ".jpeg", ".png" })
     Check(SkinWebDocument.IsImage("a" + suffix), "image " + suffix);
 foreach (var suffix in new[] { ".mp4", ".webm" })

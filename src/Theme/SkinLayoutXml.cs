@@ -47,6 +47,7 @@ internal sealed record SkinLayoutNode(string Kind, string Id)
 
 internal sealed record SkinLayoutStyle(string Target, string State, string Mode)
 {
+    internal string? Template { get; init; }
     internal string? Background { get; init; }
     internal string? Foreground { get; init; }
     internal string? BorderColor { get; init; }
@@ -58,13 +59,15 @@ internal sealed record SkinLayoutStyle(string Target, string State, string Mode)
     internal double? Opacity { get; init; }
 }
 
+internal sealed record SkinNavigationBar(bool Bottom, string? Background);
+
 internal static class SkinLayoutXml
 {
     internal const int MaxBytes = 256 * 1024;
     private static readonly string[] Coordinates = ["anchor", "x", "y", "width", "height", "zIndex", "order",
         "row", "column", "rowSpan", "columnSpan", "margin", "minWidth", "maxWidth"];
     private static readonly string[] StyleKeys = ["background", "foreground", "borderColor", "borderThickness",
-        "fontSize", "cornerRadius", "opacity", "fontFamily", "fontAsset"];
+        "fontSize", "cornerRadius", "opacity", "fontFamily", "fontAsset", "template"];
     private static readonly HashSet<string> KnownSlots = new(StringComparer.Ordinal)
     {
         "navigation.home", "navigation.database", "navigation.workshop", "navigation.settings",
@@ -91,17 +94,31 @@ internal static class SkinLayoutXml
         }
     }
 
-    internal static SkinLayoutNode[] ParseLayout(string xml, string page)
+    internal static SkinLayoutNode[] ParseLayout(string xml, string page) => ParseLayout(xml, page, out _);
+
+    internal static SkinLayoutNode[] ParseLayout(string xml, string page, out SkinNavigationBar? bar)
     {
         var root = Root(xml, "Layout");
-        CheckAttributes(root, ["page"]);
         string area = page.Split('.')[0];
+        bar = null;
+        if (area == "navigation")
+        {
+            CheckAttributes(root, ["page", "dock", "background"]);
+            bool bottom = Choice(root, "dock", "top", "bottom") == "bottom";
+            string? background = Color(root, "background");
+            if (background is not null && (!bottom || background.Length != 7))
+                throw Invalid("Only a bottom navigation bar may supply a solid background");
+            bar = new(bottom, background);
+        }
+        else CheckAttributes(root, ["page"]);
         if (area is not ("home" or "database" or "settings" or "workshop" or "navigation") ||
             (Attribute(root, "page") is string declared && !page.Equals(declared, StringComparison.Ordinal)))
             throw Invalid("Mismatched page");
         var ids = new HashSet<string>(StringComparer.Ordinal);
+        // A native element can occur in multiple layouts, but never twice at the same viewport width.
+        var slotRanges = new Dictionary<string, List<(double From, double To)>>(StringComparer.Ordinal);
         int count = 0;
-        SkinLayoutNode Read(XElement item, int depth)
+        SkinLayoutNode Read(XElement item, int depth, double from = 0, double to = double.PositiveInfinity)
         {
             if (depth > 8 || ++count > 128) throw Invalid("Layout complexity limit exceeded");
             string kind = item.Name.LocalName;
@@ -129,20 +146,29 @@ internal static class SkinLayoutXml
             if (!container && item.HasElements) throw Invalid("Leaf elements cannot have children");
             if (container && !item.HasElements) throw Invalid("Empty layout group");
             string id = container && Attribute(item, "id") is null ? "" : Identifier(item, "id");
-            if (id.Length > 0 && !ids.Add(id)) throw Invalid("Duplicate element identifier");
+            double minWidth = Number(item, "minWidth", 0, 16384) ?? 0;
+            double maxWidth = Number(item, "maxWidth", 0, 16384) ?? double.PositiveInfinity;
+            if (minWidth > maxWidth) throw Invalid("The width interval is empty");
+            from = Math.Max(from, minWidth);
+            to = Math.Min(to, maxWidth);
             if (kind == "Slot")
             {
                 if (!KnownSlots.Contains(id) || !id.StartsWith(area + ".", StringComparison.Ordinal))
                     throw Invalid("Unknown or protected slot");
+                if (!slotRanges.TryGetValue(id, out var ranges)) slotRanges[id] = ranges = [];
+                if (ranges.Any(range => range.From <= to && from <= range.To))
+                    throw Invalid("Overlapping widths for a native slot");
+                ranges.Add((from, to));
             }
             else if (id.Contains('.')) throw Invalid("Custom element IDs may not use native slot prefixes");
+            else if (id.Length > 0 && !ids.Add(id)) throw Invalid("Duplicate element identifier");
             if (item.Parent?.Name.LocalName != "Grid" && (item.Attribute("row") != null || item.Attribute("column") != null ||
                 item.Attribute("rowSpan") != null || item.Attribute("columnSpan") != null))
                 throw Invalid("Only grid children have cell coordinates");
 
             var rows = Tracks(item, "rows");
             var columns = Tracks(item, "columns");
-            var children = item.Elements().Select(child => Read(child, depth + 1)).ToArray();
+            var children = item.Elements().Select(child => Read(child, depth + 1, from, to)).ToArray();
             foreach (var child in children)
             {
                 if (child.Row + child.RowSpan > Math.Max(1, rows.Length) || child.Column + child.ColumnSpan > Math.Max(1, columns.Length))
@@ -154,15 +180,15 @@ internal static class SkinLayoutXml
                 Text = kind is "Button" or "Text" ? Label(item) : null,
                 Command = kind == "Button" ? Choice(item, "command", "home", "database", "workshop", "settings")
                     ?? throw Invalid("Missing button command") : null,
-                Template = Choice(item, "template", "native", "solid", "outline", "quiet"),
+                Template = Choice(item, "template", "native", "solid", "outline", "quiet", "bevel"),
                 Anchor = Choice(item, "anchor", "topLeft", "topCenter", "topRight", "centerLeft", "center", "centerRight",
                     "bottomLeft", "bottomCenter", "bottomRight", "stretch"),
                 X = Number(item, "x", -4096, 4096) ?? 0,
                 Y = Number(item, "y", -4096, 4096) ?? 0,
                 Width = Number(item, "width", 1, 8192),
                 Height = Number(item, "height", 1, 8192),
-                MinWidth = Number(item, "minWidth", 0, 16384) ?? 0,
-                MaxWidth = Number(item, "maxWidth", 0, 16384) ?? double.PositiveInfinity,
+                MinWidth = minWidth,
+                MaxWidth = maxWidth,
                 Order = Integer(item, "order", 0, 127),
                 ZIndex = Integer(item, "zIndex", 0, 127) ?? 0,
                 Row = Integer(item, "row", 0, 15) ?? 0,
@@ -173,13 +199,18 @@ internal static class SkinLayoutXml
                 Gap = Number(item, "gap", 0, 256) ?? 0,
                 Rows = rows, Columns = columns, Children = children
             };
-            if (result.MinWidth > result.MaxWidth) throw Invalid("The width interval is empty");
             return result;
         }
         var nodes = root.Elements().Select(node => Read(node, 1)).ToArray();
         if (nodes.Length == 0) throw Invalid("Empty layout");
         return nodes;
     }
+
+    internal static IEnumerable<SkinLayoutStyle> MatchingStyles(IEnumerable<SkinLayoutStyle> rules,
+        string target, bool dark, string state = "normal") =>
+        rules.Where(rule => rule.Target == target && rule.State == state &&
+            (rule.Mode == "any" || rule.Mode == (dark ? "dark" : "light")))
+            .OrderBy(rule => rule.Mode == "any" ? 0 : 1);
 
     internal static SkinLayoutStyle[] ParseStyles(string xml)
     {
@@ -194,16 +225,41 @@ internal static class SkinLayoutXml
             CheckAttributes(item, ["target", "state", "mode", .. StyleKeys]);
             if (!StyleKeys.Any(key => item.Attribute(key) is not null)) throw Invalid("Empty style");
             var style = new SkinLayoutStyle(Identifier(item, "target"),
-                Choice(item, "state", "normal", "hover", "pressed", "disabled") ?? "normal",
+                Choice(item, "state", "normal", "selected", "focused", "hover", "pressed", "disabled") ?? "normal",
                 Choice(item, "mode", "any", "light", "dark") ?? "any")
             {
+                Template = Choice(item, "template", "native", "solid", "outline", "quiet", "bevel"),
                 Background = Color(item, "background"), Foreground = Color(item, "foreground"),
                 BorderColor = Color(item, "borderColor"), BorderThickness = Number(item, "borderThickness", 0, 12),
                 FontSize = Number(item, "fontSize", 12, 96), CornerRadius = Number(item, "cornerRadius", 0, 48),
                 Opacity = Number(item, "opacity", 0.35, 1), FontFamily = Attribute(item, "fontFamily"),
                 FontAsset = Attribute(item, "fontAsset")
             };
-            if (style.Target.Contains('.') && !KnownSlots.Contains(style.Target)) throw Invalid("Unknown style target");
+            // Title bar selectors can style an existing surface but cannot move native commands.
+            bool tool = style.Target is "titlebar.assistant" or "titlebar.console";
+            bool caption = style.Target == "titlebar.caption";
+            bool surface = style.Target == "titlebar.surface";
+            bool tab = style.Target.StartsWith("navigation.", StringComparison.Ordinal);
+            if (!tool && !caption && !surface && style.Target.Contains('.') && !KnownSlots.Contains(style.Target))
+                throw Invalid("Unknown style target");
+            if (style.State == "selected" && !tab) throw Invalid("Selected state requires a navigation tab");
+            if (style.Template is not null && (!(tab || tool) || style.State != "normal"))
+                throw Invalid("A title button template must be declared in its normal state");
+            if (tool && (style.FontSize.HasValue || style.FontAsset is not null || style.FontFamily is not null ||
+                style.Opacity.HasValue || style.BorderThickness is > 2))
+                throw Invalid("Title bar icons retain their size and opacity");
+            if (surface)
+            {
+                CheckAttributes(item, ["target", "state", "mode", "background", "borderColor", "borderThickness"]);
+                if (style.State != "normal" || style.BorderThickness is > 2)
+                    throw Invalid("Title surface accepts a single background and a thin bottom edge");
+            }
+            if (caption)
+            {
+                CheckAttributes(item, ["target", "state", "mode", "background", "foreground"]);
+                if (style.State == "focused" || style.Background is { Length: not 7 } || style.Foreground is { Length: not 7 })
+                    throw Invalid("Native caption buttons only support opaque state colors");
+            }
             if (!keys.Add((style.Target, style.State, style.Mode))) throw Invalid("Duplicate style");
             if (style.FontAsset is string file)
             {

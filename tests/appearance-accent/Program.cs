@@ -130,6 +130,11 @@ try
     Check(LauncherSkinPolicy.FindBackground(skin, "settings.updates") == "images/update.png" &&
         LauncherSkinPolicy.FindBackground(skin, "settings.general") == "images/page.png" &&
         LauncherSkinPolicy.FindBackground(skin, "workshop") == "images/base.png", "background fallback order");
+    skin.Backgrounds["default.light"] = "images/paper.jpg";
+    Check(LauncherSkinPolicy.FindBackground(skin, "workshop", false) == "images/paper.jpg" &&
+        LauncherSkinPolicy.FindBackground(skin, "workshop", true) == "images/base.png", "mode-specific default");
+    skin.Backgrounds["default"] = "scene.html";
+    Check(LauncherSkinPolicy.FindBackground(skin, "workshop", false) == "scene.html", "poster does not replace active HTML");
     Console.WriteLine("PASS theme locks, custom radius, native restoration and page backgrounds");
 }
 finally

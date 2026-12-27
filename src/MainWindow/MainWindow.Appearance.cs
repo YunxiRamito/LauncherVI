@@ -296,6 +296,7 @@ public sealed partial class MainWindow
         // only wants the fresh palette does not have to poll.
         RefreshDanmakuBrushes();
         _pluginHost?.RaiseThemeChanged();
+        _widgetsSurface?.SetSkinStyle(ActiveSkinPack?.Skin?.Appearance.WidgetStyle ?? "native");
         _widgetsSurface?.RefreshContent(forceRebuild: true);
         QueueSkinPresentation();
     }
@@ -434,14 +435,38 @@ public sealed partial class MainWindow
 
         var colors = _shellPalette == default ? _palette : _shellPalette;
         var caption = AppWindow.TitleBar;
-        if (caption.ButtonBackgroundColor != Colors.Transparent) caption.ButtonBackgroundColor = Colors.Transparent;
-        if (caption.ButtonForegroundColor != colors.Text) caption.ButtonForegroundColor = colors.Text;
-        if (caption.ButtonInactiveBackgroundColor != Colors.Transparent) caption.ButtonInactiveBackgroundColor = Colors.Transparent;
-        if (caption.ButtonInactiveForegroundColor != colors.Muted) caption.ButtonInactiveForegroundColor = colors.Muted;
-        if (caption.ButtonHoverBackgroundColor != colors.AccentSoft) caption.ButtonHoverBackgroundColor = colors.AccentSoft;
-        if (caption.ButtonHoverForegroundColor != colors.OnAccentSoft) caption.ButtonHoverForegroundColor = colors.OnAccentSoft;
-        if (caption.ButtonPressedBackgroundColor != colors.Accent) caption.ButtonPressedBackgroundColor = colors.Accent;
-        if (caption.ButtonPressedForegroundColor != colors.AccentText) caption.ButtonPressedForegroundColor = colors.AccentText;
+        // Use the OS caption API only. Hit testing, icons, Snap Layouts and Close feedback stay native.
+        (Color Background, Color Foreground) State(string state, Color fill, Color ink)
+        {
+            if (ActiveSkinPack?.Skin is not { } skin) return (fill, ink);
+            bool styled = false;
+            foreach (var rule in SkinLayoutXml.MatchingStyles(skin.ParsedStyles, "titlebar.caption", colors.IsDark, state))
+            {
+                if (LauncherPalette.TryParseColor(rule.Background, out var bg)) fill = bg;
+                if (LauncherPalette.TryParseColor(rule.Foreground, out var fg)) ink = fg;
+                styled = true;
+            }
+            if (styled)
+            {
+                var surface = fill.A == 255 ? fill : colors.Background;
+                if (LauncherPalette.Contrast(surface, ink) < 3)
+                    ink = LauncherPalette.Contrast(surface, Colors.Black) > LauncherPalette.Contrast(surface, Colors.White)
+                        ? Colors.Black : Colors.White;
+            }
+            return (fill, ink);
+        }
+        var normal = State("normal", Colors.Transparent, colors.Text);
+        var inactive = State("disabled", Colors.Transparent, colors.Muted);
+        var hover = State("hover", colors.AccentSoft, colors.OnAccentSoft);
+        var pressed = State("pressed", colors.Accent, colors.AccentText);
+        if (caption.ButtonBackgroundColor != normal.Background) caption.ButtonBackgroundColor = normal.Background;
+        if (caption.ButtonForegroundColor != normal.Foreground) caption.ButtonForegroundColor = normal.Foreground;
+        if (caption.ButtonInactiveBackgroundColor != inactive.Background) caption.ButtonInactiveBackgroundColor = inactive.Background;
+        if (caption.ButtonInactiveForegroundColor != inactive.Foreground) caption.ButtonInactiveForegroundColor = inactive.Foreground;
+        if (caption.ButtonHoverBackgroundColor != hover.Background) caption.ButtonHoverBackgroundColor = hover.Background;
+        if (caption.ButtonHoverForegroundColor != hover.Foreground) caption.ButtonHoverForegroundColor = hover.Foreground;
+        if (caption.ButtonPressedBackgroundColor != pressed.Background) caption.ButtonPressedBackgroundColor = pressed.Background;
+        if (caption.ButtonPressedForegroundColor != pressed.Foreground) caption.ButtonPressedForegroundColor = pressed.Foreground;
     }
 
     private static readonly FontFamily FluentIconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");

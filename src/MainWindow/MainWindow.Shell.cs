@@ -125,89 +125,135 @@ public sealed partial class MainWindow
         };
     }
 
+    private static VirtualKey ShellDirectionKey(VirtualKey key) => key switch
+    {
+        VirtualKey.GamepadDPadLeft or VirtualKey.GamepadLeftThumbstickLeft => VirtualKey.Left,
+        VirtualKey.GamepadDPadRight or VirtualKey.GamepadLeftThumbstickRight => VirtualKey.Right,
+        VirtualKey.GamepadDPadUp or VirtualKey.GamepadLeftThumbstickUp => VirtualKey.Up,
+        VirtualKey.GamepadDPadDown or VirtualKey.GamepadLeftThumbstickDown => VirtualKey.Down,
+        _ => key
+    };
+
     private void ShellNavigationKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (args.Handled || args.KeyStatus.IsMenuKeyDown || _closed || _startupHomePending ||
             _launchLoadingScreenOpen || _themePlaybackHidesCaption || _customRepositoryDialogOpen ||
             Root.XamlRoot is not { } root || FocusManager.GetFocusedElement(root) is not Button source) return;
-        var key = args.Key switch
+        var key = ShellDirectionKey(args.Key);
+        if (key is not (VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down) ||
+            _spatialControls.Contains(source) || (source.Parent != ShellLinks && (!OnLaunchPage || MainInteractionBlocked)) ||
+            !CanReceiveShellFocus(source) || !ShellOwnsShortcut()) return;
+        if (ShellNeighbor(source, key) is not { } next)
         {
-            VirtualKey.GamepadDPadLeft => VirtualKey.Left,
-            VirtualKey.GamepadDPadRight => VirtualKey.Right,
-            VirtualKey.GamepadDPadUp => VirtualKey.Up,
-            VirtualKey.GamepadDPadDown => VirtualKey.Down,
-            _ => args.Key
-        };
-        if (key is not (VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down)) return;
-        if (ShellNeighbor(source, key) is not { } next) return;
+            // Do not let the default XY search wrap from the outer edge into the opposite page.
+            if ((source.Parent == ShellLinks && key is VirtualKey.Up or VirtualKey.Down) ||
+                (BottomNavigationActive && key == VirtualKey.Up && _scoutTabs.Any(tab => tab.Tab == source)))
+                args.Handled = true;
+            return;
+        }
         if (next.Focus(FocusState.Keyboard))
         {
+            RememberShellEntry(source, next);
             args.Handled = true;
             PlayThemeSound("select");
         }
     }
 
+    // Never keep recycled database or shelf controls alive. A new page navigation cancels
+    // the return target, while moving sideways between unactivated links preserves it.
+    private (int Navigation, WeakReference<Control> Target)? _shellEntry;
+
+    private void RememberShellEntry(Control from, Control to)
+    {
+        if (to.Parent == ShellLinks && from.Parent != ShellLinks)
+            _shellEntry = (_navigationGeneration, new WeakReference<Control>(from));
+        else if (from.Parent == ShellLinks && to.Parent != ShellLinks)
+            _shellEntry = null;
+    }
+
+    private Button? ActiveShellLink => AvailableButton(_links.ElementAtOrDefault((int)_visiblePage))
+        ?? ShellLinks.Children.OfType<Button>().FirstOrDefault(CanReceiveShellFocus);
+
+    private Button? AdjacentButton(Panel panel, Button current, int step)
+    {
+        int position = panel.Children.IndexOf(current);
+        if (position < 0) return null;
+        for (int i = position + step; i >= 0 && i < panel.Children.Count; i += step)
+            if (panel.Children[i] is Button item && CanReceiveShellFocus(item)) return item;
+        return null;
+    }
+
+    private Button? ReachableShelfButton() =>
+        !OnLaunchPage || Stage.Visibility != Visibility.Visible || LaunchShelf.Visibility != Visibility.Visible ? null
+        : AvailableButton(CurrentShelfButton()) ?? ShelfItems.Children.OfType<Button>().FirstOrDefault(CanReceiveShellFocus);
+
+    private Button? ReachableBuildButton() =>
+        !OnLaunchPage || Stage.Visibility != Visibility.Visible || LaunchBuilds.Visibility != Visibility.Visible ? null
+        : AvailableButton(FirstBuildButton()) ?? BuildChoices.Children.OfType<Button>().FirstOrDefault(CanReceiveShellFocus);
+
     private Control? ShellNeighbor(Button source, VirtualKey key)
     {
         // Physical navigation follows the visible strip. _links keeps the stable page IDs for Ctrl+1..4.
-        int index = ShellLinks.Children.IndexOf(source);
-        if (index >= 0)
+        if (source.Parent == ShellLinks)
         {
-            if (key == VirtualKey.Left && index > 0) return ShellLinks.Children[index - 1] as Control;
-            if (key == VirtualKey.Right && index + 1 < ShellLinks.Children.Count) return ShellLinks.Children[index + 1] as Control;
-            if (key != VirtualKey.Down) return null;
+            if (key == VirtualKey.Left) return AdjacentButton(ShellLinks, source, -1);
+            if (key == VirtualKey.Right) return AdjacentButton(ShellLinks, source, 1);
+            if (key != (BottomNavigationActive ? VirtualKey.Up : VirtualKey.Down)) return null;
             if (_skinEditorOverlay is { } editor) return editor.Picker.IsEnabled ? editor.Picker : editor.Cancel;
             if (PreferencesPane.IsOpenAndActive) return PreferencesPane.SectionFocusTarget;
             if (MainOverlayOpen) return null;
-            if (DatabaseHost.Visibility == Visibility.Visible && _scoutTabs.Count > 0)
-                return _scoutTabs[(int)_scoutSection].Tab;
-            if (OnLaunchPage) return CurrentShelfButton() ?? ShelfBrowse;
-            return LaunchButton.IsEnabled ? LaunchButton : RepositoryPicker.FocusTargetButton;
+            if (_shellEntry is { } entry && entry.Navigation == _navigationGeneration &&
+                entry.Target.TryGetTarget(out var previous) && CanReceiveShellFocus(previous)) return previous;
+            if (DatabaseHost.Visibility == Visibility.Visible)
+                return AvailableButton(_scoutTabs.ElementAtOrDefault((int)_scoutSection).Tab)
+                    ?? _scoutTabs.Select(item => item.Tab).FirstOrDefault(CanReceiveShellFocus) ?? AvailableButton(DatabaseRefresh);
+            if (OnLaunchPage) return ReachableShelfButton() ?? AvailableButton(ShelfBrowse);
+            return BottomNavigationActive ? HomeActionTarget ?? FirstDockButton ?? HomeMenuTarget
+                : HomeMenuTarget ?? HomeActionTarget ?? FirstDockButton;
         }
         if (!OnLaunchPage || MainInteractionBlocked) return null;
         if (DatabaseHost.Visibility == Visibility.Visible)
         {
-            int section = _scoutTabs.FindIndex(entry => entry.Tab == source);
+            var tabs = _scoutTabs.Select(entry => entry.Tab).Where(CanReceiveShellFocus).ToArray();
+            int section = Array.IndexOf(tabs, source);
             if (section >= 0)
                 return key switch
                 {
-                    VirtualKey.Up => section == 0 ? NavLaunch : _scoutTabs[section - 1].Tab,
-                    VirtualKey.Down => section + 1 == _scoutTabs.Count ? DatabaseRefresh : _scoutTabs[section + 1].Tab,
-                    VirtualKey.Right when DatabaseSearch.Visibility == Visibility.Visible => DatabaseSearch,
+                    VirtualKey.Up when section > 0 => tabs[section - 1],
+                    VirtualKey.Up when !BottomNavigationActive => ActiveShellLink,
+                    VirtualKey.Down when section + 1 < tabs.Length => tabs[section + 1],
+                    VirtualKey.Down => AvailableButton(DatabaseRefresh) ?? (BottomNavigationActive ? ActiveShellLink : null),
+                    VirtualKey.Right when CanReceiveShellFocus(DatabaseSearch) => DatabaseSearch,
                     _ => null
                 };
-            if (source == DatabaseRefresh && key == VirtualKey.Up && _scoutTabs.Count > 0) return _scoutTabs[^1].Tab;
+            if (source == DatabaseRefresh && key == VirtualKey.Up) return tabs.LastOrDefault();
+            if (source == DatabaseRefresh && key == VirtualKey.Down && BottomNavigationActive) return ActiveShellLink;
+            return null;
         }
         if (source == ShelfBrowse)
             return key switch
             {
-                VirtualKey.Up => NavLaunch,
-                VirtualKey.Right => HomeGraphics,
-                VirtualKey.Down => CurrentShelfButton(),
+                VirtualKey.Up when !BottomNavigationActive => ActiveShellLink,
+                VirtualKey.Right => HomeMenuTarget ?? ReachableBuildButton() ?? FirstDockButton,
+                VirtualKey.Down => ReachableShelfButton() ?? (BottomNavigationActive ? ActiveShellLink : null),
                 _ => null
             };
 
-        // The lists are rebuilt as the selected version changes. Resolve each
-        // neighbor from the current children, without retaining recycled items.
         if (source.Parent == ShelfItems)
-        {
-            int i = ShelfItems.Children.IndexOf(source);
             return key switch
             {
-                VirtualKey.Up => i > 0 ? ShelfItems.Children[i - 1] as Control : ShelfBrowse,
-                VirtualKey.Down when i >= 0 && i + 1 < ShelfItems.Children.Count => ShelfItems.Children[i + 1] as Control,
-                VirtualKey.Right => FirstBuildButton() ?? FirstDockButton,
+                VirtualKey.Up => AdjacentButton(ShelfItems, source, -1) ?? AvailableButton(ShelfBrowse),
+                VirtualKey.Down => AdjacentButton(ShelfItems, source, 1) ?? (BottomNavigationActive ? ActiveShellLink : null),
+                VirtualKey.Right => ReachableBuildButton() ?? FirstDockButton,
                 _ => null
             };
-        }
         if (source.Parent != BuildChoices) return null;
-        int slot = BuildChoices.Children.IndexOf(source);
         return key switch
         {
-            VirtualKey.Left => slot > 0 ? BuildChoices.Children[slot - 1] as Control : CurrentShelfButton(),
-            VirtualKey.Right when slot >= 0 && slot + 1 < BuildChoices.Children.Count => BuildChoices.Children[slot + 1] as Control,
+            VirtualKey.Left => AdjacentButton(BuildChoices, source, -1) ?? ReachableShelfButton(),
+            VirtualKey.Right => AdjacentButton(BuildChoices, source, 1),
             VirtualKey.Down => FirstDockButton,
-            VirtualKey.Up => HomeGraphics,
+            VirtualKey.Up => HomeMenuTarget ?? (BottomNavigationActive ? null : ActiveShellLink),
             _ => null
         };
     }
@@ -285,6 +331,13 @@ public sealed partial class MainWindow
         double font = 12 + 4 * t;
         double padding = 7 + 9 * t;
         double nav = MeasureLinks(font, padding);
+        if (BottomNavigationActive)
+        {
+            if (nav > width - 36) MeasureLinks(12, 2);
+            TitleBar.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+            UpdateTitleHitRegions();
+            return;
+        }
         // Keep long labels clear of the brand and window tools.
         double budget = Math.Floor(available - fixedLeft - TitleBrand.DesiredSize.Width) - 16;
         if (nav > budget && VersionBadge.Visibility == Visibility.Visible)
@@ -338,6 +391,8 @@ public sealed partial class MainWindow
             link.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
             AutomationProperties.SetItemStatus(link, selected ? _text.Get("shellActive") : string.Empty);
         }
+        // A same-page refresh rewrites the native foreground without remounting the layout.
+        if (!move && _skinStyleScope is not null) RefreshSkinVisuals();
         PositionPageMark(move);
     }
 

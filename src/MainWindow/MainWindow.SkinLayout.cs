@@ -18,6 +18,8 @@ public sealed partial class MainWindow
         bool Motion, bool PaneOpen)? _mountedLayout;
     private SkinLayoutScope? _skinNavigationScope;
     private UIElement[]? _skinNavigationSequence;
+    private SkinNavigationBar? _skinNavigationBar;
+    private bool BottomNavigationActive => _skinNavigationBar?.Bottom == true;
 
     private void ApplySkinLayout(LauncherThemePack? pack, string page)
     {
@@ -42,36 +44,72 @@ public sealed partial class MainWindow
                 "workshop" or "settings" => PreferencesPane.SkinPageRoot,
                 _ => throw new ArgumentException("Unknown skin page.", nameof(page))
             };
-            var slots = CollectSkinSlots(area);
             var skin = pack.Skin;
+            if (skin is not null)
+            {
+                if (area == "settings") PreferencesPane.ApplySkinOverview(skin.Appearance.SettingsLayout, scope);
+                if (area == "home") ApplySkinHomeLayout(skin.Appearance.HomeLayout, scope);
+            }
+            var slots = CollectSkinSlots(area);
             SkinLayoutNode[] nodes = skin is null ? [] : SkinLayoutXml.ResolveLayout(skin.ParsedLayouts, page) ?? [];
             SkinLayoutNode[] nav = skin is null ? [] : SkinLayoutXml.ResolveLayout(skin.ParsedLayouts, "navigation." + page) ?? [];
             double width = body.ActualWidth > 0 ? body.ActualWidth : ScaledContent.Width;
-            ApplyNavigationOrder(slots, nav.Where(node => node.Matches(width)));
+            var bar = skin is null ? null : SkinLayoutXml.ResolveLayout(skin.NavigationBars, "navigation." + page);
+            ApplyNavigationOrder(slots, nav.Where(node => node.Matches(width)), bar);
             var active = nodes.Where(node => node.Matches(width)).ToArray();
             var templates = new List<(Button Button, string? Template)>();
             if (active.Length > 0) MountSkinComponents(area, body, active, width, slots, templates, scope);
             bool dark = Root.RequestedTheme == ElementTheme.Dark;
-            var keepNative = templates.Where(t => t.Template == "native").Select(t => t.Button).ToHashSet();
+            var explicitTemplates = templates.Where(t => t.Template is not null).Select(t => t.Button).ToHashSet();
             // Repository selection repaints the native controls. Reapply just the visual layer
             // without moving the components or resetting a layout edit in progress.
             void ApplyVisuals()
             {
                 _skinStyleScope?.Dispose();
                 var styles = _skinStyleScope = new SkinLayoutScope();
+                if (skin is not null && area == "settings") PreferencesPane.ApplySkinDetails(skin.Appearance.SettingsLayout, styles);
                 foreach (var (button, template) in templates) ApplySkinTemplate(button, template, styles);
                 if (skin is not null)
                 {
-                    foreach (var rule in skin.ParsedStyles.Where(rule => rule.State != "normal" &&
-                        (rule.Mode == "any" || rule.Mode == (dark ? "dark" : "light"))))
+                    foreach (var group in skin.ParsedStyles.Where(rule =>
+                        rule.Mode == "any" || rule.Mode == (dark ? "dark" : "light"))
+                        .OrderBy(rule => rule.Mode == "any" ? 0 : 1).GroupBy(rule => rule.Target, StringComparer.Ordinal))
                     {
-                        if (rule.Target.StartsWith("navigation.", StringComparison.Ordinal) ||
-                            !slots.TryGetValue(rule.Target, out var slot) || slot.Face is not Button face ||
-                            keepNative.Contains(face)) continue;
-                        ApplySkinButtonSurface(face, styles);
+                        if (group.Key == "titlebar.surface")
+                        {
+                            foreach (var rule in group) ApplyTitleBarSurface(rule, styles);
+                            continue;
+                        }
+                        if (!slots.TryGetValue(group.Key, out var slot) || slot.Face is not Button face ||
+                            explicitTemplates.Contains(face)) continue;
+                        string? template = group.LastOrDefault(rule => rule.Template is not null)?.Template;
+                        // An opaque selected bevel is its own active marker. Keep the keyboard
+                        // focus outline independent of selection and avoid a second underline.
+                        if (template == "bevel" && group.Key == "navigation." + area &&
+                            group.Any(rule => rule.State == "selected" && rule.Background is { Length: 7 }))
+                            styles.Set(NavMark, UIElement.VisibilityProperty, Visibility.Collapsed);
+                        if (template is not null) ApplySkinTemplate(face, template, styles);
+                        else if (group.Key.StartsWith("navigation.", StringComparison.Ordinal) ||
+                            group.Key.StartsWith("titlebar.", StringComparison.Ordinal) || group.Any(rule => rule.State != "normal"))
+                            ApplySkinButtonSurface(face, styles);
                     }
+                    if (area == "home") ApplySkinHomeControls(skin.Appearance.HomeLayout, styles);
                 }
-                SkinLayoutStyles.Apply(pack, dark, slots, styles);
+                if (skin is not null && area == "home")
+                {
+                    _skinTitleSize = skin.ParsedStyles.Where(rule => rule.Target == "home.title" &&
+                        rule.State == "normal" && rule.FontSize.HasValue &&
+                        (rule.Mode == "any" || rule.Mode == (dark ? "dark" : "light")))
+                        .OrderBy(rule => rule.Mode == "any" ? 0 : 1).LastOrDefault()?.FontSize;
+                    styles.OnReset(() =>
+                    {
+                        _skinTitleSize = null;
+                        if (!_closed) MeasureRepositoryName();
+                    });
+                }
+                SkinLayoutStyles.Apply(pack, dark, slots, styles, area);
+                if (skin is not null && area == "home") MeasureRepositoryName();
+                ResizeShellBar(Root.ActualWidth);
             }
             _refreshSkinVisuals = ApplyVisuals;
             ApplyVisuals();
@@ -119,6 +157,8 @@ public sealed partial class MainWindow
         _skinNavigationScope?.Dispose();
         _skinNavigationScope = null;
         _skinNavigationSequence = null;
+        _skinNavigationBar = null;
+        if (!_closed) ResizeShellBar(Root.ActualWidth);
         RefreshSkinFocus(null);
     }
 
@@ -129,7 +169,12 @@ public sealed partial class MainWindow
         {
             if (_closed || !ReferenceEquals(owner, _skinLayoutScope) || !Root.IsLoaded) return;
             _spatialCentersValid = false;
-            if (_visiblePage == ShellPage.Home) UpdateFocusTargets();
+            if (_visiblePage == ShellPage.Home)
+            {
+                UpdateFocusTargets();
+                SyncRepositoryPickerAnchor();
+                QueueSyncOverlayGeometry();
+            }
             if (_links.Length != 0)
             {
                 PositionPageMark(false);
@@ -165,6 +210,8 @@ public sealed partial class MainWindow
     {
         var slots = new Dictionary<string, SkinLayoutSlot>(StringComparer.Ordinal)
         {
+            ["titlebar.assistant"] = new(AiTitleButton, AiTitleButton, false),
+            ["titlebar.console"] = new(ConsoleButton, ConsoleButton, false),
             ["navigation.home"] = new(NavHome, NavHome, false),
             ["navigation.database"] = new(NavLaunch, NavLaunch, false),
             ["navigation.workshop"] = new(NavWorkshop, NavWorkshop, false),
@@ -172,13 +219,17 @@ public sealed partial class MainWindow
         };
         if (area == "home")
         {
-            slots.Add("home.launch", new(LaunchActionHost, LaunchButton, true, LaunchLabel));
-            slots.Add("home.repository", new(RepositoryStatusRow, RepositoryPicker.FocusTargetButton));
+            slots.Add("home.launch", new(LaunchActionHost, LaunchButton, true, LaunchLabel, SetLaunchInk));
+            slots.Add("home.repository", new(RepositoryStatusRow, RepositoryPicker.FocusTargetButton,
+                ApplyInk: RepositoryPicker.SetSkinInk));
             slots.Add("home.title", new(RepositoryIdentity, RepositoryHeadline));
-            slots.Add("home.profile", new(HomeProfile, GreetingAvatarButton));
+            slots.Add("home.profile", new(HomeProfile, GreetingAvatarButton, ApplyInk: SetProfileInk));
             slots.Add("home.continue", new(ContinueSaveCard, ContinueSaveButton, true, ContinueSaveTitle));
             slots.Add("home.menu", new(HomeMenu, HomeMenu));
-            slots.Add("home.widgets", new(DashboardCardsHost, DashboardCardsHost));
+            if (PluginSurfaceHost.Content is LauncherWidgetsSurface widgets)
+                slots.Add("home.widgets", new(widgets.SkinWidgetFrame, widgets.SkinWidgetFace));
+            else if (PluginSurfaceHost.Content is null)
+                slots.Add("home.widgets", new(DashboardCardsHost, DashboardCardsHost));
         }
         else if (area == "database")
         {
@@ -193,19 +244,69 @@ public sealed partial class MainWindow
         return slots;
     }
 
-    private void ApplyNavigationOrder(Dictionary<string, SkinLayoutSlot> slots, IEnumerable<SkinLayoutNode> requested)
+    private void ApplyTitleBarSurface(SkinLayoutStyle rule, SkinLayoutScope scope)
+    {
+        if (rule.Background is { } fill)
+            scope.Set(TitleBarContainer, Border.BackgroundProperty, SkinLayoutStyles.BrushFor(fill));
+        if (rule.BorderColor is { } line)
+            scope.Set(TitleBarContainer, Border.BorderBrushProperty, SkinLayoutStyles.BrushFor(line));
+        if (rule.BorderThickness is double width)
+            scope.Set(TitleBarContainer, Border.BorderThicknessProperty, new Thickness(0, 0, 0, width));
+    }
+
+    private Brush? _profileInk;
+
+    private void SetProfileInk(SkinLayoutScope scope, Brush ink)
+    {
+        var previous = _profileInk;
+        _profileInk = ink;
+        scope.OnReset(() => _profileInk = previous);
+        scope.Set(GreetingSignedOutText, TextBlock.ForegroundProperty, ink);
+        scope.Set(NicknameText, TextBlock.ForegroundProperty, ink);
+        scope.Set(GreetingPresenceText, TextBlock.ForegroundProperty, ink);
+    }
+
+    private void SetLaunchInk(SkinLayoutScope scope, Brush ink)
+    {
+        scope.Set(LaunchGlyph, IconElement.ForegroundProperty, ink);
+        scope.Set(LaunchHint, TextBlock.ForegroundProperty, ink);
+        scope.Set(LaunchProgressBar, Control.ForegroundProperty, ink);
+    }
+
+    private void ApplyNavigationOrder(Dictionary<string, SkinLayoutSlot> slots, IEnumerable<SkinLayoutNode> requested,
+        SkinNavigationBar? bar)
     {
         var order = requested.Where(node => node.Order.HasValue).ToDictionary(node => slots[node.Id].Element, node => node.Order);
         UIElement[] sequence = SkinLayoutBounds.Order<UIElement>([NavHome, NavLaunch, NavWorkshop, NavSettings],
             item => order.GetValueOrDefault((FrameworkElement)item));
-        if (_skinNavigationSequence?.SequenceEqual(sequence) == true) return;
+        if (_skinNavigationBar == bar && _skinNavigationSequence?.SequenceEqual(sequence) == true) return;
         _skinNavigationScope?.Dispose();
-        _skinNavigationScope = null;
+        _skinNavigationBar = bar;
         _skinNavigationSequence = sequence;
-        if (order.Count == 0 || ShellLinks.Children.SequenceEqual(sequence)) return;
-        // Only reorder actual link buttons. Never alter the semantic array used by Ctrl+1..4.
-        _skinNavigationScope = new SkinLayoutScope();
-        _skinNavigationScope.Reorder(ShellLinks, item => Array.IndexOf(sequence, item));
+        var scope = _skinNavigationScope = new SkinLayoutScope();
+        // Move the real links and their selected mark together. System commands stay in TitleBar.
+        if (bar is { Bottom: true })
+        {
+            int position = TitleBar.Children.IndexOf(ShellNav);
+            if (position < 0) throw new InvalidOperationException("Missing native navigation strip");
+            TitleBar.Children.RemoveAt(position);
+            scope.OnReset(() =>
+            {
+                _skinNavigationBar = null;
+                BottomNavigationHost.Children.Remove(ShellNav);
+                BottomNavigationHost.Visibility = Visibility.Collapsed;
+                TitleBar.Children.Insert(position, ShellNav);
+                if (!_closed) ResizeShellBar(Root.ActualWidth);
+            });
+            if (bar.Background is { } fill)
+                scope.Set(BottomNavigationHost, Panel.BackgroundProperty, SkinLayoutStyles.BrushFor(fill));
+            BottomNavigationHost.Children.Add(ShellNav);
+            BottomNavigationHost.Visibility = Visibility.Visible;
+            ResizeShellBar(Root.ActualWidth);
+            if (ShellMotion) SkinMotionEffects.FadeInArtwork(BottomNavigationHost);
+        }
+        // Ctrl+1..4 keep their stable semantics even when the visible order changes.
+        if (order.Count > 0) scope.Reorder(ShellLinks, item => Array.IndexOf(sequence, item));
     }
 
     private void MountSkinComponents(string area, Grid body, SkinLayoutNode[] nodes, double width,
@@ -259,9 +360,14 @@ public sealed partial class MainWindow
                     SetHomeMenuVisible(_homeMenuLabels.Count != 0);
                 }
                 if (topLevel && !node.IsPositioned) return null;
-                if (scope.Move(slot.Element, parent, node) is not { } host) return null;
-                slots[node.Id] = slot with { Element = host };
-                item = !topLevel && node.Id == "home.launch" ? surface.ReserveLaunch(host) : host;
+                if (node.Id == "home.widgets" && PluginSurfaceHost.Content is LauncherWidgetsSurface widgets)
+                    item = widgets.AttachWidgetAnchor(node, PluginSurfaceHost, scope);
+                else
+                {
+                    if (scope.Move(slot.Element, parent, node) is not { } host) return null;
+                    slots[node.Id] = slot with { Element = host };
+                    item = !topLevel && node.Id == "home.launch" ? surface.ReserveLaunch(host) : host;
+                }
             }
             else if (node.Kind == "Button")
             {
@@ -320,9 +426,9 @@ public sealed partial class MainWindow
         }
     }
 
-    private void ApplySkinButtonSurface(Button button, SkinLayoutScope scope)
+    private void ApplySkinButtonSurface(Button button, SkinLayoutScope scope, bool bevel = false)
     {
-        var template = (ControlTemplate)Root.Resources["SkinSurfaceButtonTemplate"];
+        var template = (ControlTemplate)Root.Resources[bevel ? "SkinBevelButtonTemplate" : "SkinSurfaceButtonTemplate"];
         if (button.Template == template) return;
         scope.Set(button, Control.TemplateProperty, template);
         if (button.Template != template) return;
@@ -331,7 +437,10 @@ public sealed partial class MainWindow
         {
             if (button.Template != template || !ShellMotion) return;
             button.ApplyTemplate();
-            if (VisualTreeHelper.GetChildrenCount(button) > 0 && VisualTreeHelper.GetChild(button, 0) is ContentPresenter presenter)
+            if (VisualTreeHelper.GetChildrenCount(button) == 0) return;
+            var root = VisualTreeHelper.GetChild(button, 0);
+            if (bevel && root is Grid grid && grid.Children.Count > 0) root = grid.Children[0];
+            if (root is ContentPresenter presenter)
                 presenter.BackgroundTransition = new BrushTransition { Duration = TimeSpan.FromMilliseconds(105) };
         }
         if (button.IsLoaded) SetTransition();
@@ -346,10 +455,14 @@ public sealed partial class MainWindow
     private void ApplySkinTemplate(Button button, string? template, SkinLayoutScope scope)
     {
         if (template is null or "native") return;
-        ApplySkinButtonSurface(button, scope);
-        bool solid = template == "solid";
+        ApplySkinButtonSurface(button, scope, template == "bevel");
+        bool solid = template is "solid" or "bevel";
         scope.Set(button, Control.BackgroundProperty, solid ? (Brush)Root.Resources["AccentBrush"] : new SolidColorBrush(Microsoft.UI.Colors.Transparent));
-        scope.Set(button, Control.ForegroundProperty, (Brush)Root.Resources[solid ? "AccentLabelBrush" : "TextBrush"]);
+        var ink = (Brush)Root.Resources[solid ? "AccentLabelBrush" : "TextBrush"];
+        scope.Set(button, Control.ForegroundProperty, ink);
+        if (button == LaunchButton) SetLaunchInk(scope, ink);
+        else if (button == GreetingAvatarButton) SetProfileInk(scope, ink);
+        else if (button == RepositoryPicker.FocusTargetButton) RepositoryPicker.SetSkinInk(scope, ink);
         scope.Set(button, Control.BorderBrushProperty, (Brush)Root.Resources[solid ? "LineBrush" : "AccentBrush"]);
         scope.Set(button, Control.BorderThicknessProperty, new Thickness(template == "quiet" ? 0 : 1));
     }

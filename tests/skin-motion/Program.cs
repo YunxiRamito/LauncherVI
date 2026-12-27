@@ -48,6 +48,7 @@ Check(SkinMotionPolicy.SoundAliases("selected").Alias == "click", "new click");
 Check(SkinMotionPolicy.SoundAliases("select").Extracted == "vi-01-select", "selection");
 Check(SkinMotionPolicy.SoundAliases("toggleOn").Alias == "toggle", "legacy on");
 Check(SkinMotionPolicy.SoundAliases("toggleOff").Alias == "toggle", "legacy off");
+Check(SkinMotionPolicy.SoundAliases("toggle") == ("toggleOn", "toggleOff", "vi-05-toggle"), "legacy generic switch can use split assets");
 Check(SkinMotionPolicy.SoundAliases("sliderDrag").Alias == "progress", "legacy drag");
 Check(SkinMotionPolicy.SoundAliases("sliderRelease").Alias == "progress", "legacy release");
 Check(SkinMotionPolicy.SoundAliases("success") == default, "no fake success");

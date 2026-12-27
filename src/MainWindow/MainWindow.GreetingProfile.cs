@@ -216,7 +216,7 @@ public sealed partial class MainWindow
             : string.Format(CultureInfo.CurrentCulture, _text.Get("greetingOnlineDescription"), formatted);
         GreetingPresenceText.Text = formatted ?? (loading ? "…" : _text.Get("greetingPresenceOffline"));
         UpdatePresenceDot(LauncherOnlineStatus.Current.Mode);
-        GreetingPresenceText.Foreground = (Brush)Root.Resources[online.HasValue ? "GreetingOnlineBrush" : "MutedBrush"];
+        GreetingPresenceText.Foreground = _profileInk ?? (Brush)Root.Resources[online.HasValue ? "GreetingOnlineBrush" : "MutedBrush"];
         AutomationProperties.SetName(GreetingPresenceText, description);
         ToolTipService.SetToolTip(GreetingPresenceRow, description);
     }

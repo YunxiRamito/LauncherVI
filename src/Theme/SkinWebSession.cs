@@ -132,10 +132,10 @@ internal sealed class SkinWebSession : IDisposable
         if (animate) SkinMotionEffects.FadeInArtwork(_view);
     }
 
-    internal void UpdateContext(string page, bool dark)
+    internal void UpdateContext(string page, bool dark, bool paused)
     {
         if (_disposed || _failed || !_document.IsHtml) return;
-        _pendingContext = SkinWebDocument.ContextMessage(page, dark);
+        _pendingContext = SkinWebDocument.ContextMessage(page, dark, paused);
         SendContext();
     }
 

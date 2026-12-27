@@ -27,7 +27,13 @@ public sealed partial class SettingsPane
             foreach (var entry in _overviewEntries)
             {
                 string id = "settings." + ((string)entry.Button.Tag).ToLowerInvariant();
-                slots.Add(id, new(entry.Button, entry.Button, true, entry.Title));
+                slots.Add(id, new(entry.Button, entry.Button, true, entry.Title, (styles, ink) =>
+                {
+                    // Explicit per-category colors may invert the preset's surface. Keep
+                    // the glyph and description legible with the author's chosen ink.
+                    styles.Set(entry.Description, TextBlock.ForegroundProperty, ink);
+                    styles.Set(entry.Icon, IconElement.ForegroundProperty, ink);
+                }));
             }
             return;
         }
@@ -37,16 +43,16 @@ public sealed partial class SettingsPane
         var selected = _categories[_selectedIndex];
         if (selected == GeneralButton)
         {
-            slots.Add("settings.language", new(LanguageCard, LanguageCard));
-            slots.Add("settings.scale", new(ScaleCard, ScaleCard));
+            slots.Add("settings.language", DetailSlot(LanguageCard, LanguageLabel, LanguageDescription));
+            slots.Add("settings.scale", DetailSlot(ScaleCard, ScaleLabel, ScaleUnitLabel));
         }
         else if (selected == PersonalizationButton)
         {
-            slots.Add("settings.mode", new(ThemeCard, ThemeCard));
-            slots.Add("settings.windowStyle", new(WindowStyleCard, WindowStyleCard));
-            slots.Add("settings.motion", new(AnimationSummaryButton, AnimationSummaryButton));
-            slots.Add("settings.sounds", new(ThemeKeySoundCard, ThemeKeySoundCard));
-            slots.Add("settings.background", new(BackgroundSummaryButton, BackgroundSummaryButton));
+            slots.Add("settings.mode", DetailSlot(ThemeCard, ThemeLabel, ThemeLockHint));
+            slots.Add("settings.windowStyle", DetailSlot(WindowStyleCard, WindowStyleLabel, WindowStyleLockHint));
+            slots.Add("settings.motion", DetailSlot(AnimationSummaryButton, AnimationSummaryLabel, AnimationSummaryText));
+            slots.Add("settings.sounds", DetailSlot(ThemeKeySoundCard, ThemeKeySoundLabel, ThemeSoundDescription));
+            slots.Add("settings.background", DetailSlot(BackgroundSummaryButton, BackgroundSummaryLabel, BackgroundSummaryText));
         }
     }
 

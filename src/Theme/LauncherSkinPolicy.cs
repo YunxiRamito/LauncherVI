@@ -38,13 +38,17 @@ internal readonly record struct LauncherSkinPolicy(
         return shortSide <= 8 ? shortSide / 2 : double.PositiveInfinity;
     }
 
-    internal static string? FindBackground(LauncherSkin? skin, string pageKey)
+    internal static string? FindBackground(LauncherSkin? skin, string pageKey, bool dark = false)
     {
         if (skin is null) return null;
         var backgrounds = skin.Backgrounds;
         if (backgrounds.TryGetValue(pageKey, out string? file)) return file;
         int separator = pageKey.IndexOf('.');
         if (separator > 0 && backgrounds.TryGetValue(pageKey[..separator], out file)) return file;
-        return backgrounds.GetValueOrDefault("default");
+        var fallback = backgrounds.GetValueOrDefault("default");
+        // Animated defaults retain their own playback. Mode-specific stills are used underneath.
+        if (fallback is not null && System.IO.Path.GetExtension(fallback).ToLowerInvariant() is not (".jpg" or ".jpeg" or ".png"))
+            return fallback;
+        return backgrounds.GetValueOrDefault(dark ? "default.dark" : "default.light") ?? fallback;
     }
 }

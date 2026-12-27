@@ -51,6 +51,65 @@ var styles = SkinLayoutXml.ParseStyles("""
 Assert(styles[0].Mode == "any" && styles[0].State == "normal" && styles[0].CornerRadius == 12, "defaults");
 Assert(styles[1].Opacity == .8 && styles[1].State == "hover" && styles[1].Mode == "dark", "dark hover");
 Assert(styles[2].FontFamily == "Microsoft YaHei UI" && styles[3].FontAsset == "fonts/Body.otf", "font");
+var states = SkinLayoutXml.ParseStyles("""
+    <Styles>
+      <Style target="navigation.database" state="selected" mode="dark" foreground="#FEA654"/>
+      <Style target="home.launch" state="focused" borderColor="#FFCB00"/>
+    </Styles>
+    """);
+Assert(states[0].State == "selected" && states[1].State == "focused", "selected and keyboard focus states");
+var surfaceStyles = SkinLayoutXml.ParseStyles("""
+    <Styles>
+      <Style target="titlebar.surface" mode="dark" borderColor="#999999" borderThickness="1"/>
+      <Style target="titlebar.surface" background="#AA111111"/>
+      <Style target="titlebar.surface" mode="light" background="#EEEEEE"/>
+    </Styles>
+    """);
+var darkSurface = SkinLayoutXml.MatchingStyles(surfaceStyles, "titlebar.surface", true).ToArray();
+Assert(darkSurface.Length == 2 && darkSurface[0].Background == "#AA111111" && darkSurface[1].BorderThickness == 1, "surface cascade");
+var chrome = SkinLayoutXml.ParseStyles("""
+    <Styles>
+      <Style target="navigation.home" template="bevel" fontFamily="Consolas" borderThickness="1"/>
+      <Style target="titlebar.assistant" template="outline"/>
+      <Style target="titlebar.console" state="focused" borderColor="#FFCC00" borderThickness="2"/>
+      <Style target="titlebar.caption" mode="light" state="hover" foreground="#FFFFFF" background="#292929"/>
+    </Styles>
+    """);
+Assert(chrome[0].Template == "bevel" && chrome[1].Template == "outline", "title buttons accept templates");
+Assert(chrome[2].BorderThickness == 2 && chrome[3].Mode == "light", "native chrome style states");
+foreach (string item in new[] {
+    """target="titlebar.console" state="selected" background="#112233" """,
+    """target="titlebar.assistant" state="hover" template="solid" """,
+    """target="titlebar.assistant" opacity="0.35" """,
+    """target="titlebar.console" borderThickness="3" """,
+    """target="titlebar.assistant" fontFamily="Consolas" """,
+    """target="titlebar.caption" foreground="#FF112233" """,
+    """target="titlebar.caption" state="focused" foreground="#112233" """,
+    """target="titlebar.caption" cornerRadius="0" """,
+    """target="titlebar.caption" template="bevel" """,
+    """target="titlebar.close" foreground="#ABCDEF" """,
+    """target="titlebar.surface" state="hover" background="#000000" """,
+    """target="titlebar.surface" foreground="#000000" """,
+    """target="titlebar.surface" borderThickness="3" """,
+    """target="home.title" template="bevel" """,
+    """target="navigation.home" state="pressed" template="solid" """
+}) Reject(() => SkinLayoutXml.ParseStyles($"<Styles><Style {item}/></Styles>"), "invalid title style " + item);
+Reject(() => SkinLayoutXml.ParseLayout("""<Layout><Slot id="titlebar.console"/></Layout>""", "navigation"), "non-movable tool");
+var branches = SkinLayoutXml.ParseLayout("""
+    <Layout>
+      <Slot id="home.launch" maxWidth="719" template="solid" />
+      <Stack minWidth="720"><Slot id="home.launch" template="bevel" /></Stack>
+    </Layout>
+    """, "home");
+Assert(branches.Single(b => b.Matches(719)).Template == "solid", "narrow launch");
+Assert(branches.Single(b => b.Matches(720)).Children.Single().Template == "bevel", "wide launch");
+var tabVariants = SkinLayoutXml.ParseLayout("""
+    <Layout>
+      <Slot id="navigation.settings" order="1" maxWidth="719" />
+      <Slot id="navigation.settings" order="3" minWidth="720" />
+    </Layout>
+    """, "navigation");
+Assert(tabVariants.Single(b => b.Matches(1100)).Order == 3, "mutually exclusive navigation order");
 var layouts = new Dictionary<string, string> { ["database"] = "base.xml", ["database.gpu"] = "gpu.xml" };
 Assert(SkinLayoutXml.ResolveLayout(layouts, "database") == "base.xml", "parent");
 Assert(SkinLayoutXml.ResolveLayout(layouts, "database.gpu.4080") == "gpu.xml", "nested");
@@ -61,6 +120,17 @@ foreach (var key in new[] { "home", "workshop", "settings", "database", "setting
 var nav = SkinLayoutXml.ParseLayout("""<Layout page="navigation"><Slot id="navigation.home" order="1"/><Slot id="navigation.database" order="0"/></Layout>""", "navigation");
 Assert(nav[1].Order == 0 && nav[0].Order == 1, "nav order");
 var subNav = SkinLayoutXml.ParseLayout("""<Layout page="navigation.settings"><Slot id="navigation.settings" order="0"/></Layout>""", "navigation.settings");
+var docked = SkinLayoutXml.ParseLayout("""
+    <Layout page="navigation.home" dock="bottom" background="#080808">
+      <Slot id="navigation.settings" order="1"/>
+    </Layout>
+    """, "navigation.home", out var dock);
+Assert(docked.Length == 1 && dock is { Bottom: true, Background: "#080808" }, "native bottom dock");
+SkinLayoutXml.ParseLayout("""<Layout><Slot id="navigation.home"/></Layout>""", "navigation", out var nativeBar);
+Assert(nativeBar is { Bottom: false, Background: null }, "default stays in title bar");
+foreach (string attr in new[] { "dock=\"left\"", "background=\"#ffffff\"", "dock=\"bottom\" background=\"#33000000\"" })
+    Reject(() => SkinLayoutXml.ParseLayout($"<Layout {attr}><Slot id=\"navigation.home\"/></Layout>", "navigation"), "unsafe dock " + attr);
+Reject(() => SkinLayoutXml.ParseLayout("""<Layout dock="bottom"><Slot id="home.title"/></Layout>""", "home"), "dock outside navigation");
 var parsed = new Dictionary<string, SkinLayoutNode[]> { ["navigation"] = nav, ["navigation.settings"] = subNav };
 Assert(SkinLayoutXml.ResolveLayout(parsed, "navigation.settings.personalization") == subNav, "typed navigation subpage");
 Assert(SkinLayoutXml.ResolveLayout(parsed, "navigation.workshop") == nav, "typed navigation fallback");
@@ -82,6 +152,9 @@ foreach (string bad in new[]
     "<!DOCTYPE Layout [<!ENTITY a 'test'>]><Layout><Text id=\"a\" text=\"&a;\"/></Layout>",
     "<Layout><Text id=\"x\" text=\"a\"><![CDATA[xx]]></Text></Layout>",
     "<Layout><Slot id=\"home.launch\"/><Slot id=\"home.launch\"/></Layout>",
+    """<Layout><Slot id="home.launch" maxWidth="720"/><Slot id="home.launch" minWidth="720"/></Layout>""",
+    """<Layout><Stack minWidth="400"><Slot id="home.launch" maxWidth="940"/></Stack><Slot id="home.launch" minWidth="900"/></Layout>""",
+    """<Layout><Text id="name" text="a" maxWidth="600"/><Text id="name" text="b" minWidth="601"/></Layout>""",
     "<Layout><Slot id=\"home.launch\" Click=\"Execute\"/></Layout>",
     "<Layout><Slot id=\"home.announcement\"/></Layout>",
     "<Layout><Slot id=\"database.refresh\"/></Layout>",
@@ -106,7 +179,8 @@ foreach (string bad in new[]
     "<Styles><Style target=\"test\" foreground=\"red\"/></Styles>",
     "<Styles><Style target=\"test\" background=\"#ZZZZZZ\"/></Styles>",
     "<Styles><Style target=\"test\" background=\"#FFFFFF\" mode=\"disabled\"/></Styles>",
-    "<Styles><Style target=\"test\" foreground=\"#000000\" state=\"focused\"/></Styles>",
+    """<Styles><Style target="test" foreground="#000000" state="focus"/></Styles>""",
+    """<Styles><Style target="home.launch" foreground="#000000" state="selected"/></Styles>""",
     "<Styles><Style target=\"test\" opacity=\"0\"/></Styles>",
     "<Styles><Style target=\"test\" cornerRadius=\"49\"/></Styles>",
     "<Styles><Style target=\"test\" fontSize=\"NaN\"/></Styles>",
@@ -142,4 +216,5 @@ Assert(string.Concat(SkinLayoutBounds.Order("abcd", c => c is 'b' or 'd' ? 1 : n
 Assert(SkinLayoutBounds.FitLaunch(800, 600, 780, 597, 1, 1) == new SkinLayoutBounds(608, 556, 192, 44), "nested launch fits outside a tiny grid");
 Assert(SkinLayoutBounds.FitLaunch(160, 40, -1, -2, 400, 90) == new SkinLayoutBounds(0, 0, 160, 40), "nested launch fits a short page");
 Assert(SkinLayoutBounds.FitLaunch(700, 460, double.NaN, double.PositiveInfinity, 200, 60) == new SkinLayoutBounds(0, 0, 200, 60), "nested launch survives an unarranged cell");
+if (OperatingSystem.IsWindows() && args.Contains("--window-icon")) WindowIconChecks.Run(Assert);
 Console.WriteLine($"Skin layout checks passed: {passed}");

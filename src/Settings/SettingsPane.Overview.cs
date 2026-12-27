@@ -73,26 +73,32 @@ public sealed partial class SettingsPane
     private void LayoutOverviewFrame(bool showBack)
     {
         // On a short window opened from a deep link, keep Back beside search.
-        double inset = Math.Max((ActualHeight - 574) / 2, Math.Clamp((ActualHeight - 330) * .12, 8, 40));
+        bool skin = _overviewPreset != "native";
+        double inset = skin ? Math.Clamp((ActualHeight - 240) * .055, 8, 28)
+            : Math.Max((ActualHeight - 574) / 2, Math.Clamp((ActualHeight - 330) * .12, 8, 40));
         bool inlineBack = showBack && ActualHeight < 360;
         Grid.SetRow(CategoryNavigation, inlineBack ? 0 : 1);
         Grid.SetRowSpan(CategoryNavigation, inlineBack ? 2 : 1);
-        PaneHeader.Margin = new Thickness(16, showBack ? 8 : inset, 16, showBack ? 8 : 0);
-        CategoryNavigation.Margin = new Thickness(20, inlineBack ? 8 : 0, 20, showBack ? 8 : inset);
-        NavSearchHost.MaxWidth = Math.Clamp(ActualWidth * .42, 270, 368);
-        double side = inlineBack ? 42 : 0;
-        SkinLayoutScope.NativeMargin(NavSearchHost, new Thickness(side, 0, side, Math.Clamp((ActualHeight - 240) * .065, 8, 28)));
+        var frame = skin ? SettingsOverviewLayout.Frame(ActualWidth, inlineBack, _overviewPreset)
+            : (Left: 20d, Width: 0d, Right: 20d);
+        double headerLeft = skin ? Math.Max(8, frame.Left - (inlineBack ? 46 : 0)) : 16;
+        PaneHeader.Margin = new Thickness(headerLeft, showBack ? 8 : inset, 16, showBack ? 8 : 0);
+        CategoryNavigation.Margin = new Thickness(frame.Left, inlineBack ? 8 : 0, frame.Right, showBack ? 8 : inset);
+        NavSearchHost.MaxWidth = skin ? frame.Width : Math.Clamp(ActualWidth * .42, 270, 368);
+        double side = !skin && inlineBack ? 42 : 0;
+        double gap = skin ? Math.Clamp((ActualHeight - 240) * .04, 8, 18) : Math.Clamp((ActualHeight - 240) * .065, 8, 28);
+        SkinLayoutScope.NativeMargin(NavSearchHost, new Thickness(side, 0, side, gap));
         NavSearchBox.MinHeight = ActualHeight < 400 ? 32 : 36;
-        OverviewTiles.MaxWidth = Math.Clamp(ActualWidth * .88, 960, 1160);
+        OverviewTiles.MaxWidth = skin ? frame.Width : Math.Clamp(ActualWidth * .88, 960, 1160);
     }
 
-    private void LayoutOverviewTiles()
+    private void LayoutOverviewTiles(bool force = false)
     {
-        if (CategoryScroll.Visibility != Visibility.Visible) return;
+        if (!force && CategoryScroll.Visibility != Visibility.Visible) return;
         var items = _overviewEntries.Where(item => item.Button.Visibility == Visibility.Visible && item.Button.IsEnabled).ToArray();
         double width = Math.Min(OverviewTiles.MaxWidth, CategoryScroll.ActualWidth);
         var layout = SettingsOverviewLayout.Measure(width, CategoryScroll.ActualHeight, items.Length,
-            CategoryScroll.XamlRoot?.RasterizationScale ?? 1);
+            CategoryScroll.XamlRoot?.RasterizationScale ?? 1, _overviewPreset);
         _overviewLayout = layout;
         bool horizontal = layout.IconBesideText;
         bool animate = !_reduceMotion && !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
@@ -111,7 +117,9 @@ public sealed partial class SettingsPane
             OverviewTiles.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         while (OverviewTiles.RowDefinitions.Count > layout.Rows)
             OverviewTiles.RowDefinitions.RemoveAt(OverviewTiles.RowDefinitions.Count - 1);
-        OverviewTiles.ColumnSpacing = horizontal ? 8 : 12;
+        bool tiles = _overviewPreset == "tiles";
+        bool list = _overviewPreset == "list";
+        OverviewTiles.ColumnSpacing = horizontal && !tiles ? 8 : 12;
         OverviewTiles.RowSpacing = layout.RowGap;
         for (int i = 0; i < items.Length; i++)
         {
@@ -119,15 +127,16 @@ public sealed partial class SettingsPane
             Grid.SetColumn(item.Button, i % layout.Columns);
             Grid.SetRow(item.Button, i / layout.Columns);
             item.Button.MinHeight = layout.TileMinHeight;
-            item.Button.Padding = horizontal ? new Thickness(10, 5, 10, 5) : new Thickness(6, 8, 6, 8);
+            item.Button.Padding = tiles ? new Thickness(12, 4, 12, 4) : list ? new Thickness(0, 4, 12, 4)
+                : horizontal ? new Thickness(10, 5, 10, 5) : new Thickness(6, 8, 6, 8);
             Grid.SetColumnSpan(item.Icon, horizontal ? 1 : 2);
             Grid.SetColumnSpan(item.Labels, horizontal ? 1 : 2);
             Grid.SetColumn(item.Labels, horizontal ? 1 : 0);
             Grid.SetRow(item.Labels, horizontal ? 0 : 1);
-            item.Icon.FontSize = horizontal ? 24 : Math.Clamp(Math.Round(layout.TileMinHeight * .23), 28, 36);
-            item.Icon.Margin = horizontal ? new Thickness(0, 0, 14, 0) : new Thickness(0, 0, 0, 9);
+            item.Icon.FontSize = list ? 20 : tiles ? 22 : horizontal ? 24 : Math.Clamp(Math.Round(layout.TileMinHeight * .23), 28, 36);
+            item.Icon.Margin = horizontal ? new Thickness(list ? 16 : 0, 0, tiles || list ? 12 : 14, 0) : new Thickness(0, 0, 0, 9);
             item.Title.TextAlignment = item.Description.TextAlignment = horizontal ? TextAlignment.Left : TextAlignment.Center;
-            item.Title.FontSize = horizontal ? 14 : 15;
+            if (!tiles && !list) item.Title.FontSize = horizontal ? 14 : 15;
         }
     }
 

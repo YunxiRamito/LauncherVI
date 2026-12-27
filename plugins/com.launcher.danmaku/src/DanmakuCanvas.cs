@@ -602,9 +602,22 @@ internal sealed class DanmakuCanvas : IDisposable
 
     private void StylePreviewPill()
     {
-        _previewPill.Background = _theme.SurfaceBrush;
-        _previewPill.BorderBrush = _theme.LineBrush;
-        _previewPill.Foreground = _theme.MutedBrush;
+        var widget = _theme.Widget;
+        _previewPill.Background = widget is null ? _theme.SurfaceBrush : new SolidColorBrush(widget.Fill);
+        _previewPill.BorderBrush = widget?.Frame() ?? _theme.LineBrush;
+        _previewPill.BorderThickness = widget?.FrameWidth ?? new Thickness(1);
+        _previewPill.Padding = widget?.Bevel == true ? new Thickness(8, 2, 7, 1) : new Thickness(8, 2, 8, 2);
+        _previewPill.Foreground = widget is null ? _theme.MutedBrush : new SolidColorBrush(widget.Ink);
+        if (widget is not null)
+        {
+            _previewPill.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(widget.Hover);
+            _previewPill.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(widget.Pressed);
+        }
+        else if (_previewPill.Resources.ContainsKey("ButtonBackgroundPointerOver"))
+        {
+            _previewPill.Resources.Remove("ButtonBackgroundPointerOver");
+            _previewPill.Resources.Remove("ButtonBackgroundPressed");
+        }
         _previewPill.CornerRadius = _theme.SmallRadius();
         _previewPill.FocusVisualPrimaryBrush = _theme.FocusBrush;
         _previewPill.FocusVisualSecondaryBrush = _theme.FocusHaloBrush;

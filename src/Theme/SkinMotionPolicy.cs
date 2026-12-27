@@ -65,7 +65,7 @@ internal static class SkinMotionPolicy
         "sliderDrag" or "sliderRelease" => ("progress", "seek-drag", "vi-03-seek-drag"),
         "back" => (null, null, "vi-04-back"),
         "toggleOn" or "toggleOff" => ("toggle", null, "vi-05-toggle"),
-        "toggle" => (null, null, "vi-05-toggle"),
+        "toggle" => ("toggleOn", "toggleOff", "vi-05-toggle"),
         _ => default
     };
 

@@ -96,6 +96,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private double _anchorWidth = MinPreferredSheetWidth;
     private double _anchorRightMargin = 22;
     private double _anchorBottomGap;
+    private double? _anchorTop;
 
     /// <summary>切换层级时的横向位移，用来表达"前进 / 后退"。</summary>
     private const double LevelSlideDistance = 18;
@@ -2431,15 +2432,15 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         DeferFocus(List, FocusState.Keyboard);
     }
 
-    internal void SetDockAnchor(double width, double rightMargin, double bottomGap = 0)
+    internal void SetDockAnchor(double width, double rightMargin, double bottomGap = 0, double? top = null)
     {
         if (_useManualPicker) return;
         if (width > 0)
             _anchorWidth = width;
         if (rightMargin >= 0)
             _anchorRightMargin = rightMargin;
-        if (bottomGap > 0)
-            _anchorBottomGap = bottomGap;
+        _anchorBottomGap = bottomGap;
+        _anchorTop = top;
         FitSheetToWindow();
     }
 
@@ -2461,7 +2462,13 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         double bottomGap = _anchorBottomGap > 0
             ? Math.Min(_anchorBottomGap, Math.Max(12, height - 188))
             : Math.Clamp(height * 0.18, 12, 100);
-        double maxHeight = Math.Max(180, height - bottomGap - 4);
+        double top = 4;
+        if (_anchorTop.HasValue)
+        {
+            top = Math.Clamp(_anchorTop.Value, 4, Math.Max(4, height - 188));
+            bottomGap = 4;
+        }
+        double maxHeight = Math.Max(180, height - bottomGap - top);
         Sheet.MaxHeight = maxHeight;
         if (!double.IsNaN(Sheet.Height) && Sheet.Height > maxHeight)
             Sheet.Height = maxHeight;
@@ -2478,7 +2485,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (width > 0)
             targetWidth = Math.Min(targetWidth, Math.Max(0, width - right - 12));
         Sheet.Width = targetWidth;
-        Sheet.Margin = new Thickness(0, 4, right, bottomGap);
+        Sheet.VerticalAlignment = _anchorTop.HasValue ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+        Sheet.Margin = new Thickness(0, top, right, bottomGap);
 
         if (Visibility == Visibility.Visible && !_closing)
             ScheduleSheetHeightSync(animate: false);

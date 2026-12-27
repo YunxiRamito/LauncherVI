@@ -16,6 +16,7 @@ public sealed partial class MainWindow
     private SkinEditorPage? _skinEditorPage;
     private string? _skinEditorSelection;
     private bool _skinEditorMeasureQueued;
+    private bool _skinEditorAnchorQueued;
     private SkinEditorOverlay? _skinEditorOverlay;
     private bool SkinEditorOpen => _skinEditorOverlay is not null;
 
@@ -39,7 +40,8 @@ public sealed partial class MainWindow
         internal bool FocusOnReady;
     }
 
-    private sealed class SkinEditorSlot(string id, FrameworkElement element, bool editable = true)
+    private sealed class SkinEditorSlot(string id, FrameworkElement element, bool editable = true,
+        LauncherWidgetsSurface? widget = null)
     {
         internal readonly string Id = id;
         internal readonly FrameworkElement Element = element;
@@ -84,6 +86,11 @@ public sealed partial class MainWindow
                 if (item != Element && (item is ScrollViewer || item.Clip is not null))
                     area = area.Intersect(Bounds(item, page));
             }
+            if (widget is not null)
+            {
+                var safe = widget.SkinWidgetBounds(page);
+                area = area.Intersect(new SkinFrame(safe.X, safe.Y, safe.Width, safe.Height));
+            }
             Viewport = Area = area;
             // Saved offsets belong to the scrollable document. The viewport clips the
             // editor handles, but must not clamp controls as they scroll past an edge.
@@ -98,7 +105,8 @@ public sealed partial class MainWindow
                 };
             }
             Source = Current = Bounds(Element, page);
-            if (!editable || !Area.Usable || !Source.Usable || !Area.Covers(Source) ||
+            if (!editable || widget?.HasManualWidgetPosition == true ||
+                !Area.Usable || !Source.Usable || !Area.Covers(Source) ||
                 Element.Projection != null || Element.Transform3D != null) return false;
             // The home title has a dedicated entrance offset. Keep that same
             // transform alive so its storyboard and our placement remain independent.
@@ -162,7 +170,9 @@ public sealed partial class MainWindow
 
         var targets = slots.Where(x => SkinEditorScope.Identifier(x.Key))
             .OrderBy(x => x.Key == "home.launch" ? 0 : 1)
-            .Take(64).Select(x => new SkinEditorSlot(x.Key, x.Value)).ToList();
+            .Take(64).Select(x => new SkinEditorSlot(x.Key, x.Value,
+                widget: x.Key == "home.widgets" && _widgetsSurface?.SkinWidgetFrame == x.Value ? _widgetsSurface : null))
+            .ToList();
         // These fixed controls are outside the editable set. Reserve their
         // bounds when they appear, including on the way back from a launch.
         if (page == "home")
@@ -211,6 +221,7 @@ public sealed partial class MainWindow
             slot.Element.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, slot.VisibilityToken);
             slot.Restore();
         }
+        if (!_closed && page.Scope.Page == "home") QueueSkinEditorHomeGeometry();
         if (SkinEditorOpen)
         {
             if (_skinEditorOverlay is { } overlay)
@@ -222,6 +233,30 @@ public sealed partial class MainWindow
                 if (_skinEditorPage is null) CloseSkinEditor();
             });
         }
+    }
+
+    private void SkinWidgetPositionChanged()
+    {
+        if (_closed || _skinEditorPage is not { Scope.Page: "home" } page ||
+            PluginSurfaceHost.Content is not LauncherWidgetsSurface widget) return;
+        if (widget.HasManualWidgetPosition)
+            page.Slots.FirstOrDefault(slot => slot.Element == widget.SkinWidgetFrame)?.Restore();
+        if (SkinEditorOpen || _skinLayoutStore.Saved.HasScope(page.Scope))
+            QueueSkinEditorMeasure();
+    }
+
+    // Canvas positions and render transforms do not produce SizeChanged. Batch
+    // moving anchors on the dispatcher just like the native overlay geometry.
+    private void QueueSkinEditorHomeGeometry()
+    {
+        if (_closed) return;
+        QueueSyncOverlayGeometry();
+        if (_skinEditorAnchorQueued) return;
+        _skinEditorAnchorQueued = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            _skinEditorAnchorQueued = false;
+            if (!_closed) SyncRepositoryPickerAnchor();
+        });
     }
 
     private void SkinEditorSizeChanged(object sender, SizeChangedEventArgs args) => QueueSkinEditorMeasure();
@@ -305,12 +340,14 @@ public sealed partial class MainWindow
                 else if (slot.Current.Intersect(slot.Viewport) is { Usable: true } edge) page.Reserved.Add(edge);
             }
         }
-        if (!SkinEditorOpen && page.Scope.Page == "home" &&
-            (adjustedBefore || page.Visible.Any(slot => slot.IsAdjusted)))
+        if (page.Scope.Page == "home" && (adjustedBefore || page.Visible.Any(slot => slot.IsAdjusted)))
         {
-            _spatialCentersValid = false;
-            UpdateFocusTargets();
-            SyncRepositoryPickerAnchor();
+            if (!SkinEditorOpen)
+            {
+                _spatialCentersValid = false;
+                UpdateFocusTargets();
+            }
+            QueueSkinEditorHomeGeometry();
         }
         RenderSkinEditor();
         if (page.FocusOnReady && _skinEditorOverlay is { } overlay && overlay.Layer.IsLoaded && page.Motion is null)
@@ -323,9 +360,14 @@ public sealed partial class MainWindow
     private static bool SkinEditorVisualChanged(Exception error) =>
         error is InvalidOperationException or ArgumentException or COMException;
 
-    private static bool TryShowSkinPlacement(SkinEditorSlot slot, SkinEditorPlacement value)
+    private bool TryShowSkinPlacement(SkinEditorSlot slot, SkinEditorPlacement value)
     {
-        try { slot.Present(value); return true; }
+        try
+        {
+            slot.Present(value);
+            if (SkinEditorOpen && _skinEditorPage?.Scope.Page == "home") QueueSkinEditorHomeGeometry();
+            return true;
+        }
         catch (Exception error) when (SkinEditorVisualChanged(error)) { return false; }
     }
 

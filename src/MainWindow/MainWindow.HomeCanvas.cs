@@ -231,12 +231,13 @@ public sealed partial class MainWindow
             if (_widgetsSurface is null)
             {
                 _widgetsSurface = CreateBuiltInWidgetsSurface();
+                _widgetsSurface.SetSkinStyle(ActiveSkinPack?.Skin?.Appearance.WidgetStyle ?? "native");
                 _widgetsSurface.LayoutReset += SyncOverlayGeometry;
                 _widgetsSurface.CardBoundsChanged += QueueSyncOverlayGeometry;
+                _widgetsSurface.SkinWidgetPositionChanged += SkinWidgetPositionChanged;
             }
             _pluginSurfaceElement = _widgetsSurface;
-            if (!ReferenceEquals(PluginSurfaceHost.Content, _widgetsSurface))
-                PluginSurfaceHost.Content = _widgetsSurface;
+            MountHomeSurface(_widgetsSurface);
             PluginSurfaceHost.Visibility = Visibility.Visible;
             _widgetsSurface.SetLanguage(_text.Language);
             _widgetsSurface.RefreshContent();
@@ -279,7 +280,7 @@ public sealed partial class MainWindow
 
             _pluginSurfaceElement = _pluginHost.Guard(provider,
                 () => provider.SurfaceProvider!.CreateSurface(context));
-            PluginSurfaceHost.Content = _pluginSurfaceElement;
+            MountHomeSurface(_pluginSurfaceElement);
             PluginSurfaceHost.Visibility = _pluginSurfaceElement is null
                 ? Visibility.Collapsed
                 : Visibility.Visible;
@@ -295,10 +296,21 @@ public sealed partial class MainWindow
             // A surface that throws must not take the home screen with it.
             LauncherLog.Write("plugins", $"{provider.Manifest.Id} 界面构建失败：{error}");
             _pluginSurfaceElement = null;
-            PluginSurfaceHost.Content = null;
+            MountHomeSurface(null);
             PluginSurfaceHost.Visibility = Visibility.Collapsed;
             SyncDashboardCardsWithSurface();
         }
+    }
+
+    private void MountHomeSurface(FrameworkElement? surface)
+    {
+        if (ReferenceEquals(PluginSurfaceHost.Content, surface)) return;
+        PluginSurfaceHost.Content = surface;
+        // Skin startup can precede the built-in canvas. Also rebind when a
+        // plugin takes ownership of the stage, without moving that plugin.
+        if (_mountedLayout is not { Page: "home" }) return;
+        _mountedLayout = null;
+        QueueSkinPresentation();
     }
 
     /// <summary>Palette lookup that works both before and after the shell is loaded.</summary>

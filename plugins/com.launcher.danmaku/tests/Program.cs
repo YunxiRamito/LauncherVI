@@ -15,6 +15,49 @@ void Assert(bool condition, string message)
     passed++;
 }
 
+if (args is [] or ["--widget-style"])
+{
+    foreach (bool dark in new[] { false, true })
+    {
+        foreach (string? id in new[] { null, "", "native", "unknown", "bevel", "flat" })
+        {
+            Assert(DanmakuTheme.WidgetPaint.Resolve(id, dark, true) is null, "high contrast keeps native colors");
+            var widget = DanmakuTheme.WidgetPaint.Resolve(id, dark, false);
+            if (id is not ("bevel" or "flat"))
+            {
+                Assert(widget is null, "missing or unknown styles keep the native overlay");
+                continue;
+            }
+            Assert(widget is not null && widget.Bevel == (id == "bevel"), "only the requested style is enabled");
+            var paint = widget!;
+            Assert(paint.Fill.R == paint.Fill.G && paint.Fill.G == paint.Fill.B, "neutral message paper");
+            Assert(paint.FrameWidth.Left == 1 && paint.FrameWidth.Bottom == (paint.Bevel ? 2 : 1), "square frame");
+            foreach (var fill in new[] { paint.Fill, paint.Hover, paint.Pressed })
+                Assert(fill.A == 255 && DanmakuTheme.Contrast(paint.Ink, fill) >= 4.5, "opaque and legible controls");
+            foreach (var palette in DanmakuColors.All)
+            {
+                var card = paint.Card(palette, DanmakuColors.ViceCityPink.Accent);
+                Assert(card.Background.Equals(paint.Fill) && card.IsDark == dark, "skin always owns the full background");
+                Assert(palette.Name == "default" ? card.Stripe is null : card.Stripe.Equals(palette.Accent),
+                    $"keep the original member and role colors for {palette.Name}");
+                foreach (var fill in new[] { paint.Fill, paint.Hover })
+                    foreach (var ink in new[] { card.NameInk, card.GuestNameInk, card.BodyInk, card.LinkInk,
+                        card.TimeInk, card.LikeIdle, card.LikeActive, card.QuoteInk, card.ThinkingInk, card.AvatarInk })
+                        Assert(DanmakuTheme.Contrast(ink, fill) >= 4.5, $"contrast for {palette.Name} on {id}");
+                if (palette.Name == "moderation")
+                    Assert(card.BodyInk.R > card.BodyInk.G && card.BodyInk.R > card.BodyInk.B, "moderation remains red");
+                if (palette.Name == "ai-blue")
+                    Assert(card.NameInk.B > card.NameInk.R, "AI remains identifiable");
+            }
+        }
+    }
+    if (args.Length != 0)
+    {
+        Console.WriteLine($"PASS: {passed} widget style checks");
+        return;
+    }
+}
+
 if (args is [] or ["--history"])
 {
     var first = new DanmakuMessage("a", "one", "Alice", "sky", false)
