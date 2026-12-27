@@ -31,6 +31,16 @@ public sealed partial class SettingsPane
 
     private void ApplyBackgroundLabels()
     {
+        // This SelectorBar moves into a ContentDialog popup. Keep the native
+        // selection animation, but resolve its fill locally from the live palette.
+        var themes = BackgroundSources.Resources.ThemeDictionaries;
+        if (!themes.ContainsKey("Default"))
+        {
+            themes["Default"] = new ResourceDictionary { ["SelectorBarItemPillFill"] = Resources["AccentStrongBrush"] };
+            // LauncherPalette maps Accent to the system highlight in contrast themes.
+            themes["HighContrast"] = new ResourceDictionary { ["SelectorBarItemPillFill"] = Resources["AccentBrush"] };
+        }
+
         LauncherSource.Text = _text("backgroundSourceLauncher");
         EngineSource.Text = _text("backgroundSourceEngine");
         CustomSource.Text = _text("backgroundSourceCustom");
@@ -124,6 +134,7 @@ public sealed partial class SettingsPane
         {
             root.Changed -= SizeForm;
             host.Loaded -= AttachFrame;
+            if (background) _closeAccentEditor();
             _appearanceDialog = null;
             _afterAppearanceDialog = null;
             if (background)
@@ -239,7 +250,7 @@ public sealed partial class SettingsPane
             _ => "backgroundLauncherSummary"
         }), label);
         BackgroundSummary.Text = summary;
-        AutomationProperties.SetName(BackgroundEntry, $"{_text("wallpaperHeading")} · {summary}");
+        AutomationProperties.SetName(BackgroundEntry, $"{_text("wallpaperHeading")}\n{summary}");
         if (!BackgroundDialogOpen) return;
         string? key = _appearance.HasWallpaper && active == BackgroundSource.Custom && active == _backgroundSource ? $"{_appearance.WallpaperMode}|{_appearance.WallpaperSource}" : null;
         if (_previewKey != key)

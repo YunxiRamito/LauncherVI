@@ -1115,19 +1115,32 @@
                                                     ValueChanged="WallpaperDimSlider_ValueChanged" AutomationProperties.AutomationId="WallpaperDimSlider" />
                                         </StackPanel>
                                         <StackPanel x:Name="WallpaperAccentRow" Spacing="6" Visibility="Collapsed">
-                                            <TextBlock x:Name="WallpaperAccentLabel" Style="{StaticResource AppearanceLabelStyle}" />
-                                            <Grid ColumnSpacing="10">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="*" />
-                                                </Grid.ColumnDefinitions>
-                                                <Ellipse x:Name="WallpaperAccentSwatch" Width="16" Height="16" Stroke="{StaticResource LineBrush}" VerticalAlignment="Center" />
-                                                <local:LauncherComboBox x:Name="WallpaperAccentComboBox" Grid.Column="1"
-                                                        Style="{StaticResource AppearanceComboBoxStyle}" HorizontalAlignment="Stretch"
-                                                        DisplayMemberPath="Label" SelectedValuePath="Id"
-                                                        SelectionChanged="WallpaperAccentComboBox_SelectionChanged"
-                                                        AutomationProperties.AutomationId="WallpaperAccentComboBox" />
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                <Grid ColumnSpacing="8" VerticalAlignment="Center" HorizontalAlignment="Left">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                    <TextBlock x:Name="WallpaperAccentLabel" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                                    <Ellipse x:Name="WallpaperAccentSwatch" Grid.Column="1" Width="14" Height="14" Stroke="{StaticResource LineBrush}"
+                                                             VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                                    <TextBlock x:Name="WallpaperAccentValue" Grid.Column="2" FontSize="12" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center"/>
+                                                </Grid>
+                                                <Button x:Name="WallpaperAccentResetButton" Grid.Column="1" MinHeight="30" MaxWidth="156" Padding="8,4"
+                                                        Click="WallpaperAccentResetButton_Click" AutomationProperties.AutomationId="WallpaperAccentResetButton">
+                                                    <TextBlock x:Name="WallpaperAccentResetText" TextAlignment="Center" FontSize="12" TextWrapping="Wrap"/>
+                                                </Button>
                                             </Grid>
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                                <Button x:Name="WallpaperAccentButton" HorizontalAlignment="Stretch" MinHeight="32"
+                                                        AutomationProperties.AutomationId="WallpaperAccentButton">
+                                                    <TextBlock x:Name="WallpaperAccentAction" TextAlignment="Center" TextWrapping="Wrap"/>
+                                                </Button>
+                                                <Button x:Name="WallpaperAccentSampleButton" Grid.Column="1" HorizontalAlignment="Stretch" MinHeight="32"
+                                                        AutomationProperties.AutomationId="WallpaperAccentSampleButton">
+                                                    <TextBlock x:Name="WallpaperAccentSampleText" TextAlignment="Center" TextWrapping="Wrap"/>
+                                                </Button>
+                                            </Grid>
+                                            <Grid x:Name="WallpaperAccentEditor" Visibility="Collapsed" Margin="0,4,0,8"/>
                                         </StackPanel>
                                         <Grid x:Name="WallpaperFitRow" ColumnSpacing="12">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="140" /></Grid.ColumnDefinitions>

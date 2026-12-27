@@ -195,6 +195,7 @@ internal static partial class McpToolExecutor
                 ["enableSettingsRail"] = appearance.EnableSettingsRail,
                 ["pinnedSettingsPages"] = pinnedPages,
                 ["canCustomizeBackgroundAccent"] = appearance.CanCustomizeBackgroundAccent,
+                ["accentMode"] = appearance.EffectiveLauncherAccentId is null ? "wallpaper" : "custom",
                 ["launcherAccentId"] = appearance.EffectiveLauncherAccentId,
                 ["rememberWindowBounds"] = appearance.RememberWindowBounds
             },
@@ -312,7 +313,8 @@ internal static partial class McpToolExecutor
         {
             ["language"] = text.Language,
             ["theme"] = Label("appearance" + appearance.Theme),
-            ["launcherAccentId"] = accent is null ? Label("themeColorFollowWallpaper") : Label(LauncherPreferenceLabels.Color(accent)),
+            ["launcherAccentId"] = accent is null ? Label("themeColorFollowWallpaper") :
+                accent.StartsWith('#') ? accent : Label(LauncherPreferenceLabels.Color(accent)),
             ["material"] = Label("appearance" + appearance.Material),
             ["effectiveMaterial"] = Label("appearance" + appearance.EffectiveMaterial),
             ["motionEffects"] = Label("appearanceMotion" + appearance.MotionEffects),
@@ -856,20 +858,39 @@ internal static partial class McpToolExecutor
                 appearanceChanged = true;
                 updatedFields.Add("appearance.rememberWindowBounds");
             }
-            if (appObj.TryGetPropertyValue("launcherAccentId", out JsonNode? accentNode))
+            bool hasAccentId = appObj.TryGetPropertyValue("launcherAccentId", out JsonNode? accentNode);
+            if (hasAccentId || appObj.ContainsKey("accentMode"))
             {
-                if (!appearance.CanCustomizeBackgroundAccent)
-                    return McpToolResult.Fail("custom_background_required", "launcherAccentId can only be changed for a custom background.");
-                if (accentNode is not null && accentNode.GetValueKind() != JsonValueKind.String)
-                    return McpToolResult.Fail("invalid_accent", "launcherAccentId must be a preset ID or null.");
-                string? accentId = accentNode?.GetValue<string>().Trim();
-                if (string.IsNullOrEmpty(accentId))
-                    accentId = null;
-                else if (!LauncherPalette.IsValidAccentPreset(accentId))
-                    return McpToolResult.Fail("invalid_accent", $"Invalid launcherAccentId '{accentId}'. Allowed: {string.Join(", ", LauncherPalette.AccentPresetIds)}.");
-                appearance = appearance with { AccentMode = accentId is null ? "wallpaper" : "custom", LauncherAccentId = accentId };
+                string? accentId = appearance.EffectiveLauncherAccentId;
+                if (hasAccentId)
+                {
+                    if (accentNode is not null && accentNode.GetValueKind() != JsonValueKind.String)
+                        return McpToolResult.Fail("invalid_accent", "launcherAccentId must be a preset ID, an empty string or null.");
+                    accentId = accentNode?.GetValue<string>().Trim();
+                    if (string.IsNullOrEmpty(accentId))
+                        accentId = null;
+                    else if (!LauncherPalette.IsValidAccentPreset(accentId))
+                    {
+                        var presets = LauncherPalette.AccentPresetIds;
+                        return McpToolResult.Fail("invalid_accent", $"Invalid launcherAccentId. Allowed: {string.Join(", ", presets)}.");
+                    }
+                }
+                string mode = accentId is null ? "wallpaper" : "custom";
+                if (appObj.ContainsKey("accentMode"))
+                {
+                    if (!TryGetString(appObj, "accentMode", out var requestedMode) ||
+                        requestedMode is not ("wallpaper" or "custom") || (hasAccentId && requestedMode != mode))
+                        return McpToolResult.Fail("invalid_accent", "Use wallpaper or custom with a matching launcherAccentId.");
+                    mode = requestedMode;
+                }
+                if (mode == "custom" && !appearance.CanCustomizeBackgroundAccent)
+                    return McpToolResult.Fail("custom_background_required", "A custom accent requires a custom background.");
+                if (mode == "custom" && accentId is null)
+                    return McpToolResult.Fail("invalid_accent", "Custom mode requires a launcherAccentId preset.");
+                appearance = appearance with { AccentMode = mode, LauncherAccentId = mode == "custom" ? accentId : null };
                 appearanceChanged = true;
                 updatedFields.Add("appearance.launcherAccentId");
+                updatedFields.Add("appearance.accentMode");
             }
             if (appObj.TryGetPropertyValue("pinnedSettingsPages", out JsonNode? pinnedNode) && pinnedNode is JsonArray pinnedArr)
             {
@@ -1284,6 +1305,12 @@ internal static partial class McpToolExecutor
         if (appearanceChanged)
         {
             if (!McpToolHelpers.SaveAppearanceVerified(appearance)) return SaveFailed("appearance.json");
+            if (args["appearance"] is JsonObject patch && (patch.ContainsKey("launcherAccentId") || patch.ContainsKey("accentMode")))
+            {
+                var saved = LauncherAppearanceFile.Load();
+                if (saved.LauncherAccentId != appearance.LauncherAccentId || saved.AccentMode != appearance.AccentMode)
+                    return SaveFailed("appearance.json");
+            }
             verifiedFiles.Add("appearance.json");
         }
         if (connectionChanged)
