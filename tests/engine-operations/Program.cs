@@ -411,6 +411,24 @@ async Task TestSaveArchiveWorkerAsync()
     Check(failure.FailureOperation == "SaveArchive" && !LauncherRuntime.PortOperation.IsBusy && File.ReadAllText(payload) == "progress",
         "an archive I/O failure is reported and a following operation can run");
 
+    using var canceled = new CancellationTokenSource();
+    int history = Directory.GetFiles(config.Saves.BackupDir, "*.zip").Length;
+    try
+    {
+        await LauncherSaves.RunArchiveAsync(() => LauncherSaves.Backup(config, source, beforePublish: () =>
+        {
+            canceled.Cancel();
+            canceled.Token.ThrowIfCancellationRequested();
+            return null;
+        }));
+        throw new InvalidOperationException("A canceled archive must not be published");
+    }
+    catch (OperationCanceledException) when (canceled.IsCancellationRequested) { }
+    Check(!LauncherRuntime.PortOperation.IsBusy &&
+        Directory.GetFiles(config.Saves.BackupDir, "*.zip").Length == history &&
+        !Directory.EnumerateFiles(dir, "*.tmp", SearchOption.AllDirectories).Any(),
+        "canceling before publication preserves history, releases the lease and removes the staged backup");
+
     SaveFixture(source, "SARC0002~2222222222222222", "progress 2");
     string all = Path.Combine(dir, "all.zip");
     var full = await LauncherSaves.RunArchiveAsync(() => LauncherSaves.Export(config, source, all));
