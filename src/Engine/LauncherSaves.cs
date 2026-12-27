@@ -688,6 +688,35 @@ internal static partial class LauncherSaves
         }
     }
 
+    // A slot activation changes the newest payload's timestamp without changing
+    // any bytes. Match the restored load order, ignoring absolute timestamps.
+    private static IEnumerable<(string Slot, bool Tied)> BackupSlotOrder(ZipArchive archive)
+    {
+        var latest = new Dictionary<string, (int Version, ZipArchiveEntry? Payload)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in archive.Entries)
+        {
+            var parts = entry.FullName.Replace('\\', '/').Split('/');
+            if (parts.Length != 5 || !ProviderPattern.IsMatch(parts[0]) || !IsSafeSlotId(parts[2]) ||
+                VersionPattern.Match(parts[3]) is not { Success: true } match ||
+                !int.TryParse(match.Groups[1].Value, out int version)) continue;
+            string slot = string.Join('/', parts, 0, 3);
+            var payload = parts[4] == "0" && entry.Length > 0 ? entry : null;
+            if (!latest.TryGetValue(slot, out var prev) || version > prev.Version ||
+                (version == prev.Version && payload is not null))
+                latest[slot] = (version, payload);
+        }
+
+        DateTimeOffset? last = null;
+        foreach (var item in latest.Where(pair => pair.Value.Payload != null)
+            .OrderByDescending(pair => pair.Value.Payload!.LastWriteTime)
+            .ThenBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var time = item.Value.Payload!.LastWriteTime;
+            yield return (item.Key, last == time);
+            last = time;
+        }
+    }
+
     // Only invoked during an automatic backup, never by listing. Metadata alone is
     // insufficient: same-size progress can change even within a single second.
     private static bool SameBackupContent(string candidate, string existing)
@@ -696,7 +725,8 @@ internal static partial class LauncherSaves
         {
             using var current = ZipFile.OpenRead(candidate);
             using var previous = ZipFile.OpenRead(existing);
-            if (current.Entries.Count != previous.Entries.Count) return false;
+            if (current.Entries.Count != previous.Entries.Count ||
+                !BackupSlotOrder(current).SequenceEqual(BackupSlotOrder(previous))) return false;
             var left = new byte[65536];
             var right = new byte[left.Length];
             foreach (var entry in current.Entries)
@@ -1454,6 +1484,23 @@ internal static partial class LauncherSaves
         return false;
     }
 
+    // Slot order depends on the newest version's payload, not on optional metadata.
+    // For a cross-root activation do this on the staged copy, before replacing good progress.
+    private static void TouchSlotFiles(string slotDir)
+    {
+        var version = HighestVersion(slotDir) ?? throw new InvalidDataException("该存档没有可用的版本目录");
+        string payload = Path.Combine(version.Dir, "0");
+        if (new FileInfo(payload).Length == 0) throw new InvalidDataException("在选中的来源目录找不到该存档槽。");
+        var now = DateTime.UtcNow;
+        File.SetLastWriteTimeUtc(payload, now);
+        foreach (string file in Directory.EnumerateFiles(version.Dir))
+        {
+            if (SavePathComparer.Equals(file, payload)) continue;
+            try { File.SetLastWriteTimeUtc(file, now); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
     /// <summary>
     /// Make a slot the one the game offers first.
     /// The load menu sorts by the timestamp the ports write from the file mtime,
@@ -1473,15 +1520,10 @@ internal static partial class LauncherSaves
                 string slotDir = Path.Combine(userDir, slotId);
                 if (!Directory.Exists(slotDir))
                     continue;
-                var version = HighestVersion(slotDir);
-                if (version is null)
-                    return SaveOperationResult.Fail("该存档没有可用的版本目录");
-
-                var now = DateTime.Now;
-                foreach (string file in Directory.EnumerateFiles(version.Value.Dir))
+                try { TouchSlotFiles(slotDir); }
+                catch (Exception error) when (SaveIoError(error) || error is InvalidDataException)
                 {
-                    try { File.SetLastWriteTime(file, now); }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                    return SaveOperationResult.Fail("存档同步失败，请检查存档目录并重新选择存档。");
                 }
                 return new SaveOperationResult { Ok = true, SavesDir = savesDir };
             }
@@ -1518,10 +1560,9 @@ internal static partial class LauncherSaves
                     string targetSlot = Path.Combine(targetUser, slotId);
                     try
                     {
-                        ReplaceSaveContainer(sourceSlot, targetSlot, createOnly);
+                        ReplaceSaveContainer(sourceSlot, targetSlot, createOnly, activate: true);
                     }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException
-                                                      or NotSupportedException or ArgumentException)
+                    catch (Exception error) when (SaveIoError(error) || error is InvalidDataException)
                     {
                         // 复制没成功就绝不能替换：宁可这一槽没同步，也不能让旧档消失。
                         return SaveOperationResult.Fail($"复制存档槽 {slotId} 失败，未做替换：{error.Message}");
@@ -1547,7 +1588,7 @@ internal static partial class LauncherSaves
                             }
                         }
                     }
-                    return TouchSlot(canonicalTarget, slotId);
+                    return new SaveOperationResult { Ok = true, SavesDir = canonicalTarget };
                 }
             }
             return SaveOperationResult.Fail("在选中的来源目录找不到该存档槽。");
@@ -1560,12 +1601,14 @@ internal static partial class LauncherSaves
     /// 把 <paramref name="source"/> 整个复制成 <paramref name="destination"/>。
     /// 复制失败时抛出（不吞异常），并清掉半份副本 —— 旧存档在这之后才可能被替换。
     /// </summary>
-    private static void ReplaceSaveContainer(string source, string destination, bool createOnly = false)
+    private static void ReplaceSaveContainer(string source, string destination, bool createOnly = false,
+        bool activate = false)
     {
         string staged = destination + ".incoming-" + Guid.NewGuid().ToString("N");
         try
         {
             LauncherPaths.CopyTree(source, staged);
+            if (activate) TouchSlotFiles(staged);
         }
         catch
         {

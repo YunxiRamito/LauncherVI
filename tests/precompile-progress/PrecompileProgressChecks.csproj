@@ -9,6 +9,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="../repository-builds/LauncherLogShim.cs" Link="LauncherLogShim.cs" />
+    <Compile Include="../../src/Engine/LauncherJob.cs" Link="LauncherJob.cs" />
+    <Compile Include="../../src/Engine/LauncherProcess.cs" Link="LauncherProcess.cs" />
+    <Compile Include="../../src/Engine/LauncherPrecompile.Process.cs" Link="LauncherPrecompile.Process.cs" />
     <Compile Include="../../src/Engine/LauncherPrecompileParsing.cs" Link="LauncherPrecompileParsing.cs" />
   </ItemGroup>
 </Project>

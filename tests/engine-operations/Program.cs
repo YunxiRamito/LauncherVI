@@ -340,6 +340,26 @@ async Task TestSaveBackupsAsync()
           Directory.GetFiles(dir, "*before-restore.zip").Length == 1, "restore protects both the selected and safety backups");
     Check(File.Exists(profile) && File.Exists(broken) && !Directory.GetFiles(dir, "*.tmp").Any(),
         "rotation preserves unrelated archives and temporary files are cleaned up");
+    string ordered = Path.Combine(root, "backup-slot-order");
+    var ordering = new LauncherSettings();
+    ordering.Saves.BackupDir = Path.Combine(root, "backup-slot-history");
+    string older = SaveFixture(ordered, "SARC0001~1111111111111111", "first");
+    string newer = SaveFixture(ordered, "SARC0002~2222222222222222", "second");
+    var now = DateTime.UtcNow;
+    File.SetLastWriteTimeUtc(older, now.AddMinutes(-4));
+    File.SetLastWriteTimeUtc(newer, now.AddMinutes(-2));
+    var baseline = LauncherSaves.Backup(ordering, ordered, automatic: true);
+    File.SetLastWriteTimeUtc(older, now.AddMinutes(-3));
+    var sameOrder = LauncherSaves.Backup(ordering, ordered, automatic: true);
+    Check(baseline.Ok && sameOrder.Ok && baseline.File == sameOrder.File,
+        "changing timestamps without changing slot order still reuses an automatic backup");
+    File.SetLastWriteTimeUtc(older, now);
+    var reordered = LauncherSaves.Backup(ordering, ordered, automatic: true);
+    Check(reordered.Ok && reordered.File != baseline.File, "changing active slot prevents stale backup reuse");
+    using (var zip = ZipFile.OpenRead(reordered.File))
+        Check(zip.Entries.OrderByDescending(e => e.LastWriteTime).First().FullName.Contains("SARC0001"),
+            "the most recently activated slot is first after restoring timestamps");
+
     await TestRestoreSafetyAsync(first.File);
 }
 

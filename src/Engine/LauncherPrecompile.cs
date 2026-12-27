@@ -668,6 +668,8 @@ internal static partial class LauncherPrecompile
         PrecompilePlan plan, CancellationToken cancellation, IProgress<PrecompileProgress>? progress = null,
         bool showConsole = false)
     {
+        if (cancellation.IsCancellationRequested || job.Token.IsCancellationRequested)
+            return new PrecompileRunResult(false, "已取消", plan.CacheDir, null);
         if (!File.Exists(plan.Exe))
             return new PrecompileRunResult(false, $"预编译程序不存在：{plan.Exe}", plan.CacheDir, null,
                 Cause: new FileNotFoundException());
@@ -696,7 +698,6 @@ internal static partial class LauncherPrecompile
             job.Log("日志模式：预编译输出同时显示在命令行窗口中");
         var startInfo = LauncherProcess.StartInfo(plan.Exe, plan.Args, plan.Workdir, plan.Env);
         using var process = new System.Diagnostics.Process { StartInfo = startInfo, EnableRaisingEvents = true };
-        job.Attach(process);
         if (mirror is not null)
         {
             // 控制台只是观察窗口，不是这次编译的生命线（P1-4）：窗口被关、宿主退出、管道断开
@@ -816,32 +817,18 @@ internal static partial class LauncherPrecompile
             progress?.Report(new PrecompileProgress(lastPercent, 0, 0, text));
         }
 
-        // 日志模式把同一份输出也发给镜像窗口；重定向本身一直是开着的。
-        process.OutputDataReceived += (_, args) => OnLine(args.Data);
-        process.ErrorDataReceived += (_, args) => OnLine(args.Data);
-
         try
         {
-            process.Start();
-            // 立刻关掉 stdin：端口看到 EOF 就会走非交互分支，不会卡在提问上。
-            try { process.StandardInput.Close(); } catch (InvalidOperationException) { }
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            await LauncherProcess.WaitForExitOffThreadAsync(process, cancellation).ConfigureAwait(false);
+            await RunProcessAsync(job, process, OnLine, cancellation).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            LauncherJob.KillTree(process);
             return new PrecompileRunResult(false, "已取消", plan.CacheDir, null);
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             return new PrecompileRunResult(false, $"无法启动预编译程序：{error.Message}", plan.CacheDir, null,
                 Cause: error);
-        }
-        finally
-        {
-            job.Detach(process);
         }
 
         if (process.ExitCode != 0)
