@@ -1,4 +1,15 @@
 using LauncherVI.Engine;
+using System.Diagnostics;
+
+if (args is ["--dual-output"])
+{
+    for (int i = 0; i < 128; i++)
+    {
+        Console.Out.WriteLine($"out {i}");
+        Console.Error.WriteLine($"err {i}");
+    }
+    return 17;
+}
 
 // 「管线预热不更新进度」的回归检查。
 // 关键事实：管线回执 `1,400 of 74,416 pipelines (1 %) about 85 min left` 在 ParseProgress 里
@@ -11,6 +22,58 @@ void Check(string name, bool ok, string detail)
     Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  {name}  {detail}");
     if (!ok)
         failures++;
+}
+
+foreach (bool cancelJob in new[] { false, true })
+{
+    using var invalid = new Process();
+    var job = new LauncherJob("precompile", "cancel");
+    if (cancelJob) job.Cancel();
+    bool cancelled = false;
+    try
+    {
+        await LauncherPrecompile.RunProcessAsync(job, invalid, _ => { }, new CancellationToken(canceled: !cancelJob));
+    }
+    catch (OperationCanceledException) { cancelled = true; }
+    catch (InvalidOperationException) { } // Start 被调用后才会检查空文件名
+    Check("取消后不会再尝试创建预编译进程", cancelled, $"cancelJob={cancelJob}, cancelled={cancelled}");
+}
+
+string exe = Environment.ProcessPath!;
+string[] probeArgs = Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
+    ? [typeof(Program).Assembly.Location, "--dual-output"] : ["--dual-output"];
+using (var child = new Process { StartInfo = LauncherProcess.StartInfo(exe, probeArgs) })
+using (var budget = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+{
+    int active = 0, overlap = 0, lines = 0;
+    await LauncherPrecompile.RunProcessAsync(new LauncherJob("precompile", "dual"), child, line =>
+    {
+        if (line is null) return;
+        if (Interlocked.Increment(ref active) > 1) Interlocked.Increment(ref overlap);
+        Thread.SpinWait(2000);
+        Interlocked.Increment(ref lines);
+        Interlocked.Decrement(ref active);
+    }, budget.Token);
+    Check("预编译双流回调串行且早退前读完所有输出", lines == 256 && overlap == 0 && child.ExitCode == 17,
+        $"lines={lines}, overlap={overlap}, exit={child.ExitCode}");
+}
+
+using (var child = new Process { StartInfo = LauncherProcess.StartInfo(exe, probeArgs) })
+using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+{
+    int lines = 0;
+    bool cancelled = false;
+    try
+    {
+        await LauncherPrecompile.RunProcessAsync(new LauncherJob("precompile", "stop"), child, _ =>
+        {
+            Interlocked.Increment(ref lines);
+            stop.Cancel();
+        }, stop.Token);
+    }
+    catch (OperationCanceledException) { cancelled = true; }
+    Check("中途取消后不再报告进度且不误报成功", cancelled && lines == 1 && child.WaitForExit(5000),
+        $"lines={lines}, cancelled={cancelled}");
 }
 
 string[] pipelineLines =

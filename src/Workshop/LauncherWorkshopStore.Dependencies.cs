@@ -9,7 +9,14 @@ internal sealed partial class LauncherWorkshopRegistry
     {
         lock (s_gate)
         {
-            var records = LoadCore();
+            // A best-effort read is suitable for display only. Never downgrade an unfamiliar ledger.
+            List<WorkshopInstalledRecord> records;
+            try { records = ReadInventory(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or
+                ArgumentException or InvalidDataException or NotSupportedException or InvalidOperationException)
+            {
+                return;
+            }
             bool changed = false;
             foreach (var r in records.Where(r => r.Kind == "mod" && r.SourceType == "workshop" && r.Dependencies is null))
             {
@@ -64,10 +71,15 @@ internal static partial class LauncherWorkshopStore
         a.InstalledAt == b.InstalledAt && a.Sha256 == b.Sha256 && a.Version == b.Version &&
         a.Enabled == b.Enabled && a.Files.SequenceEqual(b.Files, StringComparer.OrdinalIgnoreCase);
 
-    internal static bool DependencyActive(WorkshopInstalledRecord record)
+    internal static bool DependencyActive(WorkshopInstalledRecord record) =>
+        DependencyActive(record, requireComplete: false);
+
+    // Keep bulk UI queries inexpensive. Before writing, inspect all tracked prerequisites,
+    // including non-entry files such as data packs, without hashing their contents.
+    private static bool DependencyActive(WorkshopInstalledRecord record, bool requireComplete)
     {
         if (!record.Enabled || record.Files.Count == 0 || !IsRecordPresentOnDisk(record)) return false;
-        if ((IsViseRuntime(record.Id) || record.Id.Equals("community.vise-luau", StringComparison.OrdinalIgnoreCase)) &&
+        if ((requireComplete || IsViseRuntime(record.Id) || record.Id.Equals("community.vise-luau", StringComparison.OrdinalIgnoreCase)) &&
             GetModHealth(record) != ModHealth.Ready) return false;
         return record.Files.Where(IsToggleablePlugin).All(path =>
             LauncherPaths.TryResolveFileInside(record.InstalledPath, path, out _) &&
@@ -93,7 +105,7 @@ internal static partial class LauncherWorkshopStore
             }
             else
             {
-                if (!DependencyActive(found)) return found.EffectiveDisplayName;
+                if (!DependencyActive(found, requireComplete: true)) return found.EffectiveDisplayName;
                 foreach (string next in Requires(found))
                     if (Visit(next) is { } missing) return missing;
             }
@@ -240,7 +252,9 @@ internal static partial class LauncherWorkshopStore
         var reg = registry ?? LauncherWorkshopRegistry.Default();
         lock (LauncherWorkshopRegistry.MutationGate)
         {
-            var all = reg.Load();
+            List<WorkshopInstalledRecord> all;
+            try { all = reg.ReadInventory(); }
+            catch (Exception error) when (InventoryError(error)) { return RepairChanged(language); }
             WorkshopOperationResult Changed() => new(false, Loc(language,
                 "安装状态或依赖关系已更改，请刷新后重试。", "安裝狀態或相依關係已變更，請重新整理後再試。",
                 "The installation or dependencies changed. Refresh and try again.",

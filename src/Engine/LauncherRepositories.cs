@@ -1804,7 +1804,7 @@ internal sealed class RepositoryDownloader
         }
     }
 
-    private sealed class ResponseTimeoutException() : IOException("下载响应超时，请重试。");
+    private sealed class ResponseTimeoutException(string message = "下载响应超时，请重试。") : IOException(message);
 
     // Leave 503 and its Retry-After policy to the existing same-source retry.
     // Generic HTTP/IO errors can also mean rejected redirects, TLS or local disk errors.
@@ -1958,7 +1958,7 @@ internal sealed class RepositoryDownloader
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
             {
                 if (mirror) throw new HttpRequestException("CC 下载响应超时，请重试。");
-                throw new IOException("下载响应超时，请重试。");
+                throw new ResponseTimeoutException();
             }
             catch (IOException) when (mirror) { throw new HttpRequestException("CC 连接中断。"); }
             await using var source = stream;
@@ -1976,7 +1976,7 @@ internal sealed class RepositoryDownloader
                 {
                     if (CanResume() && !(mirror && canSwitch)) return new(received, TimeSpan.FromMilliseconds(500));
                     if (mirror) throw new HttpRequestException("CC 下载连接超时。");
-                    throw new IOException("下载连接超时，可以从已保存的进度重试。");
+                    throw new ResponseTimeoutException("下载连接超时，可以从已保存的进度重试。");
                 }
                 catch (IOException error) when (CanResume() && IsInterruptedRead(error))
                 {
