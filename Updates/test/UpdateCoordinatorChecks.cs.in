@@ -144,6 +144,32 @@ namespace LauncherVI
             Check(calls == 1 && deferred._availableUpdate?.Version == "1.2.0.0"
                 && deferred._downloads == 0 && !deferred._manualCheckPending,
                 "manual check during startup was lost or duplicated");
+            var switched = Start("silent");
+            switched._restoreGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var switching = switched.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            switched.LauncherRuntime.Settings.Updates.Mode = "manual";
+            switched._restoreGate.SetResult();
+            await switching.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(calls == 0 && switched._preparations == 0 && switched._verifiedUpdatePackage == staged,
+                "old silent mode survived changed preference during verification");
+            switched.LauncherRuntime.Settings.Updates.Mode = "silent";
+            switched.ResumeSilentUpdate();
+            Check(switched._preparations == 1 && switched._downloads == 0, "restored package was not reused");
+
+            var queuedOffline = Start("silent");
+            queuedOffline._restoreGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var verifying = queuedOffline.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            await queuedOffline.CheckForUpdatesAsync(true);
+            LauncherOnlineStatus.ManualOffline = true;
+            try
+            {
+                queuedOffline._restoreGate.SetResult();
+                await verifying.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(calls == 0 && queuedOffline._preparations == 1 && queuedOffline.PreferencesPane.Hint == "updateCheckOfflineHint",
+                    "manual offline check lost the hint or disarmed the verified fallback");
+            }
+            finally { LauncherOnlineStatus.ManualOffline = false; }
+
             var paused = Start("prompt");
             paused.GameOrLaunchActive = true;
             var resume = paused.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
