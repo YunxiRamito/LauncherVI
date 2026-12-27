@@ -58,7 +58,7 @@ public sealed partial class MainWindow
         // 关机/注销时不能把关闭拦成“收进托盘”，也不应在此时交接更新。
         if (_exitRequested || Environment.HasShutdownStarted)
             return;
-        if (_tray is null && !GameSettingsSession.IsRunning)
+        if (_tray is null && !GameSettingsSession.IsRunning && !HasPendingTasks)
         {
             _exitRequested = true;
             return;
@@ -67,7 +67,7 @@ public sealed partial class MainWindow
         args.Cancel = true;
 
         // 已经弹着确认框时再点 X 直接忽略，避免叠出好几个对话框。
-        if (_closePromptOpen)
+        if (_closePromptOpen || _taskExitPromptOpen)
             return;
 
         _ = PromptCloseAsync();
@@ -135,6 +135,9 @@ public sealed partial class MainWindow
                 Opacity = 0.56,
                 FontSize = 12,
             });
+            bool warnedAboutTasks = HasPendingTasks;
+            if (warnedAboutTasks)
+                body.Children.Add(new TextBlock { Text = _text.Get("taskExitWarning"), TextWrapping = TextWrapping.Wrap });
             body.Children.Add(remember);
 
             // 走 LauncherDialog 工厂，背景/边框/圆角/按钮强调色才跟主题一致；
@@ -167,7 +170,7 @@ public sealed partial class MainWindow
                     HideToTray();
                     break;
                 case ContentDialogResult.Secondary:
-                    ExitFromTray();
+                    RequestExit(warnedAboutTasks);
                     break;
             }
         }
@@ -279,10 +282,51 @@ public sealed partial class MainWindow
     private string ExitAfterGameLabel => GameText("游戏结束后退出启动器", "遊戲結束後退出啟動器",
         "Exit launcher after game", "ゲーム終了後にランチャーを終了");
 
-    internal void ExitFromTray()
+    private static bool HasPendingTasks => Engine.LauncherRuntime.UpdateCoordinator.GetSummary().ActiveCount > 0;
+    private bool _taskExitPromptOpen;
+
+    internal void ExitFromTray() => RequestExit(warnedAboutTasks: false);
+
+    private async Task ConfirmTaskExitAsync()
     {
-        if (_exitRequested || _closed)
+        if (_closed) return;
+        if (_taskExitPromptOpen)
+        {
+            ShowFromTray();
             return;
+        }
+        _taskExitPromptOpen = true;
+        try
+        {
+            if (_hiddenInTray || !AppWindow.IsVisible || IsWindowMinimized()) ShowFromTray();
+            else BringWindowToForeground();
+            var dialog = LauncherDialog.Create(Content.XamlRoot,
+                LauncherDialogTheme.FromPalette(_palette, LauncherDialogTheme.RoundedFromResources()),
+                _text.Get("taskCenterTitle"), new TextBlock
+                {
+                    Text = _text.Get("taskExitWarning"),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                _text.Get("trayCloseExit"), closeButtonText: _text.Get("trayCloseCancel"),
+                defaultButton: ContentDialogButton.Close);
+            if (await LauncherDialog.ShowSerializedAsync(dialog, "tray") == ContentDialogResult.Primary)
+                RequestExit(warnedAboutTasks: true);
+        }
+        catch (Exception error)
+        {
+            Engine.LauncherLog.Write("tray", $"Task confirmation failed: {error.GetType().Name}");
+        }
+        finally { _taskExitPromptOpen = false; }
+    }
+
+    private void RequestExit(bool warnedAboutTasks)
+    {
+        if (_exitRequested || _closed) return;
+        if (!warnedAboutTasks && !Environment.HasShutdownStarted && !GameSettingsSession.IsRunning && HasPendingTasks)
+        {
+            _ = ConfirmTaskExitAsync();
+            return;
+        }
 
         // A tracked game can be writing a save or its redirected stdout. Keep the
         // watcher and pipe readers alive until every run exits on its own.

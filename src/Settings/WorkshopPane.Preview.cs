@@ -13,9 +13,9 @@ public sealed partial class WorkshopPane
     private readonly SemaphoreSlim _previewSlots = new(3);
     private readonly Dictionary<(string, Uri?, string), WriteableBitmap> _previewCache = [];
 
-    private void AttachPreview(StackPanel root, Grid layout, WorkshopItem item)
+    private Border? AttachPreview(StackPanel root, Grid layout, WorkshopItem item)
     {
-        if (item.PreviewImage is null) return;
+        if (item.PreviewImage is null) return null;
 
         var frame = new Border
         {
@@ -87,17 +87,19 @@ public sealed partial class WorkshopPane
             LoadVisible();
         };
         root.Unloaded += (_, _) => { lifetime?.Cancel(); started = false; motion?.Stop(); };
+        return frame;
     }
 
     private async Task<WriteableBitmap?> PreviewBitmapAsync(WorkshopItem item, CancellationToken token)
     {
         var key = (item.Id, item.PreviewImage, item.Version);
         if (_previewCache.TryGetValue(key, out var cached)) return cached;
-        if (LauncherOnlineStatus.ManualOffline) return null;
+        if (WorkshopOffline) return null;
         await _previewSlots.WaitAsync(token);
         try
         {
             if (_previewCache.TryGetValue(key, out cached)) return cached;
+            if (WorkshopOffline) return null;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, LauncherOnlineStatus.NetworkToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
             var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);

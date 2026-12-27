@@ -14,19 +14,14 @@ internal static class LauncherWorkshopClient
     private static readonly TimeSpan PerOriginReportTimeout = TimeSpan.FromSeconds(5);
 
     private static string ExtensionsCacheFile => Path.Combine(LauncherPaths.CacheDir, "workshop-extensions.json");
+    private static string ThemePreviewFile => Path.Combine(LauncherPaths.CacheDir, "workshop-themes.json");
 
-    internal static bool TryReadCachedExtensions(out IReadOnlyList<WorkshopItem> items, out string updatedAt)
+    internal static IReadOnlyList<WorkshopItem>? ReadCachedCatalogPreview()
     {
-        if (LauncherWorkshopCatalogTransport.TryReadExtensionsCache(ExtensionsCacheFile, out var cachedItems, out _, out var cachedUpdatedAt)
-            && cachedItems.Count > 0)
-        {
-            items = cachedItems;
-            updatedAt = cachedUpdatedAt;
-            return true;
-        }
-        items = [];
-        updatedAt = string.Empty;
-        return false;
+        LauncherWorkshopCatalogTransport.TryReadExtensionsCache(ExtensionsCacheFile, out var items, out var downloads, out _);
+        var themes = LauncherWorkshopCatalogTransport.ReadThemePreview(ThemePreviewFile);
+        var preview = LauncherWorkshopCatalogParser.MergeWithThemes(items, downloads, themes);
+        return preview.Count == 0 ? null : preview;
     }
 
     private static HttpClient CreateWebsiteClient(TimeSpan timeout)
@@ -67,7 +62,7 @@ internal static class LauncherWorkshopClient
         return result;
     }
 
-    internal static async Task<WorkshopCatalogSnapshot> FetchCatalogAsync(CancellationToken cancellation)
+    internal static async Task<WorkshopCatalogSnapshot> FetchCatalogAsync(CancellationToken cancellation, bool allowPreview = false)
     {
         IReadOnlyList<WorkshopItem> extensions = [];
         IReadOnlyDictionary<string, int> themeDownloads = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -82,7 +77,8 @@ internal static class LauncherWorkshopClient
         var themeTask = Task.Run(async () =>
         {
             var themeClient = new LauncherThemeCatalogClient(LauncherHttpAccess.Client);
-            return await themeClient.FetchAsync(cancellation).ConfigureAwait(false);
+            return await themeClient.FetchAsync(cancellation, text =>
+                LauncherWorkshopCatalogTransport.TryWriteCatalogCache(ThemePreviewFile, text)).ConfigureAwait(false);
         }, cancellation);
 
         try
@@ -97,7 +93,7 @@ internal static class LauncherWorkshopClient
         {
             extError = ex.Message;
             LauncherLog.Write("workshop", $"Extensions catalog fetch failed: {LauncherWorkshopCatalogTransport.DescribeFailure(ex)}");
-            if (LauncherWorkshopCatalogTransport.TryReadExtensionsCache(ExtensionsCacheFile, out var cachedItems, out var cachedDownloads, out var cachedUpdatedAt))
+            if (allowPreview && LauncherWorkshopCatalogTransport.TryReadExtensionsCache(ExtensionsCacheFile, out var cachedItems, out var cachedDownloads, out var cachedUpdatedAt))
             {
                 extensions = cachedItems;
                 themeDownloads = cachedDownloads;
@@ -119,6 +115,7 @@ internal static class LauncherWorkshopClient
         {
             themeError = ex.Message;
             LauncherLog.Write("workshop", $"Themes catalog fetch failed: {LauncherWorkshopCatalogTransport.DescribeFailure(ex)}");
+            if (allowPreview) themeCatalog = LauncherWorkshopCatalogTransport.ReadThemePreview(ThemePreviewFile);
         }
 
         var merged = LauncherWorkshopCatalogParser.MergeWithThemes(extensions, themeDownloads, themeCatalog);

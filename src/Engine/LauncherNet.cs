@@ -195,12 +195,11 @@ internal static class LauncherNet
                 if (idleTimeout is { } wait)
                     idle.CancelAfter(wait);
                 await using var source = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false);
+                using var body = new LauncherDownloadGate.Body(idle, headerTimeout);
                 byte[] buffer = new byte[81920];
                 int read;
-                while ((read = await source.ReadAsync(buffer, idle.Token).ConfigureAwait(false)) > 0)
+                while ((read = await body.ReadAsync(source, buffer).ConfigureAwait(false)) > 0)
                 {
-                    if (idleTimeout is { } nextWait)
-                        idle.CancelAfter(nextWait);
                     received += read;
                     if (maxBytes > 0 && received > maxBytes)
                         throw new InvalidDataException($"下载体积超过上限 {LauncherPaths.FormatBytes(maxBytes)}");

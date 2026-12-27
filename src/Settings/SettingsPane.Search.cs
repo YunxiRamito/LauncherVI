@@ -76,6 +76,10 @@ public sealed partial class SettingsPane
                 }
                 if (button == GeneralButton)
                 {
+                    index.Add(new SettingSearchResult(category, page, _text("settingsTransferTitle"),
+                        _text("settingsTransferDescription"), OpenConfigurationTransfer));
+                    index.Add(new SettingSearchResult(category, page, _text("settingsChangesTitle"),
+                        _text("settingsChangesScope"), () => _ = ReviewSettingsAsync(null)));
                     foreach (var box in _railPageCheckBoxes)
                         if (box.Content is string name)
                             Add(SettingsRailLabel.Text + " " + name, _text("settingsRailPages"),
@@ -180,12 +184,28 @@ public sealed partial class SettingsPane
 
     private void ShowSettingResults(string query)
     {
-        if (SettingResults is null || CategoryScroll is null) return;
-        bool searching = query.Length > 0;
+        if (SettingResults is null || CategoryScroll is null || ResultsHeading is null) return;
+        if (query.Length > 0) _showRecentSettings = false;
+        bool recent = IsSettingsOverview && _showRecentSettings && _recentSettings.Count > 0;
+        bool searching = query.Length > 0 || recent;
+        if (recent)
+        {
+            // Resolve against the current locale and plug-in registrations. No old handlers survive a rebuild.
+            var index = _settingIndex ??= BuildSettingIndex();
+            _settingHits = _recentSettings.Select(item => index.FirstOrDefault(hit =>
+                    hit.Category == item.Category && hit.Title == item.Title && hit.Reveal is not null)
+                ?? index.FirstOrDefault(hit => hit.Category == item.Category && hit.Reveal is null))
+                .OfType<SettingSearchResult>().Distinct().ToArray();
+            if (_settingHits.Length == 0) recent = searching = _showRecentSettings = false;
+        }
+        else
+        {
+            if (!searching) _settingIndex = null;
+            _settingHits = searching ? SettingSearchResult.Find(_settingIndex ??= BuildSettingIndex(), query) : [];
+        }
         CategoryScroll.Visibility = searching ? Visibility.Collapsed : Visibility.Visible;
-        if (!searching && _settingIndex is null && _settingHits.Length == 0) return;
-        if (!searching) _settingIndex = null;
-        _settingHits = searching ? SettingSearchResult.Find(_settingIndex ??= BuildSettingIndex(), query) : [];
+        ResultsHeading.Visibility = recent ? Visibility.Visible : Visibility.Collapsed;
+        SetOverviewOptionsLabel(recent);
         SettingResults.ItemsSource = searching ? _settingHits : null;
         SettingResults.Visibility = _settingHits.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         NavSearchEmptyText.Visibility = searching && _settingHits.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -237,7 +257,6 @@ public sealed partial class SettingsPane
 
     private void OpenSettingResult(SettingSearchResult result)
     {
-        NavSearchBox.Text = string.Empty;
         OpenCategoryPage(result.Category, focusDetail: result.Reveal is null, search: result);
     }
 

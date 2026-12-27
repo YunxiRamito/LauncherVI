@@ -162,6 +162,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         var incomingMotion = showSaves ? SavesHeaderMotion : RepositoryHeaderMotion;
         FrameworkElement? outgoing = first ? null : previousSaves ? SavesSection : RepositoriesSection;
         var outgoingMotion = previousSaves ? SavesHeaderMotion : RepositoryHeaderMotion;
+        InvalidateSaveView();
         _showSaves = showSaves;
         _hasSelectedSection = true;
         if (!showSaves)
@@ -804,7 +805,8 @@ public sealed partial class LauncherRepositoryPane : UserControl
         }
 
         string repoLabel = repository.Repo.Contains('/') ? repository.Repo.Split('/')[^1] : repository.Repo;
-        using var coordTask = LauncherRuntime.UpdateCoordinator.Track("repo", repoLabel, version.Name, repository.Repo, isUpdate: false);
+        using var coordTask = LauncherRuntime.UpdateCoordinator.Track("repo", repoLabel, version.Name, repository.Repo, isUpdate: false, parent: token);
+        using var downloadScope = LauncherDownloadGate.Bind(coordTask.Id);
         coordTask.ReportStatus(Get("workshopDownloading"));
         using var coordCts = CancellationTokenSource.CreateLinkedTokenSource(token, coordTask.Token);
         var coordProgress = new Progress<(long Received, long Total)>(p =>
@@ -871,6 +873,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         }
         catch (OperationCanceledException) when (coordCts.IsCancellationRequested || job.State == LauncherJobState.Cancelled)
         {
+            coordTask.Cancelled(Get("repositoryDemoStepStopped"));
             // Do not report voluntary cancellation as a failure. If the mirror already
             // failed, record the transport failure and how the subsequent fallback ended.
             if (ReferenceEquals(_cancelledByButton, job) && download is { MirrorTransferFailed: true, Fallback: "cancelled" })
@@ -898,7 +901,9 @@ public sealed partial class LauncherRepositoryPane : UserControl
         {
             if (ReferenceEquals(_job, job))
             {
-                job.Finish(installed ? LauncherJobState.Done : LauncherJobState.Failed);
+                job.Finish(installed ? LauncherJobState.Done :
+                    coordCts.IsCancellationRequested || job.State == LauncherJobState.Cancelled
+                        ? LauncherJobState.Cancelled : LauncherJobState.Failed);
                 _job = null;
                 _cancelledByButton = null;
                 DemoCancelButton.Visibility = Visibility.Collapsed;
@@ -931,7 +936,8 @@ public sealed partial class LauncherRepositoryPane : UserControl
     // into a repair, and a stale result cannot replace the new repository's list.
     internal void RefreshSaves(bool recover = false)
     {
-        if (_readingSlots)
+        if (!SavePageVisible) return;
+        if (_readingSlots || _savesBusy)
         {
             _refreshSlotsAgain = true;
             return;
@@ -942,7 +948,9 @@ public sealed partial class LauncherRepositoryPane : UserControl
     private async Task RefreshSavesAsync(bool recover)
     {
         _readingSlots = true;
-        _saveRowsCurrent = false;
+        _displayedSaveContext = null;
+        _saveFolderHint?.Cancel();
+        int generation = _saveViewGeneration;
         UpdateSaveWorkButtons();
         try
         {
@@ -954,29 +962,34 @@ public sealed partial class LauncherRepositoryPane : UserControl
             RefreshProfiles(snapshot.Saves.Profile);
             string profileLabel = ProfileLabel(snapshot.Saves.Profile);
             var rows = await Task.Run(() => ReadSaveRows(snapshot, profileLabel, active, pending, recover));
-            if (!IsLoaded || !_showSaves || Visibility != Visibility.Visible) return;
+            if (!SavePageVisible) return;
+            if (generation != _saveViewGeneration) _refreshSlotsAgain = true;
             if (!SameSaveContext(snapshot) || active != ActiveSlotForCurrentRepo()
                 || pending != LauncherSaves.PendingSlotSourceFor(LauncherRuntime.Settings, repo))
                 _refreshSlotsAgain = true;
             if (_refreshSlotsAgain) return;
             ApplySaveRows(snapshot, rows, active);
-            _saveRowsCurrent = true;
+            _displayedSaveContext = snapshot;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
-            or ArgumentException or NotSupportedException or InvalidDataException or System.Runtime.InteropServices.COMException)
+        catch (Exception error) when (IsFolderError(error))
         {
-            if (IsLoaded && _showSaves) ShowSavesNoticeText(error.Message);
+            if (IsCurrentSaveView(generation)) ShowSavesNoticeText(error.Message);
         }
         finally
         {
             _readingSlots = false;
-            bool repeat = _refreshSlotsAgain;
-            _refreshSlotsAgain = false;
-            if (repeat && IsLoaded && _showSaves && Visibility == Visibility.Visible)
-                RefreshSaves();
-            else if (IsLoaded)
-                UpdateSaveWorkButtons();
+            FinishSaveRefresh();
         }
+    }
+
+    private void FinishSaveRefresh()
+    {
+        bool repeat = _refreshSlotsAgain;
+        _refreshSlotsAgain = false;
+        if (repeat && SavePageVisible)
+            RefreshSaves();
+        else if (IsLoaded)
+            UpdateSaveWorkButtons();
     }
 
     private sealed record SaveRows(bool HasRoots, bool CanBackup, string Current, bool Exists, string ActiveRoot,
@@ -1058,11 +1071,12 @@ public sealed partial class LauncherRepositoryPane : UserControl
         bool activeRootHasActiveSlot = rows.ContainsActive;
         bool hasRoots = rows.HasRoots;
         _hasSaveRoots = hasRoots;
-        _hasAnySaveSlots = slots.Count > 0;
+        _canBackup = rows.CanBackup;
+        bool hasSlots = slots.Count > 0;
         SavesDescription.Visibility = SavesSlotsPanel.Visibility = SavesSelectionBar.Visibility =
-            _hasAnySaveSlots ? Visibility.Visible : Visibility.Collapsed;
+            hasSlots ? Visibility.Visible : Visibility.Collapsed;
         SavesDirInfoGrid.Visibility = hasRoots ? Visibility.Visible : Visibility.Collapsed;
-        SaveRevealActionButton.Visibility = _currentSavesDirExists || _hasAnySaveSlots ? Visibility.Visible : Visibility.Collapsed;
+        SaveRevealActionButton.Visibility = _currentSavesDirExists || hasSlots ? Visibility.Visible : Visibility.Collapsed;
         SavesBackupButton.Visibility = rows.CanBackup ? Visibility.Visible : Visibility.Collapsed;
         ConfigureResponsiveSavesLayout(SavesSection.ActualWidth);
         SavesStatusCard.Visibility = hasRoots ? Visibility.Collapsed : Visibility.Visible;
@@ -1072,7 +1086,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         _saveFolderHint?.Cancel();
         SavesRepairButton.Visibility = Visibility.Collapsed;
         if (slots.Count == 0 && settings.Saves.Profile == 0 && settings.Saves.Dir.Length > 0)
-            _ = CheckConfiguredFolderAsync(currentSavesDir);
+            _ = CheckConfiguredFolderAsync(currentSavesDir, settings);
 
         SaveSlotCardView? matchPrevious = null;
         SaveSlotCardView? matchActive = null;
@@ -1254,7 +1268,11 @@ public sealed partial class LauncherRepositoryPane : UserControl
             };
 
             ApplyCardVisualState(view, selected: false);
-            card.Click += (_, _) => SelectSave(view);
+            card.Click += (_, _) =>
+            {
+                if (SavePageVisible && !_savesBusy && !_readingSlots && SaveRowsCurrent && _saveCards.Contains(view))
+                    SelectSave(view);
+            };
             string automationSummary = isActive
                 ? $"{displayTitle} · {Get("savesActiveAction")} · {metaText}"
                 : $"{displayTitle} · {metaText}";

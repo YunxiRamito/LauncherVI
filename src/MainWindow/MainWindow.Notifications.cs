@@ -275,6 +275,25 @@ public sealed partial class MainWindow
             closeButtonText: _text.Get("gameCrashOk"),
             defaultButton: ContentDialogButton.Close);
 
+        bool reviewRecovery = false;
+        if (runRepo is { Length: > 0 } && runRepo != CustomRepositoryId &&
+            KnownGoodRun.Exists(LauncherPaths.DataDir, runRepo))
+        {
+            var compare = new Button
+            {
+                Content = _text.Get("recoveryCompare"),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0)
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(compare, "GameCrashRecovery");
+            compare.Click += (_, _) =>
+            {
+                reviewRecovery = true;
+                dialog.Hide();
+            };
+            crashOuterStack.Children.Add(compare);
+        }
+
         if (exitCode == unchecked((int)0xC0000135))
         {
             var missingDllHint = new TextBlock
@@ -439,7 +458,7 @@ public sealed partial class MainWindow
             }
 
             var result = await LauncherDialog.ShowSerializedAsync(dialog, "ui");
-            if (crashAskAiContext is null && !openRepoSettingsAfterClose)
+            if (crashAskAiContext is null && !openRepoSettingsAfterClose && !reviewRecovery)
             {
                 if (result == ContentDialogResult.Primary)
                     OpenConsolePane();
@@ -463,6 +482,8 @@ public sealed partial class MainWindow
                 _ = AiChatDrawer.OpenWithErrorContextAsync(crashAskAiContext, LaunchButton, _reduceMotion);
             else if (!_closed && openRepoSettingsAfterClose)
                 OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory, LaunchButton, "repositorySection");
+            else if (!_closed && reviewRecovery)
+                _ = ReviewRecoveryAsync(runRepo);
             else if (!_closed && LaunchButton.XamlRoot is not null)
                 LaunchButton.Focus(FocusState.Keyboard);
         }

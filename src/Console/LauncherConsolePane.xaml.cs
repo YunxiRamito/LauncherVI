@@ -342,6 +342,7 @@ public sealed partial class LauncherConsolePane : UserControl
     /// <summary>打开日志页；若已打开则只把视图带到前台，不重放动画。</summary>
     internal void Open(Control? returnFocus, bool reduceMotion)
     {
+        LogModeCheck.IsChecked = LauncherRuntime.Settings.Ui.LogMode;
         _returnFocus = returnFocus;
         _reduceMotion = reduceMotion;
         AskAiConsoleButton.SetMotion(!reduceMotion);

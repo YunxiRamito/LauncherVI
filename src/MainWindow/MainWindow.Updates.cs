@@ -422,6 +422,31 @@ public sealed partial class MainWindow
         PublishUpdateState(_lastUpdateSnapshot);
     }
 
+    // Both manual and silent updates use the same verified package transfer. Only the
+    // silent path can be cancelled outside the explicit install confirmation dialog.
+    private async Task<string> TrackPackageDownloadAsync(UpdateFeedClient feed, UpdateRelease release,
+        string staging, CancellationToken token, Action<long, long> progress, bool background)
+    {
+        using var task = LauncherRuntime.UpdateCoordinator.Track("launcher", _text.Get("taskCenterLauncher"),
+            release.Version, canCancel: background);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, task.Token);
+        try
+        {
+            string package = await feed.DownloadVerifiedAsync(release, staging, linked.Token, (received, total) =>
+            {
+                task.ReportBytes(received, total, restart: received == 0);
+                progress(received, total);
+            });
+            task.Complete(true, _text.Get("taskCenterVerified"));
+            return package;
+        }
+        catch (OperationCanceledException)
+        {
+            task.Cancelled(_text.Get("consoleStateCancelled"));
+            throw;
+        }
+    }
+
     private async Task StartBackgroundDownloadAsync(UpdateRelease release)
     {
         if (_closed || _exitRequested || _backgroundDownloadActive || _updateAction is not null || LauncherOnlineStatus.ManualOffline
@@ -444,7 +469,7 @@ public sealed partial class MainWindow
             int lastWhole = -1;
             using (var online = new OnlineOperation(OnlineFeature.Updates, cts.Token))
             {
-                package = await feed.DownloadVerifiedAsync(release, staging, cts.Token, (received, total) =>
+                package = await TrackPackageDownloadAsync(feed, release, staging, cts.Token, (received, total) =>
                 {
                     if (_closed || cts.IsCancellationRequested || total <= 0)
                         return;
@@ -460,7 +485,7 @@ public sealed partial class MainWindow
                                 IsWorking: true, CanInstall: false, SourceConfigured: true, BackgroundDownload: true));
                         }
                     });
-                });
+                }, background: true);
                 online.Complete(true);
             }
 
@@ -939,7 +964,7 @@ public sealed partial class MainWindow
             using var feed = CreateUpdateOperationClient();
             using (var online = new OnlineOperation(OnlineFeature.Updates, token))
             {
-                package = await feed.DownloadVerifiedAsync(release, staging, token, progress);
+                package = await TrackPackageDownloadAsync(feed, release, staging, token, progress, background: false);
                 online.Complete(true);
             }
             if (feed.LastDownloadFeedUri is { } dlFeed)

@@ -52,7 +52,8 @@ internal static partial class LauncherBenchmarkCollector
         LaunchParamsSettings? activeParams = null,
         DateTimeOffset? runStartedAt = null,
         Task<GameRunExitOutcome>? exitOutcomeTask = null,
-        Action<ScoutCaptureFeedback>? captureFeedback = null)
+        Action<ScoutCaptureFeedback>? captureFeedback = null,
+        Func<BenchmarkTelemetryPayload, Task>? localReport = null)
     {
         if (process is null || string.IsNullOrWhiteSpace(repo) || !isConsented())
             return;
@@ -169,7 +170,11 @@ internal static partial class LauncherBenchmarkCollector
 
                 try
                 {
-                    await Task.Delay(PollIntervalMs, ct).ConfigureAwait(false);
+                    var delay = Task.Delay(PollIntervalMs, ct);
+                    if (exitOutcomeTask != null &&
+                        await Task.WhenAny(exitOutcomeTask, delay).ConfigureAwait(false) == exitOutcomeTask)
+                        break;
+                    await delay.ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -470,6 +475,11 @@ internal static partial class LauncherBenchmarkCollector
             scoutToast?.SendProgress(75, "翻日志查字典中...");
 
             scoutToast?.SendProgress(85, "向星探总部发报中...");
+            if (!isConsented() || ct.IsCancellationRequested) return;
+            // A local report does not depend on the network result. The recipient checks
+            // the launch's consent epoch again when the UI dispatcher dequeues the sample.
+            try { if (localReport != null) await localReport(payload).ConfigureAwait(false); }
+            catch (Exception error) { LauncherLog.Write("reports", error.GetType().Name); }
             if (!isConsented() || ct.IsCancellationRequested) return;
             bool sent = await LauncherTelemetryClient.ReportBenchmarkAsync(payload, ct).ConfigureAwait(false);
             if (sent)

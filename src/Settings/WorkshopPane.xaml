@@ -213,7 +213,7 @@
                 <StackPanel Spacing="8">
                     <Grid x:Name="HeaderGrid" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto"
                           ColumnSpacing="8" SizeChanged="HeaderGrid_SizeChanged">
-                        <Grid x:Name="SearchTools" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <Grid x:Name="SearchTools" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
                             <TextBox x:Name="SearchBox" MinWidth="0" MinHeight="34" Padding="10,5" FontSize="14"
                                      TextChanged="SearchBox_TextChanged"
                                      Background="{StaticResource WorkshopCommandBrush}" BorderBrush="{StaticResource WorkshopCommandStrokeBrush}"
@@ -227,6 +227,11 @@
                                     <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />
                                     <TextBlock x:Name="RefreshButtonText" Visibility="Collapsed" Text="刷新" FontSize="12" />
                                 </StackPanel>
+                            </Button>
+                            <Button x:Name="LibraryButton" Grid.Column="2" Width="34" MinHeight="34" Padding="0"
+                                    Style="{StaticResource WorkshopIconButtonStyle}" Click="LibraryButton_Click"
+                                    AutomationProperties.AutomationId="WorkshopLibrary">
+                                <FontIcon x:Name="LibraryIcon" Glyph="&#xE734;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
                             </Button>
                         </Grid>
                         <Grid x:Name="HeaderActions" Grid.Column="1" MinWidth="124" VerticalAlignment="Center" HorizontalAlignment="Right">

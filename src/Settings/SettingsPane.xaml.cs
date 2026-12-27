@@ -256,6 +256,9 @@ public sealed partial class SettingsPane : UserControl
         ];
         InitializeOverview();
         LauncherButtonMotion.AttachFade(SettingResults);
+        LauncherButtonMotion.AttachFade(ResultsHeading);
+        LauncherButtonMotion.AttachFade(DetailOptions);
+        LauncherButtonMotion.AttachFade(OverviewOptions);
         LauncherButtonMotion.AttachFade(NavSearchEmptyText);
         foreach (var link in _libraryLinks)
             _focusFrost.Attach(link.Button);
@@ -284,7 +287,10 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(PluginsControl.InstallButtonControl);
         _focusFrost.Attach(PluginsControl.OpenFolderButtonControl);
         _focusFrost.Attach(BackButton);
+        DetailPane.GotFocus += PreferenceField_GotFocus;
         _focusFrost.Attach(DetailSearchButton);
+        _focusFrost.Attach(DetailOptions);
+        _focusFrost.Attach(OverviewOptions);
         _focusFrost.Attach(AccountActionButton);
         _focusFrost.Attach(OpenAuthorizationButton, isPrimaryAccent: true);
         _focusFrost.Attach(AccountPreferencesSaveButton);
@@ -735,6 +741,7 @@ public sealed partial class SettingsPane : UserControl
 
     internal void SetAppearanceSaveFailed(bool failed)
     {
+        _preferenceAppearanceSaveFailed = failed;
         AppearanceSaveStatus.Text = _text("appearanceSaveUnavailable");
         _saveStatusStoryboard?.Stop();
         _saveStatusStoryboard = null;
@@ -971,6 +978,7 @@ public sealed partial class SettingsPane : UserControl
         _animationGeneration++; _returnFocus = returnFocus; _reduceMotion = reduceMotion; _text = text;
         _isClosing = false;
         _isOpen = true;
+        ClearPreferenceNavigation();
         if (shellTransition && string.IsNullOrWhiteSpace(initialCategory))
             NavSearchBox.Text = string.Empty;
         if (string.IsNullOrWhiteSpace(initialCategory))
@@ -1119,6 +1127,7 @@ public sealed partial class SettingsPane : UserControl
         }
         AutomationProperties.SetName(SettingsRailToggle, _text("settingsRailToggle"));
         UpdateNavSearchLocalization();
+        LocalizePreferenceMenu();
         ApplyNavSearchFilter();
         RefreshAccountContent();
         _categoryTextSource = _text;
@@ -1491,6 +1500,8 @@ public sealed partial class SettingsPane : UserControl
         }
         SetPanelControlStates(BackButton);
         SetPanelControlStates(DetailSearchButton);
+        SetPanelControlStates(DetailOptions);
+        SetPanelControlStates(OverviewOptions);
         foreach (var field in PanelComboBoxes())
             Apply(field);
         Apply(NavSearchBox);
@@ -1613,7 +1624,7 @@ public sealed partial class SettingsPane : UserControl
         LauncherCornerStyle.Apply(AboutEmblemBar, Border.CornerRadiusProperty, new CornerRadius(2, 2, 0, 0), rounded);
         LauncherCornerStyle.Apply(AboutVersionBadge, Border.CornerRadiusProperty, new CornerRadius(6), rounded);
         LauncherCornerStyle.Apply(AboutChannelBadge, Border.CornerRadiusProperty, badgeDesign, rounded);
-        foreach (var button in new[] { BackButton, DetailSearchButton, AccountActionButton, OpenAuthorizationButton,
+        foreach (var button in new[] { BackButton, DetailSearchButton, OverviewOptions, DetailOptions, AccountActionButton, OpenAuthorizationButton,
                      AccountPreferencesSaveButton, StarScoutAdviceButton, PortCheckNowButton, PortUpdateAllButton,
                      AboutLinkWebsiteButton, AboutLinkGitHubButton, AboutLinkGtaHubButton, AboutLinkChangelogButton,
                      AboutCopyInfoButton })
@@ -1766,6 +1777,7 @@ public sealed partial class SettingsPane : UserControl
         }
         PaneSurface.Visibility = IsSettingsDetail ? Visibility.Collapsed : Visibility.Visible;
         DetailSearchButton.Visibility = IsSettingsDetail ? Visibility.Visible : Visibility.Collapsed;
+        DetailOptions.Visibility = IsSettingsDetail ? Visibility.Visible : Visibility.Collapsed;
         CategoryHeader.Visibility = InWorkshop ? Visibility.Collapsed : Visibility.Visible;
         BackButton.Width = BackButton.Height = InWorkshop && compact ? ShellPageHeader.RowHeight : 34;
         if (IsSettingsDetail)
@@ -1982,6 +1994,7 @@ public sealed partial class SettingsPane : UserControl
         ChangeSettingsPage(drill, () =>
         {
             SelectDetail(index, focusDetail, search is not null, workshopKind);
+            if (drill) RecordPreferenceVisit(index, search);
             if (search?.Reveal is not null) QueueSettingReveal(search);
         });
     }
@@ -2083,10 +2096,19 @@ public sealed partial class SettingsPane : UserControl
         ReturnToNavigationWithoutSound();
     }
 
+    internal bool CapturingShortcut => LaunchParamsControl.IsCapturingKeybind;
+
     internal void HandleEscapeFromOutside()
     {
         if (!_isOpen || _isClosing)
             return;
+        if (IsSettingsOverview && (_showRecentSettings || NavSearchBox.Text.Length > 0))
+        {
+            ClearSettingResults();
+            return;
+        }
+        if (_selectedIndex >= 0 && _categories[_selectedIndex] == RepositoryButton &&
+            RepositoryManageControl.TryReturnToRepositoryList()) return;
         NavigateBackOrDismiss();
     }
 
@@ -2099,7 +2121,7 @@ public sealed partial class SettingsPane : UserControl
             RequestDismiss();
     }
 
-    internal bool HasOpenTransientPopup => _personalizationDialog is not null || _themeRemovalMenu is not null ||
+    internal bool HasOpenTransientPopup => _personalizationDialog is not null || _themeRemovalMenu is not null || _preferenceMenu is not null ||
         PanelComboBoxes().Append(ConnectionSettingsControl.OpenComboBox)
         .Any(combo => combo?.IsDropDownOpen == true) || RepositorySettingsControl.IsMenuOpen;
 
@@ -2224,7 +2246,8 @@ public sealed partial class SettingsPane : UserControl
             UpdateCategoryContent();
             UpdateSelectionVisuals();
             UpdateResponsiveLayout();
-            RestoreOverviewFocus(keyboard, search);
+            RestorePreferenceResults();
+            RestoreOverviewFocus(keyboard, search || _showRecentSettings);
         });
     }
 
@@ -2624,6 +2647,16 @@ public sealed partial class SettingsPane : UserControl
             SectionFocusTarget.Focus(FocusState.Programmatic);
     }
 
+    private static bool IsPreferenceEditor(object? element)
+    {
+        for (var node = element as DependencyObject; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is TextBox or PasswordBox or RichEditBox or NumberBox or AutoSuggestBox or ComboBox { IsEditable: true })
+                return true;
+        }
+        return false;
+    }
+
     private void Pane_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (_personalizationDialog is not null || !_isOpen || _isClosing || XamlRoot is not { } root)
@@ -2648,7 +2681,7 @@ public sealed partial class SettingsPane : UserControl
         bool repositoryMenuOpen = _selectedIndex >= 0 &&
             _selectedIndex == Array.IndexOf(_categories, SavesButton) &&
             RepositorySettingsControl.IsMenuOpen;
-        if (repositoryMenuOpen || _themeRemovalMenu is not null)
+        if (repositoryMenuOpen || _themeRemovalMenu is not null || _preferenceMenu is not null)
             return;
         if (key == VirtualKey.Enter && focused is ToggleSwitch toggleSwitch)
         {
@@ -2659,14 +2692,13 @@ public sealed partial class SettingsPane : UserControl
         }
         if (key is VirtualKey.Escape or VirtualKey.Back)
         {
-            if (key == VirtualKey.Back && focused is TextBox)
+            if (key == VirtualKey.Back && (IsPreferenceEditor(focused) || IsPreferenceEditor(args.OriginalSource)))
                 return;
-            if (key == VirtualKey.Escape && (ReferenceEquals(focused, NavSearchBox) || IsWithin(focused as DependencyObject, SettingResults)) &&
-                !string.IsNullOrEmpty(NavSearchBox.Text))
+            if (key == VirtualKey.Escape && IsSettingsOverview &&
+                (!string.IsNullOrEmpty(NavSearchBox.Text) || _showRecentSettings))
             {
                 args.Handled = true;
-                NavSearchBox.Text = string.Empty;
-                FocusControl(NavSearchBox);
+                ClearSettingResults();
                 return;
             }
             args.Handled = true;
@@ -2695,6 +2727,14 @@ public sealed partial class SettingsPane : UserControl
                 bool shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
                     .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
                 MoveTab(focused, null, shift);
+                return;
+            }
+            if (ReferenceEquals(focused, OverviewOptions) && key is VirtualKey.Down or VirtualKey.Up &&
+                (SettingResults.Visibility == Visibility.Visible || _showRecentSettings || !string.IsNullOrWhiteSpace(NavSearchBox.Text)))
+            {
+                args.Handled = true;
+                if (key == VirtualKey.Down && _settingHits.Length > 0) HandleSettingSearchKey(NavSearchBox, args);
+                else FocusControl(NavSearchBox);
                 return;
             }
             if (key is VirtualKey.Up or VirtualKey.Down ||
@@ -2759,7 +2799,7 @@ public sealed partial class SettingsPane : UserControl
         var previewField = FindSettingsFocusStop(focused, previewStops);
         if (openCombo is not null)
             return;
-        if (IsSettingsDetail && (ReferenceEquals(focused, BackButton) || ReferenceEquals(focused, DetailSearchButton)))
+        if (IsSettingsDetail && (ReferenceEquals(focused, BackButton) || ReferenceEquals(focused, DetailSearchButton) || ReferenceEquals(focused, DetailOptions)))
         {
             if (key is VirtualKey.Up or VirtualKey.Down)
             {
@@ -2768,11 +2808,12 @@ public sealed partial class SettingsPane : UserControl
                     FocusControl(key == VirtualKey.Down ? previewStops[0] : previewStops[^1]);
                 return;
             }
-            if ((key == VirtualKey.Right && ReferenceEquals(focused, BackButton)) ||
-                (key == VirtualKey.Left && ReferenceEquals(focused, DetailSearchButton)))
+            if (key is VirtualKey.Left or VirtualKey.Right)
             {
                 args.Handled = true;
-                FocusControl(key == VirtualKey.Right ? DetailSearchButton : BackButton);
+                Control[] actions = [BackButton, DetailSearchButton, DetailOptions];
+                int next = Array.IndexOf(actions, (Control)focused!) + (key == VirtualKey.Right ? 1 : -1);
+                if ((uint)next < (uint)actions.Length) FocusControl(actions[next]);
                 return;
             }
         }
@@ -3047,9 +3088,10 @@ public sealed partial class SettingsPane : UserControl
     {
         var stops = new List<Control>();
         if (BackButton.Visibility == Visibility.Visible) stops.Add(BackButton);
-        if (IsSettingsDetail) stops.Add(DetailSearchButton);
+        if (IsSettingsDetail) stops.AddRange([DetailSearchButton, DetailOptions]);
         if (NavSearchHost.Visibility == Visibility.Visible && NavSearchBox.IsEnabled)
             stops.Add(NavSearchBox);
+        if (NavSearchHost.Visibility == Visibility.Visible) stops.Add(OverviewOptions);
         if (SettingResults.Visibility == Visibility.Visible) stops.Add(SettingResults);
         else if (CategoryScroll.Visibility == Visibility.Visible) stops.AddRange(NavigationButtons());
         stops.AddRange(GetSelectedPageFocusStops()
@@ -3148,6 +3190,7 @@ public sealed partial class SettingsPane : UserControl
         StopSliderRepeatSound();
         CancelPageTransition();
         _isClosing = true;
+        ClearPreferenceNavigation();
         _personalizationDialog?.Hide();
         Closing?.Invoke(this, EventArgs.Empty);
         // 先取消自检，等抽屉滑出后再折叠子页，避免动画中途露出空白底板。

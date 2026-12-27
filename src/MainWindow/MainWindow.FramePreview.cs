@@ -24,6 +24,9 @@ public sealed partial class MainWindow
         string local = await Task.Run(PortWatchParser.DetectLocalGpu);
         if (_closed) return;
         _localGpu = local;
+        // Hardware detection can finish after the first database render.
+        if (OnLaunchPage && _scoutSection == ScoutSection.Overview && _scoutData is not null)
+            RenderDatabase();
         RefreshVisiblePreview();
     }
 

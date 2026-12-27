@@ -48,11 +48,18 @@ internal static class WorkshopBatch
             .ToArray();
 
         var coordinator = LauncherRuntime.UpdateCoordinator;
+        // Only work required by multiple roots needs its own cancellation and pause controls.
+        var sharedIds = orderedSelection.SelectMany(root =>
+                LauncherWorkshopCatalogParser.ResolveDependencies(root, catalog, new HashSet<string>(StringComparer.OrdinalIgnoreCase))
+                    .MissingDependencies.Append(root).Select(step => step.Id).Distinct(StringComparer.OrdinalIgnoreCase))
+            .GroupBy(id => id, StringComparer.OrdinalIgnoreCase).Where(group => group.Count() > 1)
+            .Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var gate = new object();
         async Task RunOneAsync((WorkshopItem Item, int Index, string Title, LauncherUpdateCoordinator.UpdateTaskHandle Handle, bool HighPriority) entry)
         {
             var (item, itemIndex, title, rootTask, _) = entry;
             using var rootScope = rootTask;
+            using var downloadScope = LauncherDownloadGate.Bind(rootTask.Id);
             using var itemCts = CancellationTokenSource.CreateLinkedTokenSource(token, rootTask.Token);
             IDisposable? slot = null;
             try
@@ -105,19 +112,20 @@ internal static class WorkshopBatch
                 // A waiter must not own a slot needed by the dependency it is waiting for.
                 slot.Dispose();
                 slot = null;
-                async Task<string?> InstallStepAsync(WorkshopItem step)
+                async Task<string?> InstallStepAsync(WorkshopItem step, LauncherUpdateCoordinator.UpdateTaskHandle handle,
+                    CancellationToken stepToken)
                 {
-                    using var stepSlot = await coordinator.AcquireSlotAsync(itemCts.Token).ConfigureAwait(true);
-                    itemCts.Token.ThrowIfCancellationRequested();
+                    using var stepSlot = await coordinator.AcquireSlotAsync(stepToken).ConfigureAwait(true);
+                    stepToken.ThrowIfCancellationRequested();
                     string source = DownloadPackageCache.Contains(step.PackageSha256, step.SizeBytes)
                         ? text.Get("modsFromCache") : text.Get("workshopDownloading");
                     var stepTitle = step.LocalizedTitle(language);
                     var label = stepTitle + " · " + source;
                     status(label);
-                    var progress = onStep?.Invoke(label, itemIndex);
-                    rootTask.ReportStatus(source);
-                    using var byteScope = LauncherWorkshopStore.PushByteProgress((r, t) => rootTask.ReportBytes(r, t));
-                    var result = await LauncherWorkshopStore.SyncModUnderOperationAsync(step, [target], [], progress, itemCts.Token,
+                    var progress = handle == rootTask ? onStep?.Invoke(label, itemIndex) : null;
+                    handle.ReportStatus(source);
+                    using var byteScope = LauncherWorkshopStore.PushByteProgress((r, t) => handle.ReportBytes(r, t));
+                    var result = await LauncherWorkshopStore.SyncModUnderOperationAsync(step, [target], [], progress, stepToken,
                         language: language, dependencyCatalog: catalog);
                     if (!result.Ok) return result.Summary;
                     if (result.InstalledCount > 0)
@@ -125,24 +133,51 @@ internal static class WorkshopBatch
                     return null;
                 }
 
+                async Task<string?> InstallSharedAsync(WorkshopItem step)
+                {
+                    using var handle = coordinator.Track("mod", step.LocalizedTitle(language), target.Repo, target.Repo,
+                        isUpdate: false, parent: token);
+                    using var scope = LauncherDownloadGate.Bind(handle.Id);
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, handle.Token);
+                    try
+                    {
+                        var error = await InstallStepAsync(step, handle, linked.Token);
+                        handle.Complete(error == null, error ?? text.Get("updatesDone"));
+                        return error;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        handle.Cancelled(text.Get("consoleStateCancelled"));
+                        throw;
+                    }
+                    catch (Exception error)
+                    {
+                        handle.Complete(false, error.Message);
+                        return error.Message;
+                    }
+                }
+
                 string? problem = null;
                 foreach (var step in order)
                 {
                     itemCts.Token.ThrowIfCancellationRequested();
-                    var candidate = new Lazy<Task<string?>>(() => InstallStepAsync(step));
+                    if (!sharedIds.Contains(step.Id))
+                    {
+                        problem = await InstallStepAsync(step, rootTask, itemCts.Token);
+                        if (problem != null) break;
+                        continue;
+                    }
+                    var candidate = new Lazy<Task<string?>>(() => InstallSharedAsync(step));
                     Lazy<Task<string?>> shared;
                     lock (gate)
                     {
                         installs.TryAdd(step.Id, candidate);
                         shared = installs[step.Id];
                     }
-                    // The owner must finish cleanup before the batch can exit. A follower
-                    // can cancel its own wait without cancelling another item's download.
                     try
                     {
-                        problem = ReferenceEquals(shared, candidate)
-                            ? await shared.Value.ConfigureAwait(true)
-                            : await shared.Value.WaitAsync(itemCts.Token).ConfigureAwait(true);
+                        problem = await shared.Value.WaitAsync(itemCts.Token).ConfigureAwait(true);
+                        itemCts.Token.ThrowIfCancellationRequested();
                     }
                     catch (OperationCanceledException) when (!itemCts.IsCancellationRequested)
                     {
@@ -164,12 +199,12 @@ internal static class WorkshopBatch
             }
             catch (OperationCanceledException) when (rootTask.Token.IsCancellationRequested && !token.IsCancellationRequested)
             {
-                rootTask.Complete(false, text.Get("consoleStateCancelled"));
+                rootTask.Cancelled(text.Get("consoleStateCancelled"));
                 lock (gate) failures.Add(title + " · " + text.Get("consoleStateCancelled"));
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
-                rootTask.Complete(false, text.Get("consoleStateCancelled"));
+                rootTask.Cancelled(text.Get("consoleStateCancelled"));
                 throw;
             }
             catch (Exception error)
@@ -197,7 +232,7 @@ internal static class WorkshopBatch
                     : coordinator.Track(string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase) ? "plugin" : "mod",
                         title, target.Repo, target.Repo, isUpdate: false);
                 queued.Add((item, queued.Count + 1, title, handle, highPriority));
-                handle.ReportStatus(text.Get("updatesQueued"));
+                handle.ReportQueued(text.Get("updatesQueued"));
             }
 
             await Task.WhenAll(queued.Where(q => q.HighPriority).Select(RunOneAsync)).ConfigureAwait(true);
@@ -206,8 +241,15 @@ internal static class WorkshopBatch
         }
         finally
         {
+            // Keep the batch cache and operation lock until every started dependency settles.
+            try { await Task.WhenAll(installs.Values.Where(lazy => lazy.IsValueCreated).Select(lazy => lazy.Value)); }
+            catch (OperationCanceledException) { } // Individual cancellations were accounted for above.
             // Phase one may have been cancelled before phase two ever took ownership.
-            foreach (var entry in queued) entry.Handle.Dispose();
+            foreach (var entry in queued)
+            {
+                if (token.IsCancellationRequested) entry.Handle.Cancelled(text.Get("consoleStateCancelled"));
+                entry.Handle.Dispose();
+            }
         }
         onCompleted?.Invoke(done, skipped, failures.Count);
         return string.Format(text.Get("modsBulkSummary"), done, skipped, failures.Count)
@@ -225,9 +267,17 @@ public sealed partial class WorkshopPane
         _installingSelection = true;
         var theme = DialogTheme;
         var catalog = _items;
+        int generation = _cardGeneration;
+        string category = _kindFilter, query = _searchQuery;
+        bool Current() => !_lifetime.IsCancellationRequested && IsWorkshopPageActive &&
+            XamlRoot == root && generation == _cardGeneration && category == _kindFilter && query == _searchQuery &&
+            selected.All(CanInstallCatalogItem);
         try
         {
-            var targets = LauncherWorkshopStore.LoadDeployedBuilds().Where(b => selected.Any(i => WorkshopBatch.Supports(i, b))).ToArray();
+            if (!Current()) return;
+            var targets = await Task.Run(() => LauncherWorkshopStore.LoadDeployedBuilds()
+                .Where(b => selected.Any(i => WorkshopBatch.Supports(i, b))).ToArray(), _lifetime);
+            if (!Current()) return;
             var list = new StackPanel { Spacing = 6 };
             list.Children.Add(LauncherDialog.Text(T("modsBatchTip", ""), theme));
             var choices = new List<(ModTargetBuild Build, CheckBox Box)>();
@@ -257,6 +307,8 @@ public sealed partial class WorkshopPane
                 companionSection.Root.Margin = new Thickness(0, 6, 0, 0);
                 list.Children.Add(companionSection.Root);
             }
+            var preview = new WorkshopInstallPreview(theme, T, _language, s => SoundRequested?.Invoke(this, s), Current);
+            list.Children.Add(preview.View);
             LauncherCornerStyle.Sweep(list, theme.Rounded);
             var confirm = LauncherDialog.Create(root, theme, T("modsChooseTarget", ""), LauncherDialog.Scroll(list, maxHeight: companionSection is not null ? 380 : 340),
                 primaryButtonText: T("workshopInstall", "安装"), closeButtonText: T("cancel", "取消"),
@@ -287,25 +339,30 @@ public sealed partial class WorkshopPane
                     companionSection.Root.Visibility = anyVisible ? Visibility.Visible : Visibility.Collapsed;
                 }
                 var lines = new List<string>();
+                var plan = new List<(WorkshopItem, IReadOnlyList<ModTargetBuild>, IReadOnlyList<WorkshopModDialogs.Requirement>)>();
                 foreach (var item in selected)
                 {
                     string line = item.LocalizedTitle(_language);
-                    int supported = builds.Count(b => WorkshopBatch.Supports(item, b));
+                    var eligible = builds.Where(b => WorkshopBatch.Supports(item, b)).ToArray();
+                    int supported = eligible.Length;
                     if (builds.Length > 1 || builds.Length != supported) line += $" · {supported}/{builds.Length}";
-                    if (supported > 0 && builds.Where(b => WorkshopBatch.Supports(item, b)).All(b =>
-                        _installedRecords.Any(r => r.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) &&
-                            LauncherWorkshopStore.MatchesTargetBuild(r, b))))
+                    var pending = eligible.Where(b => !_installedRecords.Any(r => r.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) &&
+                        LauncherWorkshopStore.MatchesTargetBuild(r, b))).ToArray();
+                    if (supported > 0 && pending.Length == 0)
                         line += " · " + T("workshopModRepoInstalled", "已安装");
                     var deps = WorkshopModDialogs.Requirements(item, catalog, _language);
+                    if (pending.Length != 0) plan.Add((item, pending, deps));
                     if (deps.Length != 0) line += " · " + string.Join(" + ", deps.Select(d => d.Name));
                     if (item.BackupNotice) line += "\n" + item.LocalizedBackupNotice(_language, T("workshopBackupNoticeDefault", ""));
                     lines.Add(line);
                 }
                 summary.Text = string.Join("\n", lines);
+                preview.SetPlan(plan, []);
             }
             foreach (var choice in choices) choice.Box.Click += (_, _) => Update();
             Update();
-            if (await LauncherDialog.ShowSerializedAsync(confirm, "workshop") != ContentDialogResult.Primary) return;
+            if (await LauncherDialog.TryShowSerializedAsync(confirm, "workshop", Current) != ContentDialogResult.Primary ||
+                !Current()) return;
             var selectedCompanions = companionSection?.GetSelectedPlugins() ?? [];
             var messages = new List<string>();
             bool needsAttention = false;
@@ -368,8 +425,24 @@ public sealed partial class WorkshopPane
                                 StatusText.Text = stepLabel;
                                 offset++;
                                 var stepProgress = transfer.StartStep(stepLabel, offset, count);
-                                var compRes = await InstallOrUpdatePluginWithHostAsync(companion, stepProgress, transfer.Token)
-                                    .ConfigureAwait(true);
+                                using var pluginTask = LauncherRuntime.UpdateCoordinator.Track("plugin", compTitle,
+                                    T("workshopCompanionHeading", "配套启动器插件"), isUpdate: false);
+                                using var scope = LauncherDownloadGate.Bind(pluginTask.Id);
+                                using var bytes = LauncherWorkshopStore.PushByteProgress(pluginTask.ReportBytes);
+                                using var linked = CancellationTokenSource.CreateLinkedTokenSource(transfer.Token, pluginTask.Token);
+                                WorkshopOperationResult compRes;
+                                try
+                                {
+                                    compRes = await InstallOrUpdatePluginWithHostAsync(companion, stepProgress, linked.Token)
+                                        .ConfigureAwait(true);
+                                    pluginTask.Complete(compRes.Ok, compRes.Message);
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    pluginTask.Cancelled(T("consoleStateCancelled", "已取消"));
+                                    transfer.Token.ThrowIfCancellationRequested();
+                                    compRes = new(false, T("consoleStateCancelled", "已取消"));
+                                }
                                 needsAttention |= !compRes.Ok || compRes.PendingRestart;
                                 companionLines.Add(compRes.Ok && compRes.PendingRestart
                                     ? $"{compTitle} · {compRes.Message}"

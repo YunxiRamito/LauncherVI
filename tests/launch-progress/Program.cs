@@ -180,7 +180,20 @@ Assert(Regex.IsMatch(stop, @"case GameSettingsSession.StopAction.Close:\s*Reques
 string trayCs = File.ReadAllText(Path.Combine(repoRoot, "src", "MainWindow", "MainWindow.Tray.cs"));
 string windowCs = File.ReadAllText(Path.Combine(repoRoot, "src", "MainWindow", "MainWindow.xaml.cs"));
 string sessionCs = File.ReadAllText(Path.Combine(repoRoot, "src", "MainWindow", "MainWindow.GameSettings.cs"));
-string trayExit = MethodBody(trayCs, "void ExitFromTray(");
+Assert(Regex.IsMatch(trayCs, @"void ExitFromTray\(\)\s*=>\s*RequestExit\(warnedAboutTasks:\s*false\);"),
+    "tray Exit must enter the shared exit path without skipping the active-task prompt");
+string trayExit = MethodBody(trayCs, "void RequestExit(");
+string taskPrompt = MethodBody(trayCs, "Task ConfirmTaskExitAsync(");
+Assert(Regex.IsMatch(trayExit, @"if \(!warnedAboutTasks && !Environment\.HasShutdownStarted && !GameSettingsSession\.IsRunning && HasPendingTasks\)\s*\{\s*_ = ConfirmTaskExitAsync\(\);\s*return;") &&
+    trayExit.IndexOf("ConfirmTaskExitAsync()", StringComparison.Ordinal) < trayExit.IndexOf("_deferredExit.Request()", StringComparison.Ordinal) &&
+    taskPrompt.Contains("defaultButton: ContentDialogButton.Close") &&
+    Regex.IsMatch(taskPrompt, @"== ContentDialogResult\.Primary\)\s*RequestExit\(warnedAboutTasks:\s*true\);") &&
+    !taskPrompt.Contains("_lifetime.Cancel()") && !taskPrompt.Contains("_exitRequested = true"),
+    "only an explicit confirmation can dismiss active tasks when no game is running");
+Assert(Regex.IsMatch(taskPrompt, @"if \(_taskExitPromptOpen\)\s*\{\s*ShowFromTray\(\);\s*return;") &&
+    taskPrompt.Contains("IsWindowMinimized()) ShowFromTray()") &&
+    taskPrompt.Contains("finally { _taskExitPromptOpen = false; }"),
+    "restore the minimized window and focus an existing exit prompt on repeated requests");
 string prepareCancel = MethodBody(launchCs, "void CancelLaunchPreparation(");
 Assert(!trayCs.Contains("KillTrackedPortProcesses(") && !trayCs.Contains("TryRequestGameClose(") &&
     !windowCs.Contains("KillTrackedPortProcesses(") && !prepareCancel.Contains("Kill") && !prepareCancel.Contains("_gameProcess") &&
@@ -230,7 +243,8 @@ Assert(!playback.Contains("LauncherThemePreview.Open(") && !playback.Contains("S
     intro.Contains("themePlaybackMediaFailed") && intro.Contains("await ClosePlaybackAsync(run);"),
     "intro playback skips reduced motion, reports failures and never substitutes cover art");
 
-Assert(launchCs.Contains("() => installAction ??= \"launchDeployNow\"") &&
+Assert(Regex.IsMatch(launchCs, @"await EnsureInstalledAsync\([^;]*?\(\) =>\s*\{[^}]*?if \(trial is not null\) throw new InvalidOperationException\([^;]*;\s*installAction \?\?= ""launchDeployNow"";\s*\}\)") &&
+    launchCs.Contains("bool oneClickLaunch = trial is not null || settings.Launch.OneClickLaunch;") &&
     Regex.IsMatch(launchCs, @"!retired && !installed!\.IsAdopted[\s\S]*?VerifyCurrentAsync\([\s\S]*?if \(verified is not null\) return verified;[\s\S]*?if \(retired\)[\s\S]*?return null;[\s\S]*?wanted = targetVersion;[\s\S]*?onDeployment\(\);[\s\S]*?StartStage\(action\);") &&
     Regex.IsMatch(launchCs, @"if \(installAction is not null\)[\s\S]*?RenderRepositorySelection\(\);[\s\S]*?if \(!oneClickLaunch\)[\s\S]*?job\.Finish\(LauncherJobState\.Done, installed\);[\s\S]*?return;"),
     "Repairing a damaged import must pin the chosen version and stop after deployment by default");

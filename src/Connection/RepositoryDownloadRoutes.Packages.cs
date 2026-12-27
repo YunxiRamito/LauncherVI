@@ -91,14 +91,14 @@ internal static partial class RepositoryDownloadRoutes
                 if (response.StatusCode != HttpStatusCode.OK || length > limit || (size > 0 && length.HasValue && length != size))
                     throw new HttpRequestException("CC 返回的安装包无效。");
                 await using var input = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false);
+                using var body = new Engine.LauncherDownloadGate.Body(idle, timeout);
                 // A legacy single-ticket server can leave an empty parallel staging file.
                 await using var output = new FileStream(scratch, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
                 meter = new RepositorySpeedMeter(true);
                 byte[] buffer = new byte[81920];
                 while (true)
                 {
-                    idle.CancelAfter(timeout);
-                    int count = await input.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                    int count = await body.ReadAsync(input, buffer).ConfigureAwait(false);
                     if (count == 0) break;
                     if (output.Position + count > limit || (size > 0 && output.Position + count > size))
                         throw new InvalidDataException();

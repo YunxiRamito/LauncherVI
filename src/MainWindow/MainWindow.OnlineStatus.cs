@@ -383,7 +383,6 @@ public sealed partial class MainWindow
         _onlineStatusMotion = null;
         if (show)
         {
-            Grid.SetColumnSpan(RepositoryStatusRow, 2);
             InstallWarningButton.Visibility = Visibility.Visible;
         }
         else
@@ -396,7 +395,6 @@ public sealed partial class MainWindow
         void Finish()
         {
             InstallWarningButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            if (!show) Grid.SetColumnSpan(RepositoryStatusRow, 3);
             InstallWarningButton.Opacity = 1;
             UpdateFocusTargets();
         }

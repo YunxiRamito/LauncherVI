@@ -2209,11 +2209,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 return;
             case Windows.System.VirtualKey.Escape:
                 args.Handled = true;
-                // 搜索开着时 Esc 先收回搜索，再按一次才关面板。
-                if (_searchOpen)
-                    CollapseSearch();
-                else
-                    GoBack();
+                GoBack();
                 return;
             case Windows.System.VirtualKey.Back:
                 // 退格在文本框里是删字，不拦。
@@ -2284,8 +2280,13 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     }
 
     /// <summary>← / Esc / 面包屑：构建日期页回到仓库页，仓库页直接关面板。</summary>
-    private void GoBack()
+    internal void GoBack()
     {
+        if (_searchOpen)
+        {
+            CollapseSearch();
+            return;
+        }
         if (_level == Level.Versions)
         {
             // 退出日期页：SwitchLevel 已经发过 "back"，这里不再补一声。

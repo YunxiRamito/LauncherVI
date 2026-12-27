@@ -482,8 +482,7 @@ public sealed partial class MainWindow
 
         if (args.Key == VirtualKey.Up)
         {
-            Control? topTarget = _titleUpdates.Buttons.FirstOrDefault(b => b.Visibility == Visibility.Visible && b.IsEnabled)
-                ?? (ConsoleButton is { Visibility: Visibility.Visible, IsEnabled: true } ? ConsoleButton : null);
+            Control? topTarget = ConsoleButton is { Visibility: Visibility.Visible, IsEnabled: true } ? ConsoleButton : null;
             if (topTarget is not null)
             {
                 args.Handled = true;

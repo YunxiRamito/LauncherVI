@@ -72,11 +72,16 @@ public sealed partial class MainWindow
         for (int i = 0; i < _links.Length; i++)
         {
             var button = _links[i];
-            button.KeyboardAccelerators.Add(new KeyboardAccelerator
+            var shortcut = new KeyboardAccelerator
             {
                 Key = (VirtualKey)((int)VirtualKey.Number1 + i),
                 Modifiers = VirtualKeyModifiers.Control
-            });
+            };
+            shortcut.Invoked += (_, args) =>
+            {
+                if (!ShellOwnsShortcut()) args.Handled = true;
+            };
+            button.KeyboardAccelerators.Add(shortcut);
             button.SizeChanged += (_, _) => PositionPageMark(false);
         }
         ShellNav.SizeChanged += (_, _) => { PositionPageMark(false); UpdateTitleHitRegions(); };
@@ -88,15 +93,14 @@ public sealed partial class MainWindow
         };
         TitleBarRight.SizeChanged += (_, _) => ResizeShellBar(Root.ActualWidth);
         CaptionInset.RegisterPropertyChangedCallback(ColumnDefinition.WidthProperty, (_, _) => ResizeShellBar(Root.ActualWidth));
-        foreach (var button in _titleUpdates.Buttons)
-            button.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => ResizeShellBar(Root.ActualWidth));
         PreferencesPane.SectionChanged += page => SelectPageMark(page);
         PreferencesPane.Dismissed += (_, _) =>
         {
             FinishPageMotion();
             SelectPageMark(_basePage);
         };
-        PreferencesPane.ShellBackRequested += () => _ = NavigateToAsync(_basePage);
+        PreferencesPane.ShellBackRequested += ReturnToPreviousPage;
+        PreferencesPane.CommandPaletteRequested += OpenCommandPalette;
         RepositoryPickerPanel.CatalogChanged += InvalidateShelf;
         RepositoryPickerPanel.BeforeShow += () =>
         {
@@ -104,6 +108,8 @@ public sealed partial class MainWindow
             ApplyRepositoryPickerPalette(_shellPalette, _highContrast);
         };
         InitializeFramePreview();
+        Root.PreviewKeyDown += ShellShortcutKeyDown;
+        Root.PointerPressed += ShellBackPointerPressed;
         Root.PreviewKeyDown += ShellNavigationKeyDown;
         Activated += (_, args) =>
         {
@@ -212,7 +218,10 @@ public sealed partial class MainWindow
             string label = _text.Get(titles[i]);
             _links[i].Content = label;
             AutomationProperties.SetName(_links[i], label);
-            ToolTipService.SetToolTip(_links[i], $"{label}  Ctrl+{i + 1}");
+            string hint = $"{label}  Ctrl+{i + 1}";
+            if (_links[i] == NavSettings)
+                hint += $"\n{_text.Get("commandPaletteTitle")}  Ctrl+K\n{_text.Get("taskCenterTitle")}  Ctrl+J";
+            ToolTipService.SetToolTip(_links[i], hint);
         }
         ShelfTitle.Text = _text.Get("shellProjects");
         BuildsTitle.Text = _text.Get("shellVersions");
@@ -262,16 +271,14 @@ public sealed partial class MainWindow
         double tools = Math.Ceiling(TitleBarRight.DesiredSize.Width);
         TitleBar.ColumnDefinitions[2].MinWidth = tools;
         double available = width - CaptionInset.Width.Value - tools;
-        // The activity button switches to its icon when the full label cannot fit.
-        double chip = _titleUpdates.Buttons.Any(b => b.Visibility == Visibility.Visible) ? 32 : 0;
-        double fixedLeft = gutter + TitleBarContent.ColumnSpacing + chip;
+        double fixedLeft = gutter + TitleBarContent.ColumnSpacing;
         VersionBadge.Visibility = width < 870 ? Visibility.Collapsed : Visibility.Visible;
         BrandFit.MaxWidth = double.PositiveInfinity;
         TitleBrand.Measure(space);
         double font = 12 + 4 * t;
         double padding = 7 + 9 * t;
         double nav = MeasureLinks(font, padding);
-        // Leave room on both sides before long labels can touch the update or tool buttons.
+        // Keep long labels clear of the brand and window tools.
         double budget = Math.Floor(available - fixedLeft - TitleBrand.DesiredSize.Width) - 16;
         if (nav > budget && VersionBadge.Visibility == Visibility.Visible)
         {
@@ -303,6 +310,7 @@ public sealed partial class MainWindow
     private void SelectPageMark(ShellPage page)
     {
         bool move = page != _visiblePage;
+        if (move) RememberShellPage(page);
         _visiblePage = page;
         // WinUI can apply the parent fade to each child separately. Keep the
         // underlying page arranged for a fast return, but out of the blend.
@@ -346,7 +354,7 @@ public sealed partial class MainWindow
         if (index >= 0) await NavigateToAsync((ShellPage)index);
     }
 
-    private async Task NavigateToAsync(ShellPage page)
+    private async Task NavigateToAsync(ShellPage page, ScoutSection? section = null)
     {
         if (_closed || _startupHomePending || _themePlaybackHidesCaption || _launchLoadingScreenOpen
             || _customRepositoryDialogOpen || PreferencesPane.HasOpenTransientPopup) return;
@@ -387,7 +395,7 @@ public sealed partial class MainWindow
         bool dismissing = PreferencesPane.IsOpen;
         bool changed = _basePage != page;
         _basePage = page;
-        if (changed || page == ShellPage.Launch) SyncDatabasePage();
+        if (changed || page == ShellPage.Launch) SyncDatabasePage(section);
         if (changed) RefreshSelectedFps();
         SelectPageMark(page);
         if (changed)

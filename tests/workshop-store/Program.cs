@@ -18,6 +18,8 @@ int failed = 0;
 
 void Check(string name, Action body)
 {
+    if (args is ["--offline-catalog"] && !name.StartsWith("MergeWithThemes ", StringComparison.Ordinal)
+        && !name.StartsWith("workshop catalog transport:", StringComparison.Ordinal)) return;
     if (args is ["--vise"] && !name.StartsWith("VISE ", StringComparison.Ordinal)) return;
     if (args is ["--danmaku-widget"] && !name.StartsWith("Danmaku widget ", StringComparison.Ordinal)) return;
     if (args is ["--inventory"] && !new[] { "Mod inventory", "Repo-upgrade", "Running process lock",
@@ -62,6 +64,81 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    if (args.Length == 0 || args is ["--file-preview"])
+    {
+        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(JsonSerializer.Serialize(new
+        {
+            items = new[] { new { id = "community.preview", kind = "mod", packageMode = "mod-package",
+                version = "1.0", installLayout = "mods-dir", package = new { url = "workshop/preview.zip",
+                    sha256 = new string('a', 64), sizeBytes = 100 } } }
+        })).Items.Single();
+        var root = Directory.CreateDirectory(Path.Combine(testRoot, "preview-build")).FullName;
+        var build = new ModTargetBuild("test/preview", "v1", "default", root);
+        byte[] data = CreateZipBytes(("mods/demo.dll", [1]), ("mods/settings.ini", [2]), ("proxy/skipped.dll", [3]));
+        int downloads = 0;
+        using var client = new HttpClient(new MockZipHandler(() => { downloads++; return data; }));
+        LauncherWorkshopStore.ModFilePreview Preview(string? digest = null, CancellationToken token = default) =>
+            LauncherWorkshopStore.PreviewModFilesAsync(item with
+            {
+                PackageSha256 = digest ?? Sha256Hex(data), SizeBytes = data.Length
+            }, [build], "en", token, client).GetAwaiter().GetResult().Single();
+        Check("File preview respects cancellation before downloading", () =>
+        {
+            try { Preview(token: new CancellationToken(true)); throw new Exception("ignored cancellation"); }
+            catch (OperationCanceledException) { Assert(downloads == 0, "unexpected download"); }
+        });
+        Check("File preview reports additions without creating a target folder", () =>
+        {
+            var p = Preview();
+            Assert(p.Added is ["mods/demo.dll", "mods/settings.ini"] && p.Existing.Length == 0, "incorrect plan");
+            Assert(!Directory.EnumerateFileSystemEntries(root).Any(), "preview wrote to the build");
+        });
+        Check("File preview distinguishes collisions and reuses a verified download", () =>
+        {
+            Directory.CreateDirectory(Path.Combine(root, "mods"));
+            string ini = Path.Combine(root, "mods", "settings.ini");
+            File.WriteAllText(ini, "personal");
+            var p = Preview();
+            Assert(p.Added is ["mods/demo.dll"] && p.Existing is ["mods/settings.ini"], "missed existing file");
+            Assert(downloads == 1 && File.ReadAllText(ini) == "personal", "redownload or write");
+        });
+        Check("File preview follows the loader, proxy and app-data mappings", () =>
+        {
+            LauncherWorkshopStore.ModFilePreview Map(string layout) =>
+                LauncherWorkshopStore.PreviewModFilesAsync(item with
+                {
+                    PackageSha256 = Sha256Hex(data), SizeBytes = data.Length, InstallLayout = layout
+                }, [build], "en", default, client).GetAwaiter().GetResult().Single();
+            Directory.CreateDirectory(Path.Combine(root, "DLL_Loader"));
+            Assert(Map("auto-larp").Added is ["DLL_Loader/dlls/demo.dll", "DLL_Loader/dlls/settings.ini"], "loader");
+            Assert(Map("proxy-root").Added is ["skipped.dll"], "proxy");
+            var local = Map("appdata-mods");
+            Assert(local.Added is ["demo.dll", "settings.ini"] && !Directory.Exists(local.Root), "app-data");
+            Assert(downloads == 1, "preview downloaded the same payload more than once");
+        });
+        Check("File preview follows the VISE prefix without extracting scripts", () =>
+        {
+            var dir = Directory.CreateDirectory(Path.Combine(root, "bin", "vise")).FullName;
+            File.WriteAllText(Path.Combine(dir, "vise_core.dll"), "test");
+            data = CreateZipBytes(("plugins/test.asi", [5]), ("scripts/readme.luau", [6]));
+            var plan = LauncherWorkshopStore.PreviewModFilesAsync(item with
+            {
+                PackageSha256 = Sha256Hex(data), SizeBytes = data.Length, InstallLayout = "vise-plugins"
+            }, [build], "en", default, client).GetAwaiter().GetResult().Single();
+            Assert(plan.Added is ["bin/vise/plugins/test.asi", "bin/vise/scripts/readme.luau"], "VISE prefix");
+            Assert(!Directory.EnumerateDirectories(dir).Any(), "extracted during preview");
+        });
+        Check("File preview rejects mismatched packages and escaping paths", () =>
+        {
+            try { Preview(new string('b', 64)); throw new Exception("ignored hash"); }
+            catch (InvalidDataException) { }
+            data = CreateZipBytes(("mods/../../escape.dll", [4]));
+            try { Preview(); throw new Exception("unsafe entry"); }
+            catch (InvalidDataException) { }
+            Assert(!File.Exists(Path.Combine(testRoot, "escape.dll")), "extracted an unsafe entry");
+        });
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args is ["--pandamart-v8", var archivePath])
     {
         Check("PandaMart v8 original archive, legacy layout and player settings", () =>
@@ -1552,6 +1629,24 @@ try
         Assert(merged[0].Kind == "theme", "kind should be theme");
         Assert(merged[0].Downloads == 77, "theme downloads should attach");
         Assert(merged[0].ThemeEntry is not null, "ThemeEntry must be preserved");
+
+        var previewPath = Path.Combine(testRoot, "cache", "workshop-themes.json");
+        var original = Environment.GetEnvironmentVariable(LauncherThemeCatalog.CatalogUrlVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(LauncherThemeCatalog.CatalogUrlVariable, null);
+            LauncherWorkshopCatalogTransport.TryWriteCatalogCache(previewPath, themesJson);
+            Assert(LauncherWorkshopCatalogTransport.ReadThemePreview(previewPath)?.Packs.Single().Id == "vice-sunset",
+                "Verified public theme list survives a restart");
+            Environment.SetEnvironmentVariable(LauncherThemeCatalog.CatalogUrlVariable, "https://example.invalid/custom.json");
+            Assert(LauncherWorkshopCatalogTransport.ReadThemePreview(previewPath) is null, "No mixing of catalog origins");
+            Environment.SetEnvironmentVariable(LauncherThemeCatalog.CatalogUrlVariable, null);
+            File.WriteAllText(previewPath, "{");
+            Assert(LauncherWorkshopCatalogTransport.ReadThemePreview(previewPath) is null, "Discard corrupt cache");
+            File.WriteAllText(previewPath, themesJson.PadRight(LauncherThemeCatalog.MaxDocumentBytes + 1));
+            Assert(LauncherWorkshopCatalogTransport.ReadThemePreview(previewPath) is null, "Discard oversized cache");
+        }
+        finally { Environment.SetEnvironmentVariable(LauncherThemeCatalog.CatalogUrlVariable, original); }
     });
 
     Check("Safe configPath resolution allows allowlisted tokens and rejects traversal/drive/UNC/bare roots", () =>
@@ -2883,6 +2978,12 @@ try
         Assert(cachedItems.Count == 1 && cachedItems[0].Id == "community.fallback-test" && cachedUpdatedAt == "2026-12-22T12:00:00Z",
             "cached catalog contents mismatch");
         Assert(cachedDownloads.TryGetValue("theme.demo", out int ctd) && ctd == 7, "cached themeDownloads mismatch");
+        File.WriteAllText(cacheFile, validJson, Encoding.UTF8);
+        Assert(LauncherWorkshopCatalogTransport.TryReadExtensionsCache(cacheFile, out _, out _, out _),
+            "Read older extension caches with UTF-8 preamble");
+        using (var file = File.OpenWrite(cacheFile)) file.SetLength(8 * 1024 * 1024 + 1);
+        Assert(!LauncherWorkshopCatalogTransport.TryReadExtensionsCache(cacheFile, out _, out _, out _),
+            "Discard oversized extension cache");
 
         // Caller cancellation must stop immediately without probing fallback origins.
         var cancelSeen = new List<string>();

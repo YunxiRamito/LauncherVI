@@ -437,7 +437,16 @@ public sealed partial class MainWindow
             RepositoryHeadline.TextLineBounds = label.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c) || c == ' ')
                 ? TextLineBounds.TrimToBaseline : TextLineBounds.Full;
             RepositoryHeadline.Text = label;
-            ToolTipService.SetToolTip(RepositoryHeadline, label);
+            var info = new ToolTip { Content = label };
+            info.Opened += async (_, _) =>
+            {
+                string current = _homeRepository;
+                await EnsurePersonalReportsAsync();
+                if (_closed || current != _homeRepository || !info.IsOpen) return;
+                string lastPlay = LastPersonalRunText(current);
+                info.Content = lastPlay.Length == 0 ? label : $"{label}\n{lastPlay}";
+            };
+            ToolTipService.SetToolTip(RepositoryHeadline, info);
         }
         if (_closed) return;
         if (changed || _wordmarkEm == 0 || label != _measuredLabel)

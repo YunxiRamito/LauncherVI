@@ -39,7 +39,7 @@ public sealed partial class MainWindow
     private int _unifiedDownloadDepth;
 
     private bool IsUnifiedDownloadActive =>
-        _unifiedDownloadDepth > 0 || Engine.LauncherRuntime.UpdateCoordinator.GetSummary().ActiveCount > 0;
+        _unifiedDownloadDepth > 0 || Engine.LauncherRuntime.UpdateCoordinator.HasActiveContentTransfer;
 
     private IDisposable BeginUnifiedDownloadBatch()
     {
@@ -78,10 +78,10 @@ public sealed partial class MainWindow
     private void ShowWorkshopProgress()
     {
         if (_closed || _homeTransfer == null) return;
-        bool titlebarUpdating = IsUnifiedDownloadActive;
-        if (titlebarUpdating && LaunchProgressCard.Visibility == Visibility.Visible)
+        bool transferring = IsUnifiedDownloadActive;
+        if (_unifiedDownloadDepth > 0 && LaunchProgressCard.Visibility == Visibility.Visible)
             LaunchProgressCard.Visibility = Visibility.Collapsed;
-        bool available = LaunchProgressCard.Visibility != Visibility.Visible && !titlebarUpdating;
+        bool available = LaunchProgressCard.Visibility != Visibility.Visible && !transferring;
         _homeTransfer.Show(available ? _workshopTransfer : null, available && !_reduceMotion,
             _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
     }
@@ -175,7 +175,7 @@ public sealed partial class MainWindow
             percentage: null,
             fallbackStageTitle: LaunchLabel.Text));
 
-        if (IsUnifiedDownloadActive)
+        if (_unifiedDownloadDepth > 0)
         {
             if (LaunchProgressCard.Visibility == Visibility.Visible)
                 LaunchProgressCard.Visibility = Visibility.Collapsed;

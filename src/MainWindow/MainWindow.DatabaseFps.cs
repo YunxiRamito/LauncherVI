@@ -19,7 +19,11 @@ public sealed partial class MainWindow
 
     private void RenderScoutEstimate(ScoutSnapshot data)
     {
-        string[] repos = data.Repos.Where(r => r.Samples > 0).Select(r => r.Repo).ToArray();
+        // Keep an explicit detail-page destination even when this snapshot has
+        // only local results for it. Do not silently query a different repository.
+        string[] repos = data.Repos.Where(r => r.Samples > 0 ||
+            string.Equals(r.Repo, _estimateQuery?.Repo, StringComparison.OrdinalIgnoreCase))
+            .Select(r => r.Repo).ToArray();
         string? Find(string? name) => repos.FirstOrDefault(r => string.Equals(r, name, StringComparison.OrdinalIgnoreCase));
         string selected = Find(_estimateQuery?.Repo) ?? Find(SelectedRepository) ?? repos.FirstOrDefault() ?? "";
         var gpuDefault = string.IsNullOrWhiteSpace(_frameSettings.GpuOverride) ? _localGpu : _frameSettings.GpuOverride.Trim();
@@ -58,7 +62,7 @@ public sealed partial class MainWindow
 
         FrameworkElement Choice(string id, string key, string current, string[] values, Action<string> changed)
         {
-            var combo = new ComboBox
+            var combo = new LauncherComboBox
             {
                 ItemsSource = values.Select(value => id == "Upscaler" && value == "off" ? Db("Native") : EstimateOption(value)).ToArray(),
                 SelectedIndex = Array.IndexOf(values, current),
@@ -299,6 +303,7 @@ public sealed partial class MainWindow
             content.Children.Add(DbText(Db("LowVram"), 13, wrap: true));
         if (result.Machines is > 0 and < 10) content.Children.Add(DbText(Db("SmallSample"), 13, wrap: true));
         content.Children.Add(DbText(Db("EstimateNote"), 12, muted: true, wrap: true));
+        if (_estimateQuery is { } query) AddRecommendationActions(content, query, result);
         return DbCard(content);
     }
 }

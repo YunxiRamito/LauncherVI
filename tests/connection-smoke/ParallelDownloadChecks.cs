@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using LauncherVI;
+using LauncherVI.Engine;
 
 internal static class ParallelDownloadChecks
 {
@@ -13,6 +14,17 @@ internal static class ParallelDownloadChecks
     private const string Key = "fixture/asset.bin";
     private static readonly Uri Asset = new(RepositoryDownloadRoutes.CcRoot + Key);
     private enum Mode { Complete, Legacy, WrongRange, DuplicateTickets, Interrupted }
+
+    private sealed class PauseFirstChunk : IProgress<(long Received, long Total)>
+    {
+        internal readonly TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void Report((long Received, long Total) value)
+        {
+            if (Ready.Task.IsCompleted) return;
+            LauncherDownloadGate.SetPaused(Key, true);
+            Ready.TrySetResult();
+        }
+    }
 
     internal static async Task RunAsync(Action<bool, string> check, string data)
     {
@@ -30,8 +42,18 @@ internal static class ParallelDownloadChecks
             int total = mode == Mode.Legacy ? 100 * MiB : bytes.Length;
             var mirror = new Mirror(bytes, total, mode);
             using var client = new HttpClient(mirror);
+            using var scope = LauncherDownloadGate.Bind(Key);
+            var progress = mode == Mode.Complete ? new PauseFirstChunk() : null;
             Task<bool> transfer = RepositoryDownloadRoutes.TryParallelAsync(client, Asset, part, Offset, total,
-                sha, null, false, TimeSpan.FromSeconds(5), cancellation.Token);
+                sha, progress, false, TimeSpan.FromSeconds(5), cancellation.Token);
+            if (progress != null)
+            {
+                await Task.WhenAny(progress.Ready.Task, transfer).WaitAsync(cancellation.Token);
+                await Task.Delay(80, cancellation.Token);
+                check(LauncherDownloadGate.IsPaused(Key) && !transfer.IsCompleted,
+                    "CC pause also holds siblings whose headers arrived after the pause");
+                LauncherDownloadGate.SetPaused(Key, false);
+            }
             bool success = false, cancelled = false, rejected = false;
             if (mode == Mode.Interrupted)
             {

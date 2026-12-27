@@ -35,7 +35,8 @@ public sealed partial class MainWindow
     private void RestartLauncherForDataMigration()
     {
         if (_closed) return;
-        if (LauncherProcess.IsRunningNoPump(_gameProcess) || LauncherRuntime.Jobs.Active().Count > 0)
+        if (LauncherProcess.IsRunningNoPump(_gameProcess) || LauncherRuntime.Jobs.Active().Count > 0 ||
+            HasPendingTasks || _taskExitPromptOpen || _closePromptOpen)
         {
             ShowLauncherNotice("data.restart",
                 AiEntryText("aiDataRestartTitle", "需要重启启动器"),
@@ -63,7 +64,8 @@ public sealed partial class MainWindow
             psi.ArgumentList.Add("-WindowStyle");
             psi.ArgumentList.Add("Hidden");
             psi.ArgumentList.Add("-Command");
-            psi.ArgumentList.Add("Wait-Process -Id ([int]$env:LAUNCHER_VI_RELAUNCH_PID) -Timeout 10 -ErrorAction SilentlyContinue; Start-Process -FilePath $env:LAUNCHER_VI_RELAUNCH_EXE");
+            psi.ArgumentList.Add("$owner = Get-Process -Id ([int]$env:LAUNCHER_VI_RELAUNCH_PID) -ErrorAction SilentlyContinue; " +
+                "if (!$owner -or $owner.WaitForExit(10000)) { Start-Process -FilePath $env:LAUNCHER_VI_RELAUNCH_EXE }");
             Process.Start(psi);
         }
         catch (Exception error)

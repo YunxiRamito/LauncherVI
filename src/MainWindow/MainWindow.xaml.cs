@@ -198,15 +198,7 @@ public sealed partial class MainWindow : Window
                 RefreshRepositoryList(deferPanelLoad: true, useSavedSelection: true);
             }
         };
-        // 「仓库」页空状态里的「前往选择仓库」：收起设置面板再打开首页仓库面板
-        // （面板在设置页下面，不先关掉这一层就会被挡住）。
-        PreferencesPane.RepositoryPickerRequested += async (_, _) =>
-        {
-            if (PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync())
-                return;
-            if (!MainInteractionBlocked)
-                OpenRepositoryPicker();
-        };
+        PreferencesPane.RepositoryPickerRequested += (_, _) => _ = OpenRepositoryPickerForAsync(null);
         PreferencesPane.WorkshopRepositoryPickerRequested += repo => _ = OpenRepositoryPickerForAsync(repo);
         InitializeWorkshopProgress();
         Root.PreviewKeyDown += SettingsPane_GlobalPreviewKeyDown;
@@ -999,7 +991,7 @@ public sealed partial class MainWindow : Window
 
     private void SettingsPane_GlobalPreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Handled || !PreferencesPane.IsOpen || args.Key != VirtualKey.Escape || Root.XamlRoot is not { } root)
+        if (args.Handled || TransientOverlayOpen || !PreferencesPane.IsOpen || args.Key != VirtualKey.Escape || Root.XamlRoot is not { } root)
             return;
 
         if (PreferencesPane.HasOpenTransientPopup)
@@ -1030,7 +1022,7 @@ public sealed partial class MainWindow : Window
         args.Handled = true;
         // 焦点漏到外壳时也是用户在按 Esc 关面板，所以走面板自己的返回入口，
         // 免得这条兜底路径关得掉面板却没有声音。
-        RepositoryPickerPanel.RequestBack();
+        RepositoryPickerPanel.GoBack();
     }
 
     private void OpenShellSection(Button returnFocus, string category)

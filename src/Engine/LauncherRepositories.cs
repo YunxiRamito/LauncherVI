@@ -1962,15 +1962,15 @@ internal sealed class RepositoryDownloader
             }
             catch (IOException) when (mirror) { throw new HttpRequestException("CC 连接中断。"); }
             await using var source = stream;
+            using var body = new LauncherDownloadGate.Body(idle, timeout);
             byte[] buffer = new byte[81920];
             while (true)
             {
                 // Scope recovery to the network read only, never file writes or callbacks.
                 int read;
-                idle.CancelAfter(timeout);
                 try
                 {
-                    read = await source.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                    read = await body.ReadAsync(source, buffer).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
                 {
@@ -1983,7 +1983,6 @@ internal sealed class RepositoryDownloader
                     return new(received, TimeSpan.FromMilliseconds(500));
                 }
                 catch (IOException) when (mirror) { throw new HttpRequestException("CC 连接中断。"); }
-                finally { idle.CancelAfter(Timeout.InfiniteTimeSpan); }
                 if (read == 0) break;
                 if (read > asset.SizeBytes - received)
                     throw InvalidResponse("下载内容超过目录声明的大小");

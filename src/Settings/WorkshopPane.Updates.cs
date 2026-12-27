@@ -40,6 +40,12 @@ public sealed partial class WorkshopPane
     private async Task<IReadOnlyList<WorkshopModUpdate>> RecountModUpdatesAsync(
         bool refresh = false, CancellationToken cancellation = default, bool interactive = false)
     {
+        if (WorkshopOffline)
+        {
+            if (interactive) throw new System.Net.Http.HttpRequestException(CatalogReadOnlyMessage);
+            if (refresh) WorkshopCheckFailed?.Invoke(CatalogReadOnlyMessage);
+            return [];
+        }
         if (!refresh && _modUpdateCatalog is null) return [];
         var catalog = _modUpdateCatalog ?? [];
         int generation = ++_modCheckGeneration;
@@ -125,7 +131,7 @@ public sealed partial class WorkshopPane
         _showingModUpdates = true;
         try
         {
-            var updates = await RecountModUpdatesAsync(refresh: selectedInstall is not null || selection is not null,
+            var updates = await RecountModUpdatesAsync(refresh: _modUpdateCatalog is null || selectedInstall is not null || selection is not null,
                 cancellation: _lifetime, interactive: true);
             if (_lifetime.IsCancellationRequested) return;
             if (selectedInstall is not null) updates = WorkshopModUpdate.InScope(updates, [selectedInstall]);
@@ -169,8 +175,9 @@ public sealed partial class WorkshopPane
                         return (false, T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
                     string titleText = update.Item.LocalizedTitle(_language);
                     using var taskHandle = coordinator.Track("mod", titleText, update.Build.Repo, update.Build.Repo);
+                    using var downloadScope = LauncherDownloadGate.Bind(taskHandle.Id);
                     using var modCts = CancellationTokenSource.CreateLinkedTokenSource(transfer.Token, taskHandle.Token);
-                    taskHandle.ReportStatus(T("updatesQueued", "排队中"));
+                    taskHandle.ReportQueued(T("updatesQueued", "排队中"));
                     IDisposable? slot = null;
                     var state = new RowState { Activity = transfer };
                     try
@@ -198,12 +205,12 @@ public sealed partial class WorkshopPane
                     {
                         pending.Remove(update);
                         ReportUpdate(update, ModUpdatePhase.Idle);
-                        taskHandle.Complete(false, T("consoleStateCancelled", "已取消"));
+                        taskHandle.Cancelled(T("consoleStateCancelled", "已取消"));
                         return (false, T("consoleStateCancelled", "已取消"));
                     }
                     catch (OperationCanceledException)
                     {
-                        taskHandle.Complete(false, T("consoleStateCancelled", "已取消"));
+                        taskHandle.Cancelled(T("consoleStateCancelled", "已取消"));
                         throw;
                     }
                     catch (Exception error)

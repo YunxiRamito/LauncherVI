@@ -1146,7 +1146,8 @@ internal static class LauncherWorkshopCatalogTransport
                 response.EnsureSuccessStatusCode();
                 string json = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
                 var parsed = LauncherWorkshopCatalogParser.ParseExtensionsJson(json);
-                TryWriteExtensionsCache(cacheFilePath, json);
+                cancellation.ThrowIfCancellationRequested();
+                TryWriteCatalogCache(cacheFilePath, json);
                 return parsed;
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -1164,6 +1165,17 @@ internal static class LauncherWorkshopCatalogTransport
         throw new HttpRequestException(summary, lastError);
     }
 
+    private static string? ReadCatalogCache(string path, int maxBytes)
+    {
+        using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        long length = input.Length;
+        if (length <= 0 || length > maxBytes) return null;
+        byte[] bytes = new byte[(int)length];
+        input.ReadExactly(bytes);
+        // Earlier builds emitted the UTF-8 preamble for extension catalogues.
+        return Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
+    }
+
     internal static bool TryReadExtensionsCache(
         string? cacheFilePath,
         out IReadOnlyList<WorkshopItem> items,
@@ -1177,7 +1189,8 @@ internal static class LauncherWorkshopCatalogTransport
             return false;
         try
         {
-            string json = File.ReadAllText(cacheFilePath, Encoding.UTF8);
+            string? json = ReadCatalogCache(cacheFilePath, 8 * 1024 * 1024);
+            if (json is null) return false;
             (items, themeDownloads, updatedAt) = LauncherWorkshopCatalogParser.ParseExtensionsJson(json);
             return items.Count > 0;
         }
@@ -1187,22 +1200,38 @@ internal static class LauncherWorkshopCatalogTransport
         }
     }
 
-    internal static void TryWriteExtensionsCache(string? cacheFilePath, string json)
+    internal static LauncherThemeCatalog? ReadThemePreview(string cacheFilePath)
+    {
+        if (LauncherThemeCatalog.ResolveUrl() != LauncherThemeCatalog.DefaultUrl) return null;
+        try
+        {
+            var json = ReadCatalogCache(cacheFilePath, LauncherThemeCatalog.MaxDocumentBytes);
+            return json is null ? null : LauncherThemeCatalog.Parse(json, new Uri(LauncherThemeCatalog.DefaultUrl));
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    internal static void TryWriteCatalogCache(string? cacheFilePath, string json)
     {
         if (string.IsNullOrWhiteSpace(cacheFilePath))
             return;
+        string temp = $"{cacheFilePath}.{Guid.NewGuid():N}.tmp";
         try
         {
             string? dir = Path.GetDirectoryName(cacheFilePath);
             if (!string.IsNullOrWhiteSpace(dir))
                 Directory.CreateDirectory(dir);
-            string temp = cacheFilePath + ".tmp";
-            File.WriteAllText(temp, json, Encoding.UTF8);
+            File.WriteAllText(temp, json);
             File.Move(temp, cacheFilePath, overwrite: true);
         }
-        catch
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             // Cache persistence is best effort.
+            try { File.Delete(temp); }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
         }
     }
 }

@@ -520,6 +520,10 @@ internal sealed class LauncherSettings
 {
     // Null expects a missing file, including the first save of a new document.
     internal string? DiskRevision { get; set; }
+    // File writer generation is independent of both the compatible schema and product build.
+    // New documents get the stamp on their first successful save, without creating a backup.
+    internal const int CurrentGeneration = 2;
+    public int LauncherGeneration { get; set; }
 
     internal const int SchemaVersion = 1;
 
@@ -848,7 +852,26 @@ internal sealed class LauncherSettings
         if (repo.Length == 0 || !Ui.LaunchProfiles.TryGetValue(repo, out var profile))
             return;
 
-        var p = EffectiveParamsFor(repo);
+        MirrorParams(EffectiveParamsFor(repo), profile);
+    }
+
+    // Only update fields still following global defaults. Keep per-repository choices intact.
+    internal void SyncFollowingProfiles(LaunchParamsSettings previous)
+    {
+        foreach (var (repo, profile) in Ui.LaunchProfiles)
+        {
+            if (HasRepoParamsOverride(repo)) continue;
+            var before = new Dictionary<string, string>(profile, profile.Comparer);
+            var after = new Dictionary<string, string>(profile, profile.Comparer);
+            MirrorParams(previous, before);
+            MirrorParams(Params, after);
+            foreach (var (key, value) in after)
+                if (profile[key] == before[key] && value != before[key]) profile[key] = value;
+        }
+    }
+
+    private static void MirrorParams(LaunchParamsSettings p, Dictionary<string, string> profile)
+    {
         if (profile.ContainsKey("resolution")) profile["resolution"] = p.Res;
         if (profile.ContainsKey("res")) profile["res"] = p.Res;
         if (profile.ContainsKey("dlss")) profile["dlss"] = p.Dlss;
@@ -1396,7 +1419,7 @@ internal sealed class LauncherSettings
 }
 
 /// <summary>Load / save <see cref="LauncherSettings"/> with atomic replacement.</summary>
-internal static class LauncherSettingsStore
+internal static partial class LauncherSettingsStore
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -1555,7 +1578,7 @@ internal static class LauncherSettingsStore
                     bool migrateUpdateMode = parsed.Updates is { IndependentMode: false };
                     var settings = parsed.Normalize();
                     settings.DiskRevision = text;
-                    if (persistMigration && (settings.Precompile.DefaultsVersion != defaultsVersionBefore || migrateUpdateMode)
+                    if (persistMigration && settings.LauncherGeneration <= LauncherSettings.CurrentGeneration && (settings.Precompile.DefaultsVersion != defaultsVersionBefore || migrateUpdateMode)
                         && LauncherSettingsStore.Save(settings))
                     {
                         LauncherLog.Write("settings",
@@ -1702,15 +1725,36 @@ internal static class LauncherSettingsStore
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
     }
 
+    // The desktop host adds the v2 upgrade guard. Isolated engine tools link this store alone.
+    static partial void ProtectUpgrade(string previous);
+
     // Caller holds both locks through comparison, atomic replacement and publication.
     // A newly constructed document can create a file, never blindly replace one.
     private static bool TryWrite(LauncherSettings owner, LauncherSettings document, bool explicitGrant = false)
     {
         try
         {
+            // Do not serialize a newer document through an older, lossy model, even on reset.
+            if (owner.LauncherGeneration > LauncherSettings.CurrentGeneration ||
+                document.LauncherGeneration > LauncherSettings.CurrentGeneration) return false;
             if (!explicitGrant && document.Telemetry.ConsentState == "accepted" &&
                 (PendingWithdrawal() is not null || _stopScout?.WaitOne(0) == true)) return false;
-            string text = JsonSerializer.Serialize(document, Json);
+            if (owner.LauncherGeneration < LauncherSettings.CurrentGeneration && owner.DiskRevision is { } previous)
+            {
+                if (ReadRevision() != previous) return false;
+                ProtectUpgrade(previous);
+            }
+            int originalGeneration = document.LauncherGeneration;
+            string text;
+            try
+            {
+                document.LauncherGeneration = Math.Max(LauncherSettings.CurrentGeneration, owner.LauncherGeneration);
+                text = JsonSerializer.Serialize(document, Json);
+            }
+            finally
+            {
+                document.LauncherGeneration = originalGeneration;
+            }
             if (ReadRevision() != owner.DiskRevision)
             {
                 LauncherLog.Write("settings", "设置文件已被其他操作修改，请重新载入后重试");
@@ -1718,6 +1762,7 @@ internal static class LauncherSettingsStore
             }
             LauncherPaths.WriteAllTextAtomic(LauncherPaths.SettingsFile, text);
             owner.DiskRevision = text;
+            owner.LauncherGeneration = Math.Max(LauncherSettings.CurrentGeneration, owner.LauncherGeneration);
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
@@ -1870,6 +1915,7 @@ internal static class LauncherSettingsStore
     {
         lock (Gate)
         {
+            if (Current.LauncherGeneration > LauncherSettings.CurrentGeneration) return Current;
             var fresh = new LauncherSettings { DiskRevision = Current.DiskRevision }.Normalize();
             return Save(fresh) ? fresh : Current;
         }

@@ -306,15 +306,21 @@
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock x:Name="CategoryHeading" Grid.Column="1" VerticalAlignment="Center"
                                        FontSize="32" FontFamily="{StaticResource PageHeadingFontFamily}" FontStyle="Normal"
                                        AutomationProperties.HeadingLevel="Level1"
                                        Foreground="{StaticResource TitleBrush}" TextWrapping="Wrap" />
                             <Button x:Name="DetailSearchButton" Grid.Column="2" Width="36" Height="36" Padding="0"
-                                    Margin="12,0,18,0" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}"
+                                    Margin="12,0,0,0" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}"
                                     AutomationProperties.AutomationId="SettingsDetailSearchButton" Click="DetailSearchButton_Click">
                                 <FontIcon Glyph="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/>
+                            </Button>
+                            <Button x:Name="DetailOptions" Grid.Column="3" Width="36" Height="36" Padding="0"
+                                    Margin="4,0,18,0" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}"
+                                    AutomationProperties.AutomationId="SettingsDetailOptions" Click="PreferenceMenu_Click">
+                                <FontIcon Glyph="&#xE712;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/>
                             </Button>
                         </Grid>
                         <ScrollViewer x:Name="NotificationsScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"
@@ -643,6 +649,22 @@
                                       Padding="0,0,18,0">
                             <StackPanel x:Name="UpdatesPageContent" Spacing="10" Padding="0,2,0,14"
                                         XYFocusKeyboardNavigation="Enabled">
+                                <Button x:Name="TaskCenterButton" MinHeight="42" Padding="12,6"
+                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                        Background="{StaticResource AccentSoftBrush}" Foreground="{StaticResource OnAccentSoftBrush}"
+                                        BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                                        AutomationProperties.AutomationId="SettingsTaskCenter">
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <FontIcon Glyph="&#xE896;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/>
+                                        <TextBlock Grid.Column="1" x:Name="TaskCenterButtonLabel" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <TextBlock Grid.Column="2" Text="Ctrl+J" VerticalAlignment="Center" FontSize="12" />
+                                    </Grid>
+                                </Button>
                                 <local:UpdatePane x:Name="UpdateControl" />
 
                                 <Border x:Name="PortUpdateListCard" Style="{StaticResource AppearanceCardStyle}" Padding="14,11" MinHeight="0">
@@ -1502,8 +1524,9 @@
                 </Grid>
                 <Grid x:Name="CategoryNavigation" Grid.Row="1" Margin="12,0,12,8">
                     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                    <Grid x:Name="NavSearchHost" Grid.Row="0" MaxWidth="368" Margin="0,0,0,14">
-                        <TextBox x:Name="NavSearchBox" FontSize="14" MinHeight="36" Padding="32,5,10,5"
+                    <Grid x:Name="NavSearchHost" Grid.Row="0" MaxWidth="408" Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <TextBox x:Name="NavSearchBox" GotFocus="NavSearchBox_GotFocus" FontSize="14" MinHeight="36" Padding="32,5,10,5"
                                  XYFocusKeyboardNavigation="Disabled"
                                  TextChanged="NavSearchBox_TextChanged"
                                  AutomationProperties.AutomationId="SettingsNavSearchBox" />
@@ -1511,6 +1534,11 @@
                                   Foreground="{StaticResource MutedBrush}" Margin="10,0,0,0"
                                   HorizontalAlignment="Left" VerticalAlignment="Center"
                                   IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
+                        <Button x:Name="OverviewOptions" Grid.Column="1" Width="36" Height="36" Padding="0"
+                                Margin="4,0,0,0" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}"
+                                AutomationProperties.AutomationId="SettingsOverviewOptions" Click="PreferenceMenu_Click">
+                            <FontIcon x:Name="OverviewOptionsIcon" Glyph="&#xE712;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/>
+                        </Button>
                     </Grid>
                     <TextBlock x:Name="NavSearchEmptyText" Grid.Row="1" TextAlignment="Center" Margin="10,12,10,4" FontSize="12" TextWrapping="Wrap"
                                Foreground="{StaticResource MutedBrush}" Visibility="Collapsed"
@@ -1518,6 +1546,10 @@
                     <ListView x:Name="SettingResults" Grid.Row="1" MaxWidth="600" Visibility="Collapsed"
                               SelectionMode="None" IsItemClickEnabled="True" ItemClick="SettingResults_ItemClick"
                               HorizontalContentAlignment="Stretch" AutomationProperties.AutomationId="SettingsSearchResults">
+                        <ListView.Header>
+                            <TextBlock x:Name="ResultsHeading" Visibility="Collapsed" Margin="12,4,12,6" TextWrapping="Wrap"
+                                       Foreground="{StaticResource MutedBrush}" AutomationProperties.LiveSetting="Polite"/>
+                        </ListView.Header>
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="local:SettingSearchResult">
                                 <Grid ColumnSpacing="8" Padding="4,6">

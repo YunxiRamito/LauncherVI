@@ -29,6 +29,7 @@ internal static class GameSettingsSession
     internal sealed class DeferredExit
     {
         private bool _pending;
+        internal bool Pending => _pending;
 
         internal bool Request() => _pending = IsRunning;
         internal void Cancel() => _pending = false;

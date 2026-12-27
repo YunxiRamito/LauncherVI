@@ -59,6 +59,7 @@ public sealed partial class LaunchParamsFlyoutPane
     private int _flyoutCloudRefreshInFlight;
     private readonly List<FlyoutOptionEntry> _flyoutBindings = [];
     private KeybindEditor? _flyoutEditor;
+    internal bool CapturingShortcut => _flyoutEditor?.IsCapturing == true;
     private double _categoryWidth;
     private bool FlyoutMotion => !_reduceMotion && new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
 

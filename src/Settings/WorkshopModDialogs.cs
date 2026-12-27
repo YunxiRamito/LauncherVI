@@ -154,7 +154,8 @@ internal static class WorkshopModDialogs
         WorkshopItem? targetItem = null,
         IReadOnlyList<WorkshopInstalledRecord>? installed = null,
         IReadOnlyList<ResolvedWorkshopCompanion>? companions = null,
-        Func<bool>? canShow = null)
+        Func<bool>? canShow = null,
+        Func<bool>? canPreview = null)
     {
         Requirement[] required = targetItem is null ? [] : Requirements(targetItem, catalog ?? [], language);
         bool showCount = required.Length > 1 && required.All(r => r.Item is null or { Kind: "mod" });
@@ -491,6 +492,10 @@ internal static class WorkshopModDialogs
             listContainer.Children.Add(companionSection.Root);
         }
 
+        WorkshopInstallPreview? preview = targetItem is null ? null :
+            new WorkshopInstallPreview(theme, loc, language, sound,
+                () => (canShow?.Invoke() ?? true) && (canPreview?.Invoke() ?? true));
+        if (preview is not null) listContainer.Children.Add(preview.View);
         var scroll = LauncherDialog.Scroll(listContainer, maxHeight: companionSection is not null ? 380 : 320);
         scroll.Padding = new Thickness(0, 0, 12, 0);
         rootPanel.Children.Add(scroll);
@@ -549,6 +554,7 @@ internal static class WorkshopModDialogs
         void UpdatePrimaryButton()
         {
             var (toInstall, toRemove) = ComputePlan();
+            if (targetItem is not null) preview?.SetPlan([(targetItem, toInstall, required)], toRemove);
             if (companionSection is not null)
                 companionSection.Root.Visibility = toInstall.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             dialog.IsPrimaryButtonEnabled = toInstall.Count > 0 || toRemove.Count > 0;

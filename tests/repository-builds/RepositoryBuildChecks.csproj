@@ -12,6 +12,7 @@
   <Import Project="../EngineShared.projitems" />
   <ItemGroup>
     <Compile Include="../../src/Engine/PortGraphicsAdvice.cs" Link="PortGraphicsAdvice.cs" />
+    <Compile Include="../../src/Widgets/ScoutRecommendations.cs" Link="ScoutRecommendations.cs" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />

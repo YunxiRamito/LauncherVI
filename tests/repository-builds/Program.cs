@@ -361,6 +361,34 @@ if (args is ["--graphics-advice"])
             "VODKA maps the full preset without changing hardware-only RT");
         Check(PortGraphicsAdvice.Parse("""{"estimate":{"recommendation":{"avgFps":32,"targetFps":30,"resolution":"invalid","upscaler":"invalid"}}}"""u8.ToArray(), vodka) == null,
             "No supported options means no Apply");
+        var mapped = PortGraphicsAdvice.Map(vodka, 32.5, 30, "1080p", "series-s", "off", "fsr-balanced")!;
+        Check(mapped.Values.SequenceEqual(recommended), "estimate and first launch map the same supported graphics");
+        Check(PortGraphicsAdvice.Map(vodka, double.NaN, 30, "1080p", "", "", "") is null &&
+              PortGraphicsAdvice.Map(vodka, 32, 90, "1080p", "", "", "") is null, "reject malformed requests");
+        var storedValues = new Dictionary<string, string> { ["console"] = "series-x", ["upscaler"] = "dlss" };
+        var diff = mapped.Changes(vodka, storedValues, null, (_, _) => true);
+        Check(diff.Any(item => item.Option.Key == "console" && item.Before == "series-x" &&
+            item.Proposed == "series-s") && storedValues["console"] == "series-x", "preview is read-only");
+        Check(!mapped.Changes(vodka, storedValues, null, (o, _) => o.Key != "upscaler")
+            .Any(item => item.Option.Key is "upscaler" or "upscaler_mode"), "never retune the wrong upscaler");
+        Check(mapped.Changes(vodka, storedValues, null, (_, _) => false).Count == 0, "empty trial if all options are protected");
+
+        Check(ScoutRecommendations.SameGpu("NVIDIA GeForce RTX 4060", "RTX4060"), "GPU vendor aliases");
+        Check(!ScoutRecommendations.SameGpu("RTX 4060", "RTX 4060 Laptop GPU") &&
+            !ScoutRecommendations.SameGpu("RTX 4060", "RTX 4060 Ti") &&
+            !ScoutRecommendations.SameGpu("RTX 4060", "RTX 4060 SUPER"), "mobile and model variants stay distinct");
+        Check(!ScoutRecommendations.SameGpu("", "") && !ScoutRecommendations.SameGpu("AMD Radeon", "AMD Radeon"),
+            "generic or unknown GPUs cannot claim measurements");
+        ScoutRecommendations.Evidence Row(string name, double? local, int samples, double? fps, double? normalized = null)
+            => new(name, local, samples, fps, normalized, null, 0, null);
+        var picks = ScoutRecommendations.Rank([Row("A", null, 3, 120), Row("B", null, 20, 66, 52),
+            Row("C", null, 20, 50, 64), Row("Local", 32, 0, null), Row("Tiny", null, 2, 300)]);
+        Check(picks.Select(p => p.Repo).SequenceEqual(["Local", "C", "B"]) && picks[1].Median == 50,
+            "prioritize local results, prefer comparable samples, display native FPS");
+        Check(ScoutRecommendations.Rank([Row("bad", double.PositiveInfinity, 8, double.NaN),
+            Row("tiny", null, 2, 90), Row("zero", 0, 0, 0)]).Length == 0, "no recommendations without evidence");
+        Check(ScoutRecommendations.Rank([Row("A", null, 5, 45), Row("a", null, 5, 50)]).Length == 1,
+            "one result per repository");
         Console.WriteLine($"Graphics advice: {passed} passed, {failures} failed");
         return failures == 0 ? 0 : 1;
     }

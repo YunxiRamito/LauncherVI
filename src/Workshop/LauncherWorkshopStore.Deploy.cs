@@ -385,13 +385,7 @@ internal static partial class LauncherWorkshopStore
                     return new WorkshopOperationResult(false, "Mod 文件名不安全。");
 
                 bool isProxyFile = useProxy && proxySet.Contains(safeFile);
-                string rel = deployMode switch
-                {
-                    ResolvedModDeployMode.AppDataMods => safeFile,
-                    ResolvedModDeployMode.ProxyRoot => safeFile,
-                    ResolvedModDeployMode.DllLoaderDir => "DLL_Loader/dlls/" + safeFile,
-                    _ => "mods/" + safeFile,
-                };
+                string rel = SingleFileTarget(deployMode, safeFile);
                 string staged = Path.Combine(tempStage, "file-0");
                 if (!preview) File.Copy(packagePath, staged, overwrite: true);
                 plannedFiles.Add((staged, rel, isProxyFile, preview ? packageSha256 : ComputeFileSha256(staged)));
@@ -787,6 +781,66 @@ internal static partial class LauncherWorkshopStore
         $"Some original files could not be restored. Before launching, keep the backup and check the files in {folder}",
         $"元のファイルをすべて復元できませんでした。ゲームを起動する前にバックアップを保管し、ファイルを確認してください。{folder}");
 
+    private static string SingleFileTarget(ResolvedModDeployMode mode, string name) => mode switch
+    {
+        ResolvedModDeployMode.AppDataMods or ResolvedModDeployMode.ProxyRoot => name,
+        ResolvedModDeployMode.DllLoaderDir => "DLL_Loader/dlls/" + name,
+        _ => "mods/" + name,
+    };
+
+    // Use the publication mapper in its no-extraction mode. Preview never runs recovery,
+    // creates a target directory, updates the ledger, or authorizes a later overwrite.
+    internal sealed record ModFilePreview(ModTargetBuild Build, string Root, string[] Added, string[] Existing);
+
+    internal static async Task<IReadOnlyList<ModFilePreview>> PreviewModFilesAsync(
+        WorkshopItem item, IReadOnlyList<ModTargetBuild> targets, string language, CancellationToken token,
+        HttpClient? client = null)
+    {
+        token.ThrowIfCancellationRequested();
+        if (item.Kind != "mod" || targets.Count == 0 || !item.TryPackage(out var uri) || uri is null ||
+            !LauncherVersionRequirement.Allows(item.MinLauncherVersion) || !IsCompatibleWorkshopPackage(item))
+            throw new InvalidDataException();
+        using var stage = new PackageStage();
+        var download = await stage.DownloadAsync(item, uri, null, token, client, language).ConfigureAwait(false);
+        if (!download.Ok) throw new InvalidDataException(download.Error);
+        string name = PackageStage.FileName(item, uri);
+        var previews = new List<ModFilePreview>();
+        var proxies = new HashSet<string>(item.EffectiveProxyFiles, StringComparer.OrdinalIgnoreCase);
+        bool runtime = IsViseRuntime(item.Id);
+        foreach (var target in targets)
+        {
+            token.ThrowIfCancellationRequested();
+            var mode = ResolveDeployMode(item.InstallLayout, target.Repo, target.Directory);
+            bool appData = mode == ResolvedModDeployMode.AppDataMods;
+            string root = appData ? ResolveAppDataModsDir(target.Repo, item.Id) : target.Directory;
+            if (!Path.IsPathFullyQualified(root) || LauncherPaths.HasReparsePoint(appData ? LauncherPaths.DataDir : root, root))
+                throw new InvalidDataException();
+            string? prefix = runtime ? ViseRunnerPrefix(root, target.FileName) :
+                mode == ResolvedModDeployMode.VisePlugins ? VisePrefix(root) ?? ViseRunnerPrefix(root, target.FileName) : "";
+            if (prefix is null) throw new InvalidDataException();
+            var files = new List<(string StagedPath, string TargetRel, bool IsProxy, string Sha256)>();
+            if (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                BuildZipDeployPlan(stage.Package, "", mode, prefix, proxies, files, runtime,
+                    HasWheelFonts("workshop", item.Id, item.Version, download.Sha256), item.Id, runtime ? item.Version : null);
+            else files.Add(("", SingleFileTarget(mode, name), false, ""));
+            if (files.Count == 0) throw new InvalidDataException();
+            var added = new List<string>();
+            var existing = new List<string>();
+            foreach (var file in files)
+            {
+                token.ThrowIfCancellationRequested();
+                string relative = runtime ? prefix + file.TargetRel : file.TargetRel;
+                if (!LocalModMigration.SafeRelative(relative) ||
+                    !LauncherPaths.TryResolveInside(root, Path.Combine(root, relative), out string path) ||
+                    LauncherPaths.HasReparsePoint(root, path))
+                    throw new InvalidDataException();
+                (Path.Exists(path) || Path.Exists(path + DisabledSuffix) ? existing : added).Add(relative);
+            }
+            previews.Add(new(target, root, added.ToArray(), existing.ToArray()));
+        }
+        return previews;
+    }
+
     private static void BuildZipDeployPlan(
         string zipPath,
         string tempStage,
@@ -1068,13 +1122,13 @@ internal static partial class LauncherWorkshopStore
         await using (var remote = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false))
         await using (var local = new FileStream(tempFile, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
         {
+            using var body = new LauncherDownloadGate.Body(idle, TimeSpan.FromSeconds(30));
             byte[] buffer = new byte[81920];
             while (true)
             {
-                idle.CancelAfter(TimeSpan.FromSeconds(30));
                 // Probe at most one byte past the declared end, even without Content-Length.
                 int count = (int)Math.Min(buffer.Length, declaredSize - total + 1);
-                int read = await remote.ReadAsync(buffer.AsMemory(0, count), idle.Token).ConfigureAwait(false);
+                int read = await body.ReadAsync(remote, buffer.AsMemory(0, count)).ConfigureAwait(false);
                 if (read == 0) break;
                 total += read;
                 if (total > declaredSize) throw SizeMismatch();

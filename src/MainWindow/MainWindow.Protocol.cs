@@ -504,9 +504,26 @@ public sealed partial class MainWindow
 
     private async Task OpenRepositoryPickerForAsync(string? repoId, string? version = null)
     {
-        if (PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync())
-            return;
-        if (_closed || _launchLoadingScreenOpen)
+        // PickerButton owns focus both on entry and after dismissal. Its Stage
+        // can still be collapsed under Settings or Workshop opened from Database.
+        if (_closed || _launchLoadingScreenOpen || PreferencesPane.HasOpenTransientPopup) return;
+        if (_visiblePage != ShellPage.Home || PreferencesPane.IsOpen || Stage.Visibility != Visibility.Visible)
+        {
+            var origin = _visiblePage;
+            var path = _pagePath.Where(page => page != ShellPage.Home && page != origin).ToArray();
+            var navigation = NavigateToAsync(ShellPage.Home);
+            int ticket = _navigationGeneration;
+            await navigation;
+            if (ticket != _navigationGeneration || _visiblePage != ShellPage.Home || MainInteractionBlocked)
+                return;
+            if (origin != ShellPage.Home)
+            {
+                _pagePath.Clear();
+                _pagePath.AddRange(path);
+                _pagePath.Add(origin);
+            }
+        }
+        if (_closed || _launchLoadingScreenOpen || Stage.Visibility != Visibility.Visible)
             return;
 
         RepositoryPicker.FocusTargetButton.Focus(FocusState.Keyboard);

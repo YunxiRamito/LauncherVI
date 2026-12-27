@@ -39,6 +39,8 @@ internal sealed class LaunchSessions(TimeProvider clock, Action<LaunchSessionInf
     internal sealed class Attempt(LaunchSessions owner, LaunchSessionInfo info, bool recovery)
     {
         private long? _start;
+        internal bool HasStartedGame => _start.HasValue;
+        internal Task LocalMetrics { get; set; } = Task.CompletedTask;
         private bool _finished;
         // Snapshot the target before exposing the mutable legacy DTO to plugins.
         internal GameProcessEvent Observation { get; private set; } = new(Guid.NewGuid(),

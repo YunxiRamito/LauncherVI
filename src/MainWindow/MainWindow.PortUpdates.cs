@@ -36,6 +36,11 @@ public sealed partial class MainWindow
         PreferencesPane.PortAutoApplyChanged += PortAutoApplyChanged;
         PreferencesPane.PortIntervalChanged += PortIntervalChanged;
         PreferencesPane.PortMaxConcurrencyChanged += PortMaxConcurrencyChanged;
+        PreferencesPane.PortPreferencesReset += () =>
+        {
+            ArmPortUpdateTimer();
+            RefreshPortUpdatePanel();
+        };
 
         RefreshPortUpdatePanel();
         ArmPortUpdateTimer();
@@ -265,7 +270,8 @@ public sealed partial class MainWindow
             var (repo, targetVersion) = target;
             string repoLabel = repo.Contains('/') ? repo.Split('/')[^1] : repo;
             using var taskHandle = coordinator.Track("repo", repoLabel, targetVersion ?? string.Empty, repo);
-            taskHandle.ReportStatus(_text.Get("updatesQueued"));
+            using var downloadScope = LauncherDownloadGate.Bind(taskHandle.Id);
+            taskHandle.ReportQueued(_text.Get("updatesQueued"));
             IDisposable? slot = null;
             LauncherJob? job = null;
             LauncherJobState state = LauncherJobState.Failed;
@@ -280,7 +286,7 @@ public sealed partial class MainWindow
                 if (_closed || _exitRequested || _updateHandoffInProgress || GameOrLaunchActive
                     || (silent && LauncherRuntime.Settings.Updates is not { AutoCheck: true, AutoApply: true }))
                 {
-                    taskHandle.Complete(false, _text.Get("consoleStateCancelled"));
+                    taskHandle.Cancelled(_text.Get("consoleStateCancelled"));
                     return;
                 }
 
@@ -309,7 +315,7 @@ public sealed partial class MainWindow
                     if (build != null && !await EnsureExtrasAsync(job, port, repo, new RequiredExtraPolicy(), linked.Token, build))
                     {
                         state = LauncherJobState.Cancelled;
-                        taskHandle.Complete(false, _text.Get("consoleStateCancelled"));
+                        taskHandle.Cancelled(_text.Get("consoleStateCancelled"));
                         return;
                     }
                 }
@@ -333,7 +339,7 @@ public sealed partial class MainWindow
             catch (OperationCanceledException) when (taskCts.IsCancellationRequested || cancellation.IsCancellationRequested || job?.Token.IsCancellationRequested == true)
             {
                 state = LauncherJobState.Cancelled;
-                taskHandle.Complete(false, _text.Get("consoleStateCancelled"));
+                taskHandle.Cancelled(_text.Get("consoleStateCancelled"));
             }
             catch (Exception error)
             {
@@ -419,7 +425,7 @@ public sealed partial class MainWindow
 
     private void LogPortUpdate(string message) => Engine.LauncherLog.Write("updates", message);
 
-    /// <summary>Keep the title-bar chip in sync with the pending update count.</summary>
+    /// <summary>Keep the task center in sync with the pending update count.</summary>
     private void UpdatePortUpdateChip(UpdateCheckResult? result) =>
         SetPortUpdateCount(result?.Updates.Count ?? 0);
 

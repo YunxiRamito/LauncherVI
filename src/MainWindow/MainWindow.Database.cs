@@ -8,8 +8,8 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    private enum ScoutSection { Overview, Repos, Gpu, Hardware, Stability, Estimate, Servers }
-    private static readonly string[] ScoutTabKeys = ["Overview", "Repos", "Gpu", "Hardware", "Stability", "Estimate", "Servers"];
+    private enum ScoutSection { Overview, Personal, Repos, Gpu, Hardware, Stability, Estimate, Servers }
+    private static readonly string[] ScoutTabKeys = ["Overview", "Personal", "Repos", "Gpu", "Hardware", "Stability", "Estimate", "Servers"];
     private ScoutSection _scoutSection;
     private ScoutSnapshot? _scoutData;
     private DateTimeOffset _scoutLoaded;
@@ -17,6 +17,13 @@ public sealed partial class MainWindow
     private bool _databaseRevealQueued;
     private string? _scoutRepo;
     private int _scoutPage;
+    private sealed record DatabaseLocation(ScoutSection Section, string? Repo, string Query,
+        int Page, double Offset, string ButtonId);
+    private readonly Stack<DatabaseLocation> _databaseHistory = new();
+    private Button? _databaseInvoker;
+    private DatabaseLocation? _databaseReturn;
+    private Button? _databaseReturnTarget;
+    private string _databaseQuery = "";
     private readonly List<(Button Tab, Border Mark, FontIcon Icon, TextBlock Label)> _scoutTabs = [];
     private const double DatabaseIconCell = 40;
     private const double DatabaseRailInset = 8;
@@ -29,7 +36,7 @@ public sealed partial class MainWindow
     private static string DbRate(double? value) => value is >= 0 and <= 1 ? value.Value.ToString("P1") : "—";
     private static string DbDevices(int count) => count > 0 ? DbNumber(count) : "—";
 
-    private void SyncDatabasePage()
+    private void SyncDatabasePage(ScoutSection? section = null)
     {
         bool show = OnLaunchPage;
         Stage.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
@@ -37,8 +44,16 @@ public sealed partial class MainWindow
         DatabaseHost.IsHitTestVisible = !MainInteractionBlocked;
         if (!show) return;
         HideFramePreview();
+        if (section.HasValue) SelectScoutSection(section.Value, prepare: true);
         ConfigureDatabase();
-        if (_scoutData is null || DateTimeOffset.UtcNow - _scoutLoaded > TimeSpan.FromMinutes(5))
+        SyncDatabaseSources();
+    }
+
+    private void SyncDatabaseSources()
+    {
+        _ = EnsurePersonalReportsAsync();
+        if (_scoutSection is not (ScoutSection.Personal or ScoutSection.Servers) &&
+            (_scoutData is null || DateTimeOffset.UtcNow - _scoutLoaded > TimeSpan.FromMinutes(5)))
             _ = RefreshDatabaseAsync();
     }
 
@@ -66,7 +81,7 @@ public sealed partial class MainWindow
             DatabaseTabs.Children.Clear();
             DatabaseTools.Children.Clear();
             _scoutTabs.Clear();
-            string[] glyphs = ["\uE9D9", "\uE7B8", "\uE7F4", "\uE950", "\uE9F9", "\uE8EF", "\uE968"];
+            string[] glyphs = ["\uE9D9", "\uE77B", "\uE7B8", "\uE7F4", "\uE950", "\uE9F9", "\uE8EF", "\uE968"];
             foreach (var section in Enum.GetValues<ScoutSection>())
             {
                 string key = ScoutTabKeys[(int)section], label = Db(key);
@@ -100,24 +115,64 @@ public sealed partial class MainWindow
         RenderDatabase();
     }
 
-    private void SelectScoutSection(ScoutSection section, string? repo = null)
+    private bool TryBackDatabase()
     {
-        int direction = repo is not null ? 1 : _scoutRepo is not null && section == _scoutSection
+        if (_closed || !OnLaunchPage || MainInteractionBlocked || !_databaseHistory.TryPop(out var location))
+            return false;
+        SelectScoutSection(location.Section, location.Repo, location);
+        return true;
+    }
+
+    private void SelectScoutSection(ScoutSection section, string? repo = null, DatabaseLocation? restore = null, bool prepare = false)
+    {
+        // Only drill-downs belong to the local history. Explicit navigation via a rail tab
+        // or Ctrl+K starts a new route instead of forcing the user back through every tab.
+        if (restore is null)
+        {
+            if (_databaseInvoker is { } source && !_scoutTabs.Any(x => x.Tab == source))
+                _databaseHistory.Push(new(_scoutSection, _scoutRepo, DatabaseSearch.Text, _scoutPage,
+                    DatabaseScroll.VerticalOffset, AutomationProperties.GetAutomationId(source)));
+            else _databaseHistory.Clear();
+        }
+        _databaseReturn = restore;
+        _databaseReturnTarget = null;
+        int direction = restore is not null ? -1 : repo is not null ? 1 : _scoutRepo is not null && section == _scoutSection
             ? -1 : ((int)section).CompareTo((int)_scoutSection);
         _scoutSection = section;
         _scoutRepo = repo;
-        _scoutPage = 0;
+        _scoutPage = restore?.Page ?? 0;
         _updatingDatabaseControls = true;
-        DatabaseSearch.Text = "";
+        DatabaseSearch.Text = _databaseQuery = restore?.Query ?? "";
         _updatingDatabaseControls = false;
+        if (prepare) return;
         UpdateDatabaseLayout();
         RenderDatabase(resetScroll: true, animate: true, direction: direction);
+        if (restore != null)
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (!ReferenceEquals(_databaseReturn, restore)) return;
+                var target = _databaseReturnTarget;
+                _databaseReturn = null;
+                _databaseReturnTarget = null;
+                if (_closed || !OnLaunchPage || MainInteractionBlocked) return;
+                DatabaseScroll.UpdateLayout();
+                if (target is { IsLoaded: true, IsEnabled: true }) target.Focus(FocusState.Programmatic);
+                else if (DatabaseSearch.Visibility == Visibility.Visible) DatabaseSearch.Focus(FocusState.Programmatic);
+                else _scoutTabs[(int)_scoutSection].Tab.Focus(FocusState.Programmatic);
+                DatabaseScroll.ChangeView(null, Math.Min(restore.Offset, DatabaseScroll.ScrollableHeight), null, true);
+            });
         SyncServerPolling();
+        SyncDatabaseSources();
     }
 
     private void DatabaseSearch_TextChanged(object sender, TextChangedEventArgs args)
     {
-        if (_updatingDatabaseControls || DatabaseHost.Visibility != Visibility.Visible) return;
+        // TextChanged can be deferred beyond the programmatic restore. Do not reset
+        // pagination or scroll position for text already applied to the rendered view.
+        if (_updatingDatabaseControls || DatabaseHost.Visibility != Visibility.Visible || DatabaseSearch.Text == _databaseQuery) return;
+        _databaseQuery = DatabaseSearch.Text;
+        _databaseReturn = null;
+        _databaseReturnTarget = null;
         _scoutPage = 0;
         RenderDatabase(resetScroll: true);
     }
@@ -194,7 +249,8 @@ public sealed partial class MainWindow
 
     private void DatabaseRefresh_Click(object sender, RoutedEventArgs args)
     {
-        if (_scoutSection == ScoutSection.Servers) SyncServerPolling(force: true);
+        if (_scoutSection == ScoutSection.Personal) _ = UpdatePersonalReportsAsync();
+        else if (_scoutSection == ScoutSection.Servers) SyncServerPolling(force: true);
         else _ = RefreshDatabaseAsync();
     }
 
@@ -225,13 +281,22 @@ public sealed partial class MainWindow
             _scoutLoading = false;
             if (!_closed)
             {
-                if (_scoutSection != ScoutSection.Servers && DatabaseHost.Visibility == Visibility.Visible) RenderDatabase(animate: true);
+                if (_scoutSection is not (ScoutSection.Servers or ScoutSection.Personal) &&
+                    DatabaseHost.Visibility == Visibility.Visible) RenderDatabase(animate: true);
             }
         }
     }
 
     private void UpdateDatabaseStatus()
     {
+        if (_scoutSection == ScoutSection.Personal)
+        {
+            DatabaseBusy.Visibility = _reportsBusy ? Visibility.Visible : Visibility.Collapsed;
+            DatabaseRefresh.IsEnabled = !_reportsBusy;
+            DatabaseUpdated.Text = Db("LocalOnly");
+            ToolTipService.SetToolTip(DatabaseUpdated, DatabaseUpdated.Text);
+            return;
+        }
         bool servers = _scoutSection == ScoutSection.Servers;
         bool busy = servers ? _serversLoading : _scoutLoading;
         DatabaseBusy.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
@@ -257,11 +322,16 @@ public sealed partial class MainWindow
         UpdateDatabaseStatus();
         if (resetScroll) DatabaseScroll.ChangeView(null, 0, null, true);
         DatabaseBody.Children.Clear();
-        if (_scoutSection == ScoutSection.Servers) RenderScoutServers();
+        if (_databaseHistory.Count > 0 && (_scoutRepo is null || _scoutData is null))
+            DatabaseBody.Children.Add(DbButton("‹  " + _text.Get("back"), "ScoutBack", () => TryBackDatabase()));
+        if (_scoutSection == ScoutSection.Personal) RenderPersonalReports();
+        else if (_scoutSection == ScoutSection.Servers) RenderScoutServers();
         else if (_scoutData is not { } data)
         {
+            if (_scoutSection == ScoutSection.Overview && _reports.Runs.Length > 0)
+                RenderLocalRecommendations(null);
             if (_scoutFailed) DatabaseBody.Children.Add(DbText(Db("Offline"), 15, wrap: true));
-            return;
+            if (DatabaseBody.Children.Count == 0) return;
         }
         else switch (_scoutSection)
         {
@@ -297,7 +367,15 @@ public sealed partial class MainWindow
         var button = new Button { Content = label, Style = (Style)Root.Resources["ShellCommand"], Padding = new Thickness(8, 0, 8, 0), Height = 32 };
         AutomationProperties.SetName(button, label);
         AutomationProperties.SetAutomationId(button, id);
-        button.Click += (_, _) => { PlayThemeSound("select"); invoke(); };
+        if (_databaseReturn?.ButtonId == id) _databaseReturnTarget = button;
+        button.Click += (_, _) =>
+        {
+            PlayThemeSound("select");
+            // UI Automation may invoke a button without moving keyboard focus to it.
+            _databaseInvoker = button;
+            try { invoke(); }
+            finally { _databaseInvoker = null; }
+        };
         return button;
     }
 
@@ -410,6 +488,7 @@ public sealed partial class MainWindow
     {
         ScoutTotals(("Samples", s.Samples, "\uE9D9"), ("Devices", s.Devices, "\uE7F4"),
             ("GpuCount", s.GpuCount, "\uE950"), ("RepoCount", s.RepoCount, "\uE7B8"));
+        RenderLocalRecommendations(s);
         ScoutPairCards(ScoutBars("TopRepos", s.Repos.Where(x => x.Samples > 0).OrderByDescending(x => x.Samples)
             .Take(6).Select(x => (RepositoryColors.Label(x.Repo), x.Samples,
                 $"{DbNumber(x.Samples)} {Db("Samples")}  ·  {DbValue(x.AvgFps)} FPS")), ScoutSection.Repos),
@@ -498,12 +577,19 @@ public sealed partial class MainWindow
         bool Fits(ScoutRepo r) => Match(r.Repo) || Match(RepositoryColors.Label(r.Repo));
         DatabaseBody.Children.Add(DbText(Db("MetricNote"), 12, muted: true, wrap: true));
 
-        if (_scoutRepo is { } selected && data.Repos.FirstOrDefault(x => x.Repo == selected) is { } repo)
+        if (_scoutRepo is { } selected)
         {
             var heading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-            heading.Children.Add(DbButton("‹  " + Db("AllRepos"), "ScoutAllRepos", () => SelectScoutSection(ScoutSection.Repos)));
-            heading.Children.Add(DbText(RepositoryColors.Label(repo.Repo), 18, bold: true));
+            heading.Children.Add(DbButton("‹  " + _text.Get("back"), "ScoutAllRepos", () => TryBackDatabase()));
+            heading.Children.Add(DbText(RepositoryColors.Label(selected), 18, bold: true));
             DatabaseBody.Children.Add(heading);
+            if (data.Repos.FirstOrDefault(x => x.Repo == selected) is not { } repo)
+            {
+                DatabaseBody.Children.Add(DbText(Db("NoMatch"), muted: true, wrap: true));
+                return;
+            }
+            RenderRecommendationLinks(repo.Repo);
+            RenderReportBookmarkActions(repo);
             void Detail(string key, IReadOnlyList<ScoutMetric> list)
             {
                 if (list.Count == 0) return;

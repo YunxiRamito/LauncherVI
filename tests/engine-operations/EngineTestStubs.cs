@@ -40,6 +40,7 @@ internal sealed class LauncherAdapter
 internal sealed class LauncherSettings
 {
     private readonly Dictionary<string, Dictionary<string,string>> _options = new();
+    internal Dictionary<string, Dictionary<string,string>> PortProfileValues => _options;
     internal IReadOnlyDictionary<string,string> PortProfileValuesFor(string repo) =>
         _options.GetValueOrDefault(repo) ?? new Dictionary<string,string>();
     internal void SetPortProfileValue(string repo, string key, string? value)
@@ -47,6 +48,13 @@ internal sealed class LauncherSettings
         if (!_options.TryGetValue(repo, out var values)) _options.Add(repo, values = new());
         if (value is null) values.Remove(key);
         else values[key] = value;
+    }
+    internal LauncherSettings CopyProfileOptions()
+    {
+        var copy = new LauncherSettings();
+        foreach (var (repo, options) in _options)
+            copy._options.Add(repo, new(options));
+        return copy;
     }
     internal SaveSettings Saves { get; } = new();
     internal UiSettings Ui { get; } = new();
@@ -60,7 +68,20 @@ internal sealed class LauncherSettings
 internal static class LauncherSettingsStore
 {
     internal static bool FailSave { get; set; }
+    internal static Action? BeforeProfileSave { get; set; }
+    internal static LauncherSettings? SavedProfile { get; private set; }
     internal static bool Save(LauncherSettings settings) => !FailSave;
+    internal static bool TryCommit(Func<LauncherSettings, bool> edit, Action<LauncherSettings, LauncherSettings> publish)
+    {
+        var live = LauncherRuntime.Settings;
+        var draft = live.CopyProfileOptions();
+        if (!edit(draft)) return false;
+        BeforeProfileSave?.Invoke();
+        if (FailSave) return false;
+        SavedProfile = draft;
+        publish(live, draft);
+        return true;
+    }
     internal static LauncherSettings Current { get; } = new();
     internal static void SaveInstallation(InstalledPort port) => Current.Installed[port.Repo] = port;
 }

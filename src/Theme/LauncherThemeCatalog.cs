@@ -502,7 +502,7 @@ internal sealed class LauncherThemeCatalogClient
 
     /// <exception cref="LauncherThemeCatalogException">The request, the status or the document is unusable.</exception>
     /// <exception cref="OperationCanceledException">The caller cancelled the request.</exception>
-    internal async Task<LauncherThemeCatalog> FetchAsync(CancellationToken cancellation)
+    internal async Task<LauncherThemeCatalog> FetchAsync(CancellationToken cancellation, Action<string>? rememberOfficialCatalog = null)
     {
         using var online = new OnlineOperation(OnlineFeature.Themes, cancellation);
         var session = OnlineOperation.SessionToken;
@@ -531,6 +531,8 @@ internal sealed class LauncherThemeCatalogClient
                 var catalog = LauncherThemeCatalog.Parse(text, _catalogUrl);
                 if (official && catalog.Packs.Count == 0 && catalog.Skipped > 0)
                     throw new InvalidDataException("The theme catalogue contained no valid entries.");
+                cancellation.ThrowIfCancellationRequested();
+                if (official && !session.IsCancellationRequested) rememberOfficialCatalog?.Invoke(text);
                 online.Complete(true);
                 return catalog;
             }
@@ -586,7 +588,9 @@ internal sealed class LauncherThemeCatalogClient
         progress?.Report(new LauncherThemeDownloadProgress(0, entry.SizeBytes));
 
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        attempt.CancelAfter(DownloadTimeout);
+        // Task-center downloads have a cancellation control and a per-read idle timer.
+        // A wall-clock deadline would also count time spent paused or rate limited.
+        if (!Engine.LauncherDownloadGate.IsBound) attempt.CancelAfter(DownloadTimeout);
         try
         {
             async Task<string> FromOrigin()
@@ -702,11 +706,11 @@ internal sealed class LauncherThemeCatalogClient
                          81920, useAsync: true))
         {
             await using var source = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false);
+            using var body = new Engine.LauncherDownloadGate.Body(idle, DownloadIdleTimeout);
             byte[] buffer = new byte[81920];
             while (true)
             {
-                idle.CancelAfter(DownloadIdleTimeout);
-                int read = await source.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                int read = await body.ReadAsync(source, buffer).ConfigureAwait(false);
                 if (read == 0) break;
                 received += read;
                 if (received > entry.SizeBytes)
@@ -758,12 +762,12 @@ internal sealed class LauncherThemeCatalogClient
             }
 
             await using var source = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false);
+            using var body = new Engine.LauncherDownloadGate.Body(idle, DownloadIdleTimeout);
             byte[] buffer = new byte[81920];
             long offset = start;
             while (true)
             {
-                idle.CancelAfter(DownloadIdleTimeout);
-                int read = await source.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                int read = await body.ReadAsync(source, buffer).ConfigureAwait(false);
                 if (read == 0) break;
                 if (offset + read - 1 > end)
                     read = (int)(end - offset + 1);

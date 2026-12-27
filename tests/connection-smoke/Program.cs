@@ -21,6 +21,19 @@ void Check(bool condition, string name)
 string data = Path.Combine(Path.GetTempPath(), $"connection-check-{Guid.NewGuid():N}");
 Environment.SetEnvironmentVariable("LAUNCHER_VI_DATA", data);
 Environment.SetEnvironmentVariable("LAUNCHER_CONNECTION_DIR", null);
+if (args is ["--parallel-download"])
+{
+    try
+    {
+        await ParallelDownloadChecks.RunAsync(Check, data);
+        Console.WriteLine($"Parallel download: {passed} passed");
+    }
+    finally
+    {
+        if (Directory.Exists(data)) Directory.Delete(data, recursive: true);
+    }
+    return;
+}
 var defaults = LauncherConnectionSettings.Defaults;
 Check(defaults.ManualSource == LauncherConnectionSource.R2 && defaults.AutomaticSource &&
       defaults.ManualSiteSource == LauncherSiteSource.ViTop && defaults.AutomaticSiteSource &&
