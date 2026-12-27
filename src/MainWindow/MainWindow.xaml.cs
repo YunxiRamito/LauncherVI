@@ -1093,6 +1093,7 @@ public sealed partial class MainWindow : Window
             _mainFocusFrost.Attach(item);
         _mainFocusFrost.Attach(GreetingAvatarButton);
         _mainFocusFrost.Attach(LauncherAnnouncementDetails);
+        LauncherAnnouncementDetails.Loaded += (_, _) => UpdateFocusTargets();
         _mainFocusFrost.Attach(ContinueSaveButton);
         _mainFocusFrost.Attach(ContinueSaveMenuButton);
         ContinueSaveCard.SizeChanged += (_, _) => UpdateLayoutWidth(ScaledContent.Width);
@@ -1130,7 +1131,7 @@ public sealed partial class MainWindow : Window
                     return;
                 if (FocusManager.GetFocusedElement(xamlRoot) is Control { IsLoaded: true, IsEnabled: true })
                     return;
-                if (_lastKeyboardFocus is { IsLoaded: true, Visibility: Visibility.Visible } restore && !IsHiddenContinueSaveControl(restore))
+                if (_lastKeyboardFocus is { IsLoaded: true, Visibility: Visibility.Visible } restore && !IsHiddenHomeControl(restore))
                     restore.Focus(FocusState.Keyboard);
             });
         };
@@ -1143,7 +1144,7 @@ public sealed partial class MainWindow : Window
 
         foreach (Control source in _spatialControls)
         {
-            if (source.Visibility != Visibility.Visible || IsHiddenContinueSaveControl(source))
+            if (source.Visibility != Visibility.Visible || IsHiddenHomeControl(source))
             {
                 source.XYFocusLeft = source.XYFocusRight = source.XYFocusUp = source.XYFocusDown = null;
                 continue;
@@ -1183,8 +1184,11 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private bool IsHiddenContinueSaveControl(Control control) =>
-        ContinueSaveCard.Visibility != Visibility.Visible && (control == ContinueSaveButton || control == ContinueSaveMenuButton);
+    private bool IsHiddenHomeControl(Control control) =>
+        // An InfoBar can own its action button before it has a visual parent for TransformToVisual.
+        control == LauncherAnnouncementDetails
+            ? !control.IsLoaded || _barNotice is null || _visiblePage != ShellPage.Home || !LauncherAnnouncementBar.IsOpen
+            : ContinueSaveCard.Visibility != Visibility.Visible && (control == ContinueSaveButton || control == ContinueSaveMenuButton);
 
     private Button FirstDockButton => ContinueSaveCard.Visibility == Visibility.Visible
         ? ContinueSaveButton : RepositoryPicker.FocusTargetButton;
@@ -1270,8 +1274,7 @@ public sealed partial class MainWindow : Window
         double bestScore = double.MaxValue;
         foreach (Control candidate in _spatialControls)
         {
-            if ((!OnLaunchPage && candidate.Parent == HomeMenu) || IsHiddenContinueSaveControl(candidate)) continue;
-            if (candidate == LauncherAnnouncementDetails && (_barNotice is null || _visiblePage != ShellPage.Home)) continue;
+            if ((!OnLaunchPage && candidate.Parent == HomeMenu) || IsHiddenHomeControl(candidate)) continue;
             if (ReferenceEquals(candidate, source) || ReferenceEquals(candidate, GreetingAvatarButton) || !candidate.IsEnabled || !candidate.IsLoaded || candidate.Visibility != Visibility.Visible)
                 continue;
 
