@@ -74,6 +74,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     private bool _reduceMotion;
     private bool _frosted;
     private bool _surfaceCollapsed;
+    private bool _coveredBySettings;
     private bool _disposed;
     private int _loadGeneration;
     private readonly SemaphoreSlim _resourceSlots = new(4);
@@ -224,11 +225,10 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
     /// <summary>
     /// Pauses/resumes animation (e.g. while a game is running or window is minimized).
-    /// Setting <paramref name="collapseSurface"/> removes WebView2 from DWM composition while minimized.
-    /// IMPORTANT: Never collapse WebHost merely because !_webReady — WebView2 must remain Visible
-    /// (at Opacity=0) while loading so Chromium runs requestAnimationFrame and renders the first WebGL frame!
+    /// Settings hides the entire layer, including fallback images. Keep a loading WebView
+    /// arranged until its first frame so a wallpaper selected in Settings can initialize.
     /// </summary>
-    internal void SetPaused(bool paused, bool collapseSurface = false)
+    internal void SetPaused(bool paused, bool collapseSurface = false, bool covered = false)
     {
         if (_disposed)
             return;
@@ -239,6 +239,8 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         }
         _paused = paused;
         _surfaceCollapsed = collapseSurface;
+        _coveredBySettings = covered;
+        Opacity = covered ? 0 : 1;
         if (!collapseSurface) SampleRenderedWallpaper();
 
         if (_webView is not null)
@@ -246,7 +248,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             if (_fallbackBitmap is not null)
                 FallbackHost.Visibility = collapseSurface || _webFailed || !_webReady
                     ? Visibility.Visible : Visibility.Collapsed;
-            WebHost.Visibility = collapseSurface || _webFailed
+            WebHost.Visibility = collapseSurface || _webFailed || (_coveredBySettings && _webReady)
                 ? Visibility.Collapsed
                 : Visibility.Visible;
             if (_core is not null && _webReady)
@@ -505,7 +507,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                 _navigatingWallpaper = null;
                 _webFailed = false;
                 WebHost.Opacity = 1;
-                WebHost.Visibility = _surfaceCollapsed ? Visibility.Collapsed : Visibility.Visible;
+                WebHost.Visibility = _surfaceCollapsed || _coveredBySettings ? Visibility.Collapsed : Visibility.Visible;
                 if (!_surfaceCollapsed) FallbackHost.Visibility = Visibility.Collapsed;
                 LauncherLog.Write("wallpaper", $"动态壁纸首帧就绪：title={_active?.Title ?? ""}");
                 SampleRenderedWallpaper();

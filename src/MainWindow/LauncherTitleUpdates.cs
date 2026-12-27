@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
 
 namespace LauncherVI;
 
@@ -18,7 +17,7 @@ internal sealed class LauncherTitleUpdates
 {
     private sealed record UpdateLink(TitleUpdateKind Kind, Button Button, TextBlock Label, TextBlock Tip);
     private sealed record Section(StackPanel Root, TextBlock Header, StackPanel List);
-    private sealed record TaskRow(Border Card, TextBlock Title, TextBlock Status, TextBlock Detail,
+    private sealed record TaskRow(Section Owner, Border Card, TextBlock Title, TextBlock Status, TextBlock Detail,
         ProgressBar Bar, Button Cancel, Button Pause, Button Retry);
 
     private readonly Grid _host;
@@ -95,7 +94,7 @@ internal sealed class LauncherTitleUpdates
         _button.Click += (_, _) => OpenRequested?.Invoke(_button);
         host.Children.Add(_button);
         Buttons = [_button];
-        if (!reduceMotion) LauncherButtonMotion.AttachFade(host);
+        if (!reduceMotion) LauncherButtonMotion.AttachFade(host, milliseconds: 180);
 
         AutomationProperties.SetAutomationId(_scroll, "TaskCenterPanel");
         _scroll.Content = _panel;
@@ -161,11 +160,8 @@ internal sealed class LauncherTitleUpdates
         var root = new StackPanel { Spacing = 6, Visibility = Visibility.Collapsed };
         root.Children.Add(trailing is null ? title : Header(title, trailing));
         root.Children.Add(list);
-        if (!_reduceMotion)
-        {
-            LauncherButtonMotion.AttachFade(root);
-            list.ChildrenTransitions = new TransitionCollection { new AddDeleteThemeTransition(), new RepositionThemeTransition() };
-        }
+        // An outgoing card must not be retained by a removal transition during a section change.
+        if (!_reduceMotion) LauncherButtonMotion.AttachFade(root);
         _panel.Children.Add(root);
         return new Section(root, title, list);
     }
@@ -208,7 +204,7 @@ internal sealed class LauncherTitleUpdates
         _homeAnchor = home;
         _scroll.Width = Math.Clamp(root.Size.Width - 80, 240, 360);
         _scroll.MaxHeight = Math.Clamp(root.Size.Height - 112, 130, 460);
-        _flyout.Placement = home ? FlyoutPlacementMode.TopEdgeAlignedRight : FlyoutPlacementMode.Bottom;
+        _flyout.Placement = home ? FlyoutPlacementMode.TopEdgeAlignedLeft : FlyoutPlacementMode.Bottom;
         _flyout.ShowAt(anchor);
     }
 
@@ -321,21 +317,25 @@ internal sealed class LauncherTitleUpdates
         foreach (var failed in _tasks.Where(t => t.IsError)) _seenErrors.Add(failed.Id);
         foreach (string id in _rows.Keys.Where(id => !ids.Contains(id)).ToArray())
         {
-            if (_rows[id].Card.Parent is Panel parent) parent.Children.Remove(_rows[id].Card);
+            var stale = _rows[id];
+            stale.Owner.List.Children.Remove(stale.Card);
             _rows.Remove(id);
         }
 
         int running = 0, queued = 0, finished = 0;
         foreach (var task in _tasks)
         {
-            if (!_rows.TryGetValue(task.Id, out var row)) _rows.Add(task.Id, row = CreateRow(task));
             var (section, index) = !task.IsActive ? (_recent, finished++)
                 : task.IsQueued ? (_queued, queued++) : (_running, running++);
             var target = section.List.Children;
-            if (row.Card.Parent != section.List || target.IndexOf(row.Card) != index)
+            // A closed Flyout detaches its visual tree. Parent can be null even while
+            // the list still owns the card. Never insert an already-owned UIElement.
+            if (!_rows.TryGetValue(task.Id, out var row) || row.Owner != section || target.IndexOf(row.Card) != index)
             {
-                if (row.Card.Parent is Panel old) old.Children.Remove(row.Card);
+                if (row is not null) row.Owner.List.Children.Remove(row.Card);
+                row = CreateRow(task, section);
                 target.Insert(index, row.Card);
+                _rows[task.Id] = row;
             }
             UpdateRow(row, task, text);
         }
@@ -347,7 +347,7 @@ internal sealed class LauncherTitleUpdates
         _recent.Header.Text = text.Get("taskCenterRecent");
     }
 
-    private TaskRow CreateRow(UpdateTaskSnapshot task)
+    private TaskRow CreateRow(UpdateTaskSnapshot task, Section owner)
     {
         var title = Heading(14);
         var subtitle = new TextBlock { FontSize = 12, Foreground = _muted, TextWrapping = TextWrapping.Wrap };
@@ -383,7 +383,7 @@ internal sealed class LauncherTitleUpdates
         AutomationProperties.SetName(card, task.Title);
         AutomationProperties.SetAccessibilityView(card, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Content);
         LauncherCornerStyle.Sweep(card, _theme.Rounded);
-        return new TaskRow(card, title, status, subtitle, bar, cancel, pause, retry);
+        return new TaskRow(owner, card, title, status, subtitle, bar, cancel, pause, retry);
     }
 
     private void UpdateRow(TaskRow row, UpdateTaskSnapshot task, LauncherText text)

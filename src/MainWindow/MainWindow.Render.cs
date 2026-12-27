@@ -28,6 +28,16 @@ public sealed partial class MainWindow
     private bool _renderSuspendWired;
     private bool _hiddenInTray;
     private bool _themeSurfaceSuspended;
+    private bool _waitingForShellPaint;
+    private int _restoreGeneration;
+
+    private async Task ResumeWallpaperAfterPaintAsync(int generation)
+    {
+        await AwaitShellPaintAsync();
+        if (_closed || generation != _restoreGeneration) return;
+        _waitingForShellPaint = false;
+        UpdateWallpaperPlaybackState();
+    }
 
     /// <summary>装好最小化暂停/恢复的钩子；重复调用无副作用。</summary>
     internal void WireRenderSuspension()
@@ -134,7 +144,12 @@ public sealed partial class MainWindow
         _themeSurfaceSuspended = suspended;
         ThemePlayback.SetWindowMinimized(suspended);
         ThemePlayback.SetSurfaceSuspended(suspended);
+        // Keep the last frame still until the shell paints. Recheck the current page
+        // after the wait, since another minimize or navigation can intervene.
+        int generation = ++_restoreGeneration;
+        _waitingForShellPaint = !suspended && WallpaperLayer.HasWebWallpaper;
         UpdateWallpaperPlaybackState();
+        if (_waitingForShellPaint) _ = ResumeWallpaperAfterPaintAsync(generation);
         // 插件浮层要的「窗口有没有最小化」就取这一个判定：这里已经是全启动器唯一的权威
         // 来源（Presenter.State + IsIconic 兜底），插件再自己 P/Invoke 一遍只会得出不一样的答案。
         _hostWindowState.SetMinimized(suspended);

@@ -322,6 +322,9 @@ public sealed partial class MainWindow
     {
         if (starting && LaunchButton.FocusState != FocusState.Unfocused)
             RepositoryPicker.FocusTargetButton.Focus(FocusState.Programmatic);
+        bool fadeLabel = starting ? installAction is not null : _buttonInstallAction is not null;
+        _buttonInstallAction = starting ? installAction : null;
+        _buttonDownloadId = null;
         LaunchButton.IsEnabled = !starting;
         SetLaunchSymbol(starting ? installAction is null ? "\uE895" : DownloadGlyph : null);
         LaunchLabel.Text = _text.Get(starting ? installAction ?? "themeLoadingInlineLabel" : "launch");
@@ -342,6 +345,15 @@ public sealed partial class MainWindow
             UpdateLaunchHint();
             // 取消 / 失败 / 正常结束都按真实状态重算文案，避免停在「启动游戏」。
             UpdateLaunchAvailability();
+        }
+        if (fadeLabel && !_reduceMotion)
+        {
+            var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(LaunchLabel);
+            var fade = visual.Compositor.CreateScalarKeyFrameAnimation();
+            fade.InsertKeyFrame(0, .45f);
+            fade.InsertKeyFrame(1, 1f);
+            fade.Duration = TimeSpan.FromMilliseconds(150);
+            visual.StartAnimation("Opacity", fade);
         }
         UpdateForceStopButton();
     }

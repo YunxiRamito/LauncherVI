@@ -126,6 +126,10 @@ Assert(progressCs.Contains("PreferencesPane.WorkshopTransferChanged +=") &&
     progressCs.Contains("available ? _workshopTransfer : null") &&
     progressCs.Contains("LaunchProgressCard.RegisterPropertyChangedCallback"),
     "Workshop progress must yield to the game or repository and resume on visibility changes");
+Assert(Regex.IsMatch(progressCs, @"if \(_buttonInstallAction is not null\)\s*\{\s*LaunchProgressCard.Visibility = Visibility.Collapsed;\s*ShowInstallProgress\([^;]+;\s*return;") &&
+    progressCs.Contains("t.Id == _buttonDownloadId && t.IsActive") &&
+    progressCs.Contains("if (_buttonInstallAction is not null || _unifiedDownloadDepth > 0) return;"),
+    "Deployment must stay in the button before, during and between downloads and use only its own progress");
 Assert(workshopTransfers.Contains("TransferHost.Child = _transferCard.Card") &&
     workshopTransfers.Contains("generation == _generation") && workshopTransfers.Contains("owner._transfers.Remove(this)") &&
     workshopTransfers.Contains("_current?.Cancel()") && workshopTransfers.Contains("_bar.Value = 0"),
@@ -230,7 +234,7 @@ Assert(preview.Contains("isPreview: true") && show.Contains("await StartWebRende
     startup.Contains("await startup;"), "preview duration must start after renderer startup, even during a slow launch");
 string initialize = MethodBody(playback, "Task InitializeRendererAsync(");
 Assert(initialize.Contains("CreateLinkedTokenSource(run.Token)") && initialize.Contains("startup.CancelAfter(WebStartupTimeout)") &&
-    initialize.Contains("if (IsActive(run))") && initialize.Contains("ReportWebFailure(run,"),
+    initialize.Contains("if (IsActive(run) && !run.Token.IsCancellationRequested)") && initialize.Contains("ReportWebFailure(run,"),
     "late WebView initialization must honor playback cancellation and report failures only to its own run");
 string failed = MethodBody(playback, "void ReportGameFailure(");
 Assert(failed.Contains("run.FailureReported") && failed.Contains("ReleaseSoundtrack(run);") &&

@@ -318,7 +318,9 @@ public sealed partial class MainWindow
     {
         bool move = page != _visiblePage;
         if (move) RememberShellPage(page);
+        bool settingsChanged = (_visiblePage == ShellPage.Settings) != (page == ShellPage.Settings);
         _visiblePage = page;
+        if (settingsChanged) UpdateWallpaperPlaybackState();
         QueueSkinPresentation();
         // WinUI can apply the parent fade to each child separately. Keep the
         // underlying page arranged for a fast return, but out of the blend.

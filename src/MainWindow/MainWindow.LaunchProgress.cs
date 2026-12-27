@@ -41,20 +41,50 @@ public sealed partial class MainWindow
     private bool IsUnifiedDownloadActive =>
         _unifiedDownloadDepth > 0 || Engine.LauncherRuntime.UpdateCoordinator.HasActiveContentTransfer;
 
+    // The button owns the entire deployment, including preparation before the
+    // coordinator creates a task. Only its own task may drive the percentage.
+    private string? _buttonInstallAction;
+    private string? _buttonDownloadId;
+
+    private void ShowInstallProgress(string label, double? percent = null)
+    {
+        if (!_inlineLaunchLoading || _buttonInstallAction is null) return;
+        LaunchHint.Visibility = Visibility.Collapsed;
+        LaunchProgressBar.Visibility = Visibility.Visible;
+        LaunchProgressBar.IsIndeterminate = percent is null && !_reduceMotion;
+        LaunchProgressBar.Value = percent ?? 0;
+        if (LaunchLabel.Text == label) return;
+        LaunchLabel.Text = label;
+        AutomationProperties.SetName(LaunchButton, label);
+    }
+
+    private void RefreshInstallProgress(IReadOnlyList<Engine.UpdateTaskSnapshot> tasks)
+    {
+        if (_buttonDownloadId is null || _buttonInstallAction is null ||
+            tasks.FirstOrDefault(t => t.Id == _buttonDownloadId && t.IsActive) is not { } task) return;
+        if (task.Status == _text.Get("updatesInstalling"))
+        {
+            ShowInstallProgress(task.Status, 100);
+            return;
+        }
+        var label = _text.Get(_buttonInstallAction == "launchSwitchVersion" ? "launchUpdating" : "launchDeploying");
+        if (task.TotalBytes > 0)
+            ShowInstallProgress($"{label} {Math.Floor(task.Percent)}%", task.Percent);
+        else
+            ShowInstallProgress(label);
+    }
+
     private IDisposable BeginUnifiedDownloadBatch()
     {
         Interlocked.Increment(ref _unifiedDownloadDepth);
-        DispatcherQueue.TryEnqueue(() =>
+        if (!_closed && _inlineLaunchLoading)
         {
-            if (!_closed && LaunchProgressCard.Visibility == Visibility.Visible)
-                LaunchProgressCard.Visibility = Visibility.Collapsed;
-            if (!_closed)
-            {
-                string deploying = _text.Get("launchDeploying");
-                if (!string.IsNullOrEmpty(deploying) && deploying != "launchDeploying")
-                    LaunchLabel.Text = deploying;
-            }
-        });
+            if (LaunchProgressCard.Visibility == Visibility.Visible) EndInlineLaunchProgress();
+            if (_buttonInstallAction is not null)
+                ShowInstallProgress(_text.Get(_buttonInstallAction == "launchSwitchVersion" ? "launchUpdating" : "launchDeploying"));
+            else
+                LaunchLabel.Text = _text.Get("launchDeploying");
+        }
         return new UnifiedDownloadBatchScope(this);
     }
 
@@ -170,17 +200,23 @@ public sealed partial class MainWindow
         LaunchProgressBar.Value = 0;
         LaunchProgressBar.Visibility = Visibility.Collapsed;
 
-        ApplyInlineLaunchSnapshot(LaunchProgressPresentation.Build(
-            rawStatus: null,
-            percentage: null,
-            fallbackStageTitle: LaunchLabel.Text));
-
+        if (_buttonInstallAction is not null)
+        {
+            LaunchProgressCard.Visibility = Visibility.Collapsed;
+            ShowInstallProgress(_text.Get(_buttonInstallAction == "launchSwitchVersion" ? "updatesPreparing" : "launchPreparingDeployment"));
+            return;
+        }
         if (_unifiedDownloadDepth > 0)
         {
             if (LaunchProgressCard.Visibility == Visibility.Visible)
                 LaunchProgressCard.Visibility = Visibility.Collapsed;
             return;
         }
+        ApplyInlineLaunchSnapshot(LaunchProgressPresentation.Build(
+            rawStatus: null,
+            percentage: null,
+            fallbackStageTitle: LaunchLabel.Text));
+
         if (LaunchProgressCard.Visibility != Visibility.Visible)
         {
             LaunchProgressCard.Visibility = Visibility.Visible;
@@ -245,6 +281,7 @@ public sealed partial class MainWindow
         if (!_inlineLaunchLoading || _launchLoadingScreenOpen || LaunchProgressCard is null)
             return;
 
+        if (_buttonInstallAction is not null || _unifiedDownloadDepth > 0) return;
         if (LaunchProgressCard.Visibility != Visibility.Visible)
             BeginInlineLaunchProgress();
 

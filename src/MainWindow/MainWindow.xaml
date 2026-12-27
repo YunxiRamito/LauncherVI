@@ -829,7 +829,7 @@
                         </Grid.ColumnDefinitions>
 
                         <Button x:Name="LaunchButton" Grid.Column="0" Padding="9,2" SizeChanged="LaunchButton_SizeChanged" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                                 Background="{StaticResource AccentBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
                                 Foreground="{StaticResource AccentLabelBrush}"
                                 Template="{StaticResource LaunchButtonTemplate}"
@@ -839,25 +839,27 @@
                                 <ResourceDictionary Source="ms-appx:///src/MainWindow/GoldLaunch.xaml"/>
                             </Button.Resources>
                             <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                            <StackPanel x:Name="LaunchWording" VerticalAlignment="Center" Spacing="1">
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                                    <FontIcon x:Name="LaunchGlyph" Glyph="&#xE768;" FontSize="18" Width="20" Margin="0,0,7,0"
-                                              VerticalAlignment="Center" Foreground="{StaticResource AccentLabelBrush}"
-                                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                              AutomationProperties.AccessibilityView="Raw" />
-                                    <Viewbox x:Name="LaunchCaption" HorizontalAlignment="Center" Stretch="Uniform" StretchDirection="DownOnly">
-                                        <TextBlock x:Name="LaunchLabel" FontSize="18" FontWeight="SemiBold"
-                                                   MaxLines="1" SizeChanged="LaunchLabel_SizeChanged"/>
-                                    </Viewbox>
+                            <Grid>
+                                <StackPanel x:Name="LaunchWording" VerticalAlignment="Center" Spacing="1">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                        <FontIcon x:Name="LaunchGlyph" Glyph="&#xE768;" FontSize="18" Width="20" Margin="0,0,7,0"
+                                                  VerticalAlignment="Center" Foreground="{StaticResource AccentLabelBrush}"
+                                                  FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                  AutomationProperties.AccessibilityView="Raw" />
+                                        <Viewbox x:Name="LaunchCaption" HorizontalAlignment="Center" Stretch="Uniform" StretchDirection="DownOnly">
+                                            <TextBlock x:Name="LaunchLabel" FontSize="18" FontWeight="SemiBold"
+                                                       MaxLines="1" SizeChanged="LaunchLabel_SizeChanged"/>
+                                        </Viewbox>
+                                    </StackPanel>
+                                    <TextBlock x:Name="LaunchHint" FontSize="12" MaxLines="1" TextAlignment="Center"
+                                               TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
                                 </StackPanel>
-                                <TextBlock x:Name="LaunchHint" FontSize="12" MaxLines="1" TextAlignment="Center"
-                                           TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
                                 <ProgressBar x:Name="LaunchProgressBar" Height="3" MinHeight="2" MaxHeight="3"
-                                             HorizontalAlignment="Stretch"
+                                             HorizontalAlignment="Stretch" VerticalAlignment="Bottom" Margin="0,0,0,2"
                                              Foreground="{StaticResource AccentLabelBrush}"
                                              Visibility="Collapsed" IsIndeterminate="True"
                                              AutomationProperties.AutomationId="LaunchProgress" />
-                            </StackPanel>
+                            </Grid>
                         </Button>
 
                         <!-- 仅在启动流程或游戏进程存活时展开，收起时不占宽度，保持主页排版不变。 -->

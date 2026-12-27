@@ -1137,6 +1137,7 @@ public sealed partial class MainWindow
 
                 // 一键启动开启：部署完成后自动校验游戏路径并继续预编译/启动流程。
                 installAction = null;
+                if (_inlineLaunchLoading) SetLaunchButtonState(starting: true);
                 if (!await PreflightGamePathAsync(job, repo, adapter, installed.Version).ConfigureAwait(true))
                 {
                     job.Finish(LauncherJobState.Failed, null, _launchHintOverride);
@@ -1731,6 +1732,9 @@ public sealed partial class MainWindow
 
         // A same-version repair also follows the deployment / one-click setting.
         onDeployment();
+        // A repair can be discovered after the initial launch checks.
+        if (_inlineLaunchLoading && _buttonInstallAction is null)
+            SetLaunchButtonState(starting: true, "launchDeployNow");
         string action = _text.Get(RepositoryInstallAction(installed, wanted) ?? "launchDeployNow");
         StartStage(action);
         int downloadGeneration = _stageGeneration;
@@ -1786,6 +1790,7 @@ public sealed partial class MainWindow
             string repoLabel = repo.Contains('/') ? repo.Split('/')[^1] : repo;
             using var coordTask = LauncherRuntime.UpdateCoordinator.Track("repo", repoLabel, wanted ?? string.Empty, repo,
                 isUpdate: false, parent: token);
+            _buttonDownloadId = coordTask.Id;
             using var downloadScope = LauncherDownloadGate.Bind(coordTask.Id);
             coordTask.ReportStatus(_text.Get("workshopDownloading"));
             using var coordCts = CancellationTokenSource.CreateLinkedTokenSource(token, coordTask.Token);
@@ -1848,6 +1853,8 @@ public sealed partial class MainWindow
         if (local is not null) token.ThrowIfCancellationRequested();
         if (!token.IsCancellationRequested && !deploymentCancelled && !_closed)
         {
+            _buttonDownloadId = null;
+            ShowInstallProgress(_text.Get("launchVerifying"), 100);
             StartStage(_text.Get("launchVerifying"));
             job.SetProgress(VerifyBandEnd, "校验通过", result.Build?.Directory ?? string.Empty);
         }

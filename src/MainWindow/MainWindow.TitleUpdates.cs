@@ -135,6 +135,7 @@ public sealed partial class MainWindow
         var tasks = LauncherRuntime.UpdateCoordinator.GetSnapshots();
         var pausable = tasks.Where(t => t.IsActive && LauncherDownloadGate.CanPause(t.Id))
             .ToDictionary(t => t.Id, t => LauncherDownloadGate.IsPaused(t.Id), StringComparer.Ordinal);
+        RefreshInstallProgress(tasks);
         _titleUpdates.RefreshActivity(_text, tasks, pausable, LauncherDownloadGate.LimitMbps);
         ShowWorkshopProgress();
         // An open flyout with a live transfer may need one last sample to expire stale
@@ -152,7 +153,10 @@ public sealed partial class MainWindow
         RefreshTitleUpdates();
         RefreshUpdateActivity();
         PlayThemeSound(_titleUpdates.IsActivityFlyoutOpen ? "back" : "selected");
-        _titleUpdates.Show(anchor, anchor == _titleUpdates.Buttons[0]);
+        // Align the home flyout with the launch controls. Right-aligning it to the
+        // small download button pushes the wider panel against the window edge.
+        bool home = anchor == _titleUpdates.Buttons[0];
+        _titleUpdates.Show(home ? RepositoryStatusRow : anchor, home);
     }
 
     private void ReviewFailedTask(UpdateTaskSnapshot task)

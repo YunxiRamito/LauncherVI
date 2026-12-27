@@ -723,10 +723,11 @@ public sealed partial class MainWindow
     {
         if (_closed)
             return;
-        bool minimized = _themeSurfaceSuspended || _hiddenInTray;
-        bool paused = minimized || _themePlaybackHidesCaption || GameSettingsSession.IsRunning;
-        // Pause playback but keep the live frame attached across taskbar restores.
-        WallpaperLayer.SetPaused(paused, collapseSurface: _hiddenInTray);
+        bool covered = _visiblePage == ShellPage.Settings;
+        bool paused = covered || _themeSurfaceSuspended || _hiddenInTray || _waitingForShellPaint ||
+            _themePlaybackHidesCaption || GameSettingsSession.IsRunning;
+        BackdropLayer.Opacity = covered ? 0 : 1;
+        WallpaperLayer.SetPaused(paused, collapseSurface: _hiddenInTray, covered: covered);
         UpdateSkinPlaybackState();
     }
 
