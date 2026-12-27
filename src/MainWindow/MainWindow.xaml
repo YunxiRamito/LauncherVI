@@ -870,8 +870,11 @@
                           <Grid.RowDefinitions>
                               <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
                           </Grid.RowDefinitions>
-                          <TextBlock x:Name="DatabaseTitle" FontSize="25" Margin="10,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource TextBrush}"
-                                     TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level1"/>
+                          <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left" VerticalAlignment="Center">
+                              <TextBlock x:Name="DatabaseTitle" FontSize="25" Margin="10,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource TextBrush}"
+                                         FontFamily="{StaticResource PageHeadingFontFamily}" FontStyle="Normal"
+                                         AutomationProperties.HeadingLevel="Level1"/>
+                          </Viewbox>
                           <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" IsTabStop="False">
                               <StackPanel Spacing="10" XYFocusKeyboardNavigation="Enabled">
                                   <StackPanel x:Name="DatabaseTabs" Spacing="1"/>
@@ -895,8 +898,11 @@
                           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                           <Grid ColumnSpacing="12">
                               <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                              <TextBlock x:Name="DatabaseHeading" FontSize="32" VerticalAlignment="Center" Foreground="{StaticResource TextBrush}"
-                                         AutomationProperties.HeadingLevel="Level2" TextTrimming="CharacterEllipsis"/>
+                              <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                  <TextBlock x:Name="DatabaseHeading" FontSize="32" VerticalAlignment="Center" Foreground="{StaticResource TextBrush}"
+                                             FontFamily="{StaticResource PageHeadingFontFamily}" FontStyle="Normal"
+                                             AutomationProperties.HeadingLevel="Level2"/>
+                              </Viewbox>
                               <TextBox x:Name="DatabaseSearch" Grid.Column="1" Width="228" VerticalAlignment="Center" Visibility="Collapsed"
                                        TextChanged="DatabaseSearch_TextChanged" AutomationProperties.AutomationId="DatabaseSearch"/>
                           </Grid>

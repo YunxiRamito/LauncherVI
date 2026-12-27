@@ -308,7 +308,7 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock x:Name="CategoryHeading" Grid.Column="1" VerticalAlignment="Center"
-                                       FontSize="32" FontFamily="ms-appx:///Resources/fonts/SmileySans-Oblique.ttf#Smiley Sans, Microsoft YaHei UI, Segoe UI"
+                                       FontSize="32" FontFamily="{StaticResource PageHeadingFontFamily}" FontStyle="Normal"
                                        AutomationProperties.HeadingLevel="Level1"
                                        Foreground="{StaticResource TitleBrush}" TextWrapping="Wrap" />
                             <Button x:Name="DetailSearchButton" Grid.Column="2" Width="36" Height="36" Padding="0"
@@ -1498,7 +1498,7 @@
                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Button>
                     <TextBlock x:Name="PaneHeading" Grid.Column="1" VerticalAlignment="Center" Text="设置" FontSize="25"
-                               FontFamily="ms-appx:///Resources/fonts/SmileySans-Oblique.ttf#Smiley Sans, Microsoft YaHei UI, Segoe UI" Foreground="{StaticResource TitleBrush}" />
+                               FontFamily="{StaticResource PageHeadingFontFamily}" FontStyle="Normal" Foreground="{StaticResource TitleBrush}" />
                 </Grid>
                 <Grid x:Name="CategoryNavigation" Grid.Row="1" Margin="12,0,12,8">
                     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>

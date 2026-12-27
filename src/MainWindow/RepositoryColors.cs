@@ -38,8 +38,8 @@ internal static class RepositoryColors
         ["EternalEXE/coroq"] = new("coroq", 0x613652, 0xD07A3D, 0xFFE486, Wide, -23, -5, -18, Coast.Keys, -5, 0.87)
     };
 
-    // Chinese page headings keep the bundled display face regardless of repository.
-    // The home wordmark gets its own typeface from Identity in ApplyProjectIdentity.
+    // Choose the home shelf face. ApplyProjectIdentity substitutes an upright
+    // face for Han in page headings and handles the repository wordmark separately.
     internal static (string Family, int Spacing, bool Bold) Heading(Identity? identity, string language)
     {
         if (identity is null) return (Han, 0, false);

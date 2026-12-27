@@ -325,9 +325,12 @@ public sealed partial class MainWindow
         if (_horizonEnabled && _sunsetTheme?.IsDark != _palette.IsDark)
             _sunsetTheme = new SunsetTheme(_palette.IsDark);
         var heading = _horizonEnabled && !HasChosenAccent ? _sunsetTheme?.Heading : null;
-        PreferencesPane.SetProjectHeadings(display, ShelfTitle.CharacterSpacing, ShelfTitle.FontWeight, heading);
+        // Smiley Sans is intrinsically oblique. Keep it on the home shelf only.
+        var pageFace = artistic && face == RepositoryColors.Han
+            ? (FontFamily)Application.Current.Resources["PageHeadingFontFamily"] : display;
+        PreferencesPane.SetProjectHeadings(pageFace, ShelfTitle.CharacterSpacing, ShelfTitle.FontWeight, heading);
         DatabaseTitle.Foreground = DatabaseHeading.Foreground = heading ?? (Brush)Root.Resources["TextBrush"];
-        DatabaseTitle.FontFamily = DatabaseHeading.FontFamily = display;
+        DatabaseTitle.FontFamily = DatabaseHeading.FontFamily = pageFace;
         DatabaseTitle.CharacterSpacing = DatabaseHeading.CharacterSpacing = ShelfTitle.CharacterSpacing;
         DatabaseTitle.FontWeight = DatabaseHeading.FontWeight = ShelfTitle.FontWeight;
         RepositoryHeadline.FontWeight = !artistic
