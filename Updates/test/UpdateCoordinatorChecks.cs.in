@@ -20,7 +20,8 @@ namespace LauncherVI
         private IReadOnlyList<UpdateFeedProbeResult> _lastUpdateProbeResults = [];
         private UpdateUiSnapshot _lastUpdateSnapshot = new(UpdateUiActivity.Idle);
         private readonly TaskCompletionSource _restoreGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private int _downloads, _dialogs;
+        private int _downloads, _dialogs, _handoffs;
+        private bool _holdHandoff;
 
         private MainWindow(Func<UpdateFeedClient> create)
         {
@@ -61,12 +62,22 @@ namespace LauncherVI
             internal void ShowLauncherCheckHint(string hint) => Hint = hint;
         }
         private readonly PreferencesStub PreferencesPane = new();
-        private void PublishUpdateState(UpdateUiSnapshot snapshot) => _lastUpdateSnapshot = snapshot;
+        private void PublishUpdateState(UpdateUiSnapshot snapshot) => _lastUpdateSnapshot = WithExitReadiness(snapshot);
         private void ClearStagedUpdate() => _verifiedUpdatePackage = null;
-        private async Task<bool> LoadStagedUpdateOnStartupAsync(bool applyAutomatically)
+        private void CancelBackgroundDownload() => _backgroundDownloadActive = false;
+        private async Task<bool> LoadStagedUpdateOnStartupAsync()
         {
             await _restoreGate.Task;
-            return false;
+            if (_verifiedUpdatePackage is not { } existing) return false;
+            _availableUpdate = existing.Release;
+            return true;
+        }
+        private async Task TryApplyRestoredUpdateAsync(VerifiedUpdatePackage package, CancellationToken token)
+        {
+            _handoffs++;
+            if (!_holdHandoff) return;
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         }
         private Task ShowUpdateDialogAsync(string version, CancellationTokenSource action, string? notes, bool failed)
         {
@@ -82,6 +93,83 @@ namespace LauncherVI
         private static void Check(bool condition, string message)
         {
             if (!condition) throw new InvalidOperationException("Update coordinator: " + message);
+        }
+
+        private static async Task CheckRestoreModesAsync(VerifiedUpdatePackage staged, string key, Uri[] feeds, byte[] manifest)
+        {
+            int calls = 0;
+            bool fail = false;
+            MainWindow Start(string mode)
+            {
+                calls = 0;
+                var window = new MainWindow(() => new UpdateFeedClient(new FakeHandler
+                {
+                    Reply = _ =>
+                    {
+                        calls++;
+                        if (fail) throw new HttpRequestException("fixture offline");
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifest) };
+                    }
+                }, key, "stable", feeds)) { _verifiedUpdatePackage = staged };
+                window.LauncherRuntime.Settings.Updates.Mode = mode;
+                return window;
+            }
+
+            foreach (var mode in new[] { "manual", "prompt" })
+            {
+                var switched = Start("silent");
+                var startup = switched.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+                switched.LauncherRuntime.Settings.Updates.Mode = mode;
+                switched.RefreshUpdateMode();
+                switched._restoreGate.SetResult();
+                await startup.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(calls == 0 && switched._handoffs == 0 && switched._verifiedUpdatePackage == staged
+                    && switched._lastUpdateSnapshot is { Activity: UpdateUiActivity.Available, CanInstall: true },
+                    "old silent mode survived changed preference during verification");
+                switched.LauncherRuntime.Settings.Updates.Mode = "silent";
+                switched.RefreshUpdateMode();
+                Check(switched._lastUpdateSnapshot.Activity == UpdateUiActivity.ReadyToInstall && switched._downloads == 0,
+                    "switching back to silent did not reuse the verified package");
+                switched.LauncherRuntime.Settings.Updates.Mode = mode;
+                switched.RefreshUpdateMode();
+                Check(switched._lastUpdateSnapshot.Activity == UpdateUiActivity.Available, "stale exit promise");
+            }
+
+            foreach (bool manualOffline in new[] { true, false })
+            {
+                var queued = Start("silent");
+                var pending = queued.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+                await queued.CheckForUpdatesAsync(true);
+                await queued.CheckForUpdatesAsync(true);
+                LauncherOnlineStatus.ManualOffline = manualOffline;
+                fail = true;
+                try
+                {
+                    queued._restoreGate.SetResult();
+                    await pending.WaitAsync(TimeSpan.FromSeconds(3));
+                    Check(queued._handoffs == 0 && queued._verifiedUpdatePackage == staged && queued._lastUpdateSnapshot.CanInstall
+                        && (manualOffline ? calls == 0 && queued.PreferencesPane.Hint == "updateCheckOfflineHint" : calls > 0),
+                        "deferred manual check must take priority and keep the verified fallback");
+                }
+                finally { LauncherOnlineStatus.ManualOffline = false; fail = false; }
+            }
+
+            var active = Start("silent");
+            active._holdHandoff = true;
+            active._restoreGate.SetResult();
+            var waiting = active.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            Check(active._handoffs == 1 && !waiting.IsCompleted, "normal startup did not attempt the silent handoff");
+            active.LauncherRuntime.Settings.Updates.Mode = "manual";
+            active.RefreshUpdateMode();
+            await waiting.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(active._startupHandoff is null && active._lastUpdateSnapshot.Activity == UpdateUiActivity.Available,
+                "manual mode did not cancel an in-progress startup handoff");
+
+            File.WriteAllBytes(staged.FilePath, [42]);
+            active.LauncherRuntime.Settings.Updates.Mode = "silent";
+            active.RefreshUpdateMode();
+            Check(active._verifiedUpdatePackage is null && active._downloads == 1, "truncated package blocked replacement");
+            Console.WriteLine("PASS: staged startup mode changes, offline queue, handoff cancellation and truncated package");
         }
 
         internal static async Task CheckSilentUpdateAsync(string root, string publicKey, Uri[] feeds,
@@ -136,6 +224,7 @@ namespace LauncherVI
             await startup.WaitAsync(TimeSpan.FromSeconds(3));
             Check(calls == 1 && window._downloads == 2 && window._dialogs == 1 && !window._manualCheckPending,
                 "deferred manual check was lost, duplicated or did not open a dialog");
+            await CheckRestoreModesAsync(staged, publicKey, feeds, manifest);
             window._lifetime.Dispose();
             Console.WriteLine("PASS: silent discovery, staged identity, offline fallback, skip and deferred manual dialog");
         }

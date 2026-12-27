@@ -11,6 +11,51 @@ public sealed partial class MainWindow
 {
     private bool _loadingStagedUpdate;
     private bool _manualCheckPending;
+    private CancellationTokenSource? _startupHandoff;
+    private CancellationTokenSource? _automaticCheck;
+
+    private bool EligibleForSilentUpdate(UpdateRelease release) =>
+        EffectiveUpdateMode() == UpdateSettings.ModeSilent && !_updateBlockedByRollback
+        && !string.Equals(LauncherRuntime.Settings.Updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase);
+
+    private bool ReadyForExit(UpdateRelease release) =>
+        EligibleForSilentUpdate(release) && _verifiedUpdatePackage?.Matches(release) == true;
+
+    private UpdateUiSnapshot WithExitReadiness(UpdateUiSnapshot snapshot)
+    {
+        if (snapshot.Activity is UpdateUiActivity.Available or UpdateUiActivity.ReadyToInstall
+            && _availableUpdate is { } release)
+            return snapshot with { Activity = ReadyForExit(release)
+                ? UpdateUiActivity.ReadyToInstall : UpdateUiActivity.Available };
+        return snapshot;
+    }
+
+    private void RefreshUpdateMode()
+    {
+        string normalized = EffectiveUpdateMode();
+        if (normalized == UpdateSettings.ModeManual) _automaticCheck?.Cancel();
+        if (normalized != UpdateSettings.ModeSilent)
+        {
+            _startupHandoff?.Cancel();
+            CancelBackgroundDownload();
+            if (_lastUpdateSnapshot.Activity == UpdateUiActivity.Downloading && _lastUpdateSnapshot.BackgroundDownload && _availableUpdate is not null)
+            {
+                PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.Available, _availableUpdate.Version,
+                    CanInstall: true, SourceConfigured: UpdateTrustConfiguration.Compiled.IsConfigured));
+                return;
+            }
+        }
+        else if (!_loadingStagedUpdate && _updateAction is null && !_backgroundDownloadActive
+                 && !LauncherOnlineStatus.ManualOffline && _availableUpdate is { } release
+                 && EligibleForSilentUpdate(release) && _verifiedUpdatePackage?.Matches(release) != true)
+        {
+            if (_verifiedUpdatePackage is not null) ClearStagedUpdate();
+            _ = StartBackgroundDownloadAsync(release);
+            return;
+        }
+
+        PublishUpdateState(_lastUpdateSnapshot);
+    }
 
     /// <summary>
     /// 启动后优先复核已有暂存更新包；若处于静默更新模式且上次未正常退出替换，则直接兜底应用。
@@ -20,12 +65,27 @@ public sealed partial class MainWindow
     {
         try
         {
+            bool startedSilent = EffectiveUpdateMode() == UpdateSettings.ModeSilent;
             _loadingStagedUpdate = true;
-            bool appliedOrReady;
+            bool restored;
             try
             {
-                appliedOrReady = await LoadStagedUpdateOnStartupAsync(
-                    applyAutomatically: EffectiveUpdateMode() == UpdateSettings.ModeSilent).ConfigureAwait(true);
+                restored = await LoadStagedUpdateOnStartupAsync().ConfigureAwait(true);
+                if (_closed || _closingForExplicitUpdate) return;
+                if (restored && _verifiedUpdatePackage is { } package)
+                {
+                    // Verification yields to the UI. Honor a newer user choice before restarting.
+                    if (startedSilent && !_manualCheckPending && ReadyForExit(package.Release))
+                    {
+                        using var handoff = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+                        _startupHandoff = handoff;
+                        try { await TryApplyRestoredUpdateAsync(package, handoff.Token); }
+                        finally { _startupHandoff = null; }
+                    }
+                    if (!_closed && !_closingForExplicitUpdate)
+                        PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.Available, package.Release.Version,
+                            CanInstall: true, SourceConfigured: true));
+                }
             }
             finally { _loadingStagedUpdate = false; }
             if (_closed || _closingForExplicitUpdate) return;
@@ -35,7 +95,7 @@ public sealed partial class MainWindow
                 await CheckForUpdatesAsync(interactive: true);
                 return;
             }
-            if (appliedOrReady || EffectiveUpdateMode() == UpdateSettings.ModeManual)
+            if (restored || EffectiveUpdateMode() == UpdateSettings.ModeManual)
                 return;
 
             await Task.Delay(delay, _lifetime.Token).ConfigureAwait(true);
@@ -53,12 +113,17 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task CheckForUpdatesAsync(bool interactive)
     {
-        if (_closed || _closingForExplicitUpdate || _backgroundDownloadActive || _updateAction is not null)
+        if (_closed || _closingForExplicitUpdate || _backgroundDownloadActive || _updateAction is not null
+            || (!interactive && EffectiveUpdateMode() == UpdateSettings.ModeManual))
             return;
         if (_loadingStagedUpdate)
         {
             // The startup verifier owns the staged file. Coalesce clicks until it releases it.
-            if (interactive) _manualCheckPending = true;
+            if (interactive)
+            {
+                _manualCheckPending = true;
+                _startupHandoff?.Cancel();
+            }
             return;
         }
         if (LauncherOnlineStatus.ManualOffline)
@@ -80,6 +145,7 @@ public sealed partial class MainWindow
 
         using var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _updateAction = action;
+        if (!interactive) _automaticCheck = action;
         UpdateRelease? pendingDownload = null;
         UpdateUiActivity resultActivity = _lastUpdateSnapshot.Activity;
         PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.Checking, IsWorking: true, SourceConfigured: true));
@@ -95,7 +161,8 @@ public sealed partial class MainWindow
                 release = await feed.CheckAsync(LauncherBuildInfo.Version, autoProbe, preferredSource, action.Token);
                 online.Complete(true);
             }
-            if (_closed || action.IsCancellationRequested)
+            if (_closed || action.IsCancellationRequested
+                || (!interactive && EffectiveUpdateMode() == UpdateSettings.ModeManual))
                 return;
 
             if (autoProbe)
@@ -150,24 +217,14 @@ public sealed partial class MainWindow
 
             if (interactive)
                 await ShowUpdateDialogAsync(release.Version, action, _availableUpdateNotes, _availableUpdateNotesFailed).ConfigureAwait(true);
-            else if (EffectiveUpdateMode() == UpdateSettings.ModeSilent && !_updateBlockedByRollback
-                     && !string.Equals(LauncherRuntime.Settings.Updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase))
-            {
-                if (_verifiedUpdatePackage?.Matches(release) == true)
-                {
-                    resultActivity = UpdateUiActivity.ReadyToInstall;
-                }
-                else
-                {
-                    pendingDownload = release;
-                }
-            }
+            else if (EligibleForSilentUpdate(release) && _verifiedUpdatePackage?.Matches(release) != true)
+                pendingDownload = release;
         }
         catch (OperationCanceledException) when (action.IsCancellationRequested)
         {
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidOperationException
-            or InvalidDataException or System.Security.Cryptography.CryptographicException or JsonException or ArgumentException or OperationCanceledException)
+            or InvalidDataException or CryptographicException or JsonException or ArgumentException or OperationCanceledException)
         {
             LauncherLog.Write("update", $"检查更新失败：{error.Message}");
             resultActivity = UpdateUiActivity.Failed;
@@ -176,6 +233,7 @@ public sealed partial class MainWindow
         }
         finally
         {
+            if (ReferenceEquals(_automaticCheck, action)) _automaticCheck = null;
             if (ReferenceEquals(_updateAction, action))
             {
                 _updateAction = null;
