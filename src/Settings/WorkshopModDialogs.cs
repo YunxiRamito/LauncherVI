@@ -153,7 +153,8 @@ internal static class WorkshopModDialogs
         IReadOnlyList<WorkshopItem>? catalog = null,
         WorkshopItem? targetItem = null,
         IReadOnlyList<WorkshopInstalledRecord>? installed = null,
-        IReadOnlyList<ResolvedWorkshopCompanion>? companions = null)
+        IReadOnlyList<ResolvedWorkshopCompanion>? companions = null,
+        Func<bool>? canShow = null)
     {
         Requirement[] required = targetItem is null ? [] : Requirements(targetItem, catalog ?? [], language);
         bool showCount = required.Length > 1 && required.All(r => r.Item is null or { Kind: "mod" });
@@ -204,7 +205,8 @@ internal static class WorkshopModDialogs
                 defaultButton: ContentDialogButton.Primary);
             AutomationProperties.SetAutomationId(emptyDialog, "WorkshopModNoReposDialog");
 
-            ContentDialogResult emptyRes = await ShowDialogSafeAsync(emptyDialog).ConfigureAwait(true);
+            var emptyRes = await LauncherDialog.TryShowSerializedAsync(emptyDialog, "workshop", canShow).ConfigureAwait(true);
+            if (emptyRes is null) return new ModRepoPickerResult(false, false, [], []);
             if (emptyRes == ContentDialogResult.Primary)
             {
                 sound?.Invoke("selected");
@@ -578,7 +580,8 @@ internal static class WorkshopModDialogs
         }
         UpdatePrimaryButton();
 
-        ContentDialogResult res = await ShowDialogSafeAsync(dialog).ConfigureAwait(true);
+        var res = await LauncherDialog.TryShowSerializedAsync(dialog, "workshop", canShow).ConfigureAwait(true);
+        if (res is null) return new ModRepoPickerResult(false, false, [], []);
         if (manageConflict is not null)
             return new ModRepoPickerResult(false, false, [], [], manageConflict);
         if (res == ContentDialogResult.Secondary && offerSecondaryDeployRepo)

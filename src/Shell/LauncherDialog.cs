@@ -84,12 +84,14 @@ internal static class LauncherDialog
     /// 与 <see cref="ShowSerializedAsync"/> 共用同一把串行锁，但在弹窗未能展示时返回 <see langword="null"/>，
     /// 供需要区分「用户主动取消」与「弹窗展示失败」的调用方（如遥测授权提示）使用。
     /// </summary>
-    internal static async Task<ContentDialogResult?> TryShowSerializedAsync(ContentDialog dialog, string logCategory = "ui")
+    internal static async Task<ContentDialogResult?> TryShowSerializedAsync(ContentDialog dialog, string logCategory = "ui",
+        Func<bool>? canShow = null)
     {
         await _dialogGate.WaitAsync().ConfigureAwait(true);
         try
         {
-            if (dialog.XamlRoot is null)
+            // Navigation or a catalog refresh can retire the caller while a prior dialog owns the gate.
+            if (dialog.XamlRoot is null || canShow?.Invoke() == false)
                 return null;
             return await dialog.ShowAsync();
         }

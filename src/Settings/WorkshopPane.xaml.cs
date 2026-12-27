@@ -1691,15 +1691,19 @@ public sealed partial class WorkshopPane : UserControl
         var conflicts = new Dictionary<ModTargetBuild, WorkshopModConflict>();
         var records = _installedRecords;
         var catalog = _items;
+        int generation = _cardGeneration;
+        string category = _kindFilter;
+        string query = _searchQuery;
+        bool CanShowPicker() => XamlRoot is not null && !_lifetime.IsCancellationRequested &&
+            (stillCurrent?.Invoke() ?? (generation == _cardGeneration && category == _kindFilter &&
+                query == _searchQuery && IsWorkshopPageActive));
+
         if (compatible)
         {
             var runtime = item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins
                 ? catalog.FirstOrDefault(LauncherWorkshopStore.IsViseRuntimePackage) : null;
             // A catalog refresh can rebuild the card during this scan. Only an
             // actual transfer should render progress or disable the rebuilt card.
-            int generation = _cardGeneration;
-            string category = _kindFilter;
-            string query = _searchQuery;
             state.CheckingConflicts = true;
             _states[key] = state;
             try
@@ -1716,9 +1720,7 @@ public sealed partial class WorkshopPane : UserControl
                 }).ConfigureAwait(true);
             }
             finally { state.CheckingConflicts = false; }
-            if (XamlRoot is null || _lifetime.IsCancellationRequested || stillCurrent?.Invoke() == false) return;
-            if (stillCurrent is null && (generation != _cardGeneration || category != _kindFilter || query != _searchQuery ||
-                !IsWorkshopPageActive)) return;
+            if (!CanShowPicker()) return;
         }
 
         var companions = compatible && manageOnly is null
@@ -1748,7 +1750,7 @@ public sealed partial class WorkshopPane : UserControl
                     ? _items.FirstOrDefault(LauncherWorkshopStore.IsViseRuntimePackage) : null,
             conflicts: conflicts,
             catalog: catalog, targetItem: compatible ? item : null, installed: records,
-            companions: companions).ConfigureAwait(true);
+            companions: companions, canShow: CanShowPicker).ConfigureAwait(true);
 
         if (stillCurrent?.Invoke() == false) return;
         if (picker.ManageConflict is { CanManage: true } selected)

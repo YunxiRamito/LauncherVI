@@ -240,7 +240,7 @@ internal sealed partial class LauncherWorkshopRegistry
                 {
                     if (strict && (!doc.RootElement.TryGetProperty("records", out var entries) ||
                         entries.ValueKind != JsonValueKind.Array || !doc.RootElement.TryGetProperty("schemaVersion", out var schema) ||
-                        !schema.TryGetInt32(out var version) || version != CurrentSchemaVersion))
+                        schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version) || version != CurrentSchemaVersion))
                         throw new JsonException("Unknown workshop ledger.");
                     var envelope = JsonSerializer.Deserialize<RegistryEnvelopeV2>(raw, s_jsonOptions);
                     list = envelope?.Records;
@@ -293,6 +293,9 @@ internal sealed partial class LauncherWorkshopRegistry
     {
         lock (s_gate)
         {
+            // A staged operation can outlive its initial inventory check.
+            // Revalidate the on-disk format before replacing the entire snapshot.
+            _ = ReadInventory();
             SaveCore(records);
         }
     }
@@ -334,7 +337,7 @@ internal sealed partial class LauncherWorkshopRegistry
         NormalizeRecord(record);
         lock (s_gate)
         {
-            var list = LoadCore();
+            var list = ReadInventory();
             int idx = FindMatchingIndex(list, record);
             if (idx >= 0)
                 list[idx] = record;
@@ -349,7 +352,7 @@ internal sealed partial class LauncherWorkshopRegistry
         NormalizeRecord(replacement);
         lock (s_gate)
         {
-            var list = LoadCore();
+            var list = ReadInventory();
             int oldIdx = FindExactIndex(list, previous);
             if (oldIdx >= 0)
                 list.RemoveAt(oldIdx);
@@ -366,7 +369,7 @@ internal sealed partial class LauncherWorkshopRegistry
     {
         lock (s_gate)
         {
-            var list = LoadCore();
+            var list = ReadInventory();
             int removed = list.RemoveAll(r =>
                 string.Equals(r.Kind, kind, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase));
@@ -380,7 +383,7 @@ internal sealed partial class LauncherWorkshopRegistry
     {
         lock (s_gate)
         {
-            var list = LoadCore();
+            var list = ReadInventory();
             int removed = list.RemoveAll(r => MatchesModTarget(r, kind, id, targetRepo, installedPath));
             if (removed > 0)
                 SaveCore(list);
@@ -392,7 +395,7 @@ internal sealed partial class LauncherWorkshopRegistry
     {
         lock (s_gate)
         {
-            var list = LoadCore();
+            var list = ReadInventory();
             int idx = FindExactIndex(list, target);
             if (idx < 0)
                 return false;
@@ -1570,6 +1573,8 @@ internal static partial class LauncherWorkshopStore
 
         string rootFull = Path.GetFullPath(record.InstalledPath);
         var moved = new List<(string From, string To)>();
+        bool wasEnabled = record.Enabled;
+        var priorDisabledFiles = record.DisabledFiles;
 
         try
         {
@@ -1710,9 +1715,12 @@ internal static partial class LauncherWorkshopStore
                     $"「{record.EffectiveDisplayName}」を有効化しました。"), record.InstalledPath, record);
             }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
             RollbackMoves(moved);
+            record.Enabled = wasEnabled;
+            record.DisabledFiles = priorDisabledFiles;
+            if (error is JsonException) return UnreadableModRegistry(language);
             LauncherLog.Write("workshop", $"Toggle mod {record.Id} failed: {error.Message}");
             string msg = Loc(language,
                 $"文件被占用，请先关闭游戏后重试：{error.Message}",
@@ -1755,6 +1763,7 @@ internal static partial class LauncherWorkshopStore
         }
         catch (Exception error) when (InventoryError(error))
         {
+            if (error is JsonException) return UnreadableModRegistry(language);
             string msg = Loc(language,
                 $"卸载失败（文件可能被占用，请先关闭游戏）：{error.Message}",
                 $"解除安裝失敗（檔案可能被佔用，請先關閉遊戲）：{error.Message}",
