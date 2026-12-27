@@ -18,6 +18,7 @@ public sealed partial class MainWindow
 
     private LauncherTrayIcon? _tray;
     private LauncherTrayMenu? _trayMenu;
+    private string? _trayMenuLanguage;
     private DispatcherQueueTimer? _trayMemoryTimer;
     private bool _exitRequested;
     private readonly GameSettingsSession.DeferredExit _deferredExit = new();
@@ -341,7 +342,7 @@ public sealed partial class MainWindow
 
         try
         {
-            if (_trayMenu is not null && _trayMenu.IsDark != _palette.IsDark)
+            if (_trayMenu is not null && (_trayMenu.IsDark != _palette.IsDark || _trayMenuLanguage != _text.Language))
             {
                 _trayMenu.Dispose();
                 _trayMenu = null;
@@ -357,6 +358,7 @@ public sealed partial class MainWindow
                 ShowFromTray,
                 OpenSettingsFromTray,
                 ExitFromTray);
+            _trayMenuLanguage = _text.Language;
 
             // 主项跟着启动状态变：运行中（含正在部署/等待游戏进程）显示「停止」。
             bool running = _launchInFlight || _inlineLaunchLoading || Engine.LauncherProcess.IsRunningNoPump(_gameProcess);

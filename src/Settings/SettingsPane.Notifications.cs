@@ -21,7 +21,7 @@ public sealed partial class SettingsPane
     private bool NotificationsActive => IsLoaded && _isOpen && !_isClosing &&
         NotificationsScrollViewer.Visibility == Visibility.Visible;
 
-    private Control[] NotificationStops() => _noticeControls.Where(c => c.IsLoaded && c.IsEnabled &&
+    private Control[] NotificationStops() => _noticeControls.Where(c => c.IsLoaded && c.IsEnabled && c.IsTabStop &&
         c.ActualHeight > 0 && c.Visibility == Visibility.Visible).ToArray();
 
     private void RefreshNotifications() => _noticeDispatcher.TryEnqueue(() =>
@@ -216,7 +216,7 @@ public sealed partial class SettingsPane
                 FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), VerticalAlignment = VerticalAlignment.Center };
             int transition = 0;
             children.Unloaded += (_, _) => transition++;
-            async Task ChangeExpansionAsync()
+            async Task ChangeExpansionAsync(Button header)
             {
                 int revision = ++transition;
                 int pane = _animationGeneration;
@@ -225,6 +225,15 @@ public sealed partial class SettingsPane
                 try
                 {
                     caret.Glyph = show ? "\uE70E" : "\uE70D";
+                    // The rows remain visible during fade-out. Remove them from pointer
+                    // and keyboard navigation immediately, including a rapid reversal.
+                    children.IsHitTestVisible = show;
+                    foreach (var child in children.Children.OfType<Grid>().SelectMany(r => r.Children.OfType<Control>()))
+                    {
+                        if (!show && child.FocusState != FocusState.Unfocused)
+                            header.Focus(FocusState.Programmatic);
+                        child.IsTabStop = show;
+                    }
                     if (show) children.Visibility = Visibility.Visible;
                     var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(children);
                     visual.StopAnimation("Opacity");
@@ -249,6 +258,8 @@ public sealed partial class SettingsPane
                 catch (Exception error)
                 {
                     System.Diagnostics.Trace.TraceWarning("Notification animation: " + error.GetType().Name);
+                    if (revision == transition && Current())
+                        children.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
                 }
             }
             var content = new Grid { ColumnSpacing = 9 };
@@ -274,7 +285,7 @@ public sealed partial class SettingsPane
             {
                 if (!Current() || !button.IsLoaded) return;
                 NotificationSoundRequested?.Invoke(this, "selected");
-                _ = ChangeExpansionAsync();
+                _ = ChangeExpansionAsync(button);
                 UpdateExpandName();
             };
             _focusFrost.Attach(button);
@@ -286,7 +297,7 @@ public sealed partial class SettingsPane
             panel.Children.Add(children);
             if (group) revealGroup[children] = () =>
             {
-                if (!_noticeExpanded.Contains(key)) _ = ChangeExpansionAsync();
+                if (!_noticeExpanded.Contains(key)) _ = ChangeExpansionAsync(button);
                 UpdateExpandName();
             };
             return children;

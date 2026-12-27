@@ -165,7 +165,7 @@ public sealed partial class WorkshopPane
                 async Task<(bool Ok, string Message)> ApplyOne(WorkshopModUpdate update, int index)
                 {
                     string key = ItemKey("mod", update.Item.Id);
-                    if (_states.TryGetValue(key, out var row) && row.Busy)
+                    if (_states.TryGetValue(key, out var row) && (row.Busy || row.CheckingConflicts))
                         return (false, T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
                     string titleText = update.Item.LocalizedTitle(_language);
                     using var taskHandle = coordinator.Track("mod", titleText, update.Build.Repo, update.Build.Repo);

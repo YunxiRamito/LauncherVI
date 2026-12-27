@@ -473,6 +473,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         }
 
         if (_useManualPicker) return;
+        _pendingFocus = null;
         ResetSearchState();
         _level = Level.Repositories;
         _versionRepo = string.Empty;
@@ -570,25 +571,29 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 ? _repositories.FirstOrDefault(item =>
                     item.Repo.EndsWith("/" + pending.Repo, StringComparison.OrdinalIgnoreCase))
                 : null);
+        // 已有仓库的旧目录也可能缺少本次更新的版本。等刷新落定后再定位，
+        // 否则进版本页时会提前消耗请求，刷新又会恢复旧版本的选中状态。
+        if (_fetching && (target is null || (pending.Version.Length > 0 &&
+            !target.Versions.Any(version => Same(version.Name, pending.Version)))))
+            return;
+        _pendingFocus = null;
         if (target is null)
             return;
-
-        _pendingFocus = null;
         if (_level != Level.Versions || !Same(_versionRepo, target.Repo))
         {
             _level = Level.Repositories;
             EnterVersions(target.Repo);
         }
 
-        int index = _items.FindIndex(item => Same(item.Version, pending.Version));
-        if (index < 0)
+        var requested = _items.FirstOrDefault(item => Same(item.Version, pending.Version));
+        if (requested is null)
             return;
-        if (!_items[index].RequiresLauncherUpdate)
-            List.SelectedItem = _items[index];
+        if (!requested.RequiresLauncherUpdate)
+            List.SelectedItem = requested;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (index < _items.Count)
-                List.ScrollIntoView(_items[index], ScrollIntoViewAlignment.Leading);
+            if (!_closing && Visibility == Visibility.Visible && _items.Contains(requested))
+                List.ScrollIntoView(requested, ScrollIntoViewAlignment.Leading);
         });
         FocusList();
     }
@@ -710,6 +715,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 Rebuild();
             else
                 UpdateFooter();
+            ApplyPendingFocus();
             return;
         }
 
@@ -2019,6 +2025,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     {
         if (_searchOpen)
             return;
+        _pendingFocus = null;
         _searchOpen = true;
         SearchGlyph.Glyph = CollapseGlyphCode;
         BrandCombo.Visibility = Visibility.Collapsed;
@@ -2831,6 +2838,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (_suppressBrandChange || _text is null)
             return;
 
+        _pendingFocus = null;
         string brand = (BrandCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
         _brands.Clear();
         if (brand.Length > 0)

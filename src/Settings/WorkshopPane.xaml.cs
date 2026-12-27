@@ -1647,7 +1647,7 @@ public sealed partial class WorkshopPane : UserControl
         if (manageOnly is null) SoundRequested?.Invoke(this, "selected");
         string key = ItemKey(item.Kind, item.Id);
         var state = _states.TryGetValue(key, out var existing) ? existing : new RowState();
-        if (state.Busy)
+        if (state.Busy || state.CheckingConflicts)
             return;
 
         if (XamlRoot is null)
@@ -1695,7 +1695,12 @@ public sealed partial class WorkshopPane : UserControl
         {
             var runtime = item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins
                 ? catalog.FirstOrDefault(LauncherWorkshopStore.IsViseRuntimePackage) : null;
-            state.Busy = true;
+            // A catalog refresh can rebuild the card during this scan. Only an
+            // actual transfer should render progress or disable the rebuilt card.
+            int generation = _cardGeneration;
+            string category = _kindFilter;
+            string query = _searchQuery;
+            state.CheckingConflicts = true;
             _states[key] = state;
             try
             {
@@ -1710,8 +1715,10 @@ public sealed partial class WorkshopPane : UserControl
                     }
                 }).ConfigureAwait(true);
             }
-            finally { state.Busy = false; }
+            finally { state.CheckingConflicts = false; }
             if (XamlRoot is null || _lifetime.IsCancellationRequested || stillCurrent?.Invoke() == false) return;
+            if (stillCurrent is null && (generation != _cardGeneration || category != _kindFilter || query != _searchQuery ||
+                !IsWorkshopPageActive)) return;
         }
 
         var companions = compatible && manageOnly is null
@@ -2541,6 +2548,7 @@ public sealed partial class WorkshopPane : UserControl
         private double _progress;
 
         public bool Busy { get; set; }
+        public bool CheckingConflicts { get; set; }
         public double Progress
         {
             get => Volatile.Read(ref _progress);

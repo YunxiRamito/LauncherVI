@@ -140,7 +140,13 @@ public sealed partial class WorkshopPane
         }
         try
         {
-            if (debounce) await Task.Delay(300, request.Token);
+            if (debounce)
+            {
+                // Retire old cards and the previous page's More action before
+                // it can cancel the pending search and append to the new query.
+                RenderList();
+                await Task.Delay(300, request.Token);
+            }
             request.Token.ThrowIfCancellationRequested();
             if (!append)
             {
@@ -303,9 +309,11 @@ public sealed partial class WorkshopPane
         }
         if (more)
         {
+            int generation = _cardGeneration;
             var button = CreateActionButton(P("More"), false, !_presetBusy && !_presetLoading, "WorkshopPresetMore");
             button.Click += (_, _) =>
             {
+                if (generation != _cardGeneration || _presetLoading || _kindFilter != "preset") return;
                 if (LocalScope) { _localLimit += 24; RenderList(); }
                 else _ = LoadPresetsAsync(append: true);
             };
@@ -352,6 +360,7 @@ public sealed partial class WorkshopPane
         Line($"{PresetEnvironment(data)} · {date.ToLocalTime():g}");
         Line($"{P(PresetCompatibility(data))} · {PF("Settings", data.Settings.Count)}", accent: true);
         Button? like = null, more = null;
+        int generation = _cardGeneration;
         string? account = _presetAccount;
         Button ButtonFor(string label, string action, bool primary = false)
         {
@@ -361,7 +370,7 @@ public sealed partial class WorkshopPane
         }
         void Run(Func<Task> task, bool accountNeeded)
         {
-            if (account != _presetAccount || _kindFilter != "preset") return;
+            if (generation != _cardGeneration || account != _presetAccount || _kindFilter != "preset") return;
             _ = PresetActionAsync(task, accountNeeded);
         }
         var preview = ButtonFor(P(_presetScope == "history" ? "Restore" : "Compare"), "Compare", true);

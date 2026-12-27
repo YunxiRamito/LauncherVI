@@ -526,8 +526,7 @@ public sealed partial class AiChatDrawerPane
         SoundRequested?.Invoke(this, "selected");
         if (_localConversationSaved && id == _activeLocalConversationId)
         {
-            // Invocation bumps the generation synchronously, so an old turn cannot re-create the deleted record.
-            await ResetConversationAsync();
+            await ResetConversationAsync(deletingCurrent: true);
             DeferFocus(InputBox);
         }
     }
