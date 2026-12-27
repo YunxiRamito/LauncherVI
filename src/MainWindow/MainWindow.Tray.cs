@@ -419,7 +419,8 @@ public sealed partial class MainWindow
     }
 
     // 欢迎页和开场会暂时接管首页输入，但不改变按钮自身的 IsEnabled。
-    private bool TrayHomeReady => !_closed && Root.IsLoaded && !_startupHomePending && !_themePlaybackHidesCaption;
+    private bool TrayHomeReady => !_closed && Root.IsLoaded && !_startupHomePending && !_themePlaybackHidesCaption
+        && !RequiredUpdateBlocking;
 
     /// <summary>托盘菜单「启动 / 停止」：按当前状态二选一，和主按钮走同一套流程。</summary>
     private void ToggleLaunchFromTray()

@@ -146,6 +146,12 @@ public sealed partial class MainWindow
             if (_closed || generation != _protocolGeneration || token.IsCancellationRequested)
                 return;
 
+            if (RequiredUpdateBlocking)
+            {
+                if (_lastUiAction is not null) RecordUiAction(request, generation, "failed");
+                return;
+            }
+
             switch (request.Activation)
             {
                 case LauncherProtocolActivation.Account:

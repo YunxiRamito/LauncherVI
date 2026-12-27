@@ -356,7 +356,7 @@ public sealed partial class MainWindow
 
     private async Task NavigateToAsync(ShellPage page, ScoutSection? section = null)
     {
-        if (_closed || _startupHomePending || _themePlaybackHidesCaption || _launchLoadingScreenOpen
+        if (_closed || RequiredUpdateBlocking || _startupHomePending || _themePlaybackHidesCaption || _launchLoadingScreenOpen
             || _customRepositoryDialogOpen || PreferencesPane.HasOpenTransientPopup) return;
         int ticket = ++_navigationGeneration;
         HideFramePreview();
@@ -376,7 +376,7 @@ public sealed partial class MainWindow
         // A rapid second click must not capture the previous home snapshot again.
         if (previous != ShellPage.Home && page != ShellPage.Home) FinishPageMotion();
         var outgoing = direction != 0 && ShellMotion ? await _pageCapture.CaptureAsync(ContentViewport) : null;
-        if (ticket != _navigationGeneration || _closed || previous != _visiblePage || _startupHomePending ||
+        if (ticket != _navigationGeneration || _closed || RequiredUpdateBlocking || previous != _visiblePage || _startupHomePending ||
             _themePlaybackHidesCaption || _launchLoadingScreenOpen || _customRepositoryDialogOpen ||
             PreferencesPane.HasOpenTransientPopup) return;
         FinishPageMotion();

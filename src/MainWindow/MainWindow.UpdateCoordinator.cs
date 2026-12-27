@@ -62,7 +62,7 @@ public sealed partial class MainWindow
     /// <summary>
     /// 检查只刷新原位状态。用户主动查看详情时才打开说明对话框。
     /// </summary>
-    private async Task CheckForUpdatesAsync(bool interactive)
+    private async Task CheckForUpdatesAsync(bool interactive, bool verifyRequiredUpdate = false)
     {
         if (_loadingStagedUpdate)
         {
@@ -71,8 +71,9 @@ public sealed partial class MainWindow
             return;
         }
         if (_closed || _exitRequested || _backgroundDownloadActive || _updateHandoffInProgress
+            || (!verifyRequiredUpdate && _requiredDialogId is not null)
             || _updateAction is not null
-            || (!interactive && EffectiveUpdateMode() == UpdateSettings.ModeManual))
+            || (!interactive && !verifyRequiredUpdate && EffectiveUpdateMode() == UpdateSettings.ModeManual))
             return;
 
         if (LauncherOnlineStatus.ManualOffline)
@@ -93,7 +94,7 @@ public sealed partial class MainWindow
 
         using var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _updateAction = action;
-        if (!interactive) _automaticCheck = action;
+        if (!interactive && !verifyRequiredUpdate) _automaticCheck = action;
         // Keep a verified package and its identity intact until a signed manifest supersedes it.
         UpdateUiActivity resultActivity = _lastUpdateSnapshot.Activity;
         UpdateRelease? discovered = null;
@@ -111,7 +112,7 @@ public sealed partial class MainWindow
                 online.Complete(true);
             }
             if (_closed || action.IsCancellationRequested || _exitRequested
-                || (!interactive && EffectiveUpdateMode() == UpdateSettings.ModeManual))
+                || (!interactive && !verifyRequiredUpdate && EffectiveUpdateMode() == UpdateSettings.ModeManual))
                 return;
 
             if (autoProbe)
@@ -129,6 +130,7 @@ public sealed partial class MainWindow
                 ClearStagedUpdate();
             _updateNotesRequest?.Cancel();
             _availableUpdate = release;
+            _lastVerifiedManifest = null;
             _availableUpdateNotes = null;
             _availableUpdateNotesFailed = false;
             _updateBlockedByRollback = false;
@@ -158,6 +160,7 @@ public sealed partial class MainWindow
                 }
             }
 
+            _lastVerifiedManifest = release;
             discovered = release;
         }
         catch (OperationCanceledException) when (action.IsCancellationRequested)
@@ -225,7 +228,7 @@ public sealed partial class MainWindow
         && EligibleForSilentUpdate(release) && _verifiedUpdatePackage?.Matches(release) == true;
 
     private bool EligibleForSilentUpdate(UpdateRelease release) =>
-        EffectiveUpdateMode() == UpdateSettings.ModeSilent && !_updateBlockedByRollback
+        !RequiredUpdateBlocking && EffectiveUpdateMode() == UpdateSettings.ModeSilent && !_updateBlockedByRollback
         && !string.Equals(LauncherRuntime.Settings.Updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase);
 
     private void ResumeSilentUpdate()

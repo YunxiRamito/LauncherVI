@@ -982,7 +982,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task RunLaunchFlowAsync(bool fromButton = false, LaunchTrial? trial = null)
     {
-        if (_closed || _updateHandoffInProgress || _closingForExplicitUpdate || _exitRequested)
+        if (_closed || _updateHandoffInProgress || _closingForExplicitUpdate || _exitRequested || RequiredUpdateBlocking)
             return;
         if (_clearingShaders)
         {

@@ -377,8 +377,20 @@
                   SizeChanged="DashboardCardsViewport_SizeChanged" Loaded="DashboardCards_Loaded">
               <Grid x:Name="Stage">
                 <Grid x:Name="HomeForeground">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <InfoBar x:Name="LauncherAnnouncementBar" IsOpen="False" Visibility="Collapsed"
+                             Margin="12,4,12,0" MaxWidth="840" Severity="Informational" IsClosable="True"
+                             AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="LauncherAnnouncementBar">
+                        <InfoBar.ActionButton>
+                            <Button x:Name="LauncherAnnouncementDetails" MinHeight="32"
+                                    AutomationProperties.AutomationId="LauncherAnnouncementDetails" />
+                        </InfoBar.ActionButton>
+                    </InfoBar>
 
-            <Grid x:Name="HomeWidgets">
+            <Grid x:Name="HomeWidgets" Grid.Row="1">
             <!-- 插件提供的实时界面挂在这里（画布插件接管整块舞台）。 -->
             <ContentControl x:Name="PluginSurfaceHost" Canvas.ZIndex="1" Visibility="Collapsed"
                             HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
@@ -399,7 +411,7 @@
             </Grid>
             </Grid>
 
-            <Grid x:Name="LaunchShelf" Visibility="Collapsed" Width="260" Margin="32,22,0,24"
+            <Grid x:Name="LaunchShelf" Grid.Row="1" Visibility="Collapsed" Width="260" Margin="32,22,0,24"
                   HorizontalAlignment="Left" RowSpacing="12" AutomationProperties.AutomationId="LaunchShelf">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                 <Grid ColumnSpacing="8">
@@ -424,7 +436,7 @@
                            AutomationProperties.LiveSetting="Polite"/>
             </Grid>
 
-            <Grid x:Name="BottomDock" Opacity="0" Canvas.ZIndex="2" VerticalAlignment="Bottom" Margin="31,0,22,22" ColumnSpacing="14" RowSpacing="18">
+            <Grid x:Name="BottomDock" Grid.Row="1" Opacity="0" Canvas.ZIndex="2" VerticalAlignment="Bottom" Margin="31,0,22,22" ColumnSpacing="14" RowSpacing="18">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />

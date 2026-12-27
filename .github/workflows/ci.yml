@@ -74,6 +74,7 @@ jobs:
             'launch-recovery/LaunchRecoveryChecks.csproj'
             'personal-reports/PersonalReportsChecks.csproj'
             'task-center/TaskCenterChecks.csproj'
+            'launcher-notices/LauncherNoticeChecks.csproj'
           )
           foreach ($project in $projects) {
             $scratch = Join-Path $env:RUNNER_TEMP "vi-session-$([Guid]::NewGuid().ToString('N'))"

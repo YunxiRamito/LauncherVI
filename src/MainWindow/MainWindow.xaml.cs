@@ -624,6 +624,8 @@ public sealed partial class MainWindow : Window
         double railGutter = _appearance.EnableSettingsRail ? 80 / uiScale : 0;
         double available = Math.Max(0, width - railGutter);
         double height = ScaledContent.Height;
+        if (_visiblePage == ShellPage.Home && LauncherAnnouncementBar.Visibility == Visibility.Visible)
+            height = Math.Max(0, height - LauncherAnnouncementBar.ActualHeight - LauncherAnnouncementBar.Margin.Top);
         bool compact = available < 700;
         bool narrow = available < 820;
         bool slim = OnLaunchPage && (narrow || height < 480);
@@ -812,6 +814,7 @@ public sealed partial class MainWindow : Window
             if (startIntro) _ = StartupStepAsync("home", CompleteHomeStartupAsync());
             RefreshRepositoryList();
             InitializeUpdateSupport();
+            InitializeLauncherNotices();
             StartPendingUpdatePromotionWatchdog(healthProbeActive);
             LauncherUninstallRegistry.SyncDisplayVersion();
             InitializePortUpdates();
@@ -1055,6 +1058,7 @@ public sealed partial class MainWindow : Window
         if (_closed) return;
         enabled = enabled && !MainInteractionBlocked;
         Stage.IsHitTestVisible = enabled;
+        LauncherAnnouncementBar.IsEnabled = enabled && _barNotice is not null && _visiblePage == ShellPage.Home;
         DatabaseHost.IsHitTestVisible = enabled;
         ShelfBrowse.IsTabStop = enabled;
         foreach (Button button in ShelfItems.Children.OfType<Button>()) button.IsTabStop = enabled;
@@ -1079,7 +1083,7 @@ public sealed partial class MainWindow : Window
         // 标题栏的「运行日志 / 更新」两个按钮同样是 Tab 目标，之前漏登记了。
         _spatialControls.AddRange(new Control[]
         {
-            HomeGraphics, HomeRepository, HomeSaves,
+            HomeGraphics, HomeRepository, HomeSaves, LauncherAnnouncementDetails,
             GreetingAvatarButton, ContinueSaveButton, ContinueSaveMenuButton,
             RepositoryPicker.FocusTargetButton, InstallWarningButton, AiAssistantButton, LaunchButton, ForceStopButton,
             ParamsButton, AiTitleButton, ConsoleButton
@@ -1088,6 +1092,7 @@ public sealed partial class MainWindow : Window
         foreach (var item in HomeMenu.Children.OfType<Button>())
             _mainFocusFrost.Attach(item);
         _mainFocusFrost.Attach(GreetingAvatarButton);
+        _mainFocusFrost.Attach(LauncherAnnouncementDetails);
         _mainFocusFrost.Attach(ContinueSaveButton);
         _mainFocusFrost.Attach(ContinueSaveMenuButton);
         ContinueSaveCard.SizeChanged += (_, _) => UpdateLayoutWidth(ScaledContent.Width);
@@ -1266,6 +1271,7 @@ public sealed partial class MainWindow : Window
         foreach (Control candidate in _spatialControls)
         {
             if ((!OnLaunchPage && candidate.Parent == HomeMenu) || IsHiddenContinueSaveControl(candidate)) continue;
+            if (candidate == LauncherAnnouncementDetails && (_barNotice is null || _visiblePage != ShellPage.Home)) continue;
             if (ReferenceEquals(candidate, source) || ReferenceEquals(candidate, GreetingAvatarButton) || !candidate.IsEnabled || !candidate.IsLoaded || candidate.Visibility != Visibility.Visible)
                 continue;
 
@@ -1422,7 +1428,7 @@ public sealed partial class MainWindow : Window
 
     private async void LaunchButton_Click(object sender, RoutedEventArgs args)
     {
-        if (PreferencesPane.IsOpen)
+        if (PreferencesPane.IsOpen || RequiredUpdateBlocking)
             return;
         PlayThemeSound("selected");
         // 仅在当前动作真正需要游戏目录时才先引导选择目录；未部署端口（允许先下载）与契约明确无需游戏目录的端口不拦截。

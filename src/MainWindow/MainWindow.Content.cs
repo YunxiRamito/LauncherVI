@@ -14,6 +14,7 @@ public sealed partial class MainWindow
     private void InitializeLabels()
     {
         ApplyOnlineStatusUi();
+        LocalizeAnnouncementBar();
         LocalizeShell();
         if (DatabaseHost.Visibility == Visibility.Visible) ConfigureDatabase();
         LaunchLabel.Text = _text.Get("launch");

@@ -29,9 +29,10 @@ public sealed partial class MainWindow
         _ = NavigateToAsync(target);
     }
 
-    private bool ShellOwnsShortcut()
+    private bool ShellOwnsShortcut(bool presentingNotice = false)
     {
-        if (_closed || _startupHomePending || _launchLoadingScreenOpen || _themePlaybackHidesCaption ||
+        if (_closed || (!presentingNotice && RequiredUpdateBlocking) ||
+            _startupHomePending || _launchLoadingScreenOpen || _themePlaybackHidesCaption ||
             _customRepositoryDialogOpen || _closePromptOpen || _taskExitPromptOpen || _errorDialogOpen ||
             Root.XamlRoot is not { } root || PreferencesPane.HasOpenTransientPopup ||
             PreferencesPane.CapturingShortcut || ParamsFlyout.CapturingShortcut)
