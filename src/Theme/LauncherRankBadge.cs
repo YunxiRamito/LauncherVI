@@ -28,9 +28,12 @@ internal sealed record LauncherRankBadgeData(string Id, string Label, string? Co
 // executable style is received from the account service.
 public sealed class LauncherRankBadge : UserControl
 {
+    private const double BadgeRadius = 3;
+    private const double StrokeWidth = 1;
+
     private readonly TextBlock _text = CreateText();
     private readonly TextBlock _textShadow = CreateText();
-    private readonly Border _frame = new() { CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(1) };
+    private readonly Border _frame = new() { CornerRadius = new CornerRadius(BadgeRadius), BorderThickness = new Thickness(StrokeWidth) };
     private readonly Grid _foilHost = new() { IsHitTestVisible = false };
     private Storyboard? _motion;
 
@@ -39,6 +42,8 @@ public sealed class LauncherRankBadge : UserControl
         HorizontalAlignment = HorizontalAlignment.Left;
         VerticalAlignment = VerticalAlignment.Center;
         IsTabStop = false;
+        // 身份徽章的轮廓独立于窗口风格、主题圆角和弹幕字号。
+        LauncherCornerStyle.Exclude(_frame);
         _textShadow.RenderTransform = new TranslateTransform { Y = 1 };
         AutomationProperties.SetAccessibilityView(_textShadow, AccessibilityView.Raw);
         var surface = new Grid();
@@ -60,25 +65,17 @@ public sealed class LauncherRankBadge : UserControl
         TextWrapping = TextWrapping.NoWrap,
     };
 
-    /// <summary>
-    /// 尺寸全部按字号算，比例照抄官网 <c>.danmaku-rank</c>（padding <c>.15em .22em</c>、
-    /// <c>line-height 1.1</c>、<c>border-radius .28em</c>）：字号 12 → 主界面那枚，
-    /// 字号 9.7 → 弹幕头行那枚（总高 ~15.5 DIP，低于 18 DIP 的头像）。
-    /// </summary>
+    // 字号只影响内边距和行高，弹幕里的小号标签仍低于头像。
     private void ApplySize(double requested)
     {
         double fontSize = Math.Clamp(requested > 0 ? requested : 12, 8, 16);
         double padX = Math.Round(fontSize * 0.28, 1);
         double padY = Math.Round(fontSize * 0.11, 1);
         double lineHeight = Math.Round(fontSize * 1.16, 1);
-        double frameRadius = Math.Round(Math.Clamp(fontSize * 0.28, 2, 3.5), 1);
 
         _text.FontSize = _textShadow.FontSize = fontSize;
         _text.LineHeight = _textShadow.LineHeight = lineHeight;
         _text.Margin = _textShadow.Margin = new Thickness(padX, padY, padX, padY);
-        // 自己登记圆角设计值，别指望外面 Sweep 来登记：DataContext 什么时候落到这颗控件上不确定，
-        // 顺序一反过来，构造函数里的 3 就成了"设计值"，Win10 方角档切回来时弹幕那枚会弹回大圆角。
-        LauncherCornerStyle.Apply(_frame, Border.CornerRadiusProperty, new CornerRadius(frameRadius));
     }
 
     private void ApplyData()
@@ -149,7 +146,7 @@ public sealed class LauncherRankBadge : UserControl
             shine.GradientStops.Add(new GradientStop { Offset = 0.32, Color = Colors.Transparent });
             shine.GradientStops.Add(new GradientStop { Offset = 0.5, Color = Argb(0xA1FFF8DA) });
             shine.GradientStops.Add(new GradientStop { Offset = 0.68, Color = Colors.Transparent });
-            _foilHost.Children.Add(new Border { Background = shine, CornerRadius = _frame.CornerRadius });
+            AddFoilLayer(shine);
             Animate(sweep, -1, 1, 3.8, reverse: false);
         }
     }
@@ -180,7 +177,7 @@ public sealed class LauncherRankBadge : UserControl
         if (motion.Effect == "pulse")
         {
             var glow = new SolidColorBrush(style.Stroke);
-            _foilHost.Children.Add(new Border { Background = glow, CornerRadius = _frame.CornerRadius });
+            AddFoilLayer(glow);
             double peak = 0.5 * motion.Intensity;
             Animate(glow, motion.Reverse ? peak : 0, motion.Reverse ? 0 : peak, seconds / 2,
                 reverse: true, property: nameof(Brush.Opacity));
@@ -196,7 +193,7 @@ public sealed class LauncherRankBadge : UserControl
             gradient.GradientStops.Add(new GradientStop { Offset = .34, Color = Colors.Transparent });
             gradient.GradientStops.Add(new GradientStop { Offset = .5, Color = Argb(0xA1E6FAFF) });
             gradient.GradientStops.Add(new GradientStop { Offset = .66, Color = Colors.Transparent });
-            _foilHost.Children.Add(new Border { Background = gradient, CornerRadius = _frame.CornerRadius });
+            AddFoilLayer(gradient);
             start = -1;
         }
         else
@@ -220,7 +217,14 @@ public sealed class LauncherRankBadge : UserControl
         };
         brush.GradientStops.Add(new GradientStop { Offset = 0, Color = color });
         brush.GradientStops.Add(new GradientStop { Offset = 1, Color = Colors.Transparent });
-        _foilHost.Children.Add(new Border { Background = brush });
+        AddFoilLayer(brush);
+    }
+
+    private void AddFoilLayer(Brush brush)
+    {
+        var layer = new Border { Background = brush, CornerRadius = new CornerRadius(BadgeRadius - StrokeWidth) };
+        LauncherCornerStyle.Exclude(layer);
+        _foilHost.Children.Add(layer);
     }
 
     private void Animate(DependencyObject target, double from, double to, double seconds, bool reverse,

@@ -125,7 +125,7 @@ public sealed partial class MainWindow : IPluginHostBridge
         if (!ai && !LauncherPreferenceLabels.IsTitle(id))
             return null;
 
-        var badge = new LauncherRankBadge
+        return new LauncherRankBadge
         {
             DataContext = new LauncherRankBadgeData(
                 id,
@@ -135,11 +135,6 @@ public sealed partial class MainWindow : IPluginHostBridge
                 _reduceMotion,
                 fontSize),
         };
-        // 先让紧凑圆角落地（DataContext 一到手 ApplyData 就按字号改 _frame.CornerRadius），
-        // 再登记设计值；顺序反了 LauncherCornerStyle 记的是构造函数里的 3，
-        // Win10 切回 Win11 时弹幕那枚就会弹回大圆角。
-        LauncherCornerStyle.Sweep(badge);
-        return badge;
     }
 
     MachineLoad IPluginHostBridge.ReadMachineLoad() => SampleMachineLoad();

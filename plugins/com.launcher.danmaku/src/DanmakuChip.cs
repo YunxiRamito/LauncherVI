@@ -178,7 +178,6 @@ internal static class DanmakuChip
         private readonly TextBlock? _likeHeart;
         private readonly FrameworkElement? _likePanel;
         private readonly ThinkingBadge? _thinking;
-        private readonly List<FrameworkElement> _rankBadges;
         private readonly (Border Pill, TextBlock Label, Color RawColor)? _groupBadge;
         private readonly List<AnswerPillHandle> _answerPills;
         private readonly DanmakuMessage _message;
@@ -218,7 +217,6 @@ internal static class DanmakuChip
             TextBlock? likeHeart,
             FrameworkElement? likePanel,
             ThinkingBadge? thinking,
-            List<FrameworkElement> rankBadges,
             (Border Pill, TextBlock Label, Color RawColor)? groupBadge,
             List<AnswerPillHandle> answerPills,
             DanmakuMessage message,
@@ -248,7 +246,6 @@ internal static class DanmakuChip
             _likeHeart = likeHeart;
             _likePanel = likePanel;
             _thinking = thinking;
-            _rankBadges = rankBadges;
             _groupBadge = groupBadge;
             _answerPills = answerPills;
             _message = message;
@@ -374,11 +371,6 @@ internal static class DanmakuChip
                 _quoteButton.Foreground = new SolidColorBrush(next.TimeInk);
                 _quoteButton.CornerRadius = theme.SmallRadius(_zoom);
             }
-
-            // 宿主给的标签自己管圆角（LauncherCornerStyle 已登记）；只有自绘的那份需要这里补。
-            foreach (FrameworkElement badge in _rankBadges)
-                if (badge is Border border)
-                    border.CornerRadius = theme.SmallRadius(_zoom);
 
             if (_groupBadge is { } group)
             {
@@ -572,13 +564,12 @@ internal static class DanmakuChip
         var rows = new Grid { RowSpacing = history ? 1 : style.RowGap };
         int row = 0;
 
-        var rankBadges = new List<FrameworkElement>();
         var answerPills = new List<AnswerPillHandle>();
         var bodyLinks = new List<Hyperlink>();
 
         // —— 头行（普通游客也显示「游客」与右侧点赞数）——
         HeadParts headParts = BuildHead(message, palette, style, appearance, maxWidth, anonymous || continuation, history,
-            timeText, onQuote, rankBadges);
+            timeText, onQuote);
         // At large text scales leave enough room to read a follow-up without wrapping every few characters.
         bool inlineActions = continuation && maxWidth >= 210 * style.Zoom;
         if (headParts.HasContent && !inlineActions)
@@ -738,7 +729,6 @@ internal static class DanmakuChip
             headParts.LikeHeart,
             headParts.LikePanel,
             thinking,
-            rankBadges,
             headParts.GroupBadge,
             answerPills,
             message,
@@ -782,8 +772,7 @@ internal static class DanmakuChip
         bool anonymous,
         bool history,
         string timeText,
-        Action<DanmakuMessage>? onQuote,
-        List<FrameworkElement> rankBadges)
+        Action<DanmakuMessage>? onQuote)
     {
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -835,10 +824,11 @@ internal static class DanmakuChip
             {
                 var specs = ResolveBadges(message).ToArray();
                 double available = maxWidth - (history ? 222 : 142) * style.Zoom;
+                int shownBadges = 0;
                 double used = 0;
                 foreach (BadgeSpec spec in specs)
                 {
-                    if (rankBadges.Count >= (history ? 1 : 2)) break;
+                    if (shownBadges >= (history ? 1 : 2)) break;
                     bool followColor = spec.Key == "sponsor" && message.SponsorTagFollowColor;
                     // 「共创徽章跟随弹幕色」选上时，把这条弹幕自己的色 id 也交给宿主：
                     // 宿主那 13 套金属随色方案就在 LauncherRankBadgeStyles 里，不给颜色就只能是默认金。
@@ -850,14 +840,14 @@ internal static class DanmakuChip
                     fixedWidth += badge.DesiredSize.Width;
                     items++;
                     content.Children.Add(badge);
-                    rankBadges.Add(badge);
+                    shownBadges++;
                     badgeText = badgeText.Length == 0 ? spec.Label : badgeText + "+" + spec.Label;
                 }
-                if (specs.Length > rankBadges.Count)
+                if (specs.Length > shownBadges)
                 {
                     var more = new TextBlock
                     {
-                        Text = $"+{specs.Length - rankBadges.Count}", FontSize = style.HeadFont,
+                        Text = $"+{specs.Length - shownBadges}", FontSize = style.HeadFont,
                         Foreground = style.Theme.MutedBrush, VerticalAlignment = VerticalAlignment.Center,
                     };
                     more.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -1432,8 +1422,7 @@ internal static class DanmakuChip
     private static FrameworkElement? BuildBadge(BadgeSpec spec, ChipStyle style, DanmakuPalette palette, bool followColor,
         string? sponsorColorId)
     {
-        // 标签字号比昵称还小一档（官网 .danmaku-rank 是 0.9em，头行昵称 0.74em），
-        // 内边距/行高/圆角在宿主那边按这个字号等比缩，总高才会低于 18 DIP 的头像。
+        // 标签字号比昵称小一档，内边距和行高由宿主按字号调整。
         double badgeFont = Math.Round(0.84 * style.HeadFont, 1);
         // 宿主有真的那枚就借来用：同一套金属薄膜动效、同一个圆角与高对比度策略，
         // 自绘的那份是静帧，弹幕里的标签会「不动」，所以只在宿主没给时才退回自绘。
@@ -1480,7 +1469,7 @@ internal static class DanmakuChip
             Background = background,
             BorderBrush = new SolidColorBrush(borderColor),
             BorderThickness = new Thickness(1),
-            CornerRadius = style.Theme.SmallRadius(style.Zoom),
+            CornerRadius = new CornerRadius(3), // 与宿主身份徽章一致，换肤时保持不变。
             Padding = new Thickness(Math.Round(4 * style.Zoom, 1), Math.Round(1 * style.Zoom, 1),
                 Math.Round(4 * style.Zoom, 1), Math.Round(1 * style.Zoom, 1)),
             VerticalAlignment = VerticalAlignment.Center,
