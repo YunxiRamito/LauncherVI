@@ -67,13 +67,15 @@ namespace LauncherVI
         private readonly PreferencesStub PreferencesPane = new();
         private void PublishUpdateState(UpdateUiSnapshot snapshot) => _lastUpdateSnapshot = snapshot;
         private void ClearStagedUpdate() => _verifiedUpdatePackage = null;
-        private Task<bool> LoadStagedUpdateOnStartupAsync()
+        private TaskCompletionSource? _restoreGate;
+        private async Task<bool> LoadStagedUpdateOnStartupAsync()
         {
             Check(_loadingStagedUpdate, "restoration must own the startup gate");
-            if (_verifiedUpdatePackage is not { } existing) return Task.FromResult(false);
+            if (_restoreGate is not null) await _restoreGate.Task;
+            if (_verifiedUpdatePackage is not { } existing) return false;
             _availableUpdate = existing.Release;
             PublishUpdateState(new(UpdateUiActivity.Available, existing.Release.Version, CanInstall: true));
-            return Task.FromResult(true);
+            return true;
         }
         private Task StartBackgroundDownloadAsync(UpdateRelease release)
         {
@@ -131,6 +133,17 @@ namespace LauncherVI
             await manual.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
             Check(calls == 0 && manual._availableUpdate == staged.Release && manual._preparations == 0,
                 "manual startup must restore the cache offline without arming it");
+            var deferred = Start("manual");
+            deferred._restoreGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var startup = deferred.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            await deferred.CheckForUpdatesAsync(true);
+            await deferred.CheckForUpdatesAsync(true);
+            Check(calls == 0 && !startup.IsCompleted, "manual check raced staged verification");
+            deferred._restoreGate.SetResult();
+            await startup.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(calls == 1 && deferred._availableUpdate?.Version == "1.2.0.0"
+                && deferred._downloads == 0 && !deferred._manualCheckPending,
+                "manual check during startup was lost or duplicated");
             var paused = Start("prompt");
             paused.GameOrLaunchActive = true;
             var resume = paused.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
@@ -156,6 +169,15 @@ namespace LauncherVI
             }
 
             fail = true;
+            var disconnected = Start("silent");
+            disconnected._restoreGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var interrupted = disconnected.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            await disconnected.CheckForUpdatesAsync(true);
+            disconnected._restoreGate.SetResult();
+            await interrupted.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(calls > 0 && disconnected._verifiedUpdatePackage == staged && disconnected._preparations == 1,
+                "failed queued check disarmed the restored silent package");
+
             var failed = Start("prompt");
             await failed.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
             Check(calls > 0 && failed._verifiedUpdatePackage == staged && failed._availableUpdate == staged.Release

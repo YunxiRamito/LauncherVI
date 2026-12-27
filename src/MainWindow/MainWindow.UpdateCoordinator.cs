@@ -9,6 +9,8 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
+    private bool _manualCheckPending;
+
     private CancellationTokenSource? _automaticCheck;
     private CancellationTokenSource? _updateNotesRequest;
     private TaskCompletionSource? _startupCheckIdle;
@@ -24,9 +26,18 @@ public sealed partial class MainWindow
             bool restored;
             try { restored = await LoadStagedUpdateOnStartupAsync(); }
             finally { _loadingStagedUpdate = false; }
-            if (_closed || EffectiveUpdateMode() == UpdateSettings.ModeManual) return;
-
+            if (_closed || _exitRequested) return;
             var initial = _availableUpdate;
+            if (_manualCheckPending)
+            {
+                _manualCheckPending = false;
+                await CheckForUpdatesAsync(interactive: true);
+                // An offline or failed manual check must not disarm a restored silent package.
+                if (restored && ReferenceEquals(initial, _availableUpdate)) ResumeSilentUpdate();
+                return;
+            }
+            if (EffectiveUpdateMode() == UpdateSettings.ModeManual) return;
+
             if (restored) ResumeSilentUpdate();
             await Task.Delay(delay, token);
             while (!_closed && !_exitRequested && EffectiveUpdateMode() != UpdateSettings.ModeManual
@@ -53,7 +64,13 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task CheckForUpdatesAsync(bool interactive)
     {
-        if (_closed || _exitRequested || _loadingStagedUpdate || _backgroundDownloadActive || _updateHandoffInProgress
+        if (_loadingStagedUpdate)
+        {
+            // The startup verifier owns the staged file. Coalesce clicks until it releases it.
+            if (interactive) _manualCheckPending = true;
+            return;
+        }
+        if (_closed || _exitRequested || _backgroundDownloadActive || _updateHandoffInProgress
             || _updateAction is not null
             || (!interactive && EffectiveUpdateMode() == UpdateSettings.ModeManual))
             return;
