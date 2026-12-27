@@ -199,7 +199,6 @@ public sealed partial class MainWindow
         OnMaximizeAllowedChanged(IsMaximizeAllowed);
         TitleBarRight.IsHitTestVisible = false;
         SetMainInteractive(false);
-        SetSettingsRailVisible(false, animate: false);
         if (welcome) WelcomeDrag.Visibility = WelcomeHost.Visibility = Visibility.Visible;
     }
 
@@ -259,7 +258,7 @@ public sealed partial class MainWindow
                     CaptionEntrance.Visibility = Visibility.Collapsed;
                     OnMaximizeAllowedChanged(IsMaximizeAllowed);
                 }
-                ApplySettingsRail();
+                UpdateFocusTargets();
                 ApplyOverlayVisibility();
                 RefreshMainInteractive();
                 if (_pendingProtocolRequest is { } request)
@@ -339,16 +338,16 @@ public sealed partial class MainWindow
         OnMaximizeAllowedChanged(IsMaximizeAllowed);
         TitleBarContent.Opacity = TitleBarRight.Opacity = show ? 1 : 0;
         TransitionHomeWidgets(show);
-        Move(TitleBarScrim, -10);
-        Move(TitleBarContainer, -10);
-        Move(DashboardCardsHost, -14);
-        Move(BottomDock, 23);
+        Move(TitleBarScrim, -7);
+        Move(TitleBarContainer, -7);
+        Move(DashboardCardsHost, -10);
+        Move(BottomDock, 16);
         if (show && animate)
         {
             // Don't replace the user's draggable control transform.
-            if (_horizonEnabled) FadeIn(HorizonHost, .32, 285);
-            FadeIn(GreetingPanel, 0, 205);
-            FadeIn(ControlPanel, 0, 315);
+            if (_horizonEnabled) FadeIn(HorizonHost, .45, 250);
+            FadeIn(GreetingPanel, 0, 167);
+            FadeIn(ControlPanel, 0, 200);
         }
         if (!animate)
         {
@@ -394,11 +393,11 @@ public sealed partial class MainWindow
         bool animate = AnimateHome;
         var motion = new Storyboard { FillBehavior = FillBehavior.Stop };
         if (_widgetsSurface is not null && ReferenceEquals(PluginSurfaceHost.Content, _widgetsSurface))
-            AddHomeMove(motion, _widgetsSurface, -16, show, animate);
+            AddHomeMove(motion, _widgetsSurface, -10, show, animate);
         foreach (var mount in _overlayMounts)
         {
             if (!mount.Plugin.IsDanmakuWidget) continue;
-            AddHomeMove(motion, mount.Element, 23, show, animate);
+            AddHomeMove(motion, mount.Element, 16, show, animate);
         }
         if (motion.Children.Count == 0) return;
         _widgetMotion = motion;
@@ -430,6 +429,7 @@ public sealed partial class MainWindow
         StopLaunchExpansion();
         HideFramePreview();
         FinishPageMotion();
+        StopEntrance(DatabaseBody);
         FinishHorizonTransition();
         StopHomeStoryboard(_navMotion);
         _navMotion = null;
@@ -456,8 +456,8 @@ public sealed partial class MainWindow
         if (!animate) return;
         if (element.RenderTransform is not TranslateTransform offset)
             element.RenderTransform = offset = new TranslateTransform();
-        Add(offset, "Y", show ? distance : 0, show ? 0 : distance * .24, show ? 340 : 160);
-        Add(element, "Opacity", show ? 0 : 1, show ? 1 : 0, show ? 240 : 130);
+        Add(offset, "Y", show ? distance : 0, show ? 0 : distance * .24, show ? 250 : 150);
+        Add(element, "Opacity", show ? 0 : 1, show ? 1 : 0, show ? 167 : 125);
 
         void Add(DependencyObject target, string property, double start, double end, double duration)
         {

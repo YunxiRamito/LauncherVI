@@ -18,38 +18,21 @@ public sealed partial class MainWindow
         ApplyParamsFlyoutPalette();
     }
 
-    private bool _showAiQuickButton;
-    private Button AiEntry => _appearance.EnableSettingsRail ? AiAssistantButton : AiTitleButton;
-
     private void ApplyAiQuickButtonVisibility(bool visible)
     {
-        _showAiQuickButton = visible;
-        UpdateAiEntryLayout();
-    }
-
-    private void UpdateAiEntryLayout()
-    {
-        bool rail = _appearance.EnableSettingsRail;
-        bool dock = rail && _showAiQuickButton;
-        AiAssistantButton.Visibility = dock ? Visibility.Visible : Visibility.Collapsed;
-        AiTitleButton.Visibility = !rail && _showAiQuickButton ? Visibility.Visible : Visibility.Collapsed;
+        AiTitleButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         UpdateAiEntrySweep();
-        ControlPanel.ColumnDefinitions[0].Width = new GridLength(dock ? 42 : 0);
-        Grid.SetColumn(LaunchActionHost, dock ? 1 : 0);
-        Grid.SetColumnSpan(LaunchActionHost, dock ? 1 : 2);
-        if (ScaledContent.Width > 0)
-            UpdateLayoutWidth(ScaledContent.Width);
         _spatialCentersValid = false;
     }
 
-    private void AiAssistantButton_Click(object sender, RoutedEventArgs args)
+    private void AiTitleButton_Click(object sender, RoutedEventArgs args)
     {
         if (_launchLoadingScreenOpen)
             return;
         if (ParamsFlyout.IsOpen)
             ParamsFlyout.Dismiss();
         FlushToolPalette();
-        AiChatDrawer.Toggle(AiEntry, _reduceMotion);
+        AiChatDrawer.Toggle(AiTitleButton, _reduceMotion);
     }
 
     private void ParamsButton_Click(object sender, RoutedEventArgs args) => OpenQuickParams();
@@ -59,7 +42,6 @@ public sealed partial class MainWindow
         if (ParamsFlyout.IsOpen || _launchLoadingScreenOpen)
             return;
         SetMainInteractive(false);
-        SetSettingsRailVisible(false, animate: false);
         FlushToolPalette();
         ParamsFlyout.Open(ParamsButton, _reduceMotion, pageId);
         // 画面参数浮层自己有一批写死的圆角，Win10 档展开时补一遍直角。
@@ -85,7 +67,6 @@ public sealed partial class MainWindow
         if (ConsolePane.IsOpen || _launchLoadingScreenOpen)
             return;
         SetMainInteractive(false);
-        SetSettingsRailVisible(false, animate: false);
         FlushToolPalette();
         ConsolePane.Open(ConsoleButton, _reduceMotion);
         SyncCornerRadiiAfterLayout(ConsolePane);

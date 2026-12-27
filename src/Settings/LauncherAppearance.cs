@@ -180,7 +180,10 @@ internal static class LauncherAppearanceFile
                 stored.UseGameLoadingScreen ?? defaults.UseGameLoadingScreen,
                 profile,
                 stored.LoadingStatusBarScalePercent is >= 75 and <= 140 ? stored.LoadingStatusBarScalePercent.Value : defaults.LoadingStatusBarScalePercent,
-                stored.EnableSettingsRail ?? defaults.EnableSettingsRail,
+                // The legacy rail is retired in the 2.0 shell. Keep the JSON field
+                // readable for downgrade compatibility, but never restore it into
+                // the running layout.
+                false,
                 LauncherAppearanceSettings.NormalizePinnedSettingsPages(stored.PinnedSettingsPages),
                 accent,
                 stored.RememberWindowBounds ?? defaults.RememberWindowBounds)

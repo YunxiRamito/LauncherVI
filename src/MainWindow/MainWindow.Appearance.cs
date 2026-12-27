@@ -260,7 +260,7 @@ public sealed partial class MainWindow
         ApplyConsolePalette();
         ApplyParamsFlyoutPalette();
         _toolPalettePending = false;
-        ApplySettingsRail();
+        UpdateFocusTargets();
         _mainFocusFrost.UpdateTheme(_shellPalette, _highContrast, _reduceMotion);
         ApplyDashboardCardsPalette(_shellPalette, _highContrast);
         ApplyRepositoryPickerPalette(_shellPalette, _highContrast);
@@ -668,7 +668,6 @@ public sealed partial class MainWindow
         // Never paint the city over a material, including an unsupported material on Win10.
         SetHorizonEnabled(_appearance.WallpaperMode != "material" && !SolidBackground &&
             !hasUserWallpaper && !showImage && !hasColor && (!_wallpaperResolving || _horizonEnabled));
-        UpdateSettingsRailSurface();
     }
 
     private void OnGameSessionChangedForWallpaper()

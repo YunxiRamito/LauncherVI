@@ -11,6 +11,8 @@ Environment.SetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR", directory.FullName
 var path = LauncherAppearanceFile.FilePath();
 try
 {
+    File.WriteAllText(path, """{"enableSettingsRail":true,"pinnedSettingsPages":["general"],"uiScale":110}""");
+    Check(LauncherAppearanceFile.Load() is { EnableSettingsRail: false, UiScale: 110 }, "legacy rail stays disabled without resetting scale");
     var custom = LauncherAppearanceSettings.Defaults with
     {
         WallpaperMode = "custom", WallpaperSource = "sample.png", AccentMode = "custom", LauncherAccentId = "#05aBcD"

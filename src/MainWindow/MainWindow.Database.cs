@@ -12,7 +12,8 @@ public sealed partial class MainWindow
     private static readonly string[] ScoutTabKeys = ["Overview", "Personal", "Repos", "Gpu", "Hardware", "Stability", "Estimate", "Servers"];
     private ScoutSection _scoutSection;
     private ScoutSnapshot? _scoutData;
-    private DateTimeOffset _scoutLoaded;
+    private long _nextScoutRefresh;
+    private bool UsesScoutSummary => _scoutSection is not (ScoutSection.Personal or ScoutSection.Servers);
     private bool _scoutLoading, _updatingDatabaseControls, _scoutFailed;
     private bool _databaseRevealQueued;
     private string? _scoutRepo;
@@ -46,14 +47,14 @@ public sealed partial class MainWindow
         HideFramePreview();
         if (section.HasValue) SelectScoutSection(section.Value, prepare: true);
         ConfigureDatabase();
+        if (section.HasValue) DatabaseScroll.ChangeView(null, 0, null, true);
         SyncDatabaseSources();
     }
 
     private void SyncDatabaseSources()
     {
         _ = EnsurePersonalReportsAsync();
-        if (_scoutSection is not (ScoutSection.Personal or ScoutSection.Servers) &&
-            (_scoutData is null || DateTimeOffset.UtcNow - _scoutLoaded > TimeSpan.FromMinutes(5)))
+        if (UsesScoutSummary && Environment.TickCount64 >= _nextScoutRefresh)
             _ = RefreshDatabaseAsync();
     }
 
@@ -70,6 +71,8 @@ public sealed partial class MainWindow
         {
             DatabaseTitle.Text = Db("Title");
             DbDescribe(DatabaseRefresh, Db("Refresh"));
+            DatabaseRetry.Content = _text.Get("taskCenterRetry");
+            DbDescribe(DatabaseRetry, Db("Refresh"));
             DatabaseRefresh.Width = DatabaseRefresh.Height = DatabaseIconCell;
             LauncherFocusFrost.SetContentPadding(DatabaseRefresh, new Thickness(0), HorizontalAlignment.Center);
             if (DatabaseRefresh.Content is Grid wrapper &&
@@ -77,42 +80,53 @@ public sealed partial class MainWindow
                 refreshIcon.FontSize = 16;
             DatabaseSearch.PlaceholderText = Db("Search");
             AutomationProperties.SetName(DatabaseSearch, Db("Search"));
-            foreach (var entry in _scoutTabs) _mainFocusFrost.Detach(entry.Tab);
-            DatabaseTabs.Children.Clear();
-            DatabaseTools.Children.Clear();
-            _scoutTabs.Clear();
-            string[] glyphs = ["\uE9D9", "\uE77B", "\uE7B8", "\uE7F4", "\uE950", "\uE9F9", "\uE8EF", "\uE968"];
-            foreach (var section in Enum.GetValues<ScoutSection>())
+            // Preserve tab focus and scroll position when revisiting the database.
+            if (_scoutTabs.Count > 0)
             {
-                string key = ScoutTabKeys[(int)section], label = Db(key);
-                var tab = DbButton(label, "Database" + key, () => SelectScoutSection(section));
-                tab.HorizontalAlignment = tab.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-                tab.VerticalContentAlignment = VerticalAlignment.Center;
-                ToolTipService.SetToolTip(tab, label);
-                // The selection mark overlays the icon cell. Hiding the caption
-                // must not leave an empty column or shift the icon off centre.
-                var row = new Grid();
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(DatabaseIconCell) });
-                row.ColumnDefinitions.Add(new ColumnDefinition());
-                var mark = new Border { Width = 3, Height = 16, Margin = new Thickness(4, 0, 0, 0),
-                    HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
-                    CornerRadius = new CornerRadius(2), Background = DbBrush("GreetingAccentBrush") };
-                var icon = new FontIcon { Glyph = glyphs[(int)section], FontSize = 16,
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") };
-                var caption = DbText(label, 14, bold: true);
-                DbPlace(row, mark, 0);
-                DbPlace(row, icon, 0);
-                DbPlace(row, caption, 1);
-                tab.Content = row;
-                (section is ScoutSection.Estimate or ScoutSection.Servers ? DatabaseTools : DatabaseTabs).Children.Add(tab);
-                _scoutTabs.Add((tab, mark, icon, caption));
-                _mainFocusFrost.Attach(tab);
+                for (int i = 0; i < _scoutTabs.Count; i++)
+                {
+                    var entry = _scoutTabs[i];
+                    entry.Label.Text = Db(ScoutTabKeys[i]);
+                    DbDescribe(entry.Tab, entry.Label.Text);
+                }
             }
+            else CreateDatabaseTabs();
         }
         finally { _updatingDatabaseControls = false; }
         UpdateDatabaseLayout();
         RenderDatabase();
+    }
+
+    private void CreateDatabaseTabs()
+    {
+        string[] glyphs = ["\uE9D9", "\uE77B", "\uE7B8", "\uE7F4", "\uE950", "\uE9F9", "\uE8EF", "\uE968"];
+        foreach (var section in Enum.GetValues<ScoutSection>())
+        {
+            string key = ScoutTabKeys[(int)section], label = Db(key);
+            var tab = DbButton(label, "Database" + key, () => SelectScoutSection(section));
+            tab.HorizontalAlignment = tab.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            tab.VerticalContentAlignment = VerticalAlignment.Center;
+            ToolTipService.SetToolTip(tab, label);
+            // The selection mark overlays the icon cell. Hiding the caption
+            // must not leave an empty column or shift the icon off centre.
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(DatabaseIconCell) });
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            var mark = new Border { Width = 3, Height = 16, Margin = new Thickness(4, 0, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
+                CornerRadius = new CornerRadius(2), Background = DbBrush("GreetingAccentBrush") };
+            var icon = new FontIcon { Glyph = glyphs[(int)section], FontSize = 16,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") };
+            var caption = DbText(label, 14, bold: true);
+            DbPlace(row, mark, 0);
+            DbPlace(row, icon, 0);
+            DbPlace(row, caption, 1);
+            tab.Content = row;
+            (section is ScoutSection.Estimate or ScoutSection.Servers ? DatabaseTools : DatabaseTabs).Children.Add(tab);
+            _scoutTabs.Add((tab, mark, icon, caption));
+            _mainFocusFrost.Attach(tab);
+        }
     }
 
     private bool TryBackDatabase()
@@ -125,6 +139,8 @@ public sealed partial class MainWindow
 
     private void SelectScoutSection(ScoutSection section, string? repo = null, DatabaseLocation? restore = null, bool prepare = false)
     {
+        if (!prepare && restore is null && repo is null && _scoutRepo is null && section == _scoutSection)
+            return;
         // Only drill-downs belong to the local history. Explicit navigation via a rail tab
         // or Ctrl+K starts a new route instead of forcing the user back through every tab.
         if (restore is null)
@@ -258,17 +274,18 @@ public sealed partial class MainWindow
     {
         if (_scoutLoading || _closed) return;
         _scoutLoading = true;
+        bool hadData = _scoutData is not null;
         UpdateDatabaseStatus();
         try
         {
             var result = await ScoutDatabase.LoadAsync(_lifetime.Token);
             if (_closed) return;
             _scoutFailed = result is null;
-            if (result is not null)
-            {
+            // A failed refresh must not replace a newer in-memory result with older disk data.
+            if (result is not null && (!result.FromCache || _scoutData is null || result.UpdatedAt > _scoutData.UpdatedAt))
                 _scoutData = result;
-                _scoutLoaded = DateTimeOffset.UtcNow;
-            }
+            else if (result?.FromCache == true)
+                _scoutFailed = true;
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception error)
@@ -281,14 +298,28 @@ public sealed partial class MainWindow
             _scoutLoading = false;
             if (!_closed)
             {
-                if (_scoutSection is not (ScoutSection.Servers or ScoutSection.Personal) &&
-                    DatabaseHost.Visibility == Visibility.Visible) RenderDatabase(animate: true);
+                // Back off after failure or a cache hit. Explicit refresh always bypasses this delay.
+                _nextScoutRefresh = Environment.TickCount64 +
+                    (_scoutFailed || _scoutData?.FromCache == true ? 30_000 : 300_000);
+                if (UsesScoutSummary && DatabaseHost.Visibility == Visibility.Visible)
+                {
+                    if (_scoutFailed && hadData) UpdateDatabaseStatus();
+                    else RenderDatabase(animate: !hadData && _scoutData is not null);
+                }
             }
         }
     }
 
     private void UpdateDatabaseStatus()
     {
+        bool missing = UsesScoutSummary && _scoutData is null;
+        DatabaseNotice.Visibility = missing ? Visibility.Visible : Visibility.Collapsed;
+        if (missing)
+        {
+            DatabaseNoticeText.Text = Db(_scoutLoading || !_scoutFailed ? "Loading" : "Offline");
+            DatabaseRetry.Visibility = _scoutFailed ? Visibility.Visible : Visibility.Collapsed;
+            DatabaseRetry.IsEnabled = !_scoutLoading;
+        }
         if (_scoutSection == ScoutSection.Personal)
         {
             DatabaseBusy.Visibility = _reportsBusy ? Visibility.Visible : Visibility.Collapsed;
@@ -312,7 +343,7 @@ public sealed partial class MainWindow
         string stamp = _scoutData?.UpdatedAt is { } updated
             ? string.Format(Db("Updated"), updated.ToLocalTime().ToString("g")) : Db("Source");
         if (_scoutFailed || _scoutData?.FromCache == true) stamp = Db("Cached") + "  ·  " + stamp;
-        DatabaseUpdated.Text = _scoutLoading ? Db("Loading") : _scoutData is null ? "" : stamp;
+        DatabaseUpdated.Text = missing ? "" : _scoutLoading ? Db("Loading") : stamp;
         ToolTipService.SetToolTip(DatabaseUpdated, DatabaseUpdated.Text);
     }
 
@@ -321,6 +352,7 @@ public sealed partial class MainWindow
         if (_closed || DatabaseHost.Visibility != Visibility.Visible) return;
         UpdateDatabaseStatus();
         if (resetScroll) DatabaseScroll.ChangeView(null, 0, null, true);
+        StopEntrance(DatabaseBody);
         DatabaseBody.Children.Clear();
         if (_databaseHistory.Count > 0 && (_scoutRepo is null || _scoutData is null))
             DatabaseBody.Children.Add(DbButton("‹  " + _text.Get("back"), "ScoutBack", () => TryBackDatabase()));
@@ -330,7 +362,6 @@ public sealed partial class MainWindow
         {
             if (_scoutSection == ScoutSection.Overview && _reports.Runs.Length > 0)
                 RenderLocalRecommendations(null);
-            if (_scoutFailed) DatabaseBody.Children.Add(DbText(Db("Offline"), 15, wrap: true));
             if (DatabaseBody.Children.Count == 0) return;
         }
         else switch (_scoutSection)
@@ -344,7 +375,8 @@ public sealed partial class MainWindow
         }
         if (DatabaseBody.Children.Count == 0) DatabaseBody.Children.Add(DbText(Db("Empty"), 14, muted: true));
         LauncherCornerStyle.Sweep(DatabaseBody);
-        if (animate && ShellMotion) AnimateEntrance(DatabaseBody, TimeSpan.Zero, direction: direction);
+        if (animate && ShellMotion && _pageMotion is null && !PreferencesPane.IsOpen)
+            AnimateEntrance(DatabaseBody, TimeSpan.Zero, fadeFrom: .45, direction: direction);
     }
 
     private Brush DbBrush(string name) => (Brush)Root.Resources[name];

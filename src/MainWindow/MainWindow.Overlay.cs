@@ -92,7 +92,7 @@ public sealed partial class MainWindow
             return;
         _overlayPanelsOpen = open;
         ApplyOverlayVisibility();
-        ApplySettingsRail(reconcileDismissFocus: false);
+        UpdateFocusTargets();
     }
 
     /// <summary>

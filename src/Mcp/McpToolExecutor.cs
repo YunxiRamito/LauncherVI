@@ -165,10 +165,6 @@ internal static partial class McpToolExecutor
         var connection = LauncherConnectionFile.Load();
         var activeParams = settings.EffectiveParamsFor(settings.Ui.SelectedRepo);
 
-        var pinnedPages = new JsonArray();
-        foreach (string p in appearance.PinnedSettingsPages)
-            pinnedPages.Add(p);
-
         var precompileExtraArgs = new JsonArray();
         foreach (string a in settings.Precompile.ExtraArgs)
             precompileExtraArgs.Add(a);
@@ -195,8 +191,6 @@ internal static partial class McpToolExecutor
                 ["activeThemePackId"] = appearance.ActiveThemePackId,
                 ["useLauncherIntro"] = appearance.UseLauncherIntro,
                 ["useGameLoadingScreen"] = appearance.UseGameLoadingScreen,
-                ["enableSettingsRail"] = appearance.EnableSettingsRail,
-                ["pinnedSettingsPages"] = pinnedPages,
                 ["canCustomizeLauncherAccent"] = appearance.CanCustomizeBackgroundAccent,
                 ["canCustomizeBackgroundAccent"] = appearance.CanCustomizeBackgroundAccent,
                 ["accentMode"] = appearance.EffectiveLauncherAccentId is null ? "wallpaper" : "custom",
@@ -767,6 +761,8 @@ internal static partial class McpToolExecutor
             if (appNode is not JsonObject appObj)
                 return McpToolResult.Fail("invalid_appearance", "'appearance' must be an object.");
 
+            if (appObj.ContainsKey("enableSettingsRail") || appObj.ContainsKey("pinnedSettingsPages"))
+                return McpToolResult.Fail("unsupported_setting", "The home settings rail has been removed.");
             if (TryGetString(appObj, "theme", out string? themeStr))
             {
                 if (!Enum.TryParse<AppearanceTheme>(themeStr, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
@@ -841,12 +837,6 @@ internal static partial class McpToolExecutor
                 appearanceChanged = true;
                 updatedFields.Add("appearance.useGameLoadingScreen");
             }
-            if (TryGetBool(appObj, "enableSettingsRail", out bool rail))
-            {
-                appearance = appearance with { EnableSettingsRail = rail };
-                appearanceChanged = true;
-                updatedFields.Add("appearance.enableSettingsRail");
-            }
             if (TryGetBool(appObj, "rememberWindowBounds", out bool remBounds))
             {
                 appearance = appearance with { RememberWindowBounds = remBounds };
@@ -886,13 +876,6 @@ internal static partial class McpToolExecutor
                 appearanceChanged = true;
                 updatedFields.Add("appearance.launcherAccentId");
                 updatedFields.Add("appearance.accentMode");
-            }
-            if (appObj.TryGetPropertyValue("pinnedSettingsPages", out JsonNode? pinnedNode) && pinnedNode is JsonArray pinnedArr)
-            {
-                var pages = pinnedArr.Select(n => n?.GetValue<string>() ?? string.Empty).Where(s => s.Length > 0).ToArray();
-                appearance = appearance with { PinnedSettingsPages = LauncherAppearanceSettings.NormalizePinnedSettingsPages(pages) };
-                appearanceChanged = true;
-                updatedFields.Add("appearance.pinnedSettingsPages");
             }
         }
 
