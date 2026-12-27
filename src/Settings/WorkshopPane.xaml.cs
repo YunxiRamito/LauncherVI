@@ -403,7 +403,8 @@ public sealed partial class WorkshopPane : UserControl
     internal Control[] FocusStops()
     {
         if (_themeManagement)
-            return [BrowseThemesButton, ImportThemeButton, .. _dynamicButtons.Where(button => button.IsEnabled && button.IsLoaded)];
+            return [BrowseThemesButton, ImportThemeButton, ThemeBatchButton, .. _picks.Where(p => p.IsLoaded),
+                .. _dynamicButtons.Where(button => button.IsEnabled && button.IsLoaded)];
         var stops = new List<Control> { StatusExpandButton, SearchBox, RefreshButton, LibraryButton, PublishAction };
         if (NoMatches.Visibility == Visibility.Visible) stops.Add(ClearFiltersButton);
         stops.AddRange(CategoryButtons);
@@ -422,7 +423,11 @@ public sealed partial class WorkshopPane : UserControl
     internal void OnOpened()
     {
         StopSearchDelay();
-        if (_themeManagement) return;
+        if (_themeManagement)
+        {
+            EnsureThemeArtwork();
+            return;
+        }
         if (!_cardsComplete) NoMatches.Visibility = Visibility.Collapsed;
         if (_kindFilter == "preset") { _ = LoadPresetsAsync(); return; }
         if (_kindFilter == "save") { _ = LoadSavesAsync(); return; }
@@ -702,6 +707,7 @@ public sealed partial class WorkshopPane : UserControl
             await ReloadInventoryAsync();
             _lifetime.ThrowIfCancellationRequested();
             _items = snapshot.Items;
+            if (_themeManagement) AttachThemeArtwork(_items);
             _extensionsUnavailable = WorkshopOffline || _reloadOnReconnect || snapshot.ExtensionsError is not null;
             if (!_extensionsUnavailable)
             {
@@ -1286,24 +1292,26 @@ public sealed partial class WorkshopPane : UserControl
         }
     }
 
-    private void ArrangeTiles(double width, bool force = false)
+    private void ArrangeTiles(double width, bool force = false) => ArrangeCardGrid(ItemsHost, width, force);
+
+    private static void ArrangeCardGrid(Grid host, double width, bool force)
     {
         // Measure the usable grid, after the pane gutters and scrollbar. Keep the
         // compact breakpoints, then reserve 256 DIPs per tile including its actions.
         const double wideTileWidth = 256;
-        double gap = ItemsHost.ColumnSpacing;
+        double gap = host.ColumnSpacing;
         int columns = width >= 5 * wideTileWidth + 4 * gap ? 5
             : width >= 4 * wideTileWidth + 3 * gap ? 4
             : width >= 884 ? 3 : width >= 464 ? 2 : 1;
-        if (!force && ItemsHost.ColumnDefinitions.Count == columns) return;
-        ItemsHost.ColumnDefinitions.Clear();
-        ItemsHost.RowDefinitions.Clear();
+        if (!force && host.ColumnDefinitions.Count == columns) return;
+        host.ColumnDefinitions.Clear();
+        host.RowDefinitions.Clear();
         for (int i = 0; i < columns; i++)
-            ItemsHost.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (int i = 0; i < ItemsHost.Children.Count; i++)
+            host.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (int i = 0; i < host.Children.Count; i++)
         {
-            if (i % columns == 0) ItemsHost.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var tile = (FrameworkElement)ItemsHost.Children[i];
+            if (i % columns == 0) host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var tile = (FrameworkElement)host.Children[i];
             Grid.SetColumn(tile, i % columns);
             Grid.SetRow(tile, i / columns);
         }
@@ -2419,7 +2427,7 @@ public sealed partial class WorkshopPane : UserControl
         string key = ItemKey(item.Kind, item.Id);
         var state = _states.TryGetValue(key, out var existing) ? existing : new RowState();
         using var operation = item.Kind == "plugin" ? LauncherRuntime.PortOperation.TryEnter() : null;
-        if (state.Busy || (item.Kind == "plugin" && operation is null))
+        if (state.Busy || (_removingThemes && item.Kind == "theme") || (item.Kind == "plugin" && operation is null))
         {
             StatusText.Text = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
             return (false, T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));

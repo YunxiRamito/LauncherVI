@@ -2,7 +2,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
 using Windows.System;
 
 namespace LauncherVI;
@@ -101,14 +100,8 @@ public sealed partial class SettingsPane
             CategoryScroll.XamlRoot?.RasterizationScale ?? 1, _overviewPreset);
         _overviewLayout = layout;
         bool horizontal = layout.IconBesideText;
-        bool animate = !_reduceMotion && !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
-        if (!animate) OverviewTiles.ChildrenTransitions = null;
-        else if (OverviewTiles.ChildrenTransitions is not { Count: > 0 })
-            OverviewTiles.ChildrenTransitions =
-            [
-                new EntranceThemeTransition { FromVerticalOffset = 6, IsStaggeringEnabled = false },
-                new RepositionThemeTransition { IsStaggeringEnabled = false }
-            ];
+        // The page already animates as a unit. Skin ordering may change grid cells
+        // during the first layout pass, before the final viewport is measured.
         while (OverviewTiles.ColumnDefinitions.Count < layout.Columns)
             OverviewTiles.ColumnDefinitions.Add(new ColumnDefinition());
         while (OverviewTiles.ColumnDefinitions.Count > layout.Columns)

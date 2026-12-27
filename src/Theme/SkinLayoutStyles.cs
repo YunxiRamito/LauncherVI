@@ -46,7 +46,14 @@ internal static class SkinLayoutStyles
                 scope.OnReset(() => LauncherCornerStyle.SetSkinOverride(slot.Face, null));
             }
             foreach (var entry in rules.Where(entry => entry.Rule.State == "normal"))
-                ApplyRule(slot, entry.Rule, entry.Font, scope, Background);
+            {
+                // Older Glass Orchard archives shipped a permanent highlight on the first tile.
+                var rule = entry.Rule;
+                if (pack.Id == "studio-layers" && group.Key == "settings.personalization" &&
+                    rule.Background is "#151C6F54" or "#1598E2B8")
+                    rule = rule with { Background = null };
+                ApplyRule(slot, rule, entry.Font, scope, Background);
+            }
             // Selection is a persistent layer. Transient states must return to the selected tab's
             // palette, even when only one or two properties are overridden by the author.
             if (group.Key == "navigation." + activePage)

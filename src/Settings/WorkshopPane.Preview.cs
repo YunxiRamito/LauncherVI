@@ -15,9 +15,14 @@ public sealed partial class WorkshopPane
 
     private Border? AttachPreview(Grid layout, WorkshopItem item)
     {
+        return AttachPreview(layout, item, WorkshopScrollViewer);
+    }
+
+    private Border? AttachPreview(Grid layout, WorkshopItem item, ScrollViewer viewport)
+    {
         if (item.PreviewImage is null) return null;
 
-        var frame = CreatePreview(item, WorkshopScrollViewer);
+        var frame = CreatePreview(item, viewport);
         layout.Children.Add(frame);
         frame.SizeChanged += (_, args) =>
         {

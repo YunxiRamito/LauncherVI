@@ -1,4 +1,5 @@
 using System.Globalization;
+using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -8,6 +9,86 @@ namespace LauncherVI;
 public sealed partial class WorkshopPane
 {
     private bool _themeManagement;
+    private bool _themeBatchMode;
+    private bool _removingThemes;
+    private readonly Dictionary<string, Grid> _themeArtworkHosts = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyList<WorkshopItem> _themeArtwork = [];
+    private CancellationTokenSource? _artworkRequest;
+    internal Func<string[], Task>? RemoveThemesAsync { get; set; }
+
+    private void InstalledThemesHost_SizeChanged(object sender, SizeChangedEventArgs args) =>
+        ArrangeCardGrid(InstalledThemesHost, args.NewSize.Width, false);
+
+    private void ThemeBatch_Click(object sender, RoutedEventArgs e)
+    {
+        if (_removingThemes) return;
+        SoundRequested?.Invoke(this, "toggle");
+        _themeBatchMode = !_themeBatchMode;
+        RenderInstalledThemes();
+    }
+
+    private void AttachThemeArtwork(IReadOnlyList<WorkshopItem> catalog)
+    {
+        foreach (var item in catalog)
+        {
+            if (item.Kind != "theme" || item.ThemeEntry is null ||
+                !_themeArtworkHosts.TryGetValue(item.Id, out var host) || host.Children.Count != 0) continue;
+            var image = item.PreviewImage ?? item.PreviewImages.FirstOrDefault();
+            if (image is not null)
+                AttachPreview(host, item with { PreviewImage = image }, ThemeManagementScroll);
+        }
+    }
+
+    private void EnsureThemeArtwork()
+    {
+        if (!_themeManagement || _loading || WorkshopOffline || _lifetime.IsCancellationRequested ||
+            _artworkRequest != null || _themeArtworkHosts.Count == 0 ||
+            _items.Any(i => i.Kind == "theme") || _themeArtwork.Count > 0) return;
+        _ = LoadThemeArtworkAsync();
+    }
+
+    private async Task LoadThemeArtworkAsync()
+    {
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(_lifetime, LauncherOnlineStatus.NetworkToken);
+        _artworkRequest = request;
+        try
+        {
+            var snapshot = await LauncherWorkshopClient.FetchCatalogAsync(request.Token, allowPreview: true, themesOnly: true);
+            if (request.IsCancellationRequested || !_themeManagement) return;
+            // Artwork never changes installation eligibility or the live discovery inventory.
+            _themeArtwork = snapshot.Items;
+            AttachThemeArtwork(_themeArtwork);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { LauncherLog.Write("workshop", $"Theme artwork unavailable: {error.GetType().Name}"); }
+        finally { if (_artworkRequest == request) _artworkRequest = null; }
+    }
+
+    private async Task ConfirmBatchRemovalAsync(string[] ids, PackageSelection<string> batch)
+    {
+        bool Current() => _themeManagement && !_removingThemes && !_lifetime.IsCancellationRequested &&
+            IsLoaded && Visibility == Visibility.Visible && CanShowSummary?.Invoke() != false &&
+            ThemeBatchHost.Child == batch.Tools && batch.Selected.SequenceEqual(ids) &&
+            ids.All(id => !ThemeBusy(id) && _installedThemeIds.Contains(id) && id != _activeThemeId);
+        if (!Current() || RemoveThemesAsync is not { } remove) return;
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(LauncherDialog.Text(string.Format(T("themeBatchConfirm", "卸载选中的 {0} 个主题？"), ids.Length), DialogTheme));
+        var names = ids.Select(id => _installedThemes.GetValueOrDefault(id)?.DisplayName ?? _unsupportedThemes[id].DisplayName);
+        body.Children.Add(new ScrollViewer { MaxHeight = 240, Content = LauncherDialog.Text(string.Join("\n", names), DialogTheme) });
+        string title = T("themeBatchRemove", "卸载所选");
+        var dialog = WorkshopForm("ThemeBatchConfirm", title, body, title);
+        if (await LauncherDialog.TryShowSerializedAsync(dialog, "workshop", Current) != ContentDialogResult.Primary || !Current()) return;
+        _removingThemes = true;
+        _themeBatchMode = false;
+        RenderInstalledThemes();
+        try { await remove(ids); }
+        finally
+        {
+            _removingThemes = false;
+            RenderInstalledThemes();
+        }
+    }
+
     private readonly Dictionary<string, LauncherThemePack> _installedThemes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, LauncherThemePackIncompatibility> _unsupportedThemes = new(StringComparer.OrdinalIgnoreCase);
 
@@ -68,6 +149,11 @@ public sealed partial class WorkshopPane
     {
         if (_themeManagement == enabled) return;
         _themeManagement = enabled;
+        _themeBatchMode = false;
+        _artworkRequest?.Cancel();
+        _artworkRequest = null;
+        _themeArtworkHosts.Clear();
+        ThemeBatchHost.Child = null;
         StopSearchDelay();
         ++_cardGeneration;
         ClearRenderedItems();
@@ -117,6 +203,21 @@ public sealed partial class WorkshopPane
     {
         if (!_themeManagement || _lifetime.IsCancellationRequested) return;
         ClearDynamicButtons();
+        _picks.Clear();
+        _themeArtworkHosts.Clear();
+        var batch = _themeBatchMode ? new PackageSelection<string>("ThemeBatch", T, _picks,
+            () => SoundRequested?.Invoke(this, "toggle")) : null;
+        ThemeBatchButton.Content = _themeBatchMode ? T("cancel", "取消") : T("themeBatchMode", "批量管理");
+        ThemeBatchButton.IsEnabled = !_removingThemes && (_themeBatchMode ||
+            _installedThemeIds.Any(id => id != _activeThemeId && !ThemeBusy(id)));
+        ImportThemeButton.IsEnabled = !_removingThemes;
+        ThemeBatchHost.Child = batch?.Tools;
+        ThemeBatchHost.Visibility = batch is null ? Visibility.Collapsed : Visibility.Visible;
+        if (batch is not null)
+        {
+            var uninstall = CreateActionButton(T("themeBatchRemove", "卸载所选"), false, false, "ThemeBatchRemove");
+            batch.Action(uninstall, ids => ConfirmBatchRemovalAsync(ids, batch));
+        }
         InstalledThemesHost.Children.Clear();
         int count = _installedThemes.Count + _unsupportedThemes.Count;
         InstalledThemesSummary.Text = count == 0
@@ -134,6 +235,9 @@ public sealed partial class WorkshopPane
             bool active = installed is not null && string.Equals(pack.Id, _activeThemeId, StringComparison.OrdinalIgnoreCase);
             bool blocked = installed is null || (installed.Skin is null && !LauncherThemeSupport.IsSupported);
             var body = new StackPanel { Spacing = 6 };
+            var artwork = new Grid();
+            _themeArtworkHosts[pack.Id] = artwork;
+            body.Children.Add(artwork);
             body.Children.Add(new TextBlock
             {
                 Text = pack.DisplayName, FontSize = 15, Foreground = _textBrush,
@@ -152,9 +256,11 @@ public sealed partial class WorkshopPane
                 });
 
             var actions = new LauncherRankBadgeWrapPanel();
-            bool busy = ThemeBusy(pack.Id);
+            bool busy = _removingThemes || ThemeBusy(pack.Id);
+            if (batch != null && !active && !busy)
+                actions.Children.Add(batch.Add(pack.Id, pack.DisplayName, "ThemeBatchPick_" + pack.Id));
             string applyText = active ? T("workshopActiveTheme", "当前主题") : T("workshopApplyTheme", "立即应用");
-            var apply = CreateActionButton(applyText, !active, !active && !blocked && !busy, $"WorkshopManageApply_{pack.Id}");
+            var apply = CreateActionButton(applyText, !active, !active && !blocked && !busy && batch is null, $"WorkshopManageApply_{pack.Id}");
             AutomationProperties.SetName(apply, $"{applyText} {pack.DisplayName}");
             apply.Click += (_, _) =>
             {
@@ -162,21 +268,29 @@ public sealed partial class WorkshopPane
                 SoundRequested?.Invoke(this, "selected");
                 ThemeSetActiveRequested?.Invoke(pack.Id);
             };
-            string removeText = T("workshopUninstall", "卸载");
-            var remove = CreateActionButton(removeText, false, !busy, $"WorkshopManageRemove_{pack.Id}");
-            AutomationProperties.SetName(remove, $"{removeText} {pack.DisplayName}");
-            remove.Click += async (_, _) =>
-            {
-                if (!Current() || !await ConfirmThemeRemovalAsync(pack.Id, pack.DisplayName) || !Current()) return;
-                SoundRequested?.Invoke(this, "selected");
-                ThemeRemoveRequested?.Invoke(pack.Id);
-            };
             actions.Children.Add(apply);
-            actions.Children.Add(remove);
-            body.Children.Add(actions);
+            if (batch is null)
+            {
+                string removeText = T("workshopUninstall", "卸载");
+                var remove = CreateActionButton(removeText, false, !busy, $"WorkshopManageRemove_{pack.Id}");
+                AutomationProperties.SetName(remove, $"{removeText} {pack.DisplayName}");
+                remove.Click += async (_, _) =>
+                {
+                    if (!Current() || !await ConfirmThemeRemovalAsync(pack.Id, pack.DisplayName) || !Current()) return;
+                    SoundRequested?.Invoke(this, "selected");
+                    ThemeRemoveRequested?.Invoke(pack.Id);
+                };
+                actions.Children.Add(remove);
+            }
+            var layout = new Grid { RowSpacing = 8 };
+            layout.RowDefinitions.Add(new RowDefinition());
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.Children.Add(body);
+            Grid.SetRow(actions, 1);
+            layout.Children.Add(actions);
             var card = new Border
             {
-                Child = body, Padding = new Thickness(12), BorderThickness = new Thickness(1),
+                Child = layout, Padding = new Thickness(12), BorderThickness = new Thickness(1),
                 BorderBrush = active ? _accentBrush : _lineBrush, Background = _cardBrush,
                 CornerRadius = new CornerRadius(8),
             };
@@ -184,6 +298,10 @@ public sealed partial class WorkshopPane
             if (_animateDetails) LauncherButtonMotion.AttachFade(card);
             InstalledThemesHost.Children.Add(card);
         }
+        ArrangeCardGrid(InstalledThemesHost, InstalledThemesHost.ActualWidth, true);
+        AttachThemeArtwork(_items);
+        AttachThemeArtwork(_themeArtwork);
+        EnsureThemeArtwork();
     }
 
     private async Task<bool> ConfirmThemeRemovalAsync(string id, string title)

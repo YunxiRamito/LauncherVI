@@ -36,6 +36,7 @@ public sealed partial class SettingsPane
     internal event Action<LauncherThemePreviewKind>? ThemePreviewRequested;
     internal event Action? LayoutEditRequested;
     internal event Action<string>? ThemePackUninstallRequested;
+    internal Func<string[], Task>? RemoveThemesAsync { set => WorkshopControl.RemoveThemesAsync = value; }
 
     /// <summary>在线主题包安装完成，主窗口据此重新读取已安装目录。</summary>
     internal event EventHandler? ThemePackStoreInstalled;

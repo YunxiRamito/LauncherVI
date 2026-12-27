@@ -64,7 +64,7 @@ internal static class LauncherWorkshopClient
         return result;
     }
 
-    internal static async Task<WorkshopCatalogSnapshot> FetchCatalogAsync(CancellationToken cancellation, bool allowPreview = false)
+    internal static async Task<WorkshopCatalogSnapshot> FetchCatalogAsync(CancellationToken cancellation, bool allowPreview = false, bool themesOnly = false)
     {
         IReadOnlyList<WorkshopItem> extensions = [];
         IReadOnlyDictionary<string, int> themeDownloads = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -72,7 +72,7 @@ internal static class LauncherWorkshopClient
         string? extError = null;
         bool extensionsFromCache = false;
 
-        var extTask = Task.Run(() => FetchExtensionsAsync(cancellation), cancellation);
+        var extTask = themesOnly ? null : Task.Run(() => FetchExtensionsAsync(cancellation), cancellation);
 
         string source = LauncherThemeCatalog.ResolveUrl();
         bool official = source == LauncherThemeCatalog.DefaultUrl;
@@ -97,7 +97,7 @@ internal static class LauncherWorkshopClient
 
         try
         {
-            (extensions, themeDownloads, updatedAt) = await extTask.ConfigureAwait(false);
+            if (extTask is not null) (extensions, themeDownloads, updatedAt) = await extTask.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {

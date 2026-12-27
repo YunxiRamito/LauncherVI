@@ -70,6 +70,7 @@ public sealed partial class MainWindow
         PreferencesPane.WallpaperImportRequested += WallpaperImportRequested;
         PreferencesPane.ThemePreviewRequested += ThemePreviewRequested;
         PreferencesPane.ThemePackUninstallRequested += ThemePackUninstallRequested;
+        PreferencesPane.RemoveThemesAsync = RemoveThemesAsync;
         PreferencesPane.ThemePackStoreInstalled += ThemePackStoreInstalled;
         PreferencesPane.InitializeThemeStore(_themePackStore, _lifetime.Token);
         // 换包（下拉框「设为当前」/在线列表）最终都落成 AppearanceChanged。
@@ -434,6 +435,34 @@ public sealed partial class MainWindow
         ApplyAppearance();
         if (!initial) RequestLauncherThemeRendererSync("主题包存储变更");
         return true;
+    }
+
+    private async Task RemoveThemesAsync(string[] ids)
+    {
+        if (_closed || _themePackStore is not { } store) return;
+        int removed = 0;
+        var inventory = _installedThemePacks;
+        var incompatible = _incompatibleThemes;
+        foreach (var id in ids)
+        {
+            if (_closed) return;
+            if (!ReferenceEquals(inventory, _installedThemePacks) || !ReferenceEquals(incompatible, _incompatibleThemes)) break;
+            var confirmed = incompatible.FirstOrDefault(p => p.Id == id);
+            if (PreferencesPane.IsThemeBusy(id) || (confirmed is null && !inventory.Any(p => p.Id == id))) continue;
+            try
+            {
+                if (!await Task.Run(() => store.Uninstall(id, confirmed))) continue;
+                removed++;
+                PreferencesPane.ForgetThemeInstall(id);
+            }
+            catch (Exception error) when (IsThemeStoreError(error) || error is InvalidDataException)
+            {
+                LauncherLog.Write("theme", $"Batch uninstall failed: {error.GetType().Name}");
+            }
+        }
+        if (_closed || !await UpdateThemeInventoryAsync(BeginThemeScan()) || _themeStoreUnavailable) return;
+        PreferencesPane.SetThemePackStatus(string.Format(_text.Get("themeBatchResult"), removed, ids.Length - removed),
+            error: removed != ids.Length);
     }
 
     private async void ThemePackUninstallRequested(string id)

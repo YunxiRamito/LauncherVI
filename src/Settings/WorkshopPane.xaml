@@ -368,6 +368,8 @@
                         Click="BrowseThemes_Click" AutomationProperties.AutomationId="WorkshopBrowseThemes" />
                 <Button x:Name="ImportThemeButton" Style="{StaticResource WorkshopSecondaryButtonStyle}"
                         Click="ImportTheme_Click" AutomationProperties.AutomationId="WorkshopThemeImport" />
+                <Button x:Name="ThemeBatchButton" Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                        Click="ThemeBatch_Click" AutomationProperties.AutomationId="WorkshopThemeBatch" />
             </local:LauncherRankBadgeWrapPanel>
             <TextBlock x:Name="ThemeManagementStatus" TextWrapping="Wrap" Visibility="Collapsed"
                        Foreground="{StaticResource WorkshopMutedBrush}" AutomationProperties.LiveSetting="Polite"
@@ -375,7 +377,9 @@
             <TextBlock x:Name="InstalledThemesSummary" FontSize="13" TextWrapping="Wrap"
                        Foreground="{StaticResource WorkshopMutedBrush}" AutomationProperties.LiveSetting="Polite"
                        AutomationProperties.AutomationId="WorkshopInstalledThemeCount" />
-            <StackPanel x:Name="InstalledThemesHost" Spacing="8" />
+            <Border x:Name="ThemeBatchHost" Visibility="Collapsed" />
+            <Grid x:Name="InstalledThemesHost" ColumnSpacing="10" RowSpacing="10"
+                  SizeChanged="InstalledThemesHost_SizeChanged" />
         </StackPanel>
     </ScrollViewer>
     </Grid>
