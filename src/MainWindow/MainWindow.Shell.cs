@@ -80,6 +80,7 @@ public sealed partial class MainWindow
             button.SizeChanged += (_, _) => PositionPageMark(false);
         }
         ShellNav.SizeChanged += (_, _) => { PositionPageMark(false); UpdateTitleHitRegions(); };
+        NavMark.SizeChanged += (_, _) => PositionPageMark(false);
         Root.SizeChanged += (_, args) =>
         {
             HideFramePreview();
@@ -226,12 +227,21 @@ public sealed partial class MainWindow
     private void ResizeShellBar(double width)
     {
         if (_closed || width <= 0) return;
-        double t = Math.Clamp((width - 630) / 560, 0, 1);
-        const double gutter = 16;
+        // Root is already in DIPs. Keep the native caption slots intact, even on high-DPI monitors.
+        double horizontal = Math.Clamp((width - 630) / 560, 0, 1);
+        double vertical = Root.ActualHeight > 0 ? Math.Clamp((Root.ActualHeight - 350) / 250, 0, 1) : 1;
+        double t = Math.Min(horizontal, vertical);
+        double gutter = Math.Round(12 + 4 * t);
+        double inset = Math.Round(6 + 2 * t);
+        TitleBarContainer.MinHeight = Math.Round(48 + 8 * t);
         TitleBarContent.Margin = new Thickness(gutter, 0, 0, 0);
         TitleBarContent.ColumnSpacing = 6 + 5 * t;
         ShellBrand.FontSize = 15 + 6 * t;
-        ShellLinks.Spacing = 4 * t;
+        ShellLinks.Spacing = 2 + 2 * t;
+        ShellLinks.Margin = new Thickness(0, inset, 0, inset);
+        ShellLinks.MinHeight = 36;
+        NavMark.Width = Math.Round(16 + 10 * t);
+        NavMark.Height = Math.Round(2 + t);
         AiTitleButton.MaxWidth = ConsoleButton.MaxWidth = 36 + 24 * t;
 
         // Measure the localized links without the previous frame's column constraints.
@@ -258,15 +268,16 @@ public sealed partial class MainWindow
         VersionBadge.Visibility = width < 870 ? Visibility.Collapsed : Visibility.Visible;
         BrandFit.MaxWidth = double.PositiveInfinity;
         TitleBrand.Measure(space);
-        double font = 13 + 3 * t;
-        double padding = 5 + 11 * t;
+        double font = 12 + 4 * t;
+        double padding = 7 + 9 * t;
         double nav = MeasureLinks(font, padding);
-        double budget = Math.Floor(available - fixedLeft - TitleBrand.DesiredSize.Width);
+        // Leave room on both sides before long labels can touch the update or tool buttons.
+        double budget = Math.Floor(available - fixedLeft - TitleBrand.DesiredSize.Width) - 16;
         if (nav > budget && VersionBadge.Visibility == Visibility.Visible)
         {
             VersionBadge.Visibility = Visibility.Collapsed;
             TitleBrand.Measure(space);
-            budget = Math.Floor(available - fixedLeft - TitleBrand.DesiredSize.Width);
+            budget = Math.Floor(available - fixedLeft - TitleBrand.DesiredSize.Width) - 16;
         }
         if (nav > budget)
             nav = MeasureLinks(font, Math.Max(2, padding - Math.Ceiling((nav - budget) / (2 * _links.Length))));
@@ -279,10 +290,13 @@ public sealed partial class MainWindow
             TitleBrand.Measure(space);
         }
 
-        // Center against the window, shifting only as far as either command group requires.
-        double brand = TitleBrand.DesiredSize.Width;
-        double left = Math.Min(Math.Round((width - nav) / 2), Math.Floor(available - nav));
-        TitleBar.ColumnDefinitions[0].Width = new GridLength(Math.Max(Math.Ceiling(fixedLeft + brand), left));
+        // Balance the space between the wordmark and tools in compact windows. Gradually
+        // return to the window centre once both sides have space for the full commands.
+        double start = Math.Ceiling(fixedLeft + TitleBrand.DesiredSize.Width);
+        double end = Math.Max(start, Math.Floor(available - nav));
+        double balanced = (start + end) / 2;
+        double centered = Math.Clamp((width - nav) / 2, start, end);
+        TitleBar.ColumnDefinitions[0].Width = new GridLength(Math.Round(balanced + (centered - balanced) * horizontal));
         UpdateTitleHitRegions();
     }
 

@@ -127,17 +127,21 @@ def check_wallpaper_accent(exe, parent):
         path = root / "appearance.json"
         source = str(root / "fixture.png")
 
-        def check_label(expected_id, account=False):
+        def check_label(expected_id, customizable=True):
             # Read in a fresh process to exercise the persisted appearance file.
             result = call_tools(exe, root, [("get_all_settings", {})])[2]
             assert not result.get("isError"), result
             body = json.loads(result["content"][0]["text"])
             appearance = body["appearance"]
             assert appearance.get("launcherAccentId") == expected_id, appearance
-            assert appearance["accentMode"] == ("custom" if expected_id else "account" if account else "wallpaper")
-            assert appearance["canCustomizeLauncherAccent"] is True
+            assert appearance["accentMode"] == ("custom" if expected_id else "wallpaper")
+            assert appearance["canCustomizeBackgroundAccent"] is customizable
+            assert appearance["canCustomizeLauncherAccent"] is customizable
             assert "useThemeColorOverride" not in appearance
-            assert body["uiLabels"]["launcherAccentId"] == zh["styleSky" if expected_id else "launcherAccentFollowCurrent" if account else "themeColorFollowWallpaper"]
+            label = zh["styleSky" if expected_id else "themeColorFollowWallpaper"]
+            if expected_id and expected_id.startswith("#"):
+                label = expected_id
+            assert body["uiLabels"]["launcherAccentId"] == label
 
         def update(fields, error=None):
             before = path.read_bytes() if path.exists() else None
@@ -155,37 +159,45 @@ def check_wallpaper_accent(exe, parent):
                     assert saved.get("launcherAccentId") == (fields["launcherAccentId"] or None)
                     assert saved["accentMode"] == ("custom" if fields["launcherAccentId"] else "wallpaper")
 
-        check_label(None)
-        update({"launcherAccentId": "sky"})
-        check_label("sky")
-        update({"accentMode": "account"})
-        check_label(None, account=True)
-        update({"accentMode": "wallpaper"})
-        check_label(None)
+        check_label(None, False)
+        update({"launcherAccentId": "sky"}, "custom_background_required")
+        update({"accentMode": "account"}, "invalid_accent")
         for mode, wallpaper in (("none", source), ("we", source), ("custom", None), ("custom", "  ")):
             path.write_text(json.dumps({"wallpaperMode": mode, "wallpaperSource": wallpaper,
                                         "accentMode": "custom", "launcherAccentId": "sky"}), encoding="utf-8")
-            check_label("sky")
-            update({"theme": "Light", "launcherAccentId": "sky"})
-            check_label("sky")
+            check_label(None, False)
+            update({"theme": "Light", "launcherAccentId": "sky"}, "custom_background_required")
+            update({"accentMode": "custom"}, "custom_background_required")
+        update({"launcherAccentId": None})
+        check_label(None, False)
 
-        path.write_text(json.dumps({"wallpaperMode": "custom", "wallpaperSource": source,
-                                    "launcherAccentId": "repository", "useThemeColorOverride": True}), encoding="utf-8")
+        background = {"wallpaperMode": "custom", "wallpaperSource": source}
+        path.write_text(json.dumps(dict(background, launcherAccentId="repository", useThemeColorOverride=True)),
+                        encoding="utf-8")
         check_label(None)
-        update({"launcherAccentId": "sky"})
+        for mode in ("account", "wallpaper"):
+            path.write_text(json.dumps(dict(background, accentMode=mode, launcherAccentId="sky")), encoding="utf-8")
+            check_label(None)
+            update({"accentMode": "custom"}, "invalid_accent")
+        path.write_text(json.dumps(dict(background, accentMode="custom", launcherAccentId="#0aBc7d")), encoding="utf-8")
+        check_label("#0ABC7D")
+        update({"launcherAccentId": "sky", "accentMode": "custom"})
         check_label("sky")
-        for invalid in ("repository", "unknown-accent", False, 123, {}):
+        for invalid in ("repository", "unknown-accent", "#ABCDEF", False, 123, {}):
             update({"launcherAccentId": invalid}, "invalid_accent")
+        update({"theme": "Light", "accentMode": "account"}, "invalid_accent")
         update({"launcherAccentId": "sky", "accentMode": "wallpaper"}, "invalid_accent")
+        update({"launcherAccentId": None, "accentMode": "custom"}, "invalid_accent")
         update({"useThemeColorOverride": False}, "unsupported_setting")
         update({"theme": "Light", "useThemeColorOverride": True}, "unsupported_setting")
         check_label("sky")
-        update({"launcherAccentId": None})
+        update({"accentMode": "wallpaper"})
         check_label(None)
-        update({"launcherAccentId": "sky"})
-        update({"launcherAccentId": ""})
-        check_label(None)
-    print("Wallpaper defaults, custom presets and independent danmaku colors passed.")
+        for reset in (None, ""):
+            update({"launcherAccentId": "sky"})
+            update({"launcherAccentId": reset})
+            check_label(None)
+    print("Effective background accents, preset compatibility and restricted color writes passed.")
 
 
 if __name__ == "__main__":

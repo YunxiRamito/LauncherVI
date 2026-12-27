@@ -266,6 +266,9 @@ public sealed partial class MainWindow
         SetBrush(Root.Resources, "GreetingOnlineBrush", _highContrast ? colors.Text : colors.AccentStrong);
         SetBrush(Root.Resources, "AccentBrush", colors.Accent);
         SetBrush(Root.Resources, "AccentLabelBrush", colors.AccentText);
+        LauncherSearchTheme.Apply(DatabaseSearch,
+            (Brush)Root.Resources[_highContrast ? "AccentBrush" : "GreetingAccentBrush"],
+            (Brush)Root.Resources["DatabaseLineBrush"], _highContrast, (Brush)Root.Resources["AccentBrush"]);
         SetBrush(Root.Resources, "BadgeBrush", colors.AccentSoft);
         SetBrush(Root.Resources, "BadgeLabelBrush", colors.OnAccentSoft);
         SetBrush(Root.Resources, "RailButtonHoverBrush", colors.AccentSoft);

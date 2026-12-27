@@ -45,12 +45,8 @@ public sealed partial class MainWindow
     private DateTime _failedCustomWriteTime;
     private AppearanceMotionEffects? _appliedMotionEffects;
     private string? _wallpaperAccentHex;
-    private bool HasChosenAccent => _appearance.AccentMode switch
-    {
-        "custom" => LauncherPalette.IsFixedAccent(_appearance.LauncherAccentId),
-        "account" => LauncherPalette.TryParseColor(_account?.DanmakuStyle?.DisplayAccent, out _),
-        _ => false,
-    };
+    private string? StageAccentId => _stageWallpaper is { Mode: "custom" } ? _appearance.EffectiveLauncherAccentId : null;
+    private bool HasChosenAccent => StageAccentId is not null;
     private string _wallpaperColorKey = string.Empty;
     private int _wallpaperColorVersion;
     private bool _windowActive;
@@ -213,14 +209,10 @@ public sealed partial class MainWindow
         if (_stageWallpaper is not null) _failedCustomPath = null;
         SyncWallpaperAccentExtraction(_stageWallpaper);
         bool dark = _appearance.Theme == AppearanceTheme.Dark || (_appearance.Theme == AppearanceTheme.System && systemDark);
-        string? sourceColor = _appearance.AccentMode switch
-        {
-            "account" => _account?.DanmakuStyle?.DisplayAccent,
-            "wallpaper" => _wallpaperAccentHex,
-            _ => null,
-        };
+        var accentId = StageAccentId;
         _palette = LauncherPalette.Create(_systemColors, dark, _highContrast,
-            _appearance.LauncherAccentId, _appearance.AccentMode, sourceColor);
+            accentId, accentId is null ? "wallpaper" : "custom",
+            _stageWallpaper is not null && accentId is null ? _wallpaperAccentHex : null);
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
 
         var requestedTheme = _highContrast ? ElementTheme.Default
@@ -663,7 +655,7 @@ public sealed partial class MainWindow
         bool hasUserWallpaper = _stageWallpaper is not null || holdPlayer;
         if (!holdPlayer)
             WallpaperLayer.ApplyWallpaper(_stageWallpaper, _palette.IsDark, _highContrast, _reduceMotion || SolidBackground,
-                _appearance.AccentMode == "wallpaper");
+                !HasChosenAccent);
         PreferencesPane.SetHasWebWallpaper(WallpaperLayer.HasWebWallpaper);
         UpdateWallpaperPlaybackState();
 
@@ -707,44 +699,42 @@ public sealed partial class MainWindow
         string key = wallpaper is null
             ? string.Empty
             : $"{wallpaper.Mode}|{wallpaper.ProjectDir}|{wallpaper.MainPath}|{wallpaper.PreviewPath}|{wallpaper.CustomWriteTimeUtc.Ticks}";
-        if (wallpaper is null && !_wallpaperResolving) _wallpaperAccentHex = null;
         if (string.Equals(_wallpaperColorKey, key, StringComparison.OrdinalIgnoreCase)) return;
 
+        // The player may hold the previous image while the new source resolves. Its
+        // color must not become the fallback for the next image or the built-in theme.
         _wallpaperColorKey = key;
+        _wallpaperAccentHex = null;
         int version = ++_wallpaperColorVersion;
-        if (wallpaper is null) return;
+        if (wallpaper is not null)
+            _ = ExtractWallpaperAccentAsync(wallpaper, version, _lifetime.Token);
+    }
 
-        var token = _lifetime.Token;
-        _ = Task.Run(async () =>
+    private async Task ExtractWallpaperAccentAsync(ActiveWallpaper wallpaper, int version, CancellationToken token)
+    {
+        try
         {
-            string? hex = await LauncherWallpaperColorExtractor.ExtractAsync(wallpaper, token).ConfigureAwait(false);
-            // Keep the previous accent until a new poster or live frame is available.
-            if (hex is null && wallpaper.Kind != WallpaperMediaKind.Image)
-                await Task.Delay(2500, token).ConfigureAwait(false);
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (!_closed && version == _wallpaperColorVersion) ApplyExtractedWallpaperColor(hex);
-            });
-        }, token);
+            var hex = await Task.Run(() => LauncherWallpaperColorExtractor.ExtractAsync(wallpaper, token), token);
+            if (!_closed && !token.IsCancellationRequested && version == _wallpaperColorVersion && hex is not null)
+                ApplyExtractedWallpaperColor(hex);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     private void OnWallpaperColorExtracted(string hex)
     {
         if (_closed || _stageWallpaper is null || !LauncherPalette.TryParseColor(hex, out _)) return;
-        int version = ++_wallpaperColorVersion;
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (!_closed && version == _wallpaperColorVersion && _wallpaperColorKey.Length > 0)
-                ApplyExtractedWallpaperColor(hex);
-        });
+        // The wallpaper layer validates the renderer and publishes frames on the UI thread.
+        ++_wallpaperColorVersion;
+        ApplyExtractedWallpaperColor(hex);
     }
 
-    private void ApplyExtractedWallpaperColor(string? hex)
+    private void ApplyExtractedWallpaperColor(string hex)
     {
         if (string.Equals(_wallpaperAccentHex, hex, StringComparison.OrdinalIgnoreCase)) return;
         _wallpaperAccentHex = hex;
         LauncherLog.Write("wallpaper", $"已提取壁纸主题色：{hex}");
-        if (_appearance.AccentMode == "wallpaper") ApplyAppearance();
+        if (!HasChosenAccent) QueueSystemAppearance();
     }
 
     private static LinearGradientBrush LaunchGradient(Color top, Color bottom)

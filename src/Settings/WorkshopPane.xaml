@@ -186,7 +186,7 @@
     <Grid RowDefinitions="Auto,Auto,*">
     <Border x:Name="TransferHost" Visibility="Collapsed" Margin="3,0,30,4"/>
 
-    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" Margin="6,0,30,4"
+    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" Margin="3,0,30,4"
           ColumnSpacing="8" SizeChanged="StatusGrid_SizeChanged">
         <Grid x:Name="StatusHost" ColumnDefinitions="*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
             <TextBlock x:Name="StatusText" MinHeight="28" Padding="0,5,0,0" MaxLines="2" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center"
@@ -210,11 +210,12 @@
                   Padding="0,0,18,0">
         <StackPanel Spacing="10" Padding="3,4,12,18">
             <Border x:Name="HeaderCard">
-                <StackPanel Spacing="9">
+                <StackPanel Spacing="8">
                     <Grid x:Name="HeaderGrid" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto"
                           ColumnSpacing="8" SizeChanged="HeaderGrid_SizeChanged">
-                        <Grid x:Name="SearchTools" ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                            <TextBox x:Name="SearchBox" MinWidth="0" TextChanged="SearchBox_TextChanged"
+                        <Grid x:Name="SearchTools" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBox x:Name="SearchBox" MinWidth="0" MinHeight="34" Padding="10,5" FontSize="14"
+                                     TextChanged="SearchBox_TextChanged"
                                      Background="{StaticResource WorkshopCommandBrush}" BorderBrush="{StaticResource WorkshopCommandStrokeBrush}"
                                      PlaceholderText="搜索插件、Mod、主题、作者或仓库…"
                                      AutomationProperties.AutomationId="WorkshopSearchBox" />
@@ -223,7 +224,7 @@
                                     Click="RefreshButton_Click"
                                     AutomationProperties.AutomationId="WorkshopRefreshButton">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                    <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />
                                     <TextBlock x:Name="RefreshButtonText" Visibility="Collapsed" Text="刷新" FontSize="12" />
                                 </StackPanel>
                             </Button>
@@ -256,7 +257,7 @@
                         </Grid>
                     </Grid>
                     <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8">
-                        <local:LauncherRankBadgeWrapPanel x:Name="KindButtons">
+                        <local:LauncherRankBadgeWrapPanel x:Name="KindButtons" VerticalAlignment="Center">
                             <Button x:Name="FilterAllButton" Tag="all" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterAll" />
                             <Button x:Name="FilterPluginButton" Tag="plugin" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterPlugin" />
                             <Button x:Name="FilterModButton" Tag="mod" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterMod" />

@@ -78,7 +78,7 @@ public sealed partial class SettingsPane
                 {
                     foreach (var box in _railPageCheckBoxes)
                         if (box.Content is string name)
-                            Add(SettingsRailLabel.Text + " · " + name, _text("settingsRailPages"),
+                            Add(SettingsRailLabel.Text + " " + name, _text("settingsRailPages"),
                                 () => SettingsRailToggle.IsOn ? box : SettingsRailToggle);
                     Add(AutomationProperties.GetName(UiScaleNumberBox), ScaleLabel.Text,
                         () => UiScaleNumberBox.IsEnabled ? UiScaleNumberBox : UiScaleModeComboBox);
@@ -144,10 +144,14 @@ public sealed partial class SettingsPane
                     ?? captions.GetValueOrDefault(label.Text);
                 string description = string.Join(" ", new[] { Help(stem + "Description"), Help(stem + "Hint"),
                     Help(stem + "Subtitle") }.Where(s => s.Length > 0));
-                string keywords = field == WallpaperAccentComboBox
-                    ? string.Join(" ", WallpaperAccentOptions().Select(option => option.Label))
-                    : OptionNames(field);
-                add(label.Text, description, () => (FrameworkElement?)field ?? label, keywords);
+                if (field == WallpaperAccentButton)
+                {
+                    if (_appearance.CanCustomizeBackgroundAccent)
+                        add(label.Text, _text("backgroundSourceCustom"), () => WallpaperAccentButton,
+                            string.Join(" ", _text("accentPickerPalette"), _text("accentPickerSample"), _text("accentPickerAutomatic")));
+                    continue;
+                }
+                add(label.Text, description, () => (FrameworkElement?)field ?? label, OptionNames(field));
                 continue;
             }
             // Header-only switches, radio choices and named command captions are
@@ -264,7 +268,7 @@ public sealed partial class SettingsPane
             {
                 var source = target == EngineSource || SettingElements(WallpaperSearchRow).Contains(target) ||
                     SettingElements(WallpaperWeToolbar).Contains(target) ? BackgroundSource.Engine :
-                    target == CustomSource || target == WallpaperImportButton
+                    target == CustomSource || target == WallpaperImportButton || target == WallpaperAccentButton
                         ? BackgroundSource.Custom : target == LauncherSource ? BackgroundSource.Launcher : ActiveBackgroundSource;
                 _ = ShowAppearanceDialogAsync(BackgroundSummaryButton, WallpaperContent, BackgroundSummaryLabel.Text, source, target);
                 return;

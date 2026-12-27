@@ -23,6 +23,7 @@ public sealed partial class SettingsPane
     private int _weScanVersion;
     private bool IsWallpaperGalleryOpen => BackgroundDialogOpen && _backgroundSource == BackgroundSource.Engine;
     private bool _wallpaperControlsReady;
+    private readonly Action _closeAccentEditor;
     private bool _weScanning;
     private bool _weScannedOnce;
     private bool _weDetected;
@@ -32,18 +33,6 @@ public sealed partial class SettingsPane
     internal event EventHandler? WallpaperImportRequested;
     internal int WallpaperImportGeneration { get; private set; }
 
-    private LauncherPreferenceOption[] WallpaperAccentOptions() =>
-        [new LauncherPreferenceOption("wallpaper", _text("themeColorFollowWallpaper")),
-            new LauncherPreferenceOption("account", _text("launcherAccentFollowCurrent")),
-            .. LauncherPalette.AccentPresetIds.Where(id => id != LauncherPalette.RepositoryAccentId)
-                .Select(id => new LauncherPreferenceOption(id, _text(LauncherPreferenceLabels.Color(id))))];
-
-    private string SelectedWallpaperAccent => _appearance.AccentMode switch
-    {
-        "account" => "account",
-        "custom" when LauncherPalette.IsFixedAccent(_appearance.LauncherAccentId) => _appearance.LauncherAccentId!,
-        _ => "wallpaper",
-    };
 
     private void ApplyWallpaperLabels()
     {
@@ -52,6 +41,13 @@ public sealed partial class SettingsPane
 
         BackgroundSummaryLabel.Text = _text("background");
         ApplyBackgroundLabels();
+        WallpaperAccentLabel.Text = _text("accentPickerLabel");
+        WallpaperAccentAction.Text = _text("accentPickerPalette");
+        WallpaperAccentResetText.Text = _text("accentPickerAutomatic");
+        AutomationProperties.SetName(WallpaperAccentButton, WallpaperAccentLabel.Text + "\n" + WallpaperAccentAction.Text);
+        AutomationProperties.SetName(WallpaperAccentResetButton, WallpaperAccentResetText.Text);
+        WallpaperAccentSampleText.Text = _text("accentPickerSample");
+        AutomationProperties.SetName(WallpaperAccentSampleButton, WallpaperAccentSampleText.Text);
         WallpaperImportButton.Content = _text("wallpaperImport");
         UpdateScanButtonLabel();
         WallpaperClearButton.Content = _text("wallpaperClear");
@@ -99,6 +95,7 @@ public sealed partial class SettingsPane
                  (_backgroundSource == BackgroundSource.Engine && _appearance.WallpaperMode == "we"));
             WallpaperClearButton.IsEnabled = hasWp;
             ActiveWallpaperRow.Visibility = WallpaperClearButton.Visibility = hasWp ? Visibility.Visible : Visibility.Collapsed;
+            UpdateWallpaperAccent();
 
             if (hasWp)
             {
@@ -162,9 +159,12 @@ public sealed partial class SettingsPane
 
     internal void ApplyImportedWallpaper(ImportedWallpaperResult imported)
     {
+        _closeAccentEditor();
         Commit(_appearance with
         {
             WallpaperMode = "custom",
+            AccentMode = "wallpaper",
+            LauncherAccentId = null,
             WallpaperSource = imported.StoredFileName,
             WallpaperKind = imported.Kind == WallpaperMediaKind.Video ? "video" : "image",
             WallpaperTitle = imported.Title,
@@ -315,13 +315,42 @@ public sealed partial class SettingsPane
         _ = ScanWallpaperEngineAsync(force: true);
     }
 
-    private void WallpaperAccentComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    private Windows.UI.Color CurrentWallpaperAccent() =>
+        LauncherPalette.TryGetLauncherAccentColor(_appearance.EffectiveLauncherAccentId, out var custom)
+            ? custom : ((SolidColorBrush)Resources["AccentBrush"]).Color;
+
+    private static string AccentHex(Windows.UI.Color color) => $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+
+    private void UpdateWallpaperAccent()
     {
-        if (!_appearanceReady || WallpaperAccentComboBox.SelectedValue is not string id ||
-            id == SelectedWallpaperAccent) return;
-        bool preset = LauncherPalette.IsFixedAccent(id);
-        if (!preset && id is not ("wallpaper" or "account")) return;
-        Commit(_appearance with { AccentMode = preset ? "custom" : id, LauncherAccentId = preset ? id : null });
+        bool visible = BackgroundDialogOpen && _backgroundSource == BackgroundSource.Custom &&
+            _appearance.CanCustomizeBackgroundAccent;
+        WallpaperAccentRow.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (!visible)
+        {
+            _closeAccentEditor();
+            return;
+        }
+        var color = CurrentWallpaperAccent();
+        WallpaperAccentSwatch.Fill = Brush(color);
+        WallpaperAccentValue.Text = AccentHex(color);
+        WallpaperAccentResetButton.IsEnabled = _appearance.EffectiveLauncherAccentId is not null;
+        AutomationProperties.SetHelpText(WallpaperAccentButton, WallpaperAccentValue.Text);
+    }
+
+    private void SetWallpaperAccent(string? accent)
+    {
+        if (!_wallpaperControlsReady || !_appearanceReady || !BackgroundDialogOpen || _isClosing ||
+            _backgroundSource != BackgroundSource.Custom || !_appearance.CanCustomizeBackgroundAccent ||
+            accent == _appearance.EffectiveLauncherAccentId) return;
+        Commit(_appearance with { AccentMode = accent is null ? "wallpaper" : "custom", LauncherAccentId = accent });
+    }
+
+    private void WallpaperAccentResetButton_Click(object sender, RoutedEventArgs args)
+    {
+        _closeAccentEditor();
+        WallpaperAccentButton.Focus(FocusState.Programmatic);
+        SetWallpaperAccent(null);
     }
 
     private void WallpaperClearButton_Click(object sender, RoutedEventArgs args)

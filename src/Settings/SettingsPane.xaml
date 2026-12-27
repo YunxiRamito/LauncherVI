@@ -1130,20 +1130,6 @@
                                             </local:LauncherComboBox>
                                         </Grid>
                                     </Border>
-                                    <Border x:Name="WallpaperAccentRow" Style="{StaticResource AppearanceCardStyle}">
-                                        <Grid ColumnSpacing="12">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
-                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                                                <TextBlock x:Name="WallpaperAccentLabel" Style="{StaticResource AppearanceLabelStyle}"/>
-                                                <Ellipse x:Name="WallpaperAccentSwatch" Width="14" Height="14" VerticalAlignment="Center"
-                                                         Stroke="{StaticResource LineBrush}" StrokeThickness="1"/>
-                                            </StackPanel>
-                                            <local:LauncherComboBox x:Name="WallpaperAccentComboBox" Grid.Column="1"
-                                                Style="{StaticResource AppearanceComboBoxStyle}" DisplayMemberPath="Label" SelectedValuePath="Id"
-                                                SelectionChanged="WallpaperAccentComboBox_SelectionChanged" AutomationProperties.AutomationId="WallpaperAccentComboBox"/>
-                                        </Grid>
-                                    </Border>
                                     <Border x:Name="WindowStyleCard" Style="{StaticResource AppearanceCardStyle}">
                                         <Grid ColumnSpacing="12">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
@@ -1237,9 +1223,37 @@
                                                     <Slider x:Name="WallpaperDimSlider" Minimum="0" Maximum="80" StepFrequency="5" Value="35"
                                                             ValueChanged="WallpaperDimSlider_ValueChanged" AutomationProperties.AutomationId="WallpaperDimSlider" />
                                                 </StackPanel>
+                                                <StackPanel x:Name="WallpaperAccentRow" Spacing="6" Visibility="Collapsed">
+                                                    <Grid ColumnSpacing="8">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                        <Grid ColumnSpacing="8" VerticalAlignment="Center" HorizontalAlignment="Left">
+                                                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                            <TextBlock x:Name="WallpaperAccentLabel" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                                            <Ellipse x:Name="WallpaperAccentSwatch" Grid.Column="1" Width="14" Height="14" Stroke="{StaticResource LineBrush}"
+                                                                     VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                                                            <TextBlock x:Name="WallpaperAccentValue" Grid.Column="2" FontSize="12" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center"/>
+                                                        </Grid>
+                                                        <Button x:Name="WallpaperAccentResetButton" Grid.Column="1" MinHeight="30" MaxWidth="156" Padding="8,4"
+                                                                Click="WallpaperAccentResetButton_Click" AutomationProperties.AutomationId="WallpaperAccentResetButton">
+                                                            <TextBlock x:Name="WallpaperAccentResetText" TextAlignment="Center" FontSize="12" TextWrapping="Wrap"/>
+                                                        </Button>
+                                                    </Grid>
+                                                    <Grid ColumnSpacing="8">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                                        <Button x:Name="WallpaperAccentButton" HorizontalAlignment="Stretch" MinHeight="32"
+                                                                AutomationProperties.AutomationId="WallpaperAccentButton">
+                                                            <TextBlock x:Name="WallpaperAccentAction" TextAlignment="Center" TextWrapping="Wrap"/>
+                                                        </Button>
+                                                        <Button x:Name="WallpaperAccentSampleButton" Grid.Column="1" HorizontalAlignment="Stretch" MinHeight="32"
+                                                                AutomationProperties.AutomationId="WallpaperAccentSampleButton">
+                                                            <TextBlock x:Name="WallpaperAccentSampleText" TextAlignment="Center" TextWrapping="Wrap"/>
+                                                        </Button>
+                                                    </Grid>
+                                                    <Grid x:Name="WallpaperAccentEditor" Visibility="Collapsed" Margin="0,4,0,8"/>
+                                                </StackPanel>
                                                 <Grid x:Name="WallpaperFitRow" ColumnSpacing="12">
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="140" /></Grid.ColumnDefinitions>
-                                                    <TextBlock x:Name="WallpaperFitLabel" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="180" /></Grid.ColumnDefinitions>
+                                                    <TextBlock x:Name="WallpaperFitLabel" FontSize="12" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
                                                     <local:LauncherComboBox x:Name="WallpaperFitComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
                                                               SelectionChanged="WallpaperFitComboBox_SelectionChanged" AutomationProperties.AutomationId="WallpaperFitComboBox">
                                                         <ComboBoxItem Tag="stretch" />
@@ -1480,7 +1494,8 @@
                             CornerRadius="12" UseSystemFocusVisuals="False"
                             AutomationProperties.Name="返回" AutomationProperties.AutomationId="SettingsBackButton"
                             Click="BackButton_Click">
-                        <FontIcon Glyph="&#xE72B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
+                        <FontIcon Glyph="&#xE72B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Button>
                     <TextBlock x:Name="PaneHeading" Grid.Column="1" VerticalAlignment="Center" Text="设置" FontSize="25"
                                FontFamily="ms-appx:///Resources/fonts/SmileySans-Oblique.ttf#Smiley Sans, Microsoft YaHei UI, Segoe UI" Foreground="{StaticResource TitleBrush}" />
@@ -1512,9 +1527,9 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="2">
                                         <TextBlock Text="{x:Bind Title, Mode=OneTime}" Foreground="{StaticResource TextBrush}" FontSize="14"
-                                                   TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+                                                   TextWrapping="Wrap"/>
                                         <TextBlock Text="{x:Bind Context, Mode=OneTime}" Foreground="{StaticResource MutedBrush}" FontSize="12"
-                                                   TextTrimming="CharacterEllipsis"/>
+                                                   TextWrapping="Wrap"/>
                                     </StackPanel>
                                     <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource MutedBrush}"
                                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" VerticalAlignment="Center"/>
@@ -1523,7 +1538,8 @@
                         </ListView.ItemTemplate>
                     </ListView>
                     <ScrollViewer x:Name="CategoryScroll" Grid.Row="1" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
-                                  VerticalScrollBarVisibility="Auto" IsTabStop="False">
+                                  VerticalScrollMode="Enabled" VerticalScrollBarVisibility="Auto" IsTabStop="False"
+                                  AutomationProperties.AutomationId="SettingsCategoryScroll">
                         <Grid x:Name="CategoryList" XYFocusKeyboardNavigation="Enabled">
                             <Grid x:Name="OverviewTiles" Visibility="Collapsed" MaxWidth="1000" ColumnSpacing="12" RowSpacing="6">
                                 <Button x:Name="GeneralButton" Tag="general" Content="&#xE713;" Style="{StaticResource OverviewButtonStyle}"
@@ -1536,6 +1552,10 @@
                                         Click="CategoryButton_Click" AutomationProperties.AutomationId="SettingsWidgetsButton" />
                                 <Button x:Name="GameDirectoryButton" Tag="gameDirectory" Content="&#xE8B7;" Style="{StaticResource OverviewButtonStyle}"
                                         Click="CategoryButton_Click" AutomationProperties.AutomationId="SettingsGameDirectoryButton" />
+                                <Button x:Name="SavesButton" Tag="savesSection" Content="&#xE74E;" Style="{StaticResource OverviewButtonStyle}"
+                                        Click="CategoryButton_Click" AutomationProperties.AutomationId="SettingsSavesButton" />
+                                <Button x:Name="RepositoryButton" Tag="repositorySection" Content="&#xE7B8;" Style="{StaticResource OverviewButtonStyle}"
+                                        Click="CategoryButton_Click" AutomationProperties.AutomationId="SettingsRepositoryButton" />
                                 <Button x:Name="LaunchParamsButton" Tag="launchParams" Content="&#xE9E9;" Style="{StaticResource OverviewButtonStyle}"
                                         Click="CategoryButton_Click" AutomationProperties.AutomationId="SettingsLaunchParamsButton" />
                                 <Button x:Name="PrecompileButton" Tag="precompile" Content="&#xE945;" Style="{StaticResource OverviewButtonStyle}"
@@ -1551,30 +1571,12 @@
                                 <Button x:Name="AboutButton" Tag="about" Content="&#xE946;" Style="{StaticResource OverviewButtonStyle}"
                                         Click="CategoryButton_Click" AutomationProperties.AutomationId="SettingsAboutButton" />
                             </Grid>
-                            <StackPanel x:Name="GameGroup" Visibility="Collapsed" Spacing="1">
-                                <Button x:Name="SavesButton" Tag="savesSection" Click="CategoryButton_Click" AutomationProperties.AutomationId="SettingsSavesButton" Style="{StaticResource CategoryButtonStyle}">
-                                    <Grid ColumnSpacing="9">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                        <Border x:Name="SavesMarker" Grid.Column="0" Width="3" Height="16" VerticalAlignment="Center" Background="{StaticResource CategoryMarkerBrush}" Opacity="0" CornerRadius="2"/>
-                                        <FontIcon x:Name="SavesIcon" Grid.Column="1" Glyph="&#xE74E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" HorizontalAlignment="Center"/>
-                                        <TextBlock x:Name="SavesText" Grid.Column="2" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                                    </Grid>
-                                </Button>
-                                <Button x:Name="RepositoryButton" Tag="repositorySection" Click="CategoryButton_Click" AutomationProperties.AutomationId="SettingsRepositoryButton" Style="{StaticResource CategoryButtonStyle}">
-                                    <Grid ColumnSpacing="9">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                        <Border x:Name="RepositoryMarker" Grid.Column="0" Width="3" Height="16" VerticalAlignment="Center" Background="{StaticResource CategoryMarkerBrush}" Opacity="0" CornerRadius="2"/>
-                                        <FontIcon x:Name="RepositoryIcon" Grid.Column="1" Glyph="&#xE7B8;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" HorizontalAlignment="Center"/>
-                                        <TextBlock x:Name="RepositoryText" Grid.Column="2" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                                    </Grid>
-                                </Button>
-                            </StackPanel>
                             <StackPanel x:Name="LauncherGroup" SizeChanged="WorkshopTabs_SizeChanged" Visibility="Collapsed" Spacing="1">
                                 <Button x:Name="WorkshopButton" Tag="workshopSection" Click="CategoryButton_Click" AutomationProperties.AutomationId="SettingsWorkshopButton" Style="{StaticResource CategoryButtonStyle}">
                                     <Grid ColumnSpacing="9">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                         <Border x:Name="WorkshopMarker" Grid.Column="0" Width="3" Height="16" VerticalAlignment="Center" Background="{StaticResource CategoryMarkerBrush}" Opacity="0" CornerRadius="2"/>
-                                        <FontIcon x:Name="WorkshopIcon" Grid.Column="1" Glyph="&#xE719;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" HorizontalAlignment="Center"/>
+                                        <FontIcon x:Name="WorkshopIcon" Grid.Column="1" Glyph="&#xE719;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         <TextBlock x:Name="WorkshopText" Grid.Column="2" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                     </Grid>
                                 </Button>
@@ -1582,7 +1584,7 @@
                                     <Grid ColumnSpacing="9">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                         <Border x:Name="ModsMarker" Grid.Column="0" Width="3" Height="16" VerticalAlignment="Center" Background="{StaticResource CategoryMarkerBrush}" Opacity="0" CornerRadius="2"/>
-                                        <FontIcon x:Name="ModsIcon" Grid.Column="1" Glyph="&#xE90F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" HorizontalAlignment="Center"/>
+                                        <FontIcon x:Name="ModsIcon" Grid.Column="1" Glyph="&#xE90F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         <TextBlock x:Name="ModsText" Grid.Column="2" Text="Mod" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                     </Grid>
                                 </Button>
@@ -1590,7 +1592,7 @@
                                     <Grid ColumnSpacing="9">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                         <Border x:Name="PluginsMarker" Grid.Column="0" Width="3" Height="16" VerticalAlignment="Center" Background="{StaticResource CategoryMarkerBrush}" Opacity="0" CornerRadius="2"/>
-                                        <FontIcon x:Name="PluginsIcon" Grid.Column="1" Glyph="&#xEA86;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" HorizontalAlignment="Center"/>
+                                        <FontIcon x:Name="PluginsIcon" Grid.Column="1" Glyph="&#xEA86;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         <TextBlock x:Name="PluginsText" Grid.Column="2" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                     </Grid>
                                 </Button>

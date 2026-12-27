@@ -14,9 +14,12 @@ public sealed partial class MainWindow
     private ScoutSnapshot? _scoutData;
     private DateTimeOffset _scoutLoaded;
     private bool _scoutLoading, _updatingDatabaseControls, _scoutFailed;
+    private bool _databaseRevealQueued;
     private string? _scoutRepo;
     private int _scoutPage;
     private readonly List<(Button Tab, Border Mark, FontIcon Icon, TextBlock Label)> _scoutTabs = [];
+    private const double DatabaseIconCell = 40;
+    private const double DatabaseRailInset = 8;
     private const int ScoutPageSize = 12;
     private bool ScoutCompact => DatabaseDetail.ActualWidth < 510;
 
@@ -52,6 +55,11 @@ public sealed partial class MainWindow
         {
             DatabaseTitle.Text = Db("Title");
             DbDescribe(DatabaseRefresh, Db("Refresh"));
+            DatabaseRefresh.Width = DatabaseRefresh.Height = DatabaseIconCell;
+            LauncherFocusFrost.SetContentPadding(DatabaseRefresh, new Thickness(0), HorizontalAlignment.Center);
+            if (DatabaseRefresh.Content is Grid wrapper &&
+                wrapper.Children.OfType<ContentPresenter>().FirstOrDefault()?.Content is FontIcon refreshIcon)
+                refreshIcon.FontSize = 16;
             DatabaseSearch.PlaceholderText = Db("Search");
             AutomationProperties.SetName(DatabaseSearch, Db("Search"));
             foreach (var entry in _scoutTabs) _mainFocusFrost.Detach(entry.Tab);
@@ -66,17 +74,21 @@ public sealed partial class MainWindow
                 tab.HorizontalAlignment = tab.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 tab.VerticalContentAlignment = VerticalAlignment.Center;
                 ToolTipService.SetToolTip(tab, label);
-                var row = new Grid { ColumnSpacing = 9 };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+                // The selection mark overlays the icon cell. Hiding the caption
+                // must not leave an empty column or shift the icon off centre.
+                var row = new Grid();
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(DatabaseIconCell) });
                 row.ColumnDefinitions.Add(new ColumnDefinition());
-                var mark = new Border { Height = 16, CornerRadius = new CornerRadius(2), Background = DbBrush("GreetingAccentBrush") };
-                var icon = new FontIcon { Glyph = glyphs[(int)section], FontSize = 15,
+                var mark = new Border { Width = 3, Height = 16, Margin = new Thickness(4, 0, 0, 0),
+                    HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
+                    CornerRadius = new CornerRadius(2), Background = DbBrush("GreetingAccentBrush") };
+                var icon = new FontIcon { Glyph = glyphs[(int)section], FontSize = 16,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
                     FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") };
                 var caption = DbText(label, 14, bold: true);
                 DbPlace(row, mark, 0);
-                DbPlace(row, icon, 1);
-                DbPlace(row, caption, 2);
+                DbPlace(row, icon, 0);
+                DbPlace(row, caption, 1);
                 tab.Content = row;
                 (section is ScoutSection.Estimate or ScoutSection.Servers ? DatabaseTools : DatabaseTabs).Children.Add(tab);
                 _scoutTabs.Add((tab, mark, icon, caption));
@@ -132,13 +144,18 @@ public sealed partial class MainWindow
         ChartQuietZone.Visibility = _scoutSection == ScoutSection.Overview && (width < 695 || width >= 920)
             ? Visibility.Collapsed : Visibility.Visible;
         bool compact = width < 695;
-        double nav = compact ? 68 : 226;
+        double nav = compact ? DatabaseIconCell + 2 * DatabaseRailInset : 226;
         double detail = Math.Max(0, width - nav);
         bool shortPane = DatabaseHost.ActualHeight is > 0 and < 445;
         DatabaseNavColumn.Width = new GridLength(nav);
         DatabaseNav.RowDefinitions[0].MinHeight = compact ? 0 : ShellPageHeader.RowHeight;
-        DatabaseNav.Margin = compact ? new Thickness(9, 10, 9, 8)
+        // Let the ScrollViewer use the full rail; keep the scrollbar outside
+        // the hit targets and the fixed refresh button on the same axis.
+        DatabaseNav.RowSpacing = compact ? 4 : 10;
+        DatabaseNav.Margin = compact ? new Thickness(0, ShellPageHeader.Top(shortPane), 0, 8)
             : new Thickness(ShellPageHeader.Left - DatabaseTitle.Margin.Left, ShellPageHeader.Top(shortPane), 20, 10);
+        DatabaseTabs.Spacing = DatabaseTools.Spacing = compact ? 4 : 1;
+        DatabaseRefresh.Margin = compact ? new Thickness(DatabaseRailInset, 0, 0, 0) : new Thickness(0);
         DatabaseTitle.Visibility = DatabaseUpdated.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         DatabaseHeading.Text = Db(ScoutTabKeys[(int)_scoutSection]);
         DatabaseHeading.FontSize = compact || (search && detail < 700 && _text.Language is "en" or "ja") ? 24 : 32;
@@ -151,8 +168,11 @@ public sealed partial class MainWindow
         {
             var (tab, mark, icon, label) = _scoutTabs[i];
             bool active = i == (int)_scoutSection;
-            tab.Height = compact ? 40 : 36;
-            LauncherFocusFrost.SetContentPadding(tab, compact ? new Thickness(0) : new Thickness(11, 0, 11, 0));
+            tab.Height = DatabaseIconCell;
+            tab.Width = compact ? DatabaseIconCell : double.NaN;
+            tab.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+            tab.Margin = DatabaseRefresh.Margin;
+            LauncherFocusFrost.SetContentPadding(tab, compact ? new Thickness(0) : new Thickness(0, 0, 10, 0));
             label.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
             mark.Opacity = active ? 1 : 0;
             icon.Foreground = DbBrush(active && !_highContrast ? "GreetingAccentBrush" : "TextBrush");
@@ -160,6 +180,16 @@ public sealed partial class MainWindow
             _mainFocusFrost.SetPinnedHighlight(tab, active);
             AutomationProperties.SetItemStatus(tab, active ? _text.Get("shellActive") : "");
         }
+        if (_databaseRevealQueued) return;
+        _databaseRevealQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _databaseRevealQueued = false;
+            if (_closed || DatabaseHost.Visibility != Visibility.Visible || _scoutTabs.Count == 0) return;
+            var current = _scoutTabs.FirstOrDefault(item => item.Tab.FocusState != FocusState.Unfocused).Tab
+                ?? _scoutTabs[(int)_scoutSection].Tab;
+            if (current.IsLoaded)
+                current.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        });
     }
 
     private void DatabaseRefresh_Click(object sender, RoutedEventArgs args)

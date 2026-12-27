@@ -2,22 +2,23 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Windows.System;
 
 namespace LauncherVI;
 
 public sealed partial class SettingsPane
 {
-    private sealed record OverviewEntry(Button Button, FontIcon Icon, TextBlock Title, TextBlock Description);
+    private sealed record OverviewEntry(Button Button, FontIcon Icon, StackPanel Labels, TextBlock Title, TextBlock Description);
 
     private readonly List<OverviewEntry> _overviewEntries = [];
     private bool _showingOverview;
-    private int _overviewColumnCount = 1;
+    private SettingsOverviewLayout _overviewLayout = SettingsOverviewLayout.Measure(0, 0, 0, 1);
 
     private void InitializeOverview()
     {
-        // The scroll viewport accounts for the actual search field, optional back
-        // button and DPI. It stays constrained even when the tiles need scrolling.
+        // Measure the scroll viewport after search and the optional Back button
+        // have taken their space. Keep the same controls alive across resizes.
         CategoryScroll.SizeChanged += (_, _) =>
         {
             if (_showingOverview) LayoutOverviewTiles();
@@ -26,25 +27,30 @@ public sealed partial class SettingsPane
         {
             var glyph = new FontIcon
             {
-                Glyph = (string)button.Content,
+                Glyph = (string)button.Content, VerticalAlignment = VerticalAlignment.Center,
                 FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
                 Foreground = (Brush)Resources["AccentStrongBrush"]
             };
             var title = new TextBlock
             {
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                TextWrapping = TextWrapping.WrapWholeWords, MaxLines = 2,
-                TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
-                Foreground = (Brush)Resources["TextBrush"]
+                TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Resources["TextBrush"]
             };
             var description = new TextBlock
             {
-                FontSize = 12, TextAlignment = TextAlignment.Center, Margin = new Thickness(0, 3, 0, 0),
-                TextTrimming = TextTrimming.CharacterEllipsis, Foreground = (Brush)Resources["MutedBrush"]
+                FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Resources["MutedBrush"]
             };
-            button.Content = new StackPanel { Children = { glyph, title, description } };
+            var labels = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, Children = { title, description } };
+            var content = new Grid();
+            content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            content.ColumnDefinitions.Add(new ColumnDefinition());
+            content.Children.Add(glyph);
+            content.Children.Add(labels);
+            button.Content = content;
             SetPanelControlStates(button);
-            _overviewEntries.Add(new(button, glyph, title, description));
+            _overviewEntries.Add(new(button, glyph, labels, title, description));
         }
     }
 
@@ -53,101 +59,94 @@ public sealed partial class SettingsPane
         foreach (var item in _overviewEntries)
         {
             item.Title.Text = NavigationLabel(Array.IndexOf(_categories, item.Button));
-            string key = "settingsOverview" + item.Button.Name[..^"Button".Length];
-            item.Description.Text = _text(key);
+            item.Description.Text = _text("settingsOverview" + item.Button.Name[..^"Button".Length]);
             AutomationProperties.SetHelpText(item.Button, item.Description.Text);
         }
     }
 
     private void SetOverviewMode(bool overview)
     {
-        if (_showingOverview == overview) return;
         _showingOverview = overview;
         OverviewTiles.Visibility = overview ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void LayoutOverviewFrame(bool showBack)
     {
-        // Centre the search field and the three rows together on tall windows.
-        // On shorter windows leave as much space as possible to the categories.
-        const double maxGroupHeight = 36 + 30 + 3 * 192 + 2 * 16;
-        double inset = Math.Max((ActualHeight - maxGroupHeight) / 2,
-            Math.Clamp((ActualHeight - 360) * .14, 8, 60));
+        // On a short window opened from a deep link, keep Back beside search.
+        double inset = Math.Max((ActualHeight - 574) / 2, Math.Clamp((ActualHeight - 330) * .12, 8, 40));
+        bool inlineBack = showBack && ActualHeight < 360;
+        Grid.SetRow(CategoryNavigation, inlineBack ? 0 : 1);
+        Grid.SetRowSpan(CategoryNavigation, inlineBack ? 2 : 1);
         PaneHeader.Margin = new Thickness(16, showBack ? 8 : inset, 16, showBack ? 8 : 0);
-        CategoryNavigation.Margin = new Thickness(20, 0, 20, showBack ? 8 : inset);
+        CategoryNavigation.Margin = new Thickness(20, inlineBack ? 8 : 0, 20, showBack ? 8 : inset);
         NavSearchHost.MaxWidth = Math.Clamp(ActualWidth * .42, 270, 368);
-        NavSearchHost.Margin = new Thickness(0, 0, 0, Math.Clamp((ActualHeight - 240) * .065, 8, 30));
+        double side = inlineBack ? 42 : 0;
+        NavSearchHost.Margin = new Thickness(side, 0, side, Math.Clamp((ActualHeight - 240) * .065, 8, 28));
         NavSearchBox.MinHeight = ActualHeight < 400 ? 32 : 36;
-        OverviewTiles.MaxWidth = Math.Clamp(ActualWidth * .84, 944, 1248);
+        OverviewTiles.MaxWidth = Math.Clamp(ActualWidth * .88, 960, 1160);
     }
 
     private void LayoutOverviewTiles()
     {
-        double viewport = CategoryScroll.ActualHeight;
-        bool shortPage = ActualHeight < 400 || viewport < 320;
-        _overviewColumnCount = ActualWidth switch
-        {
-            >= 800 => 4,
-            >= 450 when shortPage => 4,
-            >= 540 => 3,
-            >= 360 => 2,
-            _ => 1
-        };
-        if (OverviewTiles.ColumnDefinitions.Count != _overviewColumnCount)
-        {
-            OverviewTiles.ColumnDefinitions.Clear();
-            for (int i = 0; i < _overviewColumnCount; i++)
-                OverviewTiles.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        }
+        if (CategoryScroll.Visibility != Visibility.Visible) return;
         var items = _overviewEntries.Where(item => item.Button.Visibility == Visibility.Visible && item.Button.IsEnabled).ToArray();
-        int rows = (items.Length + _overviewColumnCount - 1) / _overviewColumnCount;
-        double rowGap = viewport < 230 ? 5 : shortPage ? 8 : ActualHeight < 600 ? 12 : 16;
-        OverviewTiles.ColumnSpacing = ActualWidth < 590 ? 6 : 12;
-        OverviewTiles.RowSpacing = rowGap;
-        // WinUI rounds each row and gap separately at fractional display scales.
-        // Reserve one physical pixel per row so the last row stays inside the viewport.
-        double scale = CategoryScroll.XamlRoot?.RasterizationScale ?? 1;
-        double pixels = Math.Floor(viewport * scale) - Math.Ceiling(rowGap * scale) * Math.Max(0, rows - 1);
-        double height = Math.Clamp((Math.Floor(pixels / Math.Max(rows, 1)) - 1) / scale, 40, 192);
-        bool namesOnly = height < 106 || ActualWidth < 590;
-        double iconSize = namesOnly ? 22 : Math.Clamp(Math.Round(height * .23), 24, 44);
-        for (int count = 0; count < items.Length; count++)
-        {
-            var item = items[count];
-            var button = item.Button;
-            item.Icon.Visibility = height < 68 ? Visibility.Collapsed : Visibility.Visible;
-            item.Title.MaxLines = height < 52 || height is >= 68 and < 80 ? 1 : 2;
-            item.Icon.FontSize = iconSize;
-            item.Icon.Margin = new Thickness(0, 0, 0, namesOnly ? 5 : height < 150 ? 8 : 12);
-            item.Title.FontSize = namesOnly ? 13 : height < 130 ? 14 : height < 170 ? 16 : 17;
-            item.Description.Visibility = namesOnly ? Visibility.Collapsed : Visibility.Visible;
-            item.Description.FontSize = height < 130 ? 11 : height < 170 ? 12 : 13;
-            int row = count / _overviewColumnCount;
-            if (row >= OverviewTiles.RowDefinitions.Count)
-                OverviewTiles.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            Grid.SetRow(button, row);
-            Grid.SetColumn(button, count % _overviewColumnCount);
-            button.Height = height;
-        }
-        while (OverviewTiles.RowDefinitions.Count > rows)
+        double width = Math.Min(OverviewTiles.MaxWidth, CategoryScroll.ActualWidth);
+        var layout = SettingsOverviewLayout.Measure(width, CategoryScroll.ActualHeight, items.Length,
+            CategoryScroll.XamlRoot?.RasterizationScale ?? 1);
+        _overviewLayout = layout;
+        bool horizontal = layout.IconBesideText;
+        bool animate = !_reduceMotion && !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
+        if (!animate) OverviewTiles.ChildrenTransitions = null;
+        else if (OverviewTiles.ChildrenTransitions is not { Count: > 0 })
+            OverviewTiles.ChildrenTransitions =
+            [
+                new EntranceThemeTransition { FromVerticalOffset = 6, IsStaggeringEnabled = false },
+                new RepositionThemeTransition { IsStaggeringEnabled = false }
+            ];
+        while (OverviewTiles.ColumnDefinitions.Count < layout.Columns)
+            OverviewTiles.ColumnDefinitions.Add(new ColumnDefinition());
+        while (OverviewTiles.ColumnDefinitions.Count > layout.Columns)
+            OverviewTiles.ColumnDefinitions.RemoveAt(OverviewTiles.ColumnDefinitions.Count - 1);
+        while (OverviewTiles.RowDefinitions.Count < layout.Rows)
+            OverviewTiles.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        while (OverviewTiles.RowDefinitions.Count > layout.Rows)
             OverviewTiles.RowDefinitions.RemoveAt(OverviewTiles.RowDefinitions.Count - 1);
+        OverviewTiles.ColumnSpacing = horizontal ? 8 : 12;
+        OverviewTiles.RowSpacing = layout.RowGap;
+        for (int i = 0; i < items.Length; i++)
+        {
+            var item = items[i];
+            Grid.SetColumn(item.Button, i % layout.Columns);
+            Grid.SetRow(item.Button, i / layout.Columns);
+            item.Button.MinHeight = layout.TileMinHeight;
+            item.Button.Padding = horizontal ? new Thickness(10, 5, 10, 5) : new Thickness(6, 8, 6, 8);
+            Grid.SetColumnSpan(item.Icon, horizontal ? 1 : 2);
+            Grid.SetColumnSpan(item.Labels, horizontal ? 1 : 2);
+            Grid.SetColumn(item.Labels, horizontal ? 1 : 0);
+            Grid.SetRow(item.Labels, horizontal ? 0 : 1);
+            item.Icon.FontSize = horizontal ? 24 : Math.Clamp(Math.Round(layout.TileMinHeight * .23), 28, 36);
+            item.Icon.Margin = horizontal ? new Thickness(0, 0, 14, 0) : new Thickness(0, 0, 0, 9);
+            item.Title.TextAlignment = item.Description.TextAlignment = horizontal ? TextAlignment.Left : TextAlignment.Center;
+            item.Title.FontSize = horizontal ? 14 : 15;
+        }
     }
 
     private void MoveOverviewFocus(int category, VirtualKey key)
     {
         var items = NavigationButtons().ToArray();
         int index = category < 0 ? -1 : Array.IndexOf(items, _categories[category]);
-        if (items.Length == 0 || (key == VirtualKey.Up && index < _overviewColumnCount))
+        int columns = _overviewLayout.Columns;
+        if (items.Length == 0 || (key == VirtualKey.Up && index < columns))
         {
             FocusControl(NavSearchBox);
             return;
         }
         int next = key switch
         {
-            VirtualKey.Down => index < 0 ? 0 : Math.Min(index + _overviewColumnCount, items.Length - 1),
-            VirtualKey.Up => index - _overviewColumnCount,
-            VirtualKey.Left when index % _overviewColumnCount > 0 => index - 1,
-            VirtualKey.Right when (index + 1) % _overviewColumnCount != 0 && index + 1 < items.Length => index + 1,
+            VirtualKey.Down => _overviewLayout.Below(index, items.Length),
+            VirtualKey.Up => index - columns,
+            VirtualKey.Left when index % columns > 0 => index - 1,
+            VirtualKey.Right when (index + 1) % columns != 0 && index + 1 < items.Length => index + 1,
             _ => index
         };
         if (next < 0 || next == index) return;

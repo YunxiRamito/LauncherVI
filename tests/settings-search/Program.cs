@@ -12,16 +12,52 @@ void Check(bool assertion, string test)
 
 var strings = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, string>>>(
     File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "launcher-strings.json")))!;
+foreach (var (width, columns) in new[] { (340, 1), (400, 2), (582, 2), (660, 3), (770, 4), (887, 4), (888, 5), (950, 5), (1120, 5) })
+{
+    foreach (var scale in new[] { 1, 1.25, 1.5, 2 })
+    {
+        var layout = SettingsOverviewLayout.Measure(width, 226, 14, scale);
+        Check(layout.Columns == columns && layout.Rows == (14 + columns - 1) / columns &&
+            layout.IconBesideText == (columns <= 3), $"Responsive categories at {width} DIP and {scale}x");
+        Check(layout.TileMinHeight >= (layout.IconBesideText ? 56 : 108) &&
+            layout.TileMinHeight * layout.Rows > 226, "Short viewports scroll without hiding labels or icons");
+        Check(layout.Below(-1, 14) == 0 && layout.Below(13, 14) == 13 &&
+            layout.Below(13 - columns, 14) == 13, "Down enters the grid and reaches the final row");
+        int lastRow = (layout.Rows - 1) * columns;
+        Check(layout.Below(lastRow, 14) == lastRow && layout.Below(lastRow - 1, 14) == 13,
+            "Down respects incomplete rows");
+        var tall = SettingsOverviewLayout.Measure(width, 600, 14, scale);
+        Check(tall.Columns == columns && tall.Rows == layout.Rows, "Height changes preserve columns");
+    }
+}
+
+var medium = SettingsOverviewLayout.Measure(904, 394, 14, 1.5);
+Check(medium.Columns == 5 && medium.Rows == 3 && medium.TileMinHeight * 3 + medium.RowGap * 2 <= 394,
+    "All 14 categories fit in three rows in a 1440 x 810 window at 150%");
+
+var compact = SettingsOverviewLayout.Measure(584, 248, 14, 1.5);
+double unusedPixels = (248 - compact.TileMinHeight * 4 - compact.RowGap * 3) * 1.5;
+Check(compact.Columns == 2 && unusedPixels is >= 0 and < 4,
+    "Four complete rows fit the 960 x 540 window at 150%");
+
 foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
 {
     var text = strings[language];
-    foreach (var key in new[] { "themeColorFollowWallpaper", "appearanceAccountThemeColor", "launcherAccentFollowCurrent", "background", "themePacksHeading", "wallpaperSearchPlaceholder", "wallpaperAccentLabel",
+    foreach (var key in new[] { "themeColorFollowWallpaper", "background", "themePacksHeading", "wallpaperSearchPlaceholder",
         "backgroundCity", "backgroundSourceLauncher", "backgroundSourceEngine", "backgroundSourceCustom", "themeKeySoundOff" })
         Check(!string.IsNullOrWhiteSpace(text[key]), language + " localized " + key);
     Check(!text.ContainsKey("themeColorOverrideGroup") && !text.ContainsKey("themePackColorFormat") &&
           !text.ContainsKey("themePackColorNone"), language + " no obsolete pack colors in search");
     Check(!text.ContainsKey("themePackConfirmRemoveTitle") && !text.ContainsKey("themePackConfirmRemoveBody"),
           language + " direct pack removal");
+    var summaries = text.Where(row => row.Key.StartsWith("settingsOverview", StringComparison.Ordinal)).ToArray();
+    Check(summaries.Length == 14 && summaries.All(row => !string.IsNullOrWhiteSpace(row.Value) &&
+        row.Value.Length <= 36 && !row.Value.Contains('\u00b7')), language + " compact overview labels");
+    Check(text["settingsOverviewSaves"] != text["savesDescription"] &&
+          text["settingsOverviewRepository"] != text["repoManageDescription"], language + " separate short management labels");
+    foreach (string key in new[] { "accentPickerPalette", "accentPickerSample", "accentPickerSampling", "accentPickerFailed",
+                                   "accentPickerAutomatic", "accentPickerLabel", "confirm", "cancel" })
+        Check(!string.IsNullOrWhiteSpace(text[key]), language + " custom background colors " + key);
     string page = text["general"];
     int activations = 0;
     void Activate() => activations++;
@@ -42,6 +78,23 @@ foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
     Check(Search(tray.Keywords).Contains(tray), language + " fixed choice");
     Check(Search(items[3].Title)[0] == items[3], language + " notification");
     Check(Search(items[4].Title)[0] == items[4], language + " switch header");
+    foreach (var (key, help) in new[] { ("savesSection", "settingsOverviewSaves"), ("repositorySection", "settingsOverviewRepository") })
+    {
+        string name = text[key];
+        var pin = new SettingSearchResult(0, page, text["settingsRailLabel"] + " " + name, text["settingsRailPages"], Activate);
+        var direct = new SettingSearchResult(1, name, name, text[help], null);
+        Check(SettingSearchResult.Find([pin, direct], name).First() == direct,
+            language + " open " + key + " before its optional rail pin");
+        var field = new SettingSearchResult(11, text["updates"], name, "", Activate, "internal-keyword");
+        var other = new SettingSearchResult(2, text["account"], name, text[help], Activate);
+        Check(SettingSearchResult.Find([field, pin, other, direct], name).SequenceEqual([direct, field, other, pin]),
+            language + " exact " + key + " page before same-name fields in original order");
+        Check(SettingSearchResult.Find([field, direct], name[..1]).SequenceEqual([field, direct]),
+            language + " partial " + key + " preserves original order");
+        Check(field.ToString() == name + "\n" + text["updates"] &&
+              direct.ToString() == name + "\n" + text[help] && other.ToString() == name + "\n" + other.Context,
+            language + " spoken " + key + " result contains only title and context");
+    }
     foreach (string key in new[] { "precompileAdvancedHeading", "aiAdvancedToolPermissions", "precompileJobsLabel", "aiAllowExtraInstallLabel" })
     {
         var option = new SettingSearchResult(8, page, text[key], "", Activate);
@@ -74,10 +127,36 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
     if (pane == "SettingsPane")
     {
         XElement Named(string id) => elements.Single(e => (string?)e.Attribute(x + "Name") == id);
+        var overview = Named("OverviewTiles");
+        var categories = overview.Elements().Where(e => e.Name.LocalName == "Button").ToArray();
+        Check(categories.Length == 14 && categories.Select(c => (string?)c.Attribute("Tag")).Distinct().Count() == 14,
+            "One responsive grid for all fourteen categories");
+        foreach (var button in categories)
+        {
+            string id = (string)button.Attribute(x + "Name")!;
+            Check((string?)button.Attribute("Click") == "CategoryButton_Click" &&
+                (string?)button.Attribute("AutomationProperties.AutomationId") == "Settings" + id &&
+                strings.Values.All(lang => lang.ContainsKey("settingsOverview" + id[..^"Button".Length])),
+                id + " has the standard command, stable accessible id and dedicated summary");
+        }
+        Check((string?)Named("SavesButton").Attribute("Tag") == "savesSection" &&
+            (string?)Named("RepositoryButton").Attribute("Tag") == "repositorySection" &&
+            !File.ReadAllText(Path.Combine(folder, "SettingsPane.xaml.cs")).Contains("=> ShellPage.Launch,"),
+            "Management categories route to settings details");
+        var scroller = Named("CategoryScroll");
+        Check(overview.Ancestors().Contains(scroller) && (string?)scroller.Attribute("VerticalScrollMode") == "Enabled" &&
+            (string?)scroller.Attribute("VerticalScrollBarVisibility") == "Auto" &&
+            !Named("NavSearchBox").Ancestors().Contains(scroller), "Scroll the grid independently of search");
         Check(Named("ThemeComboBox").Elements().Select(e => (string?)e.Attribute("Tag"))
             .SequenceEqual(new[] { "Light", "Dark", "System" }), "Light/dark mode stays independent of accent selection");
-        Check(Named("ThemeCard").ElementsAfterSelf().First() == Named("WallpaperAccentRow") &&
-              Named("WallpaperAccentRow").Parent == Named("PersonalizationMainPanel"), "Global accent just below theme mode");
+        Check(Named("ThemeCard").ElementsAfterSelf().First() == Named("WindowStyleCard") &&
+              !Named("WallpaperAccentRow").Ancestors().Contains(Named("PersonalizationMainPanel")),
+              "Personalization has no global accent selector");
+        var accentRow = Named("WallpaperAccentRow");
+        foreach (var id in new[] { "WallpaperAccentButton", "WallpaperAccentSampleButton", "WallpaperAccentResetButton", "WallpaperAccentEditor" })
+            Check(Named(id).Ancestors().Contains(accentRow), id + " follows custom background visibility");
+        Check((string?)Named("WallpaperAccentEditor").Attribute("Visibility") == "Collapsed",
+            "Only open the editor for an explicit color action");
         var detail = Named("WallpaperContent");
         var packs = Named("ThemePacksContent");
         var summary = Named("BackgroundSummaryButton");
@@ -107,7 +186,12 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
         foreach (string id in new[] { "ThemePackPreviewIntroButton", "ThemePackPreviewLoadingButton", "ThemePackRemoveButton",
                      "ThemePackOpenWorkshopButton", "ThemeKeySoundComboBox" })
             Check(Named(id).Ancestors().Contains(packs), id + " stays inside theme packs");
-        Check(Named("WallpaperAccentComboBox").Ancestors().Contains(Named("WallpaperAccentRow")), "Launcher accent selector");
+        Check(Named("WallpaperAccentRow").Ancestors().Contains(Named("ActiveWallpaperRow")) &&
+            Named("WallpaperAccentButton").Ancestors().Contains(detail) &&
+            Named("WallpaperAccentResetButton").Ancestors().Contains(detail) &&
+            (string?)Named("WallpaperAccentRow").Attribute("Visibility") == "Collapsed" &&
+            !elements.Any(e => (string?)e.Attribute(x + "Name") == "WallpaperAccentComboBox"),
+            "Only custom backgrounds expose a palette and reset, with no preset selector");
         Check(!packs.Descendants().Any(e =>
             (string?)e.Attribute(x + "Name") is "ThemeColorOverrideToggle" or "ThemePackColorSwatch" or "ThemePackColorValue"),
             "Theme packs do not expose a color override");

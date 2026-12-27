@@ -6,14 +6,21 @@ internal sealed record SettingSearchResult(int Category, string Page, string Tit
     Action? Reveal, string Keywords = "")
 {
     public string Context => Reveal is null ? Description :
-        string.IsNullOrEmpty(Description) || Description == Page ? Page : Page + "  ·  " + Description;
+        string.IsNullOrEmpty(Description) || Description == Page ? Page : Page + "\n" + Description;
+
+    // ListView uses the item's string representation as its default accessible name.
+    public override string ToString() =>
+        string.IsNullOrWhiteSpace(Context) || Context == Title ? Title : $"{Title}\n{Context}";
 
     internal static SettingSearchResult[] Find(IEnumerable<SettingSearchResult> entries, string query)
     {
         var words = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0) return [];
         return entries.Select(item => (Item: item, Score: item.Score(words, query)))
-            .Where(hit => hit.Score >= 0).OrderBy(hit => hit.Score).Select(hit => hit.Item).ToArray();
+            .Where(hit => hit.Score >= 0).OrderBy(hit => hit.Score)
+            // Only break exact-title ties. A field may share a page name, e.g. Updates > Repositories.
+            .ThenBy(hit => hit.Score == 0 && hit.Item.Reveal is not null)
+            .Select(hit => hit.Item).ToArray();
     }
 
     private int Score(string[] words, string query)

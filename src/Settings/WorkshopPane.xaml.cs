@@ -77,6 +77,7 @@ public sealed partial class WorkshopPane : UserControl
         _accentBrush = (Brush)Resources["WorkshopAccentBrush"];
         _accentSoftBrush = (Brush)Resources["WorkshopAccentSoftBrush"];
         _onAccentSoftBrush = (Brush)Resources["WorkshopOnAccentSoftBrush"];
+        LauncherSearchTheme.Apply(SearchBox, _accentBrush, _lineBrush, highContrast: false);
         if (_animateDetails)
         {
             LauncherButtonMotion.AttachFade(SaveActions);
@@ -327,6 +328,7 @@ public sealed partial class WorkshopPane : UserControl
     internal void ApplyExtendedPalette(Brush surface, Brush onAccentSoft, bool highContrast = false)
     {
         PaneAdaptivePalette.ApplyExtended(Resources, "Workshop", surface, onAccentSoft, highContrast);
+        LauncherSearchTheme.Apply(SearchBox, highContrast ? _accentSoftBrush : _accentBrush, _lineBrush, highContrast);
         // Finish the owner's localization + palette pass with a single list rebuild.
         UpdateKindFilterVisuals();
         RenderList();

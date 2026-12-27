@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Settings/SettingSearchResult.cs" Link="SettingSearchResult.cs" />
+    <Compile Include="../../src/Settings/SettingsOverviewLayout.cs" Link="SettingsOverviewLayout.cs" />
     <None Include="../../launcher-strings.json" Link="launcher-strings.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
