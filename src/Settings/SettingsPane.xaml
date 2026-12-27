@@ -470,6 +470,7 @@
                                             <TextBlock x:Name="OneClickLaunchDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
                                         </StackPanel>
                                         <ToggleSwitch x:Name="OneClickLaunchToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                                      HorizontalAlignment="Right" VerticalAlignment="Center"
                                                       Toggled="OneClickLaunchToggle_Toggled" AutomationProperties.AutomationId="SettingsOneClickLaunchToggle"/>
                                     </Grid>
                                 </Border>
@@ -1629,6 +1630,11 @@
                                     </Grid>
                                 </Button>
                             </StackPanel>
+                            <Border x:Name="MovingWorkshopMarker" HorizontalAlignment="Left" VerticalAlignment="Top"
+                                    Width="3" Height="16" CornerRadius="2" Background="{StaticResource CategoryMarkerBrush}"
+                                    Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+                                <Border.RenderTransform><TranslateTransform x:Name="WorkshopOffset"/></Border.RenderTransform>
+                            </Border>
                         </Grid>
                     </ScrollViewer>
                 </Grid>

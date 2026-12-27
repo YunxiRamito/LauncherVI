@@ -22,7 +22,7 @@ public sealed partial class SettingsPane
     // Local to this window. Do not persist queries, paths, values or references to controls.
     private readonly List<(int Category, string? Title)> _recentSettings = [];
     private string _returnSettingQuery = "";
-    private bool _returnToRecent, _showRecentSettings, _ignoreSearchFocus;
+    private bool _returnToRecent, _showRecentSettings;
     private MenuFlyout? _preferenceMenu;
     private bool _preferenceAppearanceSaveFailed;
     internal event Action? PortPreferencesReset;
@@ -83,7 +83,7 @@ public sealed partial class SettingsPane
 
     private void NavSearchBox_GotFocus(object sender, RoutedEventArgs args)
     {
-        if (!_ignoreSearchFocus && NavSearchBox.FocusState is FocusState.Pointer or FocusState.Keyboard)
+        if (NavSearchBox.FocusState is FocusState.Pointer or FocusState.Keyboard)
             ShowRecentSettings();
     }
 
@@ -97,12 +97,13 @@ public sealed partial class SettingsPane
 
     private void ClearSettingResults()
     {
-        _showRecentSettings = false;
+        CancelPageTransition();
+        ClearPreferenceNavigation();
+        // Focus the persistent menu button before retiring the results. Focusing
+        // the search field again would reopen recent visits on the next GotFocus.
+        OverviewOptions.Focus(FocusState.Programmatic);
         NavSearchBox.Text = "";
         ShowSettingResults("");
-        _ignoreSearchFocus = true;
-        try { FocusControl(NavSearchBox); }
-        finally { _ignoreSearchFocus = false; }
     }
 
     private void LocalizePreferenceMenu()
@@ -110,7 +111,7 @@ public sealed partial class SettingsPane
         ResultsHeading.Text = _text("settingsRecentVisits");
         AutomationProperties.SetName(DetailOptions, _text("more"));
         ToolTipService.SetToolTip(DetailOptions, _text("more"));
-        SetOverviewOptionsLabel(_showRecentSettings);
+        SetOverviewOptionsLabel(_showRecentSettings || !string.IsNullOrWhiteSpace(NavSearchBox.Text));
     }
 
     private void SetOverviewOptionsLabel(bool recent)
@@ -127,7 +128,7 @@ public sealed partial class SettingsPane
     private void PreferenceMenu_Click(object sender, RoutedEventArgs args)
     {
         if (!IsOpenAndActive || sender is not Button anchor || _preferenceMenu is not null) return;
-        if (_showRecentSettings && IsSettingsOverview)
+        if (anchor == OverviewOptions && IsSettingsOverview && (_showRecentSettings || !string.IsNullOrWhiteSpace(NavSearchBox.Text)))
         {
             ClearSettingResults();
             return;

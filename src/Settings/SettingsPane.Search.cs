@@ -205,7 +205,7 @@ public sealed partial class SettingsPane
         }
         CategoryScroll.Visibility = searching ? Visibility.Collapsed : Visibility.Visible;
         ResultsHeading.Visibility = recent ? Visibility.Visible : Visibility.Collapsed;
-        SetOverviewOptionsLabel(recent);
+        SetOverviewOptionsLabel(searching);
         SettingResults.ItemsSource = searching ? _settingHits : null;
         SettingResults.Visibility = _settingHits.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         NavSearchEmptyText.Visibility = searching && _settingHits.Length == 0 ? Visibility.Visible : Visibility.Collapsed;

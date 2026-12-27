@@ -28,8 +28,6 @@ public sealed partial class MainWindow
     private bool _renderSuspendWired;
     private bool _hiddenInTray;
     private bool _themeSurfaceSuspended;
-    private int _restoreGeneration;
-    private bool _restoreQueued;
 
     /// <summary>装好最小化暂停/恢复的钩子；重复调用无副作用。</summary>
     internal void WireRenderSuspension()
@@ -73,7 +71,7 @@ public sealed partial class MainWindow
         if (!_closed && (args.DidPresenterChange || args.DidVisibilityChange || args.DidSizeChange))
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (ReadMinimizedState() is bool minimized && (minimized != _themeSurfaceSuspended || _restoreQueued))
+                if (ReadMinimizedState() is bool minimized && minimized != _themeSurfaceSuspended)
                     ApplyThemeSurfaceState("窗口状态确认");
             });
     }
@@ -85,7 +83,7 @@ public sealed partial class MainWindow
     /// 而那些时候折叠场景层等于把渲染器关在盒子外面（折叠的元素不进合成树，rAF 直接停）。
     /// 用 Presenter.State 和 IsIconic 判断最小化，这类「假隐藏」就不再折叠任何东西；
     /// 事件到达时 Presenter 状态可能还没翻到 Minimized，所以延后一拍再确认。
-    /// 恢复时先合成 XAML，再让网页画布回到前台。
+    /// 恢复时复用已有的壁纸与小组件画面，避免两次重排。
     /// </para>
     /// </summary>
     private void ApplyThemeSurfaceState(string reason)
@@ -128,30 +126,12 @@ public sealed partial class MainWindow
 
     private void SetThemeSurfaceSuspended(bool suspended, string reason)
     {
-        if (suspended && _restoreQueued)
-        {
-            ++_restoreGeneration;
-            _restoreQueued = false;
-        }
         if (_themeSurfaceSuspended == suspended)
         {
             if (!suspended) ThemePlayback.EnsureSurfaceVisible(reason);
             return;
         }
-        if (!suspended)
-        {
-            EnsureThemeSurfaceVisible(reason);
-            return;
-        }
-        CommitSurfaceState(true, reason);
-    }
-
-    private void CommitSurfaceState(bool suspended, string reason)
-    {
         _themeSurfaceSuspended = suspended;
-        // Keep mounted plugin views and their measured bounds, but suppress their
-        // independent web surfaces until the title bar and dock have painted.
-        PluginSurfaceHost.Opacity = suspended ? 0 : 1;
         ThemePlayback.SetWindowMinimized(suspended);
         ThemePlayback.SetSurfaceSuspended(suspended);
         UpdateWallpaperPlaybackState();
@@ -170,35 +150,7 @@ public sealed partial class MainWindow
     /// <summary>把场景层拉回可见；真在最小化时不抢，折叠是有意的。</summary>
     private void EnsureThemeSurfaceVisible(string reason)
     {
-        if (_closed || _restoreQueued || IsWindowMinimized()) return;
-        if (!_themeSurfaceSuspended)
-        {
-            ThemePlayback.EnsureSurfaceVisible(reason);
-            return;
-        }
-
-        _restoreQueued = true;
-        _ = StartupStepAsync("window-restore", RestoreSurfaceAsync(++_restoreGeneration, reason));
-    }
-
-    private async Task RestoreSurfaceAsync(int generation, string reason)
-    {
-        try
-        {
-            Root.InvalidateArrange();
-            await AwaitShellPaintAsync();
-        }
-        finally
-        {
-            if (generation == _restoreGeneration)
-            {
-                _restoreQueued = false;
-                if (!_closed && !IsWindowMinimized())
-                {
-                    CommitSurfaceState(false, reason);
-                    SyncOverlayGeometry();
-                }
-            }
-        }
+        if (_closed || IsWindowMinimized()) return;
+        SetThemeSurfaceSuspended(false, reason);
     }
 }
