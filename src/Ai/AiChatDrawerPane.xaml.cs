@@ -5,6 +5,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -896,7 +897,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         DeferFocus(InputBox);
     }
 
-    private async Task ResetConversationAsync(AiChatSession? session = null)
+    private async Task ResetConversationAsync(AiChatSession? session = null, bool deletingCurrent = false)
     {
         CancelAttachmentReview();
         // Account/provider changes may arrive while the old transcript is fading or replaying.
@@ -919,6 +920,11 @@ public sealed partial class AiChatDrawerPane : UserControl
         _scrollOnOpen = false;
         ConversationReset?.Invoke(this, EventArgs.Empty);
         int resetGeneration = ++_conversationGeneration;
+        // Keep the original account and ID even if the account changes during cancellation.
+        var deletedRecovery = deletingCurrent && _activeTurnCompletion is not null && _activeLocalConversationMode == AiServiceMode.Official
+            ? RecoveryStore : null;
+        Guid deletedId = _activeLocalConversationId;
+        if (deletingCurrent) _lastOperation = null; // Invalidate pending feedback acknowledgements.
         NewChatButton.IsEnabled = false;
         try
         {
@@ -928,6 +934,8 @@ public sealed partial class AiChatDrawerPane : UserControl
             // Let the canceled turn finish before clearing its mutable history.
             if (_activeTurnCompletion is { } completion)
                 await completion.Task.ConfigureAwait(true);
+            // A final checkpoint may have been written while the cancelled turn was unwinding.
+            deletedRecovery?.Delete(deletedId);
             ClearComposerAttachments();
             _promptTokens = null;
             _outputSpeed = null;
@@ -2005,14 +2013,14 @@ public sealed partial class AiChatDrawerPane : UserControl
     }
 
     // Timeline, code copy and action buttons follow their message in tab order.
-    private IEnumerable<Button> ActivityButtons => TranscriptButtons(MessagesPanel).Concat(TranscriptButtons(TurnActions));
+    private IEnumerable<ButtonBase> ActivityButtons => TranscriptButtons(MessagesPanel).Concat(TranscriptButtons(TurnActions));
 
-    private static IEnumerable<Button> TranscriptButtons(Panel panel)
+    private static IEnumerable<ButtonBase> TranscriptButtons(Panel panel)
     {
         foreach (var child in panel.Children)
         {
             if (child.Visibility != Visibility.Visible) continue;
-            if (child is Button button) yield return button;
+            if (child is ButtonBase button) yield return button;
             if (child is Panel nested)
                 foreach (var item in TranscriptButtons(nested)) yield return item;
         }

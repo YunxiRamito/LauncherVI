@@ -13,19 +13,20 @@ namespace LauncherVI;
 /// 场景层折叠起来（从合成树里摘出去），恢复时再放回来。
 /// </para>
 /// <para>
-/// 只在最小化时停，切到后台/失焦不停 —— 那样画面会在用户点别处时莫名其妙冻住。
+/// 只在最小化或主动收进托盘时停，切到后台/失焦不停。
 /// 音频是独立的 MediaPlayer，不受这里影响：最小化时只剩音乐在放。
 /// </para>
 /// <para>
 /// 折叠/恢复不能只看 VisibilityChanged 的 Visible：那个值说的是「窗口此刻是不是可见」，
 /// 里面混着不止「最小化」一种情况（窗口还没真正显示出来、正在隐藏时它也会报 false）。
 /// 一报 false 就折叠，WebView2 立刻掉出合成树、Chromium 停掉 rAF，JS 侧任何兜底都没机会跑，
-/// 表现就是画面静止。所以判定以 OverlappedPresenter 的状态为准：只有真的最小化才挂起。
+/// 表现就是画面静止。所以只认主动收进托盘的标记和窗口最小化状态。
 /// </para>
 /// </summary>
 public sealed partial class MainWindow
 {
     private bool _renderSuspendWired;
+    private bool _hiddenInTray;
     private bool _themeSurfaceSuspended;
 
     /// <summary>装好最小化暂停/恢复的钩子；重复调用无副作用。</summary>
@@ -66,8 +67,7 @@ public sealed partial class MainWindow
     /// <para>
     /// Visible=false 不等于最小化：窗口还没显示出来、正在隐藏的时候它也会报 false，
     /// 而那些时候折叠场景层等于把渲染器关在盒子外面（折叠的元素不进合成树，rAF 直接停）。
-    /// 用 Presenter.State == Minimized 当唯一判据，这类「假隐藏」就不再折叠任何东西；
-    /// 事件到达时 Presenter 状态可能还没翻到 Minimized，所以延后一拍再确认。
+    /// 收进托盘由命令显式标记，其余情况看窗口最小化状态。
     /// 恢复方向（窗口回来了）立刻生效，不延后。
     /// </para>
     /// </summary>
@@ -89,6 +89,8 @@ public sealed partial class MainWindow
     {
         if (_closed)
             return null;
+        if (_hiddenInTray)
+            return true;
         try
         {
             var window = AppWindow;
@@ -145,9 +147,9 @@ public sealed partial class MainWindow
         if (_themeSurfaceSuspended)
         {
             Engine.LauncherLog.Write("theme", $"挂起标记已过期（窗口确实可见），撤销：{reason}");
-            _themeSurfaceSuspended = false;
-            ThemePlayback.SetWindowMinimized(false);
-            ThemePlayback.SetSurfaceSuspended(false);
+            // 画布自愈早于窗口事件时，壁纸和插件也要随主题一起恢复。
+            SetThemeSurfaceSuspended(false, reason);
+            return;
         }
         ThemePlayback.EnsureSurfaceVisible(reason);
     }
