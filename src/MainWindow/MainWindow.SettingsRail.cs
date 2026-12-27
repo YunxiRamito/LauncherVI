@@ -145,6 +145,9 @@ public sealed partial class MainWindow
         // PreferencesPane.Resources, which defers palette updates while the settings pane is closed.
         var lineBrush = (Brush)Root.Resources["LineBrush"];
         var railForeground = (Brush)(_highContrast ? Root.Resources["TextBrush"] : Root.Resources["MutedBrush"]);
+        // The 10 DIP shortcuts sit directly on the darker parts of the morning skyline.
+        if (_horizonEnabled && !_highContrast && _sunsetTheme?.RailInk is { } ink)
+            railForeground = ink;
         var focusPrimary = (Brush)Root.Resources["FocusBrush"];
         var focusSecondary = (Brush)(_highContrast ? Root.Resources["FocusHaloBrush"] : Root.Resources["BadgeBrush"]);
 

@@ -16,12 +16,25 @@ public sealed partial class MainWindow
     private RepositoryHorizon? _spareHorizon;
     private LauncherPalette _paintedPalette;
     private bool _paintedLightCity;
+    private SunsetTheme? _sunsetTheme;
     private Storyboard? _horizonMotion;
     private double _homeMenuWidth;
     private double _compactMenuWidth;
     private readonly List<FontIcon> _homeMenuSymbols = [];
     private readonly List<TextBlock> _homeMenuLabels = [];
     private LinearGradientBrush? _readingSurface;
+
+    private void DatabaseArtwork_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        // Keep the rose circular. Reserve the tab stack and the update action
+        // first. The engraving is hidden in compact navigation.
+        double size = Math.Min(166, Math.Floor(args.NewSize.Height - 423));
+        bool fits = args.NewSize.Width >= 695 && size >= 82;
+        SurveyRose.Visibility = fits ? Visibility.Visible : Visibility.Collapsed;
+        if (!fits) return;
+        SurveyRose.Width = SurveyRose.Height = size;
+        SurveyRose.Margin = new Thickness((226 - size) / 2, 0, 0, 62);
+    }
 
     private void SyncTitleBarScrimVisibility() =>
         TitleBarScrim.Visibility = !_highContrast && _visiblePage == ShellPage.Home
@@ -58,9 +71,21 @@ public sealed partial class MainWindow
     private void SyncArtworkBackground(bool homePanel)
     {
         bool reading = _visiblePage is ShellPage.Launch or ShellPage.Workshop;
-        bool showArtwork = !_highContrast && (reading || homePanel) &&
+        // The default bay has its own quiet surfaces. User wallpapers keep
+        // the shell's existing full-window blur or WebView frost.
+        var theme = _horizonEnabled && !_highContrast ? _sunsetTheme : null;
+        var chart = _visiblePage == ShellPage.Launch && !PreferencesPane.IsOpen ? theme?.Chart : null;
+        if (DatabaseArtwork.Background != chart)
+        {
+            DatabaseArtwork.Background = chart;
+            ChartQuietZone.Background = chart is null ? null : theme?.ChartShade;
+            if (theme is not null) SurveyRose.Foreground = theme.CompassInk;
+            DatabaseArtwork.Visibility = chart is null ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (theme is not null)
+            SectionBackground.Background = _visiblePage == ShellPage.Workshop ? theme.DockWash : _readingSurface;
+        bool showArtwork = !_highContrast && ((reading && theme is null) || homePanel) &&
             (WallpaperLayer.HasActiveWallpaper || BackdropLayer.Visibility == Visibility.Visible || _horizonEnabled);
-        // The Settings page always owns an opaque surface, including the title row.
         SectionBackground.Visibility = _visiblePage == ShellPage.Settings || (reading && !showArtwork)
             ? Visibility.Visible : Visibility.Collapsed;
         ArtworkTint.Visibility = showArtwork ? Visibility.Visible : Visibility.Collapsed;
@@ -81,23 +106,20 @@ public sealed partial class MainWindow
 
     private void SyncReadingSurface()
     {
-        // The opaque reading surface is reserved for Settings and the no-artwork fallback.
+        // A single opaque surface also covers the title row while images decode.
         if (_horizonEnabled)
         {
             bool initial = _readingSurface is null;
             _readingSurface ??= new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
             if (initial)
             {
-                _readingSurface.GradientStops.Add(new GradientStop { Offset = 0 });
+                _readingSurface.GradientStops.Add(new GradientStop { Offset = .12 });
                 _readingSurface.GradientStops.Add(new GradientStop { Offset = .56 });
                 _readingSurface.GradientStops.Add(new GradientStop { Offset = 1 });
             }
-            var (sky, light, _) = RepositoryColors.For(string.Empty);
-            Windows.UI.Color Shade(uint rgb, double amount) =>
-                LauncherPalette.Mix(_shellPalette.Background, RepositoryColors.Rgb(rgb), amount);
-            _readingSurface.GradientStops[0].Color = Shade(sky, _palette.IsDark ? .26 : .12);
+            _readingSurface.GradientStops[0].Color = SunsetTheme.Upper(_palette.IsDark);
             _readingSurface.GradientStops[1].Color = _shellPalette.Background;
-            _readingSurface.GradientStops[2].Color = Shade(light, _palette.IsDark ? .08 : .10);
+            _readingSurface.GradientStops[2].Color = SunsetTheme.Lower(_palette.IsDark);
             if (!initial) return;
             SectionBackground.Background = _readingSurface;
         }
@@ -155,8 +177,8 @@ public sealed partial class MainWindow
         _identitySpace = room;
         _identityHeight = headroom;
         FitRepositoryName();
-        _activeHorizon?.SetCompact(compact, OnLaunchPage);
-        _spareHorizon?.SetCompact(compact, OnLaunchPage);
+        _activeHorizon?.SetShadeLayout(compact, OnLaunchPage, _appearance.EnableSettingsRail);
+        _spareHorizon?.SetShadeLayout(compact, OnLaunchPage, _appearance.EnableSettingsRail);
     }
 
     private void FitRepositoryName()
@@ -170,6 +192,19 @@ public sealed partial class MainWindow
         if (_wordmarkEm > 0) size = Math.Min(size, max / _wordmarkEm);
         RepositoryHeadline.FontSize = Math.Max(22, size);
         RepositoryHeadline.MaxWidth = max;
+        FitWordmarkShade();
+    }
+
+    private void FitWordmarkShade()
+    {
+        if (_activeHorizon is null || !(ScaledContent.Width > 0 && ScaledContent.Height > 0)) return;
+        double title = RepositoryHeadline.FontSize;
+        double right = BottomDock.Margin.Left + Math.Min(RepositoryHeadline.MaxWidth, _wordmarkEm * title);
+        double bottom = BottomDock.Margin.Bottom + ContinueSaveHeight + RepositoryRow.Height.Value
+            + ActionsRow.Height.Value + BottomDock.RowSpacing + title * .64;
+        double fraction = ContentViewport.ActualHeight / Math.Max(Root.ActualHeight, 1);
+        _activeHorizon.SetWordmark(right / ScaledContent.Width,
+            1 - bottom / ScaledContent.Height * fraction, title * fraction / ScaledContent.Height);
     }
 
     private string _measuredLabel = string.Empty;
@@ -189,17 +224,13 @@ public sealed partial class MainWindow
     {
         if (!_horizonEnabled || HasChosenAccent) return _palette;
         bool dark = _palette.IsDark;
-        var key = RepositoryColors.Highlight(string.Empty, dark);
-        var tint = RepositoryColors.Rgb(RepositoryColors.For(string.Empty).Sky);
-        // Remove the old violet on the workshop cards and dividers. Keep the
-        // light and dark reading surfaces in a narrow luminance range.
-        var ground = LauncherPalette.Mix(dark ? RepositoryColors.Rgb(0x111317) : RepositoryColors.Rgb(0xFAFAFC),
-            tint, dark ? .12 : .044);
-        var surface = LauncherPalette.Mix(dark ? RepositoryColors.Rgb(0x191B20) : Colors.White, key, dark ? .052 : .016);
+        var key = SunsetTheme.Key(dark);
+        var ground = SunsetTheme.Ground(dark);
+        var surface = SunsetTheme.Surface(dark);
         var line = LauncherPalette.Mix(surface, key, dark ? .18 : .15);
         var tone = LauncherPalette.ReadableAccent(key, surface, _palette.Text);
-        var label = LauncherPalette.Mix(dark ? Colors.White : RepositoryColors.Rgb(0x17171C), tone, .19);
-        var muted = LauncherPalette.Mix(label, surface, dark ? .26 : .24);
+        var label = LauncherPalette.Mix(dark ? Colors.White : RepositoryColors.Rgb(0x0C1F37), tone, .19);
+        var muted = LauncherPalette.Mix(label, surface, dark ? .22 : .12);
         var themed = _palette with
         {
             Background = ground, Surface = surface, Line = line,
@@ -208,7 +239,7 @@ public sealed partial class MainWindow
         var soft = LauncherPalette.Mix(surface, tone, .16);
         return themed with
         {
-            Accent = tone, AccentStrong = LauncherPalette.Mix(label, tone, .79),
+            Accent = tone, AccentStrong = LauncherPalette.Mix(label, tone, dark ? .79 : .22),
             AccentSoft = soft, AccentText = dark ? Colors.Black : Colors.White,
             OnAccentSoft = LauncherPalette.ReadableAccent(tone, soft, label)
         };
@@ -238,15 +269,29 @@ public sealed partial class MainWindow
         SetBrush(Root.Resources, "BadgeBrush", colors.AccentSoft);
         SetBrush(Root.Resources, "BadgeLabelBrush", colors.OnAccentSoft);
         SetBrush(Root.Resources, "RailButtonHoverBrush", colors.AccentSoft);
-        SetBrush(Root.Resources, "RailButtonPressedBrush", _highContrast ? colors.AccentSoft :
-            LauncherPalette.Mix(colors.AccentSoft, colors.Accent, colors.IsDark ? .22 : .16));
-        SetBrush(Root.Resources, "RailButtonHoverForegroundBrush", colors.OnAccentSoft);
+        var railPressed = _highContrast ? colors.AccentSoft :
+            LauncherPalette.Mix(colors.AccentSoft, colors.Accent, colors.IsDark ? .22 : .16);
+        SetBrush(Root.Resources, "RailButtonPressedBrush", railPressed);
+        SetBrush(Root.Resources, "RailButtonHoverForegroundBrush", _horizonEnabled && !_highContrast
+            ? LauncherPalette.ReadableAccent(colors.OnAccentSoft, railPressed, colors.Text) : colors.OnAccentSoft);
         SetBrush(Root.Resources, "FocusBrush", colors.AccentStrong);
         var edge = colors.AccentText.R > 128 ? Colors.Black : Colors.White;
         SetBrush(Root.Resources, "LaunchHoverBrush", _highContrast ? colors.Accent : LauncherPalette.Mix(colors.Accent, edge, .18));
         SetBrush(Root.Resources, "LaunchPressedBrush", _highContrast ? colors.Accent : LauncherPalette.Mix(colors.Accent, edge, .32));
         SetBrush(Root.Resources, "LaunchBorderBrush", _highContrast ? colors.AccentText : LauncherPalette.Mix(colors.Accent, edge, .28));
-        LaunchButton.Background = _highContrast ? new SolidColorBrush(colors.Accent)
+        // The home action alone has a gold finish. Other primary buttons
+        // retain the shell's accessible accent and their existing template.
+        bool gold = _horizonEnabled && !HasChosenAccent;
+        var finish = LaunchButton.Resources;
+        var template = (ControlTemplate)(gold ? finish["GoldLaunchButtonTemplate"] : Root.Resources["LaunchButtonTemplate"]);
+        if (LaunchButton.Template != template) LaunchButton.Template = template;
+        LaunchButton.Foreground = LaunchGlyph.Foreground = LaunchProgressBar.Foreground =
+            gold ? (Brush)finish["LaunchGoldInk"] : (Brush)Root.Resources["AccentLabelBrush"];
+        LaunchButton.BorderBrush = gold ? (Brush)finish["LaunchGoldEdge"] : (Brush)Root.Resources["CommandEdgeBrush"];
+        var fillBrush = gold ? (Brush)finish["LaunchGoldBrush"] : (Brush)Root.Resources["AccentBrush"];
+        LaunchTint.Background = fillBrush;
+        LaunchButton.Background = gold ? fillBrush :
+            _highContrast ? new SolidColorBrush(colors.Accent)
             : LaunchGradient(LauncherPalette.Mix(colors.Accent, edge, .15), colors.Accent);
         if (_horizonEnabled)
         {
@@ -274,7 +319,11 @@ public sealed partial class MainWindow
         ShelfTitle.CharacterSpacing = artistic ? tracking : 0;
         ShelfTitle.FontWeight = !artistic || bold ?
             Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal;
-        PreferencesPane.SetProjectHeadings(display, ShelfTitle.CharacterSpacing, ShelfTitle.FontWeight);
+        if (_horizonEnabled && _sunsetTheme?.IsDark != _palette.IsDark)
+            _sunsetTheme = new SunsetTheme(_palette.IsDark);
+        var heading = _horizonEnabled && !HasChosenAccent ? _sunsetTheme?.Heading : null;
+        PreferencesPane.SetProjectHeadings(display, ShelfTitle.CharacterSpacing, ShelfTitle.FontWeight, heading);
+        DatabaseTitle.Foreground = DatabaseHeading.Foreground = heading ?? (Brush)Root.Resources["TextBrush"];
         DatabaseTitle.FontFamily = DatabaseHeading.FontFamily = display;
         DatabaseTitle.CharacterSpacing = DatabaseHeading.CharacterSpacing = ShelfTitle.CharacterSpacing;
         DatabaseTitle.FontWeight = DatabaseHeading.FontWeight = ShelfTitle.FontWeight;
@@ -293,9 +342,8 @@ public sealed partial class MainWindow
         ThemePlayback.SetPalette(_shellPalette, _highContrast);
         SetShellBrushes();
         ApplyTitleUpdatesAppearance();
-        RepositoryHeadline.Foreground = _horizonEnabled && !HasChosenAccent
-            ? new SolidColorBrush(LauncherPalette.Mix(_shellPalette.Text, RepositoryColors.Highlight(string.Empty, _palette.IsDark), .55))
-            : (Brush)Root.Resources["TextBrush"];
+        RepositoryHeadline.Foreground = _horizonEnabled && !HasChosenAccent && _sunsetTheme is not null
+            ? _sunsetTheme.Wordmark : (Brush)Root.Resources["TextBrush"];
         FitRepositoryName();
     }
 
@@ -337,6 +385,8 @@ public sealed partial class MainWindow
             PreferencesPane.QueueProjectPalette(_shellPalette);
             ApplyRepositoryPickerPalette(_shellPalette, _highContrast);
         }
+        SyncReadingSurface();
+        PreferencesPane.SetPageArtwork(enabled ? _sunsetTheme : null);
         PreferencesPane.SetShellBackgroundEnabled(!_highContrast);
         ApplyTitleBarGradient();
         SyncShellTitleSurface();
@@ -350,7 +400,6 @@ public sealed partial class MainWindow
         if (!enabled)
         {
             FinishHorizonTransition();
-            SyncReadingSurface();
             HorizonHost.Visibility = Visibility.Collapsed;
             HorizonHost.Children.Clear();
             _activeHorizon = _spareHorizon = null;
@@ -418,12 +467,12 @@ public sealed partial class MainWindow
         else FinishHorizonTransition(commit: false);
         _paintedPalette = _palette;
         _paintedLightCity = _appearance.Theme == AppearanceTheme.Light;
-        SyncReadingSurface();
         if (!animate || _activeHorizon is null)
         {
             _activeHorizon ??= new RepositoryHorizon();
-            _activeHorizon.SetCompact(_compactLayout, OnLaunchPage);
-            _activeHorizon.PaintCity(_appearance.Theme);
+            _activeHorizon.SetShadeLayout(_compactLayout, OnLaunchPage, _appearance.EnableSettingsRail);
+            _activeHorizon.PaintCity(_appearance.Theme, _palette.IsDark);
+            FitWordmarkShade();
             if (HorizonHost.Children.Count == 0) HorizonHost.Children.Add(_activeHorizon);
             CommitNativePalette();
             return;
@@ -432,14 +481,15 @@ public sealed partial class MainWindow
         // Reuse two visual trees even during rapid keyboard navigation. The old one
         // stays opaque underneath until the new one covers it, avoiding a flash.
         var next = replace ? _activeHorizon : _spareHorizon ?? new RepositoryHorizon();
-        next.SetCompact(_compactLayout, OnLaunchPage);
-        next.PaintCity(_appearance.Theme);
+        next.SetShadeLayout(_compactLayout, OnLaunchPage, _appearance.EnableSettingsRail);
+        next.PaintCity(_appearance.Theme, _palette.IsDark);
         if (!replace)
         {
             _spareHorizon = _activeHorizon;
             _activeHorizon = next;
             HorizonHost.Children.Add(next);
         }
+        FitWordmarkShade();
         var transition = new Storyboard { FillBehavior = FillBehavior.Stop };
         void Change(DependencyObject target, string property, double from, double to, int ms) =>
             ShellTween(transition, target, property, from, to, ms);

@@ -128,6 +128,9 @@ public sealed partial class MainWindow
         if (_scoutTabs.Count == 0) return;
         bool search = _scoutRepo is null && _scoutSection is ScoutSection.Repos or ScoutSection.Gpu;
         double width = DatabaseHost.ActualWidth;
+        // Keep the route clear of localized headings, search and inline notes.
+        ChartQuietZone.Visibility = _scoutSection == ScoutSection.Overview && (width < 695 || width >= 920)
+            ? Visibility.Collapsed : Visibility.Visible;
         bool compact = width < 695;
         double nav = compact ? 68 : 226;
         double detail = Math.Max(0, width - nav);

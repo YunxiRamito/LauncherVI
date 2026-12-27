@@ -476,7 +476,86 @@ public sealed partial class SettingsPane : UserControl
     {
         if (_usesShellBackground == enabled) return;
         _usesShellBackground = enabled;
+        SyncDrawerArtwork();
         ApplyMotionEffects(_appearance.MotionEffects, _highContrast);
+    }
+
+    private SunsetTheme? _pageTheme;
+    internal void SetPageArtwork(SunsetTheme? theme)
+    {
+        if (_pageTheme == theme) return;
+        _pageTheme = theme;
+        SyncDrawerArtwork();
+    }
+
+    private void SyncDrawerArtwork()
+    {
+        // Deep links and the main tabs enter the same drawer. Use the actual
+        // section, including Workshop's Mod and Plugin detail views.
+        var theme = _isOpen && _usesShellBackground ? _pageTheme : null;
+        var section = SectionOf(_selectedIndex);
+        HeadlandLight.Background = section == ShellPage.Settings ? theme?.Lantern : null;
+        DrawerArtwork.Background = theme is null ? null : section switch
+        {
+            ShellPage.Workshop => theme.Shipyard,
+            ShellPage.Launch => theme.Chart,
+            _ => theme.Beacon
+        };
+        FitDrawerArtwork();
+    }
+
+    private const double CompactNavigationWidth = 695;
+
+    private void WorkshopTabs_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (_isOpen && InWorkshop) FitDrawerArtwork();
+    }
+
+    private void FitDrawerArtwork()
+    {
+        if (DrawerArtwork.Background is null) return;
+        if (InWorkshop)
+        {
+            // The lit quay occupies the centre-right part of the plate.
+            // Keep its left edge beyond the tabs. Mod and Plugin controls
+            // span the next row, so the picture must end above that row.
+            bool discover = _categories[_selectedIndex] == WorkshopButton;
+            if (ActualWidth >= CompactNavigationWidth)
+            {
+                // Reserve the measured end of the last localized tab, plus
+                // breathing room. The ship starts halfway across the plate.
+                double clear = 556;
+                if (LauncherGroup.Orientation == Orientation.Horizontal && PluginsButton.IsLoaded)
+                {
+                    double end = PluginsButton.TransformToVisual(PaneChrome)
+                        .TransformPoint(new Windows.Foundation.Point(PluginsButton.ActualWidth, 0)).X;
+                    clear = Math.Max(clear, end + 20);
+                }
+                if (ActualWidth - clear >= 114)
+                {
+                    double inset = Math.Max(0, 2 * clear - ActualWidth);
+                    double top = Math.Max(0, 24 - (ActualWidth - inset) * .05);
+                    DrawerArtwork.Margin = new Thickness(inset, top, 0, 0);
+                    DrawerArtwork.MaxWidth = discover ? 1152 : 728;
+                    DrawerArtwork.Opacity = 1;
+                    return;
+                }
+            }
+
+            // When the tabs fill the row, fit the harbour in the space between
+            // the count and Select All. Compact navigation has no top row.
+            double width = Math.Clamp(ActualWidth - 210, 0, 380);
+            double offset = ActualWidth >= CompactNavigationWidth ? 64 : 0;
+            DrawerArtwork.Margin = new Thickness(0, offset + 5, width * .24, 0);
+            DrawerArtwork.MaxWidth = width;
+            DrawerArtwork.Opacity = discover ? .76 : 0;
+            return;
+        }
+        DrawerArtwork.Margin = default;
+        DrawerArtwork.MaxWidth = double.PositiveInfinity;
+        DrawerArtwork.Opacity = _selectedIndex < 0
+            ? Math.Clamp(Math.Min(ActualWidth / 1080, ActualHeight / 608), .40, 1)
+            : .35;
     }
 
     private void ApplyMotionEffects(AppearanceMotionEffects effects, bool highContrast)
@@ -1312,8 +1391,9 @@ public sealed partial class SettingsPane : UserControl
 
     // A switch on the launcher updates the open controls immediately. Keep only
     // the final palette for the next visit to the workshop or settings.
-    internal void SetProjectHeadings(FontFamily family, int spacing, Windows.UI.Text.FontWeight weight)
+    internal void SetProjectHeadings(FontFamily family, int spacing, Windows.UI.Text.FontWeight weight, Brush? foreground)
     {
+        PaneHeading.Foreground = CategoryHeading.Foreground = foreground ?? (Brush)Resources["TitleBrush"];
         PaneHeading.FontFamily = CategoryHeading.FontFamily = family;
         PaneHeading.CharacterSpacing = CategoryHeading.CharacterSpacing = spacing;
         PaneHeading.FontWeight = CategoryHeading.FontWeight = weight;
@@ -1636,6 +1716,7 @@ public sealed partial class SettingsPane : UserControl
     private void SyncNavigationSection()
     {
         var section = SectionOf(_selectedIndex);
+        SyncDrawerArtwork();
         if (_navigationSection != section)
         {
             _navigationSection = section;
@@ -1742,7 +1823,8 @@ public sealed partial class SettingsPane : UserControl
             _lastResponsiveLayout = (ActualWidth, ActualHeight, navigationOnly);
             double availableWidth = Math.Max(0, ActualWidth);
             bool overview = navigationOnly;
-            bool compactNavigation = !navigationOnly && availableWidth < 695;
+            bool compactNavigation = !navigationOnly && availableWidth < CompactNavigationWidth;
+            FitDrawerArtwork();
             LayoutNavigation(overview, compactNavigation);
             bool horizontal = InWorkshop && !compactNavigation;
             double navigationWidth = IsSettingsDetail ? 0 : navigationOnly || horizontal ? availableWidth : compactNavigation ? 68 :

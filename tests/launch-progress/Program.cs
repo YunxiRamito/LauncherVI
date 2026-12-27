@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using LauncherVI.Shared;
 
 static void Assert(bool condition, string message)
@@ -95,6 +96,19 @@ Assert(xaml.Contains("x:Name=\"LaunchProgressCard\""), "LaunchProgressCard missi
 Assert(xaml.Contains("x:Name=\"LaunchProgressDetailText\"") && xaml.Contains("TextWrapping=\"Wrap\""), "wrappable detail text missing");
 Assert(xaml.Contains("x:Name=\"LaunchCardProgressBar\""), "LaunchCardProgressBar missing");
 Assert(Regex.IsMatch(xaml, @"x:Name=""Disabled""[\s\S]{0,200}To=""0\.82"""), "LaunchButton Disabled opacity should be >= 0.82");
+// Check that the gold presenter preserves the button's shape, content and progress feedback.
+var gold = XDocument.Load(Path.Combine(repoRoot, "src", "MainWindow", "GoldLaunch.xaml"));
+XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+var presenter = gold.Descendants(ui + "ContentPresenter").Single();
+Assert((string?)presenter.Attribute("CornerRadius") == "{TemplateBinding CornerRadius}" &&
+    (string?)presenter.Attribute("Content") == "{TemplateBinding Content}",
+    "the gold presenter must preserve the shell's corner radius and launch content");
+var states = presenter.Descendants(ui + "VisualState").ToDictionary(s => (string)s.Attribute(x + "Name")!);
+Assert(new[] { "Normal", "PointerOver", "Pressed", "Disabled" }.All(states.ContainsKey) &&
+    states["Disabled"].Descendants(ui + "Setter").Any(s =>
+        (string?)s.Attribute("Target") == "ContentPresenter.Opacity" && (string?)s.Attribute("Value") == ".82"),
+    "the gold action must retain input feedback and legible disabled progress");
 Assert(progressCs.Contains("preservePercentWhenNull") && progressCs.Contains("_reduceMotion"), "LaunchProgress.cs must preserve percent and respect _reduceMotion");
 Assert(progressCs.Contains("CompositionTarget.Rendering += RenderLaunchProgress") &&
     progressCs.Contains("CompositionTarget.Rendering -= RenderLaunchProgress") &&
