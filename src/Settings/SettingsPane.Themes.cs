@@ -352,7 +352,7 @@ public sealed partial class SettingsPane
 
     private void RequestThemeRemoval(string id)
     {
-        if (_themePacks.Any(pack => pack.Id == id))
+        if (_themePacks.Any(pack => pack.Id == id) || _incompatibleThemes.Any(pack => pack.Id == id))
             ThemePackUninstallRequested?.Invoke(id);
     }
 

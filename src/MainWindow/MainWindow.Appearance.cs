@@ -725,7 +725,8 @@ public sealed partial class MainWindow
             return;
         bool minimized = _themeSurfaceSuspended || _hiddenInTray;
         bool paused = minimized || _themePlaybackHidesCaption || GameSettingsSession.IsRunning;
-        WallpaperLayer.SetPaused(paused, collapseSurface: minimized);
+        // Pause playback but keep the live frame attached across taskbar restores.
+        WallpaperLayer.SetPaused(paused, collapseSurface: _hiddenInTray);
         UpdateSkinPlaybackState();
     }
 

@@ -423,7 +423,7 @@ public sealed partial class WorkshopPane : UserControl
     {
         StopSearchDelay();
         if (_themeManagement) return;
-        NoMatches.Visibility = Visibility.Collapsed;
+        if (!_cardsComplete) NoMatches.Visibility = Visibility.Collapsed;
         if (_kindFilter == "preset") { _ = LoadPresetsAsync(); return; }
         if (_kindFilter == "save") { _ = LoadSavesAsync(); return; }
         // Opening the settings rail and selecting the category can run in the
@@ -444,12 +444,15 @@ public sealed partial class WorkshopPane : UserControl
         try
         {
             // A second instance may have cleared history or changed favorites while we were away.
+            bool dirty = _inventoryDirty;
             var inventory = ReloadInventoryAsync();
             int generation = _inventoryGeneration;
             await ReloadWorkshopLibraryAsync();
             if (!await inventory || generation != _inventoryGeneration || _lifetime.IsCancellationRequested ||
                 !IsWorkshopPageActive || _kindFilter is "preset" or "save") return;
-            RenderList();
+            if (dirty || !_cardsComplete || _renderedInventory != _inventoryKey ||
+                !_renderedLibrary.Favorites.SetEquals(_library.Favorites) || !_renderedLibrary.Recent.SequenceEqual(_library.Recent))
+                RenderList();
             ShowPendingResult();
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
@@ -622,8 +625,13 @@ public sealed partial class WorkshopPane : UserControl
         return new(records, versions);
     }
 
+    private string? _inventoryKey, _renderedInventory;
+    private WorkshopLibrary _renderedLibrary = WorkshopLibrary.Empty;
+    private bool _cardsComplete;
+
     private void ApplyInventory(Inventory state)
     {
+        _inventoryKey = null;
         _inventoryDirty = false;
         _installedRecords = state.Records;
         _themeRecordMap = state.Themes;
@@ -639,9 +647,16 @@ public sealed partial class WorkshopPane : UserControl
     {
         int generation = ++_inventoryGeneration;
         var themes = _themeRecords;
-        var snapshot = await Task.Run(() => ReadInventory(themes), _lifetime);
+        var (snapshot, key) = await Task.Run(() =>
+        {
+            var inventory = ReadInventory(themes);
+            // Registry entries can outlive files removed outside the launcher.
+            var present = inventory.Records.Select(LauncherWorkshopStore.IsRecordPresentOnDisk).ToArray();
+            return (inventory, System.Text.Json.JsonSerializer.Serialize(new { inventory, present }));
+        }, _lifetime);
         if (_lifetime.IsCancellationRequested || generation != _inventoryGeneration) return false;
         ApplyInventory(snapshot);
+        _inventoryKey = key;
         return true;
     }
 
@@ -1058,6 +1073,7 @@ public sealed partial class WorkshopPane : UserControl
         _presetLikeButtons.Clear();
         _picks.Clear();
         BatchHost.Child = null;
+        _cardsComplete = false;
         ItemsHost.Children.Clear();
         foreach (var row in _states.Values)
             row.ProgressBar = null;
@@ -1067,6 +1083,7 @@ public sealed partial class WorkshopPane : UserControl
     {
         StopSearchDelay();
         int generation = ++_cardGeneration;
+        _cardsComplete = false;
         if (_lifetime.IsCancellationRequested || !IsWorkshopPageActive) return;
         ClearRenderedItems();
 
@@ -1171,6 +1188,8 @@ public sealed partial class WorkshopPane : UserControl
             return selection;
         }
 
+        var renderedInventory = _inventoryKey;
+        var renderedLibrary = _library;
         int index = 0;
         void AppendCards()
         {
@@ -1199,6 +1218,9 @@ public sealed partial class WorkshopPane : UserControl
                 DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, AppendCards);
                 return;
             }
+            _renderedInventory = renderedInventory;
+            _renderedLibrary = renderedLibrary;
+            _cardsComplete = true;
             // Publish select-all only after every matching row has joined this generation.
             if (!hasBatchableMods)
             {
@@ -1422,7 +1444,7 @@ public sealed partial class WorkshopPane : UserControl
         }
         if (item.Id == "community.vi-emotes") details.Add(T("modsOverlayTip", ""));
         if (item.Id == "community.leonidasub") details.Add(T("modsSubtitleTip", ""));
-        var preview = AttachPreview(root, layout, item);
+        var preview = AttachPreview(layout, item);
         details.Insert(0, string.Join(" · ", metaParts));
         if (desc.Length > 0) details.Insert(0, desc);
         details.Insert(0, title);

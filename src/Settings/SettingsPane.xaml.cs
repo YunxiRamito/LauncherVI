@@ -2052,9 +2052,9 @@ public sealed partial class SettingsPane : UserControl
         bool enteringWorkshop = UsesWorkshopControl(index) && previousIndex != index;
         // Let the frame presenting the active nav highlight and switched page commit first,
         // then run heavier page content refresh on the next dispatch tick.
-        // The workshop already queues its inventory load. Consume the requested filter
-        // before the protocol handler returns and a deep link selects an item.
-        if (switchingTab && !enteringWorkshop && !fromSearch)
+        // Workshop and Mods already queue inventory reads. Start those immediately
+        // so the tab transition and the data load overlap.
+        if (switchingTab && !InWorkshop && !fromSearch)
         {
             _pendingTabRefresh = () =>
             {
@@ -2086,6 +2086,8 @@ public sealed partial class SettingsPane : UserControl
             UpdateCategoryContent(suppressChildEntrance: suppressEntrance,
                 workshopKind: enteringWorkshop ? workshopKind ?? (restoreDiscovery ? null : "all") : null);
         }
+        if (switchingTab && InWorkshop && SectionOf(previousIndex) == ShellPage.Workshop)
+            AnimateWorkshopTab(previousIndex, index);
         if (focusDetail && FirstCategoryFocusStop(index) is { } first)
             FocusControl(first);
     }
@@ -2198,6 +2200,7 @@ public sealed partial class SettingsPane : UserControl
 
     private void CancelPageTransition()
     {
+        FinishWorkshopMotion();
         _pageTransitionGeneration++;
         FinishPageTransition();
     }
@@ -2650,6 +2653,59 @@ public sealed partial class SettingsPane : UserControl
                 (top < 0 ? top - 5 : bottom - CategoryScroll.ViewportHeight + 5)), null, true);
     }
 
+    private Storyboard? _workshopMotion;
+    private Border? _movingDestination;
+
+    private void FinishWorkshopMotion()
+    {
+        var motion = _workshopMotion;
+        _workshopMotion = null;
+        motion?.Stop();
+        if (_movingDestination is not { } destination) return;
+        destination.Opacity = 1;
+        _movingDestination = null;
+        MovingWorkshopMarker.Visibility = Visibility.Collapsed;
+    }
+
+    private void AnimateWorkshopTab(int previous, int index)
+    {
+        if (_reduceMotion || _highContrast || _appearance.MotionEffects == AppearanceMotionEffects.Speed ||
+            LauncherGroup.Parent is not Grid host || !LauncherGroup.IsLoaded) return;
+        var source = _libraryLinks.First(l => l.Button == _categories[previous]).Marker;
+        var target = _libraryLinks.First(l => l.Button == _categories[index]).Marker;
+        if (source.ActualWidth <= 0 || target.ActualWidth <= 0) return;
+        var from = source.TransformToVisual(host).TransformPoint(default);
+        var to = target.TransformToVisual(host).TransformPoint(default);
+        FrameworkElement page = _categories[index] == ModsButton ? ModsControl :
+            _categories[index] == PluginsButton ? PluginsControl : WorkshopControl;
+        var offset = new TranslateTransform();
+        page.RenderTransform = offset;
+        var story = _workshopMotion = new Storyboard { FillBehavior = FillBehavior.Stop };
+        _movingDestination = target;
+        target.Opacity = 0;
+        MovingWorkshopMarker.Visibility = Visibility.Visible;
+        WorkshopOffset.X = to.X;
+        WorkshopOffset.Y = to.Y;
+        Add(WorkshopOffset, "X", from.X, to.X, 210);
+        Add(WorkshopOffset, "Y", from.Y, to.Y, 210);
+        Add(offset, "X", Math.Sign(index - previous) * 26, 0, 230);
+        Add(page, "Opacity", .55, 1, 170);
+        story.Completed += (_, _) => { if (_workshopMotion == story) FinishWorkshopMotion(); };
+        story.Begin();
+
+        void Add(DependencyObject element, string property, double start, double end, int ms)
+        {
+            var animation = new DoubleAnimation
+            {
+                From = start, To = end, Duration = TimeSpan.FromMilliseconds(ms),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            Storyboard.SetTarget(animation, element);
+            Storyboard.SetTargetProperty(animation, property);
+            story.Children.Add(animation);
+        }
+    }
+
     private void UpdateSelectionVisuals()
     {
         if (InLibrary) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, RevealCategory);
@@ -2661,7 +2717,7 @@ public sealed partial class SettingsPane : UserControl
             var foreground = (Brush)Resources[selected ? "SelectedCategoryTextBrush" : "CategoryTextBrush"];
             link.Button.Foreground = link.Label.Foreground = foreground;
             link.Icon.Foreground = selected && !_highContrast ? (Brush)Resources["AccentStrongBrush"] : foreground;
-            link.Marker.Opacity = selected ? 1 : 0;
+            link.Marker.Opacity = selected && link.Marker != _movingDestination ? 1 : 0;
         }
     }
 

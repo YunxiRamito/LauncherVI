@@ -55,6 +55,9 @@ public sealed partial class WorkshopPane
         foreach (var pack in incompatible) _unsupportedThemes[pack.Id] = pack;
         _installedThemeIds.UnionWith(_installedThemes.Keys);
         _installedThemeIds.UnionWith(_unsupportedThemes.Keys);
+        // An imported pack need not have a workshop history record. Invalidate the
+        // card cache even when the other inventory files are byte-for-byte unchanged.
+        _cardsComplete = false;
         _inventoryDirty = true;
         if (_themeManagement) RenderInstalledThemes();
         else if (_loadedOnce && IsWorkshopPageActive && !_loading && _kindFilter is not ("preset" or "save"))

@@ -12,6 +12,20 @@ namespace LauncherVI;
 
 internal static class SkinMotionEffects
 {
+    internal static void FadeInArtwork(UIElement element)
+    {
+        var fade = new DoubleAnimation
+        {
+            From = 0, To = 1, Duration = new Duration(TimeSpan.FromMilliseconds(180)),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop
+        };
+        Storyboard.SetTarget(fade, element);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        var transition = new Storyboard();
+        transition.Children.Add(fade);
+        transition.Begin();
+    }
+
     internal static void Tween(Storyboard story, DependencyObject target, string property,
         double from, double to, int milliseconds, SkinMotionSpec spec)
     {

@@ -323,6 +323,8 @@
                 <Button x:Name="RepairMissing" Style="{StaticResource ModsSecondaryButtonStyle}" Click="RepairMissing_Click"
                         AutomationProperties.AutomationId="ModsRepairMissing" />
             </local:LauncherRankBadgeWrapPanel>
+            <ProgressBar x:Name="InventoryProgress" Height="3" Visibility="Collapsed"
+                         IsIndeterminate="True" IsHitTestVisible="False" />
             <StackPanel x:Name="WorkshopModsHost"
                         Spacing="4"
                         AutomationProperties.AutomationId="ModsWorkshopList" />

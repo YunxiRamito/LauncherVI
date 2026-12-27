@@ -531,12 +531,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             PaneSurface.Background = _readingSurface;
             return;
         }
-        if (useAcrylic)
-        {
-            if (!ReferenceEquals(PaneSurface.Background, PaneAcrylic))
-                PaneSurface.Background = PaneAcrylic;
-            return;
-        }
+        // A stable opaque backing avoids sampling the busy page under the drawer.
         _paneSpeedTint ??= new SolidColorBrush();
         _paneSpeedTint.Color = LauncherPalette.OpaqueSpeedTint(PaneAcrylic);
         if (!ReferenceEquals(PaneSurface.Background, _paneSpeedTint))
@@ -548,8 +543,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (_introSeen) return;
         if (_reduceMotion || _highContrast || IsBusy) return;
         _introSeen = true;
-        // Only the static backdrop travels with the drawer. At the initial button
-        // scale WinUI would otherwise rasterize both vector stars at a few pixels.
+        // Start the vector stars only after the drawer has reached its final position.
         IntroMask.Opacity = 1;
         IntroMask.Visibility = Visibility.Visible;
     }
@@ -620,7 +614,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         int gen = ++_animationGeneration;
         // Capture the presented pose before stopping, so rapid toggles can reverse in place.
         bool reversing = _activeStoryboard is not null;
-        double scale = PaneTransform.ScaleX, x = PaneTransform.TranslateX, y = PaneTransform.TranslateY;
+        double x = PaneTransform.TranslateX;
         double opacity = OverlayRoot.Opacity;
         _activeStoryboard?.Stop();
         _activeStoryboard = null;
@@ -630,25 +624,11 @@ public sealed partial class AiChatDrawerPane : UserControl
             return;
         }
 
-        // The caption lives outside ScaledViewport. Transform its actual centre into
-        // overlay DIPs only after the newly visible panel has completed layout.
-        UpdateLayout();
-        double width = PaneSurface.ActualWidth, height = PaneSurface.ActualHeight;
-        var margin = PaneSurface.Margin;
-        double cx = OverlayRoot.ActualWidth - margin.Right - width / 2;
-        double cy = margin.Top + height / 2;
-        var origin = new Windows.Foundation.Point(cx, margin.Top);
-        if (_returnFocus is { IsLoaded: true, Visibility: Visibility.Visible, ActualWidth: > 0 } entry
-            && entry != this && entry.XamlRoot == XamlRoot)
-        {
-            origin = entry.TransformToVisual(OverlayRoot).TransformPoint(
-                new Windows.Foundation.Point(entry.ActualWidth / 2, entry.ActualHeight / 2));
-        }
-        double dx = origin.X - cx, dy = origin.Y - cy;
-        double small = Math.Clamp(32 / Math.Max(1, Math.Max(width, height)), .035, .12);
-        if (!reversing && show) (scale, x, y, opacity) = (small, dx, dy, 0);
+        // Keep text at native scale for the entire transition.
+        const double offset = 28;
+        if (!reversing && show) (x, opacity) = (offset, 1);
         var sb = new Storyboard();
-        int duration = show ? 320 : 230;
+        int duration = show ? 210 : 155;
         void Tween(DependencyObject target, string property, double start, double end, int ms)
         {
             var animation = new DoubleAnimationUsingKeyFrames();
@@ -666,11 +646,9 @@ public sealed partial class AiChatDrawerPane : UserControl
             Storyboard.SetTargetProperty(animation, property);
             sb.Children.Add(animation);
         }
-        Tween(PaneTransform, "ScaleX", scale, show ? 1 : small, duration);
-        Tween(PaneTransform, "ScaleY", scale, show ? 1 : small, duration);
-        Tween(PaneTransform, "TranslateX", x, show ? 0 : dx, duration);
-        Tween(PaneTransform, "TranslateY", y, show ? 0 : dy, duration);
-        Tween(OverlayRoot, "Opacity", opacity, show ? 1 : 0, show ? 175 : duration);
+        Tween(PaneTransform, "TranslateX", x, show ? 0 : offset, duration);
+        if (!show || opacity < 1) Tween(OverlayRoot, "Opacity", opacity, show ? 1 : 0, duration);
+        else OverlayRoot.Opacity = 1;
         sb.Completed += (_, _) => FinishDrawerAnimation(show, gen);
         _activeStoryboard = sb;
         sb.Begin();

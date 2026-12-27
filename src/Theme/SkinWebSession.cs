@@ -129,7 +129,7 @@ internal sealed class SkinWebSession : IDisposable
     {
         if (_disposed || _view is null) return;
         _view.Opacity = 1;
-        if (animate) SkinBackgroundLayer.Appear(_view);
+        if (animate) SkinMotionEffects.FadeInArtwork(_view);
     }
 
     internal void UpdateContext(string page, bool dark)

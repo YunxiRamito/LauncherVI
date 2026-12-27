@@ -111,7 +111,7 @@ public sealed partial class SettingsPane
                 var image = await capture(preview.Pack);
                 if (image is null || request != _artworkRequest || !BackgroundDialogOpen) return;
                 PreviewArtwork.Source = image;
-                if (!_reduceMotion && !_highContrast) SkinBackgroundLayer.Appear(PreviewArtwork);
+                if (!_reduceMotion && !_highContrast) SkinMotionEffects.FadeInArtwork(PreviewArtwork);
             }
             catch (Exception) { /* The native color and control sample is always available. */ }
         }

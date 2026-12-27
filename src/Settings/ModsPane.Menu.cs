@@ -36,8 +36,6 @@ public sealed partial class ModsPane
         ModMenu? menu, out Button update, out Button more)
     {
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, HorizontalAlignment = HorizontalAlignment.Right };
-        if (ModMotionEnabled)
-            actions.ChildrenTransitions = new TransitionCollection { new AddDeleteThemeTransition(), new RepositionThemeTransition() };
         const double height = 32;
         double width = _language switch { "en" => 84, "ja" => 70, _ => 56 };
         Button RowButton(string label, string id, bool accent = false)

@@ -3,7 +3,6 @@ using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
 
@@ -137,7 +136,7 @@ internal sealed class SkinBackgroundLayer : IDisposable
             bool first = _image.Source is null && _outgoing is null && _pausedFrame.Source is null;
             SetImage(bitmap, path);
             if (!_needsBrowser) FinishHandoff();
-            if (first && !_reduceMotion && !_paused && !_ready) Appear(_image);
+            if (first && !_reduceMotion && !_paused && !_ready) SkinMotionEffects.FadeInArtwork(_image);
             ArtworkReady?.Invoke();
         }
         catch (Exception error)
@@ -164,20 +163,6 @@ internal sealed class SkinBackgroundLayer : IDisposable
         if (_image.Source is not BitmapImage { IsAnimatedBitmap: true } image) return;
         if (_paused || _reduceMotion || _ready) image.Stop();
         else image.Play();
-    }
-
-    internal static void Appear(UIElement element)
-    {
-        var fade = new DoubleAnimation
-        {
-            From = 0, To = 1, Duration = new Duration(TimeSpan.FromMilliseconds(180)),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop
-        };
-        Storyboard.SetTarget(fade, element);
-        Storyboard.SetTargetProperty(fade, "Opacity");
-        var transition = new Storyboard();
-        transition.Children.Add(fade);
-        transition.Begin();
     }
 
     private async Task OpenBrowserAsync()
@@ -216,8 +201,8 @@ internal sealed class SkinBackgroundLayer : IDisposable
                 if (_disposed || _paused || !ReferenceEquals(_session, session)) return;
             }
             FinishHandoff();
-            if (_loadedImage is not null && skin.Backgrounds is { } paths &&
-                SkinWebDocument.StillImage(paths, _page) is null) SetImage(null);
+            if (_loadedImage is not null && SkinWebDocument.StillImage(skin.Backgrounds, _page) is null)
+                SetImage(null);
         }
         catch (Exception error)
         {
@@ -260,6 +245,8 @@ internal sealed class SkinBackgroundLayer : IDisposable
             await session.SetPausedAsync(pause);
             if (idle is null)
             {
+                // Give the resumed compositor a frame to cover the cached still.
+                if (_pausedFrame.Source is not null) await Task.Delay(100);
                 if (!_paused && ReferenceEquals(_session, session)) _pausedFrame.Source = null;
                 return;
             }
