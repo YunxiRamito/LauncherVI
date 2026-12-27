@@ -114,11 +114,12 @@ public sealed partial class SettingsPane
 
         string layout = _highContrast ? "native" : skin.Appearance.HomeLayout;
         bool centered = layout == "centered";
-        PreviewShade.Background = layout is "centered" or "left" ? MainWindow.HomeShade(layout, palette.Background) : null;
+        bool glass = !_highContrast && skin.Appearance.Material == "glass";
+        PreviewShade.Background = layout is "centered" or "left" ? MainWindow.HomeShade(layout, palette.Background)
+            : glass ? MainWindow.HomeShade("glass", palette.Background) : null;
         PreviewDock.HorizontalAlignment = PreviewCommands.HorizontalAlignment = PreviewTitleFit.HorizontalAlignment =
             centered ? HorizontalAlignment.Center : HorizontalAlignment.Left;
         PreviewDock.VerticalAlignment = centered ? VerticalAlignment.Center : VerticalAlignment.Bottom;
-        PreviewDock.Margin = centered ? default : new Thickness(42, 0, 42, 42);
         PreviewDock.MaxWidth = PreviewTitleFit.MaxWidth = layout switch { "centered" => 346, "left" => 320, _ => 520 };
         PreviewCommands.Width = layout switch { "centered" => 326, "left" => 308, _ => 228 };
 
@@ -134,26 +135,46 @@ public sealed partial class SettingsPane
         var home = SkinLayoutXml.ResolveLayout(skin.ParsedLayouts, "home") ?? [];
         var bar = _highContrast ? null : SkinLayoutXml.ResolveLayout(skin.NavigationBars, "navigation.home");
         bool bottom = bar?.Bottom == true;
-        Grid.SetRow(PreviewNavigationStrip, bottom ? 2 : 0);
-        PreviewNavigationStrip.Background = bottom
+        bool side = bar?.Left == true;
+        const int rail = 152;
+        PreviewDock.Margin = centered ? new Thickness(side ? rail : 0, 0, 0, 0) : new Thickness(42 + (side ? rail : 0), 0, 42, 42);
+        Grid.SetRow(PreviewNavigationStrip, side ? 1 : bottom ? 2 : 0);
+        PreviewNavigationStrip.Width = side ? rail : double.NaN;
+        PreviewNavigationStrip.Height = side ? double.NaN : 52;
+        PreviewNavigationStrip.HorizontalAlignment = side ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+        PreviewNavigationStrip.Background = bottom || side
             ? bar?.Background is { } fill ? SkinLayoutStyles.BrushFor(fill) : surface
             : null;
-        PreviewNavigationFit.HorizontalAlignment = bottom ? HorizontalAlignment.Left : HorizontalAlignment.Center;
-        PreviewNavigationFit.Margin = new Thickness(bottom ? 18 : 180, 0, bottom ? 18 : 180, 0);
+        PreviewNavigationFit.HorizontalAlignment = bottom || side ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        PreviewNavigationFit.VerticalAlignment = side ? VerticalAlignment.Top : VerticalAlignment.Center;
+        double inset = side ? 10 : bottom ? 18 : 180;
+        PreviewNavigationFit.Margin = new Thickness(inset, side ? 24 : 0, inset, 0);
+        PreviewNavigation.Orientation = side ? Orientation.Vertical : Orientation.Horizontal;
+        bool glassTabs = glass && !side && !bottom;
+        LauncherCornerStyle.Exclude(PreviewNavigation);
+        PreviewNavigation.Background = glassTabs ? new SolidColorBrush(LauncherPalette.WithAlpha(palette.Surface, 185)) : null;
+        PreviewNavigation.CornerRadius = new CornerRadius(glassTabs ? Math.Min(24, policy.Radius ?? 18) : 0);
+        PreviewNavigation.Padding = new Thickness(glassTabs ? 3 : 0);
+        bool selectedFace = !_highContrast && SkinLayoutXml.HasSelectionSurface(skin.ParsedStyles, "navigation.home", palette.IsDark, glass);
         var nav = SkinLayoutXml.ResolveLayout(skin.ParsedLayouts, "navigation.home") ?? [];
         var titles = new[] { ("navigation.home", "shellHome"), ("navigation.database", "shellLaunch"),
                              ("navigation.workshop", "workshopSection"), ("navigation.settings", "settings") };
         foreach (var (id, label) in SkinLayoutBounds.Order(titles, item => _highContrast ? null :
             nav.FirstOrDefault(node => node.Id == item.Item1 && node.Matches(PreviewWindow.Width))?.Order))
         {
-            var tab = new StackPanel { Spacing = 1, Height = 42 };
-            tab.Children.Add(Face(id, label, 16, 38));
-            if (id == "navigation.home")
+            var tab = new StackPanel { Spacing = 1, Height = side ? 44 : 42, Width = side ? rail - 20 : double.NaN };
+            tab.Children.Add(Face(id, label, 16, side ? 44 : 38));
+            if (id == "navigation.home" && !selectedFace)
             {
-                var mark = new Border { Width = 26, Height = 3, Background = accent,
+                var mark = new Border { Width = side ? 3 : 26, Height = side ? 26 : 3, Background = accent,
                     CornerRadius = new CornerRadius(rounded ? 1.5 : 0) };
                 LauncherCornerStyle.Exclude(mark);
-                tab.Children.Add(mark);
+                if (side)
+                {
+                    mark.HorizontalAlignment = HorizontalAlignment.Left;
+                    ((Grid)tab.Children[0]).Children.Add(mark);
+                }
+                else tab.Children.Add(mark);
             }
             PreviewNavigation.Children.Add(tab);
         }
@@ -220,14 +241,21 @@ public sealed partial class SettingsPane
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(13, 0, 13, 0) };
             FontIcon? icon = null;
-            if (!navigation)
+            if (!navigation || side)
             {
-                icon = new FontIcon { Glyph = id == "home.launch" ? "\uE768" : "\uE81E", FontSize = fontSize - 1,
+                var glyph = id switch
+                {
+                    "navigation.home" => "\uE80F", "navigation.database" => "\uE9D9",
+                    "navigation.workshop" => "\uE719", "navigation.settings" => "\uE713",
+                    "home.launch" => "\uE768", _ => "\uE81E"
+                };
+                icon = new FontIcon { Glyph = glyph, FontSize = fontSize - 1,
                     FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), Foreground = caption.Foreground };
                 content.Children.Add(icon);
             }
             content.Children.Add(caption);
             face.Children.Add(new Viewbox { Child = content, Stretch = Stretch.Uniform,
+                HorizontalAlignment = side && navigation ? HorizontalAlignment.Left : HorizontalAlignment.Center,
                 StretchDirection = StretchDirection.DownOnly, MaxHeight = height - 6 });
             slots.Add(id, new(face, face, false, caption, icon is null ? null :
                 (scope, ink) => scope.Set(icon, IconElement.ForegroundProperty, ink)));

@@ -12,7 +12,7 @@ internal static class SkinLayoutStyles
 {
     // Skin selectors can only address explicitly registered components, never arbitrary XAML names.
     internal static void Apply(LauncherThemePack pack, bool dark, IReadOnlyDictionary<string, SkinLayoutSlot> slots,
-        SkinLayoutScope scope, string activePage)
+        SkinLayoutScope scope, string activePage, bool glassEnabled = false)
     {
         if (pack.Skin is not { } skin) return;
         string scheme = dark ? "dark" : "light";
@@ -20,6 +20,20 @@ internal static class SkinLayoutStyles
         foreach (var group in skin.ParsedStyles.Where(rule => rule.Mode == "any" || rule.Mode == scheme)
             .GroupBy(rule => rule.Target, StringComparer.Ordinal))
         {
+            bool glass = skin.Appearance.Material == "glass" &&
+                group.Key is "home.profile" or "home.repository" or "home.launch";
+            // Each color is shared only within this slot and only while its theme is active.
+            // Pointer activity must not allocate a new composition effect on every movement.
+            Dictionary<string, Brush>? tints = null;
+            Brush Background(string hex)
+            {
+                if (!glass) return BrushFor(hex);
+                tints ??= new(StringComparer.Ordinal);
+                if (tints.TryGetValue(hex, out var previous)) return previous;
+                var color = BrushFor(hex).Color;
+                return tints[hex] = color.A is 0 or 255 ? new SolidColorBrush(color) :
+                    glassEnabled ? SkinGlass.Brush(color) : new SolidColorBrush(SkinGlass.Opaque(color));
+            }
             if (!slots.TryGetValue(group.Key, out var slot)) continue;
             var rules = group.OrderBy(rule => rule.Mode == "any" ? 0 : 1)
                 .Select(rule => (Rule: rule, Font: Font(rule))).ToArray();
@@ -32,12 +46,12 @@ internal static class SkinLayoutStyles
                 scope.OnReset(() => LauncherCornerStyle.SetSkinOverride(slot.Face, null));
             }
             foreach (var entry in rules.Where(entry => entry.Rule.State == "normal"))
-                ApplyRule(slot, entry.Rule, entry.Font, scope);
+                ApplyRule(slot, entry.Rule, entry.Font, scope, Background);
             // Selection is a persistent layer. Transient states must return to the selected tab's
             // palette, even when only one or two properties are overridden by the author.
             if (group.Key == "navigation." + activePage)
                 foreach (var entry in rules.Where(entry => entry.Rule.State == "selected"))
-                    ApplyRule(slot, entry.Rule, entry.Font, scope);
+                    ApplyRule(slot, entry.Rule, entry.Font, scope, Background);
             if (slot.Face is not Control control || rules.All(entry => entry.Rule.State is "normal" or "selected")) continue;
 
             var interaction = new SkinLayoutScope();
@@ -56,7 +70,7 @@ internal static class SkinLayoutStyles
             void ApplyState(string state)
             {
                 foreach (var entry in rules)
-                    if (entry.Rule.State == state) ApplyRule(slot, entry.Rule, entry.Font, interaction);
+                    if (entry.Rule.State == state) ApplyRule(slot, entry.Rule, entry.Font, interaction, Background);
             }
             void Enter(object sender, PointerRoutedEventArgs args) { over = true; Refresh(); }
             void Leave(object sender, PointerRoutedEventArgs args) { over = pressed = false; Refresh(); }
@@ -112,14 +126,21 @@ internal static class SkinLayoutStyles
             if (rule.FontFamily is not { } name) return null;
             string key = rule.FontAsset + "#" + name;
             if (fonts.TryGetValue(key, out var existing)) return existing;
-            if (rule.FontAsset is { } asset)
-            {
-                if (!skin.Assets.Contains(asset, StringComparer.Ordinal)) return null;
-                string path = LauncherSkinValidation.ResolveResourcePath(pack.RootPath, asset);
-                name = new Uri(path, UriKind.Absolute).AbsoluteUri + "#" + name;
-            }
-            return fonts[key] = new FontFamily(name + ", Segoe UI, Microsoft YaHei UI");
+            if (ResolveFont(pack, rule) is not { } font) return null;
+            return fonts[key] = font;
         }
+    }
+
+    internal static FontFamily? ResolveFont(LauncherThemePack pack, SkinLayoutStyle rule)
+    {
+        if (rule.FontFamily is not { } name || pack.Skin is not { } skin) return null;
+        if (rule.FontAsset is { } asset)
+        {
+            if (!skin.Assets.Contains(asset, StringComparer.Ordinal)) return null;
+            string path = LauncherSkinValidation.ResolveResourcePath(pack.RootPath, asset);
+            name = new Uri(path, UriKind.Absolute).AbsoluteUri + "#" + name;
+        }
+        return new FontFamily(name + ", Segoe UI, Microsoft YaHei UI");
     }
 
     internal static SolidColorBrush BrushFor(string hex)
@@ -129,7 +150,8 @@ internal static class SkinLayoutStyles
             (byte)(value >> 16), (byte)(value >> 8), (byte)value));
     }
 
-    private static void ApplyRule(SkinLayoutSlot slot, SkinLayoutStyle rule, FontFamily? font, SkinLayoutScope scope)
+    private static void ApplyRule(SkinLayoutSlot slot, SkinLayoutStyle rule, FontFamily? font, SkinLayoutScope scope,
+        Func<string, Brush> backgroundBrush)
     {
         var face = slot.Face;
         bool navigation = rule.Target.StartsWith("navigation.", StringComparison.Ordinal);
@@ -137,7 +159,7 @@ internal static class SkinLayoutStyles
         void Surface(DependencyProperty background, DependencyProperty borderBrush, DependencyProperty borderThickness,
             DependencyProperty radius)
         {
-            if (rule.Background is { } fill) scope.Set(face, background, BrushFor(fill));
+            if (rule.Background is { } fill) scope.Set(face, background, backgroundBrush(fill));
             if (rule.BorderColor is { } line) scope.Set(face, borderBrush, BrushFor(line));
             if (rule.BorderThickness is double thickness)
                 scope.Set(face, borderThickness, new Thickness(navigation ? Math.Min(thickness, 2) : thickness));

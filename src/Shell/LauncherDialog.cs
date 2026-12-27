@@ -216,22 +216,49 @@ internal static class LauncherDialog
         }
     }
 
-    internal static void ApplyFlyoutPalette(MenuFlyout flyout, LauncherDialogTheme theme)
+    internal static void ApplyFlyoutPalette(MenuFlyout flyout, LauncherDialogTheme theme,
+        MenuFlyoutItem? criticalAction = null)
     {
         if (new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast) return;
+        var originalStyle = flyout.MenuFlyoutPresenterStyle;
         flyout.MenuFlyoutPresenterStyle = PresenterStyle(typeof(MenuFlyoutPresenter), theme);
         var text = new SolidColorBrush(theme.Text);
         var hover = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, 0.14));
         var pressed = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, 0.22));
+        // A menu may be cached across theme and high contrast switches. Restore its
+        // own values on close. Never write over the sign-out action's ThemeResource.
+        var undo = new Stack<Action>();
         foreach (var item in flyout.Items.OfType<MenuFlyoutItem>())
         {
+            var requested = item.RequestedTheme;
             item.RequestedTheme = theme.IsDark ? ElementTheme.Dark : ElementTheme.Light;
-            item.Foreground = text;
-            item.Resources["MenuFlyoutItemBackgroundPointerOver"] = hover;
-            item.Resources["MenuFlyoutItemBackgroundPressed"] = pressed;
-            item.Resources["MenuFlyoutItemForegroundPointerOver"] = text;
-            item.Resources["MenuFlyoutItemForegroundPressed"] = text;
+            undo.Push(() => item.RequestedTheme = requested);
+            var resources = new ResourceDictionary
+            {
+                ["MenuFlyoutItemBackgroundPointerOver"] = hover,
+                ["MenuFlyoutItemBackgroundPressed"] = pressed
+            };
+            if (item != criticalAction)
+            {
+                if (item.ReadLocalValue(Control.ForegroundProperty) == DependencyProperty.UnsetValue)
+                {
+                    item.Foreground = text;
+                    undo.Push(() => item.ClearValue(Control.ForegroundProperty));
+                }
+                resources["MenuFlyoutItemForegroundPointerOver"] = text;
+                resources["MenuFlyoutItemForegroundPressed"] = text;
+            }
+            var layers = item.Resources.MergedDictionaries;
+            layers.Add(resources);
+            undo.Push(() => layers.Remove(resources));
         }
+        void Reset(object? sender, object args)
+        {
+            flyout.Closed -= Reset;
+            flyout.MenuFlyoutPresenterStyle = originalStyle;
+            while (undo.TryPop(out var restore)) restore();
+        }
+        flyout.Closed += Reset;
     }
 
     private static Style PresenterStyle(Type type, LauncherDialogTheme theme) => new(type)

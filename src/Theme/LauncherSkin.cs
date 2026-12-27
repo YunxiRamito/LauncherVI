@@ -24,6 +24,7 @@ internal sealed class LauncherSkinAppearance
     [JsonPropertyName("homeLayout")] public string HomeLayout { get; init; } = "native";
     [JsonPropertyName("settingsLayout")] public string SettingsLayout { get; init; } = "native";
     [JsonPropertyName("widgetStyle")] public string WidgetStyle { get; init; } = "native";
+    [JsonPropertyName("material")] public string Material { get; init; } = "native";
     [JsonPropertyName("mode")] public string Mode { get; init; } = "user";
     [JsonPropertyName("light")] public LauncherSkinColors? Light { get; init; }
     [JsonPropertyName("dark")] public LauncherSkinColors? Dark { get; init; }

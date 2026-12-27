@@ -6,24 +6,34 @@ internal readonly record struct SettingsOverviewLayout(int Columns, int Rows, do
 {
     internal bool IconBesideText => Columns <= 3;
     internal const double TileWidthLimit = 808, ListWidthLimit = 608;
+    internal const double ScrollBarWidth = 16;
 
-    // The search row (including More), search results and scroll viewer use the same
-    // frame. A back button on a very short page gets its own gutter, outside the frame.
+    // Leave enough space for the field and its complete description, even when
+    // the shell has already reserved a separate navigation column.
+    internal static (double Width, double Height) CategoryStrip(string? preset, double width) => preset switch
+    {
+        "sidebar" when width >= 768 => (Math.Clamp(width * .265, 212, 264), 0),
+        "sidebar" or "tabs" => (0, 52),
+        _ => (0, 0)
+    };
+
+    // Search, results and categories share the first column. A real scrollbar
+    // occupies part of the right gutter even when hidden, keeping that column stable.
     internal static (double Left, double Width, double Right) Frame(double width, bool inlineBack, string preset)
     {
         width = Math.Max(0, width);
-        double gutter = Math.Min(width / 4, Math.Clamp(width * .04, 12, 28));
+        double gutter = Math.Min(width / 4, Math.Clamp(width * .04, ScrollBarWidth + 4, 28));
         double start = inlineBack ? Math.Min(width, Math.Max(62, gutter)) : gutter;
         if (preset == "list")
         {
             start = Math.Max(start, Math.Min(width / 4, Math.Clamp(width * .085, 18, 96)));
             double available = Math.Max(0, width - start - gutter);
             double content = Math.Min(ListWidthLimit, available);
-            return (start, content, Math.Max(0, width - start - content));
+            return (start, content, Math.Max(0, width - start - content - ScrollBarWidth));
         }
         double length = Math.Clamp(width - start - gutter, 0, TileWidthLimit);
         double left = Math.Max(start, (width - length) / 2);
-        return (left, length, Math.Max(0, width - left - length));
+        return (left, length, Math.Max(0, width - left - length - ScrollBarWidth));
     }
 
     internal static SettingsOverviewLayout Measure(double width, double height, int count, double scale, string preset = "native")
@@ -51,12 +61,8 @@ internal readonly record struct SettingsOverviewLayout(int Columns, int Rows, do
         return FitRows(columns, count, height, scale, gap, horizontal ? 56 : 108, horizontal ? 84 : 160);
     }
 
-    internal static (double Top, double Height) ScrollHint(double viewport, double overflow, double offset)
-    {
-        if (viewport <= 0 || overflow < 1) return default;
-        double height = Math.Min(viewport, Math.Max(18, viewport * viewport / (viewport + overflow)));
-        return ((viewport - height) * Math.Clamp(offset / overflow, 0, 1), height);
-    }
+    internal static (double Maximum, double Page, double Value) ScrollRange(double viewport, double overflow, double offset) =>
+        viewport > 0 && overflow > 0 ? (overflow, viewport, Math.Clamp(offset, 0, overflow)) : default;
 
     private static SettingsOverviewLayout FitRows(int columns, int count, double height, double scale,
         double gap, double minHeight, double maxHeight)

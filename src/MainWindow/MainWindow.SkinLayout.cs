@@ -15,11 +15,15 @@ public sealed partial class MainWindow
     private Action? _refreshSkinVisuals;
     private bool _skinRequestsHomeMenu;
     private (LauncherThemePack Pack, string Page, ElementTheme Theme, AppearanceWindowStyle WindowStyle,
-        bool Motion, bool PaneOpen)? _mountedLayout;
+        bool Motion, bool PaneOpen, bool Left, bool Glass, bool CompactCenter)? _mountedLayout;
     private SkinLayoutScope? _skinNavigationScope;
     private UIElement[]? _skinNavigationSequence;
     private SkinNavigationBar? _skinNavigationBar;
     private bool BottomNavigationActive => _skinNavigationBar?.Bottom == true;
+    private bool SideNavigationActive => _skinNavigationBar?.Left == true;
+    private bool DetachedNavigation => SideNavigationActive || BottomNavigationActive;
+    private bool CanShowSideNavigation(SkinNavigationBar? bar) =>
+        bar?.FitsLeft(Root.ActualWidth, Root.ActualHeight, (_appearance.UiScale ?? 100) / 100d) == true;
 
     private void ApplySkinLayout(LauncherThemePack? pack, string page)
     {
@@ -29,7 +33,12 @@ public sealed partial class MainWindow
             return;
         }
 
-        var identity = (pack, page, Root.RequestedTheme, EffectiveWindowStyle, ShellMotion, PreferencesPane.IsOpen);
+        var skin = pack.Skin;
+        var bar = skin is null ? null : SkinLayoutXml.ResolveLayout(skin.NavigationBars, "navigation." + page);
+        bool left = CanShowSideNavigation(bar);
+        bool compactCenter = page == "home" && skin?.Appearance.HomeLayout == "centered" && NeedsCompactCenter;
+        var identity = (pack, page, Root.RequestedTheme, EffectiveWindowStyle, ShellMotion, PreferencesPane.IsOpen,
+            left, GlassEnabled, compactCenter);
         if (_mountedLayout == identity) return;
         ResetSkinPage();
         var scope = _skinLayoutScope = new SkinLayoutScope();
@@ -44,18 +53,17 @@ public sealed partial class MainWindow
                 "workshop" or "settings" => PreferencesPane.SkinPageRoot,
                 _ => throw new ArgumentException("Unknown skin page.", nameof(page))
             };
-            var skin = pack.Skin;
             if (skin is not null)
             {
                 if (area == "settings") PreferencesPane.ApplySkinOverview(skin.Appearance.SettingsLayout, scope);
-                if (area == "home") ApplySkinHomeLayout(skin.Appearance.HomeLayout, scope);
+                if (area == "home") ApplySkinHomeLayout(skin.Appearance.HomeLayout, compactCenter, scope);
             }
             var slots = CollectSkinSlots(area);
             SkinLayoutNode[] nodes = skin is null ? [] : SkinLayoutXml.ResolveLayout(skin.ParsedLayouts, page) ?? [];
             SkinLayoutNode[] nav = skin is null ? [] : SkinLayoutXml.ResolveLayout(skin.ParsedLayouts, "navigation." + page) ?? [];
             double width = body.ActualWidth > 0 ? body.ActualWidth : ScaledContent.Width;
-            var bar = skin is null ? null : SkinLayoutXml.ResolveLayout(skin.NavigationBars, "navigation." + page);
-            ApplyNavigationOrder(slots, nav.Where(node => node.Matches(width)), bar);
+            ApplyNavigationOrder(slots, nav.Where(node => node.Matches(width)),
+                bar is { Left: true } && !left ? null : bar);
             var active = nodes.Where(node => node.Matches(width)).ToArray();
             var templates = new List<(Button Button, string? Template)>();
             if (active.Length > 0) MountSkinComponents(area, body, active, width, slots, templates, scope);
@@ -68,6 +76,8 @@ public sealed partial class MainWindow
                 _skinStyleScope?.Dispose();
                 var styles = _skinStyleScope = new SkinLayoutScope();
                 if (skin is not null && area == "settings") PreferencesPane.ApplySkinDetails(skin.Appearance.SettingsLayout, styles);
+                if (WantsGlass) ApplyGlassSurfaces(area, pack, styles);
+                if (skin is not null && area == "home") ApplyProfileSkin(styles);
                 foreach (var (button, template) in templates) ApplySkinTemplate(button, template, styles);
                 if (skin is not null)
                 {
@@ -80,18 +90,15 @@ public sealed partial class MainWindow
                             foreach (var rule in group) ApplyTitleBarSurface(rule, styles);
                             continue;
                         }
+                        if (group.Key == "navigation." + area && SkinLayoutXml.HasSelectionSurface(group, group.Key, dark, WantsGlass))
+                            styles.Set(NavMark, UIElement.VisibilityProperty, Visibility.Collapsed);
                         if (!slots.TryGetValue(group.Key, out var slot) || slot.Face is not Button face ||
                             explicitTemplates.Contains(face)) continue;
                         string? template = group.LastOrDefault(rule => rule.Template is not null)?.Template;
-                        // An opaque selected bevel is its own active marker. Keep the keyboard
-                        // focus outline independent of selection and avoid a second underline.
-                        if (template == "bevel" && group.Key == "navigation." + area &&
-                            group.Any(rule => rule.State == "selected" && rule.Background is { Length: 7 }))
-                            styles.Set(NavMark, UIElement.VisibilityProperty, Visibility.Collapsed);
                         if (template is not null) ApplySkinTemplate(face, template, styles);
                         else if (group.Key.StartsWith("navigation.", StringComparison.Ordinal) ||
                             group.Key.StartsWith("titlebar.", StringComparison.Ordinal) || group.Any(rule => rule.State != "normal"))
-                            ApplySkinButtonSurface(face, styles);
+                            ApplySkinButtonSurface(face, styles, bevel: face == GreetingAvatarButton && EffectiveWidgetStyle == "bevel");
                     }
                     if (area == "home") ApplySkinHomeControls(skin.Appearance.HomeLayout, styles);
                 }
@@ -107,7 +114,13 @@ public sealed partial class MainWindow
                         if (!_closed) MeasureRepositoryName();
                     });
                 }
-                SkinLayoutStyles.Apply(pack, dark, slots, styles, area);
+                SkinLayoutStyles.Apply(pack, dark, slots, styles, area, GlassEnabled);
+                if (GlassEnabled && area == "home")
+                {
+                    foreach (var face in new FrameworkElement[] { LaunchButton, RepositoryPicker.FocusTargetButton,
+                        GreetingAvatarButton, ParamsButton, InstallWarningButton })
+                        SkinLiquidLens.Attach(face, SkinBackdropHost, pack, dark, styles, page);
+                }
                 if (skin is not null && area == "home") MeasureRepositoryName();
                 ResizeShellBar(Root.ActualWidth);
             }
@@ -247,7 +260,20 @@ public sealed partial class MainWindow
     private void ApplyTitleBarSurface(SkinLayoutStyle rule, SkinLayoutScope scope)
     {
         if (rule.Background is { } fill)
-            scope.Set(TitleBarContainer, Border.BackgroundProperty, SkinLayoutStyles.BrushFor(fill));
+        {
+            var tint = SkinLayoutStyles.BrushFor(fill);
+            if (WantsGlass && tint.Color.A is > 0 and < 255)
+            {
+                var fade = new LinearGradientBrush { StartPoint = new(0, 0), EndPoint = new(0, 1) };
+                fade.GradientStops.Add(new GradientStop { Offset = 0, Color = tint.Color });
+                fade.GradientStops.Add(new GradientStop { Offset = .43, Color = tint.Color });
+                fade.GradientStops.Add(new GradientStop { Offset = 1, Color = LauncherPalette.WithAlpha(tint.Color, 0) });
+                scope.Set(TitleBarScrim, Border.BackgroundProperty, fade);
+                scope.Set(TitleBarScrim, UIElement.VisibilityProperty, Visibility.Visible);
+                scope.Set(TitleBarContainer, Border.BackgroundProperty, new SolidColorBrush(Microsoft.UI.Colors.Transparent));
+            }
+            else scope.Set(TitleBarContainer, Border.BackgroundProperty, tint);
+        }
         if (rule.BorderColor is { } line)
             scope.Set(TitleBarContainer, Border.BorderBrushProperty, SkinLayoutStyles.BrushFor(line));
         if (rule.BorderThickness is double width)
@@ -280,33 +306,53 @@ public sealed partial class MainWindow
         UIElement[] sequence = SkinLayoutBounds.Order<UIElement>([NavHome, NavLaunch, NavWorkshop, NavSettings],
             item => order.GetValueOrDefault((FrameworkElement)item));
         if (_skinNavigationBar == bar && _skinNavigationSequence?.SequenceEqual(sequence) == true) return;
+        var focusedLink = _links.FirstOrDefault(b => b.FocusState == FocusState.Keyboard);
         _skinNavigationScope?.Dispose();
         _skinNavigationBar = bar;
         _skinNavigationSequence = sequence;
         var scope = _skinNavigationScope = new SkinLayoutScope();
-        // Move the real links and their selected mark together. System commands stay in TitleBar.
-        if (bar is { Bottom: true })
+        // Move the real links, never the window controls, and reserve space outside the page viewport.
+        if (DetachedNavigation)
         {
+            var host = SideNavigationActive ? SideNavigationHost : BottomNavigationHost;
             int position = TitleBar.Children.IndexOf(ShellNav);
             if (position < 0) throw new InvalidOperationException("Missing native navigation strip");
             TitleBar.Children.RemoveAt(position);
             scope.OnReset(() =>
             {
                 _skinNavigationBar = null;
-                BottomNavigationHost.Children.Remove(ShellNav);
-                BottomNavigationHost.Visibility = Visibility.Collapsed;
+                host.Children.Remove(ShellNav);
+                host.Visibility = Visibility.Collapsed;
                 TitleBar.Children.Insert(position, ShellNav);
                 if (!_closed) ResizeShellBar(Root.ActualWidth);
             });
-            if (bar.Background is { } fill)
-                scope.Set(BottomNavigationHost, Panel.BackgroundProperty, SkinLayoutStyles.BrushFor(fill));
-            BottomNavigationHost.Children.Add(ShellNav);
-            BottomNavigationHost.Visibility = Visibility.Visible;
+            if (bar?.Background is { } fill)
+                scope.Set(host, Panel.BackgroundProperty, SkinLayoutStyles.BrushFor(fill));
+            if (SideNavigationActive)
+            {
+                scope.Set(ShellNav, FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Top);
+                scope.Set(ShellLinks, StackPanel.OrientationProperty, Orientation.Vertical);
+                scope.Set(ShellLinks, FrameworkElement.MaxHeightProperty, double.PositiveInfinity);
+                scope.Set(NavMark, FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Top);
+                scope.Set(NavMark, FrameworkElement.MarginProperty, new Thickness(0));
+                foreach (var link in _links)
+                {
+                    scope.Set(link, FrameworkElement.HeightProperty, 44d);
+                    scope.Set(link, FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
+                    scope.Set(link, Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Left);
+                }
+                scope.OnReset(() => SetShellLabels(vertical: false));
+                SetShellLabels(vertical: true);
+            }
+            host.Children.Add(ShellNav);
+            host.Visibility = Visibility.Visible;
             ResizeShellBar(Root.ActualWidth);
-            if (ShellMotion) SkinMotionEffects.FadeInArtwork(BottomNavigationHost);
+            if (ShellMotion) SkinMotionEffects.FadeInArtwork(host);
         }
         // Ctrl+1..4 keep their stable semantics even when the visible order changes.
         if (order.Count > 0) scope.Reorder(ShellLinks, item => Array.IndexOf(sequence, item));
+        if (focusedLink is not null && CanReceiveShellFocus(focusedLink))
+            focusedLink.Focus(FocusState.Keyboard);
     }
 
     private void MountSkinComponents(string area, Grid body, SkinLayoutNode[] nodes, double width,
@@ -428,7 +474,10 @@ public sealed partial class MainWindow
 
     private void ApplySkinButtonSurface(Button button, SkinLayoutScope scope, bool bevel = false)
     {
-        var template = (ControlTemplate)Root.Resources[bevel ? "SkinBevelButtonTemplate" : "SkinSurfaceButtonTemplate"];
+        bool glass = WantsGlass && (button == LaunchButton || button == GreetingAvatarButton ||
+            button == RepositoryPicker.FocusTargetButton || button == ParamsButton || button == InstallWarningButton);
+        var template = (ControlTemplate)Root.Resources[glass ? "SkinGlassButtonTemplate" :
+            bevel ? "SkinBevelButtonTemplate" : "SkinSurfaceButtonTemplate"];
         if (button.Template == template) return;
         scope.Set(button, Control.TemplateProperty, template);
         if (button.Template != template) return;
@@ -439,7 +488,7 @@ public sealed partial class MainWindow
             button.ApplyTemplate();
             if (VisualTreeHelper.GetChildrenCount(button) == 0) return;
             var root = VisualTreeHelper.GetChild(button, 0);
-            if (bevel && root is Grid grid && grid.Children.Count > 0) root = grid.Children[0];
+            if ((bevel || glass) && root is Grid grid && grid.Children.Count > 0) root = grid.Children[0];
             if (root is ContentPresenter presenter)
                 presenter.BackgroundTransition = new BrushTransition { Duration = TimeSpan.FromMilliseconds(105) };
         }

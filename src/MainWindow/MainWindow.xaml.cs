@@ -632,9 +632,9 @@ public sealed partial class MainWindow : Window
         double uiScale = _appearance.UiScale is int scalePercent && scalePercent > 0 ? scalePercent / 100d : 1d;
         double railGutter = _appearance.EnableSettingsRail ? 80 / uiScale : 0;
         double available = Math.Max(0, width - railGutter);
-        double height = ScaledContent.Height;
-        if (_visiblePage == ShellPage.Home && LauncherAnnouncementBar.Visibility == Visibility.Visible)
-            height = Math.Max(0, height - LauncherAnnouncementBar.ActualHeight - LauncherAnnouncementBar.Margin.Top);
+        double height = AvailableHomeHeight;
+        if (_mountedLayout is { Page: "home", Pack.Skin.Appearance.HomeLayout: "centered" } mounted &&
+            mounted.CompactCenter != NeedsCompactCenter) QueueSkinPresentation();
         bool compact = available < 700;
         bool narrow = available < 820;
         bool slim = OnLaunchPage && (narrow || height < 480);
@@ -1274,14 +1274,18 @@ public sealed partial class MainWindow : Window
     {
         var picker = RepositoryPicker.FocusTargetButton;
         var avatar = AvailableButton(GreetingAvatarButton);
-        var top = BottomNavigationActive ? null : ActiveShellLink;
+        var top = DetachedNavigation ? null : ActiveShellLink;
         var bottom = BottomNavigationActive ? ActiveShellLink : null;
+        var side = SideNavigationActive ? ActiveShellLink : null;
+        if (side is not null && direction == FocusNavigationDirection.Left &&
+            (source == picker || source == ContinueSaveButton || source == LauncherAnnouncementDetails || source == AiAssistantButton))
+            return ReachableShelfButton() ?? side;
         if (source is Button command && command.Parent == HomeMenu)
         {
             // A home skin can expose this same strip without the repository shelf or builds.
             return direction switch
             {
-                FocusNavigationDirection.Left => AdjacentButton(HomeMenu, command, -1) ?? ReachableShelfButton(),
+                FocusNavigationDirection.Left => AdjacentButton(HomeMenu, command, -1) ?? ReachableShelfButton() ?? side,
                 FocusNavigationDirection.Right => AdjacentButton(HomeMenu, command, 1),
                 FocusNavigationDirection.Down => ReachableBuildButton() ?? FirstDockButton ?? bottom,
                 FocusNavigationDirection.Up => AvailableButton(LauncherAnnouncementDetails) ?? top,
@@ -1333,7 +1337,7 @@ public sealed partial class MainWindow : Window
         }
         if (source == LaunchButton && direction == FocusNavigationDirection.Left)
             return AvailableButton(AiAssistantButton) ?? ReachableShelfButton() ??
-                (IsSettingsRailReachable ? AvailableButton(SettingsRailButton) : null);
+                (IsSettingsRailReachable ? AvailableButton(SettingsRailButton) : null) ?? side;
         if (action && direction == FocusNavigationDirection.Up && CanReceiveShellFocus(picker))
             return picker;
         if (source == picker && direction == FocusNavigationDirection.Down)

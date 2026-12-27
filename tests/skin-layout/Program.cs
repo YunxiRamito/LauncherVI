@@ -58,6 +58,22 @@ var states = SkinLayoutXml.ParseStyles("""
     </Styles>
     """);
 Assert(states[0].State == "selected" && states[1].State == "focused", "selected and keyboard focus states");
+var navFills = SkinLayoutXml.ParseStyles("""
+    <Styles>
+      <Style target="navigation.home" state="selected" background="#FFF9F6"/>
+      <Style target="navigation.home" state="selected" mode="dark" background="#00111111"/>
+      <Style target="navigation.settings" state="selected" background="#DA3A536E"/>
+      <Style target="navigation.workshop" state="selected" background="#8BFFFFFF"/>
+      <Style target="navigation.database" state="hover" background="#FF112233"/>
+    </Styles>
+    """);
+Assert(SkinLayoutXml.HasSelectionSurface(navFills, "navigation.home", false), "opaque tab needs no second marker");
+Assert(!SkinLayoutXml.HasSelectionSurface(navFills, "navigation.home", true), "transparent dark override restores marker");
+Assert(SkinLayoutXml.HasSelectionSurface(navFills, "navigation.settings", true), "strong glass selection has its own face");
+Assert(!SkinLayoutXml.HasSelectionSurface(navFills, "navigation.database", false), "hover alone is not selection");
+Assert(!SkinLayoutXml.HasSelectionSurface(navFills, "navigation.workshop", true), "faint ordinary fill keeps the active marker");
+Assert(SkinLayoutXml.HasSelectionSurface(navFills, "navigation.workshop", true, glass: true), "translucent glass pill replaces marker");
+Assert(!SkinLayoutXml.HasSelectionSurface(navFills, "navigation.home", true, glass: true), "fully clear glass still needs a marker");
 var surfaceStyles = SkinLayoutXml.ParseStyles("""
     <Styles>
       <Style target="titlebar.surface" mode="dark" borderColor="#999999" borderThickness="1"/>
@@ -128,7 +144,13 @@ var docked = SkinLayoutXml.ParseLayout("""
 Assert(docked.Length == 1 && dock is { Bottom: true, Background: "#080808" }, "native bottom dock");
 SkinLayoutXml.ParseLayout("""<Layout><Slot id="navigation.home"/></Layout>""", "navigation", out var nativeBar);
 Assert(nativeBar is { Bottom: false, Background: null }, "default stays in title bar");
-foreach (string attr in new[] { "dock=\"left\"", "background=\"#ffffff\"", "dock=\"bottom\" background=\"#33000000\"" })
+SkinLayoutXml.ParseLayout("""<Layout dock="left" background="#161726"><Slot id="navigation.home"/></Layout>""", "navigation", out var rail);
+Assert(rail is { Left: true, Bottom: false, Background: "#161726" }, "left rail with an opaque fill");
+Assert(rail!.FitsLeft(1009, 569, 1) && !rail.FitsLeft(625, 352, 1) &&
+       !rail.FitsLeft(1009, 350, 1) && !rail.FitsLeft(1009, 569, 1.5) && rail.FitsLeft(1270, 630, 1.5),
+       "responsive rail leaves room for controls and local scaling");
+Assert(!dock!.FitsLeft(1400, 920, 1), "bottom dock never becomes a rail");
+foreach (string attr in new[] { "dock=\"right\"", "background=\"#ffffff\"", "dock=\"left\" background=\"#44000000\"", "dock=\"bottom\" background=\"#33000000\"" })
     Reject(() => SkinLayoutXml.ParseLayout($"<Layout {attr}><Slot id=\"navigation.home\"/></Layout>", "navigation"), "unsafe dock " + attr);
 Reject(() => SkinLayoutXml.ParseLayout("""<Layout dock="bottom"><Slot id="home.title"/></Layout>""", "home"), "dock outside navigation");
 var parsed = new Dictionary<string, SkinLayoutNode[]> { ["navigation"] = nav, ["navigation.settings"] = subNav };

@@ -39,9 +39,16 @@
 - `layouts` 支持 `home`、`database`、`workshop`、`settings` 等主页面及 `settings.personalization` 等子页。导航使用 `navigation` 布局。背景使用内容页面键或 `default`。
 - `launcherIcon` 指向 16 到 1024 像素的正方形 PNG，最大 4 MiB。只换图标也能独立成包。该文件无需再列入 `assets`，除非网页背景也要读取它。建议用透明底图，并检查缩至 16 像素时的清晰度。
 - `launcherIcon` 用在标题栏品牌旁、窗口大小图标和系统托盘。启动器名称、安装文件和快捷方式保持不变。高对比度、安全启动、壁纸引擎和自定义背景使用默认图标。Windows 可能继续显示已固定的快捷方式图标。
-- `appearance.homeLayout` 可取 `native`、`centered` 或 `left`。后两种分别将标题和主操作放在中间或左侧，留出提示、进度和账号区。三种均使用真实的启动器操作。
-- `appearance.settingsLayout` 可取 `native`、`tiles` 或 `list`。卡片布局在窄屏自动减为单列，列表沿左侧排列。两种预设也会调整通用、个性化页的设置行和下拉框。所有分类说明都可以换行。
-- `appearance.widgetStyle` 可取 `native`、`bevel` 或 `flat`，分别使用默认、斜面或平面样式，影响内置小组件和兼容的内置弹幕。用户的消息颜色与身份徽章保持独立。以上三项可自由组合，省略时各自使用 `native`。
+- `appearance.homeLayout` 可取 `native`、`centered` 或 `left`。后两种分别把标题和主操作置于中间或左侧。居中布局在高度不足时将账号移至操作区旁边，给标题和插件留出位置。手动拖过的小组件会保留用户位置。
+- `appearance.settingsLayout` 可取 `native`、`tiles`、`list`、`sidebar` 或 `tabs`。总览始终显示可换行的分类说明。`tiles` 是自适应卡片，`list` 是单列清单。后两种扩展卡片布局，进入详情时仍能切换分类。
+  - `sidebar` 在设置区可用宽度达到 768 个有效像素时保留左侧分类和说明，空间不足时自动切成顶部标签。
+  - `tabs` 将分类横排在详情上方。滚轮可横向浏览，方向键移动焦点，回车进入选项，返回时回到总览。两种布局复用相同的设置项、搜索和返回操作。
+  - 这些预设会调整通用、个性化页的设置行和下拉框。插件和其他专用页面继续使用各自的原生控件。
+- `appearance.widgetStyle` 可取 `native`、`bevel` 或 `flat`。斜面和平面样式也会调整账号头像、内置弹幕入口、榜单和帧率预览。消息正文优先保留用户选色，身份徽章保持小圆角。以上三项可以自由组合，省略时各自使用 `native`。
+- `appearance.material` 默认为 `native`，也可选 `glass`。用 `#AARRGGBB` 设置主操作的半透明填色，完全透明和实色按原值显示。
+  - Windows 允许透明效果时，顶栏导航和首页主要按钮可从当前主题的静态 PNG 或 JPEG 壁纸取样，呈现圆角折射和边缘高光。取样只读取主题包内已经校验的文件，不采集窗口、桌面或其他应用画面。
+  - 网页背景、动图和不支持取样的设备使用 WinUI 亚克力。设置概览共用一层材质。系统关闭透明、开启节能或使用极速模式时改用实色，高对比度下恢复原生外观。请逐一检查文字对比度。
+- 使用启动器通用组件的插件会自动同步卡片、按钮、菜单、徽章和进度条。可通过 `home.widgets` 指定通用文字字体，保留图标、键帽和插件明确选择的字体。插件设置中已编辑的值不随外观切换重置。自行绘制的 `IWidgetView` 可从主题快照的 `WidgetStyle` 和 `CornerRadius` 读取当前生效的样式和圆角。未识别的样式按 `native` 处理。
 - `windowStyle` 为 `user`、`windows10`、`windows11` 或 `custom`。默认允许用户选择。自定义圆角 `cornerRadius` 范围为 0 到 48。系统窗口外框仍遵从 Windows 能力。 细选中条的圆角最多为短边的一半，避免两端把直边挤成椭圆。
 - `mode` 为 `user`、`light` 或 `dark`。默认采用用户偏好。主题可同时提供亮暗两套色板，或固定一种。颜色为 `#RRGGBB`。切回原生界面时恢复用户偏好。
 - `animations` 支持 `intro`、`loading`、`page`、`dialog`、`control`。预设名为 `native`、`none`、`fade`、`slide`、`classic`、`layers`、`coast`、`blocks`。遵循系统减少动画选项。
@@ -81,7 +88,8 @@
 ```
 
 - 使用 `order` 调整顺序，`minWidth`、`maxWidth` 选择适用宽度。可定位的组件用 `anchor`、`x`、`y`、`width` 和 `height` 定位，也可用 `Grid` 和 `Stack` 分组。保留原生按钮的绑定、键盘操作和系统确认。
-- `navigation` 可选 `dock="top"` 或 `dock="bottom"`。仅底栏可指定不透明的 `background`。导航只接受四个原生槽的排序和宽度条件。全局使用同一个导航布局可避免切页时链接换位。最小化、最大化和关闭仍在原处。
+- `navigation` 可选 `dock="top"`、`dock="bottom"` 或 `dock="left"`。底栏和左栏可以指定不透明的 `background`。导航只接受四个原生槽的排序和宽度条件。全局使用同一个导航布局可避免切页时链接换位。最小化、最大化和关闭仍在原处。
+- 左侧导航占用 152 DIP，使用系统图标和本地化名称。窗口不足 864 × 408 DIP 或放大后无法给正文留出 660 个布局单位时，导航回到顶栏。重新放宽会恢复左侧布局。可用上下方向键切换同栏焦点，用右方向键进入页面。缩略图采用 960 × 540 的示意尺寸。
 - `home.widgets` 定位内置榜单。用户在主页手动拖动后以用户位置为准，在小组件设置重置布局可恢复作者位置。`home.menu` 可按宽度显示快捷操作。移动 `home.repository` 和 `home.profile` 时，仓库弹层和弹幕区域会跟随。
 - 主体中的 `Slot` 或 `Button` 可指定 `template`，支持 `native`、`solid`、`outline`、`quiet` 和 `bevel`。样式文件使用 `Styles` 根节点。用 `target` 指定组件，`mode` 可选 `any`、`light`、`dark`，`state` 可选 `normal`、`hover`、`pressed`、`focused`、`disabled`。只有四个导航按钮还支持 `selected`。
 - `fontFamily` 可配合 `fontAsset` 使用。嵌入字体放在包内 `fonts/` 下，使用 TTF 或 OTF，并登记到 `assets`。请用字体内部的家族名。首页标题的 `fontSize` 作为上限，窗口变窄或仓库名很长时会等比缩小。
@@ -104,7 +112,7 @@
 
 - `titlebar.surface` 允许设置默认底色、底边颜色和 0 到 2 DIP 的底边。原生窗口按钮组 `titlebar.caption` 支持默认、悬停、按下、禁用四态的不透明前景和背景，低对比配色会使用系统兜底。
 - `titlebar.assistant` 和 `titlebar.console` 分别对应助手和运行日志。可更换按钮模板、配色、圆角和 0 到 2 DIP 的边框。保留原图标、字号、可见性和点击区域。
-- 仅顶栏工具和导航按钮可在 `Style` 的默认状态声明 `template`。导航支持自定义字体，字号与不透明度由外壳负责，边框最多 2 DIP。选中态使用实色斜面时，自动省去重复的底部指示线，保留键盘焦点。
+- 仅顶栏工具和导航按钮可在 `Style` 的默认状态声明 `template`。导航支持自定义字体，字号与不透明度由外壳负责，边框最多 2 DIP。选中背景为实色或透明度通道达到 192 时，自动省去重复的指示线，保留键盘焦点。透明的选中背景仍用细线标记。
 - 原生按钮样式示例见[启动按钮的亮暗样式](theme-examples/studio-coast/styles/components.xml)。
 
 ## 网页背景与跨页动画

@@ -144,7 +144,7 @@ internal static class LauncherSkinValidation
         if (!hasLegacyContent && skin.LauncherIcon is null && skin.Layouts.Count == 0 && skin.Styles.Count == 0 &&
             skin.Backgrounds.Count == 0 && skin.Animations.Count == 0 && skin.Sounds.Count == 0 &&
             skin.Appearance is { WindowStyle: "user", Mode: "user", CornerRadius: null, Light: null, Dark: null,
-                HomeLayout: "native", SettingsLayout: "native", WidgetStyle: "native" })
+                HomeLayout: "native", SettingsLayout: "native", WidgetStyle: "native", Material: "native" })
             throw Invalid("A theme must provide at least one usable feature.", rootPath);
     }
 
@@ -153,8 +153,9 @@ internal static class LauncherSkinValidation
         if (appearance.WindowStyle is not ("user" or "windows10" or "windows11" or "custom") ||
             appearance.Mode is not ("user" or "light" or "dark") ||
             appearance.HomeLayout is not ("native" or "centered" or "left") ||
-            appearance.SettingsLayout is not ("native" or "tiles" or "list") ||
+            appearance.SettingsLayout is not ("native" or "tiles" or "list" or "sidebar" or "tabs") ||
             appearance.WidgetStyle is not ("native" or "bevel" or "flat") ||
+            appearance.Material is not ("native" or "glass") ||
             (appearance.WindowStyle == "custom") != appearance.CornerRadius.HasValue ||
             appearance.CornerRadius is double radius && (!double.IsFinite(radius) || radius < 0 || radius > 48))
             throw Invalid("Unsupported window style, appearance mode or corner radius.", rootPath);

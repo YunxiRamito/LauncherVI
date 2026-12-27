@@ -39,6 +39,7 @@ public sealed partial class MainWindow
         GreetingAvatar.ProfilePicture = hasIdentity ? _greetingAvatarSource : null;
         GreetingAvatar.DisplayName = hasIdentity ? nickname! : string.Empty;
         GreetingAvatar.Initials = hasIdentity ? StringInfo.GetNextTextElement(nickname!) : string.Empty;
+        UpdateSkinPortrait();
         GreetingSignedOutText.Text = _text.Get(_restoringAccount ? "greetingRestoring" : "greetingSignedOut");
         GreetingSignedOutText.Visibility = hasIdentity ? Visibility.Collapsed : Visibility.Visible;
         GreetingIdentity.Visibility = hasIdentity ? Visibility.Visible : Visibility.Collapsed;
@@ -55,11 +56,11 @@ public sealed partial class MainWindow
 
         // Fade in the replacement content without retaining the old account details or moving the online count.
         _greetingProfileTransition?.Stop();
-        GreetingAvatar.Opacity = 1;
+        ProfilePortrait.Opacity = 1;
         FrameworkElement status = hasIdentity ? GreetingIdentity : GreetingSignedOutText;
         status.Opacity = 1;
         var storyboard = new Storyboard { FillBehavior = FillBehavior.Stop };
-        foreach (var target in new FrameworkElement[] { GreetingAvatar, status })
+        foreach (var target in new FrameworkElement[] { ProfilePortrait, status })
         {
             var fade = new DoubleAnimation
             {
@@ -75,7 +76,7 @@ public sealed partial class MainWindow
         {
             if (ReferenceEquals(_greetingProfileTransition, storyboard))
                 _greetingProfileTransition = null;
-            GreetingAvatar.Opacity = 1;
+            ProfilePortrait.Opacity = 1;
             status.Opacity = 1;
             storyboard.Stop();
         };

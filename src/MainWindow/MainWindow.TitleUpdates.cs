@@ -145,7 +145,7 @@ public sealed partial class MainWindow
             _activityTimer?.Start();
     }
 
-    internal void OpenTaskCenter() => ShowTaskCenterAt(ShellNav);
+    internal void OpenTaskCenter() => ShowTaskCenterAt(DetachedNavigation ? TitleBar : ShellNav);
 
     private void ShowTaskCenterAt(FrameworkElement anchor)
     {
@@ -211,7 +211,7 @@ public sealed partial class MainWindow
             var regions = new List<RectInt32>(2);
             foreach (var group in new FrameworkElement[] { TitleBarRight, ShellNav })
             {
-                if (group == ShellNav && BottomNavigationActive) continue;
+                if (group == ShellNav && DetachedNavigation) continue;
                 if (group.ActualWidth <= 0 || group.ActualHeight <= 0) continue;
                 var pos = group.TransformToVisual(Root).TransformPoint(new(0, 0));
                 int left = Math.Max(0, (int)Math.Floor(pos.X * scale));

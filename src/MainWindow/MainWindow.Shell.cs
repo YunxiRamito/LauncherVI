@@ -90,6 +90,11 @@ public sealed partial class MainWindow
         {
             HideFramePreview();
             ResizeShellBar(args.NewSize.Width);
+            if (_mountedLayout is { } layout && layout.Pack.Skin is { } skin)
+            {
+                var bar = SkinLayoutXml.ResolveLayout(skin.NavigationBars, "navigation." + layout.Page);
+                if (layout.Left != CanShowSideNavigation(bar)) QueueSkinPresentation();
+            }
         };
         TitleBarRight.SizeChanged += (_, _) => ResizeShellBar(Root.ActualWidth);
         CaptionInset.RegisterPropertyChangedCallback(ColumnDefinition.WidthProperty, (_, _) => ResizeShellBar(Root.ActualWidth));
@@ -146,7 +151,7 @@ public sealed partial class MainWindow
         if (ShellNeighbor(source, key) is not { } next)
         {
             // Do not let the default XY search wrap from the outer edge into the opposite page.
-            if ((source.Parent == ShellLinks && key is VirtualKey.Up or VirtualKey.Down) ||
+            if ((source.Parent == ShellLinks && (SideNavigationActive || key is VirtualKey.Up or VirtualKey.Down)) ||
                 (BottomNavigationActive && key == VirtualKey.Up && _scoutTabs.Any(tab => tab.Tab == source)))
                 args.Handled = true;
             return;
@@ -196,9 +201,9 @@ public sealed partial class MainWindow
         // Physical navigation follows the visible strip. _links keeps the stable page IDs for Ctrl+1..4.
         if (source.Parent == ShellLinks)
         {
-            if (key == VirtualKey.Left) return AdjacentButton(ShellLinks, source, -1);
-            if (key == VirtualKey.Right) return AdjacentButton(ShellLinks, source, 1);
-            if (key != (BottomNavigationActive ? VirtualKey.Up : VirtualKey.Down)) return null;
+            if (key == (SideNavigationActive ? VirtualKey.Up : VirtualKey.Left)) return AdjacentButton(ShellLinks, source, -1);
+            if (key == (SideNavigationActive ? VirtualKey.Down : VirtualKey.Right)) return AdjacentButton(ShellLinks, source, 1);
+            if (key != (SideNavigationActive ? VirtualKey.Right : BottomNavigationActive ? VirtualKey.Up : VirtualKey.Down)) return null;
             if (_skinEditorOverlay is { } editor) return editor.Picker.IsEnabled ? editor.Picker : editor.Cancel;
             if (PreferencesPane.IsOpenAndActive) return PreferencesPane.SectionFocusTarget;
             if (MainOverlayOpen) return null;
@@ -212,6 +217,9 @@ public sealed partial class MainWindow
                 : HomeMenuTarget ?? HomeActionTarget ?? FirstDockButton;
         }
         if (!OnLaunchPage || MainInteractionBlocked) return null;
+        if (SideNavigationActive && key == VirtualKey.Left &&
+            (_scoutTabs.Any(t => t.Tab == source) || source == DatabaseRefresh || source == ShelfBrowse || source.Parent == ShelfItems))
+            return ActiveShellLink;
         if (DatabaseHost.Visibility == Visibility.Visible)
         {
             var tabs = _scoutTabs.Select(entry => entry.Tab).Where(CanReceiveShellFocus).ToArray();
@@ -220,7 +228,7 @@ public sealed partial class MainWindow
                 return key switch
                 {
                     VirtualKey.Up when section > 0 => tabs[section - 1],
-                    VirtualKey.Up when !BottomNavigationActive => ActiveShellLink,
+                    VirtualKey.Up when !DetachedNavigation => ActiveShellLink,
                     VirtualKey.Down when section + 1 < tabs.Length => tabs[section + 1],
                     VirtualKey.Down => AvailableButton(DatabaseRefresh) ?? (BottomNavigationActive ? ActiveShellLink : null),
                     VirtualKey.Right when CanReceiveShellFocus(DatabaseSearch) => DatabaseSearch,
@@ -233,7 +241,7 @@ public sealed partial class MainWindow
         if (source == ShelfBrowse)
             return key switch
             {
-                VirtualKey.Up when !BottomNavigationActive => ActiveShellLink,
+                VirtualKey.Up when !DetachedNavigation => ActiveShellLink,
                 VirtualKey.Right => HomeMenuTarget ?? ReachableBuildButton() ?? FirstDockButton,
                 VirtualKey.Down => ReachableShelfButton() ?? (BottomNavigationActive ? ActiveShellLink : null),
                 _ => null
@@ -253,24 +261,38 @@ public sealed partial class MainWindow
             VirtualKey.Left => AdjacentButton(BuildChoices, source, -1) ?? ReachableShelfButton(),
             VirtualKey.Right => AdjacentButton(BuildChoices, source, 1),
             VirtualKey.Down => FirstDockButton,
-            VirtualKey.Up => HomeMenuTarget ?? (BottomNavigationActive ? null : ActiveShellLink),
+            VirtualKey.Up => HomeMenuTarget ?? (DetachedNavigation ? null : ActiveShellLink),
             _ => null
         };
     }
 
-    private void LocalizeShell()
+    private void SetShellLabels(bool vertical)
     {
         string[] titles = ["shellHome", "shellLaunch", "workshopSection", "settings"];
+        string[] glyphs = ["\uE80F", "\uE9D9", "\uE719", "\uE713"];
         for (int i = 0; i < _links.Length; i++)
         {
             string label = _text.Get(titles[i]);
-            _links[i].Content = label;
+            if (vertical)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+                row.Children.Add(new FontIcon { Glyph = glyphs[i], FontSize = 16,
+                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") });
+                row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+                _links[i].Content = row;
+            }
+            else _links[i].Content = label;
             AutomationProperties.SetName(_links[i], label);
             string hint = $"{label}  Ctrl+{i + 1}";
             if (_links[i] == NavSettings)
                 hint += $"\n{_text.Get("commandPaletteTitle")}  Ctrl+K\n{_text.Get("taskCenterTitle")}  Ctrl+J";
             ToolTipService.SetToolTip(_links[i], hint);
         }
+    }
+
+    private void LocalizeShell()
+    {
+        SetShellLabels(SideNavigationActive);
         ShelfTitle.Text = _text.Get("shellProjects");
         BuildsTitle.Text = _text.Get("shellVersions");
         var browse = _text.Get("shellBrowse");
@@ -294,14 +316,16 @@ public sealed partial class MainWindow
         TitleBarContent.Margin = new Thickness(gutter, 0, 0, 0);
         TitleBarContent.ColumnSpacing = 6 + 5 * t;
         ShellBrand.FontSize = 15 + 6 * t;
-        ShellLinks.Spacing = 2 + 2 * t;
+        ShellLinks.Spacing = SideNavigationActive ? 6 : 2 + 2 * t;
         ShellLinks.Margin = new Thickness(0, inset, 0, inset);
         ShellLinks.MinHeight = 36;
-        NavMark.Width = Math.Round(16 + 10 * t);
+        double markerLength = Math.Round(16 + 10 * t);
         double thickness = Math.Round(2 + t);
-        if (NavMark.Height != thickness)
+        NavMark.Width = SideNavigationActive ? thickness : markerLength;
+        double markerHeight = SideNavigationActive ? markerLength : thickness;
+        if (NavMark.Height != markerHeight)
         {
-            NavMark.Height = thickness;
+            NavMark.Height = markerHeight;
             LauncherCornerStyle.Apply(NavMark, Border.CornerRadiusProperty, new CornerRadius(1.5));
         }
         AiTitleButton.MaxWidth = ConsoleButton.MaxWidth = 36 + 24 * t;
@@ -330,6 +354,18 @@ public sealed partial class MainWindow
         TitleBrand.Measure(space);
         double font = 12 + 4 * t;
         double padding = 7 + 9 * t;
+        if (SideNavigationActive)
+        {
+            foreach (var link in _links)
+            {
+                link.FontSize = 15;
+                link.MinWidth = 0;
+                link.Padding = new Thickness(10, 0, 5, 0);
+            }
+            TitleBar.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+            UpdateTitleHitRegions();
+            return;
+        }
         double nav = MeasureLinks(font, padding);
         if (BottomNavigationActive)
         {
@@ -401,15 +437,18 @@ public sealed partial class MainWindow
         if (_links.Length == 0 || _closed || ShellNav.ActualWidth <= 0) return;
         var button = _links[(int)_visiblePage];
         if (!button.IsLoaded || button.ActualWidth <= 0) return;
-        double x = button.TransformToVisual(ShellNav).TransformPoint(new(0, 0)).X +
-            (button.ActualWidth - NavMark.Width) / 2;
-        double previous = NavMotion.X;
+        var position = button.TransformToVisual(ShellNav).TransformPoint(new(0, 0));
+        bool vertical = SideNavigationActive;
+        double target = vertical ? position.Y + (button.ActualHeight - NavMark.Height) / 2
+            : position.X + (button.ActualWidth - NavMark.Width) / 2;
+        double previous = vertical ? NavMotion.Y : NavMotion.X;
         if (_navMotion is { } motion) StopHomeStoryboard(motion);
-        NavMotion.X = x;
-        if (!animate || !ShellMotion || PagePreset == SkinMotionPreset.None || Math.Abs(x - previous) < 1) return;
+        NavMotion.X = vertical ? 0 : target;
+        NavMotion.Y = vertical ? target : 0;
+        if (!animate || !ShellMotion || PagePreset == SkinMotionPreset.None || Math.Abs(target - previous) < 1) return;
         _navMotion = new Storyboard { FillBehavior = FillBehavior.Stop };
         var spec = SkinMotionPolicy.Spec(PagePreset);
-        SkinMotionEffects.Tween(_navMotion, NavMotion, "X", previous, x, Math.Min(spec.EnterMs, 250), spec);
+        SkinMotionEffects.Tween(_navMotion, NavMotion, vertical ? "Y" : "X", previous, target, Math.Min(spec.EnterMs, 250), spec);
         _navMotion.Begin();
     }
 

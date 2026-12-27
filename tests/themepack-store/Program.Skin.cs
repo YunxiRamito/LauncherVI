@@ -242,7 +242,7 @@ internal static partial class Program
                     ["default.dark"] = "images/night.png", ["default.light"] = "images/day.jpg" },
                 assets = new[] { "web/main.js", "web/app.css", "fonts/sample.woff2" },
                 sounds = new { click = "c.wav" },
-                appearance = new { homeLayout = "centered", settingsLayout = "tiles", widgetStyle = "bevel",
+                appearance = new { homeLayout = "centered", settingsLayout = "tiles", widgetStyle = "bevel", material = "glass",
                     light = new { accent = "#123456" }, dark = new { text = "#FEFEFE" } }
             });
             var archive = Package(manifest, ("layouts/home.xml", Bytes(layout)), ("styles/theme.xml", Bytes(styles)),
@@ -253,6 +253,11 @@ internal static partial class Program
             await AssertThrowsAsync<LauncherThemePackValidationException>(
                 () => store.UpgradeArchiveAsync(archive, id, expectedSchema: 1), "mismatched catalogue schema on update");
             Assert(store.LoadInstalled().Single().ButtonSounds.Count == 4, "rejected schema preserves installed data");
+            foreach (string preset in new[] { "tabs", "sidebar" })
+            {
+                var detail = await store.UpgradeArchiveAsync(Package(Theme(new { appearance = new { settingsLayout = preset } })), id);
+                Assert(detail.Skin?.Appearance.SettingsLayout == preset, $"persistent categories {preset}");
+            }
             var updated = await store.UpgradeArchiveAsync(archive, id, expectedSchema: 2,
                 expectedTags: ["animation", "sound", "dualMode"]);
             var reopened = store.LoadInstalled().Single();
@@ -263,7 +268,7 @@ internal static partial class Program
                 reopened.Skin.Backgrounds["settings.personalization"] == "images/sea.gif" &&
                 reopened.Skin.Backgrounds["default.light"] == "images/day.jpg" &&
                  reopened.Skin.ImageAspectRatio == 16d / 9 &&
-                 reopened.Skin.Appearance is { HomeLayout: "centered", SettingsLayout: "tiles", WidgetStyle: "bevel" } &&
+                 reopened.Skin.Appearance is { HomeLayout: "centered", SettingsLayout: "tiles", WidgetStyle: "bevel", Material: "glass" } &&
                 reopened.Skin.Assets.Count == 3, "XML, styles, offline resources and media survive publication and reload");
             Assert(reopened.Skin!.ParsedLayouts["home"].Single().Id == "home.launch" &&
                 reopened.Skin.ParsedStyles.Single().CornerRadius == 12 &&
@@ -274,7 +279,9 @@ internal static partial class Program
 
             await Reject("empty", Theme(new { }));
             await Reject("only native defaults", Theme(new { appearance = new { homeLayout = "native",
-                settingsLayout = "native", widgetStyle = "native" } }));
+                settingsLayout = "native", widgetStyle = "native", material = "native" } }));
+            await Reject("unknown surface", Theme(new { appearance = new { material = "mica" } }));
+            await Reject("null surface", Theme(new { appearance = new { material = (string?)null } }));
             await Reject("unknown home layout", Theme(new { appearance = new { homeLayout = "hidden" } }));
             await Reject("unknown settings layout", Theme(new { appearance = new { settingsLayout = "cards" } }));
             await Reject("null widget style", Theme(new { appearance = new { widgetStyle = (string?)null } }));

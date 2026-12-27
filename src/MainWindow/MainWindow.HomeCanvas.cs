@@ -231,7 +231,7 @@ public sealed partial class MainWindow
             if (_widgetsSurface is null)
             {
                 _widgetsSurface = CreateBuiltInWidgetsSurface();
-                _widgetsSurface.SetSkinStyle(ActiveSkinPack?.Skin?.Appearance.WidgetStyle ?? "native");
+                ApplyWidgetSkin();
                 _widgetsSurface.LayoutReset += SyncOverlayGeometry;
                 _widgetsSurface.CardBoundsChanged += QueueSyncOverlayGeometry;
                 _widgetsSurface.SkinWidgetPositionChanged += SkinWidgetPositionChanged;
@@ -430,9 +430,33 @@ public sealed partial class MainWindow
             isHighContrast: () => _highContrast,
             isSeamless: () => _horizonEnabled,
             createHttpClient: PluginHttpAccess.CreateImageClient,
-            activePack: () => _activeThemePack?.Id ?? "",
+            activePack: () => ActiveSkinPack?.Id ?? "",
             readFont: (id, file, ct) => WidgetThemeFont.ReadAsync(
                 _installedThemePacks.FirstOrDefault(p => p.Id == id), file, ct));
+    }
+
+    private void ApplyWidgetSkin()
+    {
+        if (_widgetsSurface is null) return;
+        FontFamily? font = null;
+        if (ActiveSkinPack is { Skin: { } skin } pack)
+        {
+            string scheme = _palette.IsDark ? "dark" : "light";
+            var rule = skin.ParsedStyles.Where(r => r.Target == "home.widgets" && r.State == "normal" &&
+                r.FontFamily is not null && (r.Mode == "any" || r.Mode == scheme))
+                .OrderBy(r => r.Mode == scheme).LastOrDefault();
+            if (rule is not null)
+            {
+                try { font = SkinLayoutStyles.ResolveFont(pack, rule); }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                {
+                    LauncherLog.Write("theme", $"Using the default widget font ({error.GetType().Name}).");
+                }
+            }
+        }
+        _widgetsSurface.SetSkinStyle(EffectiveWidgetStyle,
+            (ControlTemplate)Root.Resources["SkinBevelButtonTemplate"],
+            (ControlTemplate)Root.Resources["SkinSurfaceButtonTemplate"], _skinPolicy.Radius, font);
     }
 
     private void PreparePluginFlyout(FlyoutBase flyout)
@@ -441,7 +465,7 @@ public sealed partial class MainWindow
             return;
 
         var theme = LauncherDialogTheme.FromPalette(_shellPalette,
-            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+            EffectiveWindowStyle == AppearanceWindowStyle.Windows11);
         switch (flyout)
         {
             case Flyout contentFlyout:

@@ -48,7 +48,10 @@ public sealed partial class MainWindow
         }
 
         if (_tray is not null)
-            Engine.LauncherLog.Write("tray", $"托盘图标已创建（attached={_tray.IsAttached} icon={icon}）");
+        {
+            if (_windowIcon is not null) _tray.SetThemeIcon(_windowIcon.Large);
+            Engine.LauncherLog.Write("tray", $"通知区图标 attached={_tray.IsAttached} error={_tray.LastAddError}");
+        }
         AppWindow.Closing += Window_Closing;
         Activated += Window_TrayActivated;
         Closed += Window_TrayClosed;
@@ -192,8 +195,15 @@ public sealed partial class MainWindow
     {
         // A taskbar restore when Explorer had no tray should undo the deferred
         // quit just like an explicit ShowFromTray.
-        if (args.WindowActivationState != WindowActivationState.Deactivated && !_hiddenInTray && !IsWindowMinimized())
-            _deferredExit.Cancel();
+        if (args.WindowActivationState == WindowActivationState.Deactivated) return;
+        // Access denied at low integrity is stable. Do not block every window activation
+        // retrying an operation Explorer will reject in that session.
+        if (_tray is { IsAttached: false, LastAddError: not 5 } tray && !_exitRequested)
+        {
+            tray.EnsureAttached();
+            if (tray.IsAttached) Engine.LauncherLog.Write("tray", "通知区图标已恢复");
+        }
+        if (!_hiddenInTray && !IsWindowMinimized()) _deferredExit.Cancel();
     }
 
     private void Window_TrayClosed(object sender, WindowEventArgs args)

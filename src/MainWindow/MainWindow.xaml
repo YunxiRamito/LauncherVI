@@ -99,6 +99,50 @@
                     </VisualStateManager.VisualStateGroups>
                 </ContentPresenter>
             </ControlTemplate>
+            <ControlTemplate x:Key="SkinGlassButtonTemplate" TargetType="Button">
+                <Grid x:Name="GlassFace">
+                    <VisualStateManager.VisualStateGroups>
+                        <VisualStateGroup x:Name="CommonStates">
+                            <VisualState x:Name="Normal" />
+                            <VisualState x:Name="PointerOver">
+                                <VisualState.Setters><Setter Target="Gleam.Opacity" Value="1"/></VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Pressed">
+                                <VisualState.Setters>
+                                    <Setter Target="Gleam.Opacity" Value="0.28"/>
+                                    <Setter Target="ContentPresenter.Opacity" Value="0.92"/>
+                                </VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Disabled">
+                                <VisualState.Setters><Setter Target="GlassFace.Opacity" Value="0.62"/></VisualState.Setters>
+                            </VisualState>
+                        </VisualStateGroup>
+                    </VisualStateManager.VisualStateGroups>
+                    <ContentPresenter x:Name="ContentPresenter"
+                                      Background="{TemplateBinding Background}"
+                                      Foreground="{TemplateBinding Foreground}"
+                                      BorderBrush="{TemplateBinding BorderBrush}"
+                                      BorderThickness="{TemplateBinding BorderThickness}"
+                                      CornerRadius="{TemplateBinding CornerRadius}"
+                                      Padding="{TemplateBinding Padding}"
+                                      HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                      VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                      Content="{TemplateBinding Content}"
+                                      ContentTemplate="{TemplateBinding ContentTemplate}"
+                                      ContentTransitions="{TemplateBinding ContentTransitions}"/>
+                    <Border x:Name="Gleam" CornerRadius="{TemplateBinding CornerRadius}" BorderThickness="1"
+                            IsHitTestVisible="False" Opacity="0.72">
+                        <Border.BorderBrush>
+                            <LinearGradientBrush StartPoint="0.12,0" EndPoint="0.9,1">
+                                <GradientStop Offset="0" Color="#E6FFFFFF"/>
+                                <GradientStop Offset="0.36" Color="#28FFFFFF"/>
+                                <GradientStop Offset="0.65" Color="#20071024"/>
+                                <GradientStop Offset="1" Color="#A8FFFFFF"/>
+                            </LinearGradientBrush>
+                        </Border.BorderBrush>
+                    </Border>
+                </Grid>
+            </ControlTemplate>
             <!-- Decorative edges are overlay-only. The native button retains its hit target, focus and content. -->
             <ControlTemplate x:Key="SkinBevelButtonTemplate" TargetType="Button">
                 <Grid x:Name="Face">
@@ -453,7 +497,13 @@
               <RowDefinition Height="*"/>
               <RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
-          <Grid x:Name="ContentViewport">
+          <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <Grid x:Name="SideNavigationHost" Visibility="Collapsed" Width="152"
+                Background="{StaticResource SurfaceBrush}" Padding="7,18,7,0"/>
+          <Grid x:Name="ContentViewport" Grid.Column="1">
           <Grid x:Name="PageMotionHost">
           <Viewbox x:Name="ScaledViewport" Stretch="None" StretchDirection="Both">
             <Grid x:Name="ScaledContent" Width="1280" Height="720" UseLayoutRounding="False"
@@ -589,8 +639,10 @@
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <PersonPicture x:Name="GreetingAvatar" Width="40" Height="40" IsTabStop="False" IsHitTestVisible="False"
-                                                   AutomationProperties.AccessibilityView="Raw" />
+                                    <Grid x:Name="ProfilePortrait" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <PersonPicture x:Name="GreetingAvatar" Width="40" Height="40" IsTabStop="False" IsHitTestVisible="False"
+                                                       AutomationProperties.AccessibilityView="Raw" />
+                                    </Grid>
                                     <StackPanel x:Name="ProfileWords"
                                                 Grid.Column="1" Spacing="3" VerticalAlignment="Center" MaxWidth="270">
                                         <TextBlock x:Name="GreetingSignedOutText" Foreground="{StaticResource TextBrush}"
@@ -1058,7 +1110,7 @@
                 </Grid>
             </Border>
           </Grid>
-          <Grid x:Name="BottomNavigationHost" Grid.Row="1" Visibility="Collapsed"
+          <Grid x:Name="BottomNavigationHost" Grid.Row="1" Grid.ColumnSpan="2" Visibility="Collapsed"
                 Background="{StaticResource SurfaceBrush}" Padding="18,0">
               <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="Auto"/>

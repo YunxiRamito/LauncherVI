@@ -27,11 +27,11 @@ public sealed partial class SettingsPane
     internal void ApplySkinDetails(string preset, SkinLayoutScope scope)
     {
         if (!_isOpen || _highContrast || _selectedIndex >= _categories.Length || !IsSettingsDetail ||
-            preset is not ("tiles" or "list")) return;
+            preset is not ("tiles" or "list" or "sidebar" or "tabs")) return;
         var selected = _categories[_selectedIndex];
         if (selected != GeneralButton && selected != PersonalizationButton) return;
 
-        bool list = preset == "list";
+        bool list = preset != "tiles";
         var colors = SkinSettingsColors(list);
         var stroke = list ? new Thickness(0, 0, 0, 1) : new Thickness(1, 1, 1, 2);
         var fieldFill = Brush(LauncherPalette.Mix(colors.Surface.Color, colors.Hover.Color, .4));
@@ -101,27 +101,19 @@ public sealed partial class SettingsPane
             scope.Set(control, Control.BorderBrushProperty, colors.Edge);
             scope.Set(control, Control.BorderThicknessProperty, stroke);
 
-            // Let WinUI own pointer, keyboard, disabled and popup behavior. Some controls
-            // have local state brushes, others inherit them. Restore each case exactly.
-            var states = control.Resources;
-            void State(string suffix, SolidColorBrush brush)
-            {
-                string key = prefix + suffix;
-                bool local = states.TryGetValue(key, out var previous);
-                states[key] = brush;
-                scope.OnReset(() =>
-                {
-                    if (!states.TryGetValue(key, out var current) || !Equals(current, brush)) return;
-                    if (local) states[key] = previous;
-                    else states.Remove(key);
-                });
-            }
+            // Do not copy a missing WinUI resource back as null when a category unloads.
+            // An owned layer leaves both local values and inherited defaults intact.
+            var states = new ResourceDictionary();
+            void State(string suffix, SolidColorBrush brush) => states[prefix + suffix] = new SolidColorBrush(brush.Color);
             State("BackgroundPointerOver", colors.Hover);
             State("BackgroundPressed", colors.Pressed);
             State("ForegroundPointerOver", colors.Text);
             State("ForegroundPressed", colors.Text);
             State("BorderBrushPointerOver", colors.Accent);
             State("BorderBrushPressed", colors.Accent);
+            var layers = control.Resources.MergedDictionaries;
+            layers.Add(states);
+            scope.OnReset(() => layers.Remove(states));
         }
     }
 }

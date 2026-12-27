@@ -51,6 +51,50 @@ if (args is [] or ["--widget-style"])
             }
         }
     }
+    // Old hosts only send a style. The new host also identifies color-only skins
+    // and can remove a radius override while the same plugin is still mounted.
+    foreach (bool dark in new[] { false, true })
+    {
+        static Windows.UI.Color Rgb(byte r, byte g, byte b) => Windows.UI.Color.FromArgb(255, r, g, b);
+        var surface = dark ? Rgb(32, 29, 61) : Rgb(249, 244, 231);
+        var text = dark ? Rgb(255, 248, 239) : Rgb(29, 30, 42);
+        var accent = dark ? Rgb(255, 224, 141) : Rgb(19, 74, 135);
+        var palette = new DanmakuTheme.HostPalette(surface, text, text, accent, accent);
+        foreach (string id in new[] { "native", "flat", "bevel", "glass" })
+        {
+            var active = DanmakuTheme.WidgetPaint.Resolve(id, dark, false, true, 7.5, palette)!;
+            Assert(active.Native == (id == "native") && active.Glass == (id == "glass"), "single style");
+            Assert(active.CornerRadius == 7.5, "authored non-integral corner has priority on all skins");
+            Assert(active.Fill.R != active.Fill.B && active.Accent.Equals(accent), "skin surface and accent reach controls");
+            Assert(active.Fill.A == 255 && (active.OuterFill.A < 255) == active.Glass, "only glass shell uses translucent paper");
+            Assert(active.FrameWidth.Right == (id == "bevel" ? 2 : 1), "hairline except for the raised frame");
+            Assert(DanmakuTheme.WidgetPaint.Resolve(id, dark, true, true, 48, palette) is null, "contrast mode restores native");
+            Assert(DanmakuTheme.WidgetPaint.Resolve(id, dark, false, false, 48, palette) is null, "detached skin restores native");
+            foreach (double? corner in new double?[] { null, 0, 3, 48, -1, 49, double.NaN, double.PositiveInfinity })
+            {
+                var adjusted = DanmakuTheme.WidgetPaint.Resolve(id, dark, false, true, corner, palette)!;
+                double? expected = corner is >= 0 and <= 48 ? corner : id is "bevel" or "flat" ? 0 : null;
+                Assert(adjusted.CornerRadius == expected, "cleared/invalid corners restore style default");
+            }
+            foreach (var source in new[] { palette, new DanmakuTheme.HostPalette(surface, surface, surface, surface, surface) })
+            {
+                var ink = DanmakuTheme.WidgetPaint.Resolve(id, dark, false, true, 0, source)!;
+                foreach (var background in new[] { ink.Fill, ink.Hover, ink.Pressed })
+                    foreach (var foreground in new[] { ink.Ink, ink.Muted, ink.Accent })
+                        Assert(DanmakuTheme.Contrast(foreground, background) >= 4.5, "legible interaction and focus states");
+                foreach (var member in DanmakuColors.All)
+                {
+                    var message = ink.Card(member, ink.Accent);
+                    Assert(member.Name == "default" ? message.Stripe is null : message.Stripe.Equals(member.Accent),
+                        "member choice and role stripe survive palette changes");
+                    var chosen = DanmakuColors.ForTheme(member, dark).Ink;
+                    if (member.Name is not ("default" or "ai-blue" or "moderation") &&
+                        DanmakuTheme.Contrast(chosen, ink.Hover) >= 4.5)
+                        Assert(message.BodyInk.Equals(chosen), "preserve legible member text colors exactly");
+                }
+            }
+        }
+    }
     if (args.Length != 0)
     {
         Console.WriteLine($"PASS: {passed} widget style checks");

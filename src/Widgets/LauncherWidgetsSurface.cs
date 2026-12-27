@@ -132,7 +132,7 @@ internal sealed partial class LauncherWidgetsSurface : Grid
         }
 
         UpdateCardContextMenu(_playabilityCard, PlayabilityCardKey);
-        ApplyCardBrushes(_playabilityCard);
+        RefreshHomeSurfaces();
 
         var prevPlayabilityVis = _playabilityCard.Visibility;
         bool layoutDirty = forceRebuild;
@@ -541,7 +541,6 @@ internal sealed partial class LauncherWidgetsSurface : Grid
                     entry.Failed = false;
                 }
                 entry.Contribution = contribution;
-                ApplyCardBrushes(entry.Card);
                 UpdateCardContextMenu(entry.Card, entry.Key);
             }
 
@@ -566,6 +565,7 @@ internal sealed partial class LauncherWidgetsSurface : Grid
 
     private static void ReleaseView(PluginCardEntry entry)
     {
+        ReleasePresentation(entry);
         if (entry.View is not { } old)
             return;
         entry.View = null;
@@ -612,6 +612,7 @@ internal sealed partial class LauncherWidgetsSurface : Grid
             var root = view.Root;
             if (!ReferenceEquals(entry.ViewRoot, root))
             {
+                ReleasePresentation(entry);
                 bool radio = c.PluginId == "com.betterradio.quick";
                 entry.MenuClip?.Dispose();
                 entry.Body.Children.Clear();
@@ -678,8 +679,16 @@ internal sealed partial class LauncherWidgetsSurface : Grid
         if (widget != null && node != null && TryShowView(entry, widget, node))
             return;
         ReleaseView(entry);
-        ApplyCardBrushes(entry.Card);
-        entry.Body.Children.Clear();
+        RenderDeclarativeCard(entry, node);
+    }
+
+    private void RenderDeclarativeCard(PluginCardEntry entry, UiNode? node)
+    {
+        var c = entry.Contribution;
+        var skin = _pluginSkin;
+        var presentation = entry.Presentation = new WidgetPresentation(node, skin);
+        if (skin?.Paint is { } paint) paint.Apply(entry.Card);
+        else ApplyCardBrushes(entry.Card);
         if (!c.HideHeader)
         {
             entry.Body.Children.Add(MakeHeader(
@@ -688,27 +697,33 @@ internal sealed partial class LauncherWidgetsSurface : Grid
         }
 
         bool cover = c.HideHeader && node is { Kind: UiNodeKindName.Stack, Variant: UiHeroVariants.Cover };
-        entry.Card.Padding = cover ? default : new Thickness(14, 11, 14, 12);
+        var padding = (skin?.Paint?.Theme.Policy ?? default).Padding(cover);
+        entry.Card.Padding = new Thickness(padding.Left, padding.Top, padding.Right, padding.Bottom);
 
         if (node is not null)
         {
+            presentation.Command = c.ExecuteCommandWithArgument is { } parameterized
+                ? parameterized
+                : (c.ExecuteCommand is { } legacy ? (cmd, _) => legacy(cmd) : null);
             var options = new UiNodeRenderOptions
             {
                 PluginDirectory = c.PluginDirectory,
                 AttachFade = _motionEnabled() ? LauncherButtonMotion.AttachFade : null,
-                Command = c.ExecuteCommandWithArgument is { } parameterized
-                    ? parameterized
-                    : (c.ExecuteCommand is { } legacy ? (cmd, _) => legacy(cmd) : null),
+                Command = presentation.Command is null ? null : presentation.Invoke,
                 Rounded = LauncherCornerStyle.Rounded,
                 HighContrast = _isHighContrast(),
                 IsDark = _isDark(),
                 PlaySound = _playSound,
-                PrepareFlyout = _prepareFlyout,
-                SweepCorners = el => LauncherCornerStyle.Sweep(el),
+                PrepareFlyout = popup => presentation.Prepare(popup, _prepareFlyout),
+                SweepCorners = root =>
+                {
+                    skin?.Apply(root);
+                    LauncherCornerStyle.Sweep(root);
+                },
                 CreateHttpClient = _createHttpClient,
                 Language = _language,
             };
-            var renderer = new UiNodeRenderer(ResolveUiToneBrush, options);
+            var renderer = new UiNodeRenderer(key => skin?.Tone(key) ?? ResolveUiToneBrush(key), options);
             try
             {
                 if (renderer.Render(node) is { } rendered)
@@ -796,22 +811,24 @@ internal sealed partial class LauncherWidgetsSurface : Grid
 
     // Never cover launch, account or navigation controls after DPI / window size changes.
     // Retain layout space to prevent measure/reflow loops and preserve manual placement.
-    internal void FitDefaultWidgets(FrameworkElement identity, FrameworkElement actions, double editorClearance)
+    internal void FitDefaultWidgets(FrameworkElement identity, FrameworkElement actions, FrameworkElement profile)
     {
         if (!identity.IsLoaded || !actions.IsLoaded || XamlRoot != identity.XamlRoot) return;
         Fit(_playabilityFrame, PlayabilityCardKey);
+        foreach (var entry in _pluginCards.Values) Fit(entry.Card, entry.Key);
         void Fit(Border card, string key)
         {
             if (card.Visibility != Visibility.Visible || !card.IsLoaded) return;
             bool custom = _settings.Positions.TryGetValue(key, out var position) && position.Custom;
-            bool overlap = !custom && (Overlaps(identity) || Overlaps(actions));
+            bool overlap = !custom && (Overlaps(identity) || Overlaps(actions) || Overlaps(profile));
             card.Opacity = overlap ? 0 : 1;
             card.IsHitTestVisible = !overlap;
             bool Overlaps(FrameworkElement other)
             {
-                if (other.Visibility != Visibility.Visible || other.ActualWidth <= 0 || other.ActualHeight <= 0) return false;
+                if (!other.IsLoaded || other.XamlRoot != XamlRoot || other.Visibility != Visibility.Visible ||
+                    other.ActualWidth <= 0 || other.ActualHeight <= 0) return false;
                 var bounds = card.TransformToVisual(other).TransformBounds(new Rect(0, 0, card.ActualWidth, card.ActualHeight));
-                return bounds.Right > 0 && bounds.Left < other.ActualWidth && bounds.Top < other.ActualHeight && bounds.Bottom > -editorClearance;
+                return bounds.Right > 0 && bounds.Left < other.ActualWidth && bounds.Top < other.ActualHeight && bounds.Bottom > -3;
             }
         }
     }
@@ -889,10 +906,13 @@ internal sealed partial class LauncherWidgetsSurface : Grid
             Glyph = glyph,
             FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
             FontSize = 13,
-            Foreground = ResolveBrush("accent"),
+            Foreground = _pluginSkin?.Paint?.Accent ?? ResolveBrush("accent"),
             VerticalAlignment = VerticalAlignment.Center,
         });
-        row.Children.Add(MakeText(title, 13, "text", FontWeights.SemiBold));
+        var label = MakeText(title, 13, "text", FontWeights.SemiBold);
+        if (_pluginSkin?.Paint is { } paint) label.Foreground = paint.Text;
+        _pluginSkin?.Apply(label);
+        row.Children.Add(label);
         return row;
     }
 
@@ -910,6 +930,7 @@ internal sealed partial class LauncherWidgetsSurface : Grid
     internal void RefreshHomeSurfaces()
     {
         ApplyCardBrushes(_playabilityCard);
+        RefreshPluginSkin();
     }
 
     private void UpdatePlayabilityShade()
@@ -966,6 +987,7 @@ internal sealed partial class LauncherWidgetsSurface : Grid
         public Border Card { get; }
         public StackPanel Body { get; }
         public HostWidgetContribution Contribution { get; set; }
+        public WidgetPresentation? Presentation { get; set; }
         public IWidgetView? View { get; set; }
         public FrameworkElement? ViewRoot { get; set; }
         public BetterRadioMenuClip? MenuClip { get; set; }

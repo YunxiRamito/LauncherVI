@@ -364,7 +364,7 @@ internal static class DanmakuChip
             if (_avatarFrame is not null)
             {
                 _avatarFrame.Background = new SolidColorBrush(next.AvatarBackground);
-                _avatarFrame.CornerRadius = square ? new CornerRadius(0) : new CornerRadius(Math.Round(9 * _zoom, 1));
+                _avatarFrame.CornerRadius = theme.PillRadius(18 * _zoom);
             }
             if (_avatarInitial is not null)
                 _avatarInitial.Foreground = new SolidColorBrush(next.AvatarInk);
@@ -389,9 +389,7 @@ internal static class DanmakuChip
             {
                 _quoteBorder.Background = new SolidColorBrush(next.QuoteBackground);
                 _quoteBorder.BorderBrush = new SolidColorBrush(next.QuoteBorder);
-                _quoteBorder.CornerRadius = square
-                    ? new CornerRadius(0)
-                    : new CornerRadius(0, Math.Round(4 * _zoom, 1), Math.Round(4 * _zoom, 1), 0);
+                _quoteBorder.CornerRadius = theme.QuoteRadius(_zoom);
             }
             if (_quoteText is not null)
                 _quoteText.Foreground = new SolidColorBrush(next.QuoteInk);
@@ -406,6 +404,8 @@ internal static class DanmakuChip
                 _quoteButton.BorderBrush = new SolidColorBrush(next.Border);
                 _quoteButton.Foreground = new SolidColorBrush(next.TimeInk);
                 _quoteButton.CornerRadius = theme.SmallRadius(_zoom);
+                theme.ApplyControlStates(_quoteButton);
+                if (_quoteButton.Content is FontIcon icon) icon.FontFamily = theme.IconFont;
             }
 
             if (_groupBadge is { } group)
@@ -945,6 +945,7 @@ internal static class DanmakuChip
                 CornerRadius = style.Theme.SmallRadius(style.Zoom),
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            style.Theme.ApplyControlStates(quoteBtn);
             string actionLabel = DanmakuLocale.QuoteReplyLabel(style.Language);
             AutomationProperties.SetName(quoteBtn, actionLabel);
             ToolTipService.SetToolTip(quoteBtn, actionLabel);
@@ -1297,7 +1298,7 @@ internal static class DanmakuChip
             Width = style.Avatar,
             Height = style.Avatar,
             Background = new SolidColorBrush(appearance.AvatarBackground),
-            CornerRadius = style.SquareCorners ? new CornerRadius(0) : new CornerRadius(style.Avatar / 2),
+            CornerRadius = style.Theme.PillRadius(style.Avatar),
             VerticalAlignment = VerticalAlignment.Center,
         };
         grid.Children.Add(initial);
@@ -1598,9 +1599,7 @@ internal static class DanmakuChip
             Background = new SolidColorBrush(appearance.QuoteBackground),
             BorderBrush = new SolidColorBrush(appearance.QuoteBorder),
             BorderThickness = new Thickness(style.QuoteRule, 0, 0, 0),
-            CornerRadius = style.SquareCorners
-                ? new CornerRadius(0)
-                : new CornerRadius(0, Math.Round(4 * style.Zoom, 1), Math.Round(4 * style.Zoom, 1), 0),
+            CornerRadius = style.Theme.QuoteRadius(style.Zoom),
             Padding = new Thickness(Math.Round(7 * style.Zoom, 1), Math.Round(3 * style.Zoom, 1),
                 Math.Round(6 * style.Zoom, 1), Math.Round(3 * style.Zoom, 1)),
             HorizontalAlignment = HorizontalAlignment.Stretch,

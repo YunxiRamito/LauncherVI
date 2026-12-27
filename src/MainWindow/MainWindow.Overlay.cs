@@ -151,9 +151,15 @@ public sealed partial class MainWindow
         {
             if (!mount.Element.Resources.TryGetValue("LauncherVI.BuiltIn.Danmaku.Appearance", out var resource) ||
                 resource is not Windows.Foundation.Collections.PropertySet options) return;
-            string style = ActiveSkinPack?.Skin?.Appearance.WidgetStyle ?? "native";
-            if (!options.TryGetValue("widgetStyle", out var old) || !Equals(old, style))
-                options["widgetStyle"] = style;
+            var appearance = ActiveSkinPack?.Skin?.Appearance;
+            void Set(string key, object value)
+            {
+                if (!options.TryGetValue(key, out var old) || !Equals(old, value)) options[key] = value;
+            }
+            Set("skinActive", appearance is not null);
+            if (_skinPolicy.Radius is double radius) Set("cornerRadius", radius);
+            else if (options.ContainsKey("cornerRadius")) options.Remove("cornerRadius");
+            Set("widgetStyle", EffectiveWidgetStyle);
         }
         catch (Exception error)
         {
@@ -303,8 +309,7 @@ public sealed partial class MainWindow
     private void SyncOverlayGeometry()
     {
         if (_widgetsSurface is { IsLoaded: true } surface && ReferenceEquals(PluginSurfaceHost.Content, surface))
-            surface.FitDefaultWidgets(GreetingPanel, ControlPanel,
-                _compactLayout ? 64d / Math.Max(.5, (_appearance.UiScale ?? 100) / 100d) : 0);
+            surface.FitDefaultWidgets(RepositoryIdentity, ControlPanel, HomeProfile);
         if (PluginOverlayHost is null || _overlayMounts.Count == 0)
             return;
 
@@ -419,6 +424,7 @@ public sealed partial class MainWindow
             double feedLeft = right - 312 - 8;
             if (_compactLayout || (CenteredHome && controls.Right > feedLeft))
                 top = Math.Min(top, controls.Top);
+            ReserveRow(OverlayLayoutBounds(RepositoryIdentity));
             ReserveRow(OverlayLayoutBounds(LaunchActionHost));
             ReserveRow(OverlayLayoutBounds(RepositoryStatusRow));
 

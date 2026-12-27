@@ -39,6 +39,18 @@ public sealed partial class MainWindow
     private bool _energySaver;
     private bool _powerEventsAttached;
     private bool SolidBackground => _highContrast || _energySaver || _appearance.MotionEffects == AppearanceMotionEffects.Speed;
+    private bool WantsGlass => ActiveSkinPack?.Skin?.Appearance.Material == "glass";
+    private bool GlassEnabled => WantsGlass && !SolidBackground && _systemColors.AdvancedEffectsEnabled;
+    private string EffectiveWidgetStyle => ActiveSkinPack?.Skin?.Appearance.WidgetStyle switch
+    {
+        "bevel" => "bevel",
+        "flat" => "flat",
+        _ when WantsGlass => GlassEnabled ? "glass" : "flat",
+        _ => "native"
+    };
+    private AppearanceMaterial EffectiveShellMaterial =>
+        SolidBackground || _skinPolicy.Colors?.Background is not null || !_systemColors.AdvancedEffectsEnabled
+            ? AppearanceMaterial.Solid : _appearance.EffectiveMaterial;
     private ActiveWallpaper? _stageWallpaper;
     private ActiveWallpaper? _resolvedWallpaper;
     private string _wallpaperSourceKey = string.Empty;
@@ -252,8 +264,7 @@ public sealed partial class MainWindow
         }
         Root.RequestedTheme = requestedTheme;
 
-        var effectiveMaterial = SolidBackground || _skinPolicy.Colors?.Background is not null || !_systemColors.AdvancedEffectsEnabled
-            ? AppearanceMaterial.Solid : _appearance.EffectiveMaterial;
+        var effectiveMaterial = EffectiveShellMaterial;
         ApplyWindowMaterial(effectiveMaterial);
         bool translucent = _backdropController is not null;
 
@@ -282,6 +293,7 @@ public sealed partial class MainWindow
             _appearance = _appearance with { UiScale = _appearance.EffectiveScalePercent(ContentViewport.ActualWidth, ContentViewport.ActualHeight) };
         ResizeScaledContent(ContentViewport.ActualWidth, ContentViewport.ActualHeight);
         PreferencesPane.SetSkinAvailability(ActiveSkinPack?.Id, SkinMotionAllowed);
+        PreferencesPane.SetPluginSkin(EffectiveWidgetStyle, _skinPolicy.Radius);
         PreferencesPane.ApplyAppearance(_appearance, _shellPalette, _text, _highContrast, _account is not null, _account?.DanmakuStyle);
         ApplyMotionEffects();
         ApplyConsolePalette();
@@ -295,8 +307,8 @@ public sealed partial class MainWindow
         // Every repaint is also the moment a theme plugin should hear about, so a handler that
         // only wants the fresh palette does not have to poll.
         RefreshDanmakuBrushes();
+        ApplyWidgetSkin();
         _pluginHost?.RaiseThemeChanged();
-        _widgetsSurface?.SetSkinStyle(ActiveSkinPack?.Skin?.Appearance.WidgetStyle ?? "native");
         _widgetsSurface?.RefreshContent(forceRebuild: true);
         QueueSkinPresentation();
     }

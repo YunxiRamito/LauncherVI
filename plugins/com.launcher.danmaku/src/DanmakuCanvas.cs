@@ -608,19 +608,8 @@ internal sealed class DanmakuCanvas : IDisposable
         _previewPill.BorderThickness = widget?.FrameWidth ?? new Thickness(1);
         _previewPill.Padding = widget?.Bevel == true ? new Thickness(8, 2, 7, 1) : new Thickness(8, 2, 8, 2);
         _previewPill.Foreground = widget is null ? _theme.MutedBrush : new SolidColorBrush(widget.Ink);
-        if (widget is not null)
-        {
-            _previewPill.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(widget.Hover);
-            _previewPill.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(widget.Pressed);
-        }
-        else if (_previewPill.Resources.ContainsKey("ButtonBackgroundPointerOver"))
-        {
-            _previewPill.Resources.Remove("ButtonBackgroundPointerOver");
-            _previewPill.Resources.Remove("ButtonBackgroundPressed");
-        }
         _previewPill.CornerRadius = _theme.SmallRadius();
-        _previewPill.FocusVisualPrimaryBrush = _theme.FocusBrush;
-        _previewPill.FocusVisualSecondaryBrush = _theme.FocusHaloBrush;
+        _theme.ApplyControlStates(_previewPill);
         if (_previewActive)
             UpdatePreviewPillText();
     }

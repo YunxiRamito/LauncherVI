@@ -1780,9 +1780,9 @@ public sealed partial class SettingsPane : UserControl
 
     private IEnumerable<Button> NavigationButtons()
     {
-        if (IsSettingsDetail) return [];
-        var navigation = IsSettingsOverview ? _overviewEntries.Select(entry => entry.Button)
-            : LauncherGroup.Children.OfType<Button>();
+        if (IsSettingsDetail && !HasDetailCategories) return [];
+        var navigation = InWorkshop ? LauncherGroup.Children.OfType<Button>()
+            : _overviewEntries.Select(entry => entry.Button);
         return navigation.Where(button => button.Visibility == Visibility.Visible && button.IsEnabled);
     }
 
@@ -1793,7 +1793,9 @@ public sealed partial class SettingsPane : UserControl
     {
         if (_navigationLayout == (overview, compact)) return;
         _navigationLayout = (overview, compact);
+        if (!HasDetailCategories) ResetDetailCategories();
         SetOverviewMode(overview);
+        if (HasDetailCategories) OverviewTiles.Visibility = Visibility.Visible;
         ApplyNavSearchFilter();
 
         // Keep the same accessible back command in the visible page header.
@@ -1804,7 +1806,7 @@ public sealed partial class SettingsPane : UserControl
             previousHeader.Children.Remove(BackButton);
             header.Children.Insert(0, BackButton);
         }
-        PaneSurface.Visibility = IsSettingsDetail ? Visibility.Collapsed : Visibility.Visible;
+        PaneSurface.Visibility = IsSettingsDetail && !HasDetailCategories ? Visibility.Collapsed : Visibility.Visible;
         DetailSearchButton.Visibility = IsSettingsDetail ? Visibility.Visible : Visibility.Collapsed;
         DetailOptions.Visibility = IsSettingsDetail ? Visibility.Visible : Visibility.Collapsed;
         CategoryHeader.Visibility = InWorkshop ? Visibility.Collapsed : Visibility.Visible;
@@ -1884,9 +1886,22 @@ public sealed partial class SettingsPane : UserControl
             bool compactNavigation = !navigationOnly && availableWidth < CompactNavigationWidth;
             FitDrawerArtwork();
             LayoutNavigation(overview, compactNavigation);
-            bool horizontal = InWorkshop && !compactNavigation;
-            double navigationWidth = IsSettingsDetail ? 0 : navigationOnly || horizontal ? availableWidth : compactNavigation ? WorkshopRailWidth :
-                Math.Min(availableWidth, NavigationPaneWidth);
+            var strip = SettingsOverviewLayout.CategoryStrip(HasDetailCategories ? _detailCategoryPreset : null, availableWidth);
+            if (HasDetailCategories)
+            {
+                bool tabs = strip.Height > 0;
+                PaneChrome.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+                PaneChrome.ColumnDefinitions[1].Width = new GridLength(0);
+                Grid.SetRow(CategoryNavigation, 1);
+                Grid.SetRowSpan(CategoryNavigation, 1);
+                Grid.SetColumn(CategoryNavigation, 0);
+                PaneSurface.VerticalAlignment = tabs ? VerticalAlignment.Top : VerticalAlignment.Stretch;
+                PaneSurface.Height = tabs ? strip.Height : double.NaN;
+                LayoutDetailCategories(tabs);
+            }
+            bool horizontal = InWorkshop && !compactNavigation || strip.Height > 0;
+            double navigationWidth = horizontal || navigationOnly ? availableWidth : IsSettingsDetail ? strip.Width :
+                compactNavigation ? WorkshopRailWidth : Math.Min(availableWidth, NavigationPaneWidth);
             double remaining = horizontal ? availableWidth : Math.Max(0, availableWidth - navigationWidth);
             if (Math.Abs(PaneSurface.MaxWidth - availableWidth) >= 0.5)
                 PaneSurface.MaxWidth = availableWidth;
@@ -1916,7 +1931,7 @@ public sealed partial class SettingsPane : UserControl
                     : new Thickness(headerLeft, headerTop, 14, shortPane ? 4 : 6);
                 if (PaneHeader.Margin != headerMargin)
                     PaneHeader.Margin = headerMargin;
-                if (horizontal)
+                if (InWorkshop && horizontal)
                     CategoryNavigation.Margin = new Thickness(20, headerMargin.Top, 14, headerMargin.Bottom);
             }
 
@@ -1934,7 +1949,7 @@ public sealed partial class SettingsPane : UserControl
                 return;
             _lastDetailResponsiveLayout = (ActualWidth, ActualHeight);
 
-            var detailMargin = horizontal ? new Thickness(0, 64, 0, 0) : new Thickness(navigationWidth, 0, 0, 0);
+            var detailMargin = horizontal ? new Thickness(0, InWorkshop ? 64 : strip.Height, 0, 0) : new Thickness(navigationWidth, 0, 0, 0);
             if (DetailHost.Margin != detailMargin)
                 DetailHost.Margin = detailMargin;
             // 两层容器初始宽度为 Auto (NaN)，首次布局时必须显式赋值。
@@ -2848,6 +2863,11 @@ public sealed partial class SettingsPane : UserControl
             }
             return;
         }
+        if (HandleDetailCategoryKey(category, key))
+        {
+            args.Handled = true;
+            return;
+        }
         if (category >= 0 && InWorkshop && LauncherGroup.Orientation == Orientation.Horizontal &&
             key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Down)
         {
@@ -3429,7 +3449,9 @@ public sealed partial class SettingsPane : UserControl
         if (Backdrop.Background is null)
             ApplyMotionEffects(_appearance.MotionEffects, _highContrast);
     }
-    private double PaneWidth => IsSettingsDetail ? 0 : PaneSurface.Width > 0 ? PaneSurface.Width : NavigationPaneWidth;
+    private double PaneWidth => IsSettingsDetail
+        ? SettingsOverviewLayout.CategoryStrip(HasDetailCategories ? _detailCategoryPreset : null, ActualWidth).Width
+        : PaneSurface.Width > 0 ? PaneSurface.Width : NavigationPaneWidth;
     private double DetailWidth => DetailPane.Width > 0 ? DetailPane.Width : 680;
     private const double NavigationPaneWidth = 226;
 

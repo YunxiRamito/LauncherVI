@@ -38,7 +38,7 @@ public sealed partial class MainWindow : IPluginHostBridge
 
         // A plugin override is what the shell actually paints with, so report it too: a theme
         // plugin that restyles itself must see its own colour when it reads the palette back.
-        if (_pluginHost is not null)
+        if (!_highContrast && _pluginHost is not null)
         {
             foreach (var (key, color) in _pluginHost.AllBrushOverrides())
                 palette[key] = color;
@@ -52,7 +52,9 @@ public sealed partial class MainWindow : IPluginHostBridge
             HighContrast = _highContrast,
             Rounded = EffectiveWindowStyle == AppearanceWindowStyle.Windows11,
             WindowStyle = EffectiveWindowStyle.ToString(),
-            Material = _appearance.EffectiveMaterial.ToString(),
+            Material = EffectiveShellMaterial.ToString(),
+            WidgetStyle = EffectiveWidgetStyle,
+            CornerRadius = _skinPolicy.Radius,
             MotionEffects = _appearance.MotionEffects.ToString(),
             UiScale = (_appearance.UiScale ?? 100) / 100.0,
             Palette = palette,

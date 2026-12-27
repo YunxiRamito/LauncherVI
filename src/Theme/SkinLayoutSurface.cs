@@ -102,7 +102,7 @@ internal sealed class SkinLayoutScope : IDisposable
 
     internal void Set(DependencyObject target, DependencyProperty property, object value)
     {
-        object original = target.ReadLocalValue(property);
+        object original = SkinLiquidLens.Underlying(target.ReadLocalValue(property));
         if (Equals(original, value)) return;
         // Don't overwrite a binding. It cannot be rebuilt by writing back its evaluated value.
         if (original != DependencyProperty.UnsetValue && original is not null &&
@@ -110,7 +110,7 @@ internal sealed class SkinLayoutScope : IDisposable
         target.SetValue(property, value);
         OnReset(() =>
         {
-            if (!Equals(target.ReadLocalValue(property), value)) return;
+            if (!Equals(SkinLiquidLens.Underlying(target.ReadLocalValue(property)), value)) return;
             if (original == DependencyProperty.UnsetValue) target.ClearValue(property);
             else target.SetValue(property, original);
         });

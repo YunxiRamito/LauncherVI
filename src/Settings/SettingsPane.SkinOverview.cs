@@ -16,11 +16,49 @@ public sealed partial class SettingsPane
     private (string? Theme, string Preset, double Offset)? _previousSkinOverview;
     private int _overviewScrollGeneration;
 
+    // One backdrop for the entire settings group, independent of the number of tiles.
+    internal void ApplyOverviewGlass(Brush material, SkinLayoutScope scope)
+    {
+        if (!_isOpen || !IsSettingsOverview || _highContrast) return;
+        var colors = SkinSettingsColors(false);
+        if (_overviewPreset == "native") AddOverviewScrollBar(colors.Surface, colors.Accent, scope);
+        scope.Set(OverviewTiles, Grid.BackgroundProperty, material);
+        scope.Set(OverviewTiles, Grid.BorderBrushProperty, SkinGlass.Edge());
+        scope.Set(OverviewTiles, Grid.BorderThicknessProperty, new Thickness(1));
+        scope.Set(OverviewOptions, Control.BackgroundProperty, material);
+        scope.Set(OverviewOptions, Control.BorderBrushProperty, SkinGlass.Edge());
+        scope.Set(OverviewOptions, Control.BorderThicknessProperty, new Thickness(1));
+        if (_overviewPreset == "native")
+        {
+            var wash = Brush(LauncherPalette.WithAlpha(_previewPalette.Background, _previewPalette.IsDark ? (byte)68 : (byte)84));
+            var edge = Brush(LauncherPalette.WithAlpha(_previewPalette.Text, 34));
+            foreach (var item in _overviewEntries)
+            {
+                scope.Set(item.Button, Control.BackgroundProperty, wash);
+                scope.Set(item.Button, Control.BorderBrushProperty, edge);
+                scope.Set(item.Button, Control.BorderThicknessProperty, new Thickness(1));
+                scope.Set(item.Description, TextBlock.ForegroundProperty, colors.Text);
+            }
+        }
+        scope.Set(OverviewTiles, Grid.CornerRadiusProperty, new CornerRadius(LauncherCornerStyle.ThemeRadius ?? 16));
+    }
+
     // Keep the real buttons, accessible names and index order. The author and the
     // layout editor can still move the same controls after this base layout is applied.
     internal void ApplySkinOverview(string preset, SkinLayoutScope scope)
     {
-        if (!_isOpen || !IsSettingsOverview || _highContrast || preset is not ("tiles" or "list")) return;
+        if (!_isOpen || _highContrast) return;
+        bool grouped = preset is "tabs" or "sidebar";
+        if (grouped)
+        {
+            if (IsSettingsDetail)
+            {
+                ApplyDetailCategories(preset, scope);
+                return;
+            }
+            preset = "tiles";
+        }
+        if (!IsSettingsOverview || preset is not ("tiles" or "list")) return;
 
         bool list = preset == "list";
         string? theme = _appearance.ActiveThemePackId;
@@ -77,7 +115,7 @@ public sealed partial class SettingsPane
             list ? SettingsOverviewLayout.ListWidthLimit : SettingsOverviewLayout.TileWidthLimit);
         LayoutOverviewFrame(BackButton.Visibility == Visibility.Visible);
         LayoutOverviewTiles(force: true);
-        StyleSkinOverview(list, scope);
+        StyleSkinOverview(list, grouped, scope);
         RestoreScroll();
     }
 
@@ -127,12 +165,12 @@ public sealed partial class SettingsPane
         return (surface, over, down, text, secondary, accent, edge);
     }
 
-    private void StyleSkinOverview(bool list, SkinLayoutScope scope)
+    private void StyleSkinOverview(bool list, bool grouped, SkinLayoutScope scope)
     {
         var (surface, over, down, text, secondary, accent, edge) = SkinSettingsColors(list);
-        var border = list ? new Thickness(0, 0, 0, 1) : new Thickness(2, 2, 2, 4);
+        var border = list || grouped ? new Thickness(0, 0, 0, 1) : new Thickness(2, 2, 2, 4);
         bool animate = !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full;
-        AddOverviewScrollHint(accent, animate, scope);
+        AddOverviewScrollBar(surface, accent, scope);
         StyleButton(OverviewOptions, new Thickness(1));
         scope.Set(OverviewOptions, FrameworkElement.HeightProperty, double.NaN);
         scope.Set(OverviewOptionsIcon, IconElement.ForegroundProperty, text);
@@ -164,7 +202,7 @@ public sealed partial class SettingsPane
             states["ButtonBackgroundPressed"] = down;
             states["ButtonBorderBrushPointerOver"] = list ? edge : accent;
             states["ButtonBorderBrushPressed"] = accent;
-            if (!list && button != OverviewOptions) return;
+            if (!list && (grouped || button != OverviewOptions)) return;
 
             LauncherCornerStyle.SetSkinOverride(button, 0);
             scope.OnReset(() => LauncherCornerStyle.SetSkinOverride(button, null));
@@ -172,29 +210,74 @@ public sealed partial class SettingsPane
         }
     }
 
-    // WinUI fades the interactive scrollbar when idle. Keep a passive cue just
-    // outside the frame, so the native drag target and the labels stay untouched.
-    private void AddOverviewScrollHint(Brush accent, bool animate, SkinLayoutScope scope)
+    private void AddOverviewScrollBar(Brush surface, Brush accent, SkinLayoutScope scope)
     {
-        // WinUI composition transitions require the same transform family. Mixing
-        // a XAML RenderTransform with OpacityTransition makes the entire page fail.
-        var hint = new Border
+        // Keep the viewer in charge of touch, wheel and keyboard scrolling. Its
+        // auto-hiding thumb is replaced by one always-interactive native control.
+        scope.Set(CategoryScroll, ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Hidden);
+        var bar = new ScrollBar
         {
-            Width = 2, Background = accent, IsHitTestVisible = false,
-            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
-            OpacityTransition = animate ? new ScalarTransition { Duration = TimeSpan.FromMilliseconds(100) } : null
+            Orientation = Orientation.Vertical, IndicatorMode = ScrollingIndicatorMode.MouseIndicator,
+            IsTabStop = false, AllowFocusOnInteraction = false, Visibility = Visibility.Collapsed,
+            Background = surface, Width = SettingsOverviewLayout.ScrollBarWidth
         };
-        AutomationProperties.SetAccessibilityView(hint, AccessibilityView.Raw);
-        Grid.SetRow(hint, 1);
-        CategoryNavigation.Children.Add(hint);
-        scope.OnReset(() => CategoryNavigation.Children.Remove(hint));
+        AutomationProperties.SetName(bar, _text("settings"));
+        AutomationProperties.SetAutomationId(bar, "SettingsOverviewScrollBar");
+        bar.Resources["ScrollBarPanningThumbBackground"] = accent;
+        bar.Resources["ScrollBarThumbBackground"] = accent;
+        bar.Resources["ScrollBarThumbFill"] = accent;
+        bar.Resources["ScrollBarTrackFillPointerOver"] = surface;
+        bar.Resources["ScrollBarVerticalThumbMinWidth"] = 12d;
+        // The stock template also animates Width back to 8 after pointer exit.
+        // A MinWidth keeps the actual thumb target usable in that state.
+        void EnsureThumbWidth(object sender, RoutedEventArgs args)
+        {
+            if (VisualTreeHelper.GetChildrenCount(bar) > 0 &&
+                VisualTreeHelper.GetChild(bar, 0) is FrameworkElement root &&
+                root.FindName("VerticalThumb") is Thumb thumb) thumb.MinWidth = 12;
+        }
+        bar.Loaded += EnsureThumbWidth;
+        var content = new ColumnDefinition();
+        var track = new ColumnDefinition { Width = new GridLength(SettingsOverviewLayout.ScrollBarWidth) };
+        CategoryNavigation.ColumnDefinitions.Add(content);
+        CategoryNavigation.ColumnDefinitions.Add(track);
+        Grid.SetColumn(bar, 1);
+        Grid.SetRow(bar, 1);
+        CategoryNavigation.Children.Add(bar);
+        bool updating = false;
+        void Scroll(object sender, RangeBaseValueChangedEventArgs args)
+        {
+            if (!updating && bar.Visibility == Visibility.Visible)
+                CategoryScroll.ChangeView(null, args.NewValue, null, true);
+        }
+        bar.ValueChanged += Scroll;
+        scope.OnReset(() =>
+        {
+            bar.ValueChanged -= Scroll;
+            bar.Loaded -= EnsureThumbWidth;
+            CategoryNavigation.Children.Remove(bar);
+            CategoryNavigation.ColumnDefinitions.Remove(track);
+            CategoryNavigation.ColumnDefinitions.Remove(content);
+        });
         void Refresh(DependencyObject _, DependencyProperty __)
         {
-            var (top, height) = SettingsOverviewLayout.ScrollHint(CategoryScroll.ViewportHeight,
+            var range = SettingsOverviewLayout.ScrollRange(CategoryScroll.ViewportHeight,
                 CategoryScroll.ScrollableHeight, CategoryScroll.VerticalOffset);
-            hint.Opacity = height > 0 && CategoryScroll.Visibility == Visibility.Visible ? .8 : 0;
-            if (hint.Height != height) hint.Height = height;
-            hint.Translation = new System.Numerics.Vector3(6, (float)top, 0);
+            if (range.Maximum == 0 || CategoryScroll.Visibility != Visibility.Visible)
+            {
+                bar.Visibility = Visibility.Collapsed;
+                return;
+            }
+            updating = true;
+            try
+            {
+                bar.Maximum = range.Maximum;
+                bar.ViewportSize = bar.LargeChange = range.Page;
+                bar.SmallChange = _overviewLayout.TileMinHeight + _overviewLayout.RowGap;
+                bar.Value = range.Value;
+                bar.Visibility = Visibility.Visible;
+            }
+            finally { updating = false; }
         }
         foreach (var property in new[] { ScrollViewer.ViewportHeightProperty, ScrollViewer.ScrollableHeightProperty,
                      ScrollViewer.VerticalOffsetProperty, UIElement.VisibilityProperty })
@@ -217,10 +300,8 @@ public sealed partial class SettingsPane
         content.Children.Add(marker);
         void Refresh(DependencyObject _, DependencyProperty __)
         {
-            bool selected = _lastCategoryIndex >= 0 && _lastCategoryIndex < _categories.Length &&
-                _categories[_lastCategoryIndex] == button;
             marker.Opacity = button.IsPressed || button.FocusState == FocusState.Keyboard ? 1 :
-                button.IsPointerOver ? .85 : selected ? .7 : 0;
+                button.IsPointerOver ? .85 : 0;
         }
         long over = button.RegisterPropertyChangedCallback(ButtonBase.IsPointerOverProperty, Refresh);
         long press = button.RegisterPropertyChangedCallback(ButtonBase.IsPressedProperty, Refresh);

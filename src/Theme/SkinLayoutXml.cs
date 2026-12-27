@@ -59,7 +59,15 @@ internal sealed record SkinLayoutStyle(string Target, string State, string Mode)
     internal double? Opacity { get; init; }
 }
 
-internal sealed record SkinNavigationBar(bool Bottom, string? Background);
+internal sealed record SkinNavigationBar(string Dock, string? Background)
+{
+    internal bool Bottom => Dock == "bottom";
+    internal bool Left => Dock == "left";
+    // Base this decision on the window, never on the resulting narrower page.
+    // That keeps resizing across the threshold from toggling the rail endlessly.
+    internal bool FitsLeft(double width, double height, double scale) => Left &&
+        width >= Math.Max(864, 152 + 660 * Math.Max(1, scale)) && height >= 408;
+}
 
 internal static class SkinLayoutXml
 {
@@ -104,11 +112,11 @@ internal static class SkinLayoutXml
         if (area == "navigation")
         {
             CheckAttributes(root, ["page", "dock", "background"]);
-            bool bottom = Choice(root, "dock", "top", "bottom") == "bottom";
+            var dock = Choice(root, "dock", "top", "bottom", "left") ?? "top";
             string? background = Color(root, "background");
-            if (background is not null && (!bottom || background.Length != 7))
-                throw Invalid("Only a bottom navigation bar may supply a solid background");
-            bar = new(bottom, background);
+            if (background is not null && (dock == "top" || background.Length != 7))
+                throw Invalid("Only a bottom or left navigation bar may supply a solid background");
+            bar = new(dock, background);
         }
         else CheckAttributes(root, ["page"]);
         if (area is not ("home" or "database" or "settings" or "workshop" or "navigation") ||
@@ -211,6 +219,16 @@ internal static class SkinLayoutXml
         rules.Where(rule => rule.Target == target && rule.State == state &&
             (rule.Mode == "any" || rule.Mode == (dark ? "dark" : "light")))
             .OrderBy(rule => rule.Mode == "any" ? 0 : 1);
+
+    // The miniature in Settings and the active shell should make the same decision.
+    // A translucent hover or an explicitly transparent selection still needs a marker.
+    internal static bool HasSelectionSurface(IEnumerable<SkinLayoutStyle> rules, string target, bool dark, bool glass = false)
+    {
+        var fill = MatchingStyles(rules, target, dark, "selected")
+            .LastOrDefault(rule => rule.Background is not null)?.Background;
+        return fill is { Length: 7 } || (fill is { Length: 9 } &&
+            byte.TryParse(fill.AsSpan(1, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var alpha) && alpha >= (glass ? 80 : 192));
+    }
 
     internal static SkinLayoutStyle[] ParseStyles(string xml)
     {

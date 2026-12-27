@@ -20,7 +20,8 @@ public sealed partial class MainWindow
     private NoticeAppearance NoticeStyle()
     {
         Color accent = _palette.AccentStrong;
-        return new(_appearance.Theme.ToString(), _appearance.Material.ToString(), _appearance.WindowStyle.ToString(),
+        return new((_palette.IsDark ? AppearanceTheme.Dark : AppearanceTheme.Light).ToString(),
+            EffectiveShellMaterial.ToString(), EffectiveWindowStyle.ToString(),
             $"#{accent.R:X2}{accent.G:X2}{accent.B:X2}", _reduceMotion);
     }
 

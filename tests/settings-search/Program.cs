@@ -40,6 +40,19 @@ double unusedPixels = (248 - compact.TileMinHeight * 4 - compact.RowGap * 3) * 1
 Check(compact.Columns == 2 && unusedPixels is >= 0 and < 4,
     "Four complete rows fit the 960 x 540 window at 150%");
 
+Check(SettingsOverviewLayout.ScrollBarWidth >= 12, "The native scrollbar has a full mouse target");
+foreach (double width in new double[] { 420, 625, 767, 768, 1010, 1600 })
+{
+    var side = SettingsOverviewLayout.CategoryStrip("sidebar", width);
+    Check(width < 768 ? side == (0, 52) :
+        side.Width is >= 212 and <= 264 && width - side.Width >= 540 && side.Height == 0,
+        $"Side navigation keeps the fields usable at {width}");
+    Check(SettingsOverviewLayout.CategoryStrip("tabs", width) == (0, 52),
+        $"Horizontal categories never take width away from settings at {width}");
+    foreach (string? preset in new[] { null, "native", "tiles", "list" })
+        Check(SettingsOverviewLayout.CategoryStrip(preset, width) == default,
+            $"Ordinary detail pages keep the whole viewport at {width}");
+}
 foreach (var width in new[] { 320d, 480d, 625d, 720d, 960d, 1440d, 2160d })
 {
     foreach (bool inlineBack in new[] { false, true })
@@ -48,11 +61,11 @@ foreach (var width in new[] { 320d, 480d, 625d, 720d, 960d, 1440d, 2160d })
         var list = SettingsOverviewLayout.Frame(width, inlineBack, "list");
         foreach (var frame in new[] { tiles, list })
         {
-            Check(frame.Left >= (inlineBack ? 62 : 12) && frame.Right >= 12 &&
-                Math.Abs(frame.Left + frame.Width + frame.Right - width) < .01,
-                $"Shared search and scroll frame fits {width}, inline back {inlineBack}");
+            Check(frame.Left >= (inlineBack ? 62 : 12) && frame.Right >= 4 &&
+                Math.Abs(frame.Left + frame.Width + SettingsOverviewLayout.ScrollBarWidth + frame.Right - width) < .01,
+                $"The scrollbar fits beside the search and category column at {width}, inline back {inlineBack}");
         }
-        Check(tiles.Width <= 808 && (inlineBack || Math.Abs(tiles.Left - tiles.Right) < .01),
+        Check(tiles.Width <= 808 && (inlineBack || Math.Abs(tiles.Left - tiles.Right - SettingsOverviewLayout.ScrollBarWidth) < .01),
             "Tile group is centered and width bounded");
         Check(list.Width <= 608 && (width < 960 || list.Width == 608 && list.Left < list.Right), "List is narrow and left aligned");
     }
@@ -84,13 +97,15 @@ Check(compactTiles.Columns == 2 && compactTiles.TileMinHeight * 4 + 3 * compactT
 var wideTiles = SettingsOverviewLayout.Measure(SettingsOverviewLayout.Frame(1010, false, "tiles").Width, 436, 14, 1.5, "tiles");
 Check(wideTiles.Rows == 7 && wideTiles.TileMinHeight * 7 + 6 * wideTiles.RowGap <= 436,
     "All fourteen compact tiles fit the desktop preview before wrapping");
-Check(SettingsOverviewLayout.ScrollHint(240, 0, 0) == default &&
-      SettingsOverviewLayout.ScrollHint(0, 480, 0) == default, "No cue for a hidden or non-scrolling viewport");
-Check(SettingsOverviewLayout.ScrollHint(240, 480, -1) == (0, 80) &&
-      SettingsOverviewLayout.ScrollHint(240, 480, 240) == (80, 80) &&
-      SettingsOverviewLayout.ScrollHint(240, 480, 500) == (160, 80), "Scroll cue follows the viewport and clamps overscroll");
-Check(SettingsOverviewLayout.ScrollHint(12, 640, 0) == (0, 12) &&
-      SettingsOverviewLayout.ScrollHint(120, 1440, 1440) == (102, 18), "Minimum cue size stays inside short windows");
+Check(SettingsOverviewLayout.Frame(625, false, "tiles").Width == 575 &&
+      SettingsOverviewLayout.Frame(1010, false, "list").Width == 608, "The track leaves the preview widths unchanged");
+Check(SettingsOverviewLayout.ScrollRange(240, 0, 0) == default &&
+      SettingsOverviewLayout.ScrollRange(0, 480, 0) == default, "Hide the scrollbar for an empty viewport or no overflow");
+Check(SettingsOverviewLayout.ScrollRange(240, 480, -1) == (480, 240, 0) &&
+      SettingsOverviewLayout.ScrollRange(240, 480, 240) == (480, 240, 240) &&
+      SettingsOverviewLayout.ScrollRange(240, 480, 500) == (480, 240, 480), "Thumb and page steps use viewport units and clamp overscroll");
+Check(SettingsOverviewLayout.ScrollRange(300, 12.5, 480) == (12.5, 300, 12.5),
+    "Resizing near the end clamps the scrollbar to the new fractional extent");
 foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
 {
     var text = strings[language];

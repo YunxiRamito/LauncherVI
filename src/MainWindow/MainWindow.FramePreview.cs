@@ -356,7 +356,7 @@ public sealed partial class MainWindow
         FrameGpu.Visibility = hasDevice ? Visibility.Visible : Visibility.Collapsed;
         FrameDevice.Text = hasDevice ? gpu : "";
         LauncherWidgetsSurface.SetPreviewSkinStyle(FramePreview, FrameRate,
-            ActiveSkinPack?.Skin?.Appearance.WidgetStyle ?? "native", _shellPalette, _highContrast);
+            EffectiveWidgetStyle, _shellPalette, _highContrast, _skinPolicy.Radius);
         FrameEstimate.Foreground = FrameRate.Foreground;
         FrameEstimate.Visibility = estimate.HasValue ? Visibility.Visible : Visibility.Collapsed;
         FrameEstimate.Text = estimate.HasValue ? string.Format(_text.Get("frameEstimate"), estimate.Value) : "";

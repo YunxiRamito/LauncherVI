@@ -57,6 +57,8 @@ internal sealed class DanmakuTheme : IDisposable
         WatchBrushColor(AccentBrush);
         WatchBrushColor(LineBrush);
         WatchBrushColor(TextBrush);
+        WatchBrushColor(MutedBrush);
+        WatchBrushColor(AccentStrongBrush);
     }
 
     /// <summary>宿主深浅主题、主题色或圆角/方角切换后触发（已合并到同一帧 UI 回调）。</summary>
@@ -114,27 +116,34 @@ internal sealed class DanmakuTheme : IDisposable
         }
     }
 
-    internal bool SquareCorners => Widget is not null ||
+    internal bool SquareCorners => Widget?.CornerRadius is double corner ? corner == 0 :
         Application.Current.Resources.TryGetValue("ControlCornerRadius", out object? value) &&
         value is CornerRadius radius && radius.TopLeft <= 0;
 
     internal FontFamily IconFont => SquareCorners ? LegacyIconFont : FluentIconFont;
 
-    internal CornerRadius CardRadius(double zoom = 1) =>
-        SquareCorners ? new CornerRadius(0) : new CornerRadius(Math.Round(10 * zoom, 1));
+    internal CornerRadius Radius(double native, double zoom = 1) =>
+        new(Widget?.CornerRadius ?? (SquareCorners ? 0 : Math.Round(native * zoom, 1)));
 
-    internal CornerRadius ControlRadius(double zoom = 1) =>
-        SquareCorners ? new CornerRadius(0) : new CornerRadius(Math.Round(6 * zoom, 1));
+    internal CornerRadius CardRadius(double zoom = 1) => Radius(10, zoom);
+    internal CornerRadius ControlRadius(double zoom = 1) => Radius(6, zoom);
+    internal CornerRadius SmallRadius(double zoom = 1) => Radius(4, zoom);
 
-    internal CornerRadius SmallRadius(double zoom = 1) =>
-        SquareCorners ? new CornerRadius(0) : new CornerRadius(Math.Round(4 * zoom, 1));
+    internal CornerRadius QuoteRadius(double zoom = 1)
+    {
+        double edge = SmallRadius(zoom).TopLeft;
+        return new CornerRadius(0, edge, edge, 0);
+    }
 
     /// <summary>
     /// 胶囊圆角按控件实际高度折半（WinUI 的 Border.CornerRadius 不会像 CSS <c>border-radius: 999px</c>
     /// 那样自动截断成半圆，写死大数会把长条拉成极端椭圆）。高度未知时用 22 的缺省值。
     /// </summary>
-    internal CornerRadius PillRadius(double height = 22) =>
-        SquareCorners ? new CornerRadius(0) : new CornerRadius(Math.Round(Math.Max(0, height) / 2.0, 1));
+    internal CornerRadius PillRadius(double height = 22)
+    {
+        double half = Math.Round(Math.Max(0, height) / 2, 1);
+        return new CornerRadius(Math.Min(half, Radius(half).TopLeft));
+    }
 
     /// <summary>
     /// 挂到浮层根画布上：监听 ActualThemeChanged 与宿主圆角扫树（LauncherCornerStyle.Sweep），
@@ -183,8 +192,11 @@ internal sealed class DanmakuTheme : IDisposable
         Widget = null;
         try
         {
-            if (_widgetOptions?.TryGetValue("widgetStyle", out var value) == true && value is string style &&
-                WidgetPaint.Resolve(style, IsDark, IsHighContrast) is { } next)
+            if (_widgetOptions is null) return;
+            object? Read(string key) => _widgetOptions.TryGetValue(key, out var value) ? value : null;
+            var palette = new HostPalette(SurfaceColor, TextColor, MutedColor, LineColor, AccentStrongColor);
+            if (WidgetPaint.Resolve(Read("widgetStyle") as string, IsDark, IsHighContrast,
+                    Read("skinActive") as bool?, Read("cornerRadius") as double?, palette) is { } next)
             {
                 // Resolve the two shared brushes before any live card adopts the new style.
                 _ = next.Frame();
@@ -217,7 +229,8 @@ internal sealed class DanmakuTheme : IDisposable
     /// </summary>
     internal CardAppearance ResolveCard(DanmakuPalette palette, double opacity, bool history)
     {
-        if (Widget is { } widget)
+        // Native-themed member messages retain their chosen ink and paper pair.
+        if (Widget is { } widget && (!widget.Native || palette.Name == "default"))
             return widget.Card(palette, AccentStrongColor);
         Color surface = SurfaceColor;
         Color line = LineColor;
@@ -406,6 +419,72 @@ internal sealed class DanmakuTheme : IDisposable
         button.Content = sample;
     }
 
+    // Keep the brush instances in use by WinUI's live visual states. A theme can change
+    // while a button is pressed or the input is focused. Never mutate system resources.
+    private readonly Dictionary<string, SolidColorBrush> _stateBrushes = new(StringComparer.Ordinal);
+
+    internal Brush ControlText => Widget is { } w ? StateBrush("Ink", w.Ink) : TextBrush;
+    internal Brush ControlMuted => Widget is { } w ? StateBrush("Muted", w.Muted) : MutedBrush;
+    internal Brush ControlAccent => Widget is { } w ? StateBrush("Accent", w.Accent) : AccentStrongBrush;
+
+    private SolidColorBrush StateBrush(string key, Color color)
+    {
+        if (!_stateBrushes.TryGetValue(key, out var brush))
+            _stateBrushes[key] = brush = new SolidColorBrush(color);
+        else if (!brush.Color.Equals(color))
+            brush.Color = color;
+        return brush;
+    }
+
+    private void SetState(Control control, string key, Color? next)
+    {
+        if (next is { } color)
+            control.Resources[key] = StateBrush(key, color);
+        else if (_stateBrushes.TryGetValue(key, out var ours) &&
+            control.Resources.TryGetValue(key, out var current) && ReferenceEquals(current, ours))
+            control.Resources.Remove(key);
+    }
+
+    internal void ApplyControlStates(Control control)
+    {
+        var widget = Widget;
+        control.FocusVisualPrimaryBrush = widget is null ? FocusBrush : StateBrush("Focus", widget.Accent);
+        control.FocusVisualSecondaryBrush = widget is null ? FocusHaloBrush : StateBrush("Halo", widget.Fill);
+        if (widget is null && _stateBrushes.Count == 0) return;
+
+        if (control is TextBox input)
+        {
+            SetState(input, "TextControlBackgroundPointerOver", widget?.Hover);
+            SetState(input, "TextControlBackgroundFocused", widget?.Fill);
+            SetState(input, "TextControlBackgroundDisabled", widget?.Fill);
+            SetState(input, "TextControlBorderBrushPointerOver", widget?.Ink);
+            SetState(input, "TextControlBorderBrushFocused", widget?.Accent);
+            SetState(input, "TextControlBorderBrushDisabled", widget?.Line);
+            SetState(input, "TextControlForegroundPointerOver", widget?.Ink);
+            SetState(input, "TextControlForegroundFocused", widget?.Ink);
+            SetState(input, "TextControlForegroundDisabled", widget?.Muted);
+            SetState(input, "TextControlPlaceholderForegroundPointerOver", widget?.Muted);
+            SetState(input, "TextControlPlaceholderForegroundFocused", widget?.Muted);
+            SetState(input, "TextControlPlaceholderForegroundDisabled", widget?.Muted);
+            if (widget is not null)
+                input.SelectionHighlightColor = StateBrush("Selection", WithAlpha(widget.Accent, 96));
+            else if (_stateBrushes.TryGetValue("Selection", out var selection) &&
+                ReferenceEquals(input.SelectionHighlightColor, selection))
+                input.ClearValue(TextBox.SelectionHighlightColorProperty);
+            return;
+        }
+
+        SetState(control, "ButtonBackgroundPointerOver", widget?.Hover);
+        SetState(control, "ButtonBackgroundPressed", widget?.Pressed);
+        SetState(control, "ButtonBackgroundDisabled", widget?.Fill);
+        SetState(control, "ButtonBorderBrushPointerOver", widget?.Accent);
+        SetState(control, "ButtonBorderBrushPressed", widget?.Ink);
+        SetState(control, "ButtonBorderBrushDisabled", widget?.Line);
+        SetState(control, "ButtonForegroundPointerOver", widget?.Ink);
+        SetState(control, "ButtonForegroundPressed", widget?.Ink);
+        SetState(control, "ButtonForegroundDisabled", widget?.Muted);
+    }
+
     private Brush ResolveBrush(string key, Color fallback)
     {
         try
@@ -572,41 +651,104 @@ internal sealed class DanmakuTheme : IDisposable
             }
         }
         _callbacks.Clear();
+        _stateBrushes.Clear();
         _cornerSentinel = null;
     }
 
-    // The skin owns the frame and neutral paper only. Message identity, role tags
-    // and permitted colors still come from the existing DanmakuColors resolver.
-    internal sealed class WidgetPaint(bool bevel, bool dark)
+    internal readonly record struct HostPalette(Color Surface, Color Text, Color Muted, Color Line, Color Accent);
+
+    // The skin owns the frame and paper. Message identity, role tags and permitted
+    // member colors still come from the existing DanmakuColors resolver.
+    internal sealed class WidgetPaint
     {
         private Brush? _frame;
         private Brush? _hoverFrame;
+        private readonly bool dark;
 
-        internal static WidgetPaint? Resolve(string? style, bool dark, bool highContrast) =>
-            highContrast || style is not ("bevel" or "flat") ? null : new(style == "bevel", dark);
+        internal static WidgetPaint? Resolve(string? style, bool dark, bool highContrast,
+            bool? skinActive = null, double? radius = null, HostPalette? palette = null)
+        {
+            // Older hosts only announce bevel/flat. Native needs an explicit opt-in
+            // to distinguish a color-only skin from the launcher's unmodified UI.
+            if (highContrast || skinActive == false || style is not ("native" or "bevel" or "flat" or "glass") ||
+                (style == "native" && skinActive != true)) return null;
+            return new WidgetPaint(style, dark, radius, palette);
+        }
+
+        private WidgetPaint(string style, bool dark, double? radius, HostPalette? palette)
+        {
+            this.dark = dark;
+            Native = style == "native";
+            Bevel = style == "bevel";
+            Glass = style == "glass";
+            CornerRadius = radius is >= 0 and <= 48 ? radius : Native || Glass ? null : 0;
+            Color paper = Gray(dark ? (byte)0 : (byte)255);
+            Color ink = Gray(dark ? (byte)255 : (byte)0);
+            // Match the launcher's card surface. Keep a subdued tint for bevel/flat
+            // and the actual surface for native skins. Never tint with a user's chat color.
+            Color neutral = Mix(paper, ink, Bevel ? .14 : .035);
+            Color target = palette is { } host
+                ? Native || Glass ? WithAlpha(host.Surface, 255) : Mix(neutral, host.Surface, Bevel ? .22 : .08)
+                : neutral;
+            if (!Native && !Glass && palette is { } source)
+            {
+                for (int step = 0; step <= 10; step++)
+                {
+                    var candidate = Mix(target, source.Surface, step / 10d);
+                    if (Contrast(source.Text, candidate) < 4.5 || Contrast(source.Muted, candidate) < 4.5) continue;
+                    target = candidate;
+                    break;
+                }
+            }
+            // Validate against the brightest/darkest interaction state, not just rest.
+            // A mismatched custom surface must not make pressed text disappear.
+            Fill = target;
+            for (int step = 1; step <= 10 && Contrast(ink, Mix(Fill, ink, .14)) < 4.5; step++)
+                Fill = Mix(target, paper, step / 10d);
+            Hover = Mix(Fill, ink, .07);
+            Pressed = Mix(Fill, ink, .14);
+            Ink = ReadableAccent(WithAlpha(palette?.Text ?? ink, 255), Pressed, ink);
+            Muted = ReadableAccent(WithAlpha(palette?.Muted ?? Mix(Ink, Fill, .22), 255), Pressed, Ink);
+            Accent = ReadableAccent(WithAlpha(palette?.Accent ?? Ink, 255), Pressed, Ink);
+            Line = palette is { } colors && Contrast(colors.Line, Fill) >= 2
+                ? WithAlpha(colors.Line, 255) : Mix(Fill, Ink, .52);
+        }
 
         private static Color Gray(byte level) => Color.FromArgb(255, level, level, level);
-        internal bool Bevel => bevel;
-        internal Color Fill { get; } = Gray((dark, bevel) switch
-        {
-            (true, true) => 50, (false, true) => 228, (true, false) => 22, _ => 248
-        });
-        internal Color Ink { get; } = Gray(dark ? (byte)250 : (byte)18);
-        internal Color Muted { get; } = Gray(dark ? (byte)204 : (byte)70);
-        internal Color Line { get; } = Gray(dark ? (byte)148 : (byte)100);
-        internal Color Hover => Mix(Fill, Ink, .07);
-        internal Color Pressed => Mix(Fill, Ink, .14);
-        internal Thickness FrameWidth => bevel ? new Thickness(1, 1, 2, 2) : new Thickness(1);
+        internal bool Bevel { get; }
+        internal bool Native { get; }
+        internal bool Glass { get; }
+        internal Color OuterFill => Glass ? WithAlpha(Fill, 239) : Fill;
+        internal double? CornerRadius { get; }
+        internal Color Fill { get; }
+        internal Color Ink { get; }
+        internal Color Muted { get; }
+        internal Color Line { get; }
+        internal Color Accent { get; }
+        internal Color Hover { get; }
+        internal Color Pressed { get; }
+        internal Thickness FrameWidth => Bevel ? new Thickness(1, 1, 2, 2) : new Thickness(1);
 
         internal Brush Frame(bool hover = false) => hover
             ? _hoverFrame ??= MakeFrame(true) : _frame ??= MakeFrame(false);
 
         private Brush MakeFrame(bool hover)
         {
-            if (!bevel) return new SolidColorBrush(hover ? Ink : Line);
+            if (Glass && !hover)
+                return new LinearGradientBrush
+                {
+                    StartPoint = new Windows.Foundation.Point(0, 0),
+                    EndPoint = new Windows.Foundation.Point(0, 1),
+                    GradientStops =
+                    {
+                        new GradientStop { Offset = 0, Color = WithAlpha(Gray(255), dark ? (byte)138 : (byte)235) },
+                        new GradientStop { Offset = 1, Color = WithAlpha(Line, 164) }
+                    }
+                };
+            if (!Bevel) return new SolidColorBrush(hover ? Accent : Line);
             // A hard diagonal stop puts light on the top and left edges only.
-            Color highlight = Gray(dark && !hover ? (byte)148 : (byte)255);
-            Color shadow = Gray(dark || hover ? (byte)6 : (byte)83);
+            Color highlight = hover ? Accent : Mix(Fill, Gray(255), dark ? .54 : .90);
+            Color shadow = Mix(Fill, Gray(0), dark || hover ? .92 : .65);
             return new LinearGradientBrush
             {
                 StartPoint = new Windows.Foundation.Point(0, 0),
@@ -627,7 +769,7 @@ internal sealed class DanmakuTheme : IDisposable
             {
                 "moderation" => name,
                 "default" or "ai-blue" => Ink,
-                _ => ReadableAccent(Mix(Ink, DanmakuColors.ForTheme(palette, dark).Ink, .42), Hover, Ink)
+                _ => ReadableAccent(DanmakuColors.ForTheme(palette, dark).Ink, Hover, Ink)
             };
             Color ai = ReadableAccent(DanmakuColors.AiBlue.Accent, Hover, Ink);
             Color link = stripe.HasValue ? name : ReadableAccent(accent, Hover, Ink);

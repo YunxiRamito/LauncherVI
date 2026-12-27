@@ -43,16 +43,19 @@ public sealed partial class PluginsPane : UserControl
     private readonly Windows.UI.ViewManagement.AccessibilitySettings _accessibility = new();
     private bool _syncingPermissions;
 
-    private Brush _cardBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-    private Brush _lineBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-    private Brush _textBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-    private Brush _mutedBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-    private Brush _accentBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-    private Brush _softBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+    private readonly SolidColorBrush _cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush, _softBrush;
+    private string? _renderedLanguage;
 
     public PluginsPane()
     {
         InitializeComponent();
+        // Dynamic rows and the XAML header share the same live palette brushes.
+        _cardBrush = (SolidColorBrush)Resources["PluginCardBrush"];
+        _lineBrush = (SolidColorBrush)Resources["PluginLineBrush"];
+        _textBrush = (SolidColorBrush)Resources["PluginTextBrush"];
+        _mutedBrush = (SolidColorBrush)Resources["PluginMutedBrush"];
+        _accentBrush = (SolidColorBrush)Resources["PluginAccentBrush"];
+        _softBrush = (SolidColorBrush)Resources["PluginAccentSoftBrush"];
         InitializeListMotion();
         Loaded += (_, _) => FocusButtonCreated?.Invoke(PolicyToggle);
         Unloaded += (_, _) => FocusButtonRemoved?.Invoke(PolicyToggle);
@@ -86,7 +89,11 @@ public sealed partial class PluginsPane : UserControl
         AutomationProperties.SetName(AllowThemeToggle, AllowThemeLabel.Text);
         AutomationProperties.SetName(AllowStorageToggle, AllowStorageLabel.Text);
         AutomationProperties.SetName(PolicyToggle, PermissionsHeading.Text);
-        Refresh();
+        if (_renderedLanguage != text.Language)
+        {
+            _renderedLanguage = text.Language;
+            Refresh();
+        }
     }
 
     /// <summary>Real brushes from the settings shell; the XAML starts transparent.</summary>
@@ -98,22 +105,14 @@ public sealed partial class PluginsPane : UserControl
 
     internal void ApplyPalette(Brush card, Brush line, Brush text, Brush muted, Brush accent, Brush soft, Brush onSoft)
     {
-        // 颜色没变就不重建列表：ApplyPalette 会随每次外壳重绘被调用（主题包、DPI、
-        // 插件改画刷……），每次 Children.Clear() 重建会把正在输入的表单值、焦点和滚动位置一起丢掉。
-        bool changed = SetPaletteColor("PluginCardBrush", card)
-                       | SetPaletteColor("PluginLineBrush", line)
-                       | SetPaletteColor("PluginTextBrush", text)
-                       | SetPaletteColor("PluginMutedBrush", muted)
-                       | SetPaletteColor("PluginAccentBrush", accent)
-                       | SetPaletteColor("PluginAccentSoftBrush", soft)
-                       | SetPaletteColor("PluginOnSoftBrush", onSoft);
-
-        _cardBrush = card;
-        _lineBrush = line;
-        _textBrush = text;
-        _mutedBrush = muted;
-        _accentBrush = accent;
-        _softBrush = soft;
+        // Rebuilding the list would close the flyout and commit unfinished edits.
+        SetPaletteColor(_cardBrush, card);
+        SetPaletteColor(_lineBrush, line);
+        SetPaletteColor(_textBrush, text);
+        SetPaletteColor(_mutedBrush, muted);
+        SetPaletteColor(_accentBrush, accent);
+        SetPaletteColor(_softBrush, soft);
+        SetPaletteColor((SolidColorBrush)Resources["PluginOnSoftBrush"], onSoft);
 
         bool highContrast = _accessibility.HighContrast;
         bool dark = LauncherControlFill.IsDark(card);
@@ -122,19 +121,12 @@ public sealed partial class PluginsPane : UserControl
         ((SolidColorBrush)Resources["PluginCommandStrokeBrush"]).Color = highContrast
             ? ((SolidColorBrush)Resources["PluginLineBrush"]).Color : LauncherControlFill.Stroke(dark);
 
-        if (changed)
-            Refresh();
+        UpdatePluginSkinColors();
     }
 
-    /// <summary>Updates one resource brush colour; returns true when it actually changed.</summary>
-    private bool SetPaletteColor(string key, Brush brush)
+    private static void SetPaletteColor(SolidColorBrush target, Brush brush)
     {
-        if (brush is not SolidColorBrush source || Resources[key] is not SolidColorBrush target)
-            return false;
-        if (target.Color == source.Color)
-            return false;
-        target.Color = source.Color;
-        return true;
+        if (brush is SolidColorBrush source && target.Color != source.Color) target.Color = source.Color;
     }
 
     /// <summary>Set by the main window once the plugin host exists.</summary>
@@ -203,6 +195,7 @@ public sealed partial class PluginsPane : UserControl
             _syncingPermissions = false;
         }
         LauncherCornerStyle.Sweep(PermissionsCard);
+        ApplyPluginPageSkin();
         if (!string.IsNullOrEmpty(restore)) RestoreFocusByAutomationId(restore);
     }
 
@@ -471,6 +464,7 @@ public sealed partial class PluginsPane : UserControl
             $"PluginMenu_{plugin.Manifest.Id}_reload", () => ReloadPlugin(plugin)));
 
         LauncherCornerStyle.Sweep(panel);
+        TrackPluginEditor(panel);
         return panel;
     }
 
@@ -624,6 +618,7 @@ public sealed partial class PluginsPane : UserControl
             body.Children.Add(BuildSettingRow(widget, field, status));
         body.Children.Add(status);
         LauncherCornerStyle.Sweep(body);
+        TrackPluginEditor(body);
         var theme = LauncherDialogTheme.FromBrushes(_cardBrush, _lineBrush, _textBrush, _textBrush, _mutedBrush,
             _accentBrush, LauncherDialogTheme.RoundedFromResources());
         var dialog = LauncherDialog.Create(root, theme, settings.TitleFor(UiLanguage),

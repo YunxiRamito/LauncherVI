@@ -37,6 +37,8 @@ public sealed partial class MainWindow
     private void GreetingAvatarMenu_Opening(object? sender, object args)
     {
         RefreshAvatarAvailability();
+        LauncherDialog.ApplyFlyoutPalette(GreetingAvatarMenu, LauncherDialogTheme.FromPalette(
+            _shellPalette, EffectiveWindowStyle == AppearanceWindowStyle.Windows11), GreetingSignOutItem);
         bool signedIn = _account is not null;
         GreetingSignInItem.Visibility = signedIn ? Visibility.Collapsed : Visibility.Visible;
         GreetingAccountItem.Visibility = GreetingPersonalCenterItem.Visibility = GreetingSignOutItem.Visibility =
