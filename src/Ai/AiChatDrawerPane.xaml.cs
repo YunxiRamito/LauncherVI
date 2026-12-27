@@ -71,6 +71,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     private EventHandler<LauncherAiSettings>? _settingsChangedHandler;
     private AiServiceMode _conversationMode = LauncherAiSettings.Defaults.Mode;
     private TaskCompletionSource? _activeTurnCompletion;
+    private AiRecoveryStore? _activeTurnRecovery;
 
 
     internal event EventHandler? Opened;
@@ -897,7 +898,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         DeferFocus(InputBox);
     }
 
-    private async Task ResetConversationAsync(AiChatSession? session = null, bool deletingCurrent = false)
+    private async Task ResetConversationAsync(AiChatSession? session = null)
     {
         CancelAttachmentReview();
         // Account/provider changes may arrive while the old transcript is fading or replaying.
@@ -920,11 +921,6 @@ public sealed partial class AiChatDrawerPane : UserControl
         _scrollOnOpen = false;
         ConversationReset?.Invoke(this, EventArgs.Empty);
         int resetGeneration = ++_conversationGeneration;
-        // Keep the original account and ID even if the account changes during cancellation.
-        var deletedRecovery = deletingCurrent && _activeTurnCompletion is not null && _activeLocalConversationMode == AiServiceMode.Official
-            ? RecoveryStore : null;
-        Guid deletedId = _activeLocalConversationId;
-        if (deletingCurrent) _lastOperation = null; // Invalidate pending feedback acknowledgements.
         NewChatButton.IsEnabled = false;
         try
         {
@@ -934,8 +930,6 @@ public sealed partial class AiChatDrawerPane : UserControl
             // Let the canceled turn finish before clearing its mutable history.
             if (_activeTurnCompletion is { } completion)
                 await completion.Task.ConfigureAwait(true);
-            // A final checkpoint may have been written while the cancelled turn was unwinding.
-            deletedRecovery?.Delete(deletedId);
             ClearComposerAttachments();
             _promptTokens = null;
             _outputSpeed = null;
@@ -1280,6 +1274,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         long revision = ++_turnRevision;
         SetStreamingState(true);
         _activeTurnCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _activeTurnRecovery = store;
         _turnCts = new CancellationTokenSource();
         _turnDrawerGeneration = submission.Drawer;
         var ct = _turnCts.Token;
@@ -1610,6 +1605,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                 _isStreaming = false;
                 _turnCts?.Dispose();
                 _turnCts = null;
+                _activeTurnRecovery = null;
                 _activeTurnCompletion?.TrySetResult();
                 _activeTurnCompletion = null;
             }

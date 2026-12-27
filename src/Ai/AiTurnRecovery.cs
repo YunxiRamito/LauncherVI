@@ -127,6 +127,8 @@ internal sealed class AiRecoveryStore(string root, string scope)
 {
     private const int MaxSize = 96 * 1024;
     private static readonly object Gate = new();
+    // The drawer gives each turn its own store. Only that writer can be revoked.
+    private Guid? _deletedConversation;
     private string DirectoryPath => Path.Combine(root, scope, "continuations");
     private string FileName(Guid id) => Path.Combine(DirectoryPath, id.ToString("N") + ".bin");
     private static bool StorageError(Exception e) => e is IOException or UnauthorizedAccessException or JsonException or
@@ -167,6 +169,7 @@ internal sealed class AiRecoveryStore(string root, string scope)
         if (row.Scope != scope) return false;
         lock (Gate)
         {
+            if (row.ConversationId == _deletedConversation) return false;
             string path = FileName(row.ConversationId);
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
@@ -190,9 +193,16 @@ internal sealed class AiRecoveryStore(string root, string scope)
         }
     }
 
-    internal void Delete(Guid id)
+    internal bool Delete(Guid id, bool preventFurtherSaves = false)
     {
         lock (Gate)
-            try { File.Delete(FileName(id)); } catch (Exception e) when (StorageError(e)) { }
+        {
+            try { File.Delete(FileName(id)); }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception e) when (StorageError(e)) { return false; }
+            // A checkpoint or a cancelled turn's finally may still be queued on another thread.
+            if (preventFurtherSaves) _deletedConversation = id;
+            return true;
+        }
     }
 }
