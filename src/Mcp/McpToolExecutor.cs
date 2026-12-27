@@ -59,7 +59,7 @@ internal static partial class McpToolExecutor
             "update_settings" => UpdateSettings(args),
             "update_repo_config" => UpdateRepoConfig(args),
             "manage_shader_cache" => ManageShaderCache(args),
-            "backup_saves" => BackupSaves(args),
+            "backup_saves" => await BackupSavesAsync(args, cancellation).ConfigureAwait(false),
             "download_repository" => DownloadRepository(args),
             "delete_repository" => DeleteRepository(args),
             "open_launcher_page" => OpenLauncherPage(args),
@@ -1734,9 +1734,11 @@ internal static partial class McpToolExecutor
 
     // ── 10. backup_saves ──────────────────────────────────────────────────
 
-    private static McpToolResult BackupSaves(JsonObject args)
+    private static async Task<McpToolResult> BackupSavesAsync(JsonObject args, CancellationToken cancellation)
     {
-        var settings = LauncherSettingsStore.Reload();
+        // The archive worker must not share a mutable save profile with the settings page.
+        cancellation.ThrowIfCancellationRequested();
+        var settings = LauncherSettingsStore.Load(persistMigration: false);
         var (gameRunning, gameProcs) = McpToolHelpers.DetectRunningGameProcesses(settings);
         if (gameRunning)
         {
@@ -1762,7 +1764,17 @@ internal static partial class McpToolExecutor
             savesDir = LauncherSaves.ResolveSavesDirFor(settings, repoId.Trim());
         }
 
-        var backup = LauncherSaves.Backup(settings, savesDir, label);
+        var backup = await LauncherSaves.RunArchiveAsync(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return LauncherSaves.Backup(settings, savesDir, label, beforePublish: () =>
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return null;
+            });
+        }).ConfigureAwait(false);
+        if (backup.FailureOperation == "SaveBusy")
+            return McpToolResult.Fail("game_running_or_busy", "Close the game and finish any ongoing save operation first.");
         if (!backup.Ok)
             return McpToolResult.Fail("backup_failed", backup.Error);
         try

@@ -751,6 +751,28 @@ internal static partial class LauncherSaves
         }
     }
 
+    // Hold the launch/restore lease before scheduling work, even while the pool is busy.
+    // A Windows mutex must be acquired and released on the same worker. Never await inside it.
+    internal static async Task<SaveOperationResult> RunArchiveAsync(Func<SaveOperationResult> write)
+    {
+        using var lease = LauncherRuntime.PortOperation.TryEnter();
+        if (lease is null) return FolderBusy();
+        return await Task.Run(() =>
+        {
+            try
+            {
+                using var mutex = new Mutex(false, SaveMutationMutex);
+                if (!TryAcquireSaveMutex(mutex)) return FolderBusy();
+                try { return write(); }
+                finally { mutex.ReleaseMutex(); }
+            }
+            catch (Exception error) when (SaveIoError(error) || error is InvalidDataException)
+            {
+                return SaveOperationResult.Fail(error.Message, "SaveArchive");
+            }
+        }).ConfigureAwait(false);
+    }
+
     private static readonly object BackupGate = new();
 
     /// <summary>Stage a complete archive beside its destination before replacing an export or publishing a backup.</summary>
