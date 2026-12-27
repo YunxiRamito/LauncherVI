@@ -28,7 +28,7 @@ internal readonly record struct LauncherDialogTheme(
 
     internal static LauncherDialogTheme FromPalette(LauncherPalette palette, bool rounded) =>
         new(palette.Surface, palette.Line, palette.Text, palette.Text, palette.Muted, palette.AccentStrong,
-            palette.AccentText, palette.IsDark, rounded) { ControlAccent = palette.Accent };
+            palette.AccentText, palette.IsDark, LauncherCornerStyle.ThemeRounded ?? rounded) { ControlAccent = palette.Accent };
 
     /// <summary>设置页只有画刷：暗色按卡片底色的亮度推断，圆角默认跟主窗口一致。</summary>
     internal static LauncherDialogTheme FromBrushes(Brush surface, Brush line, Brush title, Brush text, Brush muted,
@@ -45,7 +45,7 @@ internal readonly record struct LauncherDialogTheme(
             accentColor,
             ContrastOn(accentColor),
             Luminance(card) < 0.45,
-            rounded);
+            LauncherCornerStyle.ThemeRounded ?? rounded);
     }
 
     /// <summary>外壳把 ControlCornerRadius 写成 0 就是直角模式，弹窗跟着走。</summary>
@@ -118,7 +118,7 @@ internal static class LauncherDialog
             Background = new SolidColorBrush(theme.Surface),
             BorderBrush = new SolidColorBrush(theme.Line),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(theme.Rounded ? 10 : 0),
+            CornerRadius = new CornerRadius(theme.Rounded ? LauncherCornerStyle.ThemeRadius ?? 10 : 0),
             // Forms with a native scrolling presenter must not share a title visual across templates.
             Title = useNativeTitle ? title : new TextBlock
             {
@@ -148,6 +148,7 @@ internal static class LauncherDialog
             dialog.Resources["ContentDialogForeground"] = new SolidColorBrush(theme.Text);
             ApplyControlPalette(dialog.Resources, theme);
         }
+        SkinMotionEffects.AttachDialog(dialog);
         return dialog;
     }
 
@@ -240,7 +241,7 @@ internal static class LauncherDialog
             new Setter { Property = Control.BackgroundProperty, Value = new SolidColorBrush(theme.Surface) },
             new Setter { Property = Control.BorderBrushProperty, Value = new SolidColorBrush(theme.Line) },
             new Setter { Property = Control.ForegroundProperty, Value = new SolidColorBrush(theme.Text) },
-            new Setter { Property = Control.CornerRadiusProperty, Value = new CornerRadius(theme.Rounded ? 8 : 0) },
+            new Setter { Property = Control.CornerRadiusProperty, Value = new CornerRadius(theme.Rounded ? LauncherCornerStyle.ThemeRadius ?? 8 : 0) },
         },
     };
 

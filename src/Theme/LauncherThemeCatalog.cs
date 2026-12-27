@@ -16,7 +16,12 @@ internal static class LauncherVersionRequirement
             return string.Empty;
         // Preserve malformed declarations as blocked instead of silently dropping a requirement.
         if (field.ValueKind != JsonValueKind.String) return "?";
-        string version = field.GetString()!.Trim();
+        return NormalizeMinimum(field.GetString()!);
+    }
+
+    internal static string NormalizeMinimum(string value)
+    {
+        string version = value.Trim();
         return version.Length > 1 && (version[0] is 'v' or 'V') && char.IsAsciiDigit(version[1])
             ? version[1..] : version;
     }
@@ -24,7 +29,7 @@ internal static class LauncherVersionRequirement
     private static Version Normalize(Version value) =>
         new(value.Major, value.Minor, Math.Max(0, value.Build), Math.Max(0, value.Revision));
 
-    private static Version? Parse(string value) =>
+    internal static Version? Parse(string value) =>
         value.Length <= 32 && value.All(c => c == '.' || char.IsAsciiDigit(c)) &&
         Version.TryParse(value, out var parsed) ? Normalize(parsed) : null;
 
@@ -99,6 +104,11 @@ internal sealed class LauncherThemeCatalogEntry
 
     /// <summary>Optional same-origin artwork displayed by the welcome theme picker.</summary>
     internal string? PreviewImage { get; }
+    internal IReadOnlyList<string> PreviewImages { get; init; } = [];
+    internal IReadOnlyList<string> Tags { get; init; } = [];
+    internal int ThemeSchema { get; init; } = 1;
+    internal bool Featured { get; init; }
+    internal string PublishedAt { get; init; } = string.Empty;
     internal IReadOnlyDictionary<string, string> Description { get; }
 
     /// <summary>Localized description, falling back to zh-CN and then to the first available locale.</summary>
@@ -129,7 +139,8 @@ internal sealed class LauncherThemeCatalog
     internal const int MaxDocumentBytes = 1024 * 1024;
 
     // Same ceiling the store enforces on a .vitheme archive; anything larger could never install.
-    internal const long MaxPackBytes = 1L << 30;
+    internal const long MaxPackBytes = 128L * 1024 * 1024;
+    internal const int MaxScreenshots = 6;
 
     private static readonly HashSet<string> SupportedVariants = new(StringComparer.Ordinal)
     {
@@ -246,7 +257,15 @@ internal sealed class LauncherThemeCatalog
             return null;
         if (!TryString(item, "displayName", out var displayName) || !IsDisplayText(displayName, maxLength: 128))
             return null;
-        if (!TryString(item, "gameVariant", out var gameVariant) || !SupportedVariants.Contains(gameVariant))
+        int themeSchema = 1;
+        if (item.TryGetProperty("themeSchema", out var schema) &&
+            (schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out themeSchema) || themeSchema is not (1 or 2)))
+            return null;
+        if (origin.OriginalString == LauncherCatalogRoutes.ThemeV2Url && themeSchema != 2)
+            return null;
+        if (!TryString(item, "gameVariant", out var gameVariant) && themeSchema == 2)
+            gameVariant = "custom";
+        if (!SupportedVariants.Contains(gameVariant) && !(themeSchema == 2 && gameVariant == "custom"))
             return null;
         if (!TryString(item, "version", out var version) || !IsVersionName(version))
             return null;
@@ -261,21 +280,41 @@ internal sealed class LauncherThemeCatalog
         if (!ObjectKeyMatchesEntry(objectKey, id, version))
             return null;
 
-        // Preview artwork is cosmetic: a bad one is dropped without dropping the pack.
-        string? previewImage = null;
-        if (TryString(item, "previewImage", out var previewText) &&
-            TryResolveObjectKey(previewText, origin, out string previewKey, out var previewUrl) &&
-            PreviewExtensions.Any(extension => previewKey.EndsWith(extension, StringComparison.OrdinalIgnoreCase)))
+        var previews = new List<string>(MaxScreenshots);
+        void AddPreview(string? text)
         {
-            previewImage = previewUrl.AbsoluteUri;
+            if (previews.Count == MaxScreenshots || string.IsNullOrEmpty(text) ||
+                !TryResolveObjectKey(text, origin, out var key, out var resolved) ||
+                !PreviewExtensions.Any(ext => key.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) ||
+                previews.Contains(resolved.AbsoluteUri, StringComparer.Ordinal)) return;
+            previews.Add(resolved.AbsoluteUri);
         }
+        if (TryString(item, "previewImage", out var preview)) AddPreview(preview);
+        if (item.TryGetProperty("screenshots", out var shots) && shots.ValueKind == JsonValueKind.Array)
+            foreach (var shot in shots.EnumerateArray().Take(MaxScreenshots))
+                if (shot.ValueKind == JsonValueKind.String) AddPreview(shot.GetString());
+
+        var tags = new List<string>(3);
+        if (themeSchema == 2 && item.TryGetProperty("tags", out var tagArray) && tagArray.ValueKind == JsonValueKind.Array)
+            foreach (var tag in tagArray.EnumerateArray())
+                if (tag.ValueKind == JsonValueKind.String && tag.GetString() is { } value &&
+                    (value is "animation" or "sound" or "dualMode") && !tags.Contains(value)) tags.Add(value);
 
         string author = TryString(item, "author", out var rawAuthor) && IsDisplayText(rawAuthor, maxLength: 64)
             ? rawAuthor
             : "Launcher VI";
 
         return new LauncherThemeCatalogEntry(id, displayName, gameVariant, version, sizeBytes,
-            sha256.ToLowerInvariant(), url, previewImage, ReadDescription(item), author, LauncherVersionRequirement.Read(item));
+            sha256.ToLowerInvariant(), url, previews.FirstOrDefault(), ReadDescription(item), author, LauncherVersionRequirement.Read(item))
+        {
+            ThemeSchema = themeSchema,
+            Featured = item.TryGetProperty("featured", out var featured) && featured.ValueKind == JsonValueKind.True,
+            PublishedAt = TryString(item, "publishedAt", out var published) && published.Length <= 40 &&
+                DateTimeOffset.TryParse(published, System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal, out _) ? published : string.Empty,
+            Tags = tags.AsReadOnly(),
+            PreviewImages = previews.AsReadOnly(),
+        };
     }
 
     private static IReadOnlyDictionary<string, string> ReadDescription(JsonElement item)
@@ -321,7 +360,8 @@ internal sealed class LauncherThemeCatalog
         url = origin;
 
         string text = candidate.Trim();
-        if (text.Length == 0 || text.Length > 512 || text.Contains('\\'))
+        if (text.Length == 0 || text.Length > 512 || text.Contains('\\') || text.Contains('%') ||
+            text.Contains("/../", StringComparison.Ordinal) || text.Contains("/./", StringComparison.Ordinal))
             return false;
 
         if (Uri.TryCreate(text, UriKind.Absolute, out var absolute))
@@ -380,6 +420,10 @@ internal sealed class LauncherThemeCatalog
     private static bool IsSlug(string value, int maxLength)
     {
         if (value.Length is 0 || value.Length > maxLength || value[0] == '-' || value[^1] == '-')
+            return false;
+
+        if (value is "con" or "prn" or "aux" or "nul" ||
+            (value.Length == 4 && (value[..3] is "com" or "lpt") && value[3] is >= '1' and <= '9'))
             return false;
 
         var previousWasHyphen = false;
@@ -507,7 +551,7 @@ internal sealed class LauncherThemeCatalogClient
         using var online = new OnlineOperation(OnlineFeature.Themes, cancellation);
         var session = OnlineOperation.SessionToken;
         var routes = LauncherCatalogRoutes.Themes(_catalogUrl);
-        bool official = _catalogUrl.OriginalString == LauncherThemeCatalog.DefaultUrl;
+        bool official = _catalogUrl.OriginalString is LauncherThemeCatalog.DefaultUrl or LauncherCatalogRoutes.ThemeV2Url;
         var client = official ? RepositoryDownloadRoutes.PackageClient(_client) : _client;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(CatalogTimeout);
@@ -566,6 +610,8 @@ internal sealed class LauncherThemeCatalogClient
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         cancellation.ThrowIfCancellationRequested();
+        if (entry.SizeBytes is <= 0 or > LauncherThemeCatalog.MaxPackBytes)
+            throw new LauncherThemeDownloadException(LauncherThemeDownloadFailure.SizeMismatch, "Invalid theme package size.");
         if (!LauncherVersionRequirement.Allows(entry.MinLauncherVersion))
             throw new LauncherThemeDownloadException(LauncherThemeDownloadFailure.IncompatibleLauncher,
                 LauncherVersionRequirement.Label(entry.MinLauncherVersion, "en"));
@@ -975,6 +1021,12 @@ internal sealed class LauncherThemeInstallRecords
         var records = new Dictionary<string, RecordedInstall>(ReadAll(), StringComparer.Ordinal);
         records[id] = new RecordedInstall { Version = version, InstalledAt = installedAt.ToUniversalTime().ToString("o") };
         Write(records);
+    }
+
+    internal void Forget(string id)
+    {
+        var records = new Dictionary<string, RecordedInstall>(ReadAll(), StringComparer.Ordinal);
+        if (records.Remove(id)) Write(records);
     }
 
     /// <summary>Drops records whose theme directory no longer exists.</summary>

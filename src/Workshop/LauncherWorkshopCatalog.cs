@@ -40,6 +40,7 @@ internal sealed record WorkshopItem(
 {
     internal IReadOnlyList<string> EffectiveProxyFiles => ProxyFiles ?? [];
     internal string PackageHosting { get; init; } = "";
+    internal IReadOnlyList<Uri> PreviewImages { get; init; } = [];
     internal IReadOnlyList<WorkshopCompanionPlugin> CompanionPlugins { get; init; } = [];
 
     internal bool TryPackage(out Uri? uri) =>
@@ -58,7 +59,12 @@ internal sealed record WorkshopItem(
             : Dependencies ?? [];
 
     internal bool IsThemeBlocked(bool themePlaybackSupported) =>
-        !themePlaybackSupported && string.Equals(Kind, "theme", StringComparison.OrdinalIgnoreCase);
+        !themePlaybackSupported && string.Equals(Kind, "theme", StringComparison.OrdinalIgnoreCase) &&
+        ThemeEntry?.ThemeSchema != 2;
+
+    internal bool MatchesThemeTags(bool animation, bool sound, bool dualMode) =>
+        (!animation || Tags.Contains("animation")) && (!sound || Tags.Contains("sound")) &&
+        (!dualMode || Tags.Contains("dualMode"));
 
     internal string DisplayAuthor =>
         !string.IsNullOrWhiteSpace(SubmittedBy) &&
@@ -159,7 +165,8 @@ internal sealed record WorkshopCatalogSnapshot(
     string UpdatedAt,
     string? ExtensionsError = null,
     string? ThemesError = null,
-    bool ExtensionsFromCache = false);
+    bool ExtensionsFromCache = false,
+    bool ThemesPartial = false);
 
 /// <summary>
 /// Pure parsing, URL allowlisting, and merging logic for the unified Workshop catalog
@@ -735,6 +742,7 @@ internal static class LauncherWorkshopCatalogParser
                         pkgUrl = validUri!.AbsoluteUri;
                 }
 
+                if (kind == "theme" && sizeBytes > LauncherThemeCatalog.MaxPackBytes) continue;
                 if (vise && !ValidPackageMetadata(sizeBytes, pkgSha))
                     pkgUrl = null;
 
@@ -813,21 +821,24 @@ internal static class LauncherWorkshopCatalogParser
     internal static IReadOnlyList<WorkshopItem> MergeWithThemes(
         IReadOnlyList<WorkshopItem> extensions,
         IReadOnlyDictionary<string, int> themeDownloads,
-        LauncherThemeCatalog? themeCatalog)
+        LauncherThemeCatalog? themeCatalog,
+        LauncherThemeCatalog? skinCatalog = null)
     {
-        var merged = new List<WorkshopItem>(extensions.Count + (themeCatalog?.Packs.Count ?? 0));
+        var merged = new List<WorkshopItem>(extensions.Count + (themeCatalog?.Packs.Count ?? 0) + (skinCatalog?.Packs.Count ?? 0));
         var seenThemeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // The extensions feed can include a display-only copy for the website. Only
+        // entries validated by a theme catalog carry the archive metadata for installs.
         foreach (var item in extensions)
-        {
-            merged.Add(item);
-            if (string.Equals(item.Kind, "theme", StringComparison.OrdinalIgnoreCase))
-                seenThemeIds.Add(item.Id);
-        }
+            if (!string.Equals(item.Kind, "theme", StringComparison.OrdinalIgnoreCase))
+                merged.Add(item);
 
-        if (themeCatalog is not null)
+        // As on the site, existing classic IDs are reserved. An accidental duplicate must not
+        // redirect a saved link or an installed classic pack to a different publisher.
+        foreach (var catalog in new[] { themeCatalog, skinCatalog })
         {
-            foreach (var pack in themeCatalog.Packs)
+            if (catalog is null) continue;
+            foreach (var pack in catalog.Packs)
             {
                 if (!seenThemeIds.Add(pack.Id))
                     continue;
@@ -853,17 +864,21 @@ internal static class LauncherWorkshopCatalogParser
                     Categories: ["graphics"],
                     TargetRepos: [],
                     Capabilities: [],
-                    Tags: [pack.GameVariant],
+                    Tags: pack.GameVariant == "custom" ? pack.Tags : [pack.GameVariant, .. pack.Tags],
                     SourceUrl: null,
                     PackageUrl: pack.Url.AbsoluteUri,
                     PackageSha256: pack.Sha256,
                     SizeBytes: pack.SizeBytes,
                     Downloads: downloads,
-                    Featured: false,
-                    PublishedAt: string.Empty,
+                    Featured: pack.Featured,
+                    PublishedAt: pack.PublishedAt,
                     Changelog: string.Empty,
                     ThemeEntry: pack,
-                    PreviewImage: PreviewUri(pack.PreviewImage, theme: true)));
+                    PreviewImage: PreviewUri(pack.PreviewImage, theme: true))
+                {
+                    PreviewImages = pack.PreviewImages.Select(image => PreviewUri(image, theme: true))
+                        .OfType<Uri>().Distinct().Take(LauncherThemeCatalog.MaxScreenshots).ToArray(),
+                });
             }
         }
 
@@ -1200,13 +1215,14 @@ internal static class LauncherWorkshopCatalogTransport
         }
     }
 
-    internal static LauncherThemeCatalog? ReadThemePreview(string cacheFilePath)
+    internal static LauncherThemeCatalog? ReadThemePreview(string cacheFilePath, bool skins = false)
     {
         if (LauncherThemeCatalog.ResolveUrl() != LauncherThemeCatalog.DefaultUrl) return null;
         try
         {
             var json = ReadCatalogCache(cacheFilePath, LauncherThemeCatalog.MaxDocumentBytes);
-            return json is null ? null : LauncherThemeCatalog.Parse(json, new Uri(LauncherThemeCatalog.DefaultUrl));
+            var origin = new Uri(skins ? LauncherCatalogRoutes.ThemeV2Url : LauncherThemeCatalog.DefaultUrl);
+            return json is null ? null : LauncherThemeCatalog.Parse(json, origin);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
         {

@@ -35,7 +35,7 @@ public sealed partial class SettingsPane
             ArrangeLauncherWallpaperTiles(LauncherWallpaperTiles.ActualWidth);
         }
 
-        bool rounded = _appearance.WindowStyle == AppearanceWindowStyle.Windows11;
+        bool rounded = LauncherDialogTheme.RoundedFromResources();
         bool speed = _appearance.MotionEffects == AppearanceMotionEffects.Speed;
         foreach (var tile in _launcherWallpaperTiles)
         {

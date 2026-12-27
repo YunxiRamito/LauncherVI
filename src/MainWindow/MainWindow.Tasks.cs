@@ -44,7 +44,7 @@ public sealed partial class MainWindow
 
     private void AiAssistantButton_Click(object sender, RoutedEventArgs args)
     {
-        if (_launchLoadingScreenOpen)
+        if (SkinEditorOpen || RequiredUpdateBlocking || _launchLoadingScreenOpen)
             return;
         if (ParamsFlyout.IsOpen)
             ParamsFlyout.Dismiss();
@@ -56,7 +56,7 @@ public sealed partial class MainWindow
 
     private void OpenQuickParams(string? pageId = null)
     {
-        if (ParamsFlyout.IsOpen || _launchLoadingScreenOpen)
+        if (SkinEditorOpen || RequiredUpdateBlocking || ParamsFlyout.IsOpen || _launchLoadingScreenOpen)
             return;
         SetMainInteractive(false);
         SetSettingsRailVisible(false, animate: false);
@@ -82,7 +82,7 @@ public sealed partial class MainWindow
     /// </summary>
     private void OpenConsolePane()
     {
-        if (ConsolePane.IsOpen || _launchLoadingScreenOpen)
+        if (SkinEditorOpen || RequiredUpdateBlocking || ConsolePane.IsOpen || _launchLoadingScreenOpen)
             return;
         SetMainInteractive(false);
         SetSettingsRailVisible(false, animate: false);

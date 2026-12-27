@@ -84,6 +84,7 @@ public sealed partial class SettingsPane : UserControl
     private Func<string, string> _text = static key => key;
     private LauncherText? _launcherText;
     private bool _reduceMotion;
+    internal void SetPageMotionSuppressed(bool suppressed) => _reduceMotion = suppressed;
     private bool _isOpen;
     private bool _isClosing;
     private int _pageTransitionGeneration;
@@ -211,6 +212,9 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.PluginsChanged += (_, _) => ModsControl.RefreshCompanions();
         WorkshopControl.ThemePackInstalled += (_, _) => ThemePackStoreInstalled?.Invoke(this, EventArgs.Empty);
         WorkshopControl.ThemeSetActiveRequested += ThemeStoreSetActiveRequested;
+        WorkshopControl.ThemeRemoveRequested += RequestThemeRemoval;
+        WorkshopControl.BrowseThemesRequested += () => OpenWorkshopCategoryFiltered("theme");
+        WorkshopControl.ImportThemeRequested += () => ThemePackInstallRequested?.Invoke(this, EventArgs.Empty);
         WorkshopControl.OpenPluginsRequested += (_, _) => SelectPluginsCategory();
         WorkshopControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);
         WorkshopControl.ModsChanged += (_, _) => ModsControl.Refresh();
@@ -248,11 +252,12 @@ public sealed partial class SettingsPane : UserControl
         // follows the visible navigation groups, not this compatibility table.
         _categories = [GeneralButton, NotificationsButton, AccountButton, PersonalizationButton, WidgetsButton, ConnectionButton,
             GameDirectoryButton, LaunchParamsButton, SavesButton, RepositoryButton, PrecompileButton, UpdatesButton,
-            WorkshopButton, ModsButton, PluginsButton, AiIntegrationButton, AboutButton];
+            WorkshopButton, ModsButton, PluginsButton, AiIntegrationButton, AboutButton, ThemeManagementButton];
         _libraryLinks = [
             (WorkshopButton, WorkshopIcon, WorkshopText, WorkshopMarker),
             (ModsButton, ModsIcon, ModsText, ModsMarker),
-            (PluginsButton, PluginsIcon, PluginsText, PluginsMarker)
+            (PluginsButton, PluginsIcon, PluginsText, PluginsMarker),
+            (ThemeManagementButton, ThemeManagementIcon, ThemeManagementText, ThemeManagementMarker)
         ];
         InitializeOverview();
         LauncherButtonMotion.AttachFade(SettingResults);
@@ -310,21 +315,25 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(ThemePackInstallButton);
         _focusFrost.Attach(ThemePackRemoveButton);
         _focusFrost.Attach(ThemePackOpenWorkshopButton);
+        _focusFrost.Attach(ThemeLayoutButton);
+        LauncherButtonMotion.AttachFade(ThemeLockHint);
+        LauncherButtonMotion.AttachFade(WindowStyleLockHint);
+        LauncherButtonMotion.AttachFade(LauncherThemeOptions);
+        LauncherButtonMotion.AttachFade(MediaPreviewActions);
+        LauncherButtonMotion.AttachFade(ThemeStatusBarScaleSection);
         foreach (var button in new[] { WallpaperClearButton,
                      WallpaperImportButton, WallpaperScanButton, WallpaperFilterAllButton, WallpaperFilterSceneButton,
                      WallpaperFilterVideoButton, WallpaperFilterWebButton, WallpaperFilterImageButton })
             _focusFrost.Attach(button);
-        // 个性化页的控件与卡片顺序必须和 SettingsPane.xaml 一致：
-        // 外观模式 → 主题色 → 窗口风格 → 动态效果 → 材质 → UI 音效 → 壁纸 → 主题包。
-        // Up/Down 与 Tab 都直接读这两个数组，任何一处顺序变化都要同步另一处。
-        _appearanceFields = [ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, BackgroundSummaryButton, ThemePackSummaryButton,
-            BackgroundSources, CompactBackgroundSources, WallpaperImportButton, WallpaperScanButton, WallpaperClearButton,
-            WallpaperDimSlider, WallpaperAccentResetButton, WallpaperAccentButton,
-            WallpaperAccentSampleButton, WallpaperFitComboBox, WallpaperFpsComboBox,
-            ThemeKeySoundComboBox, ActiveThemePackComboBox, ThemeIntroToggle, ThemeLoadingToggle, ThemeStatusBarScaleSlider,
-            ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, ThemePackInstallButton, ThemePackRemoveButton,
-            ThemePackOpenWorkshopButton];
-        _appearanceCards = [ThemeCard, WindowStyleCard, MotionEffectsCard];
+        // Match tab order on the page and inside its two dialogs.
+        _appearanceFields = [BackgroundSummaryButton, ThemeComboBox, WindowStyleComboBox, AnimationSummaryButton, ThemeKeySoundComboBox,
+            BackgroundSources, CompactBackgroundSources, ActiveThemePackComboBox, ThemePackInstallButton, ThemePackRemoveButton,
+            ThemePackOpenWorkshopButton, ThemeLayoutButton, WallpaperImportButton, WallpaperScanButton, WallpaperClearButton,
+            WallpaperDimSlider, WallpaperAccentResetButton, WallpaperAccentButton, WallpaperAccentSampleButton,
+            WallpaperFitComboBox, WallpaperFpsComboBox, IntroMotionComboBox, LoadingMotionComboBox,
+            PageMotionComboBox, DialogMotionComboBox, ControlMotionComboBox, ThemeStatusBarScaleSlider,
+            ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, MotionEffectsComboBox];
+        _appearanceCards = [ThemeCard, WindowStyleCard, ThemeKeySoundCard];
         InitializeSettingsRailCheckBoxes();
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
         // 语言 → 快捷栏 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 内存清理 → 一键启动。
@@ -514,7 +523,7 @@ public sealed partial class SettingsPane : UserControl
         FitDrawerArtwork();
     }
 
-    private const double CompactNavigationWidth = 695;
+    private const double CompactNavigationWidth = 824;
 
     private void WorkshopTabs_SizeChanged(object sender, SizeChangedEventArgs args)
     {
@@ -535,10 +544,10 @@ public sealed partial class SettingsPane : UserControl
                 // Reserve the measured end of the last localized tab, plus
                 // breathing room. The ship starts halfway across the plate.
                 double clear = 556;
-                if (LauncherGroup.Orientation == Orientation.Horizontal && PluginsButton.IsLoaded)
+                if (LauncherGroup.Orientation == Orientation.Horizontal && ThemeManagementButton.IsLoaded)
                 {
-                    double end = PluginsButton.TransformToVisual(PaneChrome)
-                        .TransformPoint(new Windows.Foundation.Point(PluginsButton.ActualWidth, 0)).X;
+                    double end = ThemeManagementButton.TransformToVisual(PaneChrome)
+                        .TransformPoint(new Windows.Foundation.Point(ThemeManagementButton.ActualWidth, 0)).X;
                     clear = Math.Max(clear, end + 20);
                 }
                 if (ActualWidth - clear >= 114)
@@ -625,9 +634,10 @@ public sealed partial class SettingsPane : UserControl
             _appearance = settings;
             _pendingAppearance = (settings, palette, text, highContrast, signedIn, style);
             SetPaletteResources(palette, highContrast);
-            _personalizationTheme = LauncherDialogTheme.FromPalette(palette,
-                settings.WindowStyle == AppearanceWindowStyle.Windows11);
+            _personalizationTheme = LauncherDialogTheme.FromPalette(palette, LauncherDialogTheme.RoundedFromResources());
             UpdateWallpaperControls();
+            if (_lastThemeSelection != (settings.ActiveThemePackId, settings.HasWallpaper))
+                UpdateThemePackControls();
             UpdateRealizedWallpaperTiles();
             return;
         }
@@ -688,11 +698,6 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.ApplyLocalization(text);
         PluginsControl.ApplyLocalization(text);
         AiIntegrationControl.ApplyLocalization(text);
-        ThemePackOpenWorkshopButton.Content = text.Get("themePackOpenWorkshop");
-        AutomationProperties.SetName(ThemePackOpenWorkshopButton, ThemePackOpenWorkshopButton.Content?.ToString() ?? string.Empty);
-        // 主题包状态栏的占位文案可能在本地化之前就写进 UI，这里补翻一次（否则会露出 key）。
-        if (ThemePackStatus.Tag is string themeStatusKey && themeStatusKey.Length > 0)
-            ThemePackStatus.Text = text.Get(themeStatusKey);
         ApplyPortUpdateLocalization();
         ApplyPagePalette(palette, highContrast);
         ApplyRoundedSettings();
@@ -1187,7 +1192,7 @@ public sealed partial class SettingsPane : UserControl
     }
 
     /// <summary>
-    /// 页面说明只呈现官网文案（personalizationDescription）。词条还没落地时整行隐藏，
+    /// 页面说明只呈现官网文案（skinPersonalizationHint）。词条还没落地时整行隐藏，
     /// 免得把键名或本地自撰的描述当成偏好设置项显示出来。
     /// </summary>
     private void ApplyPersonalizationDescription()
@@ -1195,8 +1200,8 @@ public sealed partial class SettingsPane : UserControl
         if (PersonalizationDescription is null)
             return;
 
-        string text = _text("personalizationDescription");
-        bool available = !string.IsNullOrEmpty(text) && !string.Equals(text, "personalizationDescription", StringComparison.Ordinal);
+        string text = _text("skinPersonalizationHint");
+        bool available = !string.IsNullOrEmpty(text) && !string.Equals(text, "skinPersonalizationHint", StringComparison.Ordinal);
         PersonalizationDescription.Text = available ? text : string.Empty;
         PersonalizationDescription.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -1368,8 +1373,6 @@ public sealed partial class SettingsPane : UserControl
     private void UpdateAppearanceControls()
     {
         _appearanceReady = false;
-        ThemeComboBox.SelectedIndex = _appearance.Theme switch { AppearanceTheme.Light => 0, AppearanceTheme.Dark => 1, _ => 2 };
-        WindowStyleComboBox.SelectedIndex = _appearance.WindowStyle == AppearanceWindowStyle.Windows10 ? 0 : 1;
         MotionEffectsComboBox.SelectedIndex = _appearance.MotionEffects == AppearanceMotionEffects.Speed ? 1 : 0;
         WindowRatioComboBox.SelectedIndex = _appearance.WindowRatio switch
         {
@@ -1425,7 +1428,7 @@ public sealed partial class SettingsPane : UserControl
         ApplyPortUpdatePalette((Brush)Resources["SurfaceBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentSoftBrush"], (Brush)Resources["OnAccentSoftBrush"]);
-        var dialogTheme = LauncherDialogTheme.FromPalette(palette, _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        var dialogTheme = LauncherDialogTheme.FromPalette(palette, LauncherDialogTheme.RoundedFromResources());
         _personalizationTheme = dialogTheme;
         GameDirectoryControl.StorageTheme = () => dialogTheme;
         ModsControl.DialogTheme = dialogTheme;
@@ -1493,7 +1496,7 @@ public sealed partial class SettingsPane : UserControl
 
         foreach (var button in new[] { PortOptionsButton, WidgetsResetLayoutButton, WidgetDanmakuSettingsButton,
                      AccountPreferencesSaveButton, ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton,
-                     ThemePackInstallButton, ThemePackRemoveButton })
+                     ThemePackInstallButton, ThemePackRemoveButton, ThemePackOpenWorkshopButton, ThemeLayoutButton })
         {
             Apply(button);
             button.Foreground = (Brush)Resources["TextBrush"];
@@ -1529,6 +1532,7 @@ public sealed partial class SettingsPane : UserControl
 
     private void SetPaletteResources(LauncherPalette palette, bool highContrast)
     {
+        _previewPalette = palette;
         Color panel = palette.Surface;
         Color elevated = highContrast ? palette.Surface : LauncherPalette.Mix(palette.Surface, palette.Background, palette.IsDark ? 0.16 : 0.045);
         Color secondary = palette.Background;
@@ -1643,7 +1647,7 @@ public sealed partial class SettingsPane : UserControl
         {
             _roundedSettingsApplied = rounded;
             LauncherLog.Write("appearance", $"设置页{(rounded ? "圆角" : "直角")}：卡片 " +
-                $"{ThemePackSummaryButton.CornerRadius.TopLeft:0} · 返回按钮 {BackButton.CornerRadius.TopLeft:0}");
+                $"{BackgroundSummaryButton.CornerRadius.TopLeft:0}，返回按钮 {BackButton.CornerRadius.TopLeft:0}");
         }
     }
 
@@ -1700,16 +1704,32 @@ public sealed partial class SettingsPane : UserControl
         DetailPaneClip.Rect = new Windows.Foundation.Rect(0, 0, safeW, safeH);
     }
 
-    // The same 17 buttons stay in the visual tree across breakpoints. No duplicate
+    // The same buttons stay in the visual tree across breakpoints. No duplicate
     // commands, additional flyouts, focus registration or second settings models.
     internal bool IsSettingsOverview => _selectedIndex < 0;
     private (bool Overview, bool Compact)? _navigationLayout;
 
     internal event Action<ShellPage>? SectionChanged;
+    internal event Action? SkinSectionChanged;
+    private string? _lastSkinSection;
+    internal string? CurrentSkinSection
+    {
+        get
+        {
+            if (_selectedIndex < 0 || _categories[_selectedIndex].Tag is not string tag || tag == "workshopSection")
+                return null;
+            return (tag.EndsWith("Section", StringComparison.Ordinal) ? tag[..^7] : tag).ToLowerInvariant();
+        }
+    }
+
+    internal void SelectThemesCategory() => OpenProtocolCategory(ThemeManagementButton);
+
+    private bool UsesWorkshopControl(int index) => index >= 0 &&
+        (_categories[index] == WorkshopButton || _categories[index] == ThemeManagementButton);
 
     private ShellPage SectionOf(int index) => index < 0 ? ShellPage.Settings : _categories[index].Tag switch
     {
-        "modsSection" or "pluginsSection" or "workshopSection" => ShellPage.Workshop,
+        "modsSection" or "pluginsSection" or "workshopSection" or "themesSection" => ShellPage.Workshop,
         _ => ShellPage.Settings
     };
     private bool InLibrary => SectionOf(_selectedIndex) != ShellPage.Settings;
@@ -1720,6 +1740,7 @@ public sealed partial class SettingsPane : UserControl
             "workshopSection" => "shellDiscover",
             "modsSection" => "shellMods",
             "pluginsSection" => "shellPlugins",
+            "themesSection" => "skinThemesSection",
             _ => (string)_categories[index].Tag
         });
 
@@ -1746,7 +1767,15 @@ public sealed partial class SettingsPane : UserControl
         if (_selectedIndex < 0 && SectionOf(_lastCategoryIndex) != ShellPage.Settings) _lastCategoryIndex = 0;
         LauncherGroup.Visibility = InWorkshop ? Visibility.Visible : Visibility.Collapsed;
         ApplyNavSearchFilter();
-        if (_isOpen && !_isClosing) SectionChanged?.Invoke(section);
+        if (_isOpen && !_isClosing)
+        {
+            SectionChanged?.Invoke(section);
+            if (_lastSkinSection != CurrentSkinSection)
+            {
+                _lastSkinSection = CurrentSkinSection;
+                SkinSectionChanged?.Invoke();
+            }
+        }
     }
 
     private IEnumerable<Button> NavigationButtons()
@@ -2006,7 +2035,7 @@ public sealed partial class SettingsPane : UserControl
         bool switchingTab = previousIndex >= 0 && DetailPane.Visibility == Visibility.Visible;
         _selectedIndex = _lastCategoryIndex = index;
         SyncNavigationSection();
-        if (_categories[index] == PersonalizationButton && LauncherThemeSupport.IsSupported &&
+        if (_categories[index] == PersonalizationButton &&
             LauncherRuntime.Settings.WelcomeSeen.Add("theme"))
             LauncherRuntime.Save();
         if (focusDetail)
@@ -2020,7 +2049,7 @@ public sealed partial class SettingsPane : UserControl
         AutomationProperties.SetName(BackButton, _text("back"));
         int deferredGeneration = _pageTransitionGeneration;
         bool suppressEntrance = !_reduceMotion;
-        bool enteringWorkshop = _categories[index] == WorkshopButton && previousIndex != index;
+        bool enteringWorkshop = UsesWorkshopControl(index) && previousIndex != index;
         // Let the frame presenting the active nav highlight and switched page commit first,
         // then run heavier page content refresh on the next dispatch tick.
         // The workshop already queues its inventory load. Consume the requested filter
@@ -2051,15 +2080,18 @@ public sealed partial class SettingsPane : UserControl
         {
             _tabRefreshTimer?.Stop();
             _pendingTabRefresh = null;
+            // Returning from local management keeps the discovery filter. An explicit
+            // Browse themes command still takes priority over the previous selection.
+            bool restoreDiscovery = previousIndex >= 0 && _categories[previousIndex] == ThemeManagementButton;
             UpdateCategoryContent(suppressChildEntrance: suppressEntrance,
-                workshopKind: enteringWorkshop ? workshopKind ?? "all" : null);
+                workshopKind: enteringWorkshop ? workshopKind ?? (restoreDiscovery ? null : "all") : null);
         }
         if (focusDetail && FirstCategoryFocusStop(index) is { } first)
             FocusControl(first);
     }
 
     private Control? FirstCategoryFocusStop(int index) =>
-        index == Array.IndexOf(_categories, PersonalizationButton) ? _appearanceFields.FirstOrDefault(IsAppearanceStop)
+        index == Array.IndexOf(_categories, PersonalizationButton) ? AppearanceFocusStops().FirstOrDefault() ?? BackButton
             : index == Array.IndexOf(_categories, WidgetsButton) ? WidgetsFocusStops().FirstOrDefault() ?? BackButton
             : index == Array.IndexOf(_categories, NotificationsButton) ? NotificationStops().FirstOrDefault() ?? BackButton
             : index == Array.IndexOf(_categories, AccountButton) ? AccountPreferenceStops().FirstOrDefault() ?? AccountActionButton
@@ -2076,7 +2108,7 @@ public sealed partial class SettingsPane : UserControl
                 : index == Array.IndexOf(_categories, GeneralButton) ? GeneralSettingsFocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, GameDirectoryButton) ? GameDirectoryControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, LaunchParamsButton) ? LaunchParamsControl.FocusStops().FirstOrDefault() ?? BackButton
-                : index == Array.IndexOf(_categories, WorkshopButton) ? WorkshopControl.FocusStops().FirstOrDefault() ?? BackButton
+                : UsesWorkshopControl(index) ? WorkshopControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, PluginsButton) ? PluginsControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, AiIntegrationButton) ? AiIntegrationControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, AboutButton) ? AboutFocusStops().FirstOrDefault() ?? BackButton
@@ -2274,7 +2306,8 @@ public sealed partial class SettingsPane : UserControl
         bool precompile = Is(PrecompileButton);
         bool mods = Is(ModsButton);
         bool updates = Is(UpdatesButton);
-        bool workshop = Is(WorkshopButton);
+        bool managingThemes = Is(ThemeManagementButton);
+        bool workshop = Is(WorkshopButton) || managingThemes;
         bool plugins = Is(PluginsButton);
         bool aiIntegration = Is(AiIntegrationButton);
 
@@ -2296,6 +2329,7 @@ public sealed partial class SettingsPane : UserControl
         PrecompileControl.Visibility = precompile ? Visibility.Visible : Visibility.Collapsed;
         ModsControl.Visibility = mods ? Visibility.Visible : Visibility.Collapsed;
         UpdatesPageScrollViewer.Visibility = updates ? Visibility.Visible : Visibility.Collapsed;
+        WorkshopControl.SetThemeManagement(managingThemes);
         WorkshopControl.Visibility = workshop ? Visibility.Visible : Visibility.Collapsed;
         if (!workshop) WorkshopControl.StopSearchDelay();
         PluginsControl.Visibility = plugins ? Visibility.Visible : Visibility.Collapsed;
@@ -2790,7 +2824,7 @@ public sealed partial class SettingsPane : UserControl
         bool gameDirectoryPage = _selectedIndex == Array.IndexOf(_categories, GameDirectoryButton);
         bool launchParamsPage = _selectedIndex == Array.IndexOf(_categories, LaunchParamsButton);
         bool modsPage = _selectedIndex == Array.IndexOf(_categories, ModsButton);
-        bool workshopPage = _selectedIndex == Array.IndexOf(_categories, WorkshopButton);
+        bool workshopPage = UsesWorkshopControl(_selectedIndex);
         bool pluginsPage = _selectedIndex == Array.IndexOf(_categories, PluginsButton);
         bool aboutPage = _selectedIndex == Array.IndexOf(_categories, AboutButton);
         if (repositoryPage && RepositorySettingsControl.IsMenuOpen)
@@ -3012,8 +3046,16 @@ public sealed partial class SettingsPane : UserControl
         return true;
     }
 
-    private Control[] AppearanceFocusStops() => _appearanceFields
-        .Where(field => IsAppearanceStop(field) && IsWithin(field, PersonalizationMainPanel)).ToArray();
+    private Control[] AppearanceFocusStops()
+    {
+        // Author slots may have moved out of the original stack. Exclude the fields owned by dialogs.
+        var stops = _appearanceFields.Where(field => IsAppearanceStop(field) &&
+            (IsWithin(field, PersonalizationMainPanel) || IsWithin(field, SettingsPages))).ToArray();
+        if (!SettingsPages.IsLoaded || stops.Any(field => !field.IsLoaded)) return stops;
+        return stops.Select(field => (field, point: field.TransformToVisual(SettingsPages).TransformPoint(default)))
+            .OrderBy(entry => Math.Round(entry.point.Y)).ThenBy(entry => entry.point.X)
+            .Select(entry => entry.field).ToArray();
+    }
 
     private Control? FindAdjacentField(Control field, int direction)
     {
@@ -3076,7 +3118,7 @@ public sealed partial class SettingsPane : UserControl
             : ReferenceEquals(_categories[_selectedIndex], GameDirectoryButton) ? GameDirectoryControl.FocusStops()
             : ReferenceEquals(_categories[_selectedIndex], LaunchParamsButton) ? LaunchParamsControl.FocusStops()
             : ReferenceEquals(_categories[_selectedIndex], ModsButton) ? ModsControl.FocusStops()
-            : ReferenceEquals(_categories[_selectedIndex], WorkshopButton) ? WorkshopControl.FocusStops()
+            : UsesWorkshopControl(_selectedIndex) ? WorkshopControl.FocusStops()
             : ReferenceEquals(_categories[_selectedIndex], PluginsButton) ? PluginsControl.FocusStops()
             : ReferenceEquals(_categories[_selectedIndex], AiIntegrationButton) ? AiIntegrationControl.FocusStops()
             : ReferenceEquals(_categories[_selectedIndex], AboutButton) ? AboutFocusStops()
@@ -3122,8 +3164,8 @@ public sealed partial class SettingsPane : UserControl
             RequestDismiss();
     }
 
-    private void ThemeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(ThemeComboBox) is string tag && Enum.TryParse<AppearanceTheme>(tag, true, out var value)) Commit(_appearance with { Theme = value }); }
-    private void WindowStyleComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && GetTag(WindowStyleComboBox) is string tag && Enum.TryParse<AppearanceWindowStyle>(tag, true, out var value)) Commit(_appearance with { WindowStyle = value }); }
+    private void ThemeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && ThemeComboBox.IsEnabled && GetTag(ThemeComboBox) is string tag && Enum.TryParse<AppearanceTheme>(tag, true, out var value)) Commit(_appearance with { Theme = value }); }
+    private void WindowStyleComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) { if (_appearanceReady && WindowStyleComboBox.IsEnabled && GetTag(WindowStyleComboBox) is string tag && Enum.TryParse<AppearanceWindowStyle>(tag, true, out var value)) Commit(_appearance with { WindowStyle = value }); }
     private void MotionEffectsComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
         if (_appearanceReady && GetTag(MotionEffectsComboBox) is string tag &&

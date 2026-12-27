@@ -40,6 +40,7 @@
     <Compile Include="../../src/Engine/LauncherBlake3.cs" Link="LauncherBlake3.cs" />
     <Compile Include="../../src/Theme/LauncherThemeCatalog.cs" Link="LauncherThemeCatalog.cs" />
     <Compile Include="../../src/Theme/LauncherThemePackStore.cs" Link="LauncherThemePackStore.cs" />
+    <Compile Include="../../src/Theme/LauncherSkin.cs;../../src/Theme/LauncherSkinValidation.cs;../../src/Theme/SkinLayoutXml.cs" />
     <!-- 卸载链路：路径安全判定与「删干净才清登记」的顺序都在 LauncherRepositoryRemoval 里。 -->
     <Compile Include="../../src/Engine/LauncherRepositoryRemoval.cs" Link="LauncherRepositoryRemoval.cs" />
     <!-- 游戏归档预检：端口只在游戏 exe 旁边找 .rpf，启动器提前判同一份清单。 -->

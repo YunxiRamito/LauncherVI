@@ -110,6 +110,28 @@ try
     string publicKey = rsa.ExportSubjectPublicKeyInfoPem();
     using var handler = new FakeHandler();
     using var client = new UpdateFeedClient(handler, publicKey, "stable", [primary, mirror]);
+    // Both orders of signed official feeds must find the first acceptable fix. A routine
+    // fixed-source check still stops on the preferred source.
+    if (coordinatorOnly)
+    {
+        var bytes = Archive("LauncherVI.exe");
+        var lagging = Sign(bytes, "0.1.1.1");
+        var fixedRelease = Sign(bytes, "0.1.1.3");
+        bool AcceptsFix(string v) => UpdateVersion.Compare(v, "0.1.1.3") >= 0;
+        foreach (bool fixFirst in new[] { false, true })
+        {
+            handler.Reply = uri => Response((uri == primary) == fixFirst ? fixedRelease : lagging);
+            Assert((await client.CheckAsync("0.1.1.0", false, acceptVersion: AcceptsFix))?.Version == "0.1.1.3",
+                "required fixes must skip valid but older signed manifests");
+            Assert((await client.CheckAsync("0.1.1.1", false, acceptVersion: AcceptsFix))?.Version == "0.1.1.3",
+                "a mirror up to date with the installed build may still be behind the required release");
+        }
+        handler.Reply = _ => Response(lagging);
+        Assert(await client.CheckAsync("0.1.1.0", false, acceptVersion: AcceptsFix) is null,
+            "no release below the requested minimum may satisfy a mandatory update");
+        Assert((await client.CheckAsync("0.1.1.0", false))?.Version == "0.1.1.1", "routine checks are unchanged");
+        Console.WriteLine("PASS: fixed-source emergency updates with lagging or incomplete mirrors");
+    }
     await LauncherVI.MainWindow.CheckSilentUpdateAsync(root, publicKey, [primary, mirror], Sign);
     if (coordinatorOnly) return;
     PackageCleanupChecks.Run(root);

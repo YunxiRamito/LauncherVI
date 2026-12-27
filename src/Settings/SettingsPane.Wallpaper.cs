@@ -39,7 +39,7 @@ public sealed partial class SettingsPane
         if (BackgroundSummaryLabel is null)
             return;
 
-        BackgroundSummaryLabel.Text = _text("background");
+        BackgroundSummaryLabel.Text = _text("skinTheme");
         ApplyBackgroundLabels();
         WallpaperAccentLabel.Text = _text("accentPickerLabel");
         WallpaperAccentAction.Text = _text("accentPickerPalette");

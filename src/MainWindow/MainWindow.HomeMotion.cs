@@ -18,9 +18,7 @@ public sealed partial class MainWindow
     private bool _revealingHome;
     private Storyboard? _launchExpansionMotion;
 
-    private bool AnimateHome => !_closed && !_reduceMotion && !_highContrast && !_hiddenInTray &&
-        _appearance.MotionEffects == AppearanceMotionEffects.Full && _systemColors.AnimationsEnabled &&
-        !IsWindowMinimized();
+    private bool AnimateHome => SkinMotionAllowed && !_hiddenInTray && !IsWindowMinimized();
 
     private void RevealHomeBehindIntro()
     {
@@ -66,7 +64,8 @@ public sealed partial class MainWindow
 
     private void ExpandLaunchButton()
     {
-        if (!AnimateHome || !LaunchButton.IsLoaded || _startupHomePending || _themePlaybackHidesCaption ||
+        var preset = LoadingPreset;
+        if (preset == SkinMotionPreset.None || !AnimateHome || !LaunchButton.IsLoaded || _startupHomePending || _themePlaybackHidesCaption ||
             PreferencesPane.IsOpen || BottomDock.Visibility != Visibility.Visible)
             return;
         StopLaunchExpansion();
@@ -82,8 +81,20 @@ public sealed partial class MainWindow
             // Scale only two flat fills, never a live copy of the shell or a video.
             // The easing and the playback fade run together, outside the launch task.
             var motion = new Storyboard { FillBehavior = FillBehavior.Stop };
-            bool themed = _activeThemePack is not null && _appearance.UseGameLoadingScreen;
+            bool themed = UseSkinLoadingMedia;
+            var spec = SkinMotionPolicy.Spec(preset);
             double overscan = LaunchButton.CornerRadius.TopLeft * 1.5;
+            // The transient fill stays separate from the live controls and their hit targets.
+            origin = preset switch
+            {
+                SkinMotionPreset.Fade => new Rect(-overscan, -overscan, width + 2 * overscan, height + 2 * overscan),
+                SkinMotionPreset.Slide => new Rect(width, 0, width, height),
+                SkinMotionPreset.Classic => new Rect(0, 0, 1, height),
+                SkinMotionPreset.Layers => new Rect(origin.X, 0, origin.Width, height),
+                SkinMotionPreset.Coast => new Rect(0, height * .75, width, height * .25),
+                SkinMotionPreset.Blocks => new Rect(origin.X, origin.Y, origin.Width, origin.Width),
+                _ => origin
+            };
             LaunchWash.CornerRadius = LaunchTint.CornerRadius = new CornerRadius(overscan);
             LaunchWash.Background = LaunchGradient(LauncherPalette.Mix(_palette.Background, _shellPalette.Accent, .28),
                 _palette.Background);
@@ -94,11 +105,15 @@ public sealed partial class MainWindow
             Animate(LaunchExpansion, "ScaleY", origin.Height / height, 1 + 2 * overscan / height);
             Animate(LaunchTint, "Opacity", .93, .12);
             var opacity = new DoubleAnimationUsingKeyFrames();
-            opacity.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = .9 });
-            opacity.KeyFrames.Add(new LinearDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(180), Value = themed ? .94 : .84 });
+            bool fadeOnly = preset == SkinMotionPreset.Fade;
+            opacity.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = fadeOnly ? 0 : .9 });
+            opacity.KeyFrames.Add(new LinearDoubleKeyFrame
+            {
+                KeyTime = TimeSpan.FromMilliseconds(spec.EnterMs * .56), Value = fadeOnly ? .40 : themed ? .94 : .84
+            });
             opacity.KeyFrames.Add(new SplineDoubleKeyFrame
             {
-                KeyTime = TimeSpan.FromMilliseconds(themed ? 385 : 470), Value = 0,
+                KeyTime = TimeSpan.FromMilliseconds(spec.EnterMs + spec.ExitMs * (themed ? .32 : .72)), Value = 0,
                 KeySpline = new KeySpline { ControlPoint1 = new Point(.32, 0), ControlPoint2 = new Point(.3, 1) }
             });
             Storyboard.SetTarget(opacity, LaunchWash);
@@ -111,17 +126,8 @@ public sealed partial class MainWindow
             };
             motion.Begin();
 
-            void Animate(DependencyObject target, string property, double start, double end)
-            {
-                var animation = new DoubleAnimation
-                {
-                    From = start, To = end, Duration = TimeSpan.FromMilliseconds(300),
-                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-                };
-                Storyboard.SetTarget(animation, target);
-                Storyboard.SetTargetProperty(animation, property);
-                motion.Children.Add(animation);
-            }
+            void Animate(DependencyObject target, string property, double start, double end) =>
+                SkinMotionEffects.Tween(motion, target, property, start, end, spec.EnterMs, spec);
         }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or COMException)
         {
@@ -173,16 +179,14 @@ public sealed partial class MainWindow
             string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE")))
             PlanWelcome();
         bool welcome = _welcome.Any;
-        bool intro = !_hasProtocolActivation && !_reduceMotion && !_highContrast &&
-            _appearance.UseLauncherIntro && _activeThemePack is { } pack && !LauncherSingleInstance.NotificationProbe &&
-            (pack.LauncherIntroFrames.Count > 0 || pack.LauncherIntroVideo is not null || pack.SupportsLayeredScenePlayback);
+        bool intro = !_hasProtocolActivation && !LauncherSingleInstance.NotificationProbe && UseSkinIntroMedia;
         _preparingHome = !welcome && !intro && !_hasProtocolActivation && !LauncherSingleInstance.NotificationProbe;
         _startupHomePending = welcome || intro || _preparingHome;
         if (_preparingHome)
         {
             StartupCover.Background = new SolidColorBrush(LauncherPalette.WithAlpha(_shellPalette.Background, 255));
             HomeLoading.Visibility = Visibility.Visible;
-            HomeLoadingRing.IsActive = AnimateHome;
+            HomeLoadingRing.IsActive = AnimateHome && IntroPreset != SkinMotionPreset.None;
         }
         if (!_startupHomePending)
         {
@@ -322,7 +326,8 @@ public sealed partial class MainWindow
         StopHomeStoryboard(_homeMotion);
         _homeMotion = null;
         var motion = new Storyboard { FillBehavior = FillBehavior.Stop };
-        bool animate = AnimateHome;
+        var preset = IntroPreset;
+        bool animate = AnimateHome && preset != SkinMotionPreset.None;
         // Native caption buttons live outside XAML. Animate the matching system glyphs with
         // the whole bar, then let Windows handle the real caption (including Snap Layouts).
         bool entering = show && animate && AppWindowTitleBar.IsCustomizationSupported();
@@ -338,7 +343,7 @@ public sealed partial class MainWindow
         }
         OnMaximizeAllowedChanged(IsMaximizeAllowed);
         TitleBarContent.Opacity = TitleBarRight.Opacity = show ? 1 : 0;
-        TransitionHomeWidgets(show);
+        TransitionHomeWidgets(show, preset);
         Move(TitleBarScrim, -10);
         Move(TitleBarContainer, -10);
         Move(DashboardCardsHost, -14);
@@ -372,33 +377,29 @@ public sealed partial class MainWindow
 
         void FadeIn(FrameworkElement element, double from, int duration)
         {
-            var fade = new DoubleAnimation
-            {
-                From = from, To = 1, Duration = TimeSpan.FromMilliseconds(duration),
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-            };
-            Storyboard.SetTarget(fade, element);
-            Storyboard.SetTargetProperty(fade, "Opacity");
-            motion.Children.Add(fade);
+            var spec = SkinMotionPolicy.Spec(preset);
+            int ms = preset == SkinMotionPreset.Native ? duration : spec.EnterMs;
+            SkinMotionEffects.Tween(motion, element, "Opacity", from, 1, ms, spec);
         }
 
         void Move(FrameworkElement element, double distance) =>
-            AddHomeMove(motion, element, distance, show, animate);
+            AddHomeMove(motion, element, distance, show, animate, preset);
     }
 
-    private void TransitionHomeWidgets(bool show)
+    private void TransitionHomeWidgets(bool show, SkinMotionPreset? startup = null)
     {
         if (_closed || !_homeCanvasInitialized) return;
         StopHomeStoryboard(_widgetMotion);
         _widgetMotion = null;
-        bool animate = AnimateHome;
+        var preset = startup ?? ControlPreset;
+        bool animate = AnimateHome && preset != SkinMotionPreset.None;
         var motion = new Storyboard { FillBehavior = FillBehavior.Stop };
         if (_widgetsSurface is not null && ReferenceEquals(PluginSurfaceHost.Content, _widgetsSurface))
-            AddHomeMove(motion, _widgetsSurface, -16, show, animate);
+            AddHomeMove(motion, _widgetsSurface, -16, show, animate, preset);
         foreach (var mount in _overlayMounts)
         {
             if (!mount.Plugin.IsDanmakuWidget) continue;
-            AddHomeMove(motion, mount.Element, 23, show, animate);
+            AddHomeMove(motion, mount.Element, 23, show, animate, preset);
         }
         if (motion.Children.Count == 0) return;
         _widgetMotion = motion;
@@ -446,31 +447,27 @@ public sealed partial class MainWindow
         }
     }
 
-    private static void AddHomeMove(Storyboard motion, FrameworkElement element, double distance, bool show, bool animate)
+    private static void AddHomeMove(Storyboard motion, FrameworkElement element, double distance, bool show,
+        bool animate, SkinMotionPreset preset)
     {
-        // Commit final values first so interrupted playback cannot strand
-        // the homepage offscreen or expose it under the fading scene.
+        // Commit final values first. A cancelled animation never leaves a hidden home page,
+        // or overwrites the user's own layout transform.
         element.Opacity = show ? 1 : 0;
-        if (element.RenderTransform is TranslateTransform existing)
-            existing.Y = 0;
         if (!animate) return;
-        if (element.RenderTransform is not TranslateTransform offset)
-            element.RenderTransform = offset = new TranslateTransform();
-        Add(offset, "Y", show ? distance : 0, show ? 0 : distance * .24, show ? 340 : 160);
-        Add(element, "Opacity", show ? 0 : 1, show ? 1 : 0, show ? 240 : 130);
-
-        void Add(DependencyObject target, string property, double start, double end, double duration)
+        var spec = SkinMotionPolicy.Spec(preset);
+        bool native = preset == SkinMotionPreset.Native;
+        int duration = show ? spec.EnterMs : spec.ExitMs;
+        if (element.RenderTransform is null) element.RenderTransform = new TranslateTransform();
+        if (element.RenderTransform is TranslateTransform offset)
         {
-            var frames = new DoubleAnimationUsingKeyFrames();
-            frames.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = start });
-            frames.KeyFrames.Add(new SplineDoubleKeyFrame
-            {
-                KeyTime = TimeSpan.FromMilliseconds(duration), Value = end,
-                KeySpline = new KeySpline { ControlPoint1 = new Point(.18, .82), ControlPoint2 = new Point(.22, 1) }
-            });
-            Storyboard.SetTarget(frames, target);
-            Storyboard.SetTargetProperty(frames, property);
-            motion.Children.Add(frames);
+            Move("X", offset.X, native ? 0 : distance * spec.X);
+            Move("Y", offset.Y, native ? distance : distance * spec.Y);
+
+            void Move(string property, double resting, double travel) =>
+                SkinMotionEffects.Tween(motion, offset, property, show ? resting + travel : resting,
+                    show ? resting : resting + travel * .24, native ? (show ? 340 : 160) : duration, spec);
         }
+        SkinMotionEffects.Tween(motion, element, "Opacity", show ? 0 : 1, show ? 1 : 0,
+            native ? (show ? 240 : 130) : duration, spec);
     }
 }

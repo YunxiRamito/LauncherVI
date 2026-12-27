@@ -140,6 +140,7 @@ public sealed partial class MainWindow
             ? -1 : ((int)section).CompareTo((int)_scoutSection);
         _scoutSection = section;
         _scoutRepo = repo;
+        QueueSkinPresentation();
         _scoutPage = restore?.Page ?? 0;
         _updatingDatabaseControls = true;
         DatabaseSearch.Text = _databaseQuery = restore?.Query ?? "";

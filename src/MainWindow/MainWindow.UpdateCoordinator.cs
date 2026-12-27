@@ -62,7 +62,8 @@ public sealed partial class MainWindow
     /// <summary>
     /// 检查只刷新原位状态。用户主动查看详情时才打开说明对话框。
     /// </summary>
-    private async Task CheckForUpdatesAsync(bool interactive, bool verifyRequiredUpdate = false)
+    private async Task CheckForUpdatesAsync(bool interactive, bool verifyRequiredUpdate = false,
+        CancellationToken cancellation = default)
     {
         if (_loadingStagedUpdate)
         {
@@ -92,7 +93,7 @@ public sealed partial class MainWindow
             return;
         }
 
-        using var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        using var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellation);
         _updateAction = action;
         if (!interactive && !verifyRequiredUpdate) _automaticCheck = action;
         // Keep a verified package and its identity intact until a signed manifest supersedes it.
@@ -105,16 +106,26 @@ public sealed partial class MainWindow
             bool autoProbe = updateSettings.AutoProbeSource;
             string preferredSource = updateSettings.PreferredSource;
             using var feed = CreateUpdateOperationClient();
+            var accepted = RequiredReleaseFilter;
+            if (verifyRequiredUpdate && accepted is null) return;
             UpdateRelease? release;
             using (var online = new OnlineOperation(OnlineFeature.Updates, action.Token))
             {
-                release = await feed.CheckAsync(LauncherBuildInfo.Version, autoProbe, preferredSource, action.Token);
+                release = await feed.CheckAsync(LauncherBuildInfo.Version, autoProbe, preferredSource, action.Token, accepted);
                 online.Complete(true);
             }
             if (_closed || action.IsCancellationRequested || _exitRequested
                 || (!interactive && !verifyRequiredUpdate && EffectiveUpdateMode() == UpdateSettings.ModeManual))
                 return;
 
+            // A newer advisory could have arrived during a routine check. Never disarm a verified fix
+            // or queue an obsolete silent download because a mirror has not caught up.
+            if (RequiredReleaseFilter is { } required && (release is null || !required(release.Version)))
+            {
+                resultActivity = _availableUpdate is null ? UpdateUiActivity.Failed : UpdateUiActivity.Available;
+                return;
+            }
+            if (verifyRequiredUpdate && RequiredReleaseFilter is null) return;
             if (autoProbe)
                 LogUpdateProbeRanking(feed.LastProbeResults, release?.FeedUri ?? feed.LastActiveFeedUri);
             else if (feed.LastActiveFeedUri is { } activeFeed)
@@ -228,7 +239,7 @@ public sealed partial class MainWindow
         && EligibleForSilentUpdate(release) && _verifiedUpdatePackage?.Matches(release) == true;
 
     private bool EligibleForSilentUpdate(UpdateRelease release) =>
-        !RequiredUpdateBlocking && EffectiveUpdateMode() == UpdateSettings.ModeSilent && !_updateBlockedByRollback
+        RequiredReleaseFilter is null && !RequiredUpdateBlocking && EffectiveUpdateMode() == UpdateSettings.ModeSilent && !_updateBlockedByRollback
         && !string.Equals(LauncherRuntime.Settings.Updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase);
 
     private void ResumeSilentUpdate()

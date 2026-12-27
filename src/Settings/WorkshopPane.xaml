@@ -186,7 +186,7 @@
     <Grid RowDefinitions="Auto,Auto,*">
     <Border x:Name="TransferHost" Visibility="Collapsed" Margin="3,0,30,4"/>
 
-    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" Margin="3,0,30,4"
+    <Grid x:Name="DiscoveryStatus" Grid.Row="1" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" Margin="3,0,30,4"
           ColumnSpacing="8" SizeChanged="StatusGrid_SizeChanged">
         <Grid x:Name="StatusHost" ColumnDefinitions="*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
             <TextBlock x:Name="StatusText" MinHeight="28" Padding="0,5,0,0" MaxLines="2" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center"
@@ -278,9 +278,17 @@
                             <Grid.Transitions>
                                 <TransitionCollection><RepositionThemeTransition /></TransitionCollection>
                             </Grid.Transitions>
-                            <CheckBox x:Name="InstalledOnlyCheckBox" MinWidth="0" Content="仅看已安装"
-                                      Checked="InstalledOnlyCheckBox_Changed" Unchecked="InstalledOnlyCheckBox_Changed"
-                                      VerticalAlignment="Center" AutomationProperties.AutomationId="WorkshopInstalledOnlyCheckBox" />
+                            <local:LauncherRankBadgeWrapPanel>
+                                <CheckBox x:Name="InstalledOnlyCheckBox" MinWidth="0" Content="仅看已安装"
+                                          Checked="InstalledOnlyCheckBox_Changed" Unchecked="InstalledOnlyCheckBox_Changed"
+                                          VerticalAlignment="Center" AutomationProperties.AutomationId="WorkshopInstalledOnlyCheckBox" />
+                                <CheckBox x:Name="ThemeAnimationCheckBox" MinWidth="0" Visibility="Collapsed"
+                                          Click="ThemeTag_Click" AutomationProperties.AutomationId="WorkshopThemeAnimation" />
+                                <CheckBox x:Name="ThemeSoundCheckBox" MinWidth="0" Visibility="Collapsed"
+                                          Click="ThemeTag_Click" AutomationProperties.AutomationId="WorkshopThemeSound" />
+                                <CheckBox x:Name="ThemeDualModeCheckBox" MinWidth="0" Visibility="Collapsed"
+                                          Click="ThemeTag_Click" AutomationProperties.AutomationId="WorkshopThemeDualMode" />
+                            </local:LauncherRankBadgeWrapPanel>
                             <local:LauncherRankBadgeWrapPanel x:Name="SaveActions" Visibility="Collapsed">
                                 <Button x:Name="MySavesButton" MinWidth="116" Style="{StaticResource WorkshopSecondaryButtonStyle}"
                                         Click="MySaves_Click" AutomationProperties.AutomationId="WorkshopMySaves">
@@ -348,6 +356,26 @@
                          Foreground="{StaticResource WorkshopAccentBrush}" AutomationProperties.AccessibilityView="Raw" />
             <Grid x:Name="ItemsHost" RowSpacing="10" ColumnSpacing="10"
                         AutomationProperties.AutomationId="WorkshopItemsHost" />
+        </StackPanel>
+    </ScrollViewer>
+    <ScrollViewer x:Name="ThemeManagementScroll" Grid.Row="2"
+                  Visibility="Collapsed" IsTabStop="False" VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                  Padding="0,0,18,0" AutomationProperties.AutomationId="WorkshopThemeManagement">
+        <StackPanel Spacing="10" Padding="3,4,12,18">
+            <local:LauncherRankBadgeWrapPanel>
+                <Button x:Name="BrowseThemesButton" Style="{StaticResource WorkshopAccentButtonStyle}"
+                        Click="BrowseThemes_Click" AutomationProperties.AutomationId="WorkshopBrowseThemes" />
+                <Button x:Name="ImportThemeButton" Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                        Click="ImportTheme_Click" AutomationProperties.AutomationId="WorkshopThemeImport" />
+            </local:LauncherRankBadgeWrapPanel>
+            <TextBlock x:Name="ThemeManagementStatus" TextWrapping="Wrap" Visibility="Collapsed"
+                       Foreground="{StaticResource WorkshopMutedBrush}" AutomationProperties.LiveSetting="Polite"
+                       AutomationProperties.AutomationId="WorkshopThemeManagementStatus" />
+            <TextBlock x:Name="InstalledThemesSummary" FontSize="13" TextWrapping="Wrap"
+                       Foreground="{StaticResource WorkshopMutedBrush}" AutomationProperties.LiveSetting="Polite"
+                       AutomationProperties.AutomationId="WorkshopInstalledThemeCount" />
+            <StackPanel x:Name="InstalledThemesHost" Spacing="8" />
         </StackPanel>
     </ScrollViewer>
     </Grid>

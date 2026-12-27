@@ -206,7 +206,8 @@ public sealed partial class WorkshopPane
                 bool installed = _installedOnly;
                 bool wasFavorite = _library.Favorites.Contains(key);
                 var body = new StackPanel { Spacing = 10 };
-                if (preview is not null)
+                bool gallery = item.Kind == "theme" && item.PreviewImages.Count > 0;
+                if (!gallery && preview is not null)
                 {
                     // The card's normal download already validates size, host and image format.
                     var image = new Image { Stretch = Stretch.Uniform, MaxHeight = 340 };
@@ -225,7 +226,9 @@ public sealed partial class WorkshopPane
                 dialog.CloseButtonText = T("close", "关闭");
                 Task<bool>? visit = null;
                 dialog.Opened += (_, _) => visit = ReloadWorkshopLibraryAsync(WorkshopLibrary.Change.Visit, key);
-                var answer = await LauncherDialog.TryShowSerializedAsync(dialog, "workshop", Current);
+                var answer = gallery
+                    ? await ShowThemeGalleryAsync(dialog, body, item, Current)
+                    : await LauncherDialog.TryShowSerializedAsync(dialog, "workshop", Current);
                 if (!answer.HasValue || _lifetime.IsCancellationRequested) return;
                 bool reorder = view == LibraryView.Recent && visit != null && await visit;
                 if (_lifetime.IsCancellationRequested) return;

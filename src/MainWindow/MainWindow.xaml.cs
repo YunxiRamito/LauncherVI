@@ -43,7 +43,7 @@ public sealed partial class MainWindow : Window
     private ImageSource? _accountAvatar;
     private CancellationTokenSource? _signIn;
     private string? _accountStatus;
-    private readonly bool _reduceMotion = !new UISettings().AnimationsEnabled;
+    private bool _reduceMotion = !new UISettings().AnimationsEnabled;
     private bool _compactLayout;
     private bool _shortHomeStack;
     private bool _closed;
@@ -58,6 +58,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         LauncherCrashContext.StartWindow();
+        var initialThemeScan = BeginThemeScan();
         InitializeComponent();
         _infoWindowClient.Attach(DispatcherQueue, _text, NoticeStyle, () => _account?.Uid ?? 0);
         Root.GotFocus += (_, e) => LauncherCrashContext.Record(LauncherCrashContext.Action.Focus, e.OriginalSource?.GetType().Name);
@@ -166,7 +167,7 @@ public sealed partial class MainWindow : Window
         InitializeAvatarMenu();
         ShowGreetingPresence(null, loading: true);
         InitializeAppearance();
-        InitializeThemeSystem();
+        InitializeThemeSystem(initialThemeScan);
         ApplyConfiguration(_configuration, deferPanelLoad: true);
         // 官网背景图在 Root_Loaded 之后再应用：窗口构造期间解码并赋值位图会和首次
         // 布局竞争，正是启动时 stowed exception（0xC000027B）的来源之一。
@@ -651,9 +652,9 @@ public sealed partial class MainWindow : Window
         double bottom = OnLaunchPage ? (_shortHomeStack ? 7 : height < 550 ? 20 : Math.Clamp(height * .066, 26, 74))
             : Math.Round(Math.Clamp(height * .085 - 14, 8, 74));
         BottomDock.Margin = new Thickness(gutter + shelf + gap + railGutter, 0, gutter, bottom);
-        HomeMenu.Margin = new Thickness(0, 0, 0, _shortHomeStack ? 0 : 7);
-        DashboardCardsHost.Margin = new Thickness(gutter + railGutter, compact ? 12 : 21, 0, 0);
-        DashboardCardsHost.Width = compact ? 264 : 300;
+        SkinLayoutScope.NativeMargin(HomeMenu, new Thickness(0, 0, 0, _shortHomeStack ? 0 : 7));
+        SkinLayoutScope.NativeMargin(DashboardCardsHost, new Thickness(gutter + railGutter, compact ? 12 : 21, 0, 0));
+        SkinLayoutScope.NativeWidth(DashboardCardsHost, compact ? 264 : 300);
         // Let PortWatch use its existing compact layout when the dock grows.
         double reserve = PluginSurfaceHost.Content is LauncherWidgetsSurface ? ContinueSaveHeight : 0;
         PluginSurfaceHost.Margin = new Thickness(railGutter, 0, 0, reserve);
@@ -676,7 +677,7 @@ public sealed partial class MainWindow : Window
         ControlPanel.ColumnDefinitions[2].Width = new GridLength(parameterSize);
         ParamsButton.Height = parameterSize;
         ParamsGlyph.FontSize = OnLaunchPage ? 21 : compactDock ? 17 : 18;
-        RepositoryStatusRow.Margin = new Thickness(0, 0, 0, OnLaunchPage ? 8 : 6);
+        SkinLayoutScope.NativeMargin(RepositoryStatusRow, new Thickness(0, 0, 0, OnLaunchPage ? 8 : 6));
         double statusWidth = ControlPanel.Width - parameterSize - ControlPanel.ColumnSpacing;
         InstallWarningText.Visibility = statusWidth >= 196 ? Visibility.Visible : Visibility.Collapsed;
         RepositoryPicker.SetCompactLayout(compactDock);
@@ -729,12 +730,20 @@ public sealed partial class MainWindow : Window
         RepositoryPickerPanel.SetDockAnchor(width, rightMargin, bottomGap);
     }
 
-    private void Root_Loaded(object sender, RoutedEventArgs args)
+    private async void Root_Loaded(object sender, RoutedEventArgs args)
     {
         Root.Loaded -= Root_Loaded;
         if (Root.XamlRoot is { } xamlRoot)
             xamlRoot.Changed += ContentRoot_Changed;
         ResizeScaledContent(ContentViewport.ActualWidth, ContentViewport.ActualHeight);
+        // The native shell stays responsive during validation of local packages. A slow drive
+        // cannot hold recovery mode, protocol activations or the startup cover indefinitely.
+        if (!_initialThemeLoad.IsCompleted && !_skinRecovery && !_hasProtocolActivation && !LauncherSingleInstance.NotificationProbe)
+        {
+            _startupHomePending = true;
+            await Task.WhenAny(_initialThemeLoad, Task.Delay(1800, _lifetime.Token));
+            if (_closed) return;
+        }
         BeginHomeStartup();
         _greetingTimer.Start();
         UpdateFocusTargets();
@@ -918,7 +927,7 @@ public sealed partial class MainWindow : Window
         if (_closed)
             return;
         LauncherLog.Write("ui", "UI 探针：打开 设置 → Mod");
-        PreferencesPane.Open(NavWorkshop, _reduceMotion, _text.Get, "modsSection");
+        PreferencesPane.Open(NavWorkshop, SuppressPageMotion, _text.Get, "modsSection");
     }
 
     private void ContentRoot_Changed(XamlRoot root, XamlRootChangedEventArgs args)
@@ -994,6 +1003,7 @@ public sealed partial class MainWindow : Window
 
     private void SettingsPane_GlobalPreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (SkinEditorOpen) return;
         if (args.Handled || TransientOverlayOpen || !PreferencesPane.IsOpen || args.Key != VirtualKey.Escape || Root.XamlRoot is not { } root)
             return;
 
@@ -1034,7 +1044,7 @@ public sealed partial class MainWindow : Window
             return;
         RepositoryPickerPanel.Dismiss();
         SetMainInteractive(false);
-        PreferencesPane.Open(returnFocus, _reduceMotion, _text.Get, category);
+        PreferencesPane.Open(returnFocus, SuppressPageMotion, _text.Get, category);
     }
 
     // The in-place progress indicator deliberately leaves ForceStopButton accessible.
@@ -1047,7 +1057,7 @@ public sealed partial class MainWindow : Window
     private bool ShellInteractionBlocked => _closed || _startupHomePending || _themePlaybackHidesCaption
         || _launchLoadingScreenOpen || _customRepositoryDialogOpen || TransientOverlayOpen;
 
-    private bool MainInteractionBlocked => ShellInteractionBlocked || PreferencesPane.IsOpen;
+    private bool MainInteractionBlocked => ShellInteractionBlocked || PreferencesPane.IsOpen || SkinEditorOpen;
 
     // The title bar can route between top-level pages, but never through a closing pane.
     private bool TitleUpdateInteractionBlocked => ShellInteractionBlocked
@@ -1309,6 +1319,7 @@ public sealed partial class MainWindow : Window
 
     private void SpatialControl_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (SkinEditorOpen) return;
         if (args.Handled || MainInteractionBlocked || args.KeyStatus.IsMenuKeyDown)
             return;
 
@@ -1431,7 +1442,7 @@ public sealed partial class MainWindow : Window
 
     private async void LaunchButton_Click(object sender, RoutedEventArgs args)
     {
-        if (PreferencesPane.IsOpen || RequiredUpdateBlocking)
+        if (PreferencesPane.IsOpen || RequiredUpdateBlocking || SkinEditorOpen || _waitingForNoticePolicy)
             return;
         PlayThemeSound("selected");
         // 仅在当前动作真正需要游戏目录时才先引导选择目录；未部署端口（允许先下载）与契约明确无需游戏目录的端口不拦截。

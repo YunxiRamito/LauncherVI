@@ -193,8 +193,8 @@ internal static partial class McpToolExecutor
                 ["scaleMode"] = appearance.ScaleMode.ToString(),
                 ["windowRatio"] = appearance.WindowRatio.ToString(),
                 ["activeThemePackId"] = appearance.ActiveThemePackId,
-                ["useLauncherIntro"] = appearance.UseLauncherIntro,
-                ["useGameLoadingScreen"] = appearance.UseGameLoadingScreen,
+                ["useLauncherIntro"] = appearance.IntroMotion != "none",
+                ["useGameLoadingScreen"] = appearance.LoadingMotion != "none",
                 ["enableSettingsRail"] = appearance.EnableSettingsRail,
                 ["pinnedSettingsPages"] = pinnedPages,
                 ["canCustomizeLauncherAccent"] = appearance.CanCustomizeBackgroundAccent,
@@ -824,20 +824,18 @@ internal static partial class McpToolExecutor
                 updatedFields.Add("appearance.windowRatio");
             }
             if (appObj.ContainsKey("useThemeColorOverride"))
-                return McpToolResult.Fail("unsupported_setting", "Theme packs no longer control colors.");
-            if ((TryGetBool(appObj, "useLauncherIntro", out bool enableIntro) && enableIntro ||
-                 TryGetBool(appObj, "useGameLoadingScreen", out bool enableLoading) && enableLoading) &&
-                !LauncherThemeSupport.IsSupported)
-                return McpToolResult.Fail("theme_unavailable", "Install or update WebView2 Runtime and restart Launcher VI to enable themes.");
+                return McpToolResult.Fail("unsupported_setting", "Theme colors are defined by the active skin.");
+            static string ToggleMotion(string choice, bool enabled) => enabled ? choice == "none" ? "theme" : choice : "none";
             if (TryGetBool(appObj, "useLauncherIntro", out bool intro))
             {
-                appearance = appearance with { UseLauncherIntro = intro };
+                appearance = appearance with { UseLauncherIntro = intro, IntroMotion = ToggleMotion(appearance.IntroMotion, intro) };
                 appearanceChanged = true;
                 updatedFields.Add("appearance.useLauncherIntro");
             }
             if (TryGetBool(appObj, "useGameLoadingScreen", out bool loadingScreen))
             {
-                appearance = appearance with { UseGameLoadingScreen = loadingScreen };
+                appearance = appearance with { UseGameLoadingScreen = loadingScreen,
+                    LoadingMotion = ToggleMotion(appearance.LoadingMotion, loadingScreen) };
                 appearanceChanged = true;
                 updatedFields.Add("appearance.useGameLoadingScreen");
             }

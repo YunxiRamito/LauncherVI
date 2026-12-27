@@ -29,14 +29,14 @@ public sealed partial class MainWindow
 
     async Task<ThemePackInfo?> IPluginHostBridge.InstallThemePackAsync(string archivePath)
     {
-        if (!LauncherThemeSupport.IsSupported)
-            return null;
+        // Importing a validated native skin does not require WebView2.
         try
         {
             if (_themePackStore is null)
                 _themePackStore = new LauncherThemePackStore();
             LauncherThemePack installed = await _themePackStore.InstallArchiveAsync(archivePath, _lifetime.Token);
-            ApplyThemePackStoreChange();
+            PreferencesPane.ForgetThemeInstall(installed.Id);
+            await UpdateThemeInventoryAsync(BeginThemeScan());
             return ToThemePackInfo(installed);
         }
         catch (Exception error) when (error is LauncherThemePackStoreException or IOException
@@ -51,15 +51,16 @@ public sealed partial class MainWindow
     bool IPluginHostBridge.UninstallThemePack(string themePackId)
     {
         var store = _themePackStore;
-        if (store is null || string.IsNullOrWhiteSpace(themePackId))
+        if (store is null || string.IsNullOrWhiteSpace(themePackId) || SkinEditorOpen ||
+            PreferencesPane.IsThemeBusy(themePackId.ToLowerInvariant()))
             return false;
 
         try
         {
-            if (!store.Uninstall(themePackId))
-                return false;
-
-            ApplyThemePackStoreChange();
+            string id = themePackId.ToLowerInvariant();
+            if (!store.Uninstall(id)) return false;
+            PreferencesPane.ForgetThemeInstall(id);
+            _ = StartupStepAsync("plugin-themes", UpdateThemeInventoryAsync(BeginThemeScan()));
             return true;
         }
         catch (Exception error) when (error is LauncherThemePackStoreException or IOException

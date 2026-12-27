@@ -573,7 +573,7 @@ public sealed partial class MainWindow
             cancel.Cancel();
             await download;
             if (_closed) return;
-            ApplyThemePackStoreChange();
+            if (!await UpdateThemeInventoryAsync(BeginThemeScan())) return;
             if (!completed) return;
             if (errors.Count == 0) break;
 

@@ -33,6 +33,7 @@ public sealed partial class MainWindow
         Shortcut("settings", page + "  Ctrl+4", () => NavigateToAsync(ShellPage.Settings));
         Shortcut("modsSection", _text.Get("workshopSection"), () => NavigatePaletteAsync(ShellPage.Workshop, PreferencesPane.SelectModsCategory));
         Shortcut("pluginsSection", _text.Get("workshopSection"), () => NavigatePaletteAsync(ShellPage.Workshop, PreferencesPane.SelectPluginsCategory));
+        Shortcut("skinThemesSection", _text.Get("workshopSection"), () => NavigatePaletteAsync(ShellPage.Workshop, PreferencesPane.SelectThemesCategory));
 
         AddSource("settings", () => AddSettingCommands(index));
         AddSource("database", () => AddDatabaseCommands(index));

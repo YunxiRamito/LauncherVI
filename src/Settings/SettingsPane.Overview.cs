@@ -81,7 +81,7 @@ public sealed partial class SettingsPane
         CategoryNavigation.Margin = new Thickness(20, inlineBack ? 8 : 0, 20, showBack ? 8 : inset);
         NavSearchHost.MaxWidth = Math.Clamp(ActualWidth * .42, 270, 368);
         double side = inlineBack ? 42 : 0;
-        NavSearchHost.Margin = new Thickness(side, 0, side, Math.Clamp((ActualHeight - 240) * .065, 8, 28));
+        SkinLayoutScope.NativeMargin(NavSearchHost, new Thickness(side, 0, side, Math.Clamp((ActualHeight - 240) * .065, 8, 28)));
         NavSearchBox.MinHeight = ActualHeight < 400 ? 32 : 36;
         OverviewTiles.MaxWidth = Math.Clamp(ActualWidth * .88, 960, 1160);
     }

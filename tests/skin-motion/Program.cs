@@ -1,0 +1,63 @@
+using LauncherVI;
+
+int checks = 0;
+void Check(bool condition, string label)
+{
+    if (!condition) throw new InvalidOperationException(label);
+    checks++;
+}
+
+foreach (var (id, expected) in new (string?, SkinMotionPreset)[]
+{
+    (null, SkinMotionPreset.Native), ("plain", SkinMotionPreset.Native),
+    ("iv-classic", SkinMotionPreset.Classic), ("v-classic", SkinMotionPreset.Layers),
+    ("v-legacy-classic", SkinMotionPreset.Layers), ("v-new-classic", SkinMotionPreset.Layers),
+    ("ol-classic", SkinMotionPreset.Layers), ("vi-classic", SkinMotionPreset.Coast),
+    ("minecraft-loading", SkinMotionPreset.Blocks)
+})
+{
+    Check(SkinMotionPolicy.Resolve(true, "theme", null, id) == expected, $"default family {id}");
+    foreach (var preset in Enum.GetValues<SkinMotionPreset>())
+    {
+        var name = preset.ToString().ToLowerInvariant();
+        Check(SkinMotionPolicy.Resolve(true, "theme", name, id) == preset, $"recommendation {id}/{name}");
+        Check(SkinMotionPolicy.Resolve(true, name, "blocks", id) == preset, $"manual override {id}/{name}");
+        Check(SkinMotionPolicy.Resolve(false, name, "slide", id) == SkinMotionPreset.None, $"reduced {id}/{name}");
+        Check(!SkinMotionPolicy.UseMedia(name, null, true, true), $"manual media disabled {id}/{name}");
+    }
+}
+
+foreach (var preset in Enum.GetValues<SkinMotionPreset>())
+{
+    var spec = SkinMotionPolicy.Spec(preset);
+    Check(preset == SkinMotionPreset.None ? spec.EnterMs == 0 && spec.ExitMs == 0
+        : spec.EnterMs is > 0 and <= 350 && spec.ExitMs is > 0 and <= 250, $"durations {preset}");
+    Check(spec.X1 is >= 0 and <= 1 && spec.X2 is >= 0 and <= 1 &&
+        spec.Y1 is >= 0 and <= 1 && spec.Y2 is >= 0 and <= 1, $"bezier {preset}");
+    Check(spec.Scale is >= .9 and <= 1 && spec.PressScale is >= .9 and <= 1, $"scale {preset}");
+}
+
+Check(SkinMotionPolicy.UseMedia("theme", null, true, true), "legacy media");
+Check(SkinMotionPolicy.UseMedia("theme", "coast", true, true), "themed media");
+Check(!SkinMotionPolicy.UseMedia("theme", "native", true, true), "native recommendation");
+Check(!SkinMotionPolicy.UseMedia("theme", "none", true, true), "disabled recommendation");
+Check(!SkinMotionPolicy.UseMedia("theme", "classic", false, true), "disabled by system");
+Check(!SkinMotionPolicy.UseMedia("theme", "classic", true, false), "no assets");
+Check(SkinMotionPolicy.SoundAliases("click").Alias == "selected", "legacy click");
+Check(SkinMotionPolicy.SoundAliases("selected").Alias == "click", "new click");
+Check(SkinMotionPolicy.SoundAliases("select").Extracted == "vi-01-select", "selection");
+Check(SkinMotionPolicy.SoundAliases("toggleOn").Alias == "toggle", "legacy on");
+Check(SkinMotionPolicy.SoundAliases("toggleOff").Alias == "toggle", "legacy off");
+Check(SkinMotionPolicy.SoundAliases("sliderDrag").Alias == "progress", "legacy drag");
+Check(SkinMotionPolicy.SoundAliases("sliderRelease").Alias == "progress", "legacy release");
+Check(SkinMotionPolicy.SoundAliases("success") == default, "no fake success");
+Check(SkinMotionPolicy.SoundAliases("error") == default, "no fake error");
+
+var gate = new SliderSoundGate();
+Check(gate.Allow("sliderDrag", 0), "first drag at startup");
+Check(!gate.Allow("progress", 50), "coalesce old drag event");
+Check(!gate.Allow("sliderDrag", 119), "throttle drag");
+Check(gate.Allow("sliderRelease", 119), "release is never throttled");
+Check(gate.Allow("error", 119), "unrelated event");
+Check(gate.Allow("sliderDrag", 120), "resume after interval");
+Console.WriteLine($"Skin motion / sound checks passed ({checks}).");

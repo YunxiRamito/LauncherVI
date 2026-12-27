@@ -26,7 +26,7 @@ public sealed partial class WorkshopPane : UserControl
 
     private LauncherPluginHost? _pluginHost;
     private LauncherThemePackStore? _themeStore;
-    private bool _themeReadFailed;
+    private bool _themeReadFailed = true;
     private LauncherThemeInstallRecords? _themeRecords;
     private LauncherThemeCatalogClient? _themeClient;
     private CancellationToken _lifetime;
@@ -35,7 +35,7 @@ public sealed partial class WorkshopPane : UserControl
 
     private IReadOnlyList<WorkshopItem> _items = [];
     private IReadOnlyList<WorkshopInstalledRecord> _installedRecords = [];
-    private HashSet<string> _installedThemeIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _installedThemeIds = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, RecordedInstall> _themeRecordMap = new(StringComparer.OrdinalIgnoreCase);
     private string? _activeThemeId;
 
@@ -50,6 +50,7 @@ public sealed partial class WorkshopPane : UserControl
     private Task _catalogRefresh = Task.CompletedTask;
     private bool _extensionsUnavailable;
     private bool _themesUnavailable;
+    private bool _themesPartial;
     private bool _inventoryDirty;
     private bool _loadedOnce;
     private int _focusGeneration;
@@ -93,6 +94,11 @@ public sealed partial class WorkshopPane : UserControl
             LauncherButtonMotion.AttachFade(PresetTargetText);
             LauncherButtonMotion.AttachFade(InstalledOnlyCheckBox);
             LauncherButtonMotion.AttachFade(LibraryButton);
+            LauncherButtonMotion.AttachFade(ThemeManagementScroll);
+            LauncherButtonMotion.AttachFade(ThemeManagementStatus);
+            LauncherButtonMotion.AttachFade(ThemeAnimationCheckBox);
+            LauncherButtonMotion.AttachFade(ThemeSoundCheckBox);
+            LauncherButtonMotion.AttachFade(ThemeDualModeCheckBox);
             // Items are replaced as a batch on filter or column changes. Animating
             // every removal and reinsertion can hide a populated list for several
             // frames and retains full-size previews from the previous column count.
@@ -221,7 +227,7 @@ public sealed partial class WorkshopPane : UserControl
 
     // Transfer summaries may also be shown on the Mods page. The catalog
     // itself should only build rows while its own page is actually in use.
-    private bool IsWorkshopPageActive => Visibility == Visibility.Visible && CanShowSummary?.Invoke() != false;
+    private bool IsWorkshopPageActive => !_themeManagement && Visibility == Visibility.Visible && CanShowSummary?.Invoke() != false;
 
     internal void RefreshLocalStateIfLoaded()
     {
@@ -295,8 +301,10 @@ public sealed partial class WorkshopPane : UserControl
 
     internal void SetActiveThemeId(string? activeThemeId)
     {
+        if (string.Equals(_activeThemeId, activeThemeId, StringComparison.OrdinalIgnoreCase)) return;
         _activeThemeId = activeThemeId;
-        if (_loadedOnce)
+        if (_themeManagement) RenderInstalledThemes();
+        else if (_loadedOnce)
             RenderList();
     }
 
@@ -315,6 +323,12 @@ public sealed partial class WorkshopPane : UserControl
         FilterPluginButton.Content = T("workshopFilterPlugin", "插件");
         FilterModButton.Content = T("workshopFilterMod", "Mod");
         FilterThemeButton.Content = T("workshopFilterTheme", "主题");
+        ThemeAnimationCheckBox.Content = ThemeAnimationLabel;
+        ThemeSoundCheckBox.Content = ThemeSoundLabel;
+        ThemeDualModeCheckBox.Content = ThemeDualModeLabel;
+        BrowseThemesButton.Content = T("workshopBrowseThemes", "浏览工坊主题");
+        ImportThemeButton.Content = T("workshopImportTheme", "从本地导入");
+        if (_themeManagement) RenderInstalledThemes();
         FilterSaveText.Text = T("savesSection", "存档");
         AutomationProperties.SetName(FilterSaveButton, FilterSaveText.Text);
         UpdateSaveToolbar();
@@ -354,6 +368,7 @@ public sealed partial class WorkshopPane : UserControl
                  {
                      RefreshButton, LibraryButton, SubmitWebButton, StatusExpandButton,
                      FilterAllButton, FilterPluginButton, FilterModButton, FilterThemeButton,
+                     BrowseThemesButton, ImportThemeButton,
                      FilterSaveButton, ShareSaveButton, MySavesButton, SaveFilterButton, ClearFiltersButton,
                  })
         {
@@ -365,6 +380,7 @@ public sealed partial class WorkshopPane : UserControl
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
         LauncherCornerStyle.Sweep(BatchHost, _rounded);
         LauncherCornerStyle.Sweep(ItemsHost, _rounded);
+        LauncherCornerStyle.Sweep(ThemeManagementScroll, _rounded);
     }
 
     private Button PublishAction => _kindFilter switch
@@ -380,11 +396,14 @@ public sealed partial class WorkshopPane : UserControl
     {
         "save" => [MySavesButton, SaveFilterButton],
         "preset" => [PresetScopeButton, PresetFilterButton, PresetSaveButton],
+        "theme" => [InstalledOnlyCheckBox, ThemeAnimationCheckBox, ThemeSoundCheckBox, ThemeDualModeCheckBox],
         _ => [InstalledOnlyCheckBox],
     };
 
     internal Control[] FocusStops()
     {
+        if (_themeManagement)
+            return [BrowseThemesButton, ImportThemeButton, .. _dynamicButtons.Where(button => button.IsEnabled && button.IsLoaded)];
         var stops = new List<Control> { StatusExpandButton, SearchBox, RefreshButton, LibraryButton, PublishAction };
         if (NoMatches.Visibility == Visibility.Visible) stops.Add(ClearFiltersButton);
         stops.AddRange(CategoryButtons);
@@ -403,6 +422,7 @@ public sealed partial class WorkshopPane : UserControl
     internal void OnOpened()
     {
         StopSearchDelay();
+        if (_themeManagement) return;
         NoMatches.Visibility = Visibility.Collapsed;
         if (_kindFilter == "preset") { _ = LoadPresetsAsync(); return; }
         if (_kindFilter == "save") { _ = LoadSavesAsync(); return; }
@@ -457,6 +477,8 @@ public sealed partial class WorkshopPane : UserControl
             && _libraryView == LibraryView.All
             && string.IsNullOrEmpty(_searchQuery)
             && !_installedOnly
+            && ThemeAnimationCheckBox.IsChecked != true && ThemeSoundCheckBox.IsChecked != true
+            && ThemeDualModeCheckBox.IsChecked != true
             && !_batchSelectMode
             && _highlightedKey is null
             && ItemsHost.Children.Count > 0;
@@ -464,6 +486,7 @@ public sealed partial class WorkshopPane : UserControl
         {
             _batchSelectMode = false;
             _kindFilter = next;
+            ResetThemeTags();
             _libraryView = LibraryView.All;
             _highlightedKey = null;
             _scrollToHighlighted = false;
@@ -488,8 +511,9 @@ public sealed partial class WorkshopPane : UserControl
     internal async Task FocusItemAsync(string kind, string id)
     {
         SetItemFocus(kind, id);
-        if (_loading || !_loadedOnce || (kind == "plugin" && (_extensionsUnavailable ||
-            !_items.Any(i => i.Kind == kind && i.Id.Equals(id, StringComparison.OrdinalIgnoreCase)))))
+        bool missing = !_items.Any(i => i.Kind == kind && i.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        if (_loading || !_loadedOnce || (kind == "plugin" && (_extensionsUnavailable || missing)) ||
+            (kind == "theme" && (_themesUnavailable || _themesPartial || missing)))
         {
             await RefreshCatalogAsync().ConfigureAwait(true);
         }
@@ -505,6 +529,7 @@ public sealed partial class WorkshopPane : UserControl
         _focusGeneration++;
         _batchSelectMode = false;
         _kindFilter = string.IsNullOrWhiteSpace(kind) ? "all" : kind.ToLowerInvariant();
+        ResetThemeTags();
         _libraryView = LibraryView.All;
         _installedOnly = false;
         InstalledOnlyCheckBox.IsChecked = false;
@@ -584,46 +609,37 @@ public sealed partial class WorkshopPane : UserControl
     private string ThemeUnavailableMessage =>
         T("themeWebViewUnavailable", "请安装或更新 Microsoft Edge WebView2 运行时以使用主题。");
 
-    private sealed record Inventory(IReadOnlyList<WorkshopInstalledRecord> Records, HashSet<string> ThemeIds,
-        Dictionary<string, RecordedInstall> Themes, bool ThemeReadFailed);
+    // The window validates the package inventory asynchronously once per store change.
+    // Rendering a card, revisiting a page or updating a Mod must never rescan theme assets.
+    private sealed record Inventory(IReadOnlyList<WorkshopInstalledRecord> Records, Dictionary<string, RecordedInstall> Themes);
 
-    private static Inventory ReadInventory(LauncherThemePackStore? store, LauncherThemeInstallRecords? themes)
+    private static Inventory ReadInventory(LauncherThemeInstallRecords? themes)
     {
         var records = LauncherWorkshopRegistry.Default().Load();
-        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var versions = new Dictionary<string, RecordedInstall>(StringComparer.OrdinalIgnoreCase);
-        bool failed = false;
-        if (store is not null)
-        {
-            failed = !store.TryLoadInstalled(out var packs);
-            foreach (var pack in packs) ids.Add(pack.Id);
-        }
         if (themes is not null)
             foreach (var pair in themes.ReadAll()) versions[pair.Key] = pair.Value;
-        return new(records, ids, versions, failed);
+        return new(records, versions);
     }
 
     private void ApplyInventory(Inventory state)
     {
         _inventoryDirty = false;
         _installedRecords = state.Records;
-        _installedThemeIds = state.ThemeIds;
         _themeRecordMap = state.Themes;
-        _themeReadFailed = state.ThemeReadFailed;
     }
 
     private void ReloadLocalState()
     {
         _inventoryGeneration++;
-        ApplyInventory(ReadInventory(_themeStore, _themeRecords));
+        ApplyInventory(ReadInventory(_themeRecords));
     }
 
     private async Task<bool> ReloadInventoryAsync()
     {
         int generation = ++_inventoryGeneration;
-        var store = _themeStore;
         var themes = _themeRecords;
-        var snapshot = await Task.Run(() => ReadInventory(store, themes), _lifetime);
+        var snapshot = await Task.Run(() => ReadInventory(themes), _lifetime);
         if (_lifetime.IsCancellationRequested || generation != _inventoryGeneration) return false;
         ApplyInventory(snapshot);
         return true;
@@ -643,6 +659,7 @@ public sealed partial class WorkshopPane : UserControl
         _loading = true;
         _extensionsUnavailable = true;
         _themesUnavailable = true;
+        _themesPartial = false;
         _catalogNotice = null;
         RefreshButton.IsEnabled = false;
         CatalogProgress.Visibility = Visibility.Visible;
@@ -678,6 +695,7 @@ public sealed partial class WorkshopPane : UserControl
             }
             _loadedOnce = true;
             _themesUnavailable = WorkshopOffline || _reloadOnReconnect || snapshot.ThemesError is not null;
+            _themesPartial = snapshot.ThemesPartial;
             if (_extensionsUnavailable)
                 _catalogNotice = (snapshot.ExtensionsFromCache || showedCache)
                     ? T("workshopLoadFailedCached", "无法刷新 Mod 和插件目录，当前显示缓存内容。")
@@ -727,6 +745,7 @@ public sealed partial class WorkshopPane : UserControl
         Grid.SetColumnSpan(HeaderActions, stacked ? 2 : 1);
         HeaderGrid.RowSpacing = stacked ? 6 : 0;
         bool wrap = width < (_kindFilter is "preset" or "save" ? 820 :
+            _kindFilter == "theme" ? (_language is "en" or "ja" ? 1010 : 792) :
             _language is "en" or "ja" ? 590 : 470);
         Grid.SetColumnSpan(KindButtons, wrap ? 2 : 1);
         Grid.SetColumn(SecondaryActions, wrap ? 0 : 1);
@@ -737,7 +756,9 @@ public sealed partial class WorkshopPane : UserControl
 
     internal Control? FindHorizontalStop(Control current, int direction)
     {
-        Control[] row = current == RefreshButton || current == LibraryButton || current == PublishAction
+        Control[] row = _themeManagement && current.Parent is LauncherRankBadgeWrapPanel actions
+            ? actions.Children.OfType<Control>().ToArray() :
+            current == RefreshButton || current == LibraryButton || current == PublishAction
             ? [RefreshButton, LibraryButton, PublishAction]
             : current is Button button && CategoryButtons.Contains(button) ? CategoryButtons : SecondaryControls;
         int index = Array.IndexOf(row, current);
@@ -810,6 +831,7 @@ public sealed partial class WorkshopPane : UserControl
             bool changingPresets = (_kindFilter == "preset") != (kind == "preset");
             _batchSelectMode = false;
             _kindFilter = kind;
+            if (kind != "theme") ResetThemeTags();
             if (kind is "preset" or "save") _libraryView = LibraryView.All;
             if (changingPresets) _searchQuery = SearchBox.Text = "";
             WorkshopScrollViewer.ChangeView(null, 0, null, true);
@@ -829,6 +851,8 @@ public sealed partial class WorkshopPane : UserControl
         foreach (var button in new[] { SubmitWebButton, ShareSaveButton, PresetPublishButton })
             button.Visibility = button == publish ? Visibility.Visible : Visibility.Collapsed;
         InstalledOnlyCheckBox.Visibility = SubmitWebButton.Visibility;
+        ThemeAnimationCheckBox.Visibility = ThemeSoundCheckBox.Visibility = ThemeDualModeCheckBox.Visibility =
+            _kindFilter == "theme" ? Visibility.Visible : Visibility.Collapsed;
         UpdateLibraryButton();
         UpdatePresetToolbar();
         UpdateSaveToolbar();
@@ -1064,19 +1088,23 @@ public sealed partial class WorkshopPane : UserControl
         var filtered = _items.Where(item =>
         {
             if (!InLibraryView(item)) return false;
-            // Do not offer to install an already installed theme when its state is unknown.
-            if (_themeReadFailed && string.Equals(item.Kind, "theme", StringComparison.OrdinalIgnoreCase))
-                return false;
+            // Hide stale legacy listings if a newer schema with this ID is already installed.
+            int schemaChange = CompareToInstalledTheme(item);
+            if (item.Kind == "theme" && (_themeReadFailed || schemaChange < 0)) return false;
             if (_kindFilter != "all" && !string.Equals(item.Kind, _kindFilter, StringComparison.OrdinalIgnoreCase))
                 return false;
+            if (_kindFilter == "theme" && !item.MatchesThemeTags(ThemeAnimationCheckBox.IsChecked == true,
+                ThemeSoundCheckBox.IsChecked == true, ThemeDualModeCheckBox.IsChecked == true)) return false;
             if (!string.IsNullOrEmpty(q))
             {
-                string hay = $"{item.Id} {item.Author} {item.LocalizedTitle(_language)} {item.LocalizedDescription(_language)} {string.Join(' ', item.TargetRepos)} {string.Join(' ', item.Tags)}";
+                string hay = $"{item.Id} {item.Author} {item.LocalizedTitle(_language)} {item.LocalizedDescription(_language)} {string.Join(' ', item.TargetRepos)} {string.Join(' ', item.Tags)} {ThemeLabels(item)}";
                 if (!hay.Contains(q, StringComparison.OrdinalIgnoreCase))
                     return false;
             }
             var summary = item.Kind == "mod" ? LauncherWorkshopStore.InspectModInstalls(item, _installedRecords) : null;
             var state = LauncherWorkshopStore.ComputeState(item, _installedRecords, builtIns, _themeRecordMap, _installedThemeIds, summary);
+            if (state == WorkshopInstallState.Installed && schemaChange > 0)
+                state = WorkshopInstallState.UpdateAvailable;
             if (_installedOnly && state is not (WorkshopInstallState.Installed or WorkshopInstallState.UpdateAvailable or WorkshopInstallState.BuiltIn) &&
                 !(item.Kind == "plugin" && IsManualPlugin(item.Id, _installedRecords)))
                 return false;
@@ -1098,6 +1126,11 @@ public sealed partial class WorkshopPane : UserControl
         {
             string themeNotice = T("workshopThemesLoadFailed", "无法加载在线主题目录，请稍后刷新重试。");
             notice = string.IsNullOrEmpty(notice) ? themeNotice : notice + Environment.NewLine + themeNotice;
+        }
+        else if (!_loading && _themesPartial && _kindFilter == "theme")
+        {
+            string partial = T("workshopThemesPartial", "部分主题目录暂时无法加载，已显示可用主题。");
+            notice = string.IsNullOrEmpty(notice) ? partial : notice + Environment.NewLine + partial;
         }
         bool canReset = filtered.Count == 0 && !_loading && _items.Count != 0 &&
             (_libraryView != LibraryView.All || _installedOnly || q.Length != 0 || _kindFilter != "all");
@@ -1305,7 +1338,17 @@ public sealed partial class WorkshopPane : UserControl
         });
 
         var details = new List<string>();
-        bool themeBlocked = item.IsThemeBlocked(LauncherThemeSupport.IsSupported);
+        string labels = ThemeLabels(item);
+        if (labels.Length > 0)
+        {
+            root.Children.Add(new TextBlock
+            {
+                Text = labels, FontSize = 12, Foreground = _accentBrush, TextWrapping = TextWrapping.Wrap,
+            });
+            details.Add(labels);
+        }
+        bool themeBlocked = item.IsThemeBlocked(LauncherThemeSupport.IsSupported) ||
+            (item.Kind == "theme" && !_installedThemes.ContainsKey(item.Id));
         string? block = InstallationBlock(item);
         bool compatible = block is null;
         // One shared status line is enough for an offline catalogue.
@@ -1549,7 +1592,7 @@ public sealed partial class WorkshopPane : UserControl
                     $"WorkshopApplyTheme_{item.Id}");
                 applyBtn.Click += (_, _) =>
                 {
-                    if (themeBlocked) return;
+                    if (themeBlocked || !_installedThemes.ContainsKey(item.Id)) return;
                     SoundRequested?.Invoke(this, "selected");
                     ThemeSetActiveRequested?.Invoke(item.Id);
                 };
@@ -2027,6 +2070,13 @@ public sealed partial class WorkshopPane : UserControl
 
                 if (string.Equals(dep.Kind, "theme", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (_unsupportedThemes.TryGetValue(dep.Id, out var requirement))
+                    {
+                        state.IsError = true;
+                        state.Message = string.Format(T("skinIncompatibleInstalled", "已停用“{0}”，需要 Launcher VI {1} 或更高版本。"),
+                            requirement.DisplayName, requirement.MinLauncherVersion);
+                        return;
+                    }
                     if (_installedThemeIds.Contains(dep.Id))
                         continue;
                     if (_themeReadFailed || _themeStore is null || _themeClient is null || dep.ThemeEntry is null)
@@ -2053,7 +2103,9 @@ public sealed partial class WorkshopPane : UserControl
                     try
                     {
                         var installedDepTheme = await _themeStore
-                            .InstallArchiveAsync(downloaded, dep.ThemeEntry.Id, cancellation).ConfigureAwait(true);
+                            .InstallArchiveAsync(downloaded, dep.ThemeEntry.Id, cancellation,
+                                dep.ThemeEntry.ThemeSchema, dep.ThemeEntry.Tags, dep.ThemeEntry.MinLauncherVersion).ConfigureAwait(true);
+                        _installedThemeIds.Add(installedDepTheme.Id);
                         _themeRecords?.Record(installedDepTheme.Id, dep.ThemeEntry.Version, DateTimeOffset.UtcNow);
                     }
                     finally
@@ -2299,7 +2351,7 @@ public sealed partial class WorkshopPane : UserControl
 
         // Installed themes
         foreach (string themeId in _installedThemeIds)
-            result.Add(themeId);
+            if (!_unsupportedThemes.ContainsKey(themeId)) result.Add(themeId);
 
         if (targets.Count == 0)
             return result;
@@ -2398,8 +2450,11 @@ public sealed partial class WorkshopPane : UserControl
                 try
                 {
                     var installedTheme = upgrading
-                        ? await _themeStore.UpgradeArchiveAsync(downloaded, item.Id, linked.Token).ConfigureAwait(true)
-                        : await _themeStore.InstallArchiveAsync(downloaded, item.Id, linked.Token).ConfigureAwait(true);
+                        ? await _themeStore.UpgradeArchiveAsync(downloaded, item.Id, linked.Token,
+                            item.ThemeEntry.ThemeSchema, item.ThemeEntry.Tags, item.ThemeEntry.MinLauncherVersion).ConfigureAwait(true)
+                        : await _themeStore.InstallArchiveAsync(downloaded, item.Id, linked.Token,
+                            item.ThemeEntry.ThemeSchema, item.ThemeEntry.Tags, item.ThemeEntry.MinLauncherVersion).ConfigureAwait(true);
+                    _installedThemeIds.Add(installedTheme.Id);
                     _themeRecords?.Record(installedTheme.Id, item.ThemeEntry.Version, DateTimeOffset.UtcNow);
                 }
                 finally
@@ -2452,7 +2507,9 @@ public sealed partial class WorkshopPane : UserControl
         {
             state.IsError = true;
             LauncherLog.Write("workshop", $"Install failed: {ex.Message}");
-            state.Message = item.Kind == "plugin" ? T("updatesActionFailed", "更新未完成，请重新检查后重试。") : ex.Message;
+            state.Message = ex is LauncherThemePackVersionException version
+                ? LauncherVersionRequirement.Label(version.MinLauncherVersion, _language)
+                : item.Kind == "plugin" ? T("updatesActionFailed", "更新未完成，请重新检查后重试。") : ex.Message;
         }
         finally
         {
@@ -2462,7 +2519,8 @@ public sealed partial class WorkshopPane : UserControl
             state.Activity = null;
             state.Busy = false;
             state.ProgressBar = null;
-            RenderList();
+            if (_themeManagement && item.Kind == "theme") RenderInstalledThemes();
+            else RenderList();
         }
         return (!state.IsError, state.Message);
     }
@@ -2532,12 +2590,20 @@ public sealed partial class WorkshopPane : UserControl
         {
             if (string.Equals(item.Kind, "theme", StringComparison.OrdinalIgnoreCase))
             {
+                var confirmed = _unsupportedThemes.GetValueOrDefault(item.Id);
+                if (!await ConfirmThemeRemovalAsync(item.Id, confirmed?.DisplayName ?? item.LocalizedTitle(_language)) ||
+                    !ReferenceEquals(confirmed, _unsupportedThemes.GetValueOrDefault(item.Id))) return;
                 if (!_themeReadFailed && _themeStore is not null)
                 {
-                    bool removed = _themeStore.Uninstall(item.Id);
+                    bool removed = await Task.Run(() => _themeStore.Uninstall(item.Id, confirmed));
+                    if (removed)
+                    {
+                        _installedThemeIds.Remove(item.Id);
+                        _installedThemes.Remove(item.Id);
+                        _unsupportedThemes.Remove(item.Id);
+                        _themeRecords?.Forget(item.Id);
+                    }
                     ReloadLocalState();
-                    if (!_themeReadFailed)
-                        _themeRecords?.Prune(_installedThemeIds);
                     state.IsError = !removed;
                     state.Message = removed
                         ? T("workshopUninstalledOk", "已卸载。")

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Theme/SkinEditorModel.cs" Link="SkinEditorModel.cs" />
+    <Compile Include="../../src/Theme/SkinEditorStore.cs" Link="SkinEditorStore.cs" />
+    <Compile Include="../../src/Theme/SkinEditorGeometry.cs" Link="SkinEditorGeometry.cs" />
+  </ItemGroup>
+</Project>

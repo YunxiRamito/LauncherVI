@@ -1,0 +1,3 @@
+<Layout page="home">
+  <Slot id="home.launch" template="solid" minWidth="900" />
+</Layout>

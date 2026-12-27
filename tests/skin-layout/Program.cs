@@ -1,0 +1,145 @@
+using LauncherVI;
+using System.Globalization;
+
+int passed = 0;
+void Assert(bool condition, string label)
+{
+    if (!condition) throw new InvalidOperationException(label);
+    passed++;
+}
+
+void Reject(Action operation, string label)
+{
+    try { operation(); }
+    catch (InvalidDataException) { passed++; return; }
+    throw new InvalidOperationException("Unexpectedly accepted " + label);
+}
+
+CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+const string valid = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <Layout page="home">
+      <!-- Author notes are allowed. -->
+      <Grid columns="Auto,2*,*" rows="32,*" gap="8" width="620" height="190" anchor="bottomRight" x="-12.5" y="-32">
+        <Slot id="home.title" columnSpan="3" template="native" />
+        <Slot id="home.launch" row="1" column="1" columnSpan="2" margin="8,4" template="solid" />
+        <Stack row="1" id="quick" gap="4" orientation="vertical" minWidth="700" maxWidth="1400">
+          <Text id="subtitle" text="选择 &amp; 游玩" />
+          <Button id="openSettings" command="settings" text="设置" />
+        </Stack>
+      </Grid>
+    </Layout>
+    """;
+var grid = SkinLayoutXml.ParseLayout(valid, "home").Single();
+Assert(grid.Kind == "Grid" && grid.X == -12.5 && grid.Y == -32 && grid.Anchor == "bottomRight", "invariant offsets");
+Assert(grid.Columns[0].Auto && grid.Columns[1].Stars && grid.Columns[1].Value == 2 && grid.Rows[0].Value == 32, "track units");
+var launch = grid.Children[1];
+Assert(launch.Id == "home.launch" && launch.Template == "solid" && launch.ColumnSpan == 2 && launch.Row == 1, "native slot");
+Assert(launch.Margin == new SkinInsets(8, 4, 8, 4), "margin");
+var stack = grid.Children[2];
+Assert(!stack.Horizontal && stack.Matches(700) && stack.Matches(1400) && !stack.Matches(699) && !stack.Matches(1401), "width bounds");
+Assert(stack.Children[0].Text == "选择 & 游玩" && stack.Children[1].Command == "settings", "decoded labels and commands");
+Assert(grid.Walk().Count() == 6, "traversal");
+var styles = SkinLayoutXml.ParseStyles("""
+    <Styles>
+      <Style target="home.launch" cornerRadius="12" background="#FFFFFF" foreground="#AA112233"/>
+      <Style target="home.launch" state="hover" opacity="0.8" mode="dark" borderThickness="2" />
+      <Style target="subtitle" fontFamily="Microsoft YaHei UI" fontSize="12"/>
+      <Style target="openSettings" fontFamily="海岸" fontAsset="fonts/Body.otf"/>
+    </Styles>
+    """);
+Assert(styles[0].Mode == "any" && styles[0].State == "normal" && styles[0].CornerRadius == 12, "defaults");
+Assert(styles[1].Opacity == .8 && styles[1].State == "hover" && styles[1].Mode == "dark", "dark hover");
+Assert(styles[2].FontFamily == "Microsoft YaHei UI" && styles[3].FontAsset == "fonts/Body.otf", "font");
+var layouts = new Dictionary<string, string> { ["database"] = "base.xml", ["database.gpu"] = "gpu.xml" };
+Assert(SkinLayoutXml.ResolveLayout(layouts, "database") == "base.xml", "parent");
+Assert(SkinLayoutXml.ResolveLayout(layouts, "database.gpu.4080") == "gpu.xml", "nested");
+Assert(SkinLayoutXml.ResolveLayout(layouts, "database.home") == "base.xml", "fallback");
+Assert(SkinLayoutXml.ResolveLayout(layouts, "settings") is null, "no layout");
+foreach (var key in new[] { "home", "workshop", "settings", "database", "settings.personalization" })
+    Assert(SkinLayoutXml.ParseLayout("<Layout><Text id=\"example\" text=\"Caption\"/></Layout>", key).Length == 1, key);
+var nav = SkinLayoutXml.ParseLayout("""<Layout page="navigation"><Slot id="navigation.home" order="1"/><Slot id="navigation.database" order="0"/></Layout>""", "navigation");
+Assert(nav[1].Order == 0 && nav[0].Order == 1, "nav order");
+var subNav = SkinLayoutXml.ParseLayout("""<Layout page="navigation.settings"><Slot id="navigation.settings" order="0"/></Layout>""", "navigation.settings");
+var parsed = new Dictionary<string, SkinLayoutNode[]> { ["navigation"] = nav, ["navigation.settings"] = subNav };
+Assert(SkinLayoutXml.ResolveLayout(parsed, "navigation.settings.personalization") == subNav, "typed navigation subpage");
+Assert(SkinLayoutXml.ResolveLayout(parsed, "navigation.workshop") == nav, "typed navigation fallback");
+Reject(() => SkinLayoutXml.ParseLayout("""<Layout><Stack><Slot id="home.title" row="0"/></Stack></Layout>""", "home"), "stack cells");
+Reject(() => SkinLayoutXml.ParseLayout("""<?xml version="1.0" encoding="utf-16"?><Layout><Slot id="home.title"/></Layout>""", "home"), "wrong encoding");
+foreach (var id in new[] { "settings.savessection", "settings.windowStyle", "settings.sounds", "workshop.actions", "database.content" })
+{
+    string page = id.Split('.')[0];
+    var declaration = SkinLayoutXml.ParseLayout($"<Layout><Slot id=\"{id}\" /></Layout>", page);
+    Assert(declaration.Single().Id == id, $"known slot {id}");
+}
+Reject(() => SkinLayoutXml.ParseLayout("""<Layout><Slot id="navigation.home" x="10"/></Layout>""", "navigation"), "unbounded nav");
+Reject(() => SkinLayoutXml.ParseLayout(valid, "settings"), "page mismatch");
+foreach (string bad in new[]
+{
+    "<Layout/>", "<Layout xmlns=\"urn:bad\"/>", "<Window/>", "<Layout>hello</Layout>",
+    "<Layout><?include x?><Slot id=\"home.launch\"/></Layout>",
+    "<Layout xmlns:x=\"urn:x\"><Slot id=\"home.launch\"/></Layout>",
+    "<!DOCTYPE Layout [<!ENTITY a 'test'>]><Layout><Text id=\"a\" text=\"&a;\"/></Layout>",
+    "<Layout><Text id=\"x\" text=\"a\"><![CDATA[xx]]></Text></Layout>",
+    "<Layout><Slot id=\"home.launch\"/><Slot id=\"home.launch\"/></Layout>",
+    "<Layout><Slot id=\"home.launch\" Click=\"Execute\"/></Layout>",
+    "<Layout><Slot id=\"home.announcement\"/></Layout>",
+    "<Layout><Slot id=\"database.refresh\"/></Layout>",
+    "<Layout><Slot id=\"home.launch\" template=\"ms-appx:///app.xaml\"/></Layout>",
+    "<Layout><Slot id=\"home.launch\" width=\"Infinity\"/></Layout>",
+    "<Layout><Slot id=\"home.launch\" anchor=\"anywhere\"/></Layout>",
+    "<Layout><Slot id=\"home.launch\" margin=\"1,2,3\"/></Layout>",
+    "<Layout><Slot id=\"home.launch\" minWidth=\"100\" maxWidth=\"80\"/></Layout>",
+    "<Layout><Button id=\"app\" command=\"shutdown\" text=\"Exit\"/></Layout>",
+    "<Layout><Button id=\"home.launch\" command=\"home\" text=\"Home\"/></Layout>",
+    "<Layout><Button id=\"app\" command=\"home\" text=\"\"/></Layout>",
+    "<Layout><Grid><Slot id=\"home.launch\" row=\"1\"/></Grid></Layout>",
+    "<Layout><Grid columns=\"0*,*\"><Slot id=\"home.launch\"/></Grid></Layout>",
+    "<Layout><Frame source=\"https://example.invalid\"/></Layout>",
+    "<Layout>" + string.Concat(Enumerable.Range(0,129).Select(i => $"<Text id=\"a{i}\" text=\"b\"/>")) + "</Layout>",
+    "<Layout>" + string.Concat(Enumerable.Repeat("<Grid>", 8)) + "<Slot id=\"home.launch\"/>" + string.Concat(Enumerable.Repeat("</Grid>", 8)) + "</Layout>",
+    "<Layout><!--" + new string('字', 100000) + "--><Slot id=\"home.launch\"/></Layout>"
+}) Reject(() => SkinLayoutXml.ParseLayout(bad, "home"), bad[..Math.Min(80, bad.Length)]);
+foreach (string bad in new[]
+{
+    "<Styles/>", "<Styles><Style target=\"test\"/></Styles>",
+    "<Styles><Style target=\"test\" foreground=\"red\"/></Styles>",
+    "<Styles><Style target=\"test\" background=\"#ZZZZZZ\"/></Styles>",
+    "<Styles><Style target=\"test\" background=\"#FFFFFF\" mode=\"disabled\"/></Styles>",
+    "<Styles><Style target=\"test\" foreground=\"#000000\" state=\"focused\"/></Styles>",
+    "<Styles><Style target=\"test\" opacity=\"0\"/></Styles>",
+    "<Styles><Style target=\"test\" cornerRadius=\"49\"/></Styles>",
+    "<Styles><Style target=\"test\" fontSize=\"NaN\"/></Styles>",
+    "<Styles><Style target=\"test\" fontFamily=\"https://example.invalid/a.ttf#x\"/></Styles>",
+    "<Styles><Style target=\"test\" fontFamily=\"a\" fontAsset=\"fonts/../a.ttf\"/></Styles>",
+    "<Styles><Style target=\"test\" fontFamily=\"a\" fontAsset=\"fonts/a.ttf#b\"/></Styles>",
+    "<Styles><Style target=\"test\" fontFamily=\"a\" fontAsset=\"fonts/a.exe\"/></Styles>",
+    "<Styles><Style target=\"test\" fontSize=\"12\"/><Style target=\"test\" fontSize=\"16\"/></Styles>",
+    "<Styles><Style target=\"system.close\" opacity=\"0.5\"/></Styles>"
+}) Reject(() => SkinLayoutXml.ParseStyles(bad), bad);
+var source = new SkinLayoutNode("Slot", "home.launch") { Anchor = "bottomRight", Width = 240, Height = 60, X = -24, Y = -12 };
+foreach (var (width, height) in new[] { (960, 540), (1440, 810), (1920,1080) })
+{
+    var rect = SkinLayoutBounds.Fit(source, width, height, 100, 40);
+    Assert(rect == new SkinLayoutBounds(width - 264, height - 72, 240, 60), "responsive bottom right");
+}
+Assert(SkinLayoutBounds.Fit(source with { X = 100 }, 180, 36, 0, 0) == new SkinLayoutBounds(0, 0, 180, 36), "clamp");
+Assert(SkinLayoutBounds.Fit(source with { Width = 1, Height = 1 }, 960, 540, 0, 0).Width >= 192, "launch minimum");
+Assert(SkinLayoutBounds.Fit(source, 1440, 810, 0, 0).X == 1176, "restore from original anchor");
+var limited = SkinLayoutBounds.Fit(source with { Margin = new(512, 512, 512, 512) }, 350, 200, 0, 0);
+Assert(limited.Width == 192 && limited.Height == 44 && limited.X + limited.Width <= 350 &&
+    limited.Y + limited.Height <= 200, "excessive margins cannot hide the launch group");
+var initial = SkinLayoutBounds.Fit(source with { Width = null, Height = null }, double.PositiveInfinity,
+    double.PositiveInfinity, double.PositiveInfinity, double.PositiveInfinity);
+Assert(new[] { initial.X, initial.Y, initial.Width, initial.Height }.All(double.IsFinite), "unbounded measure");
+Assert(SkinLayoutBounds.Fit(source, 0, 0, 0, 0) == default, "collapsed host");
+var center = new SkinLayoutNode("Button", "info") { Anchor = "center", Margin = new(20, 0, 0, 0), X = 6 };
+Assert(SkinLayoutBounds.Fit(center, 960, 540, 140, 44) == new SkinLayoutBounds(426, 248, 140, 44), "inset center");
+Assert(SkinLayoutBounds.Fit(center with { Anchor = "stretch" }, 960, 540, 140, 44).Width == 940, "stretch");
+Assert(string.Concat(SkinLayoutBounds.Order("abcd", c => c == 'd' ? 1 : null)) == "adbc", "partial reorder");
+Assert(string.Concat(SkinLayoutBounds.Order("abcd", c => c == 'a' ? 3 : c == 'c' ? 0 : null)) == "cbda", "mixed reorder");
+Assert(string.Concat(SkinLayoutBounds.Order("abcd", c => c is 'b' or 'd' ? 1 : null)) == "abdc", "stable ties");
+Assert(SkinLayoutBounds.FitLaunch(800, 600, 780, 597, 1, 1) == new SkinLayoutBounds(608, 556, 192, 44), "nested launch fits outside a tiny grid");
+Assert(SkinLayoutBounds.FitLaunch(160, 40, -1, -2, 400, 90) == new SkinLayoutBounds(0, 0, 160, 40), "nested launch fits a short page");
+Assert(SkinLayoutBounds.FitLaunch(700, 460, double.NaN, double.PositiveInfinity, 200, 60) == new SkinLayoutBounds(0, 0, 200, 60), "nested launch survives an unarranged cell");
+Console.WriteLine($"Skin layout checks passed: {passed}");

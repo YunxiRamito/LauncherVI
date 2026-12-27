@@ -6,6 +6,21 @@ static void Check(bool pass, string message)
     if (!pass) throw new InvalidOperationException(message);
 }
 
+foreach (double size in new double[] { 2, 3, 4, 6, 8 })
+{
+    foreach (double radius in new double[] { 0, 1, 1.5, 2, 13, 48 })
+    {
+        foreach (double length in new double[] { 16, 26, double.NaN })
+        {
+            var expected = Math.Min(radius, size / 2);
+            Check(Math.Min(radius, LauncherSkinPolicy.IndicatorRadiusLimit(length, size)) == expected, "horizontal mark");
+            Check(Math.Min(radius, LauncherSkinPolicy.IndicatorRadiusLimit(size, length)) == expected, "vertical mark");
+        }
+    }
+}
+Check(double.IsPositiveInfinity(LauncherSkinPolicy.IndicatorRadiusLimit(80, 32)), "button radius unchanged");
+Check(double.IsPositiveInfinity(LauncherSkinPolicy.IndicatorRadiusLimit(double.NaN, double.NaN)), "auto layout");
+
 var directory = Directory.CreateTempSubdirectory("launcher-accent-");
 Environment.SetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR", directory.FullName);
 var path = LauncherAppearanceFile.FilePath();
@@ -50,6 +65,72 @@ try
             color.A == 255 && LauncherPalette.Contrast(palette.Accent, palette.AccentText) >= 4.5, "palette or contrast");
     }
     Console.WriteLine("PASS dark and light palette rendering");
+
+    File.WriteAllText(path, """{"activeThemePackId":"old","useLauncherIntro":false,"useGameLoadingScreen":true,"selectedKeySoundProfileId":"night","selectedKeySoundPackId":"midnight"}""");
+    var old = LauncherAppearanceFile.Load();
+    Check(old is { IntroMotion: "none", LoadingMotion: "theme", SoundMode: "manual", SelectedKeySoundPackId: "midnight" },
+        "explicit legacy preferences must survive migration");
+    var next = RoundTrip(old with { ActiveThemePackId = "new", IntroMotion = "classic", LoadingMotion = "layers",
+        PageMotion = "fade", DialogMotion = "slide", ControlMotion = "blocks", WallpaperMode = "we", WallpaperSource = "scene" });
+    Check(next is { IntroMotion: "classic", LoadingMotion: "layers", PageMotion: "fade", DialogMotion: "slide",
+        ControlMotion: "blocks", SelectedKeySoundPackId: "midnight", SoundMode: "manual", ActiveThemePackId: "new" },
+        "changing the skin and wallpaper must not rewrite motion overrides or the selected sound provider");
+    File.WriteAllText(path, """{"theme":"Light","pageMotion":false,"controlMotion":"unknown","dialogMotion":"none","soundMode":"off"}""");
+    Check(LauncherAppearanceFile.Load() is { Theme: AppearanceTheme.Light, PageMotion: "theme", ControlMotion: "theme",
+        DialogMotion: "none", SoundMode: "off" }, "invalid choices only reset the affected field");
+    foreach (bool dark in new[] { false, true })
+    {
+        string canvas = dark ? "#191728" : "#F8F8FC";
+        var palette = LauncherPalette.Create(null!, dark, false, dark ? "#FF99BF" : "#A42260", "custom", null, canvas, canvas);
+        Check(LauncherPalette.TryParseColor(canvas, out var expected) && palette.Background.Equals(expected), "theme background");
+        Check(LauncherPalette.Contrast(palette.Text, palette.Surface) >= 4.5 &&
+            LauncherPalette.Contrast(palette.Muted, palette.Surface) >= 4.5, "guard against unreadable custom colors");
+    }
+    for (int gray = 0; gray <= 255; gray++)
+    {
+        string shade = $"#{gray:X2}{gray:X2}{gray:X2}";
+        var palette = LauncherPalette.Create(null!, gray < 128, false, "#A42260", "custom", null, shade, "#777777");
+        foreach (var face in new[] { palette.Background, palette.Title, palette.Surface })
+            Check(LauncherPalette.Contrast(palette.Text, face) >= 4.5 && LauncherPalette.Contrast(palette.Muted, face) >= 4.5,
+                $"middle-gray fallback failed at {shade}");
+    }
+    Console.WriteLine("PASS independent skin preferences, migration, light/dark and contrast");
+
+    var basePreferences = LauncherAppearanceSettings.Defaults with
+    {
+        Theme = AppearanceTheme.Light, WindowStyle = AppearanceWindowStyle.Windows10,
+        ActiveThemePackId = "studio-coast"
+    };
+    var skin = new LauncherSkin
+    {
+        Appearance = new() { Mode = "dark", WindowStyle = "custom", CornerRadius = 17,
+            Dark = new() { Accent = "#C05081" }, Light = new() { Accent = "#521A35" } },
+        Backgrounds = new() { ["settings"] = "images/page.png", ["settings.updates"] = "images/update.png",
+            ["default"] = "images/base.png" }
+    };
+    var active = LauncherSkinPolicy.Resolve(basePreferences, skin, false, false, false);
+    Check(active is { Dark: true, Radius: 17, Colors.Accent: "#C05081", WindowStyle: AppearanceWindowStyle.Windows11 },
+        "custom radius and fixed dark theme");
+    foreach (string mode in new[] { "we", "custom", "safe", "highContrast" })
+    {
+        var settings = basePreferences with { WallpaperMode = mode is "we" or "custom" ? mode : "none" };
+        Check(LauncherSkinPolicy.Resolve(settings, skin, true, mode == "highContrast", mode == "safe") is
+            { Dark: false, Radius: null, Colors: null, WindowStyle: AppearanceWindowStyle.Windows10 },
+            "restore native layout and preferences " + mode);
+        Check(settings.ActiveThemePackId == "studio-coast", "theme id must survive native fallback");
+    }
+    var dual = new LauncherSkin { Appearance = new() { Light = skin.Appearance.Light, Dark = skin.Appearance.Dark } };
+    foreach (bool systemDark in new[] { false, true })
+    {
+        var follow = LauncherSkinPolicy.Resolve(basePreferences with { Theme = AppearanceTheme.System },
+            dual, systemDark, false, false);
+        Check(follow.Dark == systemDark && follow.Colors?.Accent == (systemDark ? "#C05081" : "#521A35"),
+            "dual palettes follow system");
+    }
+    Check(LauncherSkinPolicy.FindBackground(skin, "settings.updates") == "images/update.png" &&
+        LauncherSkinPolicy.FindBackground(skin, "settings.general") == "images/page.png" &&
+        LauncherSkinPolicy.FindBackground(skin, "workshop") == "images/base.png", "background fallback order");
+    Console.WriteLine("PASS theme locks, custom radius, native restoration and page backgrounds");
 }
 finally
 {

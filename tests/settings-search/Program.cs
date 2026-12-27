@@ -43,13 +43,17 @@ Check(compact.Columns == 2 && unusedPixels is >= 0 and < 4,
 foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
 {
     var text = strings[language];
-    foreach (var key in new[] { "themeColorFollowWallpaper", "background", "themePacksHeading", "wallpaperSearchPlaceholder",
-        "backgroundCity", "backgroundSourceLauncher", "backgroundSourceEngine", "backgroundSourceCustom", "themeKeySoundOff" })
+    foreach (var key in new[] { "themeColorFollowWallpaper", "skinTheme", "skinAnimations", "wallpaperSearchPlaceholder",
+        "backgroundCity", "skinSourceLauncher", "skinSourceEngine", "backgroundSourceCustom", "themeKeySoundOff",
+        "skinSourceLabel", "skinSounds", "skinEditLayout", "skinRestoreTheme", "skinBrowseWorkshop", "skinLockedByTheme",
+        "skinRadius", "skinThemesSection", "skinFollowTheme", "skinMotionPage", "skinMotionDialog", "skinMotionControl",
+        "skinMotionNative", "skinMotionNone", "skinMotionFade", "skinMotionSlide", "skinMotionClassic", "skinMotionLayers",
+        "skinMotionCoast", "skinMotionBlocks" })
         Check(!string.IsNullOrWhiteSpace(text[key]), language + " localized " + key);
     Check(!text.ContainsKey("themeColorOverrideGroup") && !text.ContainsKey("themePackColorFormat") &&
           !text.ContainsKey("themePackColorNone"), language + " no obsolete pack colors in search");
-    Check(!text.ContainsKey("themePackConfirmRemoveTitle") && !text.ContainsKey("themePackConfirmRemoveBody"),
-          language + " direct pack removal");
+    Check(text["skinLockedByTheme"].Contains("{0}") && text["skinRadius"].Contains("{0}"),
+          language + " names the theme controlling a setting and its radius");
     var summaries = text.Where(row => row.Key.StartsWith("settingsOverview", StringComparison.Ordinal)).ToArray();
     Check(summaries.Length == 14 && summaries.All(row => !string.IsNullOrWhiteSpace(row.Value) &&
         row.Value.Length <= 36 && !row.Value.Contains('\u00b7')), language + " compact overview labels");
@@ -158,15 +162,17 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
         Check((string?)Named("WallpaperAccentEditor").Attribute("Visibility") == "Collapsed",
             "Only open the editor for an explicit color action");
         var detail = Named("WallpaperContent");
-        var packs = Named("ThemePacksContent");
+        var packs = Named("LauncherThemeOptions");
         var summary = Named("BackgroundSummaryButton");
-        var themes = Named("ThemePackSummaryButton");
+        var animation = Named("AnimationSummaryButton");
+        var motion = Named("AnimationContent");
         var bodies = Named("AppearanceDialogParts");
-        Check(summary.Parent == Named("PersonalizationMainPanel") && summary.ElementsAfterSelf().First() == themes,
-            "Two adjacent summaries in personalization");
+        Check(summary.Parent == Named("PersonalizationMainPanel") && summary.ElementsAfterSelf().Take(4).SequenceEqual(
+            new[] { Named("ThemeCard"), Named("WindowStyleCard"), animation, Named("ThemeKeySoundCard") }),
+            "One theme entry with independent window, animation and sound preferences");
         Check((string?)summary.Attribute("Click") == "BackgroundSummaryButton_Click" &&
-            (string?)themes.Attribute("Click") == "ThemePackSummaryButton_Click", "Separate dialog commands");
-        Check(detail.Parent == bodies && packs.Parent == bodies &&
+            (string?)animation.Attribute("Click") == "AnimationSummaryButton_Click", "Separate dialog commands");
+        Check(detail.Parent == bodies && motion.Parent == bodies && packs.Parent == detail &&
             (string?)bodies.Attribute("Visibility") == "Collapsed", "Dialog controls stay off the page");
         Check(!bodies.Descendants().Any(e => e.Name.LocalName == "ScrollViewer"), "Only native dialog scrolling");
         var desktop = elements.Single(e => (string?)e.Attribute(x + "Key") == "MaterialDesktop").Elements().Single();
@@ -183,16 +189,35 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
                 (string?)e.Attribute("ElementClearing") == "WallpaperTile_Clearing"), "Reuse and release gallery tiles");
         Check(Named("WallpaperScanButton").Parent == Named("WallpaperSearchBox").Parent &&
             Named("WallpaperFilterImageButton").Parent == Named("WallpaperWeToolbar"), "Group search with refresh and filter images");
-        foreach (string id in new[] { "ThemePackPreviewIntroButton", "ThemePackPreviewLoadingButton", "ThemePackRemoveButton",
-                     "ThemePackOpenWorkshopButton", "ThemeKeySoundComboBox" })
-            Check(Named(id).Ancestors().Contains(packs), id + " stays inside theme packs");
+        foreach (string id in new[] { "ActiveThemePackComboBox", "ThemePackInstallButton", "ThemePackRemoveButton",
+                     "ThemePackOpenWorkshopButton", "ThemeLayoutButton" })
+            Check(Named(id).Ancestors().Contains(packs), id + " belongs only to launcher themes");
+        Check(Named("ThemeKeySoundComboBox").Ancestors().Contains(Named("ThemeKeySoundCard")),
+            "Interface sounds can be chosen independently of the active source");
+        foreach (var group in new[] { "Intro", "Loading", "Page", "Dialog", "Control" })
+        {
+            var field = Named(group + "MotionComboBox");
+            Check(field.Ancestors().Contains(motion) && (string?)field.Attribute("SelectionChanged") == "MotionPreset_SelectionChanged"
+                && Named(group + "MotionLabel").Parent == field.Parent, group + " has a discoverable animation override");
+        }
+        foreach (string id in new[] { "ThemePackPreviewIntroButton", "ThemePackPreviewLoadingButton", "MotionEffectsCard" })
+            Check(Named(id).Ancestors().Contains(motion), id + " belongs only to animation settings");
+        foreach (string name in new[] { "Theme", "WindowStyle" })
+            Check(Named(name + "LockHint").Ancestors().Contains(Named(name + "Card")) &&
+                (string?)Named(name + "LockHint").Attribute("Visibility") == "Collapsed",
+                name + " reserves a reason for a skin lock");
+        var workshop = Named("LauncherGroup");
+        Check(workshop.Elements().Select(e => (string?)e.Attribute("Tag")).SequenceEqual(
+            new[] { "workshopSection", "modsSection", "pluginsSection", "themesSection" }) &&
+            (string?)Named("ThemeManagementButton").Attribute("Click") == "CategoryButton_Click",
+            "Single workshop navigation with a fourth theme management entry");
         Check(Named("WallpaperAccentRow").Ancestors().Contains(Named("ActiveWallpaperRow")) &&
             Named("WallpaperAccentButton").Ancestors().Contains(detail) &&
             Named("WallpaperAccentResetButton").Ancestors().Contains(detail) &&
             (string?)Named("WallpaperAccentRow").Attribute("Visibility") == "Collapsed" &&
             !elements.Any(e => (string?)e.Attribute(x + "Name") == "WallpaperAccentComboBox"),
             "Only custom backgrounds expose a palette and reset, with no preset selector");
-        Check(!packs.Descendants().Any(e =>
+        Check(!bodies.Descendants().Any(e =>
             (string?)e.Attribute(x + "Name") is "ThemeColorOverrideToggle" or "ThemePackColorSwatch" or "ThemePackColorValue"),
             "Theme packs do not expose a color override");
     }
@@ -223,8 +248,14 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
         string stem = Regex.Replace(name, "(Toggle|ComboBox|Box|Selector|Slider|Radio)$", "");
         if (name == "CompactBackgroundSources")
         {
-            Check(code.Contains("SetName(CompactBackgroundSources, _text(\"backgroundSourceLabel\"))") &&
+            Check(code.Contains("SetName(CompactBackgroundSources, _text(\"skinSourceLabel\"))") &&
                 code.Contains("() => EngineSource"), "Compact background sources have the same search targets");
+            continue;
+        }
+        if (name == "ActiveThemePackComboBox")
+        {
+            Check(code.Contains("SetName(ActiveThemePackComboBox, _text(\"skinSourceLauncher\"))") &&
+                code.Contains("() => LauncherSource"), "The theme selector has a localized name and a direct search entry");
             continue;
         }
         if (name == "WallpaperSearchBox")

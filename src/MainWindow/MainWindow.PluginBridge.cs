@@ -46,12 +46,12 @@ public sealed partial class MainWindow : IPluginHostBridge
 
         return new ThemeSnapshot
         {
-            ThemePackId = _appearance.ActiveThemePackId ?? string.Empty,
-            ThemePackName = _activeThemePack?.DisplayName ?? string.Empty,
+            ThemePackId = ActiveSkinPack?.Id ?? string.Empty,
+            ThemePackName = ActiveSkinPack?.DisplayName ?? string.Empty,
             IsDark = _palette.IsDark,
             HighContrast = _highContrast,
-            Rounded = _appearance.WindowStyle == AppearanceWindowStyle.Windows11,
-            WindowStyle = _appearance.WindowStyle.ToString(),
+            Rounded = EffectiveWindowStyle == AppearanceWindowStyle.Windows11,
+            WindowStyle = EffectiveWindowStyle.ToString(),
             Material = _appearance.EffectiveMaterial.ToString(),
             MotionEffects = _appearance.MotionEffects.ToString(),
             UiScale = (_appearance.UiScale ?? 100) / 100.0,
@@ -72,7 +72,7 @@ public sealed partial class MainWindow : IPluginHostBridge
                 Author = string.Empty,
                 Version = string.Empty,
                 AccentHex = pack.DanmakuAccent ?? string.Empty,
-                IsActive = string.Equals(pack.Id, _appearance.ActiveThemePackId, StringComparison.OrdinalIgnoreCase),
+                IsActive = ReferenceEquals(pack, ActiveSkinPack),
             });
         }
         return result;
@@ -80,21 +80,19 @@ public sealed partial class MainWindow : IPluginHostBridge
 
     bool IPluginHostBridge.ActivateThemePack(string themePackId)
     {
-        if (!LauncherThemeSupport.IsSupported)
-            return false;
-        if (!_installedThemePacks.Any(pack =>
-                string.Equals(pack.Id, themePackId, StringComparison.OrdinalIgnoreCase)))
-            return false;
-        if (string.Equals(_appearance.ActiveThemePackId, themePackId, StringComparison.Ordinal))
-            return true;
+        if (_closed || SkinEditorOpen || RequiredUpdateBlocking ||
+            !LauncherSkinPolicy.AllowsSkin(_appearance, _highContrast, _skinRecovery)) return false;
+        var installed = _installedThemePacks.FirstOrDefault(pack =>
+            (pack.Skin is not null || LauncherThemeSupport.IsSupported) &&
+            string.Equals(pack.Id, themePackId, StringComparison.OrdinalIgnoreCase));
+        if (installed is null) return false;
+        if (ReferenceEquals(installed, ActiveSkinPack)) return true;
 
         PreserveKeySoundSource();
-        _appearance = _appearance with { ActiveThemePackId = themePackId };
-        LauncherAppearanceFile.Save(_appearance);
-        RefreshInstalledThemePacks();
-        ApplyAppearance();
-        LauncherLog.Write("plugins", $"插件切换主题包：{themePackId}");
-        return true;
+        AppearanceChanged(this, _appearance with { ActiveThemePackId = installed.Id });
+        RequestLauncherThemeRendererSync("插件切换主题");
+        LauncherLog.Write("plugins", $"插件切换主题包：{installed.Id}");
+        return ReferenceEquals(ActiveSkinPack, installed);
     }
 
     bool IPluginHostBridge.WindowIsActive => _windowActive;

@@ -256,9 +256,32 @@ public sealed partial class SettingsPane
                 changes.Add(new(_text("appearanceWindowStyle"), Style(appearance.WindowStyle), Style(defaults.WindowStyle)));
             if (appearance.MotionEffects != defaults.MotionEffects)
                 changes.Add(new(_text("appearanceMotionEffects"), Motion(appearance.MotionEffects), Motion(defaults.MotionEffects)));
+            void AddPreset(string label, string current, string original)
+            {
+                if (current != original)
+                    changes.Add(new(_text(label), MotionPresetLabel(current), MotionPresetLabel(original)));
+            }
+            AddPreset("themeIntroGroup", appearance.IntroMotion, defaults.IntroMotion);
+            AddPreset("themeLoadingGroup", appearance.LoadingMotion, defaults.LoadingMotion);
+            AddPreset("skinMotionPage", appearance.PageMotion, defaults.PageMotion);
+            AddPreset("skinMotionDialog", appearance.DialogMotion, defaults.DialogMotion);
+            AddPreset("skinMotionControl", appearance.ControlMotion, defaults.ControlMotion);
+            if (appearance.SoundMode != defaults.SoundMode)
+            {
+                var soundName = (ThemeKeySoundComboBox.SelectedItem as ThemeSoundOption)?.Label
+                    ?? _text(appearance.SoundMode == "off" ? "themeKeySoundOff" : "appearanceCustom");
+                changes.Add(new(_text("skinSounds"), soundName, _text("skinFollowTheme")));
+            }
+            if (appearance.LoadingStatusBarScalePercent != defaults.LoadingStatusBarScalePercent)
+                changes.Add(new(_text("themeStatusBarScale"), appearance.LoadingStatusBarScalePercent + "%",
+                    defaults.LoadingStatusBarScalePercent + "%"));
             nextAppearance = appearance with
             {
-                Theme = defaults.Theme, WindowStyle = defaults.WindowStyle, MotionEffects = defaults.MotionEffects
+                Theme = defaults.Theme, WindowStyle = defaults.WindowStyle, MotionEffects = defaults.MotionEffects,
+                IntroMotion = defaults.IntroMotion, LoadingMotion = defaults.LoadingMotion,
+                PageMotion = defaults.PageMotion, DialogMotion = defaults.DialogMotion, ControlMotion = defaults.ControlMotion,
+                SoundMode = defaults.SoundMode, LoadingStatusBarScalePercent = defaults.LoadingStatusBarScalePercent,
+                UseLauncherIntro = defaults.UseLauncherIntro, UseGameLoadingScreen = defaults.UseGameLoadingScreen
             };
         }
         else if (page == WidgetsButton)

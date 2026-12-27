@@ -31,6 +31,9 @@ public sealed partial class MainWindow
     private LauncherAppearanceSettings _appearance = LauncherAppearanceSettings.Defaults;
     private LauncherPalette _palette;
     private AppearanceWindowStyle? _appliedWindowStyle;
+    private double? _appliedSkinRadius;
+    private LauncherSkinPolicy _skinPolicy;
+    private AppearanceWindowStyle EffectiveWindowStyle => _skinPolicy.WindowStyle;
     private ISystemBackdropControllerWithTargets? _backdropController;
     private SystemBackdropConfiguration? _backdropConfiguration;
     private bool _energySaver;
@@ -55,6 +58,7 @@ public sealed partial class MainWindow
     private void InitializeAppearance()
     {
         _appearance = LauncherAppearanceFile.Load();
+        InitializeSkinPresentation();
         _appearanceDispatcher = DispatcherQueue;
         _appearanceHwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
         _appearanceSubclass = HandleSystemAppearanceMessage;
@@ -91,6 +95,7 @@ public sealed partial class MainWindow
         Activated += (_, args) =>
         {
             _windowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+            UpdateSkinPlaybackState();
             if (_windowActive && !_closed && !_highContrast && !_wallpaperResolving &&
                 _appearance.WallpaperMode == "custom" && _appearance.HasWallpaper)
                 BeginWallpaperResolution();
@@ -119,18 +124,22 @@ public sealed partial class MainWindow
         }
         GameSettingsSession.Changed -= OnGameSessionChangedForWallpaper;
         _artworkBlur?.Release();
+        DisposeSkinPresentation();
         WallpaperLayer.DisposeWallpaper();
         ReleaseBackdrop();
     }
 
     private void AppearanceChanged(object? sender, LauncherAppearanceSettings settings)
     {
-        if (!LauncherThemeSupport.IsSupported)
-            settings = WithoutThemePack(settings);
         if (settings == _appearance)
             return;
 
         var previous = _appearance;
+        if (previous.ActiveThemePackId != settings.ActiveThemePackId || previous.WallpaperMode != settings.WallpaperMode)
+        {
+            CloseSkinEditor();
+            _skinRecovery = false;
+        }
         if (settings.WallpaperMode != previous.WallpaperMode ||
             !string.Equals(settings.WallpaperSource, previous.WallpaperSource, StringComparison.OrdinalIgnoreCase))
             _failedCustomPath = null;
@@ -205,19 +214,36 @@ public sealed partial class MainWindow
         bool systemDark = 2 * systemForeground.R + 5 * systemForeground.G + systemForeground.B > 8 * 128;
         _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
         _energySaver = IsEnergySaverOn();
+        _reduceMotion = !_systemColors.AnimationsEnabled;
+        RepositoryPicker.ReduceMotion = _reduceMotion;
+        RepositoryPickerPanel.ReduceMotion = _reduceMotion;
         _stageWallpaper = ResolveStageWallpaper();
         if (_stageWallpaper is not null) _failedCustomPath = null;
         SyncWallpaperAccentExtraction(_stageWallpaper);
-        bool dark = _appearance.Theme == AppearanceTheme.Dark || (_appearance.Theme == AppearanceTheme.System && systemDark);
-        var accentId = StageAccentId;
+        _skinPolicy = LauncherSkinPolicy.Resolve(_appearance, ActiveSkinPack?.Skin, systemDark, _highContrast, _skinRecovery);
+        bool dark = _skinPolicy.Dark;
+        var colors = _skinPolicy.Colors;
+        var accentId = colors?.Accent ?? StageAccentId;
         _palette = LauncherPalette.Create(_systemColors, dark, _highContrast,
             accentId, accentId is null ? "wallpaper" : "custom",
-            _stageWallpaper is not null && accentId is null ? _wallpaperAccentHex : null);
+            _stageWallpaper is not null && accentId is null ? _wallpaperAccentHex : null,
+            colors?.Background, colors?.Text);
+        ApplySkinMotionSettings();
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
 
         var requestedTheme = _highContrast ? ElementTheme.Default
             : dark ? ElementTheme.Dark : ElementTheme.Light;
-        bool rounded = _appearance.WindowStyle == AppearanceWindowStyle.Windows11;
+        // XML values temporarily shadow native properties. Detach the outgoing style before
+        // the global corner sweep so a later reset cannot put the previous skin's radius back.
+        if (_mountedLayout is { } mounted &&
+            (!ReferenceEquals(mounted.Pack, ActiveSkinPack) || _appliedWindowStyle != EffectiveWindowStyle ||
+                _appliedSkinRadius != _skinPolicy.Radius || mounted.Theme != requestedTheme))
+        {
+            // The editor's deferred close should see the new layout if the preference is still active.
+            if (SkinEditorOpen && ActiveSkinPack is not null) QueueSkinPresentation();
+            ClearSkinLayout();
+        }
+        bool rounded = EffectiveWindowStyle == AppearanceWindowStyle.Windows11;
         bool changedStyle = ApplyWindowStyle(rounded);
         if (changedStyle && Root.IsLoaded && Root.RequestedTheme == requestedTheme)
         {
@@ -226,7 +252,7 @@ public sealed partial class MainWindow
         }
         Root.RequestedTheme = requestedTheme;
 
-        var effectiveMaterial = SolidBackground || !_systemColors.AdvancedEffectsEnabled
+        var effectiveMaterial = SolidBackground || _skinPolicy.Colors?.Background is not null || !_systemColors.AdvancedEffectsEnabled
             ? AppearanceMaterial.Solid : _appearance.EffectiveMaterial;
         ApplyWindowMaterial(effectiveMaterial);
         bool translucent = _backdropController is not null;
@@ -255,6 +281,7 @@ public sealed partial class MainWindow
         if (_appearance.ScaleMode == AppearanceScaleMode.Adaptive)
             _appearance = _appearance with { UiScale = _appearance.EffectiveScalePercent(ContentViewport.ActualWidth, ContentViewport.ActualHeight) };
         ResizeScaledContent(ContentViewport.ActualWidth, ContentViewport.ActualHeight);
+        PreferencesPane.SetSkinAvailability(ActiveSkinPack?.Id, SkinMotionAllowed);
         PreferencesPane.ApplyAppearance(_appearance, _shellPalette, _text, _highContrast, _account is not null, _account?.DanmakuStyle);
         ApplyMotionEffects();
         ApplyConsolePalette();
@@ -270,6 +297,7 @@ public sealed partial class MainWindow
         RefreshDanmakuBrushes();
         _pluginHost?.RaiseThemeChanged();
         _widgetsSurface?.RefreshContent(forceRebuild: true);
+        QueueSkinPresentation();
     }
 
     /// <summary>
@@ -328,7 +356,7 @@ public sealed partial class MainWindow
             _shellPalette.IsDark, _highContrast,
             new SolidColorBrush(_shellPalette.AccentStrong), new SolidColorBrush(_shellPalette.OnAccentSoft));
         AiChatDrawer.SetReduceMotion(_reduceMotion);
-        AiChatDrawer.ApplyCornerStyle(_appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        AiChatDrawer.ApplyCornerStyle(EffectiveWindowStyle == AppearanceWindowStyle.Windows11);
     }
 
     /// <summary>
@@ -455,10 +483,13 @@ public sealed partial class MainWindow
 
     private bool ApplyWindowStyle(bool rounded)
     {
-        if (_appliedWindowStyle == _appearance.WindowStyle)
+        LauncherCornerStyle.ThemeRounded = ActiveSkinPack?.Skin?.Appearance.WindowStyle is "windows10" or "windows11" or "custom"
+            ? rounded : null;
+        if (_appliedWindowStyle == EffectiveWindowStyle && _appliedSkinRadius == _skinPolicy.Radius)
             return false;
 
-        _appliedWindowStyle = _appearance.WindowStyle;
+        _appliedWindowStyle = EffectiveWindowStyle;
+        _appliedSkinRadius = LauncherCornerStyle.ThemeRadius = _skinPolicy.Radius;
         // 图标字体跟着窗口风格走：Win11 用 Fluent 图标字体（带回退），Win10 上的
         // Fluent Icons 字体不一定存在，退回纯 MDL2，才不会出现方框或错位字形。
         ApplyWindowStyleIconFont(rounded);
@@ -578,7 +609,7 @@ public sealed partial class MainWindow
 
     private ActiveWallpaper? ResolveStageWallpaper()
     {
-        string key = _highContrast || !_appearance.HasWallpaper
+        string key = _skinRecovery || _highContrast || !_appearance.HasWallpaper
             ? string.Empty : $"{_appearance.WallpaperMode}|{_appearance.WallpaperSource}";
         if (!string.Equals(key, _wallpaperSourceKey, StringComparison.OrdinalIgnoreCase))
         {
@@ -652,7 +683,7 @@ public sealed partial class MainWindow
         // changes still take effect immediately, even during a slow read.
         bool holdPlayer = _wallpaperResolving && _resolvedWallpaper is null && WallpaperLayer.HasActiveWallpaper &&
             !SolidBackground && !_reduceMotion;
-        bool hasUserWallpaper = _stageWallpaper is not null || holdPlayer;
+        bool hasUserWallpaper = _stageWallpaper is not null || holdPlayer || HasPageSkinBackground;
         if (!holdPlayer)
             WallpaperLayer.ApplyWallpaper(_stageWallpaper, _palette.IsDark, _highContrast, _reduceMotion || SolidBackground,
                 !HasChosenAccent);
@@ -665,9 +696,12 @@ public sealed partial class MainWindow
         BackdropLayer.Visibility = showImage ? Visibility.Visible : Visibility.Collapsed;
         if (SolidBackground && !hasUserWallpaper)
             Stage.Background = new SolidColorBrush(_palette.Background);
+        // Keep an opaque palette under HTML while the isolated renderer starts, pauses or falls back.
+        SkinBackdropHost.Background = HasPageSkinBackground ? new SolidColorBrush(_palette.Background) : null;
         // Never paint the city over a material, including an unsupported material on Win10.
         SetHorizonEnabled(_appearance.WallpaperMode != "material" && !SolidBackground &&
-            !hasUserWallpaper && !showImage && !hasColor && (!_wallpaperResolving || _horizonEnabled));
+            !hasUserWallpaper && !showImage && !hasColor && _skinPolicy.Colors is null &&
+            (!_wallpaperResolving || _horizonEnabled));
         UpdateSettingsRailSurface();
     }
 
@@ -692,6 +726,7 @@ public sealed partial class MainWindow
         bool minimized = _themeSurfaceSuspended || _hiddenInTray;
         bool paused = minimized || _themePlaybackHidesCaption || GameSettingsSession.IsRunning;
         WallpaperLayer.SetPaused(paused, collapseSurface: minimized);
+        UpdateSkinPlaybackState();
     }
 
     private void SyncWallpaperAccentExtraction(ActiveWallpaper? wallpaper)

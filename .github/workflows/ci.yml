@@ -75,6 +75,10 @@ jobs:
             'personal-reports/PersonalReportsChecks.csproj'
             'task-center/TaskCenterChecks.csproj'
             'launcher-notices/LauncherNoticeChecks.csproj'
+            'skin-layout/SkinLayoutChecks.csproj'
+            'skin-editor/SkinEditorChecks.csproj'
+            'skin-motion/SkinMotionChecks.csproj'
+            'skin-web/SkinWebChecks.csproj'
           )
           foreach ($project in $projects) {
             $scratch = Join-Path $env:RUNNER_TEMP "vi-session-$([Guid]::NewGuid().ToString('N'))"
@@ -142,6 +146,11 @@ jobs:
           dotnet run --project tests/storage/StorageChecks.csproj -c Debug
           dotnet run --project tests/plugin-manifest/PluginManifestChecks.csproj -c Debug
           dotnet run --project tests/themepack-store/ThemePackStoreChecks.csproj -c Debug
+          $validator = (Resolve-Path 'tests/themepack-store/bin/Debug/net8.0/ThemePackStoreChecks.dll').Path
+          foreach ($sample in Get-ChildItem 'docs/theme-examples' -Directory) {
+            $package = Join-Path $env:RUNNER_TEMP "$($sample.Name)-$([Guid]::NewGuid().ToString('N')).vitheme"
+            ./tools/Build-LauncherSkin.ps1 -Source $sample.FullName -Output $package -Validator $validator
+          }
           dotnet run --project tests/connection-smoke/ConnectionSmokeChecks.csproj -c Debug
           dotnet run --project tests/version-display/VersionDisplayChecks.csproj -c Debug -- launcher-strings.json
           $tmp = Join-Path $env:RUNNER_TEMP "vi-engine-ops"
@@ -159,7 +168,7 @@ jobs:
 
       - name: Verify loading video playback and Minecraft progress HUD
         shell: pwsh
-        run: node --test tests/theme-player/video-renderer.test.mjs tests/theme-player/minecraft-loading.test.mjs
+        run: node --test tests/theme-player/video-renderer.test.mjs tests/theme-player/minecraft-loading.test.mjs tests/theme-player/indicator-motion.test.mjs
 
       - name: Run Node server and update-feed tests
         shell: pwsh

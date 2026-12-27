@@ -46,6 +46,23 @@ public sealed partial class MainWindow
     private void ShellShortcutKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (args.Handled || args.KeyStatus.WasKeyDown) return;
+        if (!args.KeyStatus.IsMenuKeyDown && Down(VirtualKey.Control) && Down(VirtualKey.Shift))
+        {
+            if (args.Key == VirtualKey.F12 && CanRestoreNativeSkin && ShellOwnsShortcut())
+            {
+                args.Handled = true;
+                RestoreNativeSkin();
+                return;
+            }
+            if (args.Key == VirtualKey.E && !SkinEditorOpen && !TransientOverlayOpen && ShellOwnsShortcut()
+                && ActiveSkinPack is not null)
+            {
+                args.Handled = true;
+                EditCurrentSkin();
+                return;
+            }
+        }
+        if (SkinEditorOpen) return;
         if (args.Key == VirtualKey.Escape && !MainOverlayOpen && OnLaunchPage && ShellOwnsShortcut())
         {
             if (DatabaseSearch.FocusState != FocusState.Unfocused && DatabaseSearch.Text.Length > 0)
@@ -73,7 +90,7 @@ public sealed partial class MainWindow
 
     private void ShellBackPointerPressed(object sender, PointerRoutedEventArgs args)
     {
-        if (!args.Handled && args.GetCurrentPoint(Root).Properties.PointerUpdateKind == PointerUpdateKind.XButton1Pressed &&
+        if (!args.Handled && !SkinEditorOpen && args.GetCurrentPoint(Root).Properties.PointerUpdateKind == PointerUpdateKind.XButton1Pressed &&
             ShellOwnsShortcut())
             args.Handled = TryReturnInShell();
     }

@@ -62,14 +62,19 @@ public sealed partial class SettingsPane
                 if (button == PersonalizationButton)
                 {
                     Add(_text("wallpaperSearchPlaceholder"), BackgroundSummaryLabel.Text, () => WallpaperSearchBox);
-                    Add(_text("backgroundSourceLauncher"), BackgroundSummaryLabel.Text, () => LauncherSource);
-                    Add(_text("backgroundSourceEngine"), BackgroundSummaryLabel.Text, () => EngineSource);
+                    Add(_text("skinSourceLauncher"), BackgroundSummaryLabel.Text, () => LauncherSource);
+                    Add(_text("skinSourceEngine"), BackgroundSummaryLabel.Text, () => EngineSource);
+                    Add(_text("themePackInstall"), BackgroundSummaryLabel.Text, () => ThemePackInstallButton);
+                    Add(_text("themePackRemove"), BackgroundSummaryLabel.Text, () => ThemePackRemoveButton);
+                    if (ThemeLayoutButton.Visibility == Visibility.Visible)
+                        Add(ThemeLayoutAction.Text, BackgroundSummaryLabel.Text, () => ThemeLayoutButton);
+                    Add(_text("skinBrowseWorkshop"), BackgroundSummaryLabel.Text, () => ThemePackOpenWorkshopButton);
                     Add(_text("backgroundSourceCustom"), BackgroundSummaryLabel.Text, () => CustomSource);
                     foreach (var material in LauncherMaterials)
                     {
                         string key = material?.ToString() ?? "City";
                         index.Add(new SettingSearchResult(category, page, LauncherMaterialName(material),
-                            _text("backgroundSourceLauncher"), () => _ = ShowAppearanceDialogAsync(
+                            _text("skinSourceLauncher"), () => _ = ShowAppearanceDialogAsync(
                                 BackgroundSummaryButton, WallpaperContent, BackgroundSummaryLabel.Text,
                                 BackgroundSource.Launcher, tileKey: key), _text("appearanceMaterial")));
                     }
@@ -287,15 +292,17 @@ public sealed partial class SettingsPane
             {
                 var source = target == EngineSource || SettingElements(WallpaperSearchRow).Contains(target) ||
                     SettingElements(WallpaperWeToolbar).Contains(target) ? BackgroundSource.Engine :
-                    target == CustomSource || target == WallpaperImportButton || target == WallpaperAccentButton
-                        ? BackgroundSource.Custom : target == LauncherSource ? BackgroundSource.Launcher : ActiveBackgroundSource;
+                    target == CustomSource || target == WallpaperImportButton || target == WallpaperAccentButton ||
+                    target == WallpaperAccentSampleButton || target == WallpaperAccentResetButton ? BackgroundSource.Custom :
+                    target == LauncherSource || SettingElements(LauncherThemeOptions).Contains(target)
+                        ? BackgroundSource.Launcher : ActiveBackgroundSource;
                 _ = ShowAppearanceDialogAsync(BackgroundSummaryButton, WallpaperContent, BackgroundSummaryLabel.Text, source, target);
                 return;
             }
-            if (target == ThemePackSummaryButton || target == ThemePackSummaryLabel ||
-                SettingElements(ThemePacksContent).Contains(target))
+            if (target == AnimationSummaryButton || target == AnimationSummaryLabel ||
+                SettingElements(AnimationContent).Contains(target))
             {
-                _ = ShowAppearanceDialogAsync(ThemePackSummaryButton, ThemePacksContent, ThemePackSummaryLabel.Text, target: target);
+                _ = ShowAppearanceDialogAsync(AnimationSummaryButton, AnimationContent, AnimationSummaryLabel.Text, target: target);
                 return;
             }
         }

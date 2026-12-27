@@ -104,6 +104,7 @@ internal static partial class LauncherProtocol
         ["saves"] = "saves",
         ["workshop"] = "workshop",
         ["plugins"] = "plugins",
+        ["themes"] = "themes",
         ["diagnostics"] = "diagnostics",
         ["console"] = "diagnostics",
         ["account"] = "settings/account",
@@ -129,6 +130,7 @@ internal static partial class LauncherProtocol
         ["settings/updates"] = "settings/updates",
         ["settings/workshop"] = "settings/workshop",
         ["settings/plugins"] = "settings/plugins",
+        ["settings/themes"] = "settings/themes",
         ["settings/ai"] = "settings/ai",
         ["settings/about"] = "settings/about",
     };

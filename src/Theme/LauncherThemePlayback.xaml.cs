@@ -87,6 +87,8 @@ public sealed partial class LauncherThemePlayback : UserControl
     internal event Action<bool>? PlaybackPresentationChanged;
     internal event Action? IntroFadingOut;
     internal Func<bool>? HasStartupCover { get; set; }
+    internal SkinMotionPreset IntroPreset { get; set; }
+    internal SkinMotionPreset LoadingPreset { get; set; }
     /// <summary>
     /// 帧停摆时请宿主按「窗口到底可不可见」重新裁决一次场景层。
     /// 折叠/恢复的唯一真相在 MainWindow 的 _themeSurfaceSuspended，自愈不能自己另立一套，
@@ -391,7 +393,7 @@ public sealed partial class LauncherThemePlayback : UserControl
             if (!IsActive(run))
                 return false;
 
-            if (theme is null || reduceMotion || _highContrast)
+            if (theme is null || _reduceMotion || _highContrast)
             {
                 // 无主题、减少动画或高对比度时只展示真实加载进度。
                 ThemeLog($"加载画面走了兜底分支：theme={(theme is null ? "null" : theme.Id)} " +
@@ -504,6 +506,22 @@ public sealed partial class LauncherThemePlayback : UserControl
                 : $"{info} {percent}...",
             _ => string.IsNullOrEmpty(percent) ? info : $"{percent} {info}"
         };
+    }
+
+    // A power or accessibility change can arrive while WebView2 is starting.
+    // Retire only the renderer. Keep progress, Escape and the actual launch task alive.
+    internal void UseStaticLoading()
+    {
+        if (_reduceMotion || _run is not { IsIntro: false, IsClosing: false } run) return;
+        _reduceMotion = true;
+        run.Cancellation.Cancel();
+        _frameWatchdog.Stop();
+        StopSurfaceAnimation(1);
+        ReleaseSoundtrack(run);
+        ClearFrames();
+        ReleaseWebRenderer(run);
+        run.FirstFrame.TrySetResult();
+        ShowStatusPanel();
     }
 
     internal Task HideAsync() => _run is { } run ? ClosePlaybackAsync(run) : Task.CompletedTask;
@@ -735,7 +753,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         catch (OperationCanceledException) when (run.Token.IsCancellationRequested) { }
         catch (Exception error) when (IsPlaybackError(error))
         {
-            if (IsActive(run))
+            if (IsActive(run) && !run.Token.IsCancellationRequested)
                 ReportWebFailure(run, startup.IsCancellationRequested ? "Renderer startup timed out." : error.Message);
         }
     }
@@ -768,7 +786,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         ThemeLog("已发起 CoreWebView2 初始化");
         await run.WebInitialization.WaitAsync(startup);
         ThemeLog("CoreWebView2 初始化完成");
-        if (!IsActive(run))
+        if (!IsActive(run) || run.Token.IsCancellationRequested)
             return;
 
         CoreWebView2 core = renderer.CoreWebView2 ?? throw new InvalidOperationException("The theme renderer did not initialize.");
@@ -1417,23 +1435,18 @@ public sealed partial class LauncherThemePlayback : UserControl
         double from = PlaybackRoot.Opacity;
         StopSurfaceAnimation();
         double target = opening ? 1 : 0;
-        if (reduceMotion || Math.Abs(from - target) < 0.001)
+        var preset = _run is { IsIntro: true } ? IntroPreset : LoadingPreset;
+        if (reduceMotion || preset == SkinMotionPreset.None || Math.Abs(from - target) < 0.001)
         {
             PlaybackRoot.Opacity = target;
             return Task.CompletedTask;
         }
 
         var storyboard = new Storyboard();
-        var fade = new DoubleAnimation
-        {
-            From = from,
-            To = target,
-            Duration = TimeSpan.FromMilliseconds(opening ? 300 : 240),
-            EasingFunction = new CubicEase { EasingMode = opening ? EasingMode.EaseOut : EasingMode.EaseIn },
-        };
-        Storyboard.SetTarget(fade, PlaybackRoot);
-        Storyboard.SetTargetProperty(fade, "Opacity");
-        storyboard.Children.Add(fade);
+        var spec = SkinMotionPolicy.Spec(preset);
+        var duration = preset == SkinMotionPreset.Native ? (opening ? 300 : 240)
+            : (opening ? spec.EnterMs : spec.ExitMs);
+        SkinMotionEffects.Tween(storyboard, PlaybackRoot, "Opacity", from, target, duration, spec);
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _surfaceCompletion = completion;
         storyboard.Completed += (_, _) =>

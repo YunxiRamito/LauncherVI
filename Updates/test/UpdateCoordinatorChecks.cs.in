@@ -16,7 +16,11 @@ namespace LauncherVI
         private bool _closed, _exitRequested, _loadingStagedUpdate, _backgroundDownloadActive, _updateHandoffInProgress;
         private bool _updateBlockedByRollback, _availableUpdateNotesFailed, _resumeSilentUpdate;
         private bool GameOrLaunchActive { get; set; }
-        private UpdateRelease? _availableUpdate;
+        private UpdateRelease? _availableUpdate, _lastVerifiedManifest;
+        private string? _requiredDialogId => null;
+        private Func<string, bool>? RequiredReleaseFilter { get; set; }
+        private bool RequiredUpdateBlocking => ReferenceEquals(_availableUpdate, _lastVerifiedManifest) &&
+            _availableUpdate is not null && RequiredReleaseFilter?.Invoke(_availableUpdate.Version) == true;
         private VerifiedUpdatePackage? _verifiedUpdatePackage;
         private object? _preparingUpdate, _preparedUpdate;
         private string? _availableUpdateNotes, _activeUpdateSourceLabel;
@@ -125,6 +129,15 @@ namespace LauncherVI
             }
             finally { LauncherOnlineStatus.ManualOffline = false; }
 
+            var emergency = Start("manual");
+            emergency.RequiredReleaseFilter = v => v == "1.2.0.0";
+            await emergency.CheckForUpdatesAsync(false, verifyRequiredUpdate: true);
+            Check(emergency.RequiredUpdateBlocking && emergency._downloads == 0 && emergency._preparations == 0,
+                "emergency verification must discover a signed release without silent handoff");
+            emergency.RequiredReleaseFilter = _ => false;
+            await emergency.CheckForUpdatesAsync(false, verifyRequiredUpdate: true);
+            Check(!emergency.RequiredUpdateBlocking && emergency._downloads == 0,
+                "a new required version must not reuse a now-outdated signed release");
             var prompt = Start("prompt");
             await prompt.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
             Check(calls == 1 && prompt._availableUpdate?.Version == "1.2.0.0" && prompt._downloads == 0,

@@ -17,7 +17,8 @@ public sealed partial class WorkshopPane
     {
         if (WorkshopOffline) return false;
         if (item.Kind == "theme")
-            return !_loading && !_themesUnavailable && _items.Any(row => ReferenceEquals(row, item));
+            return !_loading && !_themesUnavailable && CompareToInstalledTheme(item) >= 0 &&
+                _items.Any(row => ReferenceEquals(row, item));
         return _modUpdateCatalog?.Any(row => ReferenceEquals(row, item)) == true;
     }
 

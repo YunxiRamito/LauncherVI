@@ -154,7 +154,8 @@ public sealed class UpdateFeedClient : IDisposable
         CheckAsync(installedVersion, autoProbe: true, preferredSourceLabel: null, cancellationToken);
 
     public async Task<UpdateRelease?> CheckAsync(string installedVersion, bool autoProbe,
-        string? preferredSourceLabel = null, CancellationToken cancellationToken = default)
+        string? preferredSourceLabel = null, CancellationToken cancellationToken = default,
+        Func<string, bool>? acceptVersion = null)
     {
         EnsureConfigured();
         if (!UpdateVersion.IsValid(installedVersion)) throw new ArgumentException("Invalid installed version.", nameof(installedVersion));
@@ -186,6 +187,9 @@ public sealed class UpdateFeedClient : IDisposable
                     throw new InvalidDataException("Update feed channel does not match the configured channel.");
                 trustedResponse = true;
                 LastActiveFeedUri ??= feedUri;
+                // An advisory can only narrow the set of already verified releases. A lagging
+                // preferred mirror is not authoritative about a minimum fixed version.
+                if (acceptVersion is not null && !acceptVersion(release.Version)) continue;
                 if (UpdateVersion.Compare(release.ComparableVersion, installedVersion) > 0)
                 {
                     LastActiveFeedUri = feedUri;

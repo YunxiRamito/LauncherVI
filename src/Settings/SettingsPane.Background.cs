@@ -44,19 +44,19 @@ public sealed partial class SettingsPane
             themes["HighContrast"] = new ResourceDictionary { ["SelectorBarItemPillFill"] = Resources["AccentBrush"] };
         }
 
-        LauncherSource.Text = _text("backgroundSourceLauncher");
-        EngineSource.Text = _text("backgroundSourceEngine");
+        LauncherSource.Text = _text("skinSourceLauncher");
+        EngineSource.Text = _text("skinSourceEngine");
         CustomSource.Text = _text("backgroundSourceCustom");
-        SetItemText(CompactBackgroundSources, ["backgroundSourceLauncher", "backgroundSourceEngine", "backgroundSourceCustom"]);
-        AutomationProperties.SetName(BackgroundSources, _text("backgroundSourceLabel"));
-        AutomationProperties.SetName(CompactBackgroundSources, _text("backgroundSourceLabel"));
+        SetItemText(CompactBackgroundSources, ["skinSourceLauncher", "skinSourceEngine", "backgroundSourceCustom"]);
+        AutomationProperties.SetName(BackgroundSources, _text("skinSourceLabel"));
+        AutomationProperties.SetName(CompactBackgroundSources, _text("skinSourceLabel"));
     }
 
     private async void BackgroundSummaryButton_Click(object sender, RoutedEventArgs args) =>
         await ShowAppearanceDialogAsync(BackgroundSummaryButton, WallpaperContent, BackgroundSummaryLabel.Text);
 
-    private async void ThemePackSummaryButton_Click(object sender, RoutedEventArgs args) =>
-        await ShowAppearanceDialogAsync(ThemePackSummaryButton, ThemePacksContent, ThemePackSummaryLabel.Text);
+    private async void AnimationSummaryButton_Click(object sender, RoutedEventArgs args) =>
+        await ShowAppearanceDialogAsync(AnimationSummaryButton, AnimationContent, AnimationSummaryLabel.Text);
 
     private async Task ShowAppearanceDialogAsync(Button entry, StackPanel panel, string title,
         BackgroundSource? source = null, FrameworkElement? target = null, string? tileKey = null)
@@ -64,7 +64,7 @@ public sealed partial class SettingsPane
         if (_personalizationDialog is not null || _isClosing || !_isOpen || XamlRoot is not { } root) return;
         bool background = panel == WallpaperContent;
         var host = new Border();
-        if (background) host.Background = (Brush)Resources["TransparentBrush"];
+        host.Background = (Brush)Resources["TransparentBrush"];
         var dialog = LauncherDialog.Create(root, _personalizationTheme, title, host,
             closeButtonText: _text("close"), defaultButton: ContentDialogButton.None, useNativeTitle: true);
         // Fit the whole dialog, including its title and footer. Keep native text and pointer targets
@@ -97,7 +97,10 @@ public sealed partial class SettingsPane
         {
             var size = sender.Size;
             if (size.Width <= 0 || size.Height <= 0) return;
-            double width = Math.Clamp(Math.Min(size.Width - 48, (size.Height - 48) * aspect), 320, maxWidth);
+            bool thumbnail = background && InstalledThemePreview.Visibility == Visibility.Visible;
+            double width = thumbnail
+                ? Math.Clamp(Math.Min(size.Width - 48, Math.Max(416, (size.Height - 316) * 16 / 9 + 52)), 320, 600)
+                : Math.Clamp(Math.Min(size.Width - 48, (size.Height - 48) * aspect), 320, maxWidth);
             if (frame is null)
             {
                 // Width-only fallback for a different native template.
@@ -105,9 +108,9 @@ public sealed partial class SettingsPane
                 return;
             }
             if (frame.Width != width) frame.Width = width;
-            double height = width / aspect;
-            if (frame.Height != height) frame.Height = height;
-            if (background)
+            double height = thumbnail ? double.NaN : width / aspect;
+            if (!frame.Height.Equals(height)) frame.Height = height;
+            if (background && !thumbnail)
             {
                 // Split lost height across two rows of 16:9 previews. At the three-column
                 // minimum let the native dialog scroll instead of shrinking text or controls.
@@ -139,9 +142,10 @@ public sealed partial class SettingsPane
 
         SizeForm(root, null);
         host.Loaded += AttachFrame;
-        if (background) host.PointerWheelChanged += ScrollBackground;
+        host.PointerWheelChanged += ScrollBackground;
         root.Changed += SizeForm;
-        AutomationProperties.SetAutomationId(dialog, background ? "BackgroundDialog" : "ThemePacksDialog");
+        if (background) _resizeThemeDialog = () => SizeForm(root, null);
+        AutomationProperties.SetAutomationId(dialog, background ? "BackgroundDialog" : "AnimationDialog");
         _personalizationDialog = dialog;
         Action? next = null;
         try
@@ -169,8 +173,8 @@ public sealed partial class SettingsPane
                     FocusControl(field);
                 else if (background)
                     FocusBackgroundSource();
-                else if (ActiveThemePackComboBox.IsEnabled)
-                    FocusControl(ActiveThemePackComboBox);
+                else if (IntroMotionComboBox.IsEnabled)
+                    FocusControl(IntroMotionComboBox);
             };
             if (await LauncherDialog.TryShowSerializedAsync(dialog, "settings") is not null)
                 next = _afterAppearanceDialog;
@@ -180,11 +184,13 @@ public sealed partial class SettingsPane
             root.Changed -= SizeForm;
             host.Loaded -= AttachFrame;
             if (background) _closeAccentEditor();
-            if (background) host.PointerWheelChanged -= ScrollBackground;
+            host.PointerWheelChanged -= ScrollBackground;
             _personalizationDialog = null;
             _afterAppearanceDialog = null;
             if (background)
             {
+                _resizeThemeDialog = null;
+                ShowInstalledThemePreview(null);
                 LauncherWallpaperTiles.MaxWidth = maxGridWidth;
                 WallpaperImportGeneration++;
                 _previewKey = null;
@@ -221,7 +227,7 @@ public sealed partial class SettingsPane
 
     private void WallpaperContent_SizeChanged(object sender, SizeChangedEventArgs args)
     {
-        bool compact = args.NewSize.Width < 430;
+        bool compact = args.NewSize.Width < 456;
         var focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
         bool moveFocus = compact ? IsWithin(focused, BackgroundSources) : ReferenceEquals(focused, CompactBackgroundSources);
         BackgroundSources.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
@@ -283,17 +289,21 @@ public sealed partial class SettingsPane
         string material = LauncherMaterialName(_appearance.MotionEffects == AppearanceMotionEffects.Speed
             ? AppearanceMaterial.Solid : ActiveLauncherMaterial);
         var active = ActiveBackgroundSource;
-        string label = active == BackgroundSource.Launcher ? material
+        string label = active == BackgroundSource.Launcher ? SelectedThemePack?.DisplayName ?? material
             : !string.IsNullOrWhiteSpace(_appearance.WallpaperTitle) ? _appearance.WallpaperTitle
             : System.IO.Path.GetFileName(_appearance.WallpaperSource) ?? string.Empty;
         string summary = string.Format(_text(active switch
         {
-            BackgroundSource.Engine => "backgroundEngineSummary",
+            BackgroundSource.Engine => "skinEngineSummary",
             BackgroundSource.Custom => "backgroundCustomSummary",
-            _ => "backgroundLauncherSummary"
+            _ => "skinLauncherSummary"
         }), label);
+        if (active == BackgroundSource.Launcher &&
+            _incompatibleThemes.FirstOrDefault(pack => pack.Id == _appearance.ActiveThemePackId) is { } blocked)
+            summary = string.Format(_text("skinIncompatibleInstalled"), blocked.DisplayName, blocked.MinLauncherVersion);
         BackgroundSummaryText.Text = summary;
-        AutomationProperties.SetName(BackgroundSummaryButton, $"{_text("background")}\n{summary}");
+        AutomationProperties.SetItemStatus(BackgroundSummaryButton, string.Empty);
+        AutomationProperties.SetName(BackgroundSummaryButton, $"{_text("skinTheme")}\n{summary}");
         if (!BackgroundDialogOpen) return;
         string? key = _appearance.HasWallpaper && active == BackgroundSource.Custom && active == _backgroundSource ? $"{_appearance.WallpaperMode}|{_appearance.WallpaperSource}" : null;
         if (_previewKey != key)
@@ -307,10 +317,15 @@ public sealed partial class SettingsPane
         bool launcher = _backgroundSource == BackgroundSource.Launcher;
         WallpaperDescription.Visibility = _backgroundSource == BackgroundSource.Custom ? Visibility.Visible : Visibility.Collapsed;
         WallpaperDescription.Text = _text("backgroundCustomDescription");
-        LauncherWallpaperTiles.Visibility = launcher ? Visibility.Visible : Visibility.Collapsed;
+        LauncherThemeOptions.Visibility = launcher ? Visibility.Visible : Visibility.Collapsed;
+        var skin = RememberedTheme?.Skin;
+        bool ownsBackdrop = skin?.Backgrounds.ContainsKey("default") == true ||
+            (_backdropIsDark ? skin?.Appearance.Dark : skin?.Appearance.Light)?.Background is not null;
+        LauncherWallpaperTiles.Visibility = launcher && !ownsBackdrop ? Visibility.Visible : Visibility.Collapsed;
+        ShowInstalledThemePreview(launcher && ownsBackdrop ? RememberedTheme : null);
         WallpaperImportButton.Visibility = _backgroundSource == BackgroundSource.Custom ? Visibility.Visible : Visibility.Collapsed;
         WallpaperSearchRow.Visibility = IsWallpaperGalleryOpen ? Visibility.Visible : Visibility.Collapsed;
-        if (_backgroundSource == BackgroundSource.Launcher) UpdateLauncherWallpaperTiles();
+        if (LauncherWallpaperTiles.Visibility == Visibility.Visible) UpdateLauncherWallpaperTiles();
     }
 
     // Only decode the selected project's static thumbnail. Never start a second wallpaper player.
@@ -337,6 +352,7 @@ public sealed partial class SettingsPane
 
     private void ApplyLauncherWallpaper(AppearanceMaterial? material)
     {
+        WallpaperImportGeneration++;
         Commit(_appearance with
         {
             Material = material ?? _appearance.Material, WallpaperMode = material is null ? "none" : "material",

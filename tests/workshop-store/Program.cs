@@ -1276,6 +1276,12 @@ try
         Check("Workshop Windows image decoder", () => WorkshopPreviewChecks.CheckImagesAsync(artwork).GetAwaiter().GetResult());
         return failed == 0 ? 0 : 1;
     }
+    if (args is ["--theme-catalog"])
+    {
+        Check("2.0 theme catalog, tags, screenshot policy and legacy fallback",
+            () => WorkshopPreviewChecks.CheckThemesAsync(testRoot).GetAwaiter().GetResult());
+        return failed == 0 ? 0 : 1;
+    }
     if (args is ["--previews"])
     {
         Check("Workshop preview origins, first screenshot, theme merge and static formats",
@@ -2333,11 +2339,12 @@ try
             File.ReadAllText(Path.Combine(next.Directory, "xinput1_4.dll")) == "xinput", "malformed update replaced loader");
     });
 
-    Check("VISE and workshop limits accept 1 GiB packages and 2 GiB expanded exactly", () =>
+    Check("VISE and workshop limits accept 1 GiB Mod packages and 128 MiB themes exactly", () =>
     {
         const long gib = 1073741824L;
+        const long themeMax = 128L * 1024 * 1024;
         Assert(LauncherWorkshopStore.MaxPackageBytes == gib && LauncherWorkshopStore.MaxExpandedBytes == 2 * gib &&
-            LauncherThemeCatalog.MaxPackBytes == gib && LauncherThemePackStore.MaxExpandedBytes == 2 * gib, "wrong package budgets");
+            LauncherThemeCatalog.MaxPackBytes == themeMax && LauncherThemePackStore.MaxExpandedBytes == 2 * themeMax, "wrong package budgets");
         var origin = new Uri("https://dl.ramirinko.top/theme-packs/themes.json");
         LauncherThemeCatalog Catalog(long size) => LauncherThemeCatalog.Parse(JsonSerializer.Serialize(new
         {
@@ -2348,7 +2355,7 @@ try
                 url = "theme-packs/sunset/1.0.0/sunset.vitheme"
             } }
         }), origin);
-        Assert(Catalog(gib).Packs.Single().SizeBytes == gib && Catalog(gib + 1).Skipped == 1, "theme size boundary");
+        Assert(Catalog(themeMax).Packs.Single().SizeBytes == themeMax && Catalog(themeMax + 1).Skipped == 1, "theme size boundary");
 
         // Artificial central-directory lengths keep this test tiny. The ignored metadata member
         // still counts against the aggregate budget. No large allocations or downloads.

@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "id": "studio-layers",
+  "displayName": "Glass Orchard",
+  "skin": {
+    "layoutVersion": 1,
+    "layouts": {
+      "settings": "layouts/settings.xml",
+      "settings.personalization": "layouts/personalization.xml"
+    },
+    "styles": [
+      "styles/components.xml"
+    ],
+    "appearance": {
+      "mode": "user",
+      "windowStyle": "user",
+      "light": {
+        "accent": "#1C6F54",
+        "background": "#F3F6EE",
+        "text": "#162C24"
+      },
+      "dark": {
+        "accent": "#98E2B8",
+        "background": "#122821",
+        "text": "#F1FFF6"
+      }
+    },
+    "animations": {
+      "intro": "layers",
+      "loading": "layers",
+      "page": "layers",
+      "dialog": "fade",
+      "control": "layers"
+    }
+  }
+}

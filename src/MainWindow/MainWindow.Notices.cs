@@ -21,6 +21,10 @@ public sealed partial class MainWindow
     private bool _noticeTickBusy;
     private DateTimeOffset _noticeRefreshAt, _noticeVerifyAt, _noticeDisplayAt;
     private Task<bool>? _noticeRead;
+    private Task? _noticePolicyCheck;
+    private bool _waitingForNoticePolicy;
+    private Func<string, bool>? RequiredReleaseFilter =>
+        CurrentNotice(_notices.RequiredUpdate) is { } notice ? notice.AcceptsRelease : null;
     private UpdateRelease? _lastVerifiedManifest;
     private LauncherNotice? _barNotice;
     private Storyboard? _barMotion;
@@ -78,30 +82,73 @@ public sealed partial class MainWindow
         if (!refresh && _notices.RequiredUpdate is null &&
             (_notices.Announcement is null || _barNotice is not null || _announcementDialog is not null ||
                 _acknowledgedNotices.Contains(_notices.Announcement.Id))) return;
-        if (_hiddenInTray || _startupHomePending || _themePlaybackHidesCaption || GameOrLaunchActive
-            || IsWindowMinimized() || _launchLoadingScreenOpen)
+        if (GameOrLaunchActive || _launchLoadingScreenOpen ||
+            (!refresh && (_hiddenInTray || _startupHomePending || _themePlaybackHidesCaption || IsWindowMinimized())))
             return;
 
         _noticeTickBusy = true;
         _ = StartupStepAsync("launcher-notices", AdvanceNoticesAsync(refresh));
     }
 
+    // A launch from the tray can beat the first visible page. Share the in-flight check with the
+    // periodic refresh and keep all native dialogs out of the network/verification path.
+    private Task CheckNoticePolicyAsync(bool refresh) =>
+        _noticePolicyCheck is { IsCompleted: false } pending ? pending :
+        _noticePolicyCheck = CheckNoticePolicyCoreAsync(refresh);
+
+    private async Task CheckNoticePolicyCoreAsync(bool refresh)
+    {
+        if (refresh) await ReadNoticesAsync();
+        if (_closed || _exitRequested || _updateHandoffInProgress || LauncherOnlineStatus.ManualOffline ||
+            RequiredReleaseFilter is null || RequiredUpdateBlocking || _updateFeed is null ||
+            DateTimeOffset.UtcNow < _noticeVerifyAt) return;
+
+        // A startup check or a prior silent download might already own the update coordinator.
+        // Let the normal check settle before deciding if a filtered pass is still needed.
+        if (_backgroundDownloadActive && !RequiredUpdateBlocking) CancelBackgroundDownload();
+        for (var i = 0; i < 40 && (_loadingStagedUpdate || _automaticCheck is not null || _backgroundDownloadActive); i++)
+        {
+            if (_closed || _exitRequested || RequiredUpdateBlocking || RequiredReleaseFilter is null) return;
+            await Task.Delay(50);
+        }
+        if (_closed || _exitRequested || _loadingStagedUpdate || _updateAction is not null ||
+            _backgroundDownloadActive || _updateDialogOpen || RequiredUpdateBlocking || RequiredReleaseFilter is null) return;
+        _noticeVerifyAt = DateTimeOffset.UtcNow.AddMinutes(2);
+        await CheckForUpdatesAsync(interactive: false, verifyRequiredUpdate: true);
+    }
+
+    private async Task<bool> LaunchAllowedByNoticesAsync()
+    {
+        if (_waitingForNoticePolicy || RequiredUpdateBlocking) return false;
+        if (LauncherOnlineStatus.ManualOffline) return true;
+        var now = DateTimeOffset.UtcNow;
+        bool refresh = now >= _noticeRefreshAt;
+        if (!refresh && _noticePolicyCheck is not { IsCompleted: false } &&
+            (RequiredReleaseFilter is null || now < _noticeVerifyAt)) return true;
+        _waitingForNoticePolicy = true;
+        try
+        {
+            var check = CheckNoticePolicyAsync(refresh);
+            // Do not turn a slow or offline website into an indefinite game-launch gate.
+            await check.WaitAsync(TimeSpan.FromSeconds(3), _lifetime.Token);
+        }
+        catch (TimeoutException) { /* The shared task still owns the eventual result. */ }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return false; }
+        finally { _waitingForNoticePolicy = false; }
+        if (RequiredUpdateBlocking) ProcessNotices();
+        return !RequiredUpdateBlocking;
+    }
+
     private async Task AdvanceNoticesAsync(bool refresh)
     {
         try
         {
-            if (refresh) await ReadNoticesAsync();
-            if (_closed || _exitRequested || _updateHandoffInProgress || GameOrLaunchActive) return;
+            await CheckNoticePolicyAsync(refresh);
+            if (_closed || _exitRequested || _updateHandoffInProgress || GameOrLaunchActive || _waitingForNoticePolicy ||
+                _hiddenInTray || _startupHomePending || _themePlaybackHidesCaption || IsWindowMinimized() ||
+                _launchLoadingScreenOpen) return;
             if (CurrentNotice(_notices.RequiredUpdate) is { } required)
             {
-                if (!RequiredUpdateBlocking && !LauncherOnlineStatus.ManualOffline && _updateFeed is not null
-                    && !_loadingStagedUpdate && _updateAction is null && !_backgroundDownloadActive
-                    && !_updateDialogOpen && DateTimeOffset.UtcNow >= _noticeVerifyAt)
-                {
-                    _noticeVerifyAt = DateTimeOffset.UtcNow.AddMinutes(2);
-                    await CheckForUpdatesAsync(interactive: false, verifyRequiredUpdate: true);
-                }
-                if (_closed || _exitRequested || GameOrLaunchActive) return;
                 if (RequiredUpdateBlocking)
                 {
                     SetAnnouncementBar(null);

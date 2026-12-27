@@ -1,0 +1,7 @@
+<Layout page="settings.personalization">
+  <Slot id="settings.background" order="0" />
+  <Slot id="settings.mode" order="1" />
+  <Slot id="settings.windowStyle" order="2" />
+  <Slot id="settings.motion" order="3" />
+  <Slot id="settings.sounds" order="4" />
+</Layout>

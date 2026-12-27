@@ -68,6 +68,37 @@
                 </ContentPresenter>
             </ControlTemplate>
             <!-- Hover and press are translucent overlays. Keep the base fill underneath in every state. -->
+            <!-- Authored state colors are set on the native button. Keep template bindings live
+                 through pointer and keyboard states while preserving native content and focus. -->
+            <ControlTemplate x:Key="SkinSurfaceButtonTemplate" TargetType="Button">
+                <ContentPresenter x:Name="ContentPresenter"
+                                  Background="{TemplateBinding Background}"
+                                  Foreground="{TemplateBinding Foreground}"
+                                  BorderBrush="{TemplateBinding BorderBrush}"
+                                  BorderThickness="{TemplateBinding BorderThickness}"
+                                  CornerRadius="{TemplateBinding CornerRadius}"
+                                  Padding="{TemplateBinding Padding}"
+                                  HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                  VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                  Content="{TemplateBinding Content}"
+                                  ContentTemplate="{TemplateBinding ContentTemplate}"
+                                  ContentTransitions="{TemplateBinding ContentTransitions}">
+                    <VisualStateManager.VisualStateGroups>
+                        <VisualStateGroup x:Name="CommonStates">
+                            <VisualState x:Name="Normal" />
+                            <VisualState x:Name="PointerOver">
+                                <VisualState.Setters><Setter Target="ContentPresenter.Opacity" Value="0.96" /></VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Pressed">
+                                <VisualState.Setters><Setter Target="ContentPresenter.Opacity" Value="0.8" /></VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Disabled">
+                                <VisualState.Setters><Setter Target="ContentPresenter.Opacity" Value="0.48" /></VisualState.Setters>
+                            </VisualState>
+                        </VisualStateGroup>
+                    </VisualStateManager.VisualStateGroups>
+                </ContentPresenter>
+            </ControlTemplate>
             <ControlTemplate x:Key="SolidSurfaceButtonTemplate" TargetType="Button">
                 <Grid Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}">
                     <VisualStateManager.VisualStateGroups>
@@ -288,6 +319,8 @@
         </Grid>
         <local:LauncherWallpaperLayer x:Name="WallpaperLayer" Grid.RowSpan="2" Visibility="Collapsed" IsHitTestVisible="False"
                                       AutomationProperties.AccessibilityView="Raw" />
+        <Grid x:Name="SkinBackdropHost" Grid.RowSpan="2" IsHitTestVisible="False"
+              AutomationProperties.AccessibilityView="Raw" />
         <!-- Static artwork uses a composition blur. WebView wallpapers blur their own surface. -->
         <Border x:Name="ArtworkBlur" Grid.RowSpan="2" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
         <Border x:Name="ArtworkTint" Grid.RowSpan="2" Visibility="Collapsed"
@@ -334,7 +367,7 @@
                         <Button x:Name="NavSettings" Style="{StaticResource ShellLink}" Content="设置" Click="ShellLink_Click" AutomationProperties.AutomationId="NavSettings"/>
                     </StackPanel>
                     <Border x:Name="NavMark" Background="{StaticResource GreetingAccentBrush}" Width="26"
-                            HorizontalAlignment="Left" VerticalAlignment="Bottom" Height="3" Margin="0,0,0,4" CornerRadius="2"
+                            HorizontalAlignment="Left" VerticalAlignment="Bottom" Height="3" Margin="0,0,0,4" CornerRadius="1.5"
                             IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
                         <Border.RenderTransform><TranslateTransform x:Name="NavMotion"/></Border.RenderTransform>
                     </Border>

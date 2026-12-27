@@ -439,6 +439,10 @@ public sealed partial class MainWindow
             case "settings/workshop":
                 OpenSettingsCategory(PreferencesPane.SelectWorkshopCategory, initialCategory: "workshopSection");
                 return;
+            case "themes":
+            case "settings/themes":
+                OpenSettingsCategory(PreferencesPane.SelectThemesCategory, initialCategory: "themesSection");
+                return;
             case "plugins":
             case "settings/plugins":
                 OpenSettingsCategory(PreferencesPane.SelectPluginsCategory, initialCategory: "pluginsSection");
@@ -482,7 +486,6 @@ public sealed partial class MainWindow
             var loadedAppearance = LauncherAppearanceFile.Load();
             bool ratioChanged = loadedAppearance.WindowRatio != _appearance.WindowRatio;
             _appearance = loadedAppearance;
-            EnforceThemeSupport();
             if (ratioChanged)
                 ApplyWindowRatio();
 
@@ -554,9 +557,9 @@ public sealed partial class MainWindow
             SetMainInteractive(false);
             PreferencesPane.Open(returnFocus ?? (initialCategory switch
             {
-                "workshopSection" or "pluginsSection" or "modsSection" => NavWorkshop,
+                "workshopSection" or "pluginsSection" or "modsSection" or "themesSection" => NavWorkshop,
                 _ => NavSettings
-            }), _reduceMotion, _text.Get, initialCategory);
+            }), SuppressPageMotion, _text.Get, initialCategory);
         }
         selectCategory();
     }

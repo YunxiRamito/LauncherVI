@@ -75,7 +75,7 @@ public sealed partial class MainWindow
         for (DependencyObject? parent = OnlineStatusPanel; parent != null; parent = VisualTreeHelper.GetParent(parent))
         {
             if (parent is not FlyoutPresenter presenter) continue;
-            presenter.CornerRadius = new CornerRadius(rounded ? 10 : 0);
+            presenter.CornerRadius = new CornerRadius(rounded ? _skinPolicy.Radius ?? 10 : 0);
             break;
         }
     }
@@ -314,7 +314,7 @@ public sealed partial class MainWindow
         Root.SizeChanged += OnlineStatusRoot_SizeChanged;
         Root.ActualThemeChanged += OnlineStatusRoot_ActualThemeChanged;
         _onlineStatusTimer.Tick += UpdateVisibleOnlineRoutes;
-        ApplyOnlinePanelCorners(_appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        ApplyOnlinePanelCorners(EffectiveWindowStyle == AppearanceWindowStyle.Windows11);
         SyncCornerRadiiAfterLayout(OnlineStatusPanel);
         DispatcherQueue.TryEnqueue(() =>
         {

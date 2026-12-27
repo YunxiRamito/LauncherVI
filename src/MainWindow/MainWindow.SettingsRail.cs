@@ -30,6 +30,7 @@ public sealed partial class MainWindow
         ("updates", "\uE895", "settingsGroupLauncher"),
         ("workshopSection", "\uE719", "settingsGroupLauncher"),
         ("pluginsSection", "\uEA86", "settingsGroupLauncher"),
+        ("themesSection", "\uE790", "settingsGroupLauncher"),
         ("aiIntegration", "\uE99A", "settingsGroupLauncher"),
         ("about", "\uE946", "settingsGroupLauncher")
     ];
@@ -90,7 +91,7 @@ public sealed partial class MainWindow
             return;
         }
         bool solid = SolidBackground || !_systemColors.AdvancedEffectsEnabled;
-        bool hasImage = WallpaperLayer.HasActiveWallpaper || BackdropLayer.Visibility == Visibility.Visible;
+        bool hasImage = HasPageSkinBackground || WallpaperLayer.HasActiveWallpaper || BackdropLayer.Visibility == Visibility.Visible;
 
         if (!solid && hasImage)
         {
@@ -286,7 +287,7 @@ public sealed partial class MainWindow
         RepositoryPickerPanel.Dismiss();
         SetMainInteractive(false);
         SetSettingsRailVisible(false, animate: false);
-        PreferencesPane.Open(SettingsRailButton, _reduceMotion, _text.Get);
+        PreferencesPane.Open(SettingsRailButton, SuppressPageMotion, _text.Get);
     }
 
     private void SettingsRailPage_Click(object sender, RoutedEventArgs args)
@@ -297,7 +298,7 @@ public sealed partial class MainWindow
         RepositoryPickerPanel.Dismiss();
         SetMainInteractive(false);
         SetSettingsRailVisible(false, animate: false);
-        PreferencesPane.Open(button, _reduceMotion, _text.Get, category);
+        PreferencesPane.Open(button, SuppressPageMotion, _text.Get, category);
     }
 
     private void SetSettingsRailVisible(bool visible, bool animate)

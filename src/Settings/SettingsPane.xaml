@@ -1142,41 +1142,6 @@
                                     <!-- 页面说明只呈现官网文案（词条缺失时整行隐藏），不作为可设置项。 -->
                                     <TextBlock x:Name="PersonalizationDescription" Visibility="Collapsed" FontSize="12"
                                                Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="2,0,2,0" />
-                                    <Border x:Name="ThemeCard" Style="{StaticResource AppearanceCardStyle}">
-                                        <Grid ColumnSpacing="12">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
-                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                            <TextBlock x:Name="ThemeLabel" Style="{StaticResource AppearanceLabelStyle}"/>
-                                            <local:LauncherComboBox x:Name="ThemeComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}" SelectionChanged="ThemeComboBox_SelectionChanged" AutomationProperties.AutomationId="ThemeComboBox">
-                                                <ComboBoxItem Tag="Light"/><ComboBoxItem Tag="Dark"/><ComboBoxItem Tag="System"/>
-                                            </local:LauncherComboBox>
-                                        </Grid>
-                                    </Border>
-                                    <Border x:Name="WindowStyleCard" Style="{StaticResource AppearanceCardStyle}">
-                                        <Grid ColumnSpacing="12">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
-                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                            <TextBlock x:Name="WindowStyleLabel" Style="{StaticResource AppearanceLabelStyle}"/>
-                                            <local:LauncherComboBox x:Name="WindowStyleComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}" SelectionChanged="WindowStyleComboBox_SelectionChanged" AutomationProperties.AutomationId="WindowStyleComboBox">
-                                                <ComboBoxItem Tag="Windows10"/><ComboBoxItem Tag="Windows11"/>
-                                            </local:LauncherComboBox>
-                                        </Grid>
-                                    </Border>
-                                    <Border x:Name="MotionEffectsCard" Style="{StaticResource AppearanceCardStyle}">
-                                        <Grid ColumnSpacing="12">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
-                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                            <StackPanel Spacing="3" VerticalAlignment="Center">
-                                                <TextBlock x:Name="MotionEffectsLabel" Style="{StaticResource AppearanceLabelStyle}"/>
-                                                <TextBlock x:Name="MotionEffectsDescription" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
-                                            </StackPanel>
-                                            <local:LauncherComboBox x:Name="MotionEffectsComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
-                                                      SelectionChanged="MotionEffectsComboBox_SelectionChanged"
-                                                      AutomationProperties.AutomationId="MotionEffectsSelector">
-                                                <ComboBoxItem Tag="Full"/><ComboBoxItem Tag="Speed"/>
-                                            </local:LauncherComboBox>
-                                        </Grid>
-                                    </Border>
                                     <Button x:Name="BackgroundSummaryButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                             MinHeight="60" Padding="1,10,4,10" Background="{StaticResource TransparentBrush}"
                                             BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" CornerRadius="0"
@@ -1186,31 +1151,68 @@
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                             <StackPanel Spacing="3" VerticalAlignment="Center">
                                                 <TextBlock x:Name="BackgroundSummaryLabel" Style="{StaticResource AppearanceLabelStyle}" />
-                                                <TextBlock x:Name="BackgroundSummaryText" Style="{StaticResource PreviewLocationValueStyle}"
-                                                           MaxLines="2" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock x:Name="BackgroundSummaryText" Style="{StaticResource PreviewLocationValueStyle}" />
                                             </StackPanel>
                                             <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                                       FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"
                                                       AutomationProperties.AccessibilityView="Raw" />
                                         </Grid>
                                     </Button>
-                                    <Button x:Name="ThemePackSummaryButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                    <Border x:Name="ThemeCard" Style="{StaticResource AppearanceCardStyle}">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                            <StackPanel Spacing="3" VerticalAlignment="Center">
+                                                <TextBlock x:Name="ThemeLabel" Style="{StaticResource AppearanceLabelStyle}"/>
+                                                <TextBlock x:Name="ThemeLockHint" Visibility="Collapsed" Style="{StaticResource PreviewLocationValueStyle}"/>
+                                            </StackPanel>
+                                            <local:LauncherComboBox x:Name="ThemeComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}" SelectionChanged="ThemeComboBox_SelectionChanged" AutomationProperties.AutomationId="ThemeComboBox">
+                                                <ComboBoxItem Tag="Light"/><ComboBoxItem Tag="Dark"/><ComboBoxItem Tag="System"/>
+                                            </local:LauncherComboBox>
+                                        </Grid>
+                                    </Border>
+                                    <Border x:Name="WindowStyleCard" Style="{StaticResource AppearanceCardStyle}">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                            <StackPanel Spacing="3" VerticalAlignment="Center">
+                                                <TextBlock x:Name="WindowStyleLabel" Style="{StaticResource AppearanceLabelStyle}"/>
+                                                <TextBlock x:Name="WindowStyleLockHint" Visibility="Collapsed" Style="{StaticResource PreviewLocationValueStyle}"/>
+                                            </StackPanel>
+                                            <local:LauncherComboBox x:Name="WindowStyleComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}" SelectionChanged="WindowStyleComboBox_SelectionChanged" AutomationProperties.AutomationId="WindowStyleComboBox">
+                                                <ComboBoxItem Tag="Windows10"/><ComboBoxItem Tag="Windows11"/>
+                                            </local:LauncherComboBox>
+                                        </Grid>
+                                    </Border>
+                                    <Button x:Name="AnimationSummaryButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                             MinHeight="60" Padding="1,10,4,10" Background="{StaticResource TransparentBrush}"
                                             BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" CornerRadius="0"
                                             FocusVisualPrimaryBrush="{StaticResource AccentStrongBrush}" FocusVisualSecondaryBrush="{StaticResource AccentSoftBrush}"
-                                            Click="ThemePackSummaryButton_Click" AutomationProperties.AutomationId="ThemePackSummaryButton">
+                                            Click="AnimationSummaryButton_Click" AutomationProperties.AutomationId="AnimationSummaryButton">
                                         <Grid ColumnSpacing="12">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                             <StackPanel Spacing="3" VerticalAlignment="Center">
-                                                <TextBlock x:Name="ThemePackSummaryLabel" Style="{StaticResource AppearanceLabelStyle}" />
-                                                <TextBlock x:Name="ThemePackSummaryText" Style="{StaticResource PreviewLocationValueStyle}"
-                                                           MaxLines="2" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock x:Name="AnimationSummaryLabel" Style="{StaticResource AppearanceLabelStyle}" />
+                                                <TextBlock x:Name="AnimationSummaryText" Style="{StaticResource PreviewLocationValueStyle}" />
                                             </StackPanel>
                                             <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                                       FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"
                                                       AutomationProperties.AccessibilityView="Raw" />
                                         </Grid>
                                     </Button>
+                                    <Border x:Name="ThemeKeySoundCard" Style="{StaticResource AppearanceCardStyle}">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                            <StackPanel Spacing="3" VerticalAlignment="Center">
+                                                <TextBlock x:Name="ThemeKeySoundLabel" Style="{StaticResource AppearanceLabelStyle}"/>
+                                                <TextBlock x:Name="ThemeSoundDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
+                                            </StackPanel>
+                                            <local:LauncherComboBox x:Name="ThemeKeySoundComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                      DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="ThemeKeySoundComboBox_SelectionChanged"
+                                                      AutomationProperties.AutomationId="ThemeKeySoundComboBox"/>
+                                        </Grid>
+                                    </Border>
                                 </StackPanel>
                                 <Grid x:Name="AppearanceDialogParts" Visibility="Collapsed">
                                     <StackPanel x:Name="WallpaperContent" Spacing="10" SizeChanged="WallpaperContent_SizeChanged">
@@ -1228,6 +1230,60 @@
                                             <ComboBoxItem/><ComboBoxItem/><ComboBoxItem/>
                                         </local:LauncherComboBox>
                                         <TextBlock x:Name="WallpaperDescription" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+                                        <StackPanel x:Name="LauncherThemeOptions" Spacing="8">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <local:LauncherComboBox x:Name="ActiveThemePackComboBox" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                        DisplayMemberPath="Label" SelectedValuePath="Id" MinWidth="0"
+                                                        SelectionChanged="ActiveThemePackComboBox_SelectionChanged"
+                                                        AutomationProperties.AutomationId="ActiveThemePackComboBox"/>
+                                                <Button x:Name="ThemePackInstallButton" Grid.Column="1" Width="36" MinHeight="34" Padding="0"
+                                                        Click="ThemePackInstallButton_Click" AutomationProperties.AutomationId="ThemePackInstallButton">
+                                                    <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE8B5;" FontSize="16"/>
+                                                </Button>
+                                                <Button x:Name="ThemePackRemoveButton" Grid.Column="2" Width="36" MinHeight="34" Padding="0"
+                                                        Click="ThemePackRemoveButton_Click" AutomationProperties.AutomationId="ThemePackRemoveButton">
+                                                    <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE74D;" FontSize="16"/>
+                                                </Button>
+                                            </Grid>
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                <Button x:Name="ThemePackOpenWorkshopButton" MinHeight="34" HorizontalAlignment="Stretch"
+                                                        Click="ThemePackOpenWorkshopButton_Click" AutomationProperties.AutomationId="ThemePackOpenWorkshopButton">
+                                                    <TextBlock x:Name="ThemeWorkshopAction" TextWrapping="Wrap" TextAlignment="Center"/>
+                                                </Button>
+                                                <Button x:Name="ThemeLayoutButton" Grid.Column="1" MinHeight="34" HorizontalAlignment="Stretch"
+                                                        Click="ThemeLayoutButton_Click" AutomationProperties.AutomationId="ThemeLayoutButton">
+                                                    <TextBlock x:Name="ThemeLayoutAction" TextWrapping="Wrap" TextAlignment="Center"/>
+                                                </Button>
+                                            </Grid>
+                                            <TextBlock x:Name="ThemePackStatus" Visibility="Collapsed" Opacity="0" FontSize="12"
+                                                       Foreground="{StaticResource AccentStrongBrush}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                        </StackPanel>
+                                        <Viewbox x:Name="InstalledThemePreview" Stretch="Uniform" HorizontalAlignment="Center"
+                                                 Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.AutomationId="InstalledThemePreview">
+                                            <Border x:Name="PreviewWindow" Width="960" Height="540" BorderThickness="1" BorderBrush="{StaticResource LineBrush}">
+                                                <Grid AutomationProperties.AccessibilityView="Raw">
+                                                    <Image x:Name="PreviewArtwork" Stretch="UniformToFill"/>
+                                                    <TextBlock x:Name="PreviewBrand" Margin="20,13" FontSize="21" VerticalAlignment="Top"
+                                                               FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI"><Run Text="Launcher "/><Run x:Name="PreviewBrandNumber" Text="VI"/></TextBlock>
+                                                    <StackPanel x:Name="PreviewNavigation" HorizontalAlignment="Center" VerticalAlignment="Top"
+                                                                Orientation="Horizontal" Spacing="28" Margin="0,14"/>
+                                                    <StackPanel Margin="42,0,42,42" HorizontalAlignment="Left" VerticalAlignment="Bottom" Spacing="26">
+                                                        <TextBlock x:Name="PreviewTitle" FontSize="52" Text="Launcher VI"
+                                                                   FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI"/>
+                                                        <Border x:Name="PreviewLaunch" HorizontalAlignment="Left" MinWidth="196" MinHeight="48" Padding="18,8">
+                                                            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                                <FontIcon x:Name="PreviewPlay" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE768;" FontSize="17"/>
+                                                                <TextBlock x:Name="PreviewLaunchText" FontSize="18" VerticalAlignment="Center"/>
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </StackPanel>
+                                                </Grid>
+                                            </Border>
+                                        </Viewbox>
                                         <Grid x:Name="LauncherWallpaperTiles" MaxWidth="688" ColumnSpacing="8" RowSpacing="8"/>
                                         <Expander x:Name="ActiveWallpaperRow" Visibility="Collapsed" HorizontalAlignment="Stretch"
                                                   HorizontalContentAlignment="Stretch" AutomationProperties.AutomationId="WallpaperAdjustments">
@@ -1335,31 +1391,48 @@
                                         <Grid x:Name="WallpaperGalleryScroller" Visibility="Collapsed" SizeChanged="WallpaperGalleryScroller_SizeChanged">
                                         </Grid>
                                     </StackPanel>
-                                    <StackPanel x:Name="ThemePacksContent" Spacing="12">
-                                        <TextBlock x:Name="ThemePacksDescription" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
-                                        <StackPanel Spacing="6">
-                                            <TextBlock x:Name="ThemePackLabel" FontSize="12" Foreground="{StaticResource MutedBrush}" />
-                                            <local:LauncherComboBox x:Name="ActiveThemePackComboBox" Style="{StaticResource AppearanceComboBoxStyle}"
-                                                      DisplayMemberPath="Label" SelectedValuePath="Id"
-                                                      SelectionChanged="ActiveThemePackComboBox_SelectionChanged"
-                                                      AutomationProperties.AutomationId="ActiveThemePackComboBox" />
-                                        </StackPanel>
-                                        <StackPanel Spacing="8">
-                                            <TextBlock x:Name="ThemeGroupsLabel" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource MutedBrush}" />
-                                            <Grid ColumnSpacing="12" MinHeight="36">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                                <TextBlock x:Name="ThemeIntroLabel" FontSize="14" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                                <ToggleSwitch x:Name="ThemeIntroToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
-                                                              HorizontalAlignment="Right" VerticalAlignment="Center" IsEnabled="False"
-                                                              Toggled="ThemeIntroToggle_Toggled" AutomationProperties.AutomationId="ThemeIntroToggle" />
+                                    <StackPanel x:Name="AnimationContent" Spacing="12" SizeChanged="AnimationContent_SizeChanged">
+                                        <TextBlock x:Name="AnimationDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
+                                        <StackPanel x:Name="AnimationFields" Spacing="4">
+                                            <Grid ColumnSpacing="12" MinHeight="44">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="192"/></Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                                <TextBlock x:Name="IntroMotionLabel" Style="{StaticResource AppearanceLabelStyle}"/>
+                                                <local:LauncherComboBox x:Name="IntroMotionComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                        DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="MotionPreset_SelectionChanged"
+                                                        AutomationProperties.AutomationId="IntroMotionComboBox"/>
                                             </Grid>
-                                            <Border Height="1" Background="{StaticResource LineBrush}" Opacity="0.55" />
-                                            <Grid ColumnSpacing="12" MinHeight="36">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                                <TextBlock x:Name="ThemeLoadingLabel" FontSize="14" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                                <ToggleSwitch x:Name="ThemeLoadingToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
-                                                              HorizontalAlignment="Right" VerticalAlignment="Center" IsEnabled="False"
-                                                              Toggled="ThemeLoadingToggle_Toggled" AutomationProperties.AutomationId="ThemeLoadingToggle" />
+                                            <Grid ColumnSpacing="12" MinHeight="44">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="192"/></Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                                <TextBlock x:Name="LoadingMotionLabel" Style="{StaticResource AppearanceLabelStyle}"/>
+                                                <local:LauncherComboBox x:Name="LoadingMotionComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                        DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="MotionPreset_SelectionChanged"
+                                                        AutomationProperties.AutomationId="LoadingMotionComboBox"/>
+                                            </Grid>
+                                            <Grid ColumnSpacing="12" MinHeight="44">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="192"/></Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                                <TextBlock x:Name="PageMotionLabel" Style="{StaticResource AppearanceLabelStyle}"/>
+                                                <local:LauncherComboBox x:Name="PageMotionComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                        DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="MotionPreset_SelectionChanged"
+                                                        AutomationProperties.AutomationId="PageMotionComboBox"/>
+                                            </Grid>
+                                            <Grid ColumnSpacing="12" MinHeight="44">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="192"/></Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                                <TextBlock x:Name="DialogMotionLabel" Style="{StaticResource AppearanceLabelStyle}"/>
+                                                <local:LauncherComboBox x:Name="DialogMotionComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                        DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="MotionPreset_SelectionChanged"
+                                                        AutomationProperties.AutomationId="DialogMotionComboBox"/>
+                                            </Grid>
+                                            <Grid ColumnSpacing="12" MinHeight="44">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="192"/></Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                                <TextBlock x:Name="ControlMotionLabel" Style="{StaticResource AppearanceLabelStyle}"/>
+                                                <local:LauncherComboBox x:Name="ControlMotionComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                        DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="MotionPreset_SelectionChanged"
+                                                        AutomationProperties.AutomationId="ControlMotionComboBox"/>
                                             </Grid>
                                         </StackPanel>
                                         <StackPanel x:Name="ThemeStatusBarScaleSection" Spacing="4" Visibility="Collapsed">
@@ -1373,39 +1446,29 @@
                                             <Slider x:Name="ThemeStatusBarScaleSlider" Minimum="75" Maximum="140" StepFrequency="5" Value="100"
                                                     ValueChanged="ThemeStatusBarScaleSlider_ValueChanged" AutomationProperties.AutomationId="ThemeStatusBarScaleSlider" />
                                         </StackPanel>
-                                        <StackPanel Spacing="6">
-                                            <TextBlock x:Name="ThemeKeySoundLabel" FontSize="14" Foreground="{StaticResource TextBrush}" />
-                                            <local:LauncherComboBox x:Name="ThemeKeySoundComboBox" Style="{StaticResource AppearanceComboBoxStyle}"
-                                                      DisplayMemberPath="Label" SelectedValuePath="Id" IsEnabled="False"
-                                                      SelectionChanged="ThemeKeySoundComboBox_SelectionChanged"
-                                                      AutomationProperties.AutomationId="ThemeKeySoundComboBox" />
-                                            <TextBlock x:Name="ThemeSoundDescription" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
-                                        </StackPanel>
-                                        <Grid ColumnSpacing="8">
+                                        <Grid x:Name="MediaPreviewActions" Visibility="Collapsed" ColumnSpacing="8" RowSpacing="8">
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                            <Button x:Name="ThemePackPreviewIntroButton" MinHeight="42" HorizontalAlignment="Stretch" IsEnabled="False" Click="ThemePackPreviewIntroButton_Click"
+                                            <Button x:Name="ThemePackPreviewIntroButton" MinHeight="36" HorizontalAlignment="Stretch" IsEnabled="False" Click="ThemePackPreviewIntroButton_Click"
                                                     AutomationProperties.AutomationId="ThemePackPreviewIntroButton" />
-                                            <Button x:Name="ThemePackPreviewLoadingButton" Grid.Column="1" MinHeight="42" HorizontalAlignment="Stretch" IsEnabled="False" Click="ThemePackPreviewLoadingButton_Click"
+                                            <Button x:Name="ThemePackPreviewLoadingButton" Grid.Column="1" MinHeight="36" HorizontalAlignment="Stretch" IsEnabled="False" Click="ThemePackPreviewLoadingButton_Click"
                                                     AutomationProperties.AutomationId="ThemePackPreviewLoadingButton" />
                                         </Grid>
-                                        <Grid ColumnSpacing="8">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                            <Button x:Name="ThemePackInstallButton" MinHeight="40" HorizontalAlignment="Stretch"
-                                                    Click="ThemePackInstallButton_Click" AutomationProperties.AutomationId="ThemePackInstallButton" />
-                                            <Button x:Name="ThemePackRemoveButton" Grid.Column="1" MinHeight="40" HorizontalAlignment="Stretch" IsEnabled="False" Click="ThemePackRemoveButton_Click"
-                                                    AutomationProperties.AutomationId="ThemePackRemoveButton" />
-                                        </Grid>
-                                        <Button x:Name="ThemePackOpenWorkshopButton"
-                                                MinHeight="38"
-                                                HorizontalAlignment="Stretch"
-                                                Background="{StaticResource AccentSoftBrush}"
-                                                Foreground="{StaticResource OnAccentSoftBrush}"
-                                                BorderThickness="0"
-                                                CornerRadius="6"
-                                                Click="ThemePackOpenWorkshopButton_Click"
-                                                AutomationProperties.AutomationId="ThemePackOpenWorkshopButton" />
-                                        <TextBlock x:Name="ThemePackStatus" Visibility="Collapsed" Opacity="0" FontSize="12"
-                                                   Foreground="{StaticResource AccentStrongBrush}" TextWrapping="Wrap" />
+                                        <Border x:Name="MotionEffectsCard" Style="{StaticResource AppearanceCardStyle}" Padding="0,8" BorderThickness="0">
+                                            <Grid ColumnSpacing="12">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="192"/></Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                                    <TextBlock x:Name="MotionEffectsLabel" Style="{StaticResource AppearanceLabelStyle}"/>
+                                                    <TextBlock x:Name="MotionEffectsDescription" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                                <local:LauncherComboBox x:Name="MotionEffectsComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                          SelectionChanged="MotionEffectsComboBox_SelectionChanged"
+                                                          AutomationProperties.AutomationId="MotionEffectsSelector">
+                                                    <ComboBoxItem Tag="Full"/><ComboBoxItem Tag="Speed"/>
+                                                </local:LauncherComboBox>
+                                            </Grid>
+                                        </Border>
                                     </StackPanel>
                                 </Grid>
                                 <TextBlock x:Name="AppearanceSaveStatus" Visibility="Collapsed" Opacity="0" TextWrapping="Wrap" Foreground="{StaticResource AccentStrongBrush}" FontSize="12" Margin="2,0,2,4"/>
@@ -1620,12 +1683,20 @@
                                         <TextBlock x:Name="ModsText" Grid.Column="2" Text="Mod" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                     </Grid>
                                 </Button>
-                                <Button x:Name="PluginsButton" SizeChanged="WorkshopTabs_SizeChanged" Tag="pluginsSection" Click="CategoryButton_Click" AutomationProperties.Name="插件" AutomationProperties.AutomationId="SettingsPluginsButton" Style="{StaticResource CategoryButtonStyle}">
+                                <Button x:Name="PluginsButton" Tag="pluginsSection" Click="CategoryButton_Click" AutomationProperties.Name="插件" AutomationProperties.AutomationId="SettingsPluginsButton" Style="{StaticResource CategoryButtonStyle}">
                                     <Grid ColumnSpacing="9">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                         <Border x:Name="PluginsMarker" Grid.Column="0" Width="3" Height="16" VerticalAlignment="Center" Background="{StaticResource CategoryMarkerBrush}" Opacity="0" CornerRadius="2"/>
                                         <FontIcon x:Name="PluginsIcon" Grid.Column="1" Glyph="&#xEA86;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                         <TextBlock x:Name="PluginsText" Grid.Column="2" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    </Grid>
+                                </Button>
+                                <Button x:Name="ThemeManagementButton" SizeChanged="WorkshopTabs_SizeChanged" Tag="themesSection" Click="CategoryButton_Click" AutomationProperties.AutomationId="SettingsThemeManagementButton" Style="{StaticResource CategoryButtonStyle}">
+                                    <Grid ColumnSpacing="9">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                        <Border x:Name="ThemeManagementMarker" Grid.Column="0" Width="3" Height="16" VerticalAlignment="Center" Background="{StaticResource CategoryMarkerBrush}" Opacity="0" CornerRadius="2"/>
+                                        <FontIcon x:Name="ThemeManagementIcon" Grid.Column="1" Glyph="&#xE790;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="ThemeManagementText" Grid.Column="2" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                     </Grid>
                                 </Button>
                             </StackPanel>

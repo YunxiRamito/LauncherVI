@@ -149,12 +149,14 @@ public sealed partial class MainWindow
 
     private Control? ShellNeighbor(Button source, VirtualKey key)
     {
-        int index = Array.IndexOf(_links, source);
+        // Physical navigation follows the visible strip. _links keeps the stable page IDs for Ctrl+1..4.
+        int index = ShellLinks.Children.IndexOf(source);
         if (index >= 0)
         {
-            if (key == VirtualKey.Left && index > 0) return _links[index - 1];
-            if (key == VirtualKey.Right && index < _links.Length - 1) return _links[index + 1];
+            if (key == VirtualKey.Left && index > 0) return ShellLinks.Children[index - 1] as Control;
+            if (key == VirtualKey.Right && index + 1 < ShellLinks.Children.Count) return ShellLinks.Children[index + 1] as Control;
             if (key != VirtualKey.Down) return null;
+            if (_skinEditorOverlay is { } editor) return editor.Picker.IsEnabled ? editor.Picker : editor.Cancel;
             if (PreferencesPane.IsOpenAndActive) return PreferencesPane.SectionFocusTarget;
             if (MainOverlayOpen) return null;
             if (DatabaseHost.Visibility == Visibility.Visible && _scoutTabs.Count > 0)
@@ -250,7 +252,12 @@ public sealed partial class MainWindow
         ShellLinks.Margin = new Thickness(0, inset, 0, inset);
         ShellLinks.MinHeight = 36;
         NavMark.Width = Math.Round(16 + 10 * t);
-        NavMark.Height = Math.Round(2 + t);
+        double thickness = Math.Round(2 + t);
+        if (NavMark.Height != thickness)
+        {
+            NavMark.Height = thickness;
+            LauncherCornerStyle.Apply(NavMark, Border.CornerRadiusProperty, new CornerRadius(1.5));
+        }
         AiTitleButton.MaxWidth = ConsoleButton.MaxWidth = 36 + 24 * t;
 
         // Measure the localized links without the previous frame's column constraints.
@@ -312,6 +319,7 @@ public sealed partial class MainWindow
         bool move = page != _visiblePage;
         if (move) RememberShellPage(page);
         _visiblePage = page;
+        QueueSkinPresentation();
         // WinUI can apply the parent fade to each child separately. Keep the
         // underlying page arranged for a fast return, but out of the blend.
         Stage.Opacity = page == ShellPage.Home ? 1 : 0;
@@ -341,9 +349,10 @@ public sealed partial class MainWindow
         double previous = NavMotion.X;
         if (_navMotion is { } motion) StopHomeStoryboard(motion);
         NavMotion.X = x;
-        if (!animate || !ShellMotion || Math.Abs(x - previous) < 1) return;
+        if (!animate || !ShellMotion || PagePreset == SkinMotionPreset.None || Math.Abs(x - previous) < 1) return;
         _navMotion = new Storyboard { FillBehavior = FillBehavior.Stop };
-        ShellTween(_navMotion, NavMotion, "X", previous, x, 250);
+        var spec = SkinMotionPolicy.Spec(PagePreset);
+        SkinMotionEffects.Tween(_navMotion, NavMotion, "X", previous, x, Math.Min(spec.EnterMs, 250), spec);
         _navMotion.Begin();
     }
 
@@ -365,7 +374,8 @@ public sealed partial class MainWindow
         if (AiChatDrawer.IsOpen) AiChatDrawer.Dismiss();
         if (ParamsFlyout.IsOpen) ParamsFlyout.Dismiss();
         ShellPage previous = _visiblePage;
-        int direction = ((int)page).CompareTo((int)previous);
+        int direction = ShellLinks.Children.IndexOf(_links[(int)page])
+            .CompareTo(ShellLinks.Children.IndexOf(_links[(int)previous]));
         if (direction == 0 && PreferencesPane.IsOpenAndActive && page is ShellPage.Workshop or ShellPage.Settings)
         {
             if (page == ShellPage.Workshop || PreferencesPane.IsSettingsOverview) return;
@@ -375,7 +385,8 @@ public sealed partial class MainWindow
         }
         // A rapid second click must not capture the previous home snapshot again.
         if (previous != ShellPage.Home && page != ShellPage.Home) FinishPageMotion();
-        var outgoing = direction != 0 && ShellMotion ? await _pageCapture.CaptureAsync(ContentViewport) : null;
+        var outgoing = direction != 0 && ShellMotion && PagePreset != SkinMotionPreset.None
+            ? await _pageCapture.CaptureAsync(ContentViewport) : null;
         if (ticket != _navigationGeneration || _closed || RequiredUpdateBlocking || previous != _visiblePage || _startupHomePending ||
             _themePlaybackHidesCaption || _launchLoadingScreenOpen || _customRepositoryDialogOpen ||
             PreferencesPane.HasOpenTransientPopup) return;
@@ -385,7 +396,7 @@ public sealed partial class MainWindow
         {
             SetMainInteractive(false);
             SetSettingsRailVisible(false, animate: false);
-            PreferencesPane.Open(_links[(int)page], !ShellMotion, _text.Get,
+            PreferencesPane.Open(_links[(int)page], SuppressPageMotion, _text.Get,
                 page == ShellPage.Workshop ? "workshopSection" : null, shellTransition: true);
             AnimatePage(direction, outgoing);
             return;
@@ -432,7 +443,9 @@ public sealed partial class MainWindow
 
     private void AnimatePage(int direction, RenderTargetBitmap? outgoing)
     {
-        if (direction == 0 || !ShellMotion) return;
+        var preset = PagePreset;
+        if (direction == 0 || !ShellMotion || preset == SkinMotionPreset.None) return;
+        var spec = SkinMotionPolicy.Spec(preset);
         var story = new Storyboard { FillBehavior = FillBehavior.HoldEnd };
         _pageMotion = story;
         try
@@ -440,7 +453,7 @@ public sealed partial class MainWindow
             double distance = direction * Math.Clamp(ContentViewport.ActualWidth * .08, 44, 112);
             if (outgoing is not null)
             {
-                var oldOffset = new TranslateTransform();
+                var oldOffset = PageTransform();
                 _outgoingPage = new Image
                 {
                     Source = outgoing, Stretch = Stretch.Fill, IsHitTestVisible = false, Opacity = 0,
@@ -449,13 +462,33 @@ public sealed partial class MainWindow
                 };
                 AutomationProperties.SetAccessibilityView(_outgoingPage, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
                 ContentViewport.Children.Add(_outgoingPage);
-                ShellTween(story, oldOffset, "X", 0, -distance * .72, 250);
-                ShellTween(story, _outgoingPage, "Opacity", 1, 0, 210);
+                Move(oldOffset, entering: false);
+                SkinMotionEffects.Tween(story, _outgoingPage, "Opacity", 1, 0, spec.ExitMs, spec);
             }
-            var incoming = new TranslateTransform();
+            var incoming = PageTransform();
             PageMotionHost.RenderTransform = incoming;
-            ShellTween(story, incoming, "X", distance, 0, 320);
-            ShellTween(story, PageMotionHost, "Opacity", outgoing is null ? .48 : .12, 1, 230);
+            Move(incoming, entering: true);
+            SkinMotionEffects.Tween(story, PageMotionHost, "Opacity", outgoing is null ? .48 : .12, 1,
+                preset == SkinMotionPreset.Native ? 230 : spec.EnterMs, spec);
+
+            CompositeTransform PageTransform() => new()
+            {
+                CenterX = ContentViewport.ActualWidth / 2,
+                CenterY = ContentViewport.ActualHeight / 2
+            };
+
+            void Move(CompositeTransform transform, bool entering)
+            {
+                int ms = entering ? spec.EnterMs : preset == SkinMotionPreset.Native ? 250 : spec.ExitMs;
+                double travel = entering ? distance : -distance * .72;
+                Axis("TranslateX", 0, travel * spec.X);
+                Axis("TranslateY", 0, travel * spec.Y);
+                Axis("ScaleX", 1, spec.Scale);
+                Axis("ScaleY", 1, spec.Scale);
+                void Axis(string property, double resting, double moving) =>
+                    SkinMotionEffects.Tween(story, transform, property, entering ? moving : resting,
+                        entering ? resting : moving, ms, spec);
+            }
             story.Completed += (_, _) =>
             {
                 if (ReferenceEquals(_pageMotion, story)) FinishPageMotion();

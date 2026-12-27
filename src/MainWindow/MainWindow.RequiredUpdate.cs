@@ -15,6 +15,8 @@ public sealed partial class MainWindow
             || _updateDialogOpen || _updateAction is not null) return;
 
         var theme = LauncherDialogTheme.FromPalette(GetShellPalette(), _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        // A queued or withdrawn advisory must not discard an unsaved layout. The modal owns input.
+        if (SkinEditorOpen) CancelSkinGesture();
         var copy = notice.Localize(_text.Language);
         var body = new StackPanel { Spacing = 8 };
         string Versions(string version) => string.Format(CultureInfo.CurrentCulture,
@@ -63,10 +65,10 @@ public sealed partial class MainWindow
             {
                 // A revoked policy closes the dialog. A network failure does not authorize a downgrade,
                 // and an already signed, staged fix is still installable without reconnecting.
-                await ReadNoticesAsync();
+                await ReadNoticesAsync().WaitAsync(action.Token);
                 if (!Active() || action.IsCancellationRequested) return;
                 if (retry && !LauncherOnlineStatus.ManualOffline)
-                    await CheckForUpdatesAsync(interactive: false, verifyRequiredUpdate: true);
+                    await CheckForUpdatesAsync(interactive: false, verifyRequiredUpdate: true, cancellation: action.Token);
                 if (!Active() || action.IsCancellationRequested || _availableUpdate is not { } release) return;
                 if (_updateAction is not null || GameOrLaunchActive || LauncherRuntime.PortOperation.IsBusy)
                 {

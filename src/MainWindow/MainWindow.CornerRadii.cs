@@ -28,8 +28,8 @@ public sealed partial class MainWindow
     {
         // ① 资源级：写进 Application.Resources 才不会随 RequestedTheme 重解析而丢。
         var resources = Application.Current.Resources;
-        resources["ControlCornerRadius"] = new CornerRadius(rounded ? ControlDesignCornerRadius : 0);
-        resources["OverlayCornerRadius"] = new CornerRadius(rounded ? OverlayDesignCornerRadius : 0);
+        resources["ControlCornerRadius"] = new CornerRadius(rounded ? _skinPolicy.Radius ?? ControlDesignCornerRadius : 0);
+        resources["OverlayCornerRadius"] = new CornerRadius(rounded ? _skinPolicy.Radius ?? OverlayDesignCornerRadius : 0);
 
         // ② 代码里显式设过的圆角：原值用常量登记，不去读控件当时的值（那一刻可能已经被折成 0）。
         foreach (var button in new[] { LaunchButton, ForceStopButton, ContinueSaveButton, ContinueSaveMenuButton })

@@ -982,13 +982,21 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task RunLaunchFlowAsync(bool fromButton = false, LaunchTrial? trial = null)
     {
-        if (_closed || _updateHandoffInProgress || _closingForExplicitUpdate || _exitRequested || RequiredUpdateBlocking)
+        if (_closed || _updateHandoffInProgress || _closingForExplicitUpdate || _exitRequested || RequiredUpdateBlocking ||
+            SkinEditorOpen || _launchInFlight || _waitingForNoticePolicy)
             return;
         if (_clearingShaders)
         {
             SetLaunchHint(_text.Get("precompileClearing"));
             return;
         }
+        // Preserve the clicked repository and version across the first online policy check.
+        var pendingRepository = SelectedRepository;
+        var pendingVersion = RepositoryPickerPanel.SelectedVersion;
+        if (pendingRepository is { Length: > 0 } && !await LaunchAllowedByNoticesAsync()) return;
+        if (_closed || _exitRequested || _closingForExplicitUpdate || _updateHandoffInProgress || _launchInFlight ||
+            SkinEditorOpen || RequiredUpdateBlocking || _clearingShaders || pendingRepository != SelectedRepository ||
+            pendingVersion != RepositoryPickerPanel.SelectedVersion) return;
         using var operation = LauncherRuntime.PortOperation.TryEnter();
         if (operation is null)
         {
@@ -1001,10 +1009,8 @@ public sealed partial class MainWindow
             OpenRepositoryPicker();
             return;
         }
-        // Capture the explicit target before the first await. A catalog refresh in the
-        // background may clear a stale version from the picker, but this launch must keep
-        // honoring the version the user clicked, or fail instead of silently switching.
-        string requestedVersion = RepositoryPickerPanel.SelectedVersion;
+        // A later catalog refresh must not silently change the version after this point.
+        string requestedVersion = pendingVersion;
         if (trial is not null)
         {
             if (!trial.Matches(LauncherRuntime.InstalledFor(repo)) ||
@@ -1402,7 +1408,7 @@ public sealed partial class MainWindow
             // 插件 Mod 与会话记账统一走 MainWindow.PluginSession：
             // ApplyMods → NotifyLaunching 在这里，NotifyStarted 在进程起来之后，NotifyExited 在退出监视里。
             attempt = await BeginPluginLaunchAsync(plan, repo, installed.Version, note => job.Log(note));
-            if (!attempt.IsVisible) throw new OperationCanceledException();
+            if (!attempt.IsVisible || RequiredUpdateBlocking) throw new OperationCanceledException();
             token.ThrowIfCancellationRequested();
 
             job.Log($"启动：{plan.Exe}");
@@ -1670,7 +1676,7 @@ public sealed partial class MainWindow
         SetSettingsRailVisible(false, animate: false);
         try
         {
-            PreferencesPane.Open(LaunchButton, _reduceMotion, _text.Get, "launchParams");
+            PreferencesPane.Open(LaunchButton, SuppressPageMotion, _text.Get, "launchParams");
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException
                                           or System.Runtime.InteropServices.COMException)

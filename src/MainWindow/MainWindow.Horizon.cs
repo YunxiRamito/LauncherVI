@@ -84,9 +84,11 @@ public sealed partial class MainWindow
         }
         if (theme is not null)
             SectionBackground.Background = _visiblePage == ShellPage.Workshop ? theme.DockWash : _readingSurface;
-        bool showArtwork = !_highContrast && ((reading && theme is null) || homePanel) &&
-            (WallpaperLayer.HasActiveWallpaper || BackdropLayer.Visibility == Visibility.Visible || _horizonEnabled);
-        SectionBackground.Visibility = _visiblePage == ShellPage.Settings || (reading && !showArtwork)
+        bool skinBackground = HasPageSkinBackground;
+        bool showArtwork = !_highContrast && ((reading && theme is null) || homePanel ||
+            (skinBackground && _visiblePage == ShellPage.Settings)) &&
+            (skinBackground || WallpaperLayer.HasActiveWallpaper || BackdropLayer.Visibility == Visibility.Visible || _horizonEnabled);
+        SectionBackground.Visibility = (_visiblePage == ShellPage.Settings && !skinBackground) || (reading && !showArtwork)
             ? Visibility.Visible : Visibility.Collapsed;
         ArtworkTint.Visibility = showArtwork ? Visibility.Visible : Visibility.Collapsed;
         if (showArtwork)
@@ -96,7 +98,7 @@ public sealed partial class MainWindow
         bool frost = showArtwork && !SolidBackground && _systemColors.AdvancedEffectsEnabled;
         bool web = WallpaperLayer.HasWebWallpaper;
         WallpaperLayer.SetFrosted(frost && web);
-        if (frost && !web)
+        if (frost && !web && !skinBackground)
         {
             _artworkBlur ??= new LauncherOverlayBlur(ArtworkBlur, ArtworkTint, "Shell", blurAmount: 12f);
             _artworkBlur.Update(true, _shellPalette.Background);
@@ -145,7 +147,8 @@ public sealed partial class MainWindow
             : BottomDock.Margin.Bottom + BottomDock.RowSpacing +
               RepositoryRow.Height.Value + ActionsRow.Height.Value);
         headroom -= ContinueSaveHeight;
-        if (OnLaunchPage && _homeMenuWidth <= 0 && _homeMenuSymbols.Count > 0)
+        bool showMenu = OnLaunchPage || _skinRequestsHomeMenu;
+        if (showMenu && _homeMenuWidth <= 0 && _homeMenuSymbols.Count > 0)
         {
             SetHomeMenuVisible(true);
             var unconstrained = new Size(double.PositiveInfinity, double.PositiveInfinity);
@@ -159,14 +162,14 @@ public sealed partial class MainWindow
         // have tooltips and accessible names independent of the visual text.
         bool iconsOnly = room < _compactMenuWidth;
         var iconState = iconsOnly || room >= _homeMenuWidth ? Visibility.Visible : Visibility.Collapsed;
-        if (OnLaunchPage)
+        if (showMenu)
             foreach (var icon in _homeMenuSymbols)
                 if (icon.Visibility != iconState) icon.Visibility = iconState;
         var labelState = iconsOnly ? Visibility.Collapsed : Visibility.Visible;
-        if (OnLaunchPage)
+        if (showMenu)
             foreach (var label in _homeMenuLabels)
                 if (label.Visibility != labelState) label.Visibility = labelState;
-        bool showActions = OnLaunchPage && _homeMenuLabels.Count != 0;
+        bool showActions = showMenu && _homeMenuLabels.Count != 0;
         SetHomeMenuVisible(showActions);
         GreetingPanel.MaxWidth = room;
         bool progress = LaunchProgressCard.Visibility == Visibility.Visible;
@@ -250,7 +253,7 @@ public sealed partial class MainWindow
         var colors = _shellPalette;
         // Use a quiet, nearly opaque tint on the homepage only. The existing
         // accent preference determines the hue, including wallpaper sampling.
-        bool artwork = !_highContrast && (WallpaperLayer.HasActiveWallpaper || BackdropLayer.Visibility == Visibility.Visible);
+        bool artwork = !_highContrast && (HasPageSkinBackground || WallpaperLayer.HasActiveWallpaper || BackdropLayer.Visibility == Visibility.Visible);
         var surface = ((SolidColorBrush)Root.Resources["SurfaceBrush"]).Color;
         var home = artwork ? LauncherPalette.WithAlpha(
             LauncherPalette.Mix(surface, colors.Accent, colors.IsDark ? .10 : .115), 244) : surface;
@@ -312,6 +315,8 @@ public sealed partial class MainWindow
 
     private void ApplyProjectIdentity()
     {
+        _skinStyleScope?.Dispose();
+        _skinStyleScope = null;
         var style = RepositoryColors.Style(_homeRepository);
         bool artistic = !_highContrast;
         string family = artistic ? style?.Typeface ?? (_homeRepository == CustomRepositoryId ? RepositoryColors.Han : RepositoryColors.Display) : "Segoe UI";
@@ -351,6 +356,7 @@ public sealed partial class MainWindow
         RepositoryHeadline.Foreground = _horizonEnabled && !HasChosenAccent && _sunsetTheme is not null
             ? _sunsetTheme.Wordmark : (Brush)Root.Resources["TextBrush"];
         FitRepositoryName();
+        RefreshSkinVisuals();
     }
 
     private LauncherPalette _nativePalette;
