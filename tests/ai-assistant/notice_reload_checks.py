@@ -41,6 +41,23 @@ class AiNoticeReloadContracts(unittest.TestCase):
         self.assertNotIn('LauncherSettingsStore.Current', overview)
         self.assertNotIn('LauncherSettingsStore.Reload', overview)
 
+    def test_deleting_an_active_session_revokes_its_writer_before_removing_history(self):
+        sessions = (ROOT / 'src/Ai/AiChatDrawerPane.Sessions.cs').read_text('utf-8')
+        deletion = method(sessions, 'private async Task DeleteConversationSessionAsync')
+        self.assertIn('_activeTurnRecovery ?? RecoveryStore', deletion)
+        self.assertLess(deletion.index('scope != _activeConversationScope'), deletion.index('recovery.Delete('))
+        self.assertLess(deletion.index('if (!recovery.Delete(id, preventFurtherSaves: current))'),
+                        deletion.index('ConversationStore.Delete(mode, id)'))
+        self.assertLess(deletion.index('_lastOperation = null'), deletion.index('await ResetConversationAsync()'))
+        self.assertIn('_activeTurnRecovery = store;', DRAWER)
+        self.assertIn('_activeTurnRecovery = null;', DRAWER)
+
+    def test_tab_cycle_includes_memory_management_link(self):
+        self.assertIn('new HyperlinkButton', DRAWER)
+        self.assertIn('if (child is ButtonBase button) yield return button;', DRAWER)
+        self.assertIn('TranscriptButtons(MessagesPanel)', DRAWER)
+        self.assertIn('.Concat(ActivityButtons)', DRAWER)
+
     def test_xaml_parses(self):
         ET.fromstring(XAML)
         ET.fromstring(SETTINGS_XAML)

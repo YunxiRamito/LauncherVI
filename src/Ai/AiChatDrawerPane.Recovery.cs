@@ -95,7 +95,13 @@ public sealed partial class AiChatDrawerPane
             else return;
             ActionButton(T("aiTurnDismiss", "放弃续答"), "AiDismissConclusion", true, () =>
             {
-                RecoveryStore.Delete(row.ConversationId);
+                if (!RecoveryStore.Delete(row.ConversationId))
+                {
+                    string error = T("aiTurnDismissFailed", "无法删除本机的续答记录，请重试。");
+                    LiveAnnouncementText.Text = error;
+                    if (!TurnActions.Children.OfType<TextBlock>().Any(label => label.Text == error)) Label(error);
+                    return;
+                }
                 _lastOperation = null;
                 _ = AiProtocolClient.ReportTurnAsync(row, "cancelled");
                 UpdateTurnActions();
