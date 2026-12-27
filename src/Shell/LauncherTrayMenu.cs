@@ -233,11 +233,11 @@ internal sealed class LauncherTrayMenu : IDisposable
         string exitText)
     {
         var panel = new StackPanel { Spacing = MenuItemSpacing };
-        _primaryButton = MenuItem(PrimaryGlyph, primaryText, _onPrimary);
-        panel.Children.Add(MenuItem("\uE8A7", openText, _onOpen));
+        _primaryButton = MenuItem("TrayLaunchButton", PrimaryGlyph, primaryText, _onPrimary);
+        panel.Children.Add(MenuItem("TrayOpenButton", "\uE8A7", openText, _onOpen));
         panel.Children.Add(_primaryButton);
-        panel.Children.Add(MenuItem("\uE713", settingsText, _onSettings));
-        panel.Children.Add(MenuItem("\uE7E8", exitText, _onExit));
+        panel.Children.Add(MenuItem("TraySettingsButton", "\uE713", settingsText, _onSettings));
+        panel.Children.Add(MenuItem("TrayExitButton", "\uE7E8", exitText, _onExit));
 
         var background = dark
             ? Color.FromArgb(0xFF, 0x24, 0x1D, 0x2A)
@@ -297,11 +297,13 @@ internal sealed class LauncherTrayMenu : IDisposable
     /// <summary>运行状态变化后换主项文案与图标（启动 ⇄ 停止）。</summary>
     internal void SetPrimary(string glyph, string text)
     {
-        if (_primaryButton is not null)
-            _primaryButton.Content = MenuItemContent(glyph, text);
+        if (_primaryButton is null)
+            return;
+        _primaryButton.Content = MenuItemContent(glyph, text);
+        AutomationProperties.SetName(_primaryButton, text);
     }
 
-    private Button MenuItem(string glyph, string text, Action invoke)
+    private Button MenuItem(string id, string glyph, string text, Action invoke)
     {
         var button = new Button
         {
@@ -317,6 +319,8 @@ internal sealed class LauncherTrayMenu : IDisposable
             UseSystemFocusVisuals = false,
         };
 
+        AutomationProperties.SetAutomationId(button, id);
+        AutomationProperties.SetName(button, text);
         var hover = new SolidColorBrush(Color.FromArgb(0x24, 0xC4, 0x1E, 0x6B));
         var none = new SolidColorBrush(Colors.Transparent);
         button.PointerEntered += (_, _) => button.Background = hover;

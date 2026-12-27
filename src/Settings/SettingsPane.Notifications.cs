@@ -68,7 +68,7 @@ public sealed partial class SettingsPane
             AutomationProperties.SetName(button, label);
             button.Click += (_, _) =>
             {
-                if (!Current() || !button.IsLoaded) return;
+                if (!Current() || !button.IsLoaded || !button.IsEnabled) return;
                 if (!preview) NotificationSoundRequested?.Invoke(this, "selected");
                 action();
             };
@@ -139,6 +139,9 @@ public sealed partial class SettingsPane
                             header.Focus(FocusState.Programmatic);
                         child.IsTabStop = show;
                     }
+                    // UI Automation can still activate a non-hit-testable control.
+                    // Reapply the same enablement rules used after preference changes.
+                    foreach (var update in _noticeAvailability) update();
                     if (show) children.Visibility = Visibility.Visible;
                     var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(children);
                     visual.StopAnimation("Opacity");
@@ -284,6 +287,7 @@ public sealed partial class SettingsPane
             var row = Row(tracks, label);
             var play = ActionButton(_text("noticePreview"), () => client?.Preview(tone), preview: true);
             AutomationProperties.SetAutomationId(play, "Notice.Preview." + tone);
+            _noticeAvailability.Add(() => play.IsEnabled = _noticeExpanded.Contains("tracks"));
             AutomationProperties.SetName(play, label);
             Grid.SetColumn(play, 2);
             row.Children.Add(play);
@@ -294,7 +298,9 @@ public sealed partial class SettingsPane
 
         void Child(StackPanel panel, string group, string key, string label, bool defaultOn, string help = "") =>
             Toggle(Row(panel, label, help), key, label, preferences.Switches.GetValueOrDefault(key, defaultOn),
-                value => preferences.Switches[key] = value, () => preferences.Enabled && preferences.Switches.GetValueOrDefault(group, true));
+                value => preferences.Switches[key] = value,
+                () => (panel == aiCard || _noticeExpanded.Contains(group)) &&
+                    preferences.Enabled && preferences.Switches.GetValueOrDefault(group, true));
 
         Child(aiCard, "ai", LauncherInfoWindowClient.AiReplyId, _text("notice.ai.reply"), true, _text("noticeAiReplyHelp"));
         foreach (var (group, keys) in new[] { ("account","welcome denied timeout failure center"), ("mention","direct all"),

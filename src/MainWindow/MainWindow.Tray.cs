@@ -377,6 +377,9 @@ public sealed partial class MainWindow
         }
     }
 
+    // 欢迎页和开场会暂时接管首页输入，但不改变按钮自身的 IsEnabled。
+    private bool TrayHomeReady => !_closed && Root.IsLoaded && !_startupHomePending && !_themePlaybackHidesCaption;
+
     /// <summary>托盘菜单「启动 / 停止」：按当前状态二选一，和主按钮走同一套流程。</summary>
     private void ToggleLaunchFromTray()
     {
@@ -391,11 +394,8 @@ public sealed partial class MainWindow
             return;
         }
 
-        if (!LaunchButton.IsEnabled)
-        {
-            // 没选目录 / 正在更新等情况下主按钮本来就不可用，直接把窗口亮出来让用户看到原因。
+        if (!TrayHomeReady || !LaunchButton.IsEnabled)
             return;
-        }
 
         _ = RunLaunchFlowAsync();
     }
@@ -407,6 +407,8 @@ public sealed partial class MainWindow
             return;
 
         ShowFromTray();
+        if (!TrayHomeReady)
+            return;
         SettingsButton_Click(SettingsButton, new RoutedEventArgs());
     }
     /// <summary>自更新流程用：先卸托盘再关窗，免得窗口被收进托盘而文件仍被占用。</summary>
