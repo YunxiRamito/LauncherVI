@@ -1143,8 +1143,8 @@
                                             <Grid x:Name="WallpaperAccentEditor" Visibility="Collapsed" Margin="0,4,0,8"/>
                                         </StackPanel>
                                         <Grid x:Name="WallpaperFitRow" ColumnSpacing="12">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="140" /></Grid.ColumnDefinitions>
-                                            <TextBlock x:Name="WallpaperFitLabel" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="180" /></Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="WallpaperFitLabel" FontSize="12" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
                                             <local:LauncherComboBox x:Name="WallpaperFitComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
                                                       SelectionChanged="WallpaperFitComboBox_SelectionChanged" AutomationProperties.AutomationId="WallpaperFitComboBox">
                                                 <ComboBoxItem Tag="stretch" />
