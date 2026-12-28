@@ -5,7 +5,8 @@ param(
     [string]$Channel = 'preview',
     [string]$TrustFile = 'Updates\trust.preview.json',
     # Optional local rehearsal only. This never changes the signed update payload.
-    [string]$FontBaseline = ''
+    [string]$FontBaseline = '',
+    [switch]$BuildFontPatch
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,9 @@ $project = Join-Path $root 'LauncherVI.csproj'
 $projectXml = [xml](Get-Content -Raw -Encoding UTF8 -LiteralPath $project)
 $label = $projectXml.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
 $isPreview = $label.Contains('-')
+if ($BuildFontPatch -and ($isPreview -or !$FontBaseline)) {
+    throw '字体精简包仅适用于已有正式版字体基线的 2.x 后续版本。'
+}
 if ($isPreview) {
     $trust = Get-Content -LiteralPath (Join-Path $root $TrustFile) -Raw | ConvertFrom-Json
     if ($Channel -cne 'preview' -or $trust.channel -cne 'preview' -or
@@ -192,7 +196,32 @@ $rsa = [System.Security.Cryptography.RSA]::Create()
 $rsa.ImportFromPem((Get-Content -Raw -Encoding UTF8 $keyPath))
 $signature = $rsa.SignData($payloadBytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
     [System.Security.Cryptography.RSASignaturePadding]::Pss)
-$rsa.Dispose()
+try {
+    # Keep the complete signed upgrade for the 1.2.1 bridge. The optional
+    # schema-2 patch belongs to a separate endpoint for later 2.x clients.
+    if ($BuildFontPatch -and $requiredFonts.Count -eq 6 -and
+        [version]$Version -gt [version]'2.0.0.0' -and
+        [version]$baselineInventory.version -ge [version]'2.0.0.0') {
+        $patchDir = Join-Path $publish "font-patch-$Version"
+        New-Item -ItemType Directory -Path $patchDir -ErrorAction Stop | Out-Null
+        $patchPath = Join-Path $patchDir "LauncherVI-$Version.zip"
+        Copy-Item -LiteralPath $testZip.Path -Destination $patchPath
+        Assert-LauncherZipFonts -Path $patchPath -Inventory $fontInventory -WithoutFonts
+        $patch = $payload | ConvertFrom-Json -AsHashtable -DateKind String
+        $patch.schema = 2
+        $patch.requiredFonts = $requiredFonts
+        $patch.sha256 = (Get-FileHash -LiteralPath $patchPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $patch.sizeBytes = (Get-Item -LiteralPath $patchPath).Length
+        $patchBytes = [Text.Encoding]::UTF8.GetBytes(($patch | ConvertTo-Json -Depth 5 -Compress))
+        $patchSignature = $rsa.SignData($patchBytes, [Security.Cryptography.HashAlgorithmName]::SHA256,
+            [Security.Cryptography.RSASignaturePadding]::Pss)
+        $patchEnvelope = [ordered]@{
+            payload = [Convert]::ToBase64String($patchBytes)
+            signature = [Convert]::ToBase64String($patchSignature)
+        } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText((Join-Path $patchDir 'manifest.json'), $patchEnvelope + "`n")
+    }
+} finally { $rsa.Dispose() }
 $envelope = [ordered]@{
     payload   = [Convert]::ToBase64String($payloadBytes)
     signature = [Convert]::ToBase64String($signature)

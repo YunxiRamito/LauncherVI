@@ -793,7 +793,7 @@ public sealed partial class MainWindow
     private static void EnsureUpdateRuntimeMatches(UpdateRelease release)
     {
         string installed = UpdateRuntimeIdentity.Capture(AppContext.BaseDirectory);
-        if (!UpdateRuntimeIdentity.Matches(installed, release.Runtime))
+        if (!UpdateRuntimeIdentity.Matches(installed, release.Runtime) || !release.HasRequiredFonts(AppContext.BaseDirectory))
             throw new UpdateRuntimeChangedException(installed, release.Runtime);
     }
 
