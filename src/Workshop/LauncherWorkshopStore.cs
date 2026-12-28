@@ -1146,7 +1146,19 @@ internal static partial class LauncherWorkshopStore
         LauncherWorkshopRegistry? registry = null,
         Func<string, string?>? runningProcessChecker = null,
         string language = "zh-CN",
-        LocalModMigration? migration = null)
+        LocalModMigration? migration = null) =>
+        ImportLocalModToReposAsync(sourceFilePath, targetBuilds, displayNameOverride, registry,
+            runningProcessChecker, language, migration).GetAwaiter().GetResult();
+
+    internal static async Task<ModBatchOperationResult> ImportLocalModToReposAsync(
+        string sourceFilePath,
+        IReadOnlyList<ModTargetBuild> targetBuilds,
+        string? displayNameOverride = null,
+        LauncherWorkshopRegistry? registry = null,
+        Func<string, string?>? runningProcessChecker = null,
+        string language = "zh-CN",
+        LocalModMigration? migration = null,
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(sourceFilePath) || !File.Exists(sourceFilePath))
         {
@@ -1288,7 +1300,7 @@ internal static partial class LauncherWorkshopStore
                 try
                 {
                     foreach (var key in keys)
-                        leases.Push(acquire(key, CancellationToken.None).GetAwaiter().GetResult());
+                        leases.Push(await acquire(key, cancellationToken).ConfigureAwait(false));
 
                     var deployed = LoadDeployedBuilds().ToHashSet();
                     if (targets.Any(t => !deployed.Contains(t) || !CurrentDeploymentTarget(t)))
@@ -1302,7 +1314,7 @@ internal static partial class LauncherWorkshopStore
 
             foreach (var target in targets)
             {
-                var res = DeployModPackageToTargetAsync(CancellationToken.None,
+                var res = await DeployModPackageToTargetAsync(cancellationToken,
                     packagePath: packagePath,
                     packageFileName: fileName,
                     packageSha256: sha,
@@ -1319,7 +1331,7 @@ internal static partial class LauncherWorkshopStore
                     runningProcessChecker: runningProcessChecker,
                     language: language,
                     migration: migration,
-                    repoWriteHeld: leases.Count != 0).GetAwaiter().GetResult();
+                    repoWriteHeld: leases.Count != 0).ConfigureAwait(false);
                 if (res.Ok)
                     installedCount++;
                 else
@@ -1335,8 +1347,8 @@ internal static partial class LauncherWorkshopStore
         }
 
         if (installedCount > 0 && migration is null)
-            WorkshopPackageCache.RememberAsync(packagePath, sha, new FileInfo(packagePath).Length, CancellationToken.None)
-                .GetAwaiter().GetResult();
+            await WorkshopPackageCache.RememberAsync(packagePath, sha, new FileInfo(packagePath).Length, cancellationToken)
+                .ConfigureAwait(false);
         string summary = BuildBatchSummary(language, displayName, installedCount, 0, failedCount, details);
         return new ModBatchOperationResult(failedCount == 0 && installedCount > 0, summary, installedCount, 0, failedCount, details);
     }

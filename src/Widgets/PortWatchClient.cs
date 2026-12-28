@@ -44,6 +44,21 @@ internal sealed class PortWatchClient : IDisposable
         _ = RunLoopAsync(_cts.Token);
     }
 
+    private readonly Dictionary<string, DateTimeOffset> _parseWarnCooldowns = new(StringComparer.Ordinal);
+    private static readonly TimeSpan ParseWarnInterval = TimeSpan.FromMinutes(5);
+
+    private void LogParseFailure(string source, Exception error)
+    {
+        var now = DateTimeOffset.UtcNow;
+        lock (_parseWarnCooldowns)
+        {
+            if (_parseWarnCooldowns.TryGetValue(source, out var last) && now - last < ParseWarnInterval)
+                return;
+            _parseWarnCooldowns[source] = now;
+        }
+        LauncherLog.Warn("portwatch", $"解析 {source} 失败：{error.GetType().Name}: {error.Message}");
+    }
+
     private void LoadDiskCache()
     {
         var cached = new PortWatchSnapshot { FromCache = true, SiteStatsFromCache = true, LabSamplesFromCache = true };
@@ -51,15 +66,18 @@ internal sealed class PortWatchClient : IDisposable
 
         if (TryReadCache(CommunityFile, out string comm) && comm.Length > 2)
         {
-            try { PortWatchParser.ParseCommunity(comm, cached); any = true; } catch { }
+            try { PortWatchParser.ParseCommunity(comm, cached); any = true; }
+            catch (Exception error) { LogParseFailure("cache:community", error); }
         }
         if (TryReadCache(SamplesFile, out string smp) && smp.Length > 2)
         {
-            try { PortWatchParser.ParseSamples(smp, cached); any = true; } catch { }
+            try { PortWatchParser.ParseSamples(smp, cached); any = true; }
+            catch (Exception error) { LogParseFailure("cache:samples", error); }
         }
         if (TryReadCache(SiteStatsFile, out string siteStats) && siteStats.Length > 2)
         {
-            try { cached.SiteStats = PortWatchParser.ParseSiteStats(siteStats); any |= cached.SiteStats is not null; } catch { }
+            try { cached.SiteStats = PortWatchParser.ParseSiteStats(siteStats); any |= cached.SiteStats is not null; }
+            catch (Exception error) { LogParseFailure("cache:site-stats", error); }
         }
 
         if (any)
@@ -126,7 +144,7 @@ internal sealed class PortWatchClient : IDisposable
                         changed = true;
                     }
                 }
-                catch { }
+                catch (Exception error) { LogParseFailure("live", error); }
             }
 
             if (fetchData && commTask is not null && smpTask is not null)
@@ -136,7 +154,8 @@ internal sealed class PortWatchClient : IDisposable
                 next.LabSamplesFromCache = next.LabSamples is not null;
                 if (commTask.Result is { Length: > 2 } comm)
                 {
-                    try { PortWatchParser.ParseCommunity(comm, next); SaveCache(CommunityFile, comm); okCount++; } catch { }
+                    try { PortWatchParser.ParseCommunity(comm, next); SaveCache(CommunityFile, comm); okCount++; }
+                    catch (Exception error) { LogParseFailure("community", error); }
                 }
                 if (smpTask.Result is { Length: > 2 } smp)
                 {
@@ -147,7 +166,7 @@ internal sealed class PortWatchClient : IDisposable
                         SaveCache(SamplesFile, smp);
                         okCount++;
                     }
-                    catch { }
+                    catch (Exception error) { LogParseFailure("samples", error); }
                 }
                 if (siteStatsTask?.Result is { Length: > 2 } siteStatsJson)
                 {
@@ -162,7 +181,7 @@ internal sealed class PortWatchClient : IDisposable
                             okCount++;
                         }
                     }
-                    catch { }
+                    catch (Exception error) { LogParseFailure("site-stats", error); }
                 }
 
                 if (okCount > 0)
