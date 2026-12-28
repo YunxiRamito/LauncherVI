@@ -11,7 +11,7 @@ public sealed partial class AiChatDrawerPane
 {
     private bool _issueDialogOpen;
 
-    private async Task ShowIssueDraftAsync(string cleaned, string userText = "")
+    private async Task ShowIssueDraftAsync(string cleaned, string userText = "", AiIssueDraft.IssueQuote? quotedContext = null)
     {
         if (_issueDialogOpen || !_isOpen || _isClosing || XamlRoot is not { } root) return;
         _issueDialogOpen = true;
@@ -180,7 +180,7 @@ public sealed partial class AiChatDrawerPane
                                 UpdateHeaderBadges();
                             }),
                             mod => dispatcher.TryEnqueue(() => { if (Current()) ApplyModeration(mod); }),
-                            timeout.Token);
+                            timeout.Token, quotedContext);
                     }
                 }
                 catch (Exception) { /* No partial drafts, provider errors or chat text in the form. */ }

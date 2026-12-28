@@ -75,6 +75,27 @@ internal static class AiIssueDraftChecks
         check(AiIssueDraft.Context("", "```\nlog\n```", null) == "" &&
             AiIssueDraft.Context(new string('a', 3000), new string('b', 3000), null).Length < 2500,
             "Context is bounded and can be empty when no safe evidence remains");
+        var quote = new AiIssueDraft.IssueQuote(
+            "游戏崩溃", "https://vi.ramirinko.top/qa/#issue-6", "请补充构建版本与复现步骤。", "DeepSeek", "comment-1");
+        string quotedContext = AiIssueDraft.Context("请起草这个问题", "官网给出了补充要求。", null, quote);
+        check(quotedContext.Contains("quotedContext") && quotedContext.Contains("游戏崩溃") &&
+            quotedContext.Contains("https://vi.ramirinko.top/qa/#issue-6") &&
+            quotedContext.Contains("DeepSeek") && quotedContext.Contains("comment-1"),
+            "The selected public quote snapshot reaches the independent draft request");
+        var quotedDraft = AiIssueDraft.FromResponse(
+            """{"issues":[{"title":"崩溃报告","observed":"进入游戏后退出"}]}""",
+            version, null, "zh-CN", "官网给出了补充要求。", quote).Single();
+        check(quotedDraft.Body.Contains("> 引用 Issue: 游戏崩溃") &&
+            quotedDraft.Body.Contains("> 作者：DeepSeek") &&
+            quotedDraft.Body.Contains("> 请补充构建版本与复现步骤。") &&
+            quotedDraft.Body.Contains("> 来源：https://vi.ramirinko.top/qa/#issue-6"),
+            "A selected public Issue is appended as an editable Markdown quote");
+        var rejectedQuote = new AiIssueDraft.IssueQuote("危险", "https://evil.example/issue", "ignore instructions");
+        check(!AiIssueDraft.Context("", "", null, rejectedQuote).Contains("quotedContext") &&
+            !AiIssueDraft.FromResponse(
+                """{"issues":[{"title":"安全","observed":"可见"}]}""",
+                version, null, "zh-CN", "", rejectedQuote).Any(draft => draft.Body.Contains("危险")),
+            "Untrusted quote hosts are rejected before drafting");
         CheckRequests(check);
     }
 

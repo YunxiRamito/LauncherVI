@@ -5,12 +5,13 @@ internal static class AiIssueDraftRequest
 {
     internal static async Task<IReadOnlyList<AiIssueDraft>> GenerateAsync(
         LauncherAiSettings settings, string userText, string answer, string version, string language,
-        Action<AiQuotaStatus> quota, Action<AiModerationEvent> moderation, CancellationToken ct)
+        Action<AiQuotaStatus> quota, Action<AiModerationEvent> moderation, CancellationToken ct,
+        AiIssueDraft.IssueQuote? quote = null)
     {
         ct.ThrowIfCancellationRequested();
         bool official = settings.Mode == AiServiceMode.Official;
         string key = official ? "" : settings.GetDecryptedApiKey();
-        string context = AiIssueDraft.Context(userText, answer, key);
+        string context = AiIssueDraft.Context(userText, answer, key, quote);
         if (context.Length == 0) return [];
         string instructions = AiIssueDraft.Instructions(language);
         var message = new AiChatMessage
@@ -61,6 +62,6 @@ internal static class AiIssueDraftRequest
 
         ct.ThrowIfCancellationRequested();
         if (moderated || !done || !output.TryFinish()) return [];
-        return AiIssueDraft.FromResponse(output.ToString(), version, key, language, answer);
+        return AiIssueDraft.FromResponse(output.ToString(), version, key, language, answer, quote);
     }
 }
