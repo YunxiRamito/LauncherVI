@@ -47,6 +47,11 @@ internal sealed class AiSettingsBackup
             case "appearance":
                 // Older 1.x files did not carry a background mode. Treat them as
                 // the built-in city so material transitions remain restorable.
+                // Work on copies because the caller may use the original trees as
+                // the undo fingerprint. Adding the compatibility field in-place
+                // would make an otherwise reversible appearance edit look changed.
+                live = (JsonObject)live.DeepClone();
+                backup = (JsonObject)backup.DeepClone();
                 live["wallpaperMode"] ??= "none";
                 backup["wallpaperMode"] ??= "none";
                 Compare("theme", "Light", "Dark", "System");
