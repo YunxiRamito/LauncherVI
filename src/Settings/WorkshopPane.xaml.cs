@@ -580,7 +580,7 @@ public sealed partial class WorkshopPane : UserControl
             StatusText.Text = $"{T("workshopEmpty", "没有匹配的工坊条目。")} ({modId})";
             return;
         }
-        if (string.IsNullOrWhiteSpace(item.PackageUrl))
+        if (item.Pack is null && string.IsNullOrWhiteSpace(item.PackageUrl))
         {
             StatusText.Text = T("workshopRepoExtra", "随仓库可选组件部署");
             return;
@@ -1121,7 +1121,8 @@ public sealed partial class WorkshopPane : UserControl
             if (!string.IsNullOrEmpty(q))
             {
                 string hay = $"{item.Id} {item.Author} {item.LocalizedTitle(_language)} {item.LocalizedDescription(_language)} {string.Join(' ', item.TargetRepos)} {string.Join(' ', item.Tags)} {ThemeLabels(item)}";
-                if (!hay.Contains(q, StringComparison.OrdinalIgnoreCase))
+                if (!hay.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+                    item.Pack?.Components.Any(c => MatchesPackSearch(c, q)) != true)
                     return false;
             }
             var summary = item.Kind == "mod" ? LauncherWorkshopStore.InspectModInstalls(item, _installedRecords) : null;
@@ -1355,7 +1356,9 @@ public sealed partial class WorkshopPane : UserControl
             item.DisplayAuthor,
             $"v{item.Version}",
         };
-        if (item.SizeBytes > 0)
+        if (item.Pack is { } pack)
+            metaParts.Insert(0, PackDescription(pack));
+        else if (item.SizeBytes > 0)
             metaParts.Add(FormatBytes(item.SizeBytes));
         if (item.Downloads > 0)
             metaParts.Add($"↓ {item.Downloads}");
@@ -1519,6 +1522,14 @@ public sealed partial class WorkshopPane : UserControl
                 OpenPluginsRequested?.Invoke(this, EventArgs.Empty);
             };
             actions.Children.Add(manageBtn);
+        }
+        else if (isMod && item.Pack is not null)
+        {
+            bool installed = modSummary is { InstalledRepoCount: > 0 };
+            var manage = CreateActionButton(PackAction(installed, compatible && modSummary?.HasUpdate == true),
+                true, !busy && (compatible || installed), $"WorkshopPackManage_{item.Id}");
+            manage.Click += (_, _) => _ = ManagePackAsync(item);
+            actions.Children.Add(manage);
         }
         else if (isMod && !string.IsNullOrWhiteSpace(item.PackageUrl))
         {
@@ -1751,6 +1762,11 @@ public sealed partial class WorkshopPane : UserControl
     private async Task ManageModAsync(WorkshopItem item, WorkshopModConflict? manageOnly = null,
         Func<bool>? stillCurrent = null)
     {
+        if (item.Pack is not null)
+        {
+            await ManagePackAsync(item, manageOnly, stillCurrent);
+            return;
+        }
         if (manageOnly is null) SoundRequested?.Invoke(this, "selected");
         string key = ItemKey(item.Kind, item.Id);
         var state = _states.TryGetValue(key, out var existing) ? existing : new RowState();

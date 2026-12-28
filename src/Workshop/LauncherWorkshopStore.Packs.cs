@@ -1,0 +1,275 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
+using LauncherVI.Engine;
+
+namespace LauncherVI;
+
+internal static partial class LauncherWorkshopStore
+{
+    private static readonly HashSet<string> PackDataExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".zft", ".zmt", ".zdr", ".ztd", ".zdd", ".zbn", ".zcd", ".ztx",
+        ".ymap", ".ytyp", ".yft", ".ytd", ".ydr", ".ydd", ".ybn", ".meta",
+        ".dat", ".json", ".xml", ".ini", ".cfg", ".toml", ".txt",
+        ".png", ".jpg", ".jpeg", ".webp", ".dds", ".wav", ".ogg"
+    };
+
+    private static readonly string[] UrsaBinaries =
+        ["winmm.dll", "native/winmm.dll", "plugins/ursa_core.asi", "Ursa_卡密激活器.exe"];
+
+    internal static string UrsaInstallDirectory(ModTargetBuild target) => target.Directory;
+
+    private static bool PackPathAllowed(string path, bool ursaCore, bool installed)
+    {
+        if (!LocalModMigration.SafeRelative(path)) return false;
+        if (path.StartsWith("mods/", StringComparison.OrdinalIgnoreCase))
+            return PackDataExtensions.Contains(Path.GetExtension(path));
+        return ursaCore && (UrsaBinaries.Contains(path, StringComparer.OrdinalIgnoreCase) ||
+            path == "安装与卡密激活说明.txt" || (installed && path == "runtime/winmm.dll"));
+    }
+
+    // A partial or corrupt component ledger must never grant ownership of additional files.
+    private static bool ValidPackInventory(WorkshopInstalledRecord record)
+    {
+        if (record.PackComponents is not { Count: > 0 } components ||
+            record.PackLayout is not ("mods-dir" or "ursa-v1") ||
+            (record.PackLayout == "ursa-v1" && record.Id != "community.ursa") ||
+            record.Files.Count != record.FileHashes.Count) return false;
+        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in components)
+        {
+            if (part?.Files is not { Count: > 0 } || !ids.Add(part.Id)) return false;
+            bool core = record.PackLayout == "ursa-v1" && part == components[0];
+            foreach (string rel in part.Files)
+            {
+                if (string.IsNullOrEmpty(rel) || !PackPathAllowed(rel, core, installed: true) ||
+                    !files.Add(rel) || record.FileHashes.GetValueOrDefault(rel) is not { Length: 64 })
+                    return false;
+            }
+        }
+        return files.Count == record.Files.Count && files.SetEquals(record.Files);
+    }
+
+    private sealed record StagedPartFile(string ComponentId, string Path, string Source, string Digest);
+
+    // Hash the same read-locked archive that we extract. Archive names never become
+    // paths in the staging area. Only normalized data paths can reach publication.
+    private static List<StagedPartFile> StagePack(WorkshopPack pack, WorkshopPackPlan plan,
+        IReadOnlyDictionary<string, string> archives, string stage, CancellationToken cancellation)
+    {
+        var staged = new List<StagedPartFile>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long remaining = 8L << 30;
+        int remainingEntries = 16384;
+        foreach (var part in plan.Downloads)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (!pack.Components.Contains(part) || !archives.TryGetValue(part.Id, out string? path))
+                throw new InvalidDataException("Missing component archive.");
+            using var archive = OpenPackage(path);
+            if (new FileInfo(path).Length != part.SizeBytes ||
+                !ComputeFileSha256(path).Equals(part.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Invalid component checksum.");
+            bool core = pack.Layout == "ursa-v1" && part.Id == pack.Components[0].Id;
+            int start = staged.Count;
+            foreach (var entry in archive.Entries)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                string rel = entry.FullName.Replace('\\', '/');
+                bool directory = rel.EndsWith('/');
+                if (--remainingEntries < 0 || entry.Length > remaining ||
+                    ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000 ||
+                    (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0 ||
+                    (directory ? entry.Length != 0 || !LocalModMigration.SafeRelative(rel[..^1])
+                        : !PackPathAllowed(rel, core, installed: false) || !names.Add(rel)))
+                    throw new InvalidDataException("Invalid component archive member.");
+                if (directory) continue;
+                remaining -= entry.Length;
+                string file = Path.Combine(stage, $"part-{staged.Count}");
+                ExtractChecked(entry, file);
+                staged.Add(new(part.Id, rel, file, ComputeFileSha256(file)));
+            }
+            if (start == staged.Count || (core && !UrsaBinaries.All(names.Contains)))
+                throw new InvalidDataException("Incomplete component.");
+        }
+        return staged;
+    }
+
+    internal static async Task<WorkshopOperationResult> ApplyPackAsync(WorkshopItem item,
+        ModTargetBuild target, WorkshopInstalledRecord? previous, WorkshopPackPlan plan,
+        IReadOnlyDictionary<string, string> archives, string language, CancellationToken cancellation,
+        LauncherWorkshopRegistry? registry = null, Func<string, string?>? runningProcessChecker = null)
+    {
+        if (item is not { Kind: "mod", PackageMode: "mod-pack", Pack: { } pack } ||
+            pack.Layout is not ("mods-dir" or "ursa-v1") || pack.Components.Count == 0 ||
+            (item.TargetRepos.Count > 0 && !item.TargetRepos.Contains(target.Repo, StringComparer.OrdinalIgnoreCase)) ||
+            (pack.Layout == "ursa-v1" && (item.Id != "community.ursa" ||
+                target.Repo.ToLowerInvariant() is not ("skuza-oss/vodka" or "recompdev/tequila"))))
+            return RepairChanged(language);
+
+        using var stage = new PackageStage();
+        try
+        {
+            var files = await Task.Run(() => StagePack(pack, plan, archives, stage.Root, cancellation),
+                cancellation).ConfigureAwait(false);
+            return await PublishModAsync(target, cancellation, language, locked =>
+                PublishPack(item, pack, target, previous, plan, files, language, cancellation,
+                    registry ?? LauncherWorkshopRegistry.Default(), runningProcessChecker, locked)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (InventoryError(ex))
+        {
+            return new(false, Loc(language, "模组包文件校验失败，请检查组件内容。", "模組包檔案驗證失敗，請檢查元件內容。",
+                "Pack verification failed. Check the component files.", "パックの検証に失敗しました。ファイルを確認してください。"))
+                { Deployment = new(ModDeploymentStage.Staging) };
+        }
+    }
+
+    private static WorkshopOperationResult PublishPack(WorkshopItem item, WorkshopPack pack, ModTargetBuild target,
+        WorkshopInstalledRecord? expected, WorkshopPackPlan plan, List<StagedPartFile> staged,
+        string language, CancellationToken cancellation, LauncherWorkshopRegistry registry,
+        Func<string, string?>? runningProcessChecker, bool locked)
+    {
+        string root = Path.GetFullPath(target.Directory);
+        if (!Directory.Exists(root) || string.IsNullOrEmpty(target.FileName) || !CurrentDeploymentTarget(target) ||
+            LauncherPaths.HasReparsePoint(root, root)) return RepairChanged(language);
+        if (Occupied(Path.Combine(root, "game_scarlett_master.exe")) ||
+            (Occupied(Path.Combine(root, "anim.rpf")) && Occupied(Path.Combine(root, "levels.rpf"))))
+            return new(false, Loc(language, "请选择端口安装目录。不能将模组包安装到游戏原盘。",
+                "請選擇連接埠安裝目錄。不能將模組包安裝到遊戲原盤。",
+                "Choose a port installation folder. Packs cannot be installed in the original game folder.",
+                "移植版のフォルダーを選択してください。ゲーム本体のフォルダーには導入できません。"));
+        if (CheckRunningProcess(root, target.FileName, runningProcessChecker) is { Length: > 0 } running)
+            return new(false, FormatProcessLocked(language, target.Repo, running), root, ProcessLocked: true);
+        if (RecoverPublication(root, target, registry, language, locked) is { } recovery) return recovery;
+
+        string stamp = registry.InventoryStamp();
+        var records = registry.ReadInventory();
+        var previous = records.SingleOrDefault(r => LauncherWorkshopRegistry.MatchesModTarget(
+            r, "mod", item.Id, target.Repo, root));
+        if ((expected == null) != (previous == null) || (previous != null &&
+            (RecordDigest(previous) != RecordDigest(expected!) || previous.PackLayout != pack.Layout ||
+             previous.TargetVersion != target.Version || previous.TargetBuildId != target.BuildId ||
+             !LauncherWorkshopRegistry.SameNormalizedPath(root, previous.InstalledPath) || !ValidPackInventory(previous))))
+            return RepairChanged(language);
+        if (MissingDependency(records, target, item.Id, item.EffectiveDependencies) is { } missing)
+            return DependencyMissing(language, missing);
+
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        bool ursa = pack.Layout == "ursa-v1";
+        if (ursa && target.Repo.Equals("skuza-oss/vodka", StringComparison.OrdinalIgnoreCase) &&
+            Version.TryParse(target.Version.TrimStart('v', 'V').Split('-', 2)[0], out var version) &&
+            version >= new Version(0, 9, 6) && Directory.Exists(Path.Combine(root, "runtime")) &&
+            staged.SingleOrDefault(f => comparer.Equals(f.Path, "winmm.dll")) is { } proxy)
+            staged.Add(proxy with { Path = "runtime/winmm.dll" });
+
+        var next = new WorkshopInstalledRecord
+        {
+            Id = item.Id, Kind = "mod", Version = item.Version, DisplayName = item.LocalizedTitle(language),
+            TargetRepo = target.Repo, TargetVersion = target.Version, TargetBuildId = target.BuildId,
+            InstalledPath = root, InstalledAt = DateTimeOffset.UtcNow.ToString("O"),
+            InstallId = previous?.InstallId ?? Guid.NewGuid().ToString("N"),
+            Enabled = previous?.Enabled ?? true, Dependencies = [.. item.EffectiveDependencies],
+            PackLayout = pack.Layout, PackComponents = [], ProxyFiles = ursa ? ["winmm.dll"] : []
+        };
+        var retained = plan.Retained.ToDictionary(c => c.Id, comparer);
+        var refreshed = plan.Downloads.Select(c => c.Id).ToHashSet(comparer);
+        if (refreshed.Overlaps(retained.Keys)) return RepairChanged(language);
+        // Keep retired components, too. A missing catalog entry never authorizes removal.
+        var catalog = pack.Components.ToDictionary(c => c.Id, comparer);
+        foreach (var id in catalog.Keys.Union(retained.Keys, comparer))
+        {
+            bool pinned = plan.Pinned.Contains(id);
+            if (retained.TryGetValue(id, out var kept))
+            {
+                var prior = previous?.PackComponents?.SingleOrDefault(c => comparer.Equals(c.Id, id));
+                if (prior == null || !comparer.Equals(kept.Sha256, prior.Sha256)) return RepairChanged(language);
+                next.PackComponents.Add(kept with { Pinned = pinned, Files = prior.Files });
+                foreach (string rel in prior.Files) next.FileHashes.Add(rel, previous!.FileHashes[rel]);
+                continue;
+            }
+            var component = catalog[id];
+            if (refreshed.Contains(component.Id))
+            {
+                var added = staged.Where(f => comparer.Equals(f.ComponentId, component.Id)).ToList();
+                next.PackComponents.Add(new(component.Id, component.Version, component.Sha256, pinned,
+                    added.Select(f => f.Path).ToList(), component.MinCoreVersion, [.. component.Requires]));
+                foreach (var file in added) next.FileHashes.Add(file.Path, file.Digest);
+            }
+            else if (component.Required) return RepairChanged(language);
+        }
+        next.Files = [.. next.FileHashes.Keys];
+        if (!next.Enabled) next.DisabledFiles = next.Files.Where(IsToggleablePlugin).Select(p => p + DisabledSuffix).ToList();
+        if (!ValidPackInventory(next)) return RepairChanged(language);
+        next.Sha256 = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(next.PackComponents)))
+            .ToLowerInvariant();
+
+        WorkshopOperationResult Conflict(string rel) => new(false, Loc(language,
+            $"请检查已有、缺失或修改过的组件文件：{rel}", $"請檢查已有、遺失或修改過的元件檔案：{rel}",
+            $"Check the existing, missing or modified component file: {rel}", $"既存、欠落または変更済みのファイルを確認してください：{rel}"));
+        var foreign = new HashSet<string>(comparer);
+        foreach (var other in records.Where(r => r != previous && r.Kind == "mod"))
+            foreach (string rel in other.Files)
+                if (LauncherPaths.TryResolveInside(other.InstalledPath, rel, out string path))
+                    foreign.Add(path);
+
+        var owned = new Dictionary<string, string>(comparer);
+        foreach (var part in previous?.PackComponents ?? [])
+        {
+            bool keep = retained.ContainsKey(part.Id);
+            if (!keep && !refreshed.Contains(part.Id) && !plan.Removed.Any(c => comparer.Equals(c.Id, part.Id)))
+                return RepairChanged(language);
+            foreach (string rel in part.Files)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                string path = CheckedSlot(root, LauncherModRollback.RecordedPath(previous!, rel));
+                if (foreign.Contains(Path.GetFullPath(Path.Combine(root, rel)))) return Conflict(rel);
+                if (keep)
+                {
+                    // Do not hash, overwrite or re-adopt a locally edited retained component.
+                    if (!File.Exists(path)) return Conflict(rel);
+                    continue;
+                }
+                if (!Occupied(path)) continue;
+                string digest = previous!.FileHashes[rel];
+                if (!MatchesFile(root, path, digest)) return Conflict(rel);
+                owned.Add(path, digest);
+            }
+        }
+        foreach (var file in staged)
+        {
+            string path = CheckedSlot(root, LauncherModRollback.RecordedPath(next, file.Path));
+            if (foreign.Contains(Path.GetFullPath(Path.Combine(root, file.Path))) || (Occupied(path) && !owned.ContainsKey(path)))
+                return Conflict(file.Path);
+        }
+
+        cancellation.ThrowIfCancellationRequested();
+        if (!CurrentDeploymentTarget(target) || registry.InventoryStamp() != stamp) return RepairChanged(language);
+        var publication = new ModPublication(root, "");
+        try
+        {
+            string[] writes = staged.Select(f => LauncherModRollback.RecordedPath(next, f.Path)).ToArray();
+            if (owned.Count > 0 || writes.Length > 0)
+                publication.Begin(registry, stamp, target, next, owned, writes);
+            for (int i = 0; i < writes.Length; i++)
+                publication.Create(staged[i].Source, CheckedSlot(root, writes[i]), staged[i].Digest);
+            publication.Register(registry, records, previous, next);
+            publication.Prune();
+            return new(true, Loc(language, "模组包组件已保存。", "模組包元件已儲存。",
+                "Pack components saved.", "パックの構成を保存しました。"), root, next)
+                { Deployment = new(ModDeploymentStage.Registered) };
+        }
+        catch (Exception ex) when (InventoryError(ex))
+        {
+            LauncherLog.Write("workshop", $"Pack publication failed at {publication.Stage} ({ex.GetType().Name}).");
+        }
+        finally { publication.Finish(); }
+        bool incomplete = publication.Compensation == ModCompensation.Incomplete;
+        return new(false, incomplete ? IncompleteRollback(language, publication.RecoveryDirectory) :
+            Loc(language, "无法保存组件，请检查磁盘空间和文件占用。", "無法儲存元件，請檢查磁碟空間和檔案佔用。",
+                "Could not save components. Check disk space and file locks.", "保存できません。空き容量とファイルの使用状況を確認してください。"))
+            { Deployment = new(publication.Stage, publication.Compensation,
+                RecoveryDirectory: incomplete ? publication.RecoveryDirectory : null) };
+    }
+}

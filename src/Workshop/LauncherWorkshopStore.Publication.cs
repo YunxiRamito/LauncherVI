@@ -192,7 +192,7 @@ internal static partial class LauncherWorkshopStore
                     JsonSerializer.Deserialize<PublicationPlan>(stream) is not { Schema: 1 } plan ||
                     plan.Target != target || !LauncherWorkshopRegistry.SameNormalizedPath(plan.Root, root) ||
                     string.IsNullOrWhiteSpace(plan.Id) || plan.RecordAfter is not { Length: 64 } ||
-                    plan.Originals == null || plan.Writes is not { Length: > 0 } ||
+                    plan.Originals == null || plan.Writes == null || (plan.Writes.Length == 0 && plan.Originals.Length == 0) ||
                     !ReconcilePublication(root, folder, registry, plan))
                     return RecoveryBlocked(language, folder);
             }
@@ -347,7 +347,8 @@ internal static partial class LauncherWorkshopStore
                 Path.GetRelativePath(root, pair.Key).Replace('\\', '/'), pair.Value)).ToArray();
             var plan = new PublicationPlan(1, target, root, next.Id, stamp, RecordDigest(next), originals, writes);
             byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(plan);
-            if (bytes.Length > MaxJournalBytes || writes.Length == 0)
+            // Removing the final optional component can retire files without writing any.
+            if (bytes.Length > MaxJournalBytes || (writes.Length == 0 && (next.PackComponents == null || originals.Length == 0)))
                 throw new InvalidDataException("Invalid Mod publication plan.");
 
             Stage = ModDeploymentStage.Publishing;

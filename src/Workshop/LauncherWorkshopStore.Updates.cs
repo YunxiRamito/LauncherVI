@@ -133,8 +133,9 @@ internal static partial class LauncherWorkshopStore
         prior.Files.Contains("mods/plugins/phonemod.asi", StringComparer.OrdinalIgnoreCase);
 
     internal static bool CanUpdateMod(WorkshopInstalledRecord record, WorkshopItem item) =>
-        (record.InstallLayout == item.InstallLayout && HasModUpdate(record, item.Version)) ||
-        IsPandaMartLayoutFix(record, item);
+        record.PackComponents == null && item.Pack == null &&
+        ((record.InstallLayout == item.InstallLayout && HasModUpdate(record, item.Version)) ||
+         IsPandaMartLayoutFix(record, item));
 
     // Workshop versions include v6, dotted dates and prereleases. Opaque labels and
     // cosmetic changes are not evidence that a package is newer than the local copy.

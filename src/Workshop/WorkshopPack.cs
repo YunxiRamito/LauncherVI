@@ -1,0 +1,198 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace LauncherVI;
+
+internal sealed record WorkshopPack(string Layout, IReadOnlyList<PackComponent> Components, string ActivationProvider);
+
+internal sealed record PackComponent(string Id, string Version, IReadOnlyDictionary<string, string> Titles,
+    bool Required, string Group, string PackageUrl, long SizeBytes, string Sha256,
+    IReadOnlyList<string> Requires, string Replaces, string MinCoreVersion)
+{
+    internal string LocalizedTitle(string language) => WorkshopItem.PickLocalized(Titles, language, Id);
+}
+
+internal sealed record InstalledPackComponent(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("version")] string Version,
+    [property: JsonPropertyName("sha256")] string Sha256,
+    [property: JsonPropertyName("pinned")] bool Pinned,
+    [property: JsonPropertyName("files")] List<string> Files,
+    [property: JsonPropertyName("minCoreVersion")] string MinCoreVersion,
+    [property: JsonPropertyName("requires")] string[] Requires,
+    [property: JsonPropertyName("skippedSha256"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? SkippedSha256 = null);
+
+internal sealed record WorkshopPackPlan(IReadOnlyList<PackComponent> Downloads,
+    IReadOnlyList<InstalledPackComponent> Retained, IReadOnlySet<string> Pinned,
+    IReadOnlyList<InstalledPackComponent> Removed);
+
+internal static partial class LauncherWorkshopCatalogParser
+{
+    private static bool PackToken(string value, bool replacement = false) =>
+        value.Length > 0 && value.Length <= (replacement ? 100 : 80) && char.IsAsciiLetterOrDigit(value[0]) &&
+        value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.' || replacement && c == ':');
+
+    private static bool PackVersion(string value) =>
+        LauncherVersionRequirement.Parse(value) != null && value.Split('.').All(part =>
+            (part.Length == 1 || part[0] != '0') && ushort.TryParse(part, out _));
+
+    private static bool PackUrl(string value) =>
+        value.Length <= 512 && value.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+        (value.StartsWith(PublicAssetsBaseUrl, StringComparison.OrdinalIgnoreCase) ||
+         value.StartsWith("https://api.ramirinko.top/", StringComparison.OrdinalIgnoreCase)) &&
+        value.Split('/').Skip(3).All(s => s.Length > 0 && s is not ("." or "..") &&
+            s.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.'));
+
+    // A malformed pack must never fall through to the single-archive installer.
+    private static WorkshopPack? ReadPack(JsonElement item, string id, string minimum)
+    {
+        if (ReadString(item, "kind") != "mod" || ReadString(item, "packageMode") != "mod-pack" ||
+            ReadString(item, "installLayout", LayoutModsDir) != LayoutModsDir ||
+            !PackToken(id) || !PackVersion(ReadString(item, "version")) ||
+            LauncherVersionRequirement.Parse(minimum) is not { } required || required < new Version(1, 9, 0, 2) ||
+            item.TryGetProperty("package", out var single) && single.ValueKind != JsonValueKind.Null ||
+            item.TryGetProperty("visePackage", out var vise) && vise.ValueKind != JsonValueKind.Null ||
+            ReadStringArray(item, "dependencies").Count > 0 || ReadStringArray(item, "targetRepos").Count == 0 ||
+            !item.TryGetProperty("pack", out var pack) || pack.ValueKind != JsonValueKind.Object ||
+            !pack.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.Number ||
+            !schema.TryGetInt32(out int number) || number != 1 ||
+            !pack.TryGetProperty("components", out var list) || list.ValueKind != JsonValueKind.Array ||
+            list.GetArrayLength() is < 1 or > 128) return null;
+
+        string layout = ReadString(pack, "layout");
+        if (layout is not ("mods-dir" or "ursa-v1") || layout == "ursa-v1" &&
+            (id != "community.ursa" || ReadStringArray(item, "targetRepos").Any(repo =>
+                repo is not ("skuza-oss/vodka" or "recompdev/tequila")))) return null;
+        string provider = "";
+        if (pack.TryGetProperty("activation", out var activation))
+        {
+            if (activation.ValueKind != JsonValueKind.Object || layout != "ursa-v1" ||
+                ReadString(activation, "provider") != "ursa") return null;
+            provider = "ursa";
+        }
+
+        var components = new List<PackComponent>();
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in list.EnumerateArray())
+        {
+            if (part.ValueKind != JsonValueKind.Object) return null;
+            string key = ReadString(part, "id"), version = ReadString(part, "version");
+            string url = ReadString(part, "packageUrl"), hash = ReadString(part, "sha256");
+            string group = ReadString(part, "group"), replaces = ReadString(part, "replaces");
+            string min = ReadString(part, "minCoreVersion");
+            var titles = ReadLocalizedMap(part, "titles");
+            if (!PackToken(key) || !ids.Add(key) || !PackVersion(version) ||
+                !part.TryGetProperty("required", out var mandatory) ||
+                mandatory.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                !part.TryGetProperty("sizeBytes", out var bytes) || bytes.ValueKind != JsonValueKind.Number ||
+                !bytes.TryGetInt64(out long size) || !PackUrl(url) || !TryPackage(url, "", size, hash, out _) ||
+                new[] { "zh-CN", "zh-TW", "en", "ja" }.Any(lang => !titles.TryGetValue(lang, out var text) ||
+                    text.Length > 120 || text.Any(char.IsControl)) ||
+                group.Length > 80 || group.Any(char.IsControl) || replaces.Length > 0 && !PackToken(replaces, true) ||
+                min.Length > 0 && !PackVersion(min)) return null;
+            var deps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (part.TryGetProperty("requires", out var refs))
+            {
+                if (refs.ValueKind != JsonValueKind.Array || refs.GetArrayLength() > 127) return null;
+                foreach (var dep in refs.EnumerateArray())
+                    if (dep.ValueKind != JsonValueKind.String || !PackToken(dep.GetString()!) ||
+                        !deps.Add(dep.GetString()!)) return null;
+            }
+            components.Add(new(key, version, titles, mandatory.GetBoolean(), group, url, size,
+                hash.ToLowerInvariant(), deps.ToArray(), replaces, min));
+        }
+
+        var core = components[0];
+        if (!core.Required || components.Any(c => !LauncherVersionRequirement.Allows(c.MinCoreVersion,
+            LauncherVersionRequirement.Parse(core.Version)))) return null;
+        var byId = components.ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
+        var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool Valid(string key)
+        {
+            if (done.Contains(key)) return true;
+            if (!byId.TryGetValue(key, out var component) || !active.Add(key) ||
+                !component.Requires.All(Valid)) return false;
+            active.Remove(key);
+            return done.Add(key);
+        }
+        return components.All(c => Valid(c.Id)) ? new(layout, components, provider) : null;
+    }
+}
+
+internal static class WorkshopPackPlanner
+{
+    private static readonly StringComparer Ids = StringComparer.OrdinalIgnoreCase;
+
+    internal static bool HasUpdate(WorkshopPack pack, WorkshopInstalledRecord record) =>
+        record.PackComponents is { } installed && pack.Components.Any(c =>
+            installed.FirstOrDefault(p => Ids.Equals(p.Id, c.Id)) is { } old
+                ? !old.Pinned && !Ids.Equals(old.SkippedSha256, c.Sha256) &&
+                  !Ids.Equals(old.Sha256, c.Sha256) : c.Required);
+
+    internal static WorkshopPackPlan Plan(WorkshopPack pack, WorkshopInstalledRecord? previous,
+        IEnumerable<string> selected, IEnumerable<string> pinned, string language, IEnumerable<string>? skip = null,
+        IEnumerable<string>? repair = null)
+    {
+        InvalidOperationException Invalid() => new(LauncherWorkshopStore.Loc(language,
+            "组件记录已变更，请刷新后再试。", "元件記錄已變更，請重新整理後再試。",
+            "Component records changed. Refresh and try again.", "構成が変更されました。更新して再試行してください。"));
+        var available = pack.Components.ToDictionary(c => c.Id, Ids);
+        var old = new Dictionary<string, InstalledPackComponent>(Ids);
+        if (previous != null)
+        {
+            if (previous.PackComponents is not { Count: > 0 } entries) throw Invalid();
+            foreach (var entry in entries)
+                if (entry == null || string.IsNullOrEmpty(entry.Id) || !old.TryAdd(entry.Id, entry) ||
+                    entry.Requires == null || entry.Files == null || !HostedDownloads.Digest(entry.Sha256) ||
+                    LauncherVersionRequirement.Parse(entry.Version) == null) throw Invalid();
+        }
+
+        var locks = pinned.ToHashSet(Ids);
+        var repairs = (repair ?? []).ToHashSet(Ids);
+        if (repairs.Any(id => !old.TryGetValue(id, out var record) || !available.TryGetValue(id, out var source) ||
+            !Ids.Equals(record.Sha256, source.Sha256))) throw Invalid();
+        var skipped = skip?.ToHashSet(Ids) ?? old.Values.Where(c => available.TryGetValue(c.Id, out var part)
+            && Ids.Equals(c.SkippedSha256, part.Sha256) && !locks.Contains(c.Id)).Select(c => c.Id).ToHashSet(Ids);
+        if (!locks.IsSubsetOf(old.Keys) || !skipped.IsSubsetOf(old.Keys) || skipped.Overlaps(locks)) throw Invalid();
+        var chosen = selected.ToHashSet(Ids);
+        chosen.UnionWith(pack.Components.Where(c => c.Required).Select(c => c.Id));
+        // Never silently drop a retired component or replace its dependencies with newer metadata.
+        chosen.UnionWith(old.Keys.Where(id => !available.ContainsKey(id)));
+        var pending = new Queue<string>(chosen);
+        var retained = new List<InstalledPackComponent>();
+        var downloads = new List<PackComponent>();
+        var replaces = new HashSet<string>(Ids);
+        string coreVersion = locks.Contains(pack.Components[0].Id) || skipped.Contains(pack.Components[0].Id)
+            ? old[pack.Components[0].Id].Version : pack.Components[0].Version;
+        while (pending.TryDequeue(out var id))
+        {
+            available.TryGetValue(id, out var part);
+            old.TryGetValue(id, out var installed);
+            if (part == null && installed == null) throw Invalid();
+            bool keep = locks.Contains(id) || skipped.Contains(id) || part == null;
+            var dependencies = keep ? installed!.Requires : part!.Requires;
+            foreach (var dependency in dependencies)
+                if (chosen.Add(dependency)) pending.Enqueue(dependency);
+            string min = keep ? installed!.MinCoreVersion : part!.MinCoreVersion;
+            if (!LauncherVersionRequirement.Allows(min, LauncherVersionRequirement.Parse(coreVersion)))
+                throw new InvalidOperationException($"{part?.LocalizedTitle(language) ?? id} · " +
+                    LauncherWorkshopStore.Loc(language, $"需要核心版本 {min} 或更高，请检查版本锁定。",
+                        $"需要核心版本 {min} 或更新版本，請檢查版本鎖定。", $"Requires core {min} or later. Check version locks.",
+                        $"コア {min} 以降が必要です。バージョン固定を確認してください。"));
+            if (part is { Replaces.Length: > 0 } && !replaces.Add(part.Replaces))
+                throw new InvalidOperationException(LauncherWorkshopStore.Loc(language,
+                    "多个组件替换同一目标", "多個元件取代相同目標", "Conflicting replacements", "置換先が重複しています") + " · " + part.Replaces);
+            if (repairs.Contains(id)) downloads.Add(part!);
+            else if (keep) retained.Add(installed! with { Pinned = locks.Contains(id),
+                SkippedSha256 = skipped.Contains(id) ? part?.Sha256 : null });
+            else if (installed != null && Ids.Equals(installed.Sha256, part!.Sha256))
+                retained.Add(installed with { Pinned = false, SkippedSha256 = null, Version = part.Version,
+                    MinCoreVersion = part.MinCoreVersion, Requires = part.Requires.ToArray() });
+            else downloads.Add(part!);
+        }
+        locks.IntersectWith(chosen);
+        return new(downloads, retained, locks, old.Values.Where(c => !chosen.Contains(c.Id)).ToArray());
+    }
+}

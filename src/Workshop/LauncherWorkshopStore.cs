@@ -73,6 +73,14 @@ internal sealed class WorkshopInstalledRecord
     [JsonPropertyName("fileHashes")]
     public Dictionary<string, string> FileHashes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    [JsonPropertyName("packLayout")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PackLayout { get; set; }
+
+    [JsonPropertyName("packComponents")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<InstalledPackComponent>? PackComponents { get; set; }
+
     [JsonPropertyName("pluginRollbackHash")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PluginRollbackHash { get; set; }
@@ -589,7 +597,8 @@ internal static partial class LauncherWorkshopStore
             active.Add(r);
             if (r.Enabled)
                 enabled++;
-            if (CanUpdateMod(r, item) && LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
+            if ((item.Pack is { } pack ? WorkshopPackPlanner.HasUpdate(pack, r) : CanUpdateMod(r, item)) &&
+                LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
                 IsCompatibleWorkshopPackage(item))
                 outdated++;
         }
@@ -658,7 +667,7 @@ internal static partial class LauncherWorkshopStore
             var summary = inspectedMod ?? InspectModInstalls(item, records);
             if (summary.InstalledRepoCount > 0)
                 return summary.HasUpdate ? WorkshopInstallState.UpdateAvailable : WorkshopInstallState.Installed;
-            return string.IsNullOrWhiteSpace(item.PackageUrl)
+            return item.Pack == null && string.IsNullOrWhiteSpace(item.PackageUrl)
                 ? WorkshopInstallState.RepoExtraOnly
                 : WorkshopInstallState.NotInstalled;
         }
