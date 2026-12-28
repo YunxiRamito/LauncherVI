@@ -105,7 +105,7 @@ if (args.Contains("--quota-only") || args.Length == 0)
 
 if (args.Contains("--recovery-only"))
 {
-    foreach (uint code in new[] { 0x887A0005u, 0xC0000005u, 0x80000003u, 0xC0000409u, 0xC0000135u, 0xC000001Du })
+    foreach (uint code in new[] { 1u, 2u, 78u, 0x887A0004u, 0x887A0005u, 0xC0000005u, 0x80000003u, 0xC0000409u, 0xC0000135u, 0xC000001Du })
     {
         var report = new AiErrorContext("crash", "ignored", unchecked((int)code), "game_crash", LogExcerpt: "SECRET-LOG")
         {
@@ -133,6 +133,10 @@ if (args.Contains("--recovery-only"))
             evidence.Contains("同码日志条数=12") && evidence.Contains("8 MiB") &&
             (code != 0xC000001D || evidence.Contains("非法指令")) &&
             (code != 0xC0000135 || evidence.Contains("缺失模块")) &&
+            (code != 1 || evidence.Contains("首条明确错误")) &&
+            (code != 2 || evidence.Contains("可选预编译")) &&
+            (code != 78 || evidence.Contains("不能仅凭退出码判定显卡")) &&
+            (code != 0x887A0004 || evidence.Contains("Agility")) &&
             evidence.Contains(code == 0x887A0005 ? "runtime_exit" : "early_exit"),
             $"Compact evidence uses three authorized reads with safe arguments for 0x{code:X8}");
     }
@@ -155,7 +159,8 @@ if (args.Contains("--recovery-only"))
     }, default);
     Check(deniedCalls == 1 && restricted.Contains("denied") && restricted.Contains("disabled") &&
         restricted.Contains("before_launch"), "Disabled sources are skipped and a denied site query is not a successful result");
-    Check(!AiDiagnosticEvidence.Supports(deniedContext with { ExitCode = 78 }) &&
+    Check(!AiDiagnosticEvidence.Supports(deniedContext with { ExitCode = 0 }) &&
+        !AiDiagnosticEvidence.Supports(deniedContext with { ExitCode = 77 }) &&
         AiDiagnosticEvidence.Phase(deniedContext with { Stage = "game_crash" }) == "unknown",
         "Other errors and unknown elapsed times are not classified by guesswork");
     var tempRoot = Path.Combine(Path.GetTempPath(), "ai-turn-" + Guid.NewGuid().ToString("N"));

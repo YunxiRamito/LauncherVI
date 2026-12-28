@@ -907,6 +907,40 @@ var contractContext = new VersionContractContext
     RepoSlug = "TrustNo1-Darner",
 };
 
+// A cached catalog may still offer the removed standalone Darner preload command.
+foreach (string build in new[] { "20261224_4", "20261225_1", "20261226_1", "20261227_1" })
+{
+    string stale = ContractJson.Replace("20261203_1", build)
+        .Replace("""["preload", "{gameDir}"]""", """["preload", "{gameDir}", "--all"]""")
+        .Replace("""["play"]""", """["run", "{gameExe}", "--execute"]""");
+    var parsed = RepositoryCatalog.Parse(stale).Find("TrustNo1/Darner")!.Versions[0];
+    var warmup = LauncherVersionContract.BuildPrecompilePlan(parsed, contractContext, out _);
+    bool legacy = build == "20261224_4";
+    Check(parsed.ShaderCache.Supported == legacy && parsed.AllowsAdapterPrecompile == legacy && (warmup is not null) == legacy,
+        $"Darner {build} only offers standalone preload on a compatible build");
+    var run = LauncherVersionContract.BuildLaunchPlan(parsed, contractContext, out _);
+    Check(run?.Args is ["run", var darnerGame, "--execute"] && darnerGame == contractContext.GameExe &&
+        run.Env["DARNER_CACHE_DIR"] == contractContext.CacheDir, $"Darner {build} keeps game and cache paths");
+    var other = RepositoryCatalog.Parse(stale.Replace("TrustNo1/Darner", "Test/Fork")).Find("Test/Fork")!.Versions[0];
+    var revised = RepositoryCatalog.Parse(stale.Replace("\"preload\"", "\"prepare\"")).Find("TrustNo1/Darner")!.Versions[0];
+    Check(other.ShaderCache.Precompile is not null && revised.ShaderCache.Precompile is not null,
+        "Do not override a fork or a revised command");
+}
+
+foreach (string build in new[] { "3.2.0", "3.2.0-deluxe" })
+{
+    const string bogdyRepo = "ByBogdy/victory-bogdy";
+    string snapshot = ContractJson.Replace("TrustNo1/Darner", bogdyRepo).Replace("20261203_1", build)
+        .Replace("""["preload", "{gameDir}"]""", """["prepare"]""").Replace("DARNER_CACHE_DIR", "BOGDY_CACHE_DIR");
+    var parsed = RepositoryCatalog.Parse(snapshot).Find(bogdyRepo)!.Versions[0];
+    bool standard = build == "3.2.0";
+    Check(parsed.AllowsAdapterPrecompile == standard && (parsed.ShaderCache.Precompile != null) == standard &&
+        parsed.ShaderCache.EnvironmentVariable == "BOGDY_CACHE_DIR", $"ByBogdy {build} standalone prepare and cache");
+    var required = RepositoryCatalog.Parse(snapshot.Replace("\"precompile\": {", "\"precompile\": { \"requireBeforeLaunch\": true,"))
+        .Find(bogdyRepo)!.Versions[0];
+    Check(required.ShaderCache.Precompile is { RequireBeforeLaunch: true }, "Never drop a required preparation");
+}
+
 var contractLaunch = LauncherVersionContract.BuildLaunchPlan(contractVersion, contractContext, out string contractError);
 Check(contractLaunch is not null, "launch contract expands (" + contractError + ")");
 Check(contractLaunch!.Exe == @"C:\port\Darner\darner.exe", "launch.executable expands to install dir");

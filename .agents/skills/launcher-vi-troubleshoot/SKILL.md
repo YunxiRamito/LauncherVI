@@ -16,6 +16,8 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
 - 进程已创建时区分窗口出现前早退、运行中退出和主动停止。官网 `get_star_scout_stats` 的 `section=crashes` 是社区端口退出聚类，不可代替本机堆栈。没有 GPU 或显存信号不能解释成零负载。
 - 复测未解决时记录已试步骤和实际结果。只补查能区分下一个原因的证据，同一轮不重复调用无新增信息的工具。通用弹窗先核对触发动作和脱敏报错，不预设退出码。
 
+- Ober Driver 手机图标缺失时，先只读核对当前构建中该 Mod 和依赖的启用状态，查看本次 VISE 日志。区分未加载、手机应用注册冲突和注册成功后未显示。缺少日志或复测结果时不宣称已修复。
+
 ## V2 功能速查（真实工具与权限边界）
 
 **内置 AI vs 外部 MCP**：`get_playability_ranking`、`manage_old_shader_cache`、`scan_local_mods`、`import_local_mods` 等工具仅供启动器内置对话使用。读取榜单无需确认。扫描本地 Mod、导入和删除旧版缓存时会弹出原生确认窗。外部 stdio MCP（`LauncherVI.exe --mcp`）有文件和存档工具；存档导入用独立 Win32 确认窗，其它无法弹窗即拒绝。内置 AI 的 `site_*` 来自官网只读 MCP，需开启官网资料查询。直连官网 `/mcp` 时工具名不带 `site_`，无法读取本机。
@@ -293,7 +295,10 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
 | `0x887A0005` (`-2005270523`) | `DXGI_ERROR_DEVICE_REMOVED`（显卡设备丢失 / TDR） | NVIDIA 驱动着色器堆默认偏小、驱动超时、8 GB 显存溢出、AMD RDNA 4 跑 MiniXS 兼容问题 | ① N 卡使用启动器 NVIDIA Profile 调优（`nvprofile` / `nv-profile --mb N` 扩大着色器堆）；② 清理旧着色器后重译；③ 降分辨率/关光追/切 Series S 档；④ 更新显卡驱动 |
 | `0x887A0006` (`-2005270522`) | `DXGI_ERROR_DEVICE_HUNG`（GPU 挂起） | 同上，着色器/管线卡死或超频不稳 | 关闭显卡超频/降压，扩大 NVIDIA 着色器堆，清缓存重试 |
 | `0x887A0007` (`-2005270521`) | `DXGI_ERROR_DEVICE_RESET`（显卡设备重置） | 驱动崩溃重置或显存耗尽 | 更新显卡驱动，排查后台录屏/叠加层冲突，检查 `peakVramGb` |
-| `0x0000004E` (`78`) | 端口拒绝启动：显卡不支持 Mesh Shaders | GTX 10 系（Pascal）及更早不支持 DirectX 12 Ultimate Mesh Shaders 的显卡 | 改用社区无 Mesh 补丁仓库（如 `cgz12345/larp-nomesh-patch`），勿强跑要求 Mesh 的原版端口 |
+| `0x00000001` (`1`) | 通用失败码 | 无法单凭此码判断缺少依赖 | 确认实际构建、退出进程和画面是否出现，查本次退出前首条明确错误 |
+| `0x00000002` (`2`) | 进程返回 2 | 可能来自预编译或游戏本体 | 对照本次首条错误和后续启动记录，区分必需步骤阻断和可选预编译失败后继续启动 |
+| `0x0000004E` (`78`) | 含义取决于端口 | 不能单凭此码判定显卡不支持 Mesh Shader | 对照本次特性检测日志、实际构建要求和所用显卡 |
+| `0x887A0004` (`-2005270524`) | `DXGI_ERROR_UNSUPPORTED` | 请求的图形功能不受支持 | 查初始化日志，核对实际构建要求、加载的 Agility SDK 组件和所用显卡支持的功能，不推断硬件损坏或缺 DLL |
 | `0x887A0020` (`-2005270496`) | `DXGI_ERROR_DRIVER_INTERNAL_ERROR` | 显卡驱动内部异常（AMD RDNA 4 / MiniXS 高发） | 更新至最新稳定显卡驱动，清空当前端口着色器缓存，或切换 VODKA / LARP 端口 |
 | `0x80000003` (`-2147483645`) | `STATUS_BREAKPOINT`（调试断点 / 主动断言中止） | ① **AMD RDNA 4（RX 9070 等）跑 VODKA/LARP 1.4.0+ 超分初始化崩溃**；② 端口断言触发或缺失必需 DLL | ① RDNA 4 立即设置环境变量 `LARP_UPSCALER=off`（或在启动器开启禁用超分选项）；② 检查 `crashes.log` 与 `temp/game_*.crash.log` 确认缺失文件或断言内容 |
 | `0xC0000005` (`-1073741819`) | `STATUS_ACCESS_VIOLATION`（内存访问冲突） | 端口自身 Bug、第三方 Mod 冲突、损坏的游戏资源或损坏缓存 | 先禁用所有 Mod 与插件复现；核对是否安装了与当前端口版本不匹配的 Mod；检查游戏本体文件完整性 |

@@ -9,6 +9,7 @@ namespace LauncherVI.Ai;
 internal static class AiDiagnosticEvidence
 {
     internal static bool Supports(AiErrorContext? context) => context?.ExitCode is
+        1 or 2 or 78 or unchecked((int)0x887A0004) or
         unchecked((int)0x887A0005) or unchecked((int)0xC0000005) or unchecked((int)0x80000003) or
         unchecked((int)0xC0000409) or unchecked((int)0xC0000135) or unchecked((int)0xC000001D);
 
@@ -81,6 +82,10 @@ internal static class AiDiagnosticEvidence
 
         string guidance = code switch
         {
+            "0x00000001" => "这是通用退出码。先核对实际构建、退出阶段和本次退出前的首条明确错误。不要猜测初始化失败或缺少依赖。",
+            "0x00000002" => "先确认退出的是游戏还是预编译进程，核对本次构建和参数错误。可选预编译失败后游戏仍可能启动，不能直接按游戏崩溃处理。",
+            "0x0000004E" => "先核对端口构建、实际使用的显卡及本次日志中的图形特性检查。不能仅凭退出码判定显卡不支持 Mesh Shaders 或建议换硬件。",
+            "0x887A0004" => "DXGI_ERROR_UNSUPPORTED。核对实际构建、D3D12 Agility SDK 配套文件、显卡和驱动支持。不能仅凭退出码断定硬件不兼容或缺 DLL。",
             "0x887A0005" => "先区分画面出现前后，核对驱动版本、显卡、画质和最近改动。设备移除不等于硬件损坏。",
             "0xC0000005" => "核对故障模块、是否进入画面、切换构建前后的差异。访问冲突不能单独证明原因。",
             "0xC0000135" => "先核对当前构建的依赖完整性和缺失模块名称，检查隔离记录。不能仅凭退出码断定缺少某个运行库，不要推荐下载散装 DLL。",

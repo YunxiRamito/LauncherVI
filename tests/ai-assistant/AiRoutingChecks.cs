@@ -429,6 +429,24 @@ internal static class AiRoutingChecks
         const string guide = "# Intro\r\n## 报错\r\n修复步骤 0xC001\r\n### Examples\r\n```\n## code\n```\n## Next\r\nUnrelated";
         var snapshot = new AiLocalCapabilitiesSnapshot("test", new(), new Dictionary<string, AiLocalCapabilitiesSnapshot.Skill>
             { ["guide"] = new(guide, DateTime.UtcNow, 256) }, 0, false, []);
+        var reader = snapshot.BuildToolsArray().OfType<JsonObject>().Single(t => t["name"]?.ToString() == "read_local_skill");
+        var fields = reader["inputSchema"]!["properties"]!;
+        check(reader["description"]!.ToString().Contains("at most one of query, section, offset") &&
+            fields["query"]!["description"]!.ToString().Contains("Omit section and offset") &&
+            fields["section"]!["description"]!.ToString().Contains("Omit query and offset") &&
+            fields["offset"]!["description"]!.ToString().Contains("Omit query and section"),
+            "Skill tool advertises mutually exclusive search, heading and pagination parameters");
+        foreach (var pair in new[] { """{"query":"0xc001","offset":0}""", """{"section":"报错","offset":0}""",
+            """{"query":"0xc001","section":"报错"}""" })
+        {
+            var mixed = JsonNode.Parse(pair)!.AsObject();
+            mixed["id"] = "guide";
+            check(snapshot.ExecuteSkillTool("read_local_skill", mixed).ResultJson.Contains("invalid_skill_search"),
+                $"Skill reader rejects mixed lookup modes {pair}");
+        }
+        check(snapshot.ExecuteSkillTool("read_local_skill", new() { ["id"] = "guide" }).Ok &&
+            snapshot.ExecuteSkillTool("read_local_skill", new() { ["id"] = "guide", ["offset"] = 1 }).Ok,
+            "Skill reader still allows id-only first page and offset-only continuation");
         string Search(string key, string value) => snapshot.ExecuteSkillTool("read_local_skill",
             new() { ["id"] = "guide", [key] = value }).ResultJson;
         string hit = Search("query", "0xc001");

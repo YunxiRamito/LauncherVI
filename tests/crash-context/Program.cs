@@ -116,10 +116,10 @@ try
         @"D:\personal\repo", "Custom", 0.5, "personal-version")!;
     Check(custom.Source == "launch-failure" && custom.Message.Contains("dependency-missing") &&
         custom.Repo == "custom" && !custom.Message.Contains("personal"), "early exit and custom repo");
-    foreach (string tag in new[] { "20261214_3", "amd-4.7.3", "v1213-r135", "2.2.0-rc.8", "0.7.3.1" })
+    foreach (string tag in new[] { "20261214_3", "amd-4.7.3", "v1213-r135", "2.2.0-rc.8", "0.7.3.1", "3.2.0-deluxe" })
         Check(LauncherFailureReport.Create("launch-early-exit", "", null, 78, "owner/port",
             "BeforeWindow", 9, tag)!.Message.Contains($"installed={tag} "), "catalog tag " + tag);
-    foreach (string tag in new[] { "20261214_3\n", "amd-personal", "v1213-r135/private", "20261214_3 extra" })
+    foreach (string tag in new[] { "20261214_3\n", "amd-personal", "v1213-r135/private", "20261214_3 extra", "3.2.0-deluxe-personal" })
         Check(LauncherFailureReport.Create("launch-early-exit", "", null, 78, "owner/port",
             "BeforeWindow", 9, tag)!.Message.Contains("installed=unknown "), "private tag excluded");
     Check(LauncherFailureReport.Create("launch-early-exit", "", null, 78, null,
