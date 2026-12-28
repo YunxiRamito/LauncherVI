@@ -457,6 +457,9 @@ internal sealed class SaveSettings
     public bool AutoBackup { get; set; } = true;
     public int KeepBackups { get; set; } = 10;
     public string ActiveSlot { get; set; } = string.Empty;
+    // Local UI preferences only. They never become activation or migration requests.
+    public Dictionary<string, int> ReservedManualSlots { get; set; } = new();
+    public Dictionary<string, string> LocalSlotNotes { get; set; } = new();
     public Dictionary<string, string> ActiveSlots { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> PendingSlotSources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> PendingSlotActivations { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -1344,6 +1347,8 @@ internal sealed class LauncherSettings
         Saves.BackupDir = Clean(Saves.BackupDir);
         Saves.KeepBackups = Math.Clamp(Saves.KeepBackups, 0, 200);
         Saves.ActiveSlot = Clean(Saves.ActiveSlot);
+        Saves.ReservedManualSlots ??= new();
+        Saves.LocalSlotNotes ??= new();
         var activeSlots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in Saves.ActiveSlots ?? [])
             activeSlots[pair.Key] = pair.Value ?? string.Empty;

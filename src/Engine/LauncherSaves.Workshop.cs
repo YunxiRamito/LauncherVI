@@ -8,12 +8,71 @@ using LauncherVI.Mcp;
 namespace LauncherVI.Engine;
 
 internal sealed class WorkshopSaveProfileException() : InvalidOperationException("Create a local save first.");
+internal sealed class WorkshopSaveChangedException() : InvalidOperationException("The selected save changed.");
+
+// Two ports can share a directory. Consent belongs to the selected port and profile as well.
+internal sealed record WorkshopSaveScope(string Repo, int Profile, string Root)
+{
+    internal static WorkshopSaveScope Capture(LauncherSettings settings)
+    {
+        string repo = settings.Ui.SelectedRepo;
+        return new(repo, settings.Saves.Profile, LauncherSaves.ResolveSavesDirFor(settings, repo));
+    }
+
+    internal bool Matches(LauncherSettings settings) => Repo == settings.Ui.SelectedRepo &&
+        Profile == settings.Saves.Profile && StringComparer.OrdinalIgnoreCase.Equals(Root,
+            LauncherSaves.ResolveSavesDirFor(settings, Repo));
+
+    internal List<SaveSlot> ShareableSlots() => LauncherSaves.ListSlotsReadOnly(Root)
+        .Where(slot => slot.SlotNumber is >= 0 and <= LauncherSaves.ManualSlotCount)
+        .GroupBy(slot => slot.SlotNumber)
+        .Where(group => group.Count() == 1)
+        .Select(group => group.Single())
+        .Where(slot => slot.Id == LauncherSaves.SaveFolderSlotId(slot.SlotNumber!.Value) &&
+            slot.Manifest is [var name, _, "Save Game Data", "Save Game Header"] && name == slot.Id[..8])
+        .OrderBy(slot => slot.SlotNumber).ToList();
+}
+
+// Only the chosen slot is read. Bind the form to its exact public bytes, even if
+// a restored save has the same title, timestamp and size as the original one.
+internal sealed class WorkshopSaveShare
+{
+    private readonly WorkshopSaveScope _scope;
+    private readonly SaveSlot _slot;
+    private readonly byte[] _digest;
+
+    internal WorkshopSaveShare(WorkshopSaveScope scope, SaveSlot slot, LauncherSettings settings, CancellationToken ct)
+    {
+        _scope = scope;
+        _slot = slot;
+        _digest = SHA256.HashData(ReadPackage(settings, ct));
+    }
+
+    private byte[] ReadPackage(LauncherSettings settings, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!_scope.Matches(settings) || !_scope.ShareableSlots().Any(s =>
+            StringComparer.OrdinalIgnoreCase.Equals(s.Dir, _slot.Dir)))
+            throw new WorkshopSaveChangedException();
+        byte[] bytes = LauncherSaves.PackWorkshopSave(_slot, ct);
+        if (!_scope.Matches(settings)) throw new WorkshopSaveChangedException();
+        return bytes;
+    }
+
+    internal byte[] Confirm(LauncherSettings settings, CancellationToken ct)
+    {
+        byte[] bytes = ReadPackage(settings, ct);
+        if (!SHA256.HashData(bytes).AsSpan().SequenceEqual(_digest))
+            throw new WorkshopSaveChangedException();
+        return bytes;
+    }
+}
 
 /// <summary>Keeps a verified download alive only while the player chooses a manual slot.</summary>
 internal sealed class WorkshopSaveImport : IDisposable
 {
     private readonly LauncherSettings _settings;
-    private readonly string _target;
+    private readonly WorkshopSaveScope _scope;
     private readonly string _root;
     private readonly SaveSlot _source;
     private readonly string _sourceHash;
@@ -21,12 +80,26 @@ internal sealed class WorkshopSaveImport : IDisposable
     private bool _disposed;
 
     internal IReadOnlyList<SaveFolderMapping> Choices { get; }
+    internal bool IsPrologue => _source.SlotNumber == LauncherSaves.ManualSlotCount &&
+        (_source.CleanTitle is "序幕" or "プロローグ" ||
+         _source.CleanTitle.Equals("Prologue", StringComparison.OrdinalIgnoreCase));
+    internal string ReservationKey => LauncherSaves.ReservationScope(_scope.Repo, _scope.Profile, _scope.Root);
 
-    internal WorkshopSaveImport(LauncherSettings settings, string target, string root, SaveSlot source,
+    internal static bool IsReserved(SaveFolderMapping option, int mask) =>
+        option is { Blocked: false, Existing: null, SlotNumber: int index } &&
+        index is >= 0 and < LauncherSaves.ManualSlotCount && (mask & (1 << index)) != 0;
+
+    internal List<SaveFolderMapping> Targets(int reservedMask) => Choices
+        .Where(c => !c.Blocked && c.SlotNumber is >= 0 and < LauncherSaves.ManualSlotCount)
+        .OrderBy(c => c.Existing is not null)
+        .ThenByDescending(c => IsReserved(c, reservedMask))
+        .ThenBy(c => c.SlotNumber).ToList();
+
+    internal WorkshopSaveImport(LauncherSettings settings, WorkshopSaveScope scope, string root, SaveSlot source,
         IReadOnlyList<SaveFolderMapping> choices, CancellationToken ct)
     {
         _settings = settings;
-        _target = target;
+        _scope = scope;
         _root = root;
         _source = source;
         _sourceHash = LauncherSaves.SaveFolderSlotFingerprint(source, ct);
@@ -37,13 +110,16 @@ internal sealed class WorkshopSaveImport : IDisposable
             _destinationHashes.Add(choice.SlotNumber!.Value, choice.DestinationHash);
     }
 
-    internal Task<SaveOperationResult> ImportAsync(int slotNumber, CancellationToken ct = default)
+    internal Task<SaveOperationResult> ImportAsync(int slotNumber, CancellationToken ct = default,
+        bool confirmedReplace = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_destinationHashes.TryGetValue(slotNumber, out string? hash) ||
-            !StringComparer.OrdinalIgnoreCase.Equals(_target, LauncherSaves.ResolveSavesDirFor(_settings, _settings.Ui.SelectedRepo)))
+            !_scope.Matches(_settings))
             return Task.FromResult(SaveOperationResult.Fail("Save destination changed.", "SaveChanged"));
         var choice = Choices[slotNumber];
+        if (choice.Existing is not null && !confirmedReplace)
+            return Task.FromResult(SaveOperationResult.Fail("Confirm replacement first.", "SaveConflict"));
         var selection = new SaveFolderSelection(_root, _source, choice.Existing is not null)
         {
             TargetSlot = slotNumber,
@@ -51,7 +127,7 @@ internal sealed class WorkshopSaveImport : IDisposable
             ConfirmedSourceHash = _sourceHash,
             ConfirmedDestinationHash = hash,
         };
-        return LauncherSaves.ImportSaveFoldersAsync(_settings, _target, [selection], ct);
+        return LauncherSaves.ImportSaveFoldersAsync(_settings, _scope.Root, [selection], ct);
     }
 
     public void Dispose()
@@ -65,6 +141,22 @@ internal sealed class WorkshopSaveImport : IDisposable
 internal static partial class LauncherSaves
 {
     internal const int WorkshopPackageLimit = 16 * 1024 * 1024;
+
+    // Only the four save payload entries are embedded. Resolve the destination
+    // from the local player profile using the same checks as a single-slot import.
+    internal static async Task<WorkshopSaveImport> StagePrologueAsync(LauncherSettings settings, CancellationToken ct)
+    {
+        const string digest = "621EF4181C9694A99C5ACEF40241285FF77C07CF8B2975777E88A45D0C5572C7";
+        using var stream = typeof(LauncherSaves).Assembly.GetManifestResourceStream("LauncherVI.Prologue");
+        if (stream is null || stream.Length is <= 0 or > WorkshopPackageLimit)
+            throw new InvalidDataException("Missing or invalid embedded prologue.");
+        byte[] bytes = new byte[(int)stream.Length];
+        await stream.ReadExactlyAsync(bytes, ct).ConfigureAwait(false);
+        var preview = await StageWorkshopSaveAsync(bytes, digest, settings, ct).ConfigureAwait(false);
+        if (preview.IsPrologue) return preview;
+        preview.Dispose();
+        throw new InvalidDataException("Expected a prologue autosave.");
+    }
 
     private static bool WorkshopEntry(string name, long size) => name switch
     {
@@ -150,14 +242,16 @@ internal static partial class LauncherSaves
     }
 
     internal static async Task<WorkshopSaveImport> StageWorkshopSaveAsync(byte[] bytes, string sha256,
-        LauncherSettings settings, CancellationToken ct)
+        LauncherSettings settings, CancellationToken ct, WorkshopSaveScope? scope = null)
     {
         ct.ThrowIfCancellationRequested();
         if (bytes.Length is 0 or > WorkshopPackageLimit ||
             !string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), sha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Save download failed integrity check.");
 
-        string target = ResolveSavesDirFor(settings, settings.Ui.SelectedRepo);
+        scope ??= WorkshopSaveScope.Capture(settings);
+        if (!scope.Matches(settings)) throw new WorkshopSaveChangedException();
+        string target = scope.Root;
         if (!TrySaveTarget(target, settings, out var full, out var existing) || existing.Count == 0 ||
             !UniqueFolderProfile(full, existing[0].Provider, existing[0].User, ct))
             throw new WorkshopSaveProfileException();
@@ -195,7 +289,8 @@ internal static partial class LauncherSaves
             CheckWorkshopVersion(path, slotId[..8], version, ct);
             var source = ListSlotsReadOnly(stage).Single();
             var choices = MapSaveFolderSlots(target, source, existing, ct);
-            return new WorkshopSaveImport(settings, target, stage, source, choices, ct);
+            if (!scope.Matches(settings)) throw new WorkshopSaveChangedException();
+            return new WorkshopSaveImport(settings, scope, stage, source, choices, ct);
         }
         catch
         {

@@ -238,7 +238,8 @@
             </Grid>
 
         <!-- The reading surface stays still while the navigation and detail content zoom together. -->
-        <Grid x:Name="SettingsPages">
+        <Grid x:Name="SettingsPages" RenderTransformOrigin="0.5,0.5">
+            <Grid.RenderTransform><ScaleTransform x:Name="SettingsPageScale" /></Grid.RenderTransform>
         <Grid x:Name="DetailHost" Canvas.ZIndex="1" Margin="264,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Stretch"
               Visibility="Collapsed" SizeChanged="DetailHost_SizeChanged">
             <Grid.Clip><RectangleGeometry x:Name="DetailPaneClip" /></Grid.Clip>
@@ -1710,7 +1711,9 @@
         </Border>
         </Grid>
         <Grid x:Name="PreviousSettingsPage" IsHitTestVisible="False" Visibility="Collapsed"
-              AutomationProperties.AccessibilityView="Raw" />
+              RenderTransformOrigin="0.5,0.5" AutomationProperties.AccessibilityView="Raw">
+            <Grid.RenderTransform><ScaleTransform x:Name="PreviousPageScale" /></Grid.RenderTransform>
+        </Grid>
         </Grid>
     </Grid>
 </UserControl>
