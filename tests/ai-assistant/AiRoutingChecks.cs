@@ -594,7 +594,7 @@ internal static class AiRoutingChecks
         direct.ObserveResult("site_diagnose_error", args, true, """{"qaState":"empty_catalog"}""");
         check(direct.Blocked("site_search_qa_issues", new()) is not null, "Diagnostics also stop a second QA search when the catalog is empty");
         var tools = new JsonArray();
-        foreach (string name in new[] { "file_list", "file_read", "scan_saves_directory", "scan_local_mods",
+        foreach (string name in new[] { "file_list", "file_read", "scan_saves_directory", "scan_local_mods", "inspect_workshop_installation",
             "site_search_qa_issues", "site_diagnose_error", "get_storage_summary", "get_key_bindings",
             "preview_data_migration", "undo_ai_settings" })
             tools.Add(new JsonObject { ["name"] = name });
@@ -615,6 +615,9 @@ internal static class AiRoutingChecks
         check(saveMigration.TryExpand(new() { ["name"] = "scan_local_mods" }) &&
             saveMigration.Definitions()!.Any(t => t?["name"]?.ToString() == "scan_local_mods"),
             "A focused migration can request another permitted migration tool");
+        var workshop = new AiToolRouting(tools, 40, "这个 VISE 插件已安装但游戏里没有效果", []);
+        check(workshop.Definitions()!.Any(t => t?["name"]?.ToString() == "inspect_workshop_installation"),
+            "Mod troubleshooting exposes read-only Workshop installation diagnostics");
         HashSet<string> RouteNames(string prompt) => new AiToolRouting(tools, 40, prompt, []).Definitions()!
             .Select(t => t?["name"]?.ToString() ?? "").ToHashSet();
         foreach (var (prompts, expected) in new (string[], string[])[] {
