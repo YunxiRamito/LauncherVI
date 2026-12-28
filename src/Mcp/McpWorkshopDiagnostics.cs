@@ -89,7 +89,7 @@ internal static class McpWorkshopDiagnostics
         }
 
         ModHealth health = string.Equals(record.Kind, "mod", StringComparison.OrdinalIgnoreCase)
-            ? LauncherWorkshopStore.GetModHealth(record)
+            ? SafeHealth(record)
             : directoryPresent && present == expected ? ModHealth.Ready : ModHealth.Missing;
         var target = builds.FirstOrDefault(b =>
             string.Equals(b.Repo, record.TargetRepo, StringComparison.OrdinalIgnoreCase) &&
@@ -106,7 +106,7 @@ internal static class McpWorkshopDiagnostics
                 ["id"] = dependency,
                 ["registered"] = dep is not null,
                 ["enabled"] = dep?.Enabled ?? false,
-                ["state"] = dep is null ? "missing" : dep.Enabled ? HealthName(LauncherWorkshopStore.GetModHealth(dep)) : "disabled"
+                ["state"] = dep is null ? "missing" : dep.Enabled ? HealthName(SafeHealth(dep)) : "disabled"
             });
         }
 
@@ -180,4 +180,11 @@ internal static class McpWorkshopDiagnostics
         ModHealth.Conflict => "conflict",
         _ => "unknown"
     };
+
+    private static ModHealth SafeHealth(WorkshopInstalledRecord record)
+    {
+        try { return LauncherWorkshopStore.GetModHealth(record); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
+        { return ModHealth.Conflict; }
+    }
 }
