@@ -154,7 +154,8 @@ internal static class LauncherRepositoryInstall
         string? accessToken,
         IProgress<(long Received, long Total)>? progress,
         CancellationToken cancellation, RepositoryDownloadTrace? trace = null, bool deferMods = false,
-        Func<Task<IDisposable>>? acquireWriteLock = null)
+        Func<Task<IDisposable>>? acquireWriteLock = null,
+        Func<LauncherSettings>? currentSettings = null, Func<InstalledBuild, bool>? commitSettings = null)
     {
         if (repo.Length == 0 || catalog.Repositories.Count == 0)
             return new RepositoryInstallResult(RepositoryInstallFailure.NoRepository,
@@ -186,8 +187,11 @@ internal static class LauncherRepositoryInstall
         string directory = settings.RepoDirFor(repository.Repo, version.Name, build.Id);
         try
         {
-            var outcome = await downloader.DownloadAsync(build.Asset, directory, accessToken, progress, cancellation,
-                    deployRoot: settings.EffectivePortsDir, trace: trace, reusePackage: true)
+            using var publication = new RepositoryPublication(acquireWriteLock,
+                () => (currentSettings?.Invoke() ?? settings).RepoDirFor(repository.Repo, version.Name, build.Id),
+                directory, cancellation);
+            await downloader.DownloadAsync(build.Asset, directory, accessToken, progress, cancellation,
+                deployRoot: settings.EffectivePortsDir, trace: trace, reusePackage: true, beforePublish: publication.EnterAsync)
                 .ConfigureAwait(false);
             var entry = new InstalledBuild
             {
@@ -202,33 +206,36 @@ internal static class LauncherRepositoryInstall
             };
             InstalledBuild record;
             ModMigrationSummary? migration = null;
-            using (var writeLease = acquireWriteLock is null ? null : await acquireWriteLock().ConfigureAwait(false))
+            // The file is now published. Finish its registration even if cancellation
+            // arrives at this boundary. A verified local build can retry registration.
+            try
+            {
+                record = LauncherRepositoryContractCache.RecordInstalled(version, entry);
+                if (commitSettings is not null && !commitSettings(record))
+                    return new RepositoryInstallResult(RepositoryInstallFailure.Registration,
+                        "文件已安装，启动器设置未保存。请检查数据目录写入权限后重试登记。");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                return new RepositoryInstallResult(RepositoryInstallFailure.Registration,
+                    $"无法保存启动契约或安装登记：{error.Message}") { Cause = error };
+            }
+            settings = currentSettings?.Invoke() ?? settings;
+            if (!deferMods)
             {
                 try
                 {
-                    record = LauncherRepositoryContractCache.RecordInstalled(version, entry);
+                    var profile = settings.LaunchProfileFor(repository.Repo);
+                    var excluded = RepositoryExtras.MigrationExclusions(profile);
+                    var chosen = excluded == null ? null : RepositoryExtras.ParseIdList(profile.GetValueOrDefault(RepositoryExtras.ChosenKey));
+                    migration = LauncherWorkshopStore.MigrateDefaultMods(record,
+                        settings.Stats.LastLaunchedDirectory(repository.Repo), excluded, chosen);
+                    foreach (var warning in migration.Warnings) LauncherLog.Write("repository", warning);
                 }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                catch (Exception migrateError)
                 {
-                    return new RepositoryInstallResult(RepositoryInstallFailure.Registration,
-                        $"无法保存启动契约或安装登记：{error.Message}") { Cause = error };
-                }
-                if (!deferMods)
-                {
-                    try
-                    {
-                        var profile = settings.LaunchProfileFor(repository.Repo);
-                        var excluded = RepositoryExtras.MigrationExclusions(profile);
-                        var chosen = excluded == null ? null : RepositoryExtras.ParseIdList(profile.GetValueOrDefault(RepositoryExtras.ChosenKey));
-                        migration = LauncherWorkshopStore.MigrateDefaultMods(record,
-                            settings.Stats.LastLaunchedDirectory(repository.Repo), excluded, chosen);
-                        foreach (var warning in migration.Warnings) LauncherLog.Write("repository", warning);
-                    }
-                    catch (Exception migrateError)
-                    {
-                        LauncherLog.Write("repository", $"自动迁移 Mod 时发生异常（不影响仓库部署）：{migrateError.Message}");
-                        migration = new ModMigrationSummary(0, 0, [], [migrateError.Message]);
-                    }
+                    LauncherLog.Write("repository", $"自动迁移 Mod 时发生异常（不影响仓库部署）：{migrateError.Message}");
+                    migration = new ModMigrationSummary(0, 0, [], [migrateError.Message]);
                 }
             }
             _ = LauncherTelemetryClient.ReportRepoDeployAsync(repository.Repo, CancellationToken.None);

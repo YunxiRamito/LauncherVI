@@ -5,6 +5,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -70,6 +71,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     private EventHandler<LauncherAiSettings>? _settingsChangedHandler;
     private AiServiceMode _conversationMode = LauncherAiSettings.Defaults.Mode;
     private TaskCompletionSource? _activeTurnCompletion;
+    private AiRecoveryStore? _activeTurnRecovery;
 
 
     internal event EventHandler? Opened;
@@ -1272,6 +1274,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         long revision = ++_turnRevision;
         SetStreamingState(true);
         _activeTurnCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _activeTurnRecovery = store;
         _turnCts = new CancellationTokenSource();
         _turnDrawerGeneration = submission.Drawer;
         var ct = _turnCts.Token;
@@ -1602,6 +1605,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                 _isStreaming = false;
                 _turnCts?.Dispose();
                 _turnCts = null;
+                _activeTurnRecovery = null;
                 _activeTurnCompletion?.TrySetResult();
                 _activeTurnCompletion = null;
             }
@@ -2005,14 +2009,14 @@ public sealed partial class AiChatDrawerPane : UserControl
     }
 
     // Timeline, code copy and action buttons follow their message in tab order.
-    private IEnumerable<Button> ActivityButtons => TranscriptButtons(MessagesPanel).Concat(TranscriptButtons(TurnActions));
+    private IEnumerable<ButtonBase> ActivityButtons => TranscriptButtons(MessagesPanel).Concat(TranscriptButtons(TurnActions));
 
-    private static IEnumerable<Button> TranscriptButtons(Panel panel)
+    private static IEnumerable<ButtonBase> TranscriptButtons(Panel panel)
     {
         foreach (var child in panel.Children)
         {
             if (child.Visibility != Visibility.Visible) continue;
-            if (child is Button button) yield return button;
+            if (child is ButtonBase button) yield return button;
             if (child is Panel nested)
                 foreach (var item in TranscriptButtons(nested)) yield return item;
         }

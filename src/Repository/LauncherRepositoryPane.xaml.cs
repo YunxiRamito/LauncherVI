@@ -798,14 +798,13 @@ public sealed partial class LauncherRepositoryPane : UserControl
         {
             string directory = LauncherRuntime.Settings.RepoDirFor(repository.Repo, version.Name, build.Id);
             stage = "deploy-download";
+            using var publication = new RepositoryPublication(
+                () => LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(repository.Repo, coordCts.Token),
+                () => LauncherRuntime.Settings.RepoDirFor(repository.Repo, version.Name, build.Id), directory, coordCts.Token);
             var outcome = await _downloader.DownloadAsync(build.Asset, directory, AccessToken(), coordProgress,
-                coordCts.Token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir, trace: download, reusePackage: true).ConfigureAwait(true);
-            if (!ReferenceEquals(_job, job))
-            {
-                coordTask.Complete(false, Get("consoleStateCancelled"));
-                return;
-            }
-            coordCts.Token.ThrowIfCancellationRequested();
+                coordCts.Token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir, trace: download, reusePackage: true,
+                beforePublish: publication.EnterAsync).ConfigureAwait(true);
+            // The verified file has been published. Finish registration even on a late cancellation.
             coordTask.ReportStatus(Get("updatesInstalling"));
             stage = "deploy-install";
             var installedRecord = LauncherRepositoryContractCache.RecordInstalled(version, new InstalledBuild
@@ -819,14 +818,18 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 Sha256 = build.Asset.Sha256,
                 InstalledAt = DateTime.UtcNow.ToString("o"),
             });
-            var settings = LauncherRuntime.Settings;
-            var port = LauncherRuntime.RegisterInstalledPort(settings, repository.Repo, installedRecord,
-                LauncherRuntime.AdapterFor(repository.Repo));
-            settings.Ui.SelectedRepo = port.Repo;
-            settings.Ui.SelectedVersion = port.Version;
-            settings.ForgetShaderCompiled(port.Repo);
-            if (!LauncherSettingsStore.Save(settings))
+            var port = LauncherRuntime.CommitInstalledPort(installedRecord,
+                LauncherRuntime.AdapterFor(repository.Repo), select: ReferenceEquals(_job, job) && !coordCts.IsCancellationRequested);
+            if (port is null)
                 throw new IOException(Get("dashboardSettingsSaveUnavailable"));
+            var settings = LauncherRuntime.Settings;
+            if (!ReferenceEquals(_job, job) || coordCts.IsCancellationRequested)
+            {
+                installed = true;
+                coordTask.Complete(true, Get("updatesDone"));
+                job.Finish(LauncherJobState.Done);
+                return;
+            }
             try
             {
                 var profile = settings.LaunchProfileFor(repository.Repo);
@@ -919,60 +922,94 @@ public sealed partial class LauncherRepositoryPane : UserControl
         DemoProgressStep.Text = Get("repositoryDemoStepStopped");
     }
 
-    private void SavesBackup_Click(object sender, RoutedEventArgs args)
-    {
-        var settings = LauncherRuntime.Settings;
-        try
-        {
-            var result = LauncherSaves.Backup(settings, SavesDirNow());
-            if (result.Ok)
-            {
-                RefreshSaves();
-                ShowSavesNotice("savesBackupDone");
-            }
-            else
-            {
-                ShowSavesNoticeText(result.Error ?? string.Empty);
-            }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            ShowSavesNoticeText(error.Message);
-        }
-    }
+    private async void SavesBackup_Click(object sender, RoutedEventArgs args) =>
+        await WriteSaveArchiveAsync(backup: true);
 
     private void SavesRefresh_Click(object sender, RoutedEventArgs args) => RefreshSaves(recover: true);
 
-    /// <summary>Rebuild the saves section from the real save roots and slots.</summary>
+    // Only one scan runs at a time. A queued read cannot turn an automatic refresh
+    // into a repair, and a stale result cannot replace the new repository's list.
     internal void RefreshSaves(bool recover = false)
     {
-        string previousRoot = _selectedSaveRoot;
-        string previousId = _selectedSaveId;
+        if (!SavePageVisible) return;
+        if (_readingSlots || _savesBusy)
+        {
+            _refreshSlotsAgain = true;
+            return;
+        }
+        _ = RefreshSavesAsync(recover);
+    }
 
-        SavesSlotsPanel.Children.Clear();
-        _saveRowStops.Clear();
-        _saveCards.Clear();
-        var settings = LauncherRuntime.Settings;
+    private async Task RefreshSavesAsync(bool recover)
+    {
+        _readingSlots = true;
+        _displayedSaveContext = null;
+        _saveFolderHint?.Cancel();
+        int generation = _saveViewGeneration;
+        UpdateSaveWorkButtons();
+        try
+        {
+            var live = LauncherRuntime.Settings;
+            var snapshot = SaveSnapshot(live);
+            string repo = snapshot.Ui.SelectedRepo;
+            string active = LauncherSaves.ActiveSlotFor(live, repo);
+            string pending = LauncherSaves.PendingSlotSourceFor(live, repo);
+            RefreshProfiles(snapshot.Saves.Profile);
+            string profileLabel = ProfileLabel(snapshot.Saves.Profile);
+            var rows = await Task.Run(() => ReadSaveRows(snapshot, profileLabel, active, pending, recover));
+            if (!SavePageVisible) return;
+            if (generation != _saveViewGeneration) _refreshSlotsAgain = true;
+            if (!SameSaveContext(snapshot) || active != ActiveSlotForCurrentRepo()
+                || pending != LauncherSaves.PendingSlotSourceFor(LauncherRuntime.Settings, repo))
+                _refreshSlotsAgain = true;
+            if (_refreshSlotsAgain) return;
+            ApplySaveRows(snapshot, rows, active);
+            _displayedSaveContext = snapshot;
+        }
+        catch (Exception error) when (IsFolderError(error))
+        {
+            if (SavePageVisible) ShowSavesNoticeText(error.Message);
+        }
+        finally
+        {
+            _readingSlots = false;
+            FinishSaveRefresh();
+        }
+    }
+
+    private void FinishSaveRefresh()
+    {
+        bool repeat = _refreshSlotsAgain;
+        _refreshSlotsAgain = false;
+        if (repeat && SavePageVisible)
+            RefreshSaves();
+        else if (IsLoaded)
+            UpdateSaveWorkButtons();
+    }
+
+    private sealed record SaveRows(bool HasRoots, bool CanBackup, string Current, bool Exists, string ActiveRoot,
+        string PendingSource, bool ContainsActive, List<(SaveRoot Root, SaveSlot Slot)> Slots,
+        Dictionary<SaveRoot, string> RootPaths);
+
+    private static SaveRows ReadSaveRows(LauncherSettings settings, string profileLabel, string activeSlotId, string pendingSource, bool recover)
+    {
         // Navigation (including AI page requests) and automatic refreshes must stay read-only.
         // Only an explicit local refresh may recover a displaced slot before discovery.
-        bool customRoot = settings.Saves.Profile == 0 && settings.Saves.Dir.Length > 0;
-        if (recover && customRoot)
-            LauncherSaves.EnsureReplacementsRecovered(settings.Saves.Dir);
-        RefreshProfiles(settings.Saves.Profile);
-        var roots = new List<SaveRoot> { new() { SavesDir = SavesDirNow(), Label = ProfileLabel(settings.Saves.Profile) } };
-        if (settings.Saves.Profile == 0 && settings.Saves.Dir.Length == 0)
+        string currentSavesDir = LauncherSaves.ResolveSavesDirFor(settings, settings.Ui.SelectedRepo);
+        bool discover = settings.Saves.Profile == 0 && settings.Saves.Dir.Length == 0;
+        if (recover && !discover)
+            LauncherSaves.EnsureReplacementsRecovered(currentSavesDir);
+        var roots = new List<SaveRoot> { new() { SavesDir = currentSavesDir, Label = profileLabel } };
+        if (discover)
             roots.AddRange(LauncherSaves.DiscoverRoots(settings));
         var slots = new List<(SaveRoot Root, SaveSlot Slot)>();
-        string currentSavesDir = SavesDirNow();
-        _currentSavesDir = currentSavesDir;
-        _currentSavesDirExists = currentSavesDir.Length > 0 && Directory.Exists(currentSavesDir);
         string activeSavesDir = LauncherSaves.CanonicalPath(currentSavesDir);
         var activeRoot = roots.FirstOrDefault(r =>
             string.Equals(LauncherSaves.CanonicalPath(r.SavesDir), activeSavesDir, StringComparison.OrdinalIgnoreCase));
 
         // 优先展示当前仓库实际生效的 saves 目录；未手动锁定存档目录时，再补充其它根中不同槽位或不同进度的存档
         // （按 SlotId + Title + Size 去重，既避免导入/同步后出现两份完全相同的副本，也能及时看到游戏内新建或跨仓库的存档）。
-        var activeSlots = activeRoot is not null ? LauncherSaves.ListSlots(activeRoot.SavesDir, recover: recover && !customRoot) : [];
+        var activeSlots = activeRoot is not null ? LauncherSaves.ListSlots(activeRoot.SavesDir, recover: recover && discover) : [];
         var seenSignatures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (activeRoot is not null)
         {
@@ -982,7 +1019,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 slots.Add((activeRoot, slot));
             }
         }
-        if (settings.Saves.Dir.Length == 0)
+        if (discover)
         {
             foreach (var root in roots)
             {
@@ -1004,22 +1041,39 @@ public sealed partial class LauncherRepositoryPane : UserControl
             }
         }
 
-        string selectedRepo = settings.Ui.SelectedRepo;
-        string pendingSourceDir = LauncherSaves.CanonicalPath(LauncherSaves.PendingSlotSourceFor(settings, selectedRepo));
-        string activeSlotId = ActiveSlotForCurrentRepo();
+        string pendingSourceDir = LauncherSaves.CanonicalPath(pendingSource);
         bool activeRootHasActiveSlot = activeSlotId.Length > 0 && activeSlots.Any(s =>
             string.Equals(s.Id, activeSlotId, StringComparison.OrdinalIgnoreCase));
 
-        bool hasRoots = roots.Count > 0;
+        return new SaveRows(roots.Count > 0, activeSlots.Count > 0, currentSavesDir, Directory.Exists(currentSavesDir),
+            activeSavesDir, pendingSourceDir, activeRootHasActiveSlot, slots,
+            roots.ToDictionary(root => root, root => LauncherSaves.CanonicalPath(root.SavesDir)));
+    }
+
+    private void ApplySaveRows(LauncherSettings settings, SaveRows rows, string activeSlotId)
+    {
+        string previousRoot = LauncherSaves.CanonicalPath(_selectedSaveRoot);
+        string previousId = _selectedSaveId;
+        SavesSlotsPanel.Children.Clear();
+        _saveRowStops.Clear();
+        _saveCards.Clear();
+
+        var slots = rows.Slots;
+        string currentSavesDir = _currentSavesDir = rows.Current;
+        _currentSavesDirExists = rows.Exists;
+        string activeSavesDir = rows.ActiveRoot;
+        string pendingSourceDir = rows.PendingSource;
+        bool activeRootHasActiveSlot = rows.ContainsActive;
+        bool hasRoots = rows.HasRoots;
         _hasSaveRoots = hasRoots;
-        _hasAnySaveSlots = slots.Count > 0;
+        _canBackup = rows.CanBackup;
         SavesStatusCard.Visibility = hasRoots ? Visibility.Collapsed : Visibility.Visible;
         SavesEmptyCard.Visibility = hasRoots && slots.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SavesEmptyTitle.Text = Get("savesEmptyTitle");
         SavesEmptyBody.Text = Get("savesEmptyBody");
         _saveFolderHint?.Cancel();
         SavesRepairButton.Visibility = Visibility.Collapsed;
-        if (slots.Count == 0 && customRoot)
+        if (slots.Count == 0 && settings.Saves.Profile == 0 && settings.Saves.Dir.Length > 0)
             _ = CheckConfiguredFolderAsync(currentSavesDir);
 
         SaveSlotCardView? matchPrevious = null;
@@ -1032,7 +1086,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             string metaText = slot.IsAutosave
                 ? $"{root.Label} · {Get("savesSlotAutosaveHint")} · {slot.ModifiedLabel} · {slot.SizeLabel}"
                 : $"{root.Label} · {slot.ModifiedLabel} · {slot.SizeLabel}";
-            string rootCanonical = LauncherSaves.CanonicalPath(root.SavesDir);
+            string rootCanonical = rows.RootPaths[root];
             bool idMatches = activeSlotId.Length > 0 && string.Equals(activeSlotId, slot.Id, StringComparison.OrdinalIgnoreCase);
             bool isActive = idMatches && (pendingSourceDir.Length > 0
                 ? string.Equals(rootCanonical, pendingSourceDir, StringComparison.OrdinalIgnoreCase)
@@ -1219,7 +1273,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 matchActive = view;
             if (previousId.Length > 0
                 && string.Equals(previousId, slot.Id, StringComparison.OrdinalIgnoreCase)
-                && (previousRoot.Length == 0 || string.Equals(LauncherSaves.CanonicalPath(previousRoot), rootCanonical, StringComparison.OrdinalIgnoreCase)))
+                && (previousRoot.Length == 0 || string.Equals(previousRoot, rootCanonical, StringComparison.OrdinalIgnoreCase)))
             {
                 matchPrevious = view;
             }

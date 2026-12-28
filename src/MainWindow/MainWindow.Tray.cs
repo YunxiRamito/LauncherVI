@@ -18,6 +18,7 @@ public sealed partial class MainWindow
 
     private LauncherTrayIcon? _tray;
     private LauncherTrayMenu? _trayMenu;
+    private string? _trayMenuLanguage;
     private DispatcherQueueTimer? _trayMemoryTimer;
     private bool _exitRequested;
     private bool _waitingForGameExit;
@@ -197,7 +198,9 @@ public sealed partial class MainWindow
             return;
 
         _trayMenu?.Hide();
+        _hiddenInTray = true;
         AppWindow.Hide();
+        ApplyThemeSurfaceState("收进托盘");
 
         if (!_trayHintShown)
         {
@@ -215,6 +218,7 @@ public sealed partial class MainWindow
 
         StopTrayMemoryTimer();
 
+        _hiddenInTray = false;
         AppWindow.Show(activateWindow: true);
         if (!AppWindow.IsVisible)
             AppWindow.Show();
@@ -230,6 +234,7 @@ public sealed partial class MainWindow
         BringWindowToForeground();
 
         RestoreUiMemory();
+        ApplyThemeSurfaceState("显示主窗口");
     }
 
     private void BringWindowToForeground()
@@ -340,7 +345,7 @@ public sealed partial class MainWindow
 
         try
         {
-            if (_trayMenu is not null && _trayMenu.IsDark != _palette.IsDark)
+            if (_trayMenu is not null && (_trayMenu.IsDark != _palette.IsDark || _trayMenuLanguage != _text.Language))
             {
                 _trayMenu.Dispose();
                 _trayMenu = null;
@@ -356,6 +361,7 @@ public sealed partial class MainWindow
                 ShowFromTray,
                 OpenSettingsFromTray,
                 ExitFromTray);
+            _trayMenuLanguage = _text.Language;
 
             // 主项跟着启动状态变：运行中（含正在部署/等待游戏进程）显示「停止」。
             bool running = _launchInFlight || _inlineLaunchLoading || Engine.LauncherProcess.IsRunningNoPump(_gameProcess);
@@ -371,6 +377,9 @@ public sealed partial class MainWindow
         }
     }
 
+    // 欢迎页和开场会暂时接管首页输入，但不改变按钮自身的 IsEnabled。
+    private bool TrayHomeReady => !_closed && Root.IsLoaded && !_startupHomePending && !_themePlaybackHidesCaption;
+
     /// <summary>托盘菜单「启动 / 停止」：按当前状态二选一，和主按钮走同一套流程。</summary>
     private void ToggleLaunchFromTray()
     {
@@ -385,11 +394,8 @@ public sealed partial class MainWindow
             return;
         }
 
-        if (!LaunchButton.IsEnabled)
-        {
-            // 没选目录 / 正在更新等情况下主按钮本来就不可用，直接把窗口亮出来让用户看到原因。
+        if (!TrayHomeReady || !LaunchButton.IsEnabled)
             return;
-        }
 
         _ = RunLaunchFlowAsync();
     }
@@ -401,6 +407,8 @@ public sealed partial class MainWindow
             return;
 
         ShowFromTray();
+        if (!TrayHomeReady)
+            return;
         SettingsButton_Click(SettingsButton, new RoutedEventArgs());
     }
     /// <summary>自更新流程用：先卸托盘再关窗，免得窗口被收进托盘而文件仍被占用。</summary>

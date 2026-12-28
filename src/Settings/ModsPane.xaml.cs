@@ -1420,10 +1420,29 @@ public sealed partial class ModsPane : UserControl
         {
             var targets = picker.InstallTargets;
             string language = _language;
-            var result = await Task.Run(() => LauncherWorkshopStore.ImportLocalModToRepos(
-                filePath,
-                targets,
-                language: language)).ConfigureAwait(true);
+            ModBatchOperationResult result;
+            using (var operation = LauncherRuntime.PortOperation.TryEnterUpdate())
+            {
+                if (operation is null)
+                {
+                    StatusText.Text = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
+                    return;
+                }
+                using (var repoWriteScope = await LauncherWorkshopStore.AcquireOrderedRepoWriteLocksAsync(
+                           targets.Select(t => t.Repo)).ConfigureAwait(true))
+                {
+                    var currentBuilds = LauncherWorkshopStore.LoadDeployedBuilds();
+                    if (targets.Any(t => !currentBuilds.Contains(t)))
+                    {
+                        StatusText.Text = T("modsActionFailed", "无法完成操作，请检查模组文件后重试。");
+                        return;
+                    }
+                    result = await Task.Run(() => LauncherWorkshopStore.ImportLocalModToRepos(
+                        filePath,
+                        targets,
+                        language: language)).ConfigureAwait(true);
+                }
+            }
             StatusText.Text = result.Summary;
             if (result.InstalledCount > 0)
             {

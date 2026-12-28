@@ -4,6 +4,7 @@ using System.IO;
 using System.Collections.Generic;
 using System.Linq;
 using LauncherVI.Engine;
+using LauncherVI.Plugins;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -372,6 +373,7 @@ public sealed partial class MainWindow
         bool reported = false;
         string failureStage = "launch-plan";
         Process? process = null;
+        LaunchSessionInfo? pluginSession = null;
         void ReportCustomFailure(string stage, string? detail = null, Exception? error = null, int? code = null)
         {
             if (reported || _closed || _forceStoppedByUser || _lifetime.IsCancellationRequested)
@@ -427,8 +429,9 @@ public sealed partial class MainWindow
                 // 把子进程的 stdout/stderr 收下来，两秒内退出就把它当成原因直接念出来。
                 EnsureScriptPackageGameDir(localPlan);
                 await CleanMemoryBeforeGameAsync(token);
-                await BeginPluginLaunchAsync(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
+                pluginSession = await BeginPluginLaunchAsync(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
                 token.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(pluginSession, _pluginSession)) return;
                 var tail = new Queue<string>();
                 process = LauncherExe.StartTracked(localPlan.Exe, localPlan.Args, localPlan.Workdir, localPlan.Env,
                     line =>
@@ -439,6 +442,7 @@ public sealed partial class MainWindow
                         tail.Enqueue(line);
                     }, settings.Ui.LogMode, IsConsoleHost(localPlan.Exe) ? ConsoleOutputEncoding() : null);
                 _gameProcess = process;
+                MarkPluginSessionStarted(pluginSession, process);
                 settingsRun.Started(process);
                 UpdateForceStopButton();
                 var exit = await ExitCodeSoonAsync(process, TimeSpan.FromSeconds(2));
@@ -451,7 +455,8 @@ public sealed partial class MainWindow
                     if (early != unchecked((int)0xC000013A))
                         ReportCustomFailure("launch-early-exit", detail, code: early);
                     ReleaseGameProcess(process);
-                    EndPluginSession(early, 0);
+                    EndPluginSession(pluginSession, early);
+                    ScheduleGameExitMaintenance();
                     await ShowErrorDialogAsync(_text.Get("launchExitTitle"), detail);
                     return;
                 }
@@ -460,8 +465,9 @@ public sealed partial class MainWindow
             {
                 await PrepareLarpShaderHeapAsync(localPlan, gpu, token);
                 await CleanMemoryBeforeGameAsync(token);
-                await BeginPluginLaunchAsync(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
+                pluginSession = await BeginPluginLaunchAsync(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
                 token.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(pluginSession, _pluginSession)) return;
                 var dispatcher = DispatcherQueue;
                 process = LauncherExe.StartTracked(localPlan.Exe, localPlan.Args, localPlan.Workdir,
                     LarpSafeMode.EnvironmentFor(localPlan, mode),
@@ -473,17 +479,17 @@ public sealed partial class MainWindow
                         LauncherLog.Write("larp", line);
                     }, settings.Ui.LogMode);
                 _gameProcess = process;
+                MarkPluginSessionStarted(pluginSession, process);
                 settingsRun.Started(process);
             }
             if (process is null)
                 throw new InvalidOperationException(_text.Get("launchFailedTitle"));
-            _gameProcess = _watchedGameProcess = process;
-            MarkPluginSessionStarted(process);
             _forceStoppedByUser = false;
             UpdateForceStopButton();
             if (!_closeRequests.Requested(process))
                 SetLaunchHint(_text.Get("customRepositoryRunning"));
-            _ = WatchGameExitAsync(process, localPlan, CustomRepositoryId, output, gpu);
+            _watchedGameProcess = process;
+            _ = WatchGameExitAsync(process, pluginSession, localPlan, CustomRepositoryId, output, gpu);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -491,14 +497,13 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException
                                            or InvalidOperationException or ArgumentException or InvalidDataException)
         {
+            if (process is null) EndPluginSession(pluginSession);
             ReportCustomFailure(failureStage, error: error);
             await ShowErrorDialogAsync(_text.Get("launchFailedTitle"), error.Message);
         }
         finally
         {
-            EnsureStartupWatcher(process, CustomRepositoryId);
-            if (_gameProcess is null)
-                EndPluginSessionIfOpen();
+            EnsureStartupWatcher(process, CustomRepositoryId, pluginSession);
             _launchInFlight = false;
             _launchFlowStartedAt = null;
             _launchCancellation?.Dispose();

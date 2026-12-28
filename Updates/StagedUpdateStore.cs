@@ -3,6 +3,31 @@ using System.Text.Json;
 
 namespace LauncherVI.Updates;
 
+/// <summary>The path and signed identity travel together, independently of any later feed check.</summary>
+public sealed record VerifiedUpdatePackage(UpdateRelease Release, string FilePath)
+{
+    public bool Matches(UpdateRelease candidate)
+    {
+        if (!StringComparer.Ordinal.Equals(candidate.Channel, Release.Channel)
+            || !StringComparer.Ordinal.Equals(candidate.Version, Release.Version)
+            || !StringComparer.Ordinal.Equals(candidate.PackageFile, Release.PackageFile)
+            || !StringComparer.Ordinal.Equals(candidate.Runtime, Release.Runtime)
+            || !StringComparer.OrdinalIgnoreCase.Equals(candidate.Sha256, Release.Sha256)
+            || candidate.SizeBytes != Release.SizeBytes)
+            return false;
+
+        try
+        {
+            var file = new FileInfo(FilePath);
+            return file.Exists && file.Length == Release.SizeBytes && !file.Attributes.HasFlag(FileAttributes.ReparsePoint);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+}
+
 public sealed record StagedUpdateRecord(
     int Schema,
     string TargetVersion,

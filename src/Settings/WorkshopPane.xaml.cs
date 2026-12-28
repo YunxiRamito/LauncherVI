@@ -74,6 +74,7 @@ public sealed partial class WorkshopPane : UserControl
         _accentBrush = (Brush)Resources["WorkshopAccentBrush"];
         _accentSoftBrush = (Brush)Resources["WorkshopAccentSoftBrush"];
         _onAccentSoftBrush = (Brush)Resources["WorkshopOnAccentSoftBrush"];
+        LauncherSearchTheme.Apply(SearchBox, _accentBrush, _lineBrush, highContrast: false);
         if (_animateDetails)
         {
             LauncherButtonMotion.AttachFade(SaveActions);
@@ -312,6 +313,7 @@ public sealed partial class WorkshopPane : UserControl
     internal void ApplyExtendedPalette(Brush surface, Brush onAccentSoft, bool highContrast = false)
     {
         PaneAdaptivePalette.ApplyExtended(Resources, "Workshop", surface, onAccentSoft, highContrast);
+        LauncherSearchTheme.Apply(SearchBox, highContrast ? _accentSoftBrush : _accentBrush, _lineBrush, highContrast);
         UpdateKindFilterVisuals();
         RenderList();
     }
@@ -1568,7 +1570,7 @@ public sealed partial class WorkshopPane : UserControl
         if (manageOnly is null) SoundRequested?.Invoke(this, "selected");
         string key = ItemKey(item.Kind, item.Id);
         var state = _states.TryGetValue(key, out var existing) ? existing : new RowState();
-        if (state.Busy)
+        if (state.Busy || state.CheckingConflicts)
             return;
 
         if (XamlRoot is null)
@@ -1612,11 +1614,20 @@ public sealed partial class WorkshopPane : UserControl
         var conflicts = new Dictionary<ModTargetBuild, WorkshopModConflict>();
         var records = _installedRecords;
         var catalog = _items;
+        int generation = _cardGeneration;
+        string category = _kindFilter;
+        string query = _searchQuery;
+        bool CanShowPicker() => XamlRoot is not null && !_lifetime.IsCancellationRequested &&
+            (stillCurrent?.Invoke() ?? (generation == _cardGeneration && category == _kindFilter &&
+                query == _searchQuery && Visibility == Visibility.Visible && CanShowSummary?.Invoke() != false));
+
         if (compatible)
         {
             var runtime = item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins
                 ? catalog.FirstOrDefault(LauncherWorkshopStore.IsViseRuntimePackage) : null;
-            state.Busy = true;
+            // A catalog refresh can rebuild the card during this scan. Only an
+            // actual transfer should render progress or disable the rebuilt card.
+            state.CheckingConflicts = true;
             _states[key] = state;
             try
             {
@@ -1631,8 +1642,8 @@ public sealed partial class WorkshopPane : UserControl
                     }
                 }).ConfigureAwait(true);
             }
-            finally { state.Busy = false; }
-            if (XamlRoot is null || _lifetime.IsCancellationRequested || stillCurrent?.Invoke() == false) return;
+            finally { state.CheckingConflicts = false; }
+            if (!CanShowPicker()) return;
         }
 
         var companions = compatible && manageOnly is null
@@ -1662,7 +1673,7 @@ public sealed partial class WorkshopPane : UserControl
                     ? _items.FirstOrDefault(LauncherWorkshopStore.IsViseRuntimePackage) : null,
             conflicts: conflicts,
             catalog: catalog, targetItem: compatible ? item : null, installed: records,
-            companions: companions).ConfigureAwait(true);
+            companions: companions, canShow: CanShowPicker).ConfigureAwait(true);
 
         if (stillCurrent?.Invoke() == false) return;
         if (picker.ManageConflict is { CanManage: true } selected)
@@ -1986,6 +1997,7 @@ public sealed partial class WorkshopPane : UserControl
                 dependencyCatalog: catalog).ConfigureAwait(true);
 
             state.IsError = !batchResult.Ok;
+            state.RollbackUnavailable = batchResult.RollbackUnavailable;
             ownCoordTask?.Complete(batchResult.Ok,
                 batchResult.Ok ? T("updatesDone", "已完成") : batchResult.Summary);
             string message = batchResult.Summary;
@@ -2453,6 +2465,7 @@ public sealed partial class WorkshopPane : UserControl
         private double _progress;
 
         public bool Busy { get; set; }
+        public bool CheckingConflicts { get; set; }
         public double Progress
         {
             get => Volatile.Read(ref _progress);
@@ -2460,6 +2473,7 @@ public sealed partial class WorkshopPane : UserControl
         }
         public string Message { get; set; } = string.Empty;
         public bool IsError { get; set; }
+        public bool RollbackUnavailable { get; set; }
         public ProgressBar? ProgressBar { get; set; }
         public Transfer? Activity { get; set; }
         public long LastProgressUiTick;

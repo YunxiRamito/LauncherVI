@@ -81,10 +81,10 @@ public sealed partial class LauncherRepositoryPane
 
     private async Task RunSaveFolderAsync(bool import, string? path = null, bool fromArchive = false)
     {
-        if (_savesBusy || XamlRoot is null || (!import && LauncherRuntime.Settings.Saves.Profile != 0))
+        if (XamlRoot is null || (!import && LauncherRuntime.Settings.Saves.Profile != 0) ||
+            !BeginSaveWork(requireRows: import || path is not null))
             return;
         string? work = null;
-        _savesBusy = true;
         try
         {
             var settings = LauncherRuntime.Settings;
@@ -206,7 +206,7 @@ public sealed partial class LauncherRepositoryPane
         }
         finally
         {
-            _savesBusy = false;
+            EndSaveWork();
             if (work is not null)
                 await Task.Run(() => LauncherPaths.DeleteTree(work));
         }

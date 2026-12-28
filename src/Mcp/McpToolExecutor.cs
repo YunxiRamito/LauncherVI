@@ -59,7 +59,7 @@ internal static partial class McpToolExecutor
             "update_settings" => UpdateSettings(args),
             "update_repo_config" => UpdateRepoConfig(args),
             "manage_shader_cache" => ManageShaderCache(args),
-            "backup_saves" => BackupSaves(args),
+            "backup_saves" => await BackupSavesAsync(args, cancellation).ConfigureAwait(false),
             "download_repository" => DownloadRepository(args),
             "delete_repository" => DeleteRepository(args),
             "open_launcher_page" => OpenLauncherPage(args),
@@ -80,7 +80,7 @@ internal static partial class McpToolExecutor
     private static async Task<McpToolResult> GetLauncherStatusAsync(CancellationToken cancellation)
     {
         var hardware = await GetLocalHardwareAsync(cancellation).ConfigureAwait(false);
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         string activeSavesDir = McpSaveTools.ActiveRoot(settings);
         var (gameRunning, gameProcs) = McpToolHelpers.DetectRunningGameProcesses(settings);
         var activeInstalled = settings.FindInstalled(settings.Ui.SelectedRepo);
@@ -157,7 +157,7 @@ internal static partial class McpToolExecutor
 
     private static McpToolResult GetAllSettings()
     {
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         var appearance = LauncherAppearanceFile.Load();
         var connection = LauncherConnectionFile.Load();
         var activeParams = settings.EffectiveParamsFor(settings.Ui.SelectedRepo);
@@ -195,6 +195,7 @@ internal static partial class McpToolExecutor
                 ["enableSettingsRail"] = appearance.EnableSettingsRail,
                 ["pinnedSettingsPages"] = pinnedPages,
                 ["canCustomizeBackgroundAccent"] = appearance.CanCustomizeBackgroundAccent,
+                ["accentMode"] = appearance.EffectiveLauncherAccentId is null ? "wallpaper" : "custom",
                 ["launcherAccentId"] = appearance.EffectiveLauncherAccentId,
                 ["rememberWindowBounds"] = appearance.RememberWindowBounds
             },
@@ -312,7 +313,8 @@ internal static partial class McpToolExecutor
         {
             ["language"] = text.Language,
             ["theme"] = Label("appearance" + appearance.Theme),
-            ["launcherAccentId"] = accent is null ? Label("themeColorFollowWallpaper") : Label(LauncherPreferenceLabels.Color(accent)),
+            ["launcherAccentId"] = accent is null ? Label("themeColorFollowWallpaper") :
+                accent.StartsWith('#') ? accent : Label(LauncherPreferenceLabels.Color(accent)),
             ["material"] = Label("appearance" + appearance.Material),
             ["effectiveMaterial"] = Label("appearance" + appearance.EffectiveMaterial),
             ["motionEffects"] = Label("appearanceMotion" + appearance.MotionEffects),
@@ -348,7 +350,7 @@ internal static partial class McpToolExecutor
             : null;
         cancellation.ThrowIfCancellationRequested();
 
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         var builds = LauncherInstalledBuilds.Load();
 
         var buildsByRepo = builds
@@ -412,7 +414,7 @@ internal static partial class McpToolExecutor
     {
         if (!McpDiagnosticLog.TryParse(args, out var query) || query.Keyword.Length == 0)
             throw new ArgumentException("Expected a crash log filter.", nameof(args));
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         query.Read(LauncherPaths.LogFile, 0, line => LauncherDiagnostics.SanitizeText(line, settings.GameDir),
             out var page, cancellation);
         return new JsonObject { ["launcherPage"] = page, ["runtimeHealth"] = McpToolHelpers.CheckRuntimeHealth() };
@@ -427,7 +429,7 @@ internal static partial class McpToolExecutor
             if (only)
             {
                 cancellation.ThrowIfCancellationRequested();
-                var current = LauncherSettingsStore.Reload();
+                var current = LauncherSettingsStore.ReadSnapshot();
                 string repo = current.Ui.SelectedRepo;
                 string selected = string.IsNullOrWhiteSpace(current.Ui.SelectedVersion)
                     ? current.FindInstalled(repo)?.Version ?? "" : current.Ui.SelectedVersion;
@@ -448,7 +450,7 @@ internal static partial class McpToolExecutor
         if (TryGetInt(args, "logLines", out int requestedLines))
             logLines = Math.Clamp(requestedLines, 1, 500);
 
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         string Sanitize(string line) => LauncherDiagnostics.SanitizeText(line, settings.GameDir);
 
         if (!McpDiagnosticLog.TryParse(args, out var query))
@@ -608,7 +610,7 @@ internal static partial class McpToolExecutor
         if (TryGetInt(args, "timeoutSeconds", out int reqTimeout))
             timeoutSeconds = Math.Clamp(reqTimeout, 3, 30);
 
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
@@ -856,20 +858,39 @@ internal static partial class McpToolExecutor
                 appearanceChanged = true;
                 updatedFields.Add("appearance.rememberWindowBounds");
             }
-            if (appObj.TryGetPropertyValue("launcherAccentId", out JsonNode? accentNode))
+            bool hasAccentId = appObj.TryGetPropertyValue("launcherAccentId", out JsonNode? accentNode);
+            if (hasAccentId || appObj.ContainsKey("accentMode"))
             {
-                if (!appearance.CanCustomizeBackgroundAccent)
-                    return McpToolResult.Fail("custom_background_required", "launcherAccentId can only be changed for a custom background.");
-                if (accentNode is not null && accentNode.GetValueKind() != JsonValueKind.String)
-                    return McpToolResult.Fail("invalid_accent", "launcherAccentId must be a preset ID or null.");
-                string? accentId = accentNode?.GetValue<string>().Trim();
-                if (string.IsNullOrEmpty(accentId))
-                    accentId = null;
-                else if (!LauncherPalette.IsValidAccentPreset(accentId))
-                    return McpToolResult.Fail("invalid_accent", $"Invalid launcherAccentId '{accentId}'. Allowed: {string.Join(", ", LauncherPalette.AccentPresetIds)}.");
-                appearance = appearance with { AccentMode = accentId is null ? "wallpaper" : "custom", LauncherAccentId = accentId };
+                string? accentId = appearance.EffectiveLauncherAccentId;
+                if (hasAccentId)
+                {
+                    if (accentNode is not null && accentNode.GetValueKind() != JsonValueKind.String)
+                        return McpToolResult.Fail("invalid_accent", "launcherAccentId must be a preset ID, an empty string or null.");
+                    accentId = accentNode?.GetValue<string>().Trim();
+                    if (string.IsNullOrEmpty(accentId))
+                        accentId = null;
+                    else if (!LauncherPalette.IsValidAccentPreset(accentId))
+                    {
+                        var presets = LauncherPalette.AccentPresetIds;
+                        return McpToolResult.Fail("invalid_accent", $"Invalid launcherAccentId. Allowed: {string.Join(", ", presets)}.");
+                    }
+                }
+                string mode = accentId is null ? "wallpaper" : "custom";
+                if (appObj.ContainsKey("accentMode"))
+                {
+                    if (!TryGetString(appObj, "accentMode", out var requestedMode) ||
+                        requestedMode is not ("wallpaper" or "custom") || (hasAccentId && requestedMode != mode))
+                        return McpToolResult.Fail("invalid_accent", "Use wallpaper or custom with a matching launcherAccentId.");
+                    mode = requestedMode;
+                }
+                if (mode == "custom" && !appearance.CanCustomizeBackgroundAccent)
+                    return McpToolResult.Fail("custom_background_required", "A custom accent requires a custom background.");
+                if (mode == "custom" && accentId is null)
+                    return McpToolResult.Fail("invalid_accent", "Custom mode requires a launcherAccentId preset.");
+                appearance = appearance with { AccentMode = mode, LauncherAccentId = mode == "custom" ? accentId : null };
                 appearanceChanged = true;
                 updatedFields.Add("appearance.launcherAccentId");
+                updatedFields.Add("appearance.accentMode");
             }
             if (appObj.TryGetPropertyValue("pinnedSettingsPages", out JsonNode? pinnedNode) && pinnedNode is JsonArray pinnedArr)
             {
@@ -1284,6 +1305,12 @@ internal static partial class McpToolExecutor
         if (appearanceChanged)
         {
             if (!McpToolHelpers.SaveAppearanceVerified(appearance)) return SaveFailed("appearance.json");
+            if (args["appearance"] is JsonObject patch && (patch.ContainsKey("launcherAccentId") || patch.ContainsKey("accentMode")))
+            {
+                var saved = LauncherAppearanceFile.Load();
+                if (saved.LauncherAccentId != appearance.LauncherAccentId || saved.AccentMode != appearance.AccentMode)
+                    return SaveFailed("appearance.json");
+            }
             verifiedFiles.Add("appearance.json");
         }
         if (connectionChanged)
@@ -1734,9 +1761,11 @@ internal static partial class McpToolExecutor
 
     // ── 10. backup_saves ──────────────────────────────────────────────────
 
-    private static McpToolResult BackupSaves(JsonObject args)
+    private static async Task<McpToolResult> BackupSavesAsync(JsonObject args, CancellationToken cancellation)
     {
-        var settings = LauncherSettingsStore.Reload();
+        // The archive worker must not share a mutable save profile with the settings page.
+        cancellation.ThrowIfCancellationRequested();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         var (gameRunning, gameProcs) = McpToolHelpers.DetectRunningGameProcesses(settings);
         if (gameRunning)
         {
@@ -1762,7 +1791,17 @@ internal static partial class McpToolExecutor
             savesDir = LauncherSaves.ResolveSavesDirFor(settings, repoId.Trim());
         }
 
-        var backup = LauncherSaves.Backup(settings, savesDir, label);
+        var backup = await LauncherSaves.RunArchiveAsync(() =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return LauncherSaves.Backup(settings, savesDir, label, beforePublish: () =>
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return null;
+            });
+        }).ConfigureAwait(false);
+        if (backup.FailureOperation == "SaveBusy")
+            return McpToolResult.Fail("game_running_or_busy", "Close the game and finish any ongoing save operation first.");
         if (!backup.Ok)
             return McpToolResult.Fail("backup_failed", backup.Error);
         try
@@ -1844,7 +1883,7 @@ internal static partial class McpToolExecutor
         if (!LauncherProtocol.IsSafeRepoId(repoId))
             return McpToolResult.Fail("invalid_repo_id", $"Invalid repoId '{repoId}'. Expected 'owner/name'.");
 
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.ReadSnapshot();
         var installedPort = settings.FindInstalled(repoId);
         var installedBuilds = LauncherInstalledBuilds.Load()
             .Where(b => string.Equals(b.Repo, repoId, StringComparison.OrdinalIgnoreCase))

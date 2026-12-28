@@ -9,7 +9,14 @@ internal sealed partial class LauncherWorkshopRegistry
     {
         lock (s_gate)
         {
-            var records = LoadCore();
+            // A best-effort read is suitable for display only. Never downgrade an unfamiliar ledger.
+            List<WorkshopInstalledRecord> records;
+            try { records = ReadInventory(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or
+                ArgumentException or InvalidDataException or NotSupportedException or InvalidOperationException)
+            {
+                return;
+            }
             bool changed = false;
             foreach (var r in records.Where(r => r.Kind == "mod" && r.SourceType == "workshop" && r.Dependencies is null))
             {
@@ -20,7 +27,9 @@ internal sealed partial class LauncherWorkshopRegistry
                 r.Dependencies = LauncherWorkshopStore.ModDependencies(item, catalog);
                 changed = true;
             }
-            if (changed) SaveCore(records);
+            if (!changed) return;
+            try { Save(records); }
+            catch (System.Text.Json.JsonException) { /* The ledger was replaced during backfill. */ }
         }
     }
 }
@@ -64,10 +73,15 @@ internal static partial class LauncherWorkshopStore
         a.InstalledAt == b.InstalledAt && a.Sha256 == b.Sha256 && a.Version == b.Version &&
         a.Enabled == b.Enabled && a.Files.SequenceEqual(b.Files, StringComparer.OrdinalIgnoreCase);
 
-    internal static bool DependencyActive(WorkshopInstalledRecord record)
+    internal static bool DependencyActive(WorkshopInstalledRecord record) =>
+        DependencyActive(record, requireComplete: false);
+
+    // Keep bulk UI queries inexpensive. Before writing, inspect all tracked prerequisites,
+    // including non-entry files such as data packs, without hashing their contents.
+    private static bool DependencyActive(WorkshopInstalledRecord record, bool requireComplete)
     {
         if (!record.Enabled || record.Files.Count == 0 || !IsRecordPresentOnDisk(record)) return false;
-        if ((IsViseRuntime(record.Id) || record.Id.Equals("community.vise-luau", StringComparison.OrdinalIgnoreCase)) &&
+        if ((requireComplete || IsViseRuntime(record.Id) || record.Id.Equals("community.vise-luau", StringComparison.OrdinalIgnoreCase)) &&
             GetModHealth(record) != ModHealth.Ready) return false;
         return record.Files.Where(IsToggleablePlugin).All(path =>
             LauncherPaths.TryResolveFileInside(record.InstalledPath, path, out _) &&
@@ -93,7 +107,7 @@ internal static partial class LauncherWorkshopStore
             }
             else
             {
-                if (!DependencyActive(found)) return found.EffectiveDisplayName;
+                if (!DependencyActive(found, requireComplete: true)) return found.EffectiveDisplayName;
                 foreach (string next in Requires(found))
                     if (Visit(next) is { } missing) return missing;
             }
@@ -107,10 +121,16 @@ internal static partial class LauncherWorkshopStore
     }
 
     private static WorkshopOperationResult DependencyMissing(string language, string name) => new(false, Loc(language,
-        $"请先在此构建安装并启用前置 Mod「{name}」，并检查依赖是否完整。",
-        $"請先在此組建安裝並啟用前置 Mod「{name}」，並檢查相依項目是否完整。",
-        $"Install and enable “{name}” in this build first. Check its dependencies.",
-        $"このビルドで前提 Mod「{name}」をインストールして有効にし、依存関係を確認してください。"));
+        $"请确认此构建已安装并启用前置 Mod「{name}」。若已启用，请校验并修复其文件。",
+        $"請確認此組建已安裝並啟用前置 Mod「{name}」。若已啟用，請驗證並修復其檔案。",
+        $"Make sure “{name}” is installed and enabled in this build. If already enabled, verify and repair its files.",
+        $"このビルドで前提 Mod「{name}」がインストールされ、有効になっているか確認してください。有効な場合はファイルを検証して修復してください。"));
+
+    private static WorkshopOperationResult UnreadableModRegistry(string language) => new(false, Loc(language,
+        "无法识别工坊安装记录。请检查启动器版本或从备份恢复记录后重试。",
+        "無法辨識工坊安裝記錄。請檢查啟動器版本或從備份還原記錄後重試。",
+        "The Workshop installation records could not be read. Check your launcher version or restore a backup and retry.",
+        "ワークショップのインストール記録を読み取れません。ランチャーのバージョンを確認するか、バックアップから記録を復元して再試行してください。"));
 
     // Repository extras have no workshop record and cannot be cascaded. Only an installed
     // top-level script in the same build is an entry point (not lib/, a disabled file or a ZIP).
@@ -196,7 +216,10 @@ internal static partial class LauncherWorkshopStore
         var reg = registry ?? LauncherWorkshopRegistry.Default();
         lock (LauncherWorkshopRegistry.MutationGate)
         {
-            var all = reg.Load();
+            List<WorkshopInstalledRecord> all;
+            try { all = reg.ReadInventory(); }
+            catch (System.Text.Json.JsonException) { return UnreadableModRegistry(language); }
+            catch (Exception error) when (InventoryError(error)) { return RepairChanged(language); }
             WorkshopOperationResult Changed() => new(false, Loc(language,
                 "安装状态或依赖关系已更改，请刷新后重试。", "安裝狀態或相依關係已變更，請重新整理後再試。",
                 "The installation or dependencies changed. Refresh and try again.",

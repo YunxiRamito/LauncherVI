@@ -400,6 +400,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         }
 
         if (_useManualPicker) return;
+        _pendingFocus = null;
         ResetSearchState();
         _level = Level.Repositories;
         _versionRepo = string.Empty;
@@ -496,25 +497,30 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 ? _repositories.FirstOrDefault(item =>
                     item.Repo.EndsWith("/" + pending.Repo, StringComparison.OrdinalIgnoreCase))
                 : null);
+        // 刷新失败时缓存也可能没有目标。保留请求供重试，避免先跳到旧版本。
+        if ((_fetching || _refreshFailure is not null) && (target is null || (pending.Version.Length > 0 &&
+            !target.Versions.Any(version => Same(version.Name, pending.Version)))))
+            return;
+        _pendingFocus = null;
         if (target is null)
             return;
-
-        _pendingFocus = null;
         if (_level != Level.Versions || !Same(_versionRepo, target.Repo))
         {
             _level = Level.Repositories;
             EnterVersions(target.Repo);
         }
 
-        int index = _items.FindIndex(item => Same(item.Version, pending.Version));
-        if (index < 0)
+        var requested = _items.FirstOrDefault(item => Same(item.Version, pending.Version));
+        if (requested is null)
             return;
-        if (!_items[index].RequiresLauncherUpdate)
-            List.SelectedItem = _items[index];
+        if (!requested.RequiresLauncherUpdate)
+            List.SelectedItem = requested;
+        var selection = List.SelectedItem;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (index < _items.Count)
-                List.ScrollIntoView(_items[index], ScrollIntoViewAlignment.Leading);
+            if (!_closing && Visibility == Visibility.Visible && _items.Contains(requested) &&
+                ReferenceEquals(selection, List.SelectedItem))
+                List.ScrollIntoView(requested, ScrollIntoViewAlignment.Leading);
         });
         FocusList();
     }
@@ -631,6 +637,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 Rebuild();
             else
                 UpdateFooter();
+            ApplyPendingFocus();
             return;
         }
 
@@ -1023,7 +1030,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             {
                 DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
                 {
-                    if (_items.Contains(match))
+                    if (!_closing && Visibility == Visibility.Visible && ReferenceEquals(List.SelectedItem, match) &&
+                        _items.Contains(match))
                         List.ScrollIntoView(match, ScrollIntoViewAlignment.Default);
                 });
             }
@@ -1284,6 +1292,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private void ToggleSummary(LauncherRepositoryPickerItem item, ListViewItem? container)
     {
+        _pendingFocus = null;
         var host = container is null ? null : FindDescendantByName<Grid>(container, "SummaryHost");
         var summaryText = host is null ? null : FindDescendantByName<TextBlock>(host, "SummaryText");
         var chevron = container is null ? null : FindDescendantByName<FontIcon>(container, "SummaryChevron");
@@ -1919,6 +1928,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     {
         if (_searchOpen)
             return;
+        _pendingFocus = null;
         _searchOpen = true;
         SearchGlyph.Glyph = CollapseGlyphCode;
         BrandCombo.Visibility = Visibility.Collapsed;
@@ -2059,6 +2069,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             // 焦点不要顺着空间导航跑出面板（跑到外壳按钮上，键盘链路就断了）。
             case Windows.System.VirtualKey.Up:
             case Windows.System.VirtualKey.Down:
+                if (inList)
+                    _pendingFocus = null;
                 if (inList && args.Key == Windows.System.VirtualKey.Down && args.KeyStatus.IsMenuKeyDown)
                 {
                     args.Handled = true;
@@ -2090,6 +2102,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             case Windows.System.VirtualKey.End:
                 if (inList)
                 {
+                    _pendingFocus = null;
                     args.Handled = true;
                     MoveSelectionByKey(args.Key);
                 }
@@ -2578,9 +2591,10 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     {
         if (target is null)
             return;
+        int generation = _generation;
         if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             {
-                if (Visibility != Visibility.Visible || _closing)
+                if (generation != _generation || Visibility != Visibility.Visible || _closing)
                     return;
                 if (target.Focus(state))
                     return;
@@ -2730,6 +2744,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (_suppressBrandChange || _text is null)
             return;
 
+        _pendingFocus = null;
         string brand = (BrandCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? string.Empty;
         _brands.Clear();
         if (brand.Length > 0)

@@ -28,11 +28,12 @@ internal static class AdaptiveDownloadChecks
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(Ticks);
     }
 
-    private sealed class Body(byte[] data, int offset, Clock clock, bool stall) : MemoryStream(data, offset, data.Length - offset, false)
+    private sealed class Body(byte[] data, int offset, Clock clock, bool stall, bool stallAtStart = false)
+        : MemoryStream(data, offset, data.Length - offset, false)
     {
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            if (stall && Position > 0) return StallAsync(cancellationToken);
+            if (stall && (stallAtStart || Position > 0)) return StallAsync(cancellationToken);
             clock.Ticks += TimeSpan.TicksPerSecond;
             return base.ReadAsync(buffer[..Math.Min(buffer.Length, 65536)], cancellationToken);
         }
@@ -61,6 +62,7 @@ internal static class AdaptiveDownloadChecks
         byte[] data = "verified fixture"u8.ToArray();
         const string key = "sample/v1/fixture.exe";
         foreach (string mode in new[] { "522", "resume", "timeout", "connect", "manual-r2", "manual-cc",
+            "body-timeout", "resume-timeout", "manual-body-timeout",
             "local", "mismatch", "no-hash", "custom", "401", "403", "404", "429", "tls", "cancel",
             "no-quota", "cc-first", "cc-down", "cc-429", "corrupt", "cancel-quota", "pin-r2" })
         {
@@ -76,7 +78,7 @@ internal static class AdaptiveDownloadChecks
             var asset = RepositoryCatalog.Parse(json).Repositories.Single().Versions.Single().Builds.Single().Asset;
             string dir = Directory.CreateDirectory(Path.Combine(root, "console-" + mode)).FullName;
             string file = Path.Combine(dir, asset.FileName);
-            int offset = mode == "resume" ? 4 : 0;
+            int offset = mode is "resume" or "resume-timeout" ? 4 : 0;
             if (offset > 0) File.WriteAllBytes(file + ".part", data[..offset]);
             using var cancel = new CancellationTokenSource();
             var trace = new RepositoryDownloadTrace("1");
@@ -89,6 +91,16 @@ internal static class AdaptiveDownloadChecks
                     request.Headers.Authorization?.Parameter == "test" && !request.Headers.Contains("X-Repository-Ticket"),
                     mode + " console request");
                 if (mode == "timeout") await Task.Delay(Timeout.Infinite, token);
+                if (mode is "body-timeout" or "resume-timeout" or "manual-body-timeout")
+                {
+                    check((request.Headers.Range?.Ranges.Single().From ?? 0) == offset, mode + " original range");
+                    var response = new HttpResponseMessage(offset > 0 ? HttpStatusCode.PartialContent : HttpStatusCode.OK)
+                    {
+                        Content = new StreamContent(new Body(data, offset, new Clock(), stall: true, stallAtStart: true)),
+                    };
+                    if (offset > 0) response.Content.Headers.ContentRange = new ContentRangeHeaderValue(offset, data.Length - 1, data.Length);
+                    return response;
+                }
                 if (mode == "connect") throw new HttpRequestException(HttpRequestError.ConnectionError);
                 if (mode == "tls") throw new HttpRequestException(HttpRequestError.SecureConnectionError);
                 if (mode == "cancel") cancel.Cancel();
@@ -138,15 +150,16 @@ internal static class AdaptiveDownloadChecks
             try
             {
                 await new RepositoryDownloader(client, origin).DownloadAsync(asset, dir, "test", null, cancel.Token,
-                    idleTimeout: mode == "timeout" ? TimeSpan.FromMilliseconds(100) : null, trace: trace);
+                    idleTimeout: mode.EndsWith("timeout", StringComparison.Ordinal) ? TimeSpan.FromMilliseconds(150) : null, trace: trace);
             }
             catch (Exception ex) { error = ex; }
             finally { RepositoryDownloadRoutes.TestRoute = null; }
 
-            bool success = mode is "522" or "resume" or "timeout" or "connect";
+            bool success = mode is "522" or "resume" or "timeout" or "connect" or "body-timeout" or "resume-timeout";
             bool transfer = success || mode is "cc-down" or "cc-first" or "manual-cc" or "corrupt" or "cc-429";
             bool preflight = transfer || mode is "no-quota" or "cancel-quota" or "pin-r2";
-            check(console == (mode == "manual-cc" ? 0 : 1) && quota == (preflight ? 1 : 0)
+            int expectedConsole = mode switch { "manual-cc" => 0, "resume-timeout" => 2, _ => 1 };
+            check(console == expectedConsole && quota == (preflight ? 1 : 0)
                 && tickets == (transfer ? 1 : 0) && gets == tickets, mode + " bounded attempts and quota");
             if (success)
                 check(error == null && trace is { Source: "cc", Fallback: "succeeded" }
@@ -159,6 +172,7 @@ internal static class AdaptiveDownloadChecks
                     "cc-429" => error is RepositoryMirrorQuotaException,
                     "cancel" => cancel.IsCancellationRequested && error != null,
                     "cancel-quota" => error is OperationCanceledException,
+                    "manual-body-timeout" => error is IOException && error.Message.Contains("超时"),
                     "403" or "404" => error is HttpRequestException http && (int?)http.StatusCode == int.Parse(mode),
                     "tls" => error is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError },
                     "cc-down" or "manual-cc" => error is HttpRequestException { StatusCode: HttpStatusCode.BadGateway },

@@ -35,6 +35,7 @@ public sealed partial class MainWindow
     private AppearanceMaterial _appliedMaterial;
     private AppearanceMotionEffects? _appliedMotionEffects;
     private string? _wallpaperAccentHex;
+    private string? StageAccentId => _resolvedWallpaper is { Mode: "custom" } ? _appearance.EffectiveLauncherAccentId : null;
     private string _wallpaperSourceKey = string.Empty;
     private ActiveWallpaper? _resolvedWallpaper;
     private bool _wallpaperResolving;
@@ -162,8 +163,9 @@ public sealed partial class MainWindow
             2 * systemForeground.R + 5 * systemForeground.G + systemForeground.B > 8 * 128);
         _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
         var activeWallpaper = ResolveStageWallpaper(updatingPalette: true);
-        _palette = LauncherPalette.Create(_systemColors, dark, _highContrast,
-            activeWallpaper is null ? null : _appearance.EffectiveLauncherAccentId, _wallpaperAccentHex);
+        var accentId = StageAccentId;
+        _palette = LauncherPalette.Create(_systemColors, dark, _highContrast, accentId,
+            activeWallpaper is not null && accentId is null ? _wallpaperAccentHex : null);
         ApplySystemAccentResources();
         ThemePlayback.SetPalette(_palette, _highContrast);
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
@@ -710,7 +712,7 @@ public sealed partial class MainWindow
         ApplyStageAppearance(ResolveStageWallpaper(updatingPalette: true));
         if (wallpaper is null)
             return;
-        if (_appearance.EffectiveLauncherAccentId is not null)
+        if (StageAccentId is not null)
             QueueSystemAppearance();
 
         try
@@ -737,7 +739,7 @@ public sealed partial class MainWindow
             return;
         _wallpaperAccentHex = hex;
         LauncherLog.Write("wallpaper", $"已提取壁纸主题色：{hex}");
-        if (_appearance.EffectiveLauncherAccentId is null)
+        if (StageAccentId is null)
             QueueSystemAppearance();
     }
 

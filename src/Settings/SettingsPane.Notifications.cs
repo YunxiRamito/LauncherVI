@@ -20,7 +20,7 @@ public sealed partial class SettingsPane
     private bool NotificationsActive => IsLoaded && _isOpen && !_isClosing &&
         NotificationsScrollViewer.Visibility == Visibility.Visible;
 
-    private Control[] NotificationStops() => _noticeControls.Where(c => c.IsLoaded && c.IsEnabled &&
+    private Control[] NotificationStops() => _noticeControls.Where(c => c.IsLoaded && c.IsEnabled && c.IsTabStop &&
         c.ActualHeight > 0 && c.Visibility == Visibility.Visible).ToArray();
 
     private void RefreshNotifications() => _noticeDispatcher.TryEnqueue(() =>
@@ -68,7 +68,7 @@ public sealed partial class SettingsPane
             AutomationProperties.SetName(button, label);
             button.Click += (_, _) =>
             {
-                if (!Current() || !button.IsLoaded) return;
+                if (!Current() || !button.IsLoaded || !button.IsEnabled) return;
                 if (!preview) NotificationSoundRequested?.Invoke(this, "selected");
                 action();
             };
@@ -121,7 +121,7 @@ public sealed partial class SettingsPane
                 FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), VerticalAlignment = VerticalAlignment.Center };
             int transition = 0;
             children.Unloaded += (_, _) => transition++;
-            async Task ChangeExpansionAsync()
+            async Task ChangeExpansionAsync(Button header)
             {
                 int revision = ++transition;
                 int pane = _animationGeneration;
@@ -130,6 +130,18 @@ public sealed partial class SettingsPane
                 try
                 {
                     caret.Glyph = show ? "\uE70E" : "\uE70D";
+                    // The rows remain visible during fade-out. Remove them from pointer
+                    // and keyboard navigation immediately, including a rapid reversal.
+                    children.IsHitTestVisible = show;
+                    foreach (var child in children.Children.OfType<Grid>().SelectMany(r => r.Children.OfType<Control>()))
+                    {
+                        if (!show && child.FocusState != FocusState.Unfocused)
+                            header.Focus(FocusState.Programmatic);
+                        child.IsTabStop = show;
+                    }
+                    // UI Automation can still activate a non-hit-testable control.
+                    // Reapply the same enablement rules used after preference changes.
+                    foreach (var update in _noticeAvailability) update();
                     if (show) children.Visibility = Visibility.Visible;
                     var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(children);
                     visual.StopAnimation("Opacity");
@@ -154,28 +166,28 @@ public sealed partial class SettingsPane
                 catch (Exception error)
                 {
                     System.Diagnostics.Trace.TraceWarning("Notification animation: " + error.GetType().Name);
+                    if (revision == transition && Current())
+                        children.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
                 }
             }
+            var content = new Grid { ColumnSpacing = 9 };
+            content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var title = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(title, 1);
+            content.Children.Add(caret);
+            content.Children.Add(title);
             var button = new Button
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Left,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 Background = (Brush)Resources["TransparentBrush"],
                 BorderThickness = new Thickness(0),
                 Foreground = (Brush)Resources["TextBrush"],
                 CornerRadius = new CornerRadius(6),
                 MinHeight = 36,
                 Padding = new Thickness(4, 4, 8, 4),
-                Content = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 9,
-                    Children =
-                    {
-                        caret,
-                        new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center }
-                    }
-                }
+                Content = content
             };
             void UpdateExpandName() => AutomationProperties.SetName(button,
                 $"{label} · {_text(_noticeExpanded.Contains(key) ? "repositoryPickerCollapse" : "repositoryPickerExpand")}");
@@ -184,7 +196,7 @@ public sealed partial class SettingsPane
             {
                 if (!Current() || !button.IsLoaded) return;
                 NotificationSoundRequested?.Invoke(this, "selected");
-                _ = ChangeExpansionAsync();
+                _ = ChangeExpansionAsync(button);
                 UpdateExpandName();
             };
             _focusFrost.Attach(button);
@@ -275,6 +287,7 @@ public sealed partial class SettingsPane
             var row = Row(tracks, label);
             var play = ActionButton(_text("noticePreview"), () => client?.Preview(tone), preview: true);
             AutomationProperties.SetAutomationId(play, "Notice.Preview." + tone);
+            _noticeAvailability.Add(() => play.IsEnabled = _noticeExpanded.Contains("tracks"));
             AutomationProperties.SetName(play, label);
             Grid.SetColumn(play, 2);
             row.Children.Add(play);
@@ -285,7 +298,9 @@ public sealed partial class SettingsPane
 
         void Child(StackPanel panel, string group, string key, string label, bool defaultOn, string help = "") =>
             Toggle(Row(panel, label, help), key, label, preferences.Switches.GetValueOrDefault(key, defaultOn),
-                value => preferences.Switches[key] = value, () => preferences.Enabled && preferences.Switches.GetValueOrDefault(group, true));
+                value => preferences.Switches[key] = value,
+                () => (panel == aiCard || _noticeExpanded.Contains(group)) &&
+                    preferences.Enabled && preferences.Switches.GetValueOrDefault(group, true));
 
         Child(aiCard, "ai", LauncherInfoWindowClient.AiReplyId, _text("notice.ai.reply"), true, _text("noticeAiReplyHelp"));
         foreach (var (group, keys) in new[] { ("account","welcome denied timeout failure center"), ("mention","direct all"),

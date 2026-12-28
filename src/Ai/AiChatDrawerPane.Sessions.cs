@@ -505,6 +505,23 @@ public sealed partial class AiChatDrawerPane
 
         if (result != ContentDialogResult.Primary || !CanUseConversationSessions(mode) || scope != _activeConversationScope)
             return;
+        bool current = id == _activeLocalConversationId;
+        if (mode == AiServiceMode.Official)
+        {
+            var recovery = current ? _activeTurnRecovery ?? RecoveryStore : RecoveryStore;
+            if (!recovery.Delete(id, preventFurtherSaves: current))
+            {
+                // Leave the transcript in the list so the user can retry after releasing a file lock.
+                SetConversationStorageNotice(T("aiSessionsDeleteFailed", "无法删除这条本地记录。"));
+                ShowSessions();
+                return;
+            }
+            if (current)
+            {
+                _lastOperation = null; // Invalidate pending feedback acknowledgements.
+                UpdateTurnActions();
+            }
+        }
         if (!memory.DeleteForSession(id))
         {
             SetConversationStorageNotice(T("aiMemoryStorageError", "无法更新本机记忆，请稍后重试。"));
@@ -514,7 +531,6 @@ public sealed partial class AiChatDrawerPane
         try
         {
             ConversationStore.Delete(mode, id);
-            if (mode == AiServiceMode.Official) RecoveryStore.Delete(id);
         }
         catch (Exception ex) when (IsConversationStorageError(ex))
         {
@@ -524,9 +540,8 @@ public sealed partial class AiChatDrawerPane
         }
         _conversationStorageNotice = null;
         SoundRequested?.Invoke(this, "selected");
-        if (_localConversationSaved && id == _activeLocalConversationId)
+        if (current)
         {
-            // Invocation bumps the generation synchronously, so an old turn cannot re-create the deleted record.
             await ResetConversationAsync();
             DeferFocus(InputBox);
         }

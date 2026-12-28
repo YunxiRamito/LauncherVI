@@ -16,7 +16,7 @@ namespace LauncherVI.Engine
     }
     internal sealed record AiCheckUi(string Language = "en", string SelectedRepo = "test/repo", string SelectedVersion = "test");
     internal sealed record AiCheckSettings { internal AiCheckUi Ui { get; } = new(); }
-    internal static class LauncherSettingsStore { internal static AiCheckSettings Reload() => new(); }
+    internal static class LauncherSettingsStore { internal static AiCheckSettings ReadSnapshot() => new(); }
 }
 namespace LauncherVI.Mcp
 {

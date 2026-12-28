@@ -134,6 +134,7 @@ try
     if (args.Length == 0 || args is ["--mod-sync"])
     {
         Check("Mod sync preview, protection, repair and cache", () => ModSyncChecks.Run(testRoot));
+        Check("Ordered write leases and rollback warnings", () => LeaseAndRollbackNoticeChecks.Run(testRoot));
         if (args.Length != 0) return failed == 0 ? 0 : 1;
     }
     if (args.Length == 0 || args is ["--inventory"])
@@ -1361,7 +1362,7 @@ try
         var bytes = CreateZipBytes(("plugin.json", """{"id":"COM.LAUNCHER.DANMAKU"}"""u8.ToArray()));
         using var http = new HttpClient(new MockZipHandler(() => { requests++; return bytes; }));
         WorkshopOperationResult Install(string key) => LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
-            item with { Id = key, PackageUrl = "extensions/demo.zip", PackageSha256 = Sha256Hex(bytes) },
+            item with { Id = key, PackageUrl = "extensions/demo.zip", PackageSha256 = Sha256Hex(bytes), SizeBytes = bytes.Length },
             null, null, default, registry, plugins, httpClientOverride: http).GetAwaiter().GetResult();
         Assert(!Install(id).Ok && requests == 0, "reserved id must stop before downloading");
         Assert(!Install("sample").Ok && requests == 1 && !Directory.Exists(Path.Combine(plugins, "sample")),
@@ -1799,6 +1800,96 @@ try
         Assert(mig.MigratedCount == 0 && mig.Warnings.Count > 0, "migration must skip with warning when process is running");
     });
 
+    Check("Direct installs preserve unknown files in build, appdata and local import destinations", () =>
+    {
+        byte[] zip = CreateZipBytes(("first.dll", [1]), ("collision.dll", [2]));
+        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
+            {"items":[{"kind":"mod","id":"community.direct","version":"1","packageMode":"mod-package",
+            "package":{"url":"workshop/mods/direct.zip"}}]}
+            """).Items.Single() with { PackageSha256 = Sha256Hex(zip), SizeBytes = zip.Length };
+        using var http = new HttpClient(new MockZipHandler(() => zip));
+        foreach (string mode in new[] { "mods-dir", "appdata-mods", "disabled", "local" })
+        {
+            string build = Directory.CreateDirectory(Path.Combine(testRoot, "direct", mode)).FullName;
+            var target = new ModTargetBuild("sample/" + mode, "v1", "a", build, "game.exe");
+            var registry = new LauncherWorkshopRegistry(Path.Combine(build, "ledger.json"));
+            string destination = mode == "appdata-mods"
+                ? LauncherWorkshopStore.ResolveAppDataModsDir(target.Repo, item.Id) : Path.Combine(build, "mods");
+            Directory.CreateDirectory(destination);
+            string original = Path.Combine(destination, mode == "disabled" ? "collision.dll.disabled" : "collision.dll");
+            File.WriteAllText(original, "player");
+            string local = Path.Combine(build, "collision.dll");
+            File.WriteAllText(local, "local");
+            var result = mode == "local"
+                ? LauncherWorkshopStore.ImportLocalModToRepos(local, [target], registry: registry, runningProcessChecker: _ => null)
+                : LauncherWorkshopStore.SyncModAcrossReposAsync(
+                    item with { InstallLayout = mode == "appdata-mods" ? mode : "mods-dir" }, [target], [], null, default,
+                    registry: registry, httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
+            Assert(!result.Ok && result.Details.Any(d => d.Message.Contains("collision.dll")) &&
+                File.ReadAllText(original) == "player" && !File.Exists(Path.Combine(destination, "first.dll")) &&
+                Directory.GetFiles(destination).Length == 1 && registry.Load().Count == 0, mode + ": " + result.Summary);
+        }
+    });
+
+    Check("Direct reinstall retires verified files and preserves disabled state, changed files and ledger", () =>
+    {
+        string build = Directory.CreateDirectory(Path.Combine(testRoot, "reinstall")).FullName;
+        var target = new ModTargetBuild("sample/reinstall", "v1", "a", build, "game.exe");
+        var registry = new LauncherWorkshopRegistry(Path.Combine(build, "ledger.json"));
+        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
+            {"items":[{"kind":"mod","id":"community.reinstall","version":"1","packageMode":"mod-package",
+            "package":{"url":"workshop/mods/reinstall.zip"}}]}
+            """).Items.Single();
+        ModBatchOperationResult Install(byte[] bytes)
+        {
+            using var http = new HttpClient(new MockZipHandler(() => bytes));
+            return LauncherWorkshopStore.SyncModAcrossReposAsync(
+                item with { PackageSha256 = Sha256Hex(bytes), SizeBytes = bytes.Length }, [target], [], null, default,
+                registry: registry, httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
+        }
+        byte[] first = CreateZipBytes(("retire.dll", [1]), ("active.dll", [2]));
+        byte[] next = CreateZipBytes(("active.dll", [3]));
+        Assert(Install(first).Ok && LauncherWorkshopStore.SetModEnabled(registry.Load().Single(), false, registry, _ => null).Ok,
+            "install and disable");
+        string retired = Path.Combine(build, "mods", "retire.dll.disabled");
+        string active = Path.Combine(build, "mods", "active.dll.disabled");
+        string ledger = Path.Combine(build, "ledger.json");
+        string before = File.ReadAllText(ledger);
+        File.WriteAllText(retired, "player");
+        Assert(!Install(next).Ok && File.ReadAllText(retired) == "player" && File.ReadAllText(ledger) == before,
+            "changed retired file lost its registration");
+        File.WriteAllBytes(retired, [1]);
+        File.WriteAllText(active, "player");
+        Assert(!Install(next).Ok && File.ReadAllText(active) == "player" && File.ReadAllText(ledger) == before,
+            "changed replacement file overwritten");
+        File.WriteAllBytes(active, [2]);
+        Assert(Install(next).Ok && !File.Exists(retired) && File.ReadAllBytes(active).SequenceEqual(new byte[] { 3 }) &&
+            !registry.Load().Single().Enabled && registry.Load().Single().Files.Count == 1, "verified disabled reinstall");
+    });
+
+    Check("Default-host remote package requires valid size and digest before HTTP", () =>
+    {
+        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
+            {"items":[{"kind":"mod","id":"community.digest","version":"1","packageMode":"mod-package",
+            "package":{"url":"workshop/mods/digest.zip"}}]}
+            """).Items.Single();
+        string build = Directory.CreateDirectory(Path.Combine(testRoot, "digest")).FullName;
+        var target = new ModTargetBuild("sample/digest", "v1", "a", build, "game.exe");
+        var registry = new LauncherWorkshopRegistry(Path.Combine(build, "ledger.json"));
+        byte[] bytes = CreateZipBytes(("digest.dll", [5]));
+        int requests = 0;
+        using var http = new HttpClient(new MockZipHandler(() => { requests++; return bytes; }));
+        bool Install(string? hash, long size) => LauncherWorkshopStore.SyncModAcrossReposAsync(
+            item with { PackageSha256 = hash, SizeBytes = size }, [target], [], null, default, registry: registry,
+            httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult().Ok;
+        string digest = Sha256Hex(bytes);
+        Assert(!Install(null, bytes.Length) && !Install(new string('z', 64), bytes.Length) &&
+            !Install(digest, 0) && !Install(digest, (1L << 30) + 1) && requests == 0, "invalid metadata fetched");
+        Assert(!Install(new string('a', 64), bytes.Length) && !Install(digest, bytes.Length + 1) &&
+            requests == 2 && registry.Load().Count == 0, "bad content accepted");
+        Assert(Install(digest, bytes.Length) && requests == 3, "valid install rejected");
+    });
+
     Check("winmm.dll third-party proxy conflict protection blocks overwrite, disable, and delete", () =>
     {
         byte[] wsProxyBytes = Encoding.ASCII.GetBytes("MZ-WORLDSMITH-NEW-PROXY-worldsmith by worldsmithh");
@@ -1859,6 +1950,11 @@ try
 
         // 3. If user later replaces winmm.dll with third-party MFG Unlocker, toggle MUST block and uninstall MUST NOT delete it!
         File.WriteAllBytes(winmmPath, mfgUnlockerBytes);
+        var reinstall = LauncherWorkshopStore.SyncModAcrossReposAsync(
+            wsItem, [target], [], null, CancellationToken.None,
+            registry: reg, httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
+        Assert(!reinstall.Ok && reinstall.Details.Any(d => d.ProxyConflict) &&
+            File.ReadAllBytes(winmmPath).SequenceEqual(mfgUnlockerBytes), "reinstall lost third-party proxy conflict");
         var installedRec = reg.FindForTarget("mod", "community.worldsmith", "recklessfish/CNF-Larp", cnfDir)!;
         var toggleBlocked = LauncherWorkshopStore.SetModEnabled(installedRec, enable: false, registry: reg, runningProcessChecker: _ => null);
         Assert(!toggleBlocked.Ok && toggleBlocked.ProxyConflict, "disabling third-party winmm.dll must abort with ProxyConflict");

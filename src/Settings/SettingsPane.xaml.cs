@@ -163,6 +163,11 @@ public sealed partial class SettingsPane : UserControl
     public SettingsPane()
     {
         InitializeComponent();
+        _closeAccentEditor = LauncherAccentPicker.Attach(WallpaperAccentButton, WallpaperAccentSampleButton,
+            WallpaperAccentEditor, CurrentWallpaperAccent, color => SetWallpaperAccent(AccentHex(color)),
+            key => _text(key), () => _appearanceDialogTheme.Rounded);
+        LauncherSearchTheme.Apply(NavSearchBox, (Brush)Resources["AccentStrongBrush"],
+            (Brush)Resources["LineBrush"], highContrast: false, (Brush)Resources["AccentBrush"]);
         HomeBlur.Unloaded += (_, _) => ReleaseHomeBlur();
         RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>
         {
@@ -312,7 +317,8 @@ public sealed partial class SettingsPane : UserControl
         // 外观模式 → 窗口风格 → 动态效果 → 背景 → 主题包。UI 音效位于主题包弹窗。
         // Up/Down 与 Tab 都直接读这两个数组，任何一处顺序变化都要同步另一处。
         _appearanceFields = [ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, BackgroundEntry, ThemePacksEntry, BackgroundSources, CompactBackgroundSources,
-            WallpaperImportButton, WallpaperScanButton, WallpaperClearButton, WallpaperDimSlider, WallpaperAccentComboBox, WallpaperFitComboBox, WallpaperFpsComboBox,
+            WallpaperImportButton, WallpaperScanButton, WallpaperClearButton, WallpaperDimSlider, WallpaperAccentResetButton, WallpaperAccentButton,
+            WallpaperAccentSampleButton, WallpaperFitComboBox, WallpaperFpsComboBox,
             ActiveThemePackComboBox, ThemeIntroToggle, ThemeLoadingToggle, ThemeKeySoundComboBox,
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, ThemePackInstallButton, ThemePackRemoveButton,
             ThemePackOpenWorkshopButton, ThemeStatusBarScaleSlider];
@@ -524,7 +530,8 @@ public sealed partial class SettingsPane : UserControl
             _appearance = settings;
             _pendingAppearance = (settings, palette, text, highContrast, signedIn, style);
             SetPaletteResources(palette, highContrast);
-            WallpaperAccentSwatch.Fill = Brush(palette.Accent);
+            _appearanceDialogTheme = LauncherDialogTheme.FromPalette(palette,
+                settings.WindowStyle == AppearanceWindowStyle.Windows11);
             UpdateWallpaperControls();
             UpdateRealizedWallpaperTiles();
             return;
@@ -691,7 +698,6 @@ public sealed partial class SettingsPane : UserControl
         SetCategoryText();
         UpdateAppearanceLabels();
         UpdateAppearanceControls();
-        WallpaperAccentSwatch.Fill = Brush(palette.Accent);
         _accountDanmakuStyle = style;
         UpdateAccountDanmakuStyle();
     }
@@ -1096,7 +1102,6 @@ public sealed partial class SettingsPane : UserControl
 
     private void UpdateAppearanceLabels()
     {
-        WallpaperAccentLabel.Text = _text("wallpaperAccentLabel");
         ThemeLabel.Text = _text("appearanceTheme");
         WindowStyleLabel.Text = _text("appearanceWindowStyle");
         MotionEffectsLabel.Text = _text("appearanceMotionEffects");
@@ -1106,7 +1111,6 @@ public sealed partial class SettingsPane : UserControl
         WindowRatioFreeItem.Content = WidgetText("appearanceWindowRatioFree", "自由");
         RememberWindowBoundsLabel.Text = WidgetText("settingsRememberWindowBounds", "记住上次窗口大小与位置");
         RememberWindowBoundsDescription.Text = WidgetText("settingsRememberWindowBoundsDescription", "下次启动时恢复上次关闭前的窗口尺寸与屏幕位置");
-        AutomationProperties.SetLabeledBy(WallpaperAccentComboBox, WallpaperAccentLabel);
         AutomationProperties.SetLabeledBy(ThemeComboBox, ThemeLabel);
         AutomationProperties.SetLabeledBy(WindowStyleComboBox, WindowStyleLabel);
         AutomationProperties.SetLabeledBy(MotionEffectsComboBox, MotionEffectsLabel);
@@ -1372,6 +1376,8 @@ public sealed partial class SettingsPane : UserControl
                 brush.Color = color;
         }
         SetBrush("AccentStrongBrush", palette.AccentStrong);
+        LauncherSearchTheme.Apply(NavSearchBox, (Brush)Resources[highContrast ? "AccentBrush" : "AccentStrongBrush"],
+            (Brush)Resources["LineBrush"], highContrast, (Brush)Resources["AccentBrush"]);
         SetBrush("AccentSoftBrush", accentSoft);
         SetBrush("OnAccentSoftBrush", palette.OnAccentSoft);
         SetBrush("CategoryButtonBrush", default);
