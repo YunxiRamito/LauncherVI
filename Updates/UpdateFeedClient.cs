@@ -35,64 +35,6 @@ public sealed class UpdateRelease
     /// </summary>
     public string Runtime { get; }
 
-    // Schema 1 carries all application files. A schema 2 patch can reuse only
-    // the exact six installed fonts named in the verified release payload.
-    internal sealed record FontFile(string Path, long Size, string Sha256);
-    internal IReadOnlyList<FontFile> RequiredFonts { get; init; } = [];
-
-    internal static IReadOnlyList<FontFile> ReadFontRequirements(JsonElement payload, string version)
-    {
-        int schema = payload.GetProperty("schema").GetInt32();
-        bool hasFonts = payload.TryGetProperty("requiredFonts", out var values);
-        if (schema == 1 && !hasFonts) return [];
-        if (schema != 2 || !UpdateVersion.IsValid(version) || UpdateVersion.Compare(version, "2.0.0.0") <= 0 ||
-            !hasFonts || values.ValueKind != JsonValueKind.Array || values.GetArrayLength() != 6)
-            throw new InvalidDataException("Unsupported manifest schema or font requirements.");
-
-        var remaining = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "Resources/fonts/Audiowide-Regular.ttf", "Resources/fonts/BarlowCondensed-ExtraBold.ttf",
-            "Resources/fonts/DMSerifDisplay-Regular.ttf", "Resources/fonts/RacingSansOne-Regular.ttf",
-            "Resources/fonts/RussoOne-Regular.ttf", "Resources/fonts/SmileySans-Oblique.ttf"
-        };
-        var result = new List<FontFile>(6);
-        foreach (JsonElement item in values.EnumerateArray())
-        {
-            if (item.ValueKind != JsonValueKind.Object ||
-                !item.TryGetProperty("path", out var path) || path.ValueKind != JsonValueKind.String ||
-                !remaining.Remove(path.GetString()!) ||
-                !item.TryGetProperty("sizeBytes", out var size) || size.ValueKind != JsonValueKind.Number ||
-                !size.TryGetInt64(out var length) || length is < 1 or > 33554432 ||
-                !item.TryGetProperty("sha256", out var hash) || hash.ValueKind != JsonValueKind.String ||
-                hash.GetString() is not { Length: 64 } digest || !digest.All(char.IsAsciiHexDigit))
-                throw new InvalidDataException("Invalid font requirement.");
-            result.Add(new FontFile(path.GetString()!, length, digest));
-        }
-        return result;
-    }
-
-    public bool HasRequiredFonts(string installation)
-    {
-        try
-        {
-            foreach (FontFile font in RequiredFonts)
-            {
-                string path = Path.Combine(installation, font.Path);
-                UpdateInstallTransaction.EnsureNoReparsePoints(path);
-                using var input = File.OpenRead(path);
-                if (input.Length != font.Size ||
-                    !StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexString(SHA256.HashData(input)), font.Sha256))
-                    return false;
-            }
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
-                                   ArgumentException or System.Security.SecurityException or InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
     public string Sha256 { get; }
     public long SizeBytes { get; }
     internal byte[] Envelope { get; }
@@ -104,6 +46,9 @@ public sealed class UpdateFeedClient : IDisposable
     private const int ProbeMaxTimeoutMs = 3500;
     private const int ProbeFastGraceMs = 600;
     private const int MaxGitHubRedirects = 4;
+    private const string BridgeVersion = "1.2.1.0";
+    private const string PreviewFloor = "1.9.0.0";
+    private const string V2Floor = "2.0.0.0";
     internal const string DirectEdgeIpHost = "156.233.227.16";
     private static readonly byte[] DirectEdgeIpSpkiSha256 =
         Convert.FromHexString("2BC23E5A19C5024620534C0727986E3807CAD54C21E803572720FD9112B31FE2");
@@ -212,8 +157,7 @@ public sealed class UpdateFeedClient : IDisposable
         CheckAsync(installedVersion, autoProbe: true, preferredSourceLabel: null, cancellationToken);
 
     public async Task<UpdateRelease?> CheckAsync(string installedVersion, bool autoProbe,
-        string? preferredSourceLabel = null, CancellationToken cancellationToken = default,
-        Func<string, bool>? acceptVersion = null)
+        string? preferredSourceLabel = null, CancellationToken cancellationToken = default)
     {
         EnsureConfigured();
         if (!UpdateVersion.IsValid(installedVersion)) throw new ArgumentException("Invalid installed version.", nameof(installedVersion));
@@ -231,34 +175,45 @@ public sealed class UpdateFeedClient : IDisposable
 
         List<string> errors = [];
         bool trustedResponse = false;
-        foreach (Uri feedUri in rankedFeeds)
+        // Production's historic channel is named "alpha". Never publish previews to it.
+        // The v2 lookup is independent of a legacy manifest's availability or expiry.
+        bool production = _expectedChannel == "alpha";
+        bool bridge = production && UpdateVersion.Compare(installedVersion, BridgeVersion) >= 0;
+        var requests = rankedFeeds.Take(bridge ? 2 : 0).Select(feed => (feed, v2: true))
+            .Concat(rankedFeeds.Select(feed => (feed, v2: false)));
+        foreach (var (feedUri, v2) in requests)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(TimeSpan.FromSeconds(6));
+            deadline.CancelAfter(TimeSpan.FromMilliseconds(v2 ? 1250 : 6000));
             try
             {
-                using HttpResponseMessage response = await GetAsync(feedUri, deadline.Token).ConfigureAwait(false);
+                // Only the GET path changes. Keep the compiled URI for package lookup and helper verification.
+                Uri manifestUri = v2 ? new Uri(feedUri, "manifest-v2.json") : feedUri;
+                using HttpResponseMessage response = await GetAsync(manifestUri, deadline.Token).ConfigureAwait(false);
                 if (response.Content.Headers.ContentLength is > 262144) throw new InvalidDataException("Update manifest exceeds the size limit.");
                 byte[] envelopeBytes = await ReadBoundedAsync(response.Content, 262144, deadline.Token).ConfigureAwait(false);
                 UpdateRelease release = VerifyEnvelope(envelopeBytes, _trustedRsaPublicKeyPem, feedUri, rankedFeeds);
                 if (!StringComparer.Ordinal.Equals(release.Channel, _expectedChannel))
                     throw new InvalidDataException("Update feed channel does not match the configured channel.");
+                if (v2 && (!UpdateVersion.IsValid(release.Version) ||
+                    UpdateVersion.Compare(release.Version, V2Floor) < 0))
+                    continue;
                 trustedResponse = true;
                 LastActiveFeedUri ??= feedUri;
-                // An advisory can only narrow the set of already verified releases. A lagging
-                // preferred mirror is not authoritative about a minimum fixed version.
-                if (acceptVersion is not null && !acceptVersion(release.Version)) continue;
+                if (!v2 && production && UpdateVersion.Compare(release.ComparableVersion, PreviewFloor) >= 0)
+                    continue;
                 if (UpdateVersion.Compare(release.ComparableVersion, installedVersion) > 0)
                 {
                     LastActiveFeedUri = feedUri;
                     return release;
                 }
                 // 关闭自动测速时，首选/回退源已返回有效签名清单且本机已是最新，直接结束以免继续等待后续慢源超时。
-                if (!autoProbe)
+                if (v2 || !autoProbe)
                     return null;
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { errors.Add($"{FormatSourceLabel(feedUri)}: timed out"); }
-            catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or CryptographicException or InvalidDataException or FormatException or KeyNotFoundException or InvalidOperationException)
+            catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or CryptographicException or InvalidDataException or FormatException or OverflowException or KeyNotFoundException or InvalidOperationException)
             {
                 errors.Add($"{FormatSourceLabel(feedUri)}: {ex.GetType().Name}");
             }
@@ -541,15 +496,14 @@ public sealed class UpdateFeedClient : IDisposable
             System.Globalization.DateTimeStyles.AssumeUniversal, out DateTimeOffset published))
             throw new InvalidDataException("Invalid manifest timestamp.");
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        var requiredFonts = UpdateRelease.ReadFontRequirements(data, version);
-        if (!System.Text.RegularExpressions.Regex.IsMatch(channel, @"\A[a-z0-9-]{1,24}\z")
+        if (data.GetProperty("schema").GetInt32() != 1
+            || !System.Text.RegularExpressions.Regex.IsMatch(channel, @"\A[a-z0-9-]{1,24}\z")
             || packageFile != $"LauncherVI-{version}.zip"
             || (runtime.Length != 0 && !System.Text.RegularExpressions.Regex.IsMatch(runtime, @"\Anet=[0-9.]+;winui=[0-9.]+;sdk=[0-9.]+\z"))
             || !System.Text.RegularExpressions.Regex.IsMatch(hash, @"\A[a-f0-9]{64}\z") || size is < 1 or > 2147483648
             || published > now.AddMinutes(10) || published < now.AddDays(-90))
             throw new InvalidDataException("Signed manifest fields are invalid.");
-        return new UpdateRelease(version, comparableVersion, channel, packageFile, feedUri, runtime, hash, size, envelopeBytes.ToArray(), rankedFeedUris)
-            { RequiredFonts = requiredFonts };
+        return new UpdateRelease(version, comparableVersion, channel, packageFile, feedUri, runtime, hash, size, envelopeBytes.ToArray(), rankedFeedUris);
     }
 
     private static string ComparableVersionOf(string version)
@@ -606,9 +560,8 @@ internal static class UpdateInstallTransaction
     /// 若同目录的 <see cref="LockFileName"/> 正被 UpdateHelper 独占（覆盖或回滚进行中），
     /// 轮询等待直到锁释放或超时，防止用户在更新写盘中途双击启动读到混合版本文件。
     /// </summary>
-    internal static bool WaitForInstallLockRelease(string installDirectory, TimeSpan timeout, out bool waited)
+    internal static bool WaitForInstallLockRelease(string installDirectory, TimeSpan timeout)
     {
-        waited = false;
         string install = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
         string? parent = Directory.GetParent(install)?.FullName;
         if (string.IsNullOrEmpty(parent))
@@ -634,7 +587,6 @@ internal static class UpdateInstallTransaction
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                waited = true;
                 if (sw.Elapsed >= timeout)
                     return false;
                 Thread.Sleep(150);
@@ -678,13 +630,10 @@ internal static class UpdateInstallTransaction
     /// </summary>
     private static readonly string[] LegacyRemovedDirectories = ["info-host"];
 
-    internal static async Task<string> ApplyZipAsync(UpdateRelease release, string packagePath, string installDirectory, Func<string, CancellationToken, Task<bool>> confirmNewVersionStartedAsync, CancellationToken cancellationToken, IReadOnlyDictionary<string, byte[]>? preservedFiles = null, Action<string>? log = null, string? previousVersion = null, FileStream? activeInstallLock = null,
-        Func<string, bool>? installationInUse = null)
+    internal static async Task<string> ApplyZipAsync(UpdateRelease release, string packagePath, string installDirectory, Func<string, CancellationToken, Task<bool>> confirmNewVersionStartedAsync, CancellationToken cancellationToken, IReadOnlyDictionary<string, byte[]>? preservedFiles = null, Action<string>? log = null, string? previousVersion = null, FileStream? activeInstallLock = null)
     {
         ArgumentNullException.ThrowIfNull(confirmNewVersionStartedAsync);
         string install = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
-        if (!release.HasRequiredFonts(install))
-            throw new InvalidDataException("Installed fonts differ from this update's baseline. Use the full installer.");
         string parent = Directory.GetParent(install)?.FullName ?? throw new InvalidOperationException("Install directory cannot be a volume root.");
         string executable = Path.Combine(install, "LauncherVI.exe");
         EnsureNoReparsePoints(executable);
@@ -704,10 +653,6 @@ internal static class UpdateInstallTransaction
         using FileStream? ownedInstallLock = activeInstallLock is null
             ? new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
             : null;
-        // A fast second launch can win during parent exit, runtime checks or package hashing.
-        // Check under the lock, before registering work or changing any installed file.
-        if (installationInUse?.Invoke(executable) == true)
-            throw new InvalidOperationException("The launcher was reopened. Deferring this update.");
         if (UpdateReclamation.PendingExists(install))
             throw new InvalidOperationException("An earlier update still needs recovery or promotion.");
         if (string.IsNullOrWhiteSpace(previousVersion) || !UpdateVersion.IsValid(previousVersion))
@@ -773,13 +718,6 @@ internal static class UpdateInstallTransaction
         }
         catch (Exception failure) when (!confirmed)
         {
-            if (recovery is not null && installationInUse?.Invoke(executable) == true)
-            {
-                // The durable recovery point must survive. The next cold start recovers it
-                // before loading XAML, without terminating any other launcher or game.
-                log?.Invoke("Installation in use during rollback. Retaining recovery point for the next startup.");
-                throw;
-            }
             log?.Invoke($"Update transaction failed ({failure.GetType().Name}: {failure.Message}); starting rollback from '{backup}'.");
             try
             {

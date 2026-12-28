@@ -7,47 +7,6 @@ using System.Text;
 using System.Text.Json;
 using LauncherVI.Updates;
 
-static void CheckFontBaseline(string root, Uri feed)
-{
-    string[] names = ["Audiowide-Regular", "BarlowCondensed-ExtraBold", "DMSerifDisplay-Regular",
-        "RacingSansOne-Regular", "RussoOne-Regular", "SmileySans-Oblique"];
-    string folder = Path.Combine(root, "font-test");
-    Directory.CreateDirectory(Path.Combine(folder, "Resources", "fonts"));
-    var fonts = names.Select(name =>
-    {
-        byte[] bytes = Encoding.UTF8.GetBytes(name);
-        string path = $"Resources/fonts/{name}.ttf";
-        File.WriteAllBytes(Path.Combine(folder, path), bytes);
-        return new { path, sizeBytes = bytes.Length, sha256 = Convert.ToHexString(SHA256.HashData(bytes)) };
-    }).ToArray();
-    var json = JsonSerializer.SerializeToElement(new { schema = 2, requiredFonts = fonts });
-    const string next = "2.0.1.0";
-    var patch = new UpdateRelease(next, next, "stable", "test.zip", feed, "test", "", 1, [])
-        { RequiredFonts = UpdateRelease.ReadFontRequirements(json, next) };
-    Assert(patch.HasRequiredFonts(folder), "Matching installed font baseline");
-    string file = Path.Combine(folder, fonts[0].path);
-    File.WriteAllBytes(file, new byte[fonts[0].sizeBytes]);
-    Assert(!patch.HasRequiredFonts(folder), "Tampering at constant size must require full installer");
-    File.Delete(file);
-    Assert(!patch.HasRequiredFonts(folder), "Missing font must require full installer");
-    Assert(UpdateRelease.ReadFontRequirements(JsonSerializer.SerializeToElement(new { schema = 1 }), "1.9.0.0").Count == 0,
-        "Full package must be self-sufficient");
-    void Reject(JsonElement payload, string version)
-    {
-        try { UpdateRelease.ReadFontRequirements(payload, version); }
-        catch (InvalidDataException) { return; }
-        throw new Exception("Invalid font baseline accepted");
-    }
-    Reject(json, "2.0.0.0");
-    Reject(JsonSerializer.SerializeToElement(new { schema = 1, requiredFonts = fonts }), next);
-    Reject(JsonSerializer.SerializeToElement(new { schema = 2, requiredFonts = fonts.Skip(1) }), next);
-    fonts[0] = fonts[1];
-    Reject(JsonSerializer.SerializeToElement(new { schema = 2, requiredFonts = fonts }), next);
-    fonts[0] = new { path = "../font.ttf", sizeBytes = 1, sha256 = fonts[1].sha256 };
-    Reject(JsonSerializer.SerializeToElement(new { schema = 2, requiredFonts = fonts }), next);
-    Console.WriteLine("Font baseline and full-package fallback checks passed.");
-}
-
 Uri primary = new("https://primary.invalid/api/launcher/updates/stable/latest");
 Uri mirror = new("https://mirror.invalid/api/launcher/updates/stable/latest");
 if (args is [var isolated, "--interrupt-test"])
@@ -66,36 +25,13 @@ if (args is [var isolated, "--interrupt-test"])
 }
 bool watchdogOnly = args is [_, "--watchdog-only"] or [_, "--watchdog-only", _];
 bool helperPathOnly = args is [_, "--helper-path-only"];
-bool coordinatorOnly = args is [_, "--coordinator-only"];
-bool previewOnly = args is [_, "--preview-only"];
+bool bridgeOnly = args is [_, "--bridge-only"];
+bool coordinatorOnly = bridgeOnly || args is [_, "--coordinator-only"];
 // The staged helper's executable path must fit CreateProcess even under a long workspace path.
-string root = Path.Combine(Path.GetFullPath(watchdogOnly || helperPathOnly || coordinatorOnly || previewOnly ? args[0] : args.Single()), Path.GetRandomFileName());
+string root = Path.Combine(Path.GetFullPath(watchdogOnly || helperPathOnly || coordinatorOnly ? args[0] : args.Single()), Path.GetRandomFileName());
 Directory.CreateDirectory(root);
 try
 {
-    if (previewOnly)
-    {
-        CheckFontBaseline(root, primary);
-        var profile = UpdateTrustConfiguration.Compiled;
-        Assert(profile.Channel == "preview" && !profile.IsConfigured && profile.FeedUris.Count == 0
-            && profile.ManifestPublicKeyPem.Length == 0, "preview must ship without automated update trust");
-        Assert(profile.StagingProductDirectory == "LauncherVI-Preview", "preview staging must be isolated");
-        await LauncherVI.MainWindow.CheckManualPreviewAsync();
-        PackageCleanupChecks.Run(root);
-        using var previewClient = new UpdateFeedClient();
-        foreach (bool probe in new[] { true, false })
-        {
-            try
-            {
-                await previewClient.CheckAsync("1.9.0.0", autoProbe: probe);
-                throw new Exception("Preview accepted an automatic update check.");
-            }
-            catch (InvalidOperationException error) when (error.Message.StartsWith("Self-update is disabled", StringComparison.Ordinal)) { }
-        }
-        Console.WriteLine("PASS: manual Preview trust, disabled feed checks, notice checks and user guidance");
-        return;
-    }
-
     if (!watchdogOnly && !coordinatorOnly && OperatingSystem.IsWindows())
     {
         const string helper = UpdateHelperStaging.HelperExecutableFileName;
@@ -173,30 +109,10 @@ try
     }
     using RSA rsa = RSA.Create(2048);
     string publicKey = rsa.ExportSubjectPublicKeyInfoPem();
+    if (bridgeOnly || args.Length == 1) await CheckBridgeAsync(root, publicKey, Sign);
+    if (bridgeOnly) return;
     using var handler = new FakeHandler();
     using var client = new UpdateFeedClient(handler, publicKey, "stable", [primary, mirror]);
-    // Both orders of signed official feeds must find the first acceptable fix. A routine
-    // fixed-source check still stops on the preferred source.
-    if (coordinatorOnly)
-    {
-        var bytes = Archive("LauncherVI.exe");
-        var lagging = Sign(bytes, "0.1.1.1");
-        var fixedRelease = Sign(bytes, "0.1.1.3");
-        bool AcceptsFix(string v) => UpdateVersion.Compare(v, "0.1.1.3") >= 0;
-        foreach (bool fixFirst in new[] { false, true })
-        {
-            handler.Reply = uri => Response((uri == primary) == fixFirst ? fixedRelease : lagging);
-            Assert((await client.CheckAsync("0.1.1.0", false, acceptVersion: AcceptsFix))?.Version == "0.1.1.3",
-                "required fixes must skip valid but older signed manifests");
-            Assert((await client.CheckAsync("0.1.1.1", false, acceptVersion: AcceptsFix))?.Version == "0.1.1.3",
-                "a mirror up to date with the installed build may still be behind the required release");
-        }
-        handler.Reply = _ => Response(lagging);
-        Assert(await client.CheckAsync("0.1.1.0", false, acceptVersion: AcceptsFix) is null,
-            "no release below the requested minimum may satisfy a mandatory update");
-        Assert((await client.CheckAsync("0.1.1.0", false))?.Version == "0.1.1.1", "routine checks are unchanged");
-        Console.WriteLine("PASS: fixed-source emergency updates with lagging or incomplete mirrors");
-    }
     await LauncherVI.MainWindow.CheckSilentUpdateAsync(root, publicKey, [primary, mirror], Sign);
     if (coordinatorOnly) return;
     PackageCleanupChecks.Run(root);
@@ -237,28 +153,20 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
     string heldLockPath = Path.Combine(root, UpdateInstallTransaction.LockFileName);
     using (var heldInstallLock = new FileStream(heldLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
     {
-        Assert(!UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero, out bool blocked) && blocked,
+        Assert(!UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero),
             "startup wait must observe the helper's held install lock");
-        await Reject<InvalidOperationException>(() => UpdateInstallTransaction.ApplyZipAsync(
-            release, downloaded, lockedInstall, (_, _) => throw new Exception("busy installation reached confirmation"),
-            CancellationToken.None, previousVersion: "0.1.1.0", activeInstallLock: heldInstallLock,
-            installationInUse: _ => true));
-        Assert(File.ReadAllText(Path.Combine(lockedInstall, "LauncherVI.exe")) == "old",
-            "a reopened launcher must defer even when the helper owns the installation lock");
         string heldBackup = await UpdateInstallTransaction.ApplyZipAsync(
             release, downloaded, lockedInstall, (_, _) => Task.FromResult(true),
-            CancellationToken.None, previousVersion: "0.1.1.0", activeInstallLock: heldInstallLock,
-            installationInUse: _ => false);
+            CancellationToken.None, previousVersion: "0.1.1.0", activeInstallLock: heldInstallLock);
         Assert(File.ReadAllText(Path.Combine(lockedInstall, "LauncherVI.exe")) == "new"
             && File.ReadAllText(Path.Combine(heldBackup, "LauncherVI.exe")) == "old",
             "ApplyZipAsync must apply while reusing the active install lock");
-        Assert(!UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero, out _),
+        Assert(!UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero),
             "startup wait must remain blocked while the helper still owns the lock");
     }
     Assert(UpdateWatchdog.TryPromotePendingUpdate(lockedInstall, release.ComparableVersion),
         "the lock reuse fixture must promote its completed update before cleanup");
-    Assert(UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero, out bool waitedAfterRelease)
-        && !waitedAfterRelease,
+    Assert(UpdateInstallTransaction.WaitForInstallLockRelease(lockedInstall, TimeSpan.Zero),
         "startup wait must proceed after the helper releases the install lock");
 
     Assert(new UpdateUiSnapshot(UpdateUiActivity.NotConfigured).StatusKey == "updateSourceNotConfigured"
@@ -576,6 +484,89 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
 }
 finally { Directory.Delete(root, recursive: true); }
 
+static async Task CheckBridgeAsync(string root, string publicKey, Func<byte[], string, string, byte[]> sign)
+{
+    Uri r2 = new("https://dl.ramirinko.top/launcher/manifest.json");
+    Uri vi = new("https://vi.ramirinko.top/api/launcher/update/manifest.json");
+    Uri vix = new("https://vix.ramirinko.top/api/launcher/update/manifest.json");
+    Uri first = new(vi, "manifest-v2.json");
+    Uri backup = new(r2, "manifest-v2.json");
+    byte[] package = Archive("LauncherVI.exe");
+    byte[] legacy = sign(package, "1.2.1.0", "alpha");
+    byte[] final = sign(package, "2.0.0.0", "alpha");
+    List<Uri> requests = [];
+    using var handler = new AsyncFakeHandler();
+    using var client = new UpdateFeedClient(handler, publicKey, "alpha", [r2, vi, vix]);
+    Func<Uri, HttpResponseMessage> reply = uri => Response(uri == vi ? legacy : final);
+    handler.ReplyAsync = (request, _) =>
+    {
+        Assert(request.Method == HttpMethod.Get, "manual selection must not probe");
+        requests.Add(request.RequestUri!);
+        return Task.FromResult(reply(request.RequestUri!));
+    };
+    Task<UpdateRelease?> Check(string installed = "1.2.1.0") => client.CheckAsync(installed, false, "VI");
+    Assert((await Check("1.2.0.0"))?.Version == "1.2.1.0" && requests.SequenceEqual([vi]),
+        "old versions can only find the bridge");
+    requests.Clear();
+    reply = _ => Response(final);
+    Assert(await Check("1.2.0.0") is null && !requests.Contains(first), "never accept v2 via a legacy path");
+    requests.Clear();
+    var release = await Check() ?? throw new Exception("missing v2");
+    Assert(requests.SequenceEqual([first]) && release.Version == "2.0.0.0" && release.FeedUri == vi &&
+        client.LastActiveFeedUri == vi && release.RankedFeedUris.SequenceEqual([vi, r2, vix]) &&
+        client.VerifyConfiguredEnvelope(release.ExportSignedManifest(), vi).Version == release.Version,
+        "manual discovery and helper handoff do not depend on a legacy manifest");
+    reply = _ => Response(package);
+    string path = await client.DownloadVerifiedAsync(release, Path.Combine(root, "bridge-download"));
+    Assert(File.ReadAllBytes(path).SequenceEqual(package) && requests.Last() == new Uri(vi, "packages/LauncherVI-2.0.0.0.zip"),
+        "download uses the original source and signed package");
+    requests.Clear();
+    reply = uri => uri == first ? new HttpResponseMessage(HttpStatusCode.NotFound) : Response(final);
+    Assert((await Check())?.FeedUri == r2 && requests.SequenceEqual([first, backup]), "one alternate source");
+    requests.Clear();
+    reply = _ => Response(final);
+    Assert(await Check("2.0.0.0") is null && requests.SequenceEqual([first]), "do not reinstall");
+    using var doc = JsonDocument.Parse(final);
+    byte[] invalidSignature = JsonSerializer.SerializeToUtf8Bytes(new {
+        payload = doc.RootElement.GetProperty("payload").GetString(),
+        signature = Convert.ToBase64String(new byte[256]) });
+    foreach (Func<HttpResponseMessage> rejected in new Func<HttpResponseMessage>[] {
+        () => new HttpResponseMessage(HttpStatusCode.NotFound),
+        () => throw new HttpRequestException(),
+        () => throw new TaskCanceledException(),
+        () => Response(invalidSignature),
+        () => Response(sign(package, "2.0.0.0", "preview")),
+        () => Response(sign(package, "2.0.0-alpha.1", "alpha")),
+        () => Response(sign(package, "2.0.0", "alpha")),
+        () => Response(sign(package, "1.9.0.0", "alpha")) })
+    {
+        requests.Clear();
+        reply = uri => uri == vi ? Response(legacy) : rejected();
+        Assert(await Check() is null && requests.SequenceEqual([first, backup, vi]), "invalid v2 falls back once");
+    }
+    requests.Clear();
+    var patch = sign(package, "1.2.1.1", "alpha");
+    reply = uri => uri == vi ? Response(patch) : new HttpResponseMessage(HttpStatusCode.NotFound);
+    Assert((await Check())?.Version == "1.2.1.1" && requests.SequenceEqual([first, backup, vi]), "preserve 1.x hotfixes");
+    int v2Reads = 0;
+    using var automatic = new UpdateFeedClient(new AsyncFakeHandler
+    {
+        ReplyAsync = (req, _) =>
+        {
+            if (req.Method == HttpMethod.Head) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+            if (!req.RequestUri!.AbsolutePath.EndsWith("/manifest-v2.json", StringComparison.Ordinal))
+                return Task.FromResult(Response(legacy));
+            Interlocked.Increment(ref v2Reads);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
+    }, publicKey, "alpha", UpdateTrustConfiguration.Compiled.FeedUris);
+    Assert(await automatic.CheckAsync("1.2.1.0") is null && v2Reads == 2, "automatic checks cap v2 requests at two");
+    using var cancel = new CancellationTokenSource();
+    handler.ReplyAsync = (_, ct) => { cancel.Cancel(); return Task.FromCanceled<HttpResponseMessage>(ct); };
+    await Reject<OperationCanceledException>(() => client.CheckAsync("1.2.1.0", false, "VI", cancel.Token));
+    Console.WriteLine("PASS: 1.2.1 bridge, signed v2 discovery, handoff, download, fallback, preview exclusion and cancellation");
+}
+
 static async Task CheckParentExitAsync()
 {
     string shell = Path.Combine(Environment.SystemDirectory, "cmd.exe");
@@ -803,39 +794,6 @@ static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
     string pkgPath = Path.Combine(work, release.PackageFile);
     File.WriteAllBytes(pkgPath, zipBytes);
 
-    // A second launch during parent shutdown must defer the overlay under the installation lock.
-    bool lockHeld = false;
-    await Reject<InvalidOperationException>(() => UpdateInstallTransaction.ApplyZipAsync(release, pkgPath, install,
-        (_, _) => throw new Exception("busy installation reached confirmation"), default, previousVersion: "0.3.2.0",
-        installationInUse: target =>
-        {
-            Assert(Path.GetFullPath(target) == Path.Combine(install, "LauncherVI.exe"), "wrong image checked");
-            try { using var competing = File.Open(Path.Combine(work, UpdateInstallTransaction.LockFileName), FileMode.Open); }
-            catch (IOException) { lockHeld = true; }
-            return true;
-        }));
-    Assert(lockHeld && UpdateWatchdog.TryReadPendingUpdate(install) is null && !File.Exists(Path.Combine(install, "added", "new-feature.dll")),
-        "the update must defer before any installed files are changed");
-    Assert(UpdateParentProcess.IsImageInUse(Environment.ProcessPath!), "live image must be recognized without termination");
-    Console.WriteLine("PASS: competing launch detected under installation lock before any overlay");
-
-    string busyRoot = Path.Combine(root, "busy-rollback");
-    string busyInstall = Directory.CreateDirectory(Path.Combine(busyRoot, "app")).FullName;
-    string busyExe = Path.Combine(busyInstall, "LauncherVI.exe");
-    File.WriteAllText(busyExe, "original");
-    bool opened = false;
-    await Reject<InvalidOperationException>(() => UpdateInstallTransaction.ApplyZipAsync(release, pkgPath, busyInstall,
-        (_, _) => { opened = true; return Task.FromResult(false); }, default, previousVersion: "0.3.2.0",
-        installationInUse: _ => opened));
-    Assert(UpdateWatchdog.TryReadPendingUpdate(busyInstall) is { RecoveryRequired: true } busyPending
-        && File.ReadAllText(busyExe) == "v0.3.3.1-exe" && Directory.Exists(busyPending.BackupDirectory),
-        "a busy failed probe must retain recovery data and leave the live files alone");
-    using (var lease = File.Open(Path.Combine(busyRoot, UpdateInstallTransaction.LockFileName), FileMode.Open))
-        UpdateWatchdog.ExecutePendingRollback(UpdateWatchdog.GetPendingUpdatePath(busyInstall), lease, "deferred");
-    Assert(File.ReadAllText(busyExe) == "original" && UpdateWatchdog.TryReadPendingUpdate(busyInstall) is null,
-        "a deferred rollback must recover on the next cold startup");
-    Console.WriteLine("PASS: busy rollback defers, retains recovery data and restores on a later startup");
-
     // 1. ApplyZipAsync must atomically write pending-update.json on success.
     string backup = await client.ApplyZipAsync(release, pkgPath, install, "0.3.2.0", (_, _) =>
     {
@@ -861,31 +819,12 @@ static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
     // 2. Startup boot-attempt counter increments atomically and triggers rollback after exceeding maxCrashBoots.
     Assert(!UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.2.0", out _, out _),
         "mismatched version must not touch pending-update.json");
-    PendingUpdateRecord? earlier = null;
-    for (int i = 0; i < 3; ++i)
-    {
-        Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var quick, out bool exceeded)
-            && quick!.BootAttempts == 1 && !exceeded, "short normal sessions must not accumulate crashes");
-        Assert(earlier is null || !UpdateWatchdog.TryRecordCleanExit(install, earlier),
-            "a stale session must not consume the next boot attempt");
-        Assert(UpdateWatchdog.TryRecordCleanExit(install, quick!) && !UpdateWatchdog.TryRecordCleanExit(install, quick!)
-            && UpdateWatchdog.TryReadPendingUpdate(install)?.BootAttempts == 0 && Directory.Exists(backup),
-            "clean early exit must be idempotent and keep the rollback backup");
-        earlier = quick;
-    }
     Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var b1, out bool ex1)
         && b1!.BootAttempts == 1 && !ex1, "boot attempt 1/2 must not exceed limit");
-    Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var early, out bool over)
-        && !over && UpdateWatchdog.TryRecordCleanExit(install, early!)
-        && UpdateWatchdog.TryReadPendingUpdate(install)?.BootAttempts == 1,
-        "clean early exit must preserve previous failures");
-    Console.WriteLine("PASS: short exits do not trigger rollback or clear prior crash history");
     Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var b2, out bool ex2)
         && b2!.BootAttempts == 2 && !ex2, "boot attempt 2/2 must not exceed limit");
     Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var b3, out bool ex3)
         && b3!.BootAttempts == 3 && ex3, "boot attempt 3/2 must exceed limit and request rollback");
-
-    Assert(!UpdateWatchdog.TryRecordCleanExit(install, b3!), "do not cancel an already triggered rollback");
 
     // 3. A competing or unrelated installation must not invalidate rollback.
     string other = Directory.CreateDirectory(Path.Combine(work, "other")).FullName;
@@ -904,14 +843,6 @@ static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
             UpdateWatchdog.ExecutePendingRollback(pendingPath, wrongLock, null);
             return Task.CompletedTask;
         });
-
-    using (var recoveryLock = File.Open(Path.Combine(work, UpdateInstallTransaction.LockFileName), FileMode.Open))
-        UpdateWatchdog.ReservePendingRollback(pendingPath, recoveryLock);
-    Assert(UpdateWatchdog.TryReadPendingUpdate(install) is { RecoveryRequired: true }
-        && !UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.3.1")
-        && !UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out _, out _),
-        "a deferred rollback cannot reenter observation or be promoted");
-    Console.WriteLine("PASS: deferred crash rollback is reserved before waiting for other processes");
 
     // 4. Re-write pending-update.json with a pruned directory present in backup + fake helper log containing PII,
     //    then execute pending rollback and verify full restore + rollback-state.json + redacted crash receipt.
