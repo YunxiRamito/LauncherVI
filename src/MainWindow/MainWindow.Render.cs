@@ -165,6 +165,7 @@ public sealed partial class MainWindow
             return;
         }
         _themeSurfaceSuspended = suspended;
+        if (!suspended) ResumeHorizon();
         ThemePlayback.SetWindowMinimized(suspended);
         ThemePlayback.SetSurfaceSuspended(suspended);
         // Keep the last frame still until the shell paints. Recheck the current page

@@ -69,12 +69,13 @@ internal sealed class LauncherJob
         _logArea = $"job/{kind}";
         Label = label;
         Repo = repo;
-        int counter = Interlocked.Increment(ref _counter);
-        Id = $"{kind}-{DateTime.UtcNow.Ticks:x}-{counter}";
+        Sequence = Interlocked.Increment(ref _counter);
+        Id = $"{kind}-{DateTime.UtcNow.Ticks:x}-{Sequence}";
         StartedAt = DateTime.UtcNow;
     }
 
     internal string Id { get; }
+    internal int Sequence { get; }
     internal string Kind { get; }
     internal string Label { get; }
     internal string Repo { get; }
@@ -82,6 +83,7 @@ internal sealed class LauncherJob
     internal CancellationToken Token => _cancel.Token;
     internal LauncherJobState State { get { lock (_gate) return _state; } }
     internal bool IsRunning => State == LauncherJobState.Running;
+    internal bool CanPrune { get { lock (_gate) return _state != LauncherJobState.Running && _children.Count == 0; } }
     internal object? Result { get; private set; }
 
     /// <summary>Job progress and diagnostics. The console reads game output directly from the log.</summary>
@@ -166,19 +168,22 @@ internal sealed class LauncherJob
             if (_state == LauncherJobState.Cancelled)
                 KillTree(process);
         }
+        process.Exited += (_, _) => Detach(process);
         process.EnableRaisingEvents = true;
-        process.Exited += (_, _) =>
-        {
-            lock (_gate)
-                _children.Remove(process);
-        };
     }
 
     internal void Detach(System.Diagnostics.Process process)
     {
         lock (_gate)
-            _children.Remove(process);
+        {
+            if (!_children.Remove(process) || _children.Count != 0 || _state == LauncherJobState.Running)
+                return;
+        }
+        HistoryReady?.Invoke();
     }
+
+    // The manager can inspect other jobs here. Never notify while holding _gate.
+    internal event Action? HistoryReady;
 
     internal void Cancel()
     {
@@ -198,6 +203,7 @@ internal sealed class LauncherJob
         foreach (var child in children)
             KillTree(child);
         Changed?.Invoke(this);
+        HistoryReady?.Invoke();
     }
 
     internal void Finish(LauncherJobState state = LauncherJobState.Done, object? result = null, string? error = null)
@@ -218,6 +224,7 @@ internal sealed class LauncherJob
             Log(error, "error");
         ReportSkippedDebugLines();
         Changed?.Invoke(this);
+        HistoryReady?.Invoke();
     }
 
     internal string? Error { get; private set; }
@@ -274,6 +281,7 @@ internal sealed class LauncherJobManager
     {
         var job = new LauncherJob(kind, label, repo);
         job.Changed += snapshot => Changed?.Invoke(snapshot);
+        job.HistoryReady += () => Prune();
         _jobs[job.Id] = job;
         if (!string.IsNullOrWhiteSpace(repo))
             _byRepo[repo] = job;
@@ -321,9 +329,16 @@ internal sealed class LauncherJobManager
 
     internal void Prune(int keep = 40)
     {
-        var finished = _jobs.Values.Where(job => !job.IsRunning)
-            .OrderByDescending(job => job.StartedAt).Skip(keep).ToList();
-        foreach (var job in finished)
-            _jobs.TryRemove(job.Id, out _);
+        if (_jobs.Count <= keep) return;
+        // Snapshot the dictionary before taking any individual job lock. Sequence
+        // breaks ties when several jobs start on the same system clock tick.
+        var finished = _jobs.Values.Where(job => job.CanPrune)
+            .OrderByDescending(job => job.StartedAt).ThenByDescending(job => job.Sequence).ToArray();
+        // The main window owns the game process separately and marks its launch
+        // Done immediately. Keep its log accessible even during a long session.
+        var lastLaunch = finished.FirstOrDefault(job => job.Kind == "launch" && job.State == LauncherJobState.Done);
+        foreach (var job in finished.Skip(keep))
+            if (job != lastLaunch && job.CanPrune)
+                _jobs.TryRemove(job.Id, out _);
     }
 }

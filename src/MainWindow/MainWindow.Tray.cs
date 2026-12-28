@@ -519,13 +519,13 @@ public sealed partial class MainWindow
         PreferencesPane.ReleaseTransientImageCaches();
         WallpaperLayer.ReleaseWebRendererForIdle();
         ReleaseSkinMemoryForTray();
-        ReleaseSpareHorizon();
+        SuspendHorizon();
     }
 
     private void ReleaseUiMemory()
     {
-        // Recheck the session and actual window state after the grace period. Keep
-        // the current backdrop, so switching back during play needs no config fetch.
+        // Recheck after the grace period. The built-in panorama is entirely
+        // local, so rebuilding it doesn't need a configuration or network refresh.
         var release = PendingVisualRelease;
         if (release == VisualRelease.Game)
         {

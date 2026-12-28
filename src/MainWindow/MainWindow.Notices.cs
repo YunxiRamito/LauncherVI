@@ -61,11 +61,8 @@ public sealed partial class MainWindow
             if (_barNotice is { } notice && _announcementDialog is null && !RequiredUpdateBlocking)
                 _ = StartupStepAsync("notice-details", ShowAnnouncementAsync(notice));
         };
-        // Reuse the shell's existing tick, already suspended by disposal. Usually only the deadline is checked.
-        _onlineStatusTimer.Tick += (_, _) =>
-        {
-            if (!GameSettingsSession.IsRunning) ProcessNotices();
-        };
+        // Keep local expiry active on the slower game timer. ProcessNotices gates network work separately.
+        _onlineStatusTimer.Tick += (_, _) => ProcessNotices();
         ProcessNotices();
     }
 

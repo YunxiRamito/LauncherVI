@@ -14,6 +14,7 @@ public sealed partial class MainWindow
     private string _homeRepository = string.Empty;
     private RepositoryHorizon? _activeHorizon;
     private RepositoryHorizon? _spareHorizon;
+    private bool _horizonSuspended;
     private LauncherPalette _paintedPalette;
     private bool _paintedLightCity;
     private SunsetTheme? _sunsetTheme;
@@ -487,6 +488,9 @@ public sealed partial class MainWindow
 
     private void PaintHorizon(bool animate)
     {
+        // A theme or repository can change while the window is hidden. Rebuild
+        // from the current palette and dimensions on restore, never from stale state.
+        if (_horizonSuspended) return;
         // If the incoming layer has barely appeared, replace only that layer.
         // Forcing it to full opacity before every fast repeat would flash all
         // intermediate colors and reattach the tree for each key repeat.
@@ -558,8 +562,18 @@ public sealed partial class MainWindow
         if (commit) CommitNativePalette();
     }
 
-    private void ReleaseSpareHorizon()
+    private void SuspendHorizon()
     {
-        if (_horizonMotion is null) _spareHorizon = null;
+        FinishHorizonTransition();
+        _horizonSuspended = true;
+        HorizonHost.Children.Clear();
+        _activeHorizon = _spareHorizon = null;
+    }
+
+    private void ResumeHorizon()
+    {
+        if (!_horizonSuspended) return;
+        _horizonSuspended = false;
+        if (_horizonEnabled) PaintHorizon(animate: false);
     }
 }

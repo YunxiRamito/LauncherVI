@@ -66,6 +66,29 @@ job.LogGameOutput("after rotation");
 LauncherLog.FlushGameOutput();
 Check(ReadLines(LauncherPaths.LogHistoryFile).Last().EndsWith("界") &&
     ReadLines(LauncherPaths.LogFile).Single().EndsWith("after rotation"), "UTF-8 byte cap and tail across rotation");
+
+var history = new LauncherJobManager();
+var running = history.Start("build", "running", "repo");
+var game = history.Start("launch", "game");
+game.Finish();
+var withChild = history.Start("precompile", "attached");
+using var ownProcess = System.Diagnostics.Process.GetCurrentProcess();
+withChild.Attach(ownProcess);
+withChild.Finish();
+history.Start("launch", "failed").Finish(LauncherJobState.Failed);
+var completed = Enumerable.Range(0, 48).Select(i => history.Start("build", i.ToString())).ToArray();
+Parallel.ForEach(completed, item => item.Finish());
+Check(completed.Take(8).All(item => history.Get(item.Id) is null) &&
+    completed.TakeLast(40).All(item => history.Get(item.Id) == item), "Keep the newest 40 completed jobs");
+Check(history.Get(running.Id) == running && history.ForRepo("repo") == running, "Keep running jobs");
+Check(history.Get(withChild.Id) == withChild, "Keep jobs with attached processes");
+Check(history.Get(game.Id) == game, "A failed launch must not displace the running game's log");
+withChild.Detach(ownProcess);
+Check(history.Get(withChild.Id) is null, "Last child detached makes old job eligible");
+history.Start("launch", "next game").Finish();
+Check(history.Get(game.Id) is null, "A newer successful launch releases the previous game");
+running.Cancel();
+Check(history.Get(running.Id) is null && history.ForRepo("repo") is null, "Cancellation releases old job");
 Console.WriteLine($"{checks} game log checks passed");
 
 namespace LauncherVI.Engine
