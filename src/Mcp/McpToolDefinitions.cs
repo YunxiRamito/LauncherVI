@@ -14,6 +14,7 @@ internal static class McpToolDefinitions
         "list_repositories",
         "get_diagnostics",
         "list_saves_and_mods",
+        "inspect_workshop_installation",
         "scan_saves_directory", "import_saves_from_directory",
         "check_updates",
         "update_settings",
@@ -33,7 +34,7 @@ internal static class McpToolDefinitions
     internal static bool IsReadOnlyCall(string name, JsonObject? args = null) => name switch
     {
         "get_launcher_status" or "get_active_context" or "get_local_hardware" or "get_game_run_diagnostics" or "get_all_settings" or "list_repositories"
-            or "get_diagnostics" or "list_saves_and_mods" or "check_updates" or "open_launcher_page"
+            or "get_diagnostics" or "list_saves_and_mods" or "inspect_workshop_installation" or "check_updates" or "open_launcher_page"
             or "scan_saves_directory" or "file_list" or "file_read" => true,
         "manage_shader_cache" => args is null || IsShaderCachePreview(args),
         _ => false
@@ -91,11 +92,6 @@ internal static class McpToolDefinitions
                 "Read-only sanitized local hardware: GPU model and dedicated VRAM (unknown when not reliably available), CPU model/physical cores/logical threads, total RAM, Windows version/architecture and .NET/Launcher runtime versions. Bounded collection with partial/timeout fallback; no serials, user names, personal paths or credentials. Use for hardware questions, performance advice and compatibility troubleshooting.",
                 Obj(), readOnly: true),
 
-            Tool(
-                "get_game_run_diagnostics",
-                "Read-only summary of the latest launcher-observed game runs. Includes repository, build, duration, exit code, phase, bounded personal metrics and sanitized port-log evidence when it belongs to the latest run. It never exposes paths, process IDs, command lines, raw logs or account data. A run record does not prove that the game reached its first frame or that a plugin loaded.",
-                Obj(), readOnly: true),
-
             FileTool("file_list", "List up to 100 entries per page. Continue with nextOffset. Trusted trees allow depth 1-4 and a literal keyword to find UTF-8 files and first matching lines (64 KiB per file, 2 MiB total, 4096 entries).", readOnly: true),
             FileTool("file_read", "Read a local ordinary UTF-8 text file up to 64 KiB.", readOnly: true),
             FileTool("file_write", "Create or overwrite UTF-8 text up to 64 KiB. Optional append=true adds text atomically (1 MiB total); existing files require overwrite approval.", text: true),
@@ -103,6 +99,11 @@ internal static class McpToolDefinitions
             FileTool("file_copy", "Copy an ordinary local file up to 16 MiB. A destination directory is not accepted.", twoPaths: true),
             FileTool("file_move", "Move or rename an ordinary local file on the same volume. A destination directory is not accepted.", twoPaths: true),
             FileTool("file_delete", "Delete one ordinary local file or empty directory. There is no recursive deletion."),
+
+            Tool(
+                "get_game_run_diagnostics",
+                "Read-only summary of the latest launcher-observed game runs. Includes repository, build, duration, exit code, phase, bounded personal metrics and sanitized port-log evidence when it belongs to the latest run. It never exposes paths, process IDs, command lines, raw logs or account data. A run record does not prove that the game reached its first frame or that a plugin loaded.",
+                Obj(), readOnly: true),
 
             Tool(
                 "get_all_settings",
@@ -148,6 +149,16 @@ internal static class McpToolDefinitions
                 "list_saves_and_mods",
                 "List Workshop items, active saves, backups, detected roots and the unique suggested candidateSavesDir if the configured path looks wrong. Suggestions do not change settings.",
                 Obj(), readOnly: true),
+
+            Tool(
+                "inspect_workshop_installation",
+                "Read-only health check for a managed Workshop mod or plugin. Pass modId and optionally targetRepo/targetVersion. Reports registration, enabled state, deployment completeness, dependency state, matching installed build, and bounded VISE log evidence. A registered or deployed item is not proof that the game loaded or that its in-game feature worked. Never returns local paths or log text.",
+                Obj(new JsonObject
+                {
+                    ["modId"] = new JsonObject { ["type"] = "string", ["maxLength"] = 160 },
+                    ["targetRepo"] = new JsonObject { ["type"] = "string", ["maxLength"] = 160 },
+                    ["targetVersion"] = new JsonObject { ["type"] = "string", ["maxLength"] = 160 }
+                }), readOnly: true),
 
             Tool("scan_saves_directory",
                 "Read only. Scan a user-specified local save folder, its parent or a nested slot. Use the exact root and slot IDs for import. Show the player slotNumber and title (game progress), never treat the ID as a title.",
