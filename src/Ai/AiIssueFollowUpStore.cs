@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using LauncherVI.Engine;
 
 namespace LauncherVI.Ai;
@@ -30,6 +31,7 @@ internal static class AiIssueFollowUpStore
         AiServiceMode Mode,
         string ConversationScope,
         Guid ConversationId,
+        string Source,
         string Repo,
         string Title,
         string BodyFingerprint,
@@ -79,11 +81,50 @@ internal static class AiIssueFollowUpStore
         var watches = List().Where(x => !(x.ConversationId == conversationId &&
             x.Title.Equals(title, StringComparison.OrdinalIgnoreCase))).ToList();
         var watch = new Watch(Guid.NewGuid(), mode,
-            AiReplyPresentation.Limit(conversationScope, 160), conversationId, "YunxiRamito/LauncherVI", title,
+            AiReplyPresentation.Limit(conversationScope, 160), conversationId, "github", "YunxiRamito/LauncherVI", title,
             Fingerprint(title + "\n" + body), DateTimeOffset.UtcNow, null, null, 0, null, null, false, false, DateTimeOffset.MinValue);
         watches.Insert(0, watch);
         Save(watches);
         return watch;
+    }
+
+    internal static bool TryParseFollowUpRequest(string text, out string source, out int issueNumber)
+    {
+        source = "github";
+        issueNumber = 0;
+        if (string.IsNullOrWhiteSpace(text) || !Regex.IsMatch(text, "(?:跟进|跟進|follow|追踪|追蹤)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            return false;
+        Match match = Regex.Match(text, @"(?:(github|网站|網站|site)\s*)?#\s*(\d{1,7})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!match.Success || !int.TryParse(match.Groups[2].Value, out issueNumber) || issueNumber <= 0) return false;
+        if (match.Groups[1].Success && match.Groups[1].Value.StartsWith("网", StringComparison.OrdinalIgnoreCase) ||
+            match.Groups[1].Value.Equals("site", StringComparison.OrdinalIgnoreCase)) source = "site";
+        return true;
+    }
+
+    internal static Watch? TrackKnownIssue(AiServiceMode mode, string conversationScope, Guid conversationId,
+        string source, int issueNumber, string title = "")
+    {
+        if (source is not ("github" or "site") || issueNumber is <= 0 or > 9_999_999 || string.IsNullOrWhiteSpace(conversationScope)) return null;
+        title = AiReplyPresentation.Limit(AiReplyPresentation.Draft(title).ReplaceLineEndings(" ").Trim(), AiReplyPresentation.TitleLimit);
+        if (title.Length == 0) title = $"Issue #{issueNumber}";
+        var watches = List().Where(x => !(x.ConversationId == conversationId && x.Source == source && x.IssueNumber == issueNumber)).ToList();
+        string repo = source == "github" ? "YunxiRamito/LauncherVI" : "";
+        string? url = source == "github" ? $"https://github.com/YunxiRamito/LauncherVI/issues/{issueNumber}" : null;
+        var watch = new Watch(Guid.NewGuid(), mode, AiReplyPresentation.Limit(conversationScope, 160), conversationId,
+            source, repo, title, "", DateTimeOffset.UtcNow, issueNumber, url, 0, null, null, true, false, DateTimeOffset.MinValue);
+        watches.Insert(0, watch);
+        Save(watches);
+        return watch;
+    }
+
+    internal static bool Cancel(Guid id)
+    {
+        var watches = List().ToList();
+        int index = watches.FindIndex(x => x.Id == id);
+        if (index < 0) return false;
+        watches[index] = watches[index] with { FollowUpEnabled = false, Unread = false };
+        Save(watches);
+        return true;
     }
 
     internal static bool SetFollowUp(Guid id, bool enabled, bool markRead = true)
@@ -117,7 +158,7 @@ internal static class AiIssueFollowUpStore
         {
             cancellation.ThrowIfCancellationRequested();
             var watch = watches[i];
-            if (!watch.Repo.Equals("YunxiRamito/LauncherVI", StringComparison.OrdinalIgnoreCase) ||
+            if (watch.Source != "github" || !watch.Repo.Equals("YunxiRamito/LauncherVI", StringComparison.OrdinalIgnoreCase) ||
                 !watch.FollowUpEnabled || now - watch.LastChecked < TimeSpan.FromMinutes(20)) continue;
             try
             {
@@ -197,7 +238,8 @@ internal static class AiIssueFollowUpStore
     }
 
     private static bool IsValid(Watch watch) => watch.Id != Guid.Empty && watch.ConversationId != Guid.Empty &&
-        watch.ConversationScope.Length is > 0 and <= 160 && watch.Repo == "YunxiRamito/LauncherVI" &&
+        watch.ConversationScope.Length is > 0 and <= 160 && watch.Source is ("github" or "site") &&
+        (watch.Source != "github" || watch.Repo == "YunxiRamito/LauncherVI") &&
         watch.Title.Length is >= 3 and <= AiReplyPresentation.TitleLimit && watch.SubmittedAt > DateTimeOffset.UnixEpoch;
 
     private static void Save(IEnumerable<Watch> watches)
