@@ -86,7 +86,9 @@ public sealed partial class MainWindow
         bool busy = AiChatDrawer.IsBusy;
         bool animate = !_reduceMotion && !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
         var ink = (SolidColorBrush)Root.Resources["BadgeLabelBrush"];
-        string status = busy ? _text.Get("aiWorking") : string.Empty;
+        string status = busy
+            ? _text.Get("aiWorking")
+            : AiChatDrawer.HasPendingFollowUp ? _text.Get("aiFollowUpReady") : string.Empty;
         AutomationProperties.SetItemStatus(AiTitleButton, status);
         ToolTipService.SetToolTip(AiTitleButton, (_text.Get("aiAssistantButton") + " " + status).TrimEnd());
         TitleStar.ShowState(AiTitleButton.Foreground as SolidColorBrush ?? ink, busy, animate && !_closed && AiTitleButton.Visibility == Visibility.Visible,
