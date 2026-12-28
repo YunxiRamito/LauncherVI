@@ -241,6 +241,10 @@ if ($isPreview) {
 Write-Host ("更新包  : $zip  ($([math]::Round($size/1MB,1)) MB) [仅用于 R2 在线热更新，不含运行时；独立绿色版请用 tools\Build-Portable.ps1]")
 Write-Host ("清单    : " + (Join-Path $feedDir 'manifest.json'))
 Write-Host ""
+if ([version]$Version -gt [version]'1.2.1.0') {
+    Write-Host "旧 manifest.json 必须继续提供 1.2.1.0。首次 2.0 升级使用独立 manifest-v2.json 和含字体的完整应用包，详见 Updates/README.md。"
+    return
+}
 Write-Host "上传到 R2（读 tools\secrets\cloudflare-r2.token）："
 Write-Host "  pwsh -NoProfile -File tools\publish-update.ps1 -Version $Version -Channel $Channel -Proxy http://127.0.0.1:7890"
 Write-Host ""
