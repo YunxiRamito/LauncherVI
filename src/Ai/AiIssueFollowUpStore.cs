@@ -218,7 +218,10 @@ internal static class AiIssueFollowUpStore
 
     private static async Task<(int Number, string? Url)> FindIssueAsync(Watch watch, CancellationToken cancellation)
     {
-        string query = $"repo:{watch.Repo} in:title \"{watch.Title.Replace(\"\\\", \" ").Replace(\"\"\", \" ")}\"";
+        string escapedTitle = watch.Title
+            .Replace("\\", " ", StringComparison.Ordinal)
+            .Replace("\"", " ", StringComparison.Ordinal);
+        string query = $"repo:{watch.Repo} in:title \"{escapedTitle}\"";
         JsonNode? result = await GithubApi.GetAsync($"/search/issues?q={Uri.EscapeDataString(query)}&per_page=10&sort=created&order=desc", "", cancellation).ConfigureAwait(false);
         if (result?["items"] is not JsonArray items) return (0, null);
         foreach (JsonNode? node in items)
