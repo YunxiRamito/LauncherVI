@@ -51,20 +51,20 @@ struct Workspace {
     }
 
     bool prepare() {
-        // Only the owner, administrators and SYSTEM may use the extracted installer.
+        // Never stage an elevated executable in a user-controlled download directory.
         PSECURITY_DESCRIPTOR sd = nullptr;
         if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)", SDDL_REVISION_1, &sd, nullptr))
+            L"D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)", SDDL_REVISION_1, &sd, nullptr))
             return false;
         SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
         wchar_t path[MAX_PATH];
-        DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-        bool ok = n && n < MAX_PATH && create(wstring(path).substr(0, wstring(path).find_last_of(L'\\')), sa);
+        const UINT n = GetSystemWindowsDirectoryW(path, MAX_PATH);
+        bool ok = n && n < MAX_PATH && create(wstring(path) + L"\\Temp", sa);
         if (!ok) {
-            PWSTR local = nullptr;
-            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local))) {
-                ok = create(local, sa);
-                CoTaskMemFree(local);
+            PWSTR programs = nullptr;
+            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &programs))) {
+                ok = create(programs, sa);
+                CoTaskMemFree(programs);
             }
         }
         LocalFree(sd);
@@ -119,8 +119,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     if (!work.prepare() || !redirect(L"TMP", L"LVI_SETUP_OLD_TMP", work.dir) ||
         !redirect(L"TEMP", L"LVI_SETUP_OLD_TEMP", work.dir) ||
         !SetEnvironmentVariableW(L"LVI_SETUP_SCRATCH", work.dir.c_str()))
-        return fail(L"无法创建安装临时目录。请将安装包移至本机可写的文件夹后重试。",
-                    L"Cannot create a setup folder. Move this installer to a writable local folder and retry.");
+        return fail(L"无法创建安装临时目录。请检查系统盘空间和安装权限。",
+                    L"Cannot create a setup folder. Check system drive space and installation permissions.");
     if (!extract(work))
         return fail(L"安装包校验或解压失败。请检查磁盘空间，必要时重新下载安装包。",
                     L"Setup could not verify or extract the installer. Check disk space or download it again.");
@@ -130,7 +130,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(work.file.c_str(), command.data(), nullptr, nullptr, FALSE, 0,
-                        nullptr, nullptr, &si, &pi))
+                        nullptr, work.dir.c_str(), &si, &pi))
         return fail(L"安装向导未能启动。请检查 Windows 的应用运行限制。",
                     L"Could not start Setup. Check Windows application restrictions.");
     CloseHandle(pi.hThread);
