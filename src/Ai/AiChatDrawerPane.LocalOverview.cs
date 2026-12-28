@@ -8,7 +8,7 @@ public sealed partial class AiChatDrawerPane
     // account details, connection addresses, or arbitrary setting values.
     private async Task<string> BuildLocalOverviewAsync(bool shaders, CancellationToken ct)
     {
-        var s = LauncherSettingsStore.Reload();
+        var s = LauncherSettingsStore.ReadSnapshot();
         string Clean(string value) => value.Length is > 0 and <= 120 &&
             value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '/' or '.' or '+') ? value : "—";
         string auto = s.Precompile.AutoPruneCache

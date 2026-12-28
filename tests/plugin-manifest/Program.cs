@@ -54,6 +54,7 @@ internal static class Program
         DeclarativePluginIsLoadable();
         ContractV10Checks();
         HandoffChecks().GetAwaiter().GetResult();
+        PluginLaunchChecks.Run((name, ok) => Check(name, ok));
         AvatarSourceChecks().GetAwaiter().GetResult();
         ModCacheAndMatrixChecks();
         HotReplaceChecks();

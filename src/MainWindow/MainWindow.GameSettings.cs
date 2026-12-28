@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using LauncherVI.Engine;
+using LauncherVI.Plugins;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
@@ -121,12 +122,16 @@ public sealed partial class MainWindow
 
     // If a launch is cancelled or fails after Process.Start, the usual watcher below the
     // splash may never be installed. Keep the same owner until the process really exits.
-    private void EnsureStartupWatcher(Process? process, string repo)
+    private void EnsureStartupWatcher(Process? process, string repo, LaunchSessionInfo? session)
     {
+        // A failed Process.Start has no watcher. A preparation-only wrapper
+        // still needs reaping, but never became a running game for plugins.
+        if (process is null || session is { ProcessId: 0 })
+            EndPluginSession(session);
         if (process is null || !ReferenceEquals(process, _gameProcess) || ReferenceEquals(process, _watchedGameProcess))
             return;
         _watchedGameProcess = process;
-        _ = WatchGameExitAsync(process, null, repo);
+        _ = WatchGameExitAsync(process, session, null, repo);
     }
 
     private void ReleaseGameProcess(Process process)

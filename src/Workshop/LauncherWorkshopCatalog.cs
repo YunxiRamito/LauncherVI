@@ -223,10 +223,11 @@ internal static class LauncherWorkshopCatalogParser
 
     internal static bool TryPackage(string? raw, string hosting, long bytes, string? hash, out Uri? uri)
     {
-        if (hosting.Length == 0) return IsAllowedPackageUrl(raw, out uri);
         uri = null;
-        return bytes is > 0 and <= LauncherWorkshopStore.MaxPackageBytes && HostedDownloads.Digest(hash) &&
-            HostedDownloads.ValidUrl(raw, hosting, out uri);
+        if (bytes is <= 0 or > LauncherWorkshopStore.MaxPackageBytes || !HostedDownloads.Digest(hash))
+            return false;
+        return hosting.Length == 0 ? IsAllowedPackageUrl(raw, out uri)
+            : HostedDownloads.ValidUrl(raw, hosting, out uri);
     }
 
     internal static bool IsAllowedPackageUrl(string? raw, out Uri? uri)

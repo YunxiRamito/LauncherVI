@@ -79,9 +79,7 @@ internal sealed record RepositoryRegistryOutcome(
 /// <summary>
 /// 卸载一个本地仓库时的"删什么"判定与执行。
 /// <para>
-/// 这里只碰文件系统：注册表条目（Installed / LaunchProfiles / Precompile.Compiled）由调用方
-/// 在文件删干净之后才清。顺序是刻意的——文件删不掉时留着登记，用户能重试，
-/// 也不会出现"列表里没有、磁盘上还在、启动按钮却以为没装"的三方不一致。
+/// 文件删干净后再提交登记。若提交失败，保留原登记供用户仅重试移出列表。
 /// </para>
 /// </summary>
 internal static class LauncherRepositoryRemoval
@@ -221,8 +219,48 @@ internal static class LauncherRepositoryRemoval
             RemovesShaderCache: effectiveDeleteShaders && singleShaderPreview.Folders.Count > 0);
     }
 
+    // Called under the build and settings gates. Unregistering or promoting a
+    // fallback replaces entries without editing a nested port/profile in place.
+    internal static T CommitRegistration<T>(LauncherSettings settings, Func<LauncherSettings, T> change,
+        Func<LauncherSettings, bool> save)
+    {
+        var installed = settings.Installed;
+        var seen = settings.SeenVersions;
+        var prompted = settings.Ui.PortProfilePromptedRepos;
+        var profiles = settings.Ui.LaunchProfiles;
+        var compiled = settings.Precompile.Compiled;
+        var unsupported = settings.Precompile.Unsupported;
+        string selectedRepo = settings.Ui.SelectedRepo;
+        string selectedVersion = settings.Ui.SelectedVersion;
+        try
+        {
+            settings.Installed = new(installed, installed.Comparer);
+            settings.SeenVersions = new(seen, seen.Comparer);
+            settings.Ui.PortProfilePromptedRepos = new(prompted, prompted.Comparer);
+            settings.Ui.LaunchProfiles = new(profiles, profiles.Comparer);
+            settings.Precompile.Compiled = new(compiled, compiled.Comparer);
+            settings.Precompile.Unsupported = new(unsupported, unsupported.Comparer);
+            T result = change(settings);
+            if (!save(settings))
+                throw new IOException("无法保存仓库登记。");
+            return result;
+        }
+        catch
+        {
+            settings.Installed = installed;
+            settings.SeenVersions = seen;
+            settings.Ui.PortProfilePromptedRepos = prompted;
+            settings.Ui.LaunchProfiles = profiles;
+            settings.Precompile.Compiled = compiled;
+            settings.Precompile.Unsupported = unsupported;
+            settings.Ui.SelectedRepo = selectedRepo;
+            settings.Ui.SelectedVersion = selectedVersion;
+            throw;
+        }
+    }
+
     /// <summary>
-    /// 磁盘文件确认删除成功（或“仅移出列表”）之后，原子提交 <see cref="LauncherInstalledBuilds"/> 与设置侧登记变更。
+    /// 磁盘文件确认删除成功（或“仅移出列表”）之后，修改构建表和设置。调用方负责提交与回滚。
     /// 任何磁盘删除失败时调用方不得调用本方法。
     /// </summary>
     internal static RepositoryRegistryOutcome CommitRemoval(
@@ -580,6 +618,14 @@ internal static class LauncherRepositoryRemoval
     internal static RepositoryRemovalOutcome Execute(RepositoryRemovalPlan plan,
         Action<RepositoryRemovalProgress>? progress = null)
     {
+        if (plan.Folders.Count > 0)
+        {
+            try { LauncherInstalledBuilds.ValidateRemovalIndex(); }
+            catch (IOException indexError)
+            {
+                return new RepositoryRemovalOutcome(false, indexError.Message, [], plan.Folders);
+            }
+        }
         using var cacheBatch = DownloadPackageCache.BeginBatch();
         var deleted = new List<string>();
         var leftover = new List<string>();

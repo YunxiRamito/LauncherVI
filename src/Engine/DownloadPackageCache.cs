@@ -142,9 +142,10 @@ internal static class DownloadPackageCache
         public void Dispose() { gate.Release(); batch.Dispose(); }
 
         internal async Task<bool> RestoreAsync(string destination, long size, CancellationToken token,
-            Action? validate = null, long maxBytes = 4L << 30)
+            Action? validate = null, long maxBytes = 4L << 30, Func<Task>? beforePublish = null)
         {
             string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            bool publishing = false;
             try
             {
                 foreach (var file in Candidates(digest))
@@ -158,6 +159,12 @@ internal static class DownloadPackageCache
                         RemovePackage(file);
                         continue;
                     }
+                    if (beforePublish is not null)
+                    {
+                        // A refused commit is not a cache miss. Do not retry over the network under a write lease.
+                        publishing = true;
+                        await beforePublish().ConfigureAwait(false);
+                    }
                     token.ThrowIfCancellationRequested();
                     validate?.Invoke();
                     File.Move(temp, destination, true);
@@ -165,7 +172,7 @@ internal static class DownloadPackageCache
                     return true;
                 }
             }
-            catch (Exception e) when (Optional(e)) { }
+            catch (Exception e) when (!publishing && Optional(e)) { }
             finally { Remove(temp); }
             return false;
         }

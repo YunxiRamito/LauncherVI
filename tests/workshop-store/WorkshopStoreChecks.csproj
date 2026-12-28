@@ -20,6 +20,7 @@
     <Compile Include="../../src/Connection/RepositoryDownloadRoutes.Parallel.cs" Link="RepositoryDownloadRoutes.Parallel.cs" />
     <Compile Include="../../src/Connection/RepositoryDownloadRoutes.Packages.cs" Link="RepositoryDownloadRoutes.Packages.cs" />
     <Compile Include="Program.cs" />
+    <Compile Include="LeaseAndRollbackNoticeChecks.cs" />
     <Compile Include="LeonidaSubChecks.cs" />
     <Compile Include="../../src/Workshop/WorkshopCompatibility*.cs" />
     <Compile Include="CompatibilityChecks.cs" />

@@ -54,14 +54,52 @@ internal static class LauncherInstalledBuilds
 
     internal static IReadOnlyList<InstalledBuild> Load() => Load(forUpdate: false);
 
-    private static IReadOnlyList<InstalledBuild> Load(bool forUpdate, bool requireComplete = false)
+    // Fail before deleting files if the index is already unreadable or incomplete.
+    internal static void ValidateRemovalIndex() => Load(forUpdate: true, requireComplete: true);
+
+    // Take the build gate before the settings gate, as TryAdopt does. The callback
+    // must throw if its settings commit fails. File deletion is never retried here.
+    internal static T CommitRemoval<T>(Func<T> commit)
     {
         lock (Gate)
         {
+            // Preserve unknown fields from newer launchers instead of reserializing a snapshot.
+            Load(forUpdate: true, requireComplete: true, out string? previous);
             try
             {
-                string json = System.IO.File.ReadAllText(StoreFile);
-                var list = JsonSerializer.Deserialize<List<InstalledBuild>>(json, Options)
+                return commit();
+            }
+            catch (Exception commitError)
+            {
+                try
+                {
+                    // Unregistration cannot create an absent index. Skip rewriting an
+                    // unchanged index, especially when a write lock blocked the first move.
+                    if (previous is not null && (!File.Exists(StoreFile) || File.ReadAllText(StoreFile) != previous))
+                        LauncherPaths.WriteAllTextAtomic(StoreFile, previous);
+                }
+                catch (Exception rollbackError) when (rollbackError is IOException or UnauthorizedAccessException)
+                {
+                    LauncherLog.Write("repository", $"恢复构建登记失败：{rollbackError.Message}");
+                    throw new IOException("无法恢复构建登记。", new AggregateException(commitError, rollbackError));
+                }
+                throw;
+            }
+        }
+    }
+
+    private static IReadOnlyList<InstalledBuild> Load(bool forUpdate, bool requireComplete = false) =>
+        Load(forUpdate, requireComplete, out _);
+
+    private static IReadOnlyList<InstalledBuild> Load(bool forUpdate, bool requireComplete, out string? original)
+    {
+        lock (Gate)
+        {
+            original = null;
+            try
+            {
+                original = File.ReadAllText(StoreFile);
+                var list = JsonSerializer.Deserialize<List<InstalledBuild>>(original, Options)
                     ?? throw new JsonException("Expected an installed-build array.");
                 var valid = list.Where(entry => entry is not null && !string.IsNullOrEmpty(entry.Repo) &&
                     !string.IsNullOrEmpty(entry.Version) && !string.IsNullOrEmpty(entry.BuildId) &&

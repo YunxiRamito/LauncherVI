@@ -394,6 +394,40 @@ try
     Check(!settingsErr && settingsPayload["ok"]?.GetValue<bool>() == true, "get_all_settings ok");
     Check(!settingsPayload.ToJsonString().Contains("accessToken", StringComparison.OrdinalIgnoreCase), "get_all_settings never leaks tokens");
 
+    if (args.Length == 3 && args[2] == "--settings-snapshots")
+    {
+        string path = Path.Combine(dataDir, "settings.json");
+        var edited = JsonNode.Parse(initialSettingsJson)!.AsObject();
+        edited["precompile"]!["defaultsVersion"] = 1;
+        int snapshotId = 600;
+        foreach (string language in new[] { "ja", "en" })
+        {
+            edited["ui"]!["language"] = language;
+            string external = edited.ToJsonString();
+            File.WriteAllText(path, external, new UTF8Encoding(false));
+            var snapshot = UnwrapToolResult(await SendAsync(new
+            {
+                jsonrpc = "2.0", id = ++snapshotId, method = "tools/call",
+                @params = new { name = "get_all_settings", arguments = new { } }
+            }), out bool readError);
+            Check(!readError && snapshot["language"]?.GetValue<string>() == language,
+                "get_all_settings reads external settings changes");
+            Check(File.ReadAllText(path) == external, "read-only settings query does not persist migration");
+        }
+        File.WriteAllText(path, "{", new UTF8Encoding(false));
+        await SendAsync(new
+        {
+            jsonrpc = "2.0", id = ++snapshotId, method = "tools/call",
+            @params = new { name = "get_all_settings", arguments = new { } }
+        });
+        Check(File.Exists(path) && File.ReadAllText(path) == "{", "snapshot leaves malformed settings in place");
+        proc.StandardInput.Close();
+        string remaining = await proc.StandardOutput.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(8));
+        Check(remaining.Length == 0 && proc.WaitForExit(5000) && proc.ExitCode == 0, "settings stdio exits cleanly on EOF");
+        Console.WriteLine($"MCP settings snapshot checks passed ({passed} assertions including protocol prechecks).");
+        return 0;
+    }
+
     // 2h. update_settings -> verifies .bak + persistence + unsafe dir rejection
     var updatePayload = UnwrapToolResult(await SendAsync(new
     {

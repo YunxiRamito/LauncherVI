@@ -217,7 +217,6 @@ internal static class LauncherUpdates
     internal static async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellation, Action<string>? log = null,
         bool includeSourceBuilds = true)
     {
-        var settings = LauncherSettingsStore.Current;
         var result = new UpdateCheckResult { CheckedAt = DateTime.UtcNow.ToString("o") };
         _ = includeSourceBuilds;
 
@@ -238,7 +237,8 @@ internal static class LauncherUpdates
                 installedByRepo[build.Repo] = list = [];
             list.Add(build);
         }
-        foreach (var (repo, entry) in settings.Installed.ToArray())
+        var registered = LauncherSettingsStore.WithCurrent(current => current.Installed.ToArray());
+        foreach (var (repo, entry) in registered)
         {
             if (entry.IsAdopted || entry.IsBuilt || string.IsNullOrWhiteSpace(entry.Version))
                 continue;
@@ -297,9 +297,8 @@ internal static class LauncherUpdates
             .OrderByDescending(update => ParseDate(update.PublishedAt))
             .ToList();
 
-        settings.Updates.LastCheckAt = result.CheckedAt;
-        settings.Updates.LastResult = result;
-        LauncherSettingsStore.Save(settings);
+        if (!LauncherSettingsStore.CommitUpdateCheck(result, cancellation))
+            throw new IOException("仓库更新检查已结束，但检查结果未能保存。请检查数据目录写入权限后重试。");
         log?.Invoke($"仓库更新检查完成：已比对 {result.CheckedCount} 个，可更新 {result.Updates.Count} 个，跳过 {result.SkippedCount} 个");
         return result;
     }
@@ -417,6 +416,8 @@ internal static class LauncherUpdates
         cancellation.ThrowIfCancellationRequested();
         var settings = LauncherSettingsStore.Current;
 
+        var adapter = LauncherRuntime.AdapterFor(repo);
+        InstalledPort? installedPort = null;
         var install = await LauncherRepositoryInstall.InstallAsync(
             repoCatalog,
             settings,
@@ -425,24 +426,20 @@ internal static class LauncherUpdates
             versionName: targetVersion,
             accessToken: LauncherAccountClient.CurrentAccessToken,
             progress: progress,
-            cancellation, trace, deferMods, acquireWriteLock).ConfigureAwait(true);
+            cancellation, trace, deferMods, acquireWriteLock,
+            currentSettings: () => LauncherSettingsStore.Current,
+            commitSettings: record => (installedPort = LauncherRuntime.CommitInstalledPort(record, adapter)) is not null)
+            .ConfigureAwait(true);
 
-        if (!install.Ok || install.Build is not { } build)
+        if (!install.Ok || install.Build is not { } build || installedPort is null)
         {
             string message = string.IsNullOrWhiteSpace(install.Message) ? "从本站仓库目录下载失败" : install.Message;
             job.Log(message, "warn");
             return new DeployOutcome { Error = message, Skipped = install.Failure == RepositoryInstallFailure.MirrorQuota };
         }
 
-        // InstallAsync has already committed the build and contract. Complete the
-        // settings registration even if cancellation arrived during that commit.
-        var installedPort = LauncherRuntime.RegisterInstalledPort(settings, build.Repo, build,
-            LauncherRuntime.AdapterFor(build.Repo));
-        settings.ForgetShaderCompiled(build.Repo);
-        if (!LauncherSettingsStore.Save(settings))
-            return new DeployOutcome { Error = "端口已安装，但无法保存启动器设置" };
-
         cancellation.ThrowIfCancellationRequested();
+        settings = LauncherSettingsStore.Current;
         if (settings.Precompile.ClearOnVersionChange && settings.SeenVersions.TryGetValue(build.Repo, out var seen) &&
             seen.Length > 0 && !string.Equals(seen, build.Version, StringComparison.Ordinal))
         {
