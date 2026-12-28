@@ -165,7 +165,8 @@ public partial class App : Application
                 return true;
 
             Engine.LauncherLog.Error("update", "触发自动回退失败：无法拉起 UpdateHelper --rollback-pending");
-            return false;
+            // Keep the pending record and stop before promoting or launching the possibly broken build.
+            return true;
         }
         catch (Exception error)
         {

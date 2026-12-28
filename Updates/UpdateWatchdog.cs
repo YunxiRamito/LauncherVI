@@ -351,7 +351,7 @@ public static class UpdateWatchdog
         try
         {
             PendingUpdateRecord? pending = TryReadPendingUpdateForVersion(installDirectory, currentVersion);
-            if (pending is null)
+            if (pending is null || pending.BootAttempts > pending.MaxCrashBoots)
                 return false;
             string path = GetPendingUpdatePath(installDirectory);
             ValidatePendingFileLocation(path, out _, out string parent);
