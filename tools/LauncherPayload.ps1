@@ -181,6 +181,130 @@ function Split-LauncherPayload {
     [pscustomobject]@{ Root = $resolved; App = $app.ToArray(); Runtime = $runtime.ToArray() }
 }
 
+# The release inventory includes the license and history files. A change to any
+# of them disqualifies the entire font set from reuse, even when the TTFs match.
+$script:LauncherFontNames = @(
+    'Audiowide-FONTLOG.txt', 'Audiowide-OFL.txt', 'Audiowide-Regular.ttf',
+    'BarlowCondensed-ExtraBold.ttf', 'BarlowCondensed-OFL.txt',
+    'DMSerifDisplay-OFL.txt', 'DMSerifDisplay-Regular.ttf',
+    'RacingSansOne-FONTLOG.txt', 'RacingSansOne-OFL.txt', 'RacingSansOne-Regular.ttf',
+    'RussoOne-FONTLOG.txt', 'RussoOne-OFL.txt', 'RussoOne-Regular.ttf',
+    'SmileySans-OFL.txt', 'SmileySans-Oblique.ttf'
+)
+
+function Get-LauncherFontInventory {
+    param(
+        [Parameter(Mandatory)]$Payload,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$Channel
+    )
+    if ($Version -cne ([version]$Version).ToString(4)) { throw 'Expected a four-part font inventory version.' }
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $paths = [string[]]@($Payload.App | ForEach-Object { $_.Replace('\', '/') } | Where-Object { $_ -like 'Resources/fonts/*' })
+    [Array]::Sort($paths, [StringComparer]::Ordinal)
+    foreach ($required in $script:LauncherFontNames) {
+        if ("Resources/fonts/$required" -cnotin $paths) { throw "Missing font resource: $required" }
+    }
+    foreach ($dir in 'Resources', 'Resources/fonts') {
+        if ([IO.File]::GetAttributes((Join-Path $Payload.Root $dir)) -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Font directory is a reparse point: $dir"
+        }
+    }
+    $files = foreach ($relative in $paths) {
+        if ($relative -cnotmatch '\AResources/fonts/[a-zA-Z0-9_.-]+\z' -or !$names.Add($relative)) {
+            throw "Unexpected or duplicate font resource: $relative"
+        }
+        $file = Get-Item -LiteralPath (Join-Path $Payload.Root $relative) -ErrorAction Stop
+        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint -or $file.Length -lt 1) {
+            throw "Empty or redirected font resource: $relative"
+        }
+        [ordered]@{
+            path = $relative
+            sizeBytes = $file.Length
+            sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        }
+    }
+    [ordered]@{ schema = 1; version = $Version; channel = $Channel; files = @($files) }
+}
+
+function Write-LauncherFontInventory {
+    param([Parameter(Mandatory)]$Inventory, [Parameter(Mandatory)][string]$Path)
+    $json = ConvertTo-Json -InputObject $Inventory -Depth 4 -Compress
+    [IO.File]::WriteAllText($Path, $json, [Text.UTF8Encoding]::new($false))
+}
+
+function Read-LauncherFontBaseline {
+    param([Parameter(Mandatory)][string]$Path)
+    $file = Get-Item -LiteralPath $Path -ErrorAction Stop
+    if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint -or $file.Length -lt 1 -or $file.Length -gt 65536) {
+        throw 'Invalid archived font inventory file.'
+    }
+    $json = [IO.File]::ReadAllText($file.FullName, [Text.UTF8Encoding]::new($false, $true))
+    $inventory = ConvertFrom-Json -InputObject $json -ErrorAction Stop
+    if (($inventory.PSObject.Properties.Name -join ',') -cne 'schema,version,channel,files' -or
+        ($inventory.schema -isnot [long] -and $inventory.schema -isnot [int]) -or $inventory.schema -ne 1 -or
+        $inventory.version -isnot [string] -or $inventory.version -cne ([version]$inventory.version).ToString(4) -or
+        $inventory.channel -isnot [string] -or !$inventory.channel -or $inventory.files -isnot [array] -or
+        (ConvertTo-Json -InputObject $inventory -Depth 4 -Compress) -cne $json) {
+        throw 'Expected a canonical archived font inventory.'
+    }
+    $inventory
+}
+
+# Inputs are trusted release inventories, never paths supplied by a remote feed.
+# Return either all six descriptors or none. No partial reuse is permitted.
+function Get-LauncherUnchangedFonts {
+    param([Parameter(Mandatory)]$Current, [Parameter(Mandatory)]$Baseline)
+    if ($Current.schema -ne 1 -or $Baseline.schema -ne 1 -or $Current.channel -cne $Baseline.channel -or
+        [version]$Current.version -le [version]$Baseline.version -or
+        $Current.files.Count -ne $script:LauncherFontNames.Count -or
+        (ConvertTo-Json -InputObject $Current.files -Compress -Depth 3) -cne
+        (ConvertTo-Json -InputObject $Baseline.files -Compress -Depth 3)) { return }
+    foreach ($name in $script:LauncherFontNames) {
+        if ("Resources/fonts/$name" -cnotin $Current.files.path) { return }
+    }
+    foreach ($font in $Current.files) {
+        if ($font.sizeBytes -lt 1 -or $font.sha256 -cnotmatch '\A[0-9a-f]{64}\z') { return }
+    }
+    $Current.files | Where-Object { $_.path.EndsWith('.ttf', [StringComparison]::Ordinal) }
+}
+
+function Assert-LauncherZipFonts {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Inventory, [switch]$WithoutFonts)
+    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        $expected = @($Inventory.files | Where-Object { !$WithoutFonts -or $_.path -cnotlike '*.ttf' })
+        $actual = @($archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -like 'Resources/fonts/*' })
+        if ($actual.Count -ne $expected.Count) { throw 'Unexpected font entry count in application ZIP.' }
+        foreach ($item in $expected) {
+            $entry = $archive.GetEntry($item.path)
+            if ($null -eq $entry -or $entry.Length -ne $item.sizeBytes) { throw "Missing or invalid ZIP entry: $($item.path)" }
+            $stream = $entry.Open()
+            try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant() }
+            finally { $stream.Dispose() }
+            if ($digest -cne $item.sha256) { throw "Mismatched font resource in ZIP: $($item.path)" }
+        }
+    }
+    finally { $archive.Dispose() }
+}
+
+function Write-LauncherOfflineFontTestZip {
+    param([Parameter(Mandatory)]$Payload, [Parameter(Mandatory)]$Current, [Parameter(Mandatory)]$Baseline)
+    $requiredFonts = @(Get-LauncherUnchangedFonts -Current $Current -Baseline $Baseline)
+    if ($requiredFonts.Count -ne 6) { return }
+    if (!$env:GTAVI_TMP -or ![IO.Path]::IsPathFullyQualified($env:GTAVI_TMP)) {
+        throw 'Offline font rehearsal requires a managed temporary directory.'
+    }
+    $directory = Join-Path $env:GTAVI_TMP ([IO.Path]::GetRandomFileName())
+    New-Item -ItemType Directory -Path $directory -ErrorAction Stop | Out-Null
+    $destination = Join-Path $directory "offline-font-test-$($Current.version).zip"
+    $kept = @($Payload.App | Where-Object { $_.Replace('\', '/') -cnotin $requiredFonts.path })
+    if ($kept.Count -ne $Payload.App.Count - 6) { throw 'Font omission must remove exactly six TTFs.' }
+    $result = Write-LauncherAppOnlyZip -Payload @{ Root = $Payload.Root; App = $kept } -Destination $destination
+    Assert-LauncherZipFonts -Path $destination -Inventory $Current -WithoutFonts
+    $result
+}
+
 # 运行时指纹：必须与 Updates\UpdateRuntimeIdentity.cs 的实现一致。
 function ConvertTo-LauncherRuntimeVersion {
     param([string]$FileVersion)

@@ -6,6 +6,16 @@
 
 使用锁定 SDK 和专用空目录运行 `dotnet run --project Updates/test/UpdateChecks.csproj -c Release -p:ManualPreviewChecks=true -- <目录> --preview-only`，核对自动、手动、公告触发的检查以及两个通道的缓存隔离。
 
+## 字体清单与离线演练
+
+安装器与默认应用更新包均保留六个 TTF、六份 OFL 和三份 FONTLOG。构建脚本从发布目录计算各文件的相对路径、长度和 SHA-256，再独立读回应用 ZIP 核对。请将 `publish/font-inventory.json` 与对应版本、通道的正式构建归档在一起。该文件位于 `feed` 之外，不是受签名保护的更新指令。仅使用已验收的发行记录作为基线。
+
+在受管临时任务中，给正常出包命令附加 `-FontBaseline <上一版本归档中的 font-inventory.json>` 可选做离线演练。同通道、版本严格递增、完整字体清单和所有文件摘要均一致时，才会在 `GTAVI_TMP` 单独生成 `offline-font-test-<版本>.zip`，仅省略六个 TTF，保留所有许可和变更记录。该测试包不签名，不写入更新源。基线缺失、格式异常或任何资源变化时保留完整应用包。当前构建缺少必需字体或许可时直接报错。
+
+首个预览版不接收精简包。以后开放精简更新前，客户端须从经验证的签名清单获知所需字体，核对本机安装目录中的文件名称、大小和 SHA-256，任何缺失、无法校验或不一致均应改用完整应用包。不可用字体清单替代运行时指纹。
+
+离线测试入口为 `tests/font-payload/Run-Checks.ps1`，用 PowerShell 7.5 或更高版本和专用 `GTAVI_TMP` 运行。它复制仓库字体到隔离目录，不启动应用，不签名，不联网。
+
 ## 正式版
 
 独立项目：`LauncherVI.Updates.csproj`，命名空间 `LauncherVI.Updates`。宿主如选用 `ProjectReference`，须在主工程排除 `Updates/**/*.cs` 的默认编译项，避免重复编译或引用。客户端不带会话 Cookie，请求头固定 `Accept-Encoding: identity`。只有 GitHub 直连及 ghproxy.net、gh-proxy.com 两条 Release 代理路线允许最多 4 跳 HTTPS 重定向，目标须使用默认端口且无用户信息。允许的目标主机为 `github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`。代理路线也可跳转至原代理域名下的同仓库 Release 路径，不允许经重定向切换代理。节点地址与 RSA 公钥均编译进发行版信任配置（`Updates/trust.alpha.json`），不可来自网络或未受信任输入。

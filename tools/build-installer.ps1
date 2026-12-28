@@ -3,7 +3,9 @@
 param(
     [string]$Version = '',
     [string]$Channel = 'preview',
-    [string]$TrustFile = 'Updates\trust.preview.json'
+    [string]$TrustFile = 'Updates\trust.preview.json',
+    # Optional local rehearsal only. This never changes the signed update payload.
+    [string]$FontBaseline = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -98,6 +100,16 @@ Write-Host "== 4/5 自更新包（zip，只放启动器自己的东西）"
 # 覆盖式更新不会删它们。首次安装靠 setup exe，那份是完整自包含。
 $runtimeIdentity = Get-LauncherRuntimeIdentity -Root $appDir
 $payloadSplit = Split-LauncherPayload -Root $appDir
+$fontInventory = Get-LauncherFontInventory -Payload $payloadSplit -Version $Version -Channel $Channel
+$baselineInventory = $null
+$requiredFonts = @()
+if ($FontBaseline) {
+    try {
+        $baselineInventory = Read-LauncherFontBaseline -Path $FontBaseline
+        $requiredFonts = @(Get-LauncherUnchangedFonts -Current $fontInventory -Baseline $baselineInventory)
+    }
+    catch { Write-Warning '字体基线无法核实，保留完整字体。' }
+}
 Write-Host ("   运行时指纹：{0}" -f $runtimeIdentity)
 Write-Host ("   载荷分类：启动器自有 {0} 个 / 运行时与 SDK {1} 个（后者不进 zip）" -f
     $payloadSplit.App.Count, $payloadSplit.Runtime.Count)
@@ -150,6 +162,15 @@ foreach ($entry in $zipEntries) {
     }
 }
 
+Assert-LauncherZipFonts -Path $zip -Inventory $fontInventory
+if ($requiredFonts.Count -eq 6) {
+    $testZip = Write-LauncherOfflineFontTestZip -Payload $payloadSplit -Current $fontInventory -Baseline $baselineInventory
+    Write-Host ("   字体离线演练通过，压缩后减少 {0:N0} 字节。测试包不签名，不进入 feed。" -f
+        ((Get-Item -LiteralPath $zip).Length - (Get-Item -LiteralPath $testZip.Path).Length))
+} elseif ($FontBaseline) {
+    Write-Host '   字体清单不能复用，跳过精简演练。'
+}
+
 Write-Host "== 5/5 签名清单"
 $size = (Get-Item $zip).Length
 $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
@@ -178,6 +199,7 @@ $envelope = [ordered]@{
 } | ConvertTo-Json -Compress
 [IO.File]::WriteAllText((Join-Path $feedDir 'manifest.json'), $envelope + "`n")
 Copy-Item (Join-Path $feedDir 'manifest.json') (Join-Path $feedDir 'manifest-mirror.json') -Force
+Write-LauncherFontInventory -Inventory $fontInventory -Path (Join-Path $publish 'font-inventory.json')
 
 Write-Host ""
 $setupExe = Get-ChildItem $setupDir -Filter "LauncherVI-Setup-$Version.exe" | Select-Object -First 1
