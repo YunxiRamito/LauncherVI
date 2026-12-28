@@ -959,9 +959,21 @@ public sealed partial class LauncherRepositoryPane : UserControl
             string repo = snapshot.Ui.SelectedRepo;
             string active = LauncherSaves.ActiveSlotFor(live, repo);
             string pending = LauncherSaves.PendingSlotSourceFor(live, repo);
+            var settings = snapshot;
+            bool discover = settings.Saves.Profile == 0 && settings.Saves.Dir.Length == 0;
+            string currentSavesDir = LauncherSaves.ResolveSavesDirFor(settings, repo);
             RefreshProfiles(snapshot.Saves.Profile);
             string profileLabel = ProfileLabel(snapshot.Saves.Profile);
-            var rows = await Task.Run(() => LauncherSaves.ReadSlotChoices(snapshot, repo, profileLabel, active, pending, recover));
+            var rows = await Task.Run(() =>
+            {
+                // Automatic refreshes and AI navigation stay read-only. A manual
+                // refresh may recover pending replacements, with explicit profiles
+                // recovering only their active root before the scan.
+                if (recover && !discover)
+                    LauncherSaves.EnsureReplacementsRecovered(currentSavesDir);
+                return LauncherSaves.ReadSlotChoices(settings, repo, profileLabel, active, pending,
+                    recover: recover && discover);
+            });
             if (!SavePageVisible) return;
             if (generation != _saveViewGeneration) _refreshSlotsAgain = true;
             if (!SameSaveContext(snapshot) || active != ActiveSlotForCurrentRepo()
