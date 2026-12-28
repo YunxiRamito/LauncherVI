@@ -9,6 +9,7 @@ internal static class McpToolDefinitions
         "get_launcher_status",
         "get_active_context",
         "get_local_hardware",
+        "get_game_run_diagnostics",
         "get_all_settings",
         "list_repositories",
         "get_diagnostics",
@@ -31,7 +32,7 @@ internal static class McpToolDefinitions
     // A model can still request tools from an earlier turn after permissions change.
     internal static bool IsReadOnlyCall(string name, JsonObject? args = null) => name switch
     {
-        "get_launcher_status" or "get_active_context" or "get_local_hardware" or "get_all_settings" or "list_repositories"
+        "get_launcher_status" or "get_active_context" or "get_local_hardware" or "get_game_run_diagnostics" or "get_all_settings" or "list_repositories"
             or "get_diagnostics" or "list_saves_and_mods" or "check_updates" or "open_launcher_page"
             or "scan_saves_directory" or "file_list" or "file_read" => true,
         "manage_shader_cache" => args is null || IsShaderCachePreview(args),
@@ -88,6 +89,11 @@ internal static class McpToolDefinitions
             Tool(
                 "get_local_hardware",
                 "Read-only sanitized local hardware: GPU model and dedicated VRAM (unknown when not reliably available), CPU model/physical cores/logical threads, total RAM, Windows version/architecture and .NET/Launcher runtime versions. Bounded collection with partial/timeout fallback; no serials, user names, personal paths or credentials. Use for hardware questions, performance advice and compatibility troubleshooting.",
+                Obj(), readOnly: true),
+
+            Tool(
+                "get_game_run_diagnostics",
+                "Read-only summary of the latest launcher-observed game runs. Includes repository, build, duration, exit code, phase, bounded personal metrics and sanitized port-log evidence when it belongs to the latest run. It never exposes paths, process IDs, command lines, raw logs or account data. A run record does not prove that the game reached its first frame or that a plugin loaded.",
                 Obj(), readOnly: true),
 
             FileTool("file_list", "List up to 100 entries per page. Continue with nextOffset. Trusted trees allow depth 1-4 and a literal keyword to find UTF-8 files and first matching lines (64 KiB per file, 2 MiB total, 4096 entries).", readOnly: true),

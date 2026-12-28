@@ -9,6 +9,7 @@
   <ItemGroup>
     <Compile Include="../../src/Engine/PersonalRunHistory.cs" Link="PersonalRunHistory.cs" />
     <Compile Include="../../src/Engine/LauncherPaths.cs" Link="LauncherPaths.cs" />
+    <Compile Include="../../src/Mcp/McpGameRunDiagnostics.cs" Link="McpGameRunDiagnostics.cs" />
     <Compile Include="../mcp-server/LauncherLogShim.cs" Link="LauncherLogShim.cs" />
   </ItemGroup>
 </Project>

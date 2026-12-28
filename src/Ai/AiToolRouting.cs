@@ -14,7 +14,7 @@ internal sealed class AiToolRouting
     internal bool DiagnosticOnly { get; }
 
     private static bool DiagnosticRead(string name) => name.StartsWith("site_", StringComparison.Ordinal) ||
-        name is "get_launcher_status" or "get_active_context" or "get_diagnostics" or "get_all_settings" or
+        name is "get_launcher_status" or "get_active_context" or "get_game_run_diagnostics" or "get_diagnostics" or "get_all_settings" or
             "get_local_hardware" or "get_storage_summary" or "list_repositories" or "list_saves_and_mods" or
             "get_key_bindings" or "check_updates" or "read_local_skill" or "list_local_skills";
     private readonly List<string> _visible = [];
@@ -76,7 +76,7 @@ internal sealed class AiToolRouting
         // None of those are a player request to change files or install software.
         if (DiagnosticOnly)
         {
-            string[] first = ["site_diagnose_error", "read_local_skill", "get_diagnostics",
+            string[] first = ["site_diagnose_error", "read_local_skill", "get_game_run_diagnostics", "get_diagnostics",
                 "get_launcher_status", "get_active_context", "site_search_qa_issues"];
             if (prompt.Contains("- 部署下载 HTTP 404，", StringComparison.Ordinal))
                 first = [.. first, "site_get_download_info", "site_get_repository_versions", "site_get_site_status"];
@@ -141,7 +141,7 @@ internal sealed class AiToolRouting
                 "404", "下载失败", "下載失敗", "下载不了", "下載不了", "下载出错", "下載出錯", "下载异常", "下載異常",
                 "download fail", "failed to download", "cannot download", "can't download", "download error",
                 "ダウンロード失敗", "ダウンロードできない", "ダウンロードエラー"))
-            Include("site_diagnose_error", "site_search_qa_issues", "site_get_qa_issue", "get_diagnostics",
+            Include("site_diagnose_error", "site_search_qa_issues", "site_get_qa_issue", "get_game_run_diagnostics", "get_diagnostics",
                 "get_all_settings", "get_local_hardware", "manage_shader_cache", "list_repositories", "check_updates",
                 "update_settings", "update_repo_config", AiManagedAction.InstallExtra);
         if (topic is "aiTopicRepo" or "aiTopicFps" ||
@@ -188,7 +188,7 @@ internal sealed class AiToolRouting
         // An unclear question starts with a small read-only index. request_tools
         // still exposes every permitted name, without sending all schemas each round.
         if (selected.Count == 0 && topic != "aiTopicTools" && !Has("read only", "read-only", "只读", "唯讀", "読み取り専用"))
-            Include("get_diagnostics", "site_diagnose_error", "site_search_qa_issues",
+            Include("get_game_run_diagnostics", "get_diagnostics", "site_diagnose_error", "site_search_qa_issues",
                 "site_get_port_archive", "list_repositories", "get_all_settings", "list_official_memes");
         if (selected.Count > 0)
             Include("get_launcher_status", "get_active_context", "open_launcher_page", "read_local_skill",
