@@ -17,6 +17,7 @@ Set-StrictMode -Version Latest
 
 # 判断某个相对路径属于「启动器自有」还是「运行时/SDK」。
 $script:AppFileNames = @(
+    'LICENSE.md'
     'LauncherVI.exe'
     'LauncherVI.dll'
     'LauncherVI.deps.json'
