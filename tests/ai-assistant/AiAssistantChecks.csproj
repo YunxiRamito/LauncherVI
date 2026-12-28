@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="../../src/Ai/AiReplyPresentation.cs" Link="AiReplyPresentation.cs" />
     <Compile Include="../../src/Ai/AiIssueDraft.cs" Link="AiIssueDraft.cs" />
+    <Compile Include="../../src/Ai/AiIssueDraftRequest.cs" Link="AiIssueDraftRequest.cs" />
     <Compile Include="AiIssueDraftChecks.cs" />
     <Compile Include="../../src/Ai/AiConversationStore.cs" Link="AiConversationStore.cs" />
     <Compile Include="../../src/Ai/AiTurnRecovery.cs" Link="AiTurnRecovery.cs" />

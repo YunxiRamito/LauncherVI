@@ -5,8 +5,13 @@ internal static class AiIssueDraftChecks
     internal static void Run(Action<bool, string> check)
     {
         const string version = "Launcher VI TEST";
+        static IReadOnlyList<AiIssueDraft> Parse(string reply, string language = "zh-CN") =>
+            AiIssueDraft.FromResponse(reply, version, "test-private-key", language);
+
         var header = AiIssueDraft.VersionHeader("1.1.0.2");
-        var report = AiIssueDraft.Parse("现象：连接 192.0.2.10 失败", header)[0];
+        var report = AiIssueDraft.FromResponse("""
+            {"issues":[{"title":"连接失败","observed":"连接 192.0.2.10 失败"}]}
+            """, header, null, "zh-CN").Single();
         foreach (bool github in new[] { true, false })
         {
             string edited = AiConversationStore.Scrub(report.Body + "\nLauncher VI 203.0.113.7", null);
@@ -16,54 +21,137 @@ internal static class AiIssueDraftChecks
                   !text.Contains("192.0.2.10") && !text.Contains("203.0.113.7") && !text.Contains("198.51.100.9"),
                 $"Issue form preserves the generated build and scrubs draft and edited IPs (GitHub={github})");
         }
-        static IReadOnlyList<AiIssueDraft> Parse(string reply) =>
-            AiIssueDraft.Parse(AiConversationStore.Scrub(reply, "test-private-key"), version);
+
+        const string chat = "我来帮你分析。\n标题：技能列表缺失\n现象：列表为空。\n点击下面的按钮。";
+        check(new[] { chat, "", "null", "{", "{}", """{"issues":[]}""",
+            """{"issues":[{"title":"技能列表缺失"}]}""", """{"issues":[{"observed":"列表为空。"}]}""",
+            """{"issues":[{"title":"技能列表缺失","observed":"列表为空。","actions":[]}]}""",
+            """{"issues":[{"title":"技能列表缺失","observed":"列表为空。"}]} 请提交""" }
+            .All(input => Parse(input).Count == 0), "Chat, malformed responses and incomplete reports never prefill the form");
+        var echoed = System.Text.Json.JsonSerializer.Serialize(new { issues = new[] { new { title = "清单读取失败", observed = chat } } });
+        check(AiIssueDraft.FromResponse(echoed, version, null, "zh-CN", chat).Count == 0,
+            "A JSON wrapper cannot smuggle the original chat answer into the report");
+        var blank = AiIssueDraft.Empty(version);
+        check(blank.Title == "" && blank.Body.Trim() == version, "Manual fallback contains only the local build");
+
         var drafts = Parse("""
-            提一个吧，值得。先把这两件事分开。
-            草稿可以这样写：
-            **问题一：技能库列表读取不完整，且引用的技能缺失**
-            现象：列表里缺少示例。
-            复现：打开技能库。
-            预期：显示全部示例。
-            **问题二：官网公开数据接口返回空内容**
-            - **现象**：返回为空。
-            - **复现步骤**：
-            1. 打开目录
-            2. 点击刷新
-            - **预期**：显示条目。
-            点下面按钮会打开上报草稿。
+            {"issues":[
+              {"title":"技能库列表读取不完整","observed":"列表里缺少示例。","steps":"打开技能库。","expected":"显示全部示例。"},
+              {"title":"官网公开数据接口返回空内容","observed":"返回为空。","steps":"1. 打开目录\n2. 点击刷新","evidence":"HTTP 200"}
+            ]}
             """);
-        check(drafts.Count == 2 && drafts[0].Title == "技能库列表读取不完整，且引用的技能缺失" &&
-            drafts[0].Body == version + "\n现象：列表里缺少示例。\n复现：打开技能库。\n预期：显示全部示例。",
-            "Issue draft removes chat preamble and separates the actual title");
-        check(drafts[1].Title == "官网公开数据接口返回空内容" &&
-            drafts[1].Body == version + "\n现象：返回为空。\n复现步骤：\n1. 打开目录\n2. 点击刷新\n预期：显示条目。",
-            "Independent drafts keep numbered reproduction steps and exclude the action prompt");
+        check(drafts.Count == 2 && drafts[0].Title == "技能库列表读取不完整" &&
+            drafts[0].Body == version + "\n现象：列表里缺少示例。\n复现步骤：打开技能库。\n预期：显示全部示例。",
+            "A structured report contains only the supplied fields and local build");
+        check(drafts[1].Body == version + "\n现象：返回为空。\n复现步骤：1. 打开目录\n2. 点击刷新\n已确认信息：HTTP 200",
+            "Independent reports keep reproduction steps and omit missing fields");
         drafts[0].Body = "first edit";
         drafts[1].Title = "second edit";
-        check(drafts[0].Body == "first edit" && drafts[1].Title == "second edit" && drafts[1].Body.Contains("显示条目") &&
+        check(drafts[0].Body == "first edit" && drafts[1].Title == "second edit" && drafts[1].Body.Contains("HTTP 200") &&
             drafts[0].Title.StartsWith("技能库"), "Switchable drafts retain independent in-memory edits");
-        var untitled = Parse("我来帮你写。\n现象：无法刷新。\n预期：能刷新。").Single();
-        check(untitled.Title == "" && untitled.Preview == "现象：无法刷新。" && untitled.Body.Contains("预期：能刷新。"),
-            "No title is guessed from surrounding assistant text");
-        var blank = Parse("提一个吧，值得。点下面的按钮。").Single();
-        check(blank.Title == "" && blank.Body.Trim() == version, "No reliable content leaves a manual draft with only the version");
-        var multi = Parse("### 問題１：無法重新整理\r\n現象：清單空白\r\n重現步驟：重新整理\r\n預期結果：可見清單\r\n" +
-            "## Issue #2: Missing item\n**Actual behavior:** Empty list\nSteps to reproduce:\n- Reload\nExpected behavior: A row\n" +
-            "タイトル：一覧の更新\n現象：空欄\n再現手順：再読込\n期待する動作：表示される");
-        check(multi.Count == 3 && multi[0].Title == "無法重新整理" && multi[0].Body.Contains("預期結果") &&
-            multi[1].Title == "Missing item" && multi[1].Body.Contains("- Reload") &&
-            multi[2].Title == "一覧の更新" && multi[2].Body.Contains("期待する動作"),
-            "Traditional Chinese, English and Japanese draft labels preserve their original wording");
-        var bounded = Parse("标题：" + new string('a', 79) + "🐋\n现象：" + new string('b', 1400) +
-            "\n问题二：第二个问题\n复现：测试\n预期：测试完成");
+
+        const string input = """{"issues":[{"title":"Missing item","observed":"Empty","steps":"Reload","expected":"A row"}]}""";
+        check(Parse(input, "zh-Hant").Single().Body.Contains("重現步驟：") &&
+            Parse(input, "en").Single().Body.Contains("Expected: A row") &&
+            Parse(input, "ja").Single().Body.Contains("期待する動作："), "Draft labels follow the launcher language");
+
+        var bounded = Parse("{\"issues\":[{\"title\":\"" + new string('a', 79) + "🐋\",\"observed\":\"" +
+            new string('b', 1400) + "\"},{\"title\":\"第二个问题\",\"observed\":\"闪退\"}]}");
         check(bounded.Count == 2 && bounded[0].Title.Length == 79 && bounded[0].Body.Length == 1200 &&
             bounded[1].Title == "第二个问题", "Per-draft limits preserve later reports and UTF-16 pairs");
-        var privateDraft = Parse("标题：联系人 person@example.invalid\n现象：test-private-key\n" +
-            "```txt\n问题二：不应出现\n```\n复现：C:\\Users\\Private\\example\n预期：password=secret123\n" +
-            "[[launcher-actions]]{\"actions\":[]}[[/launcher-actions]]").Single();
-        check(!new[] { "person@", "Private", "test-private-key", "secret123", "launcher-actions", "不应出现" }
-            .Any((privateDraft.Title + privateDraft.Preview + privateDraft.Body).Contains),
-            "Draft title, picker preview and body exclude sensitive values, fenced examples and action payloads");
+
+        const string user = "Refresh fails for person@example.invalid test-private-key";
+        const string answer = "HTTP 404\n```txt\nhidden-code\n```\nC:\\Users\\Private\\example\n" +
+            "password=secret123\n[[launcher-actions]]{\"actions\":[]}[[/launcher-actions]]";
+        string context = AiIssueDraft.Context(user, answer, "test-private-key");
+        var safe = Parse(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            issues = new[] { new { title = user, observed = answer } }
+        })).Single();
+        check(context.Contains("Refresh fails") && context.Contains("HTTP 404") && safe.Body.Contains("HTTP 404") &&
+            !new[] { "person@", "Private", "test-private-key", "secret123", "launcher-actions", "hidden-code" }
+            .Any((context + safe.Title + safe.Preview + safe.Body).Contains),
+            "Drafting context, title, picker and body omit sensitive data, fenced examples and action payloads");
+        check(AiIssueDraft.Context("", "```\nlog\n```", null) == "" &&
+            AiIssueDraft.Context(new string('a', 3000), new string('b', 3000), null).Length < 2500,
+            "Context is bounded and can be empty when no safe evidence remains");
+        CheckRequests(check);
+    }
+
+    private static void CheckRequests(Action<bool, string> check)
+    {
+        const string generated = """{"issues":[{"title":"Refresh failed","observed":"HTTP 404"}]}""";
+        var official = LauncherAiSettings.Defaults with { Mode = AiServiceMode.Official };
+        var custom = official with { Mode = AiServiceMode.Custom, CustomProtocol = AiCustomProtocol.OpenAi };
+        int quotas = 0, warnings = 0;
+        IReadOnlyList<AiIssueDraft> Request(LauncherAiSettings settings, CancellationToken token = default) =>
+            AiIssueDraftRequest.GenerateAsync(settings, "Refresh fails for person@example.invalid",
+                "Try refreshing again.", "Launcher VI TEST", "en", _ => quotas++, _ => warnings++, token)
+                .GetAwaiter().GetResult();
+
+        var previous = AiProtocolClient.StreamHandler;
+        try
+        {
+            foreach (var settings in new[] { official, custom, custom with { CustomProtocol = AiCustomProtocol.Anthropic },
+                         custom with { CustomProtocol = AiCustomProtocol.Gemini } })
+            {
+                bool isOfficial = settings.Mode == AiServiceMode.Official;
+                AiProtocolClient.StreamHandler = (history, tools, emit, _) =>
+                {
+                    string prompt = AiIssueDraft.Instructions("en");
+                    var message = history.Single();
+                    check(message is { Role: "user", Attachments: null, ToolCalls: null } && tools is null &&
+                        message.Content.Contains("Refresh fails") && !message.Content.Contains("person@") &&
+                        (isOfficial ? message.Content.StartsWith(prompt) && AiProtocolClient.SentContext is null
+                            : !message.Content.Contains(prompt) && AiProtocolClient.SentPrompt == prompt),
+                        "Draft requests isolate instructions, omit tools and send only redacted text");
+                    emit(new(AiStreamEventKind.Delta, generated[..12]));
+                    emit(new(AiStreamEventKind.Delta, generated[12..]));
+                    if (isOfficial) emit(new(AiStreamEventKind.Quota, Quota: new()));
+                    else
+                    {
+                        if (settings.CustomProtocol == AiCustomProtocol.Anthropic)
+                            emit(new(AiStreamEventKind.Done, FinishReason: "end_turn"));
+                        emit(new(AiStreamEventKind.Done, FinishReason: "stop"));
+                    }
+                    return Task.CompletedTask;
+                };
+                var draft = Request(settings).Single();
+                check(draft.Title == "Refresh failed" && draft.Body == "Launcher VI TEST\nObserved: HTTP 404",
+                    $"Only the independently generated report is returned ({settings.Mode}, {settings.CustomProtocol})");
+            }
+            check(quotas == 1, "Official drafting forwards quota updates");
+
+            bool Reject(params AiStreamEvent[] frames)
+            {
+                AiProtocolClient.StreamHandler = (_, _, emit, _) =>
+                {
+                    emit(new(AiStreamEventKind.Delta, generated));
+                    foreach (var frame in frames) emit(frame);
+                    return Task.CompletedTask;
+                };
+                try { return Request(custom).Count == 0; }
+                catch (AiApiException) { return true; }
+            }
+            var stop = new AiStreamEvent(AiStreamEventKind.Done, FinishReason: "stop");
+            check(Reject() && Reject(new(AiStreamEventKind.Done, FinishReason: "length"), stop) &&
+                  Reject(new(AiStreamEventKind.Error), stop) && Reject(new(AiStreamEventKind.ToolCalls), stop) &&
+                  Reject(stop, new(AiStreamEventKind.Delta, " ")) &&
+                  Reject(new(AiStreamEventKind.Delta, new string('a', AiIssueDraft.ResponseLimit)), stop),
+                "Even valid JSON cannot survive a missing, truncated, erroneous, tool, late or oversized stream");
+            check(Reject(new(AiStreamEventKind.Moderation, Moderation: new("warn", 1, 0, null, null, "")), stop) &&
+                warnings == 1, "Moderation reaches the UI without populating a draft");
+            using var cancellation = new CancellationTokenSource();
+            AiProtocolClient.StreamHandler = (_, _, emit, _) =>
+            {
+                emit(new(AiStreamEventKind.Delta, generated));
+                emit(stop);
+                cancellation.Cancel();
+                return Task.CompletedTask;
+            };
+            try { Request(custom, cancellation.Token); check(false, "Cancelled draft was returned"); }
+            catch (OperationCanceledException) { check(true, "Cancellation suppresses a late draft"); }
+        }
+        finally { AiProtocolClient.StreamHandler = previous; }
     }
 }
