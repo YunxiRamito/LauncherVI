@@ -235,12 +235,15 @@ internal sealed class PluginCapabilityPolicyState
         return false;
     }
 
-    internal string ToJson() => JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions CaseInsensitiveJson = new() { PropertyNameCaseInsensitive = true };
+
+    internal string ToJson() => JsonSerializer.Serialize(this, IndentedJson);
 
     internal static PluginCapabilityPolicyState FromJson(string json)
     {
         var state = JsonSerializer.Deserialize<PluginCapabilityPolicyState>(json,
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new PluginCapabilityPolicyState();
+            CaseInsensitiveJson) ?? new PluginCapabilityPolicyState();
         state.Normalize();
         return state;
     }

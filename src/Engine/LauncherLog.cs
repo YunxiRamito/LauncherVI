@@ -65,6 +65,9 @@ internal static class LauncherLog
     private static int _failures;
     private static bool _selfCheckFailed;
     private static string _lastFailure = string.Empty;
+    private static string? _writerPath;
+    private static StreamWriter? _writer;
+    private static long _currentSessionBytes;
 
     /// <summary>本次会话开始的时间；滚动时写进历史分段头，也给面板标「本次会话」。</summary>
     internal static DateTime SessionStartedAt { get; private set; } = DateTime.Now;
@@ -146,13 +149,18 @@ internal static class LauncherLog
             try
             {
                 EnsurePrepared();
-                Directory.CreateDirectory(LauncherPaths.LogDir);
-                var info = new FileInfo(LauncherPaths.LogFile);
-                // 长跑会话（一次预编译能刷几十万行端口输出）中途也要封顶：写超了就把已经写下的
-                // 这一段折进历史，launcher.log 从空文件继续，日志不断档。
-                if (info.Exists && info.Length > MaxSessionBytes)
+                string logPath = LauncherPaths.LogFile;
+                // 长跑会话（一次预编译能刷几十万行端口输出）中途也要封顶：用内存字节计数避免每行 stat。
+                if (_writer is null || !string.Equals(_writerPath, logPath, StringComparison.OrdinalIgnoreCase))
+                    OpenWriterLocked(logPath);
+                if (_currentSessionBytes > MaxSessionBytes)
+                {
+                    CloseWriterLocked();
                     RollCurrentToHistory(SessionStartedAt);
-                File.AppendAllText(LauncherPaths.LogFile, line, Utf8);
+                    OpenWriterLocked(logPath);
+                }
+                _writer!.Write(line);
+                _currentSessionBytes += Utf8.GetByteCount(line);
                 _failures = 0;
                 // 写进去了就说明日志现在是好的：之前那次自检失败（或临时占用）不再成立，
                 // 免得界面一直挂着一句"日志无法写入"。
@@ -161,6 +169,7 @@ internal static class LauncherLog
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
             {
+                CloseWriterLocked();
                 // 日志永远不能把启动器拖下水。但一次 IOException 往往只是别人正握着文件
                 // （杀毒扫描、上一次进程还在收尾），立刻永久关掉会丢掉整个会话的诊断信息，
                 // 所以连续失败几次才放弃。
@@ -316,10 +325,36 @@ internal static class LauncherLog
         // （那样会把同一份内容反复追加进历史）。
         _prepared = true;
         SessionStartedAt = DateTime.Now;
+        CloseWriterLocked();
         Directory.CreateDirectory(LauncherPaths.LogDir);
         RollCurrentToHistory(null);
         PruneHistory();
         DeleteStaleLegacyBackups();
+    }
+
+    private static void OpenWriterLocked(string logPath)
+    {
+        CloseWriterLocked();
+        string? dir = Path.GetDirectoryName(logPath);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+        var stream = new FileStream(logPath, FileMode.Append, FileAccess.Write,
+            FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
+        _currentSessionBytes = stream.Length;
+        _writer = new StreamWriter(stream, Utf8, 4096, leaveOpen: false) { AutoFlush = true };
+        _writerPath = logPath;
+    }
+
+    private static void CloseWriterLocked()
+    {
+        var writer = _writer;
+        _writer = null;
+        _writerPath = null;
+        _currentSessionBytes = 0;
+        if (writer is null)
+            return;
+        try { writer.Dispose(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ObjectDisposedException) { }
     }
 
     /// <summary>

@@ -320,6 +320,7 @@ public sealed partial class MainWindow
         Root.SizeChanged += OnlineStatusRoot_SizeChanged;
         Root.ActualThemeChanged += OnlineStatusRoot_ActualThemeChanged;
         _onlineStatusTimer.Tick += UpdateVisibleOnlineRoutes;
+        SyncBackgroundTimers();
         ApplyOnlinePanelCorners(EffectiveWindowStyle == AppearanceWindowStyle.Windows11);
         SyncCornerRadiiAfterLayout(OnlineStatusPanel);
         DispatcherQueue.TryEnqueue(() =>
@@ -335,6 +336,7 @@ public sealed partial class MainWindow
     private void OnlineStatusFlyout_Closed(object? sender, object args)
     {
         _onlineStatusTimer.Tick -= UpdateVisibleOnlineRoutes;
+        SyncBackgroundTimers();
         Root.SizeChanged -= OnlineStatusRoot_SizeChanged;
         Root.ActualThemeChanged -= OnlineStatusRoot_ActualThemeChanged;
         if (!_closed && !_showPermissionWarning && _shownOnlineMode == OnlineMode.Normal && !MainInteractionBlocked)

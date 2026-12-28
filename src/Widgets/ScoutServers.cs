@@ -25,24 +25,21 @@ internal static class ScoutServers
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, LauncherOnlineStatus.NetworkToken);
             deadline.CancelAfter(TimeSpan.FromSeconds(11));
-            var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-            using var client = new HttpClient(OnlineOperation.Guard(handler))
-            {
-                Timeout = TimeSpan.FromSeconds(4),
-                MaxResponseContentBufferSize = 128 * 1024,
-            };
+            var client = LauncherConnectionHttp.GetSharedClient(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
             var primary = LauncherData.ServiceOrigin("LAUNCHER_TRAFFIC_ORIGIN", "https://vi.ramirinko.top");
             foreach (var origin in LauncherSiteRoutes.OrderedSiteOrigins(primary))
             {
                 if (deadline.IsCancellationRequested) break;
                 try
                 {
+                    using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+                    attempt.CancelAfter(TimeSpan.FromSeconds(4));
                     // Each server already includes the other sites. Never add responses together.
-                    using var response = await client.GetAsync(new Uri(origin, "/api/traffic/breakdown"), deadline.Token)
-                        .ConfigureAwait(false);
+                    using var response = await client.GetAsync(new Uri(origin, "/api/traffic/breakdown"),
+                        HttpCompletionOption.ResponseHeadersRead, attempt.Token).ConfigureAwait(false);
                     if (!response.IsSuccessStatusCode || (response.Headers.TryGetValues("X-Traffic-Scope", out var scope)
                         && scope.Contains("local", StringComparer.OrdinalIgnoreCase))) continue;
-                    string json = await response.Content.ReadAsStringAsync(deadline.Token).ConfigureAwait(false);
+                    string json = await LauncherConnectionHttp.ReadBoundedStringAsync(response.Content, 128 * 1024, attempt.Token).ConfigureAwait(false);
                     if (Parse(json) is not { } snapshot) continue;
                     deadline.Token.ThrowIfCancellationRequested();
                     _last = snapshot;

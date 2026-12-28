@@ -182,14 +182,14 @@ public sealed partial class AiChatDrawerPane
             using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 created = true;
-                JsonSerializer.Serialize(output, restored, new JsonSerializerOptions { WriteIndented = true });
+                JsonSerializer.Serialize(output, restored, IndentedJson);
                 if (output.Length > (plan.Appearance ? 4096 : 4 * 1024 * 1024)) return false;
                 output.Flush(flushToDisk: true);
             }
             // Backup and replacement are one operation. Never overwrite directly if either fails.
             if (AiSettingsUndo.Fingerprint(ReadUndoSettings(plan.Appearance, true)) != plan.Original ||
                 !plan.Appearance && (JsonSerializer.SerializeToNode(LauncherRuntime.Settings,
-                    new JsonSerializerOptions(JsonSerializerDefaults.Web) { MaxDepth = 32 }) is not JsonObject current ||
+                    WebMaxDepth32Json) is not JsonObject current ||
                     !plan.Matches(current)) ||
                 !active() || !plan.Matches(ReadUndoSettings(plan.Appearance, false))) return false;
             File.Replace(temporary, target, backup);

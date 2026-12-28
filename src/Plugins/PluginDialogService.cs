@@ -597,7 +597,7 @@ internal static class PluginDialogHost
                         writer.DetachStream();
                     }
                     stream.Seek(0);
-                    var bitmap = new BitmapImage();
+                    var bitmap = new BitmapImage { DecodePixelWidth = 404, DecodePixelHeight = 404 };
                     await bitmap.SetSourceAsync(stream);
                     if (Volatile.Read(ref _closedFlag) != 0)
                         return;

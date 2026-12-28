@@ -155,6 +155,8 @@ public sealed partial class MainWindow
         AppearanceChanged(this, WithoutThemePack(_appearance));
     }
 
+    private void ReleaseSkinMemoryForTray() => _skinBackground?.ReleaseIdleBrowserNow();
+
     private void DisposeSkinPresentation()
     {
         Root.Loaded -= SkinRootLoaded;

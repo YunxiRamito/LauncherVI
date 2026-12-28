@@ -317,6 +317,8 @@ internal readonly record struct DownloadResult(string File, long Bytes);
 /// <summary>Disk cache for the cloud archive document with conditional requests.</summary>
 internal sealed class DashboardCache
 {
+    private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions WebIndentedJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly string _bodyFile;
     private readonly string _metaFile;
 
@@ -333,7 +335,7 @@ internal sealed class DashboardCache
             if (!File.Exists(_metaFile))
                 return new HttpCacheMeta();
             return JsonSerializer.Deserialize<HttpCacheMeta>(File.ReadAllText(_metaFile),
-                       new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? new HttpCacheMeta();
+                       WebJson) ?? new HttpCacheMeta();
         }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
         {
@@ -370,7 +372,7 @@ internal sealed class DashboardCache
     internal void WriteMeta(HttpCacheMeta meta)
     {
         LauncherPaths.WriteAllTextAtomic(_metaFile,
-            JsonSerializer.Serialize(meta, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }));
+            JsonSerializer.Serialize(meta, WebIndentedJson));
     }
 }
 

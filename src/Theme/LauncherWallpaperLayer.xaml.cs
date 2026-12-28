@@ -75,8 +75,17 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     private bool _frosted;
     private bool _surfaceCollapsed;
     private bool _coveredBySettings;
+    private bool _suspendRenderer;
+    private bool _webSuspended;
     private bool _disposed;
     private int _loadGeneration;
+    private CancellationTokenSource? _suspendCts;
+    private static readonly TimeSpan WebSuspendDelay = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan WebTeardownDelay = TimeSpan.FromSeconds(30);
+
+    private bool WantsWebWallpaper(ActiveWallpaper wallpaper) =>
+        wallpaper.Kind is WallpaperMediaKind.Video or WallpaperMediaKind.Scene or WallpaperMediaKind.Web
+        && !_reduceMotion && LauncherThemeSupport.IsSupported;
     private readonly SemaphoreSlim _resourceSlots = new(4);
     private Uri? _rendererUri;
     private ulong? _navigationId;
@@ -165,9 +174,9 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             SampleRenderedWallpaper();
             if (fitChanged) ApplyFallbackFit();
             Visibility = Visibility.Visible;
-            if (fpsChanged && _core is not null && _webReady)
+            if (fpsChanged && _core is not null && _webReady && !_webSuspended)
                 _ = ExecuteScriptSafeAsync($"window.__scene?.setFps?.({wallpaper.Fps});");
-            if (fitChanged && _core is not null && _webReady)
+            if (fitChanged && _core is not null && _webReady && !_webSuspended)
             {
                 string fitJs = JsonSerializer.Serialize(wallpaper.Fit);
                 _ = ExecuteScriptSafeAsync($"window.__scene?.setFit?.({fitJs}); window.__video?.setFit?.({fitJs});");
@@ -176,6 +185,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         }
 
         // A pending navigation or decode must not publish a frame for the next source.
+        CancelPendingSuspend();
         int generation = ++_loadGeneration;
         _rendererUri = null;
         _navigationId = null;
@@ -188,8 +198,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         _webFailed = false;
         Visibility = Visibility.Visible;
 
-        bool wantsWeb = wallpaper.Kind is WallpaperMediaKind.Video or WallpaperMediaKind.Scene or WallpaperMediaKind.Web
-            && !reduceMotion && LauncherThemeSupport.IsSupported;
+        bool wantsWeb = WantsWebWallpaper(wallpaper);
 
         // Show static image or preview immediately while WebView2 boots; hidden once web first frame renders.
         string initialImage = wallpaper.Kind == WallpaperMediaKind.Image
@@ -205,11 +214,18 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
         _projectToken = wallpaper.ProjectDir.Length > 0 ? ComputeToken(wallpaper.ProjectDir) : string.Empty;
         _mediaToken = wallpaper.MainPath.Length > 0 ? ComputeToken(wallpaper.MainPath) : string.Empty;
+        if (_surfaceCollapsed)
+        {
+            TeardownWebView();
+            return;
+        }
         _ = StartWebWallpaperAsync(wallpaper, generation);
     }
 
     internal void ClearWallpaper()
     {
+        CancelPendingSuspend();
+        _webSuspended = false;
         _loadGeneration++;
         _active = null;
         _activeSignature = string.Empty;
@@ -228,7 +244,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     /// Settings hides the entire layer, including fallback images. Keep a loading WebView
     /// arranged until its first frame so a wallpaper selected in Settings can initialize.
     /// </summary>
-    internal void SetPaused(bool paused, bool collapseSurface = false, bool covered = false)
+    internal void SetPaused(bool paused, bool collapseSurface = false, bool covered = false, bool suspendRenderer = false)
     {
         if (_disposed)
             return;
@@ -240,24 +256,131 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         _paused = paused;
         _surfaceCollapsed = collapseSurface;
         _coveredBySettings = covered;
+        _suspendRenderer = suspendRenderer;
         Opacity = covered ? 0 : 1;
         if (!collapseSurface) SampleRenderedWallpaper();
 
+        CancelPendingSuspend();
         if (_webView is not null)
         {
+            bool hideWeb = collapseSurface || _webFailed || ((_coveredBySettings || (suspendRenderer && _fallbackBitmap is not null)) && _webReady);
             if (_fallbackBitmap is not null)
-                FallbackHost.Visibility = collapseSurface || _webFailed || !_webReady
+                FallbackHost.Visibility = (collapseSurface || _webFailed || !_webReady || (suspendRenderer && paused)) && !_coveredBySettings
                     ? Visibility.Visible : Visibility.Collapsed;
-            WebHost.Visibility = collapseSurface || _webFailed || (_coveredBySettings && _webReady)
+            WebHost.Visibility = hideWeb
                 ? Visibility.Collapsed
                 : Visibility.Visible;
             if (_core is not null && _webReady)
             {
-                string js = paused
-                    ? "window.__scene?.pause?.(); window.__video?.pause?.();"
-                    : "window.__scene?.resume?.(); window.__video?.resume?.();";
-                _ = ExecuteScriptSafeAsync(js);
+                if (!paused)
+                {
+                    ResumeWebRendererIfSuspended();
+                    _ = ExecuteScriptSafeAsync("window.__scene?.resume?.(); window.__video?.resume?.();");
+                    if (_frosted)
+                        ApplyFrostScript();
+                }
+                else
+                {
+                    if (!_webSuspended)
+                        _ = ExecuteScriptSafeAsync("window.__scene?.pause?.(); window.__video?.pause?.();");
+                    if (hideWeb)
+                        ScheduleWebSuspend(_core, _loadGeneration);
+                }
             }
+            else if (!paused && _core is not null && !_webReady)
+            {
+                ResumeWebRendererIfSuspended();
+                if (_rendererUri is null && _active is not null && !_webFailed && WantsWebWallpaper(_active))
+                    _ = StartWebWallpaperAsync(_active, ++_loadGeneration);
+            }
+        }
+        else if (!paused && _active is not null && !_webFailed && WantsWebWallpaper(_active))
+        {
+            if (_projectToken.Length == 0 && _active.ProjectDir.Length > 0)
+                _projectToken = ComputeToken(_active.ProjectDir);
+            if (_mediaToken.Length == 0 && _active.MainPath.Length > 0)
+                _mediaToken = ComputeToken(_active.MainPath);
+            int generation = ++_loadGeneration;
+            _webReady = false;
+            _ = StartWebWallpaperAsync(_active, generation);
+        }
+    }
+
+    internal void ReleaseWebRendererForIdle()
+    {
+        if (_disposed || _webView is null || !_paused)
+            return;
+        CancelPendingSuspend();
+        _webSuspended = false;
+        _webReady = false;
+        _rendererUri = null;
+        _navigationId = null;
+        _navigatingWallpaper = null;
+        TeardownWebView();
+        if (_fallbackBitmap is not null)
+            FallbackHost.Visibility = _coveredBySettings ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void CancelPendingSuspend()
+    {
+        var cts = _suspendCts;
+        _suspendCts = null;
+        if (cts is null)
+            return;
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+        cts.Dispose();
+    }
+
+    private void ResumeWebRendererIfSuspended()
+    {
+        if (!_webSuspended || _core is null)
+            return;
+        _webSuspended = false;
+        try { _core.Resume(); }
+        catch (Exception error) when (error is COMException or InvalidOperationException or ObjectDisposedException) { }
+    }
+
+    private async void ScheduleWebSuspend(CoreWebView2 core, int generation)
+    {
+        var cts = new CancellationTokenSource();
+        _suspendCts = cts;
+        try
+        {
+            await Task.Delay(WebSuspendDelay, cts.Token);
+            if (_disposed || cts.IsCancellationRequested || !_paused || !_webReady || _webFailed || _webSuspended ||
+                generation != _loadGeneration || !ReferenceEquals(_core, core) || WebHost.Visibility != Visibility.Collapsed)
+                return;
+
+            bool ok = await core.TrySuspendAsync();
+            if (_disposed || generation != _loadGeneration || !ReferenceEquals(_core, core))
+                return;
+            if (!_paused || WebHost.Visibility == Visibility.Visible)
+            {
+                try { core.Resume(); }
+                catch (Exception error) when (error is COMException or InvalidOperationException or ObjectDisposedException) { }
+                _webSuspended = false;
+                return;
+            }
+            if (ok)
+                _webSuspended = true;
+
+            await Task.Delay(WebTeardownDelay, cts.Token);
+            if (_disposed || cts.IsCancellationRequested || !_paused ||
+                generation != _loadGeneration || !ReferenceEquals(_core, core) ||
+                WebHost.Visibility != Visibility.Collapsed ||
+                !(_surfaceCollapsed || _coveredBySettings || _suspendRenderer))
+                return;
+
+            ReleaseWebRendererForIdle();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) when (error is COMException or InvalidOperationException or ObjectDisposedException or NotImplementedException) { }
+        finally
+        {
+            if (ReferenceEquals(_suspendCts, cts))
+                _suspendCts = null;
+            cts.Dispose();
         }
     }
 
@@ -266,7 +389,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         if (_disposed || _frosted == frosted)
             return;
         _frosted = frosted;
-        if (_core is not null && _webReady)
+        if (_core is not null && _webReady && !_webSuspended)
             ApplyFrostScript();
     }
 
@@ -369,7 +492,15 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                 core.Settings.AreHostObjectsAllowed = false;
                 core.Settings.AreDefaultContextMenusEnabled = false;
                 core.Settings.AreDefaultScriptDialogsEnabled = false;
+                core.Settings.AreBrowserAcceleratorKeysEnabled = false;
                 core.Settings.AreDevToolsEnabled = false;
+                core.Settings.IsBuiltInErrorPageEnabled = false;
+                core.Settings.IsPasswordAutosaveEnabled = false;
+                core.Settings.IsGeneralAutofillEnabled = false;
+                core.Settings.IsZoomControlEnabled = false;
+                core.Settings.IsPinchZoomEnabled = false;
+                core.Settings.IsSwipeNavigationEnabled = false;
+                core.Settings.IsStatusBarEnabled = false;
                 core.IsMuted = true;
                 core.NewWindowRequested += (_, e) => e.Handled = true;
                 core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
@@ -389,9 +520,17 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             if (_disposed || generation != _loadGeneration || _core is null)
                 return;
 
+            if (_surfaceCollapsed)
+            {
+                TeardownWebView();
+                return;
+            }
+
             _navigatingWallpaper = _active ?? wallpaper;
             string targetUrl = BuildRendererUrl(_navigatingWallpaper);
             _rendererUri = new Uri(targetUrl);
+            WebHost.Visibility = Visibility.Visible;
+            ResumeWebRendererIfSuspended();
             LauncherLog.Write("wallpaper", $"启动动态壁纸渲染：kind={wallpaper.Kind} fit={wallpaper.Fit} size={WallpaperRoot.ActualWidth:0}x{WallpaperRoot.ActualHeight:0} title={wallpaper.Title}");
             _core.Navigate(targetUrl);
         }
@@ -506,14 +645,20 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                 }
                 _navigatingWallpaper = null;
                 _webFailed = false;
+                bool hideWeb = _surfaceCollapsed || _coveredBySettings || (_suspendRenderer && _fallbackBitmap is not null);
                 WebHost.Opacity = 1;
-                WebHost.Visibility = _surfaceCollapsed || _coveredBySettings ? Visibility.Collapsed : Visibility.Visible;
-                if (!_surfaceCollapsed) FallbackHost.Visibility = Visibility.Collapsed;
+                WebHost.Visibility = hideWeb ? Visibility.Collapsed : Visibility.Visible;
+                if (!_surfaceCollapsed && (!(_suspendRenderer && _paused) || _fallbackBitmap is null))
+                    FallbackHost.Visibility = Visibility.Collapsed;
                 LauncherLog.Write("wallpaper", $"动态壁纸首帧就绪：title={_active?.Title ?? ""}");
                 SampleRenderedWallpaper();
                 if (_paused)
+                {
                     _ = ExecuteScriptSafeAsync("window.__scene?.pause?.(); window.__video?.pause?.();");
-                if (_frosted)
+                    if (hideWeb && _core is not null)
+                        ScheduleWebSuspend(_core, _loadGeneration);
+                }
+                if (_frosted && !_webSuspended)
                     ApplyFrostScript();
             }
             else if (msgType == "wallpaper-error")
@@ -863,6 +1008,8 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
     private void TeardownWebView()
     {
+        CancelPendingSuspend();
+        _webSuspended = false;
         if (_core is not null)
         {
             try

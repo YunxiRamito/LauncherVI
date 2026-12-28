@@ -550,7 +550,16 @@ public sealed partial class MainWindow
         if (_horizonMotion is not { } motion) return;
         _horizonMotion = null;
         StopHomeStoryboard(motion);
-        if (_spareHorizon is not null) HorizonHost.Children.Remove(_spareHorizon);
+        if (_spareHorizon is not null)
+        {
+            HorizonHost.Children.Remove(_spareHorizon);
+            _spareHorizon = null;
+        }
         if (commit) CommitNativePalette();
+    }
+
+    private void ReleaseSpareHorizon()
+    {
+        if (_horizonMotion is null) _spareHorizon = null;
     }
 }

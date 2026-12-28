@@ -1609,7 +1609,7 @@ internal sealed class LauncherProfileStore
         try
         {
             LauncherPaths.EnsureDir(Path.GetDirectoryName(_file) ?? LauncherPaths.DataDir);
-            LauncherPaths.WriteAllTextAtomic(_file, _data.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            LauncherPaths.WriteAllTextAtomic(_file, _data.ToJsonString(IndentedJsonOptions));
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
@@ -1712,6 +1712,8 @@ internal sealed class LauncherProfileStore
             return false;
         }
     }
+
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {

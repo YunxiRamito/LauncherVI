@@ -317,6 +317,12 @@ internal sealed class SkinBackgroundLayer : IDisposable
         _outgoing = null;
     }
 
+    internal void ReleaseIdleBrowserNow()
+    {
+        if (_disposed || !_paused || _session is null) return;
+        ReleaseBrowser();
+    }
+
     private void ReleaseBrowser(bool keepVisible = false)
     {
         _idleRelease?.Cancel();

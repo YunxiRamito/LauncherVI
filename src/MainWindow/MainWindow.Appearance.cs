@@ -760,6 +760,7 @@ public sealed partial class MainWindow
             if (!_closed)
             {
                 UpdateWallpaperPlaybackState();
+                SyncBackgroundTimers();
                 RefreshContinueSaveCard();
             }
         });
@@ -773,7 +774,8 @@ public sealed partial class MainWindow
         bool paused = covered || _themeSurfaceSuspended || _hiddenInTray || _waitingForShellPaint ||
             _themePlaybackHidesCaption || GameSettingsSession.IsRunning;
         BackdropLayer.Opacity = covered ? 0 : 1;
-        WallpaperLayer.SetPaused(paused, collapseSurface: _hiddenInTray, covered: covered);
+        WallpaperLayer.SetPaused(paused, collapseSurface: _hiddenInTray, covered: covered,
+            suspendRenderer: GameSettingsSession.IsRunning);
         UpdateSkinPlaybackState();
     }
 

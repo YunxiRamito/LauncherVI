@@ -1477,7 +1477,7 @@ public sealed partial class ModsPane : UserControl
         {
             var targets = picker.InstallTargets;
             string language = _language;
-            var result = await Task.Run(() => LauncherWorkshopStore.ImportLocalModToRepos(
+            var result = await Task.Run(() => LauncherWorkshopStore.ImportLocalModToReposAsync(
                 filePath,
                 targets,
                 language: language)).ConfigureAwait(true);

@@ -13,6 +13,8 @@ public sealed partial class WorkshopPane
     private readonly SemaphoreSlim _previewSlots = new(3);
     private readonly Dictionary<(string, Uri?, string), WriteableBitmap> _previewCache = [];
 
+    internal void ClearPreviewCache() => _previewCache.Clear();
+
     private Border? AttachPreview(Grid layout, WorkshopItem item)
     {
         return AttachPreview(layout, item, WorkshopScrollViewer);

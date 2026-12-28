@@ -14,6 +14,8 @@
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <StartupObject>LauncherVI.Program</StartupObject>
     <SelfContained>false</SelfContained>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
     <!-- Set for a portable self-contained publish. Skipping the framework-package
          gate is required because a self-contained Windows App SDK app carries its
          own runtime and does not install the Microsoft.WindowsAppRuntime package. -->
@@ -42,6 +44,7 @@
   <ItemGroup>
     <!-- 锁定 .NET 8.0.31 自包含运行时，避免本机 SDK 升级后运行时指纹漂移打断在线热更新。 -->
     <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="8.0.31" />
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
   </ItemGroup>
   <ItemGroup>
     <!-- The application XAML moved under src/, so it has to be declared explicitly:

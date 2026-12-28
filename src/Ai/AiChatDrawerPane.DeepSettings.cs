@@ -11,6 +11,9 @@ namespace LauncherVI;
 
 public sealed partial class AiChatDrawerPane
 {
+    private static readonly JsonSerializerOptions WebMaxDepth32Json = new(JsonSerializerDefaults.Web) { MaxDepth = 32 };
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+
     internal SettingsPane? DeepSettingsPane { get; set; }
 
     private Task<(bool, string, string)> RequestDeepSettingsAsync(JsonObject args, CancellationToken ct)
@@ -132,7 +135,7 @@ public sealed partial class AiChatDrawerPane
         bool SaveProfile()
         {
             var live = LauncherSettingsStore.Load(persistMigration: false);
-            var json = new JsonSerializerOptions(JsonSerializerDefaults.Web) { MaxDepth = 32 };
+            var json = WebMaxDepth32Json;
             var disk = ReadManagedJson(LauncherPaths.SettingsFile, true);
             if (!JsonNode.DeepEquals(disk, JsonSerializer.SerializeToNode(live, json)) ||
                 !JsonNode.DeepEquals(disk, JsonSerializer.SerializeToNode(current, json)) || !Active()) return false;

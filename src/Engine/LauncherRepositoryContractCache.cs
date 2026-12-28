@@ -332,6 +332,8 @@ internal static class LauncherRepositoryContractCache
         }
     }
 
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+
     private static void Save(IReadOnlyList<Entry> entries)
     {
         var array = new JsonArray();
@@ -348,6 +350,6 @@ internal static class LauncherRepositoryContractCache
         var root = new JsonObject { ["schema"] = SchemaVersion, ["entries"] = array };
         Directory.CreateDirectory(Path.GetDirectoryName(StoreFile)!);
         LauncherPaths.WriteAllTextAtomic(StoreFile,
-            root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            root.ToJsonString(IndentedJson));
     }
 }

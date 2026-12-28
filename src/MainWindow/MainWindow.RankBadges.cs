@@ -16,15 +16,12 @@ public sealed partial class MainWindow
         try
         {
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, LauncherOnlineStatus.NetworkToken);
-            var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-            using var client = new HttpClient(OnlineOperation.Guard(handler))
-            {
-                Timeout = TimeSpan.FromSeconds(6),
-                MaxResponseContentBufferSize = LauncherRankStyles.MaxBytes,
-            };
-            using var response = await client.GetAsync("https://vi.ramirinko.top/api/launcher/rank-styles", cancel.Token);
+            cancel.CancelAfter(TimeSpan.FromSeconds(6));
+            var client = LauncherConnectionHttp.GetSharedClient(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
+            using var response = await client.GetAsync("https://vi.ramirinko.top/api/launcher/rank-styles",
+                HttpCompletionOption.ResponseHeadersRead, cancel.Token);
             if (!response.IsSuccessStatusCode || _closed || cancel.IsCancellationRequested) return;
-            var data = await response.Content.ReadAsByteArrayAsync(cancel.Token);
+            var data = await LauncherConnectionHttp.ReadBoundedBytesAsync(response.Content, LauncherRankStyles.MaxBytes, cancel.Token);
             if (!LauncherRankStyles.TryApply(data)) return;
             _nextRankStyleRefresh = DateTimeOffset.UtcNow.AddHours(3);
             RefreshNicknameRankBadges();

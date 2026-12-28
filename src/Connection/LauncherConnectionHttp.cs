@@ -1,8 +1,11 @@
+using System.Collections.Concurrent;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 
 namespace LauncherVI;
 
@@ -12,6 +15,84 @@ internal static class LauncherConnectionHttp
     // SHA-256 of SubjectPublicKeyInfo (SPKI) for the dedicated CN=156.233.227.16 IP-direct TLS certificate.
     private static readonly byte[] DirectEdgeIpSpkiSha256 =
         Convert.FromHexString("2BC23E5A19C5024620534C0727986E3807CAD54C21E803572720FD9112B31FE2");
+
+    private sealed record CachedClient(LauncherProxyMode Mode, string Address, HttpClient Client);
+
+    private static readonly Lazy<HttpClient> SharedDirectGuarded = new(() => CreatePooledClient(null, guarded: true));
+    private static readonly Lazy<HttpClient> SharedDirectUnguarded = new(() => CreatePooledClient(null, guarded: false));
+    private static readonly ConcurrentDictionary<(LauncherNetworkScope Scope, bool Guarded), CachedClient> SharedScoped = new();
+
+    private static HttpClient CreatePooledClient((LauncherProxyMode Mode, Uri? Address)? proxy, bool guarded)
+    {
+        var handler = CreateDirectHandler();
+        handler.PooledConnectionLifetime = TimeSpan.FromMinutes(2);
+        handler.PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1);
+        if (proxy is { Mode: not LauncherProxyMode.Disabled } p)
+        {
+            handler.Proxy = new AnonymousProxy(p.Mode == LauncherProxyMode.System
+                ? WebRequest.GetSystemWebProxy()
+                : new WebProxy(p.Address!));
+            handler.UseProxy = true;
+        }
+        HttpMessageHandler pipeline = guarded ? OnlineOperation.Guard(handler) : handler;
+        return new HttpClient(pipeline, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
+    }
+
+    internal static HttpClient GetSharedDirectClient(bool guarded = true) =>
+        guarded ? SharedDirectGuarded.Value : SharedDirectUnguarded.Value;
+
+    /// <summary>
+    /// Returns a pooled <see cref="HttpClient"/> scoped to proxy settings. Callers must NOT dispose it
+    /// and should enforce per-request deadlines using a linked <see cref="CancellationToken"/>.
+    /// </summary>
+    internal static HttpClient GetSharedClient(LauncherConnectionSettings settings, LauncherNetworkScope scope, bool guarded = true)
+    {
+        var (mode, address) = settings.ProxyFor(scope);
+        if (mode == LauncherProxyMode.Disabled)
+            return GetSharedDirectClient(guarded);
+
+        string addressKey = address?.AbsoluteUri ?? string.Empty;
+        var slot = (scope, guarded);
+        if (SharedScoped.TryGetValue(slot, out var existing) &&
+            existing.Mode == mode &&
+            string.Equals(existing.Address, addressKey, StringComparison.Ordinal))
+        {
+            return existing.Client;
+        }
+
+        var next = new CachedClient(mode, addressKey, CreatePooledClient((mode, address), guarded));
+        SharedScoped[slot] = next;
+        return next.Client;
+    }
+
+    internal static async Task<byte[]> ReadBoundedBytesAsync(HttpContent content, int maxBytes, CancellationToken cancellation)
+    {
+        if (content.Headers.ContentLength is long declared && declared > maxBytes)
+            throw new HttpRequestException($"Response body exceeds limit ({declared} > {maxBytes}).");
+        await using var stream = await content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+        using var buffer = new MemoryStream(content.Headers.ContentLength is > 0 and <= 1024 * 1024
+            ? (int)content.Headers.ContentLength.Value
+            : 4096);
+        var chunk = new byte[Math.Min(16384, maxBytes)];
+        long total = 0;
+        while (true)
+        {
+            int read = await stream.ReadAsync(chunk, cancellation).ConfigureAwait(false);
+            if (read <= 0)
+                break;
+            total += read;
+            if (total > maxBytes)
+                throw new HttpRequestException($"Response body exceeds limit ({maxBytes} bytes).");
+            buffer.Write(chunk, 0, read);
+        }
+        return buffer.ToArray();
+    }
+
+    internal static async Task<string> ReadBoundedStringAsync(HttpContent content, int maxBytes, CancellationToken cancellation)
+    {
+        byte[] bytes = await ReadBoundedBytesAsync(content, maxBytes, cancellation).ConfigureAwait(false);
+        return Encoding.UTF8.GetString(bytes);
+    }
 
     internal static SocketsHttpHandler CreateDirectHandler()
     {

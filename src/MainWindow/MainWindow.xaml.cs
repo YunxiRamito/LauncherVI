@@ -36,6 +36,9 @@ public sealed partial class MainWindow : Window
     private readonly CancellationTokenSource _lifetime = new();
     private readonly DispatcherQueueTimer _greetingTimer;
     private readonly DispatcherQueueTimer _onlineStatusTimer;
+    private bool _greetingTimerEnabled;
+    private bool _timersLowPower;
+    private DateTimeOffset _lastGreetingTickUtc = DateTimeOffset.MinValue;
     // 令牌到期前静默续期：五分钟看一次剩余时间，剩下不到一小时就在后台换新的。
     private readonly DispatcherQueueTimer _accountTimer;
     private LauncherConfiguration _configuration = LauncherConfiguration.BuiltIn();
@@ -80,7 +83,7 @@ public sealed partial class MainWindow : Window
         ConfigureSpatialNavigation();
         InitializeOnlineStatusUi();
         _onlineStatusTimer = DispatcherQueue.CreateTimer();
-        _onlineStatusTimer.Interval = TimeSpan.FromSeconds(1);
+        _onlineStatusTimer.Interval = TimeSpan.FromSeconds(5);
         _onlineStatusTimer.Tick += (_, _) =>
         {
             LauncherOnlineStatus.Tick();
@@ -263,6 +266,7 @@ public sealed partial class MainWindow : Window
         {
             // Limited and offline modes retry every 60 seconds, independent of the greeting.
             if (LauncherOnlineStatus.Current.Mode != OnlineMode.Normal) return;
+            _lastGreetingTickUtc = DateTimeOffset.UtcNow;
             _ = RefreshGreetingPresenceAsync();
             // 同一拍顺便把账号弹幕偏好拉齐（默认 ≥120 秒才真发请求，设置页开着时是 10 秒）：
             // 插件里改了颜色 / 标签，启动器这边的账号色块与昵称徽章不用等到下次登录才跟上。
@@ -276,6 +280,7 @@ public sealed partial class MainWindow : Window
         {
             LauncherCrashContext.Record(LauncherCrashContext.Action.Closed);
             _closed = true;
+            _greetingTimerEnabled = false;
             StopLaunchProgressAnimation();
             _onlineStatusTimer.Stop();
             DisposeOnlineStatusUi();
@@ -762,7 +767,9 @@ public sealed partial class MainWindow : Window
             if (_closed) return;
         }
         BeginHomeStartup();
+        _greetingTimerEnabled = true;
         _greetingTimer.Start();
+        SyncBackgroundTimers();
         UpdateFocusTargets();
         UpdateCaptionInset();
         WireRenderSuspension();
@@ -773,6 +780,7 @@ public sealed partial class MainWindow : Window
             var companionProbe = Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE");
             if (companionProbe is "companion" or "companion-mod")
             {
+                _greetingTimerEnabled = false;
                 _greetingTimer.Stop();
                 _accountTimer.Stop();
                 ShowGreetingPresence(null);
@@ -784,6 +792,7 @@ public sealed partial class MainWindow : Window
             }
             if (Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE") == "graphics")
             {
+                _greetingTimerEnabled = false;
                 _greetingTimer.Stop();
                 _accountTimer.Stop();
                 DispatcherQueue.TryEnqueue(async () =>
@@ -799,6 +808,7 @@ public sealed partial class MainWindow : Window
             // protocol activation or account are needed for the status flyout.
             if (Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE") is "offline" or "limited")
             {
+                _greetingTimerEnabled = false;
                 _greetingTimer.Stop();
                 _accountTimer.Stop();
                 PublishStatusFixture(recovered: false);

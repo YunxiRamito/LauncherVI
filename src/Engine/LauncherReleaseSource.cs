@@ -273,6 +273,8 @@ internal static class LauncherReleaseSource
         }
     }
 
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+
     private static void WriteCacheFile(IReadOnlyDictionary<string, string> map)
     {
         try
@@ -287,7 +289,7 @@ internal static class LauncherReleaseSource
                 ["sources"] = sources,
             };
             LauncherPaths.EnsureDir(Path.GetDirectoryName(CacheFile) ?? LauncherPaths.CacheDir);
-            LauncherPaths.WriteAllTextAtomic(CacheFile, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            LauncherPaths.WriteAllTextAtomic(CacheFile, root.ToJsonString(IndentedJson));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
         {

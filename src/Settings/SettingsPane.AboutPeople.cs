@@ -580,7 +580,13 @@ public sealed partial class SettingsPane
         {
             try
             {
-                picture.ProfilePicture = new BitmapImage(new Uri(avatar));
+                double scale = XamlRoot?.RasterizationScale is > 0 and var s ? Math.Max(1.0, s) : 2.0;
+                int decodePx = Math.Max(1, (int)Math.Ceiling(size * scale));
+                picture.ProfilePicture = new BitmapImage(new Uri(avatar))
+                {
+                    DecodePixelWidth = decodePx,
+                    DecodePixelHeight = decodePx,
+                };
             }
             catch (Exception error) when (error is UriFormatException or ArgumentException)
             {

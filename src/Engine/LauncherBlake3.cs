@@ -29,8 +29,64 @@ internal static class LauncherBlake3
     private const uint FlagParent = 1 << 2;
     private const uint FlagRoot = 1 << 3;
 
-    /// <summary>整个文件的 BLAKE3 摘要（32 字节）。</summary>
-    internal static byte[] HashFile(string path) => Hash(File.ReadAllBytes(path));
+    /// <summary>整个文件的 BLAKE3 摘要（32 字节）。流式读取，避免大文件进入 LOH。</summary>
+    internal static byte[] HashFile(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 64 * 1024, FileOptions.SequentialScan);
+        Span<byte> chunk = stackalloc byte[ChunkLength];
+        Span<byte> next = stackalloc byte[ChunkLength];
+        var stack = new List<uint[]>();
+        ulong chunkIndex = 0;
+
+        int filled = ReadFullChunk(stream, chunk);
+        while (filled == ChunkLength)
+        {
+            int nextFilled = ReadFullChunk(stream, next);
+            if (nextFilled == 0)
+            {
+                // 当前块就是最后一块，跳出后按根节点输出。
+                break;
+            }
+
+            uint[] cv = ChunkChainingValue(chunk, chunkIndex, out _);
+            ulong completed = chunkIndex + 1;
+            while ((completed & 1) == 0 && stack.Count > 0)
+            {
+                uint[] left = stack[^1];
+                stack.RemoveAt(stack.Count - 1);
+                cv = ParentChainingValue(left, cv);
+                completed >>= 1;
+            }
+            stack.Add(cv);
+            chunkIndex++;
+            next[..nextFilled].CopyTo(chunk);
+            filled = nextFilled;
+        }
+
+        NodeOutput output = ChunkNode(chunk[..filled], chunkIndex);
+        while (stack.Count > 0)
+        {
+            uint[] left = stack[^1];
+            stack.RemoveAt(stack.Count - 1);
+            output = ParentNode(left, output.ChainingValue());
+        }
+
+        return output.RootBytes();
+    }
+
+    private static int ReadFullChunk(Stream stream, Span<byte> buffer)
+    {
+        int total = 0;
+        while (total < buffer.Length)
+        {
+            int read = stream.Read(buffer[total..]);
+            if (read <= 0)
+                break;
+            total += read;
+        }
+        return total;
+    }
 
     /// <summary>摘要的前 16 个十六进制字符，Darner 的标记名就用这一截。</summary>
     internal static string FilePrefix16(string path) =>

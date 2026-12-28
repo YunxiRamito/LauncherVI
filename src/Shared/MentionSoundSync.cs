@@ -26,10 +26,10 @@ internal static class MentionSoundSync
             if (!File.Exists(FilePath) || File.GetLastWriteTimeUtc(FilePath) < DateTime.UtcNow.AddDays(-90)) return;
             string pair = await File.ReadAllTextAsync(FilePath);
             if (pair.Length != 64 || !pair.All(char.IsAsciiHexDigit)) return;
-            using var client = new HttpClient(OnlineOperation.Guard(LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings,
-                LauncherNetworkScope.PublicWebsite))) { Timeout = TimeSpan.FromSeconds(2) };
+            var client = LauncherConnectionHttp.GetSharedClient(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             using var response = await client.PostAsJsonAsync("https://vi.ramirinko.top/api/danmaku/notice-sound",
-                new { claim = Hash(pair + ":" + id) });
+                new { claim = Hash(pair + ":" + id) }, timeout.Token);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or HttpRequestException or OperationCanceledException) { }
     });
