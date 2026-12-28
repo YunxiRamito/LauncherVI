@@ -134,6 +134,12 @@ internal static class McpWorkshopDiagnostics
 
     private static JsonObject InspectLogs(string? buildDirectory, WorkshopInstalledRecord record)
     {
+        bool viseRecord = string.Equals(record.InstallLayout, LauncherWorkshopCatalogParser.LayoutVisePlugins, StringComparison.OrdinalIgnoreCase) ||
+            (record.Files ?? []).Any(file => file.EndsWith(".asi", StringComparison.OrdinalIgnoreCase) ||
+                file.EndsWith(".luau", StringComparison.OrdinalIgnoreCase) ||
+                file.Contains("vise", StringComparison.OrdinalIgnoreCase));
+        if (!viseRecord)
+            return new JsonObject { ["state"] = "not_applicable" };
         if (string.IsNullOrWhiteSpace(buildDirectory))
             return new JsonObject { ["state"] = "no_matching_build" };
         foreach (string relative in ViseLogNames)
