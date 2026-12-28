@@ -206,12 +206,19 @@ internal static class AiIssueFollowUpStore
         var result = new List<(long, DateTimeOffset, string)>();
         foreach (JsonNode? row in rows)
         {
-            if (row is not JsonObject item || item["id"]?.GetValue<long>() is not long id || id <= watch.LastCommentId) continue;
-            if (!DateTimeOffset.TryParse(item["created_at"]?.GetValue<string>(), CultureInfo.InvariantCulture,
-                    DateTimeStyles.RoundtripKind, out DateTimeOffset created) || created <= watch.SubmittedAt) continue;
-            string preview = AiReplyPresentation.NotificationPreview(item["body"]?.GetValue<string>() ?? string.Empty);
-            if (preview.Length == 0) continue;
-            result.Add((id, created, preview[..Math.Min(preview.Length, MaxPreviewChars)]));
+            try
+            {
+                if (row is not JsonObject item || item["id"]?.GetValue<long>() is not long id || id <= watch.LastCommentId) continue;
+                if (!DateTimeOffset.TryParse(item["created_at"]?.GetValue<string>(), CultureInfo.InvariantCulture,
+                        DateTimeStyles.RoundtripKind, out DateTimeOffset created) || created <= watch.SubmittedAt) continue;
+                string preview = AiReplyPresentation.NotificationPreview(item["body"]?.GetValue<string>() ?? string.Empty);
+                if (preview.Length == 0) continue;
+                result.Add((id, created, preview[..Math.Min(preview.Length, MaxPreviewChars)]));
+            }
+            catch (Exception error) when (error is InvalidOperationException or FormatException or ArgumentException)
+            {
+                // Treat malformed public comments as untrusted external data.
+            }
         }
         return result;
     }
