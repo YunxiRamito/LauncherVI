@@ -92,12 +92,16 @@ internal static class AiIssueFollowUpStore
     {
         source = "github";
         issueNumber = 0;
-        if (string.IsNullOrWhiteSpace(text) || !Regex.IsMatch(text, "(?:跟进|跟進|follow|追踪|追蹤)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        if (string.IsNullOrWhiteSpace(text))
             return false;
         Match match = Regex.Match(text, @"(?:(github|网站|網站|site)\s*)?#\s*(\d{1,7})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!match.Success || !int.TryParse(match.Groups[2].Value, out issueNumber) || issueNumber <= 0) return false;
-        if (match.Groups[1].Success && match.Groups[1].Value.StartsWith("网", StringComparison.OrdinalIgnoreCase) ||
-            match.Groups[1].Value.Equals("site", StringComparison.OrdinalIgnoreCase)) source = "site";
+        bool explicitSite = match.Groups[1].Success &&
+            (match.Groups[1].Value.StartsWith("网", StringComparison.OrdinalIgnoreCase) ||
+             match.Groups[1].Value.Equals("site", StringComparison.OrdinalIgnoreCase));
+        if (!explicitSite && !Regex.IsMatch(text, "(?:跟进|跟進|follow|追踪|追蹤)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            return false;
+        if (explicitSite) source = "site";
         return true;
     }
 
@@ -158,8 +162,9 @@ internal static class AiIssueFollowUpStore
         {
             cancellation.ThrowIfCancellationRequested();
             var watch = watches[i];
-            if (watch.Source != "github" || !watch.Repo.Equals("YunxiRamito/LauncherVI", StringComparison.OrdinalIgnoreCase) ||
-                !watch.FollowUpEnabled || now - watch.LastChecked < TimeSpan.FromMinutes(20)) continue;
+            if (!watch.FollowUpEnabled || watch.Source is not ("github" or "site") ||
+                watch.Source == "github" && !watch.Repo.Equals("YunxiRamito/LauncherVI", StringComparison.OrdinalIgnoreCase) ||
+                now - watch.LastChecked < TimeSpan.FromMinutes(20)) continue;
             try
             {
                 var found = watch.IssueNumber is > 0
@@ -171,12 +176,14 @@ internal static class AiIssueFollowUpStore
                     watches[i] = watch with { LastChecked = now };
                     continue;
                 }
-                JsonNode? comments = await GithubApi.GetAsync(
-                    $"/repos/{watch.Repo}/issues/{issueNumber}/comments?per_page=100", "", cancellation).ConfigureAwait(false);
-                var latest = ReadNewComments(comments, watch).OrderBy(x => x.CreatedAt).LastOrDefault();
+                JsonNode? comments = watch.Source == "github"
+                    ? await GithubApi.GetAsync($"/repos/{watch.Repo}/issues/{issueNumber}/comments?per_page=100", "", cancellation).ConfigureAwait(false)
+                    : await ReadSiteCommentsAsync(issueNumber, cancellation).ConfigureAwait(false);
+                var newComments = ReadNewComments(comments, watch).OrderBy(x => x.CreatedAt).ToArray();
                 var updated = watch with { IssueNumber = issueNumber, IssueUrl = found.Item2, LastChecked = now };
-                if (latest is not null)
+                if (newComments.Length > 0)
                 {
+                    var latest = newComments[^1];
                     updated = updated with
                     {
                         LastCommentId = latest.Id,
@@ -202,15 +209,26 @@ internal static class AiIssueFollowUpStore
 
     internal static IReadOnlyList<(long Id, DateTimeOffset CreatedAt, string Preview)> ReadNewComments(JsonNode? comments, Watch watch)
     {
-        if (comments is not JsonArray rows) return [];
+        JsonArray? rows = comments as JsonArray ?? (comments as JsonObject)?["comments"] as JsonArray;
+        if (rows is null) return [];
         var result = new List<(long, DateTimeOffset, string)>();
         foreach (JsonNode? row in rows)
         {
             try
             {
-                if (row is not JsonObject item || item["id"]?.GetValue<long>() is not long id || id <= watch.LastCommentId) continue;
+                if (row is not JsonObject item) continue;
+                long id = 0;
+                if (item["id"] is JsonValue idValue)
+                {
+                    if (!idValue.TryGetValue(out id) && idValue.TryGetValue<string>(out string? textId) && textId.Length > 0)
+                        id = BitConverter.ToInt64(SHA256.HashData(Encoding.UTF8.GetBytes(textId)), 0) & long.MaxValue;
+                }
+                if (id <= 0) continue;
                 if (!DateTimeOffset.TryParse(item["created_at"]?.GetValue<string>(), CultureInfo.InvariantCulture,
-                        DateTimeStyles.RoundtripKind, out DateTimeOffset created) || created <= watch.SubmittedAt) continue;
+                        DateTimeStyles.RoundtripKind, out DateTimeOffset created) &&
+                    !DateTimeOffset.TryParse(item["createdAt"]?.GetValue<string>(), CultureInfo.InvariantCulture,
+                        DateTimeStyles.RoundtripKind, out created)) continue;
+                if (created <= watch.SubmittedAt || watch.LastCommentAt is { } last && created <= last) continue;
                 string preview = AiReplyPresentation.NotificationPreview(item["body"]?.GetValue<string>() ?? string.Empty);
                 if (preview.Length == 0) continue;
                 result.Add((id, created, preview[..Math.Min(preview.Length, MaxPreviewChars)]));
@@ -245,6 +263,19 @@ internal static class AiIssueFollowUpStore
             return (number, $"https://github.com/YunxiRamito/LauncherVI/issues/{issue}");
         }
         return (0, null);
+    }
+
+    private static async Task<JsonNode?> ReadSiteCommentsAsync(int issueNumber, CancellationToken cancellation)
+    {
+        if (issueNumber is <= 0 or > 9_999_999) return null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        using var response = await LauncherHttpAccess.Client.GetAsync(
+            new Uri($"https://vi.ramirinko.top/api/qa/issues/{issueNumber}"),
+            HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) throw new HttpRequestException($"QA 返回 HTTP {(int)response.StatusCode}");
+        await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+        return await JsonNode.ParseAsync(stream, cancellationToken: timeout.Token).ConfigureAwait(false);
     }
 
     private static bool IsValid(Watch watch) => watch.Id != Guid.Empty && watch.ConversationId != Guid.Empty &&

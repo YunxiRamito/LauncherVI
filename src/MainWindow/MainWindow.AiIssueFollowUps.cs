@@ -14,13 +14,8 @@ public sealed partial class MainWindow
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         try
         {
-            await AiIssueFollowUpStore.CheckAsync(timeout.Token).ConfigureAwait(true);
+            await AiChatDrawer.RefreshIssueFollowUpsAsync(timeout.Token).ConfigureAwait(true);
             if (_closed) return;
-            var pending = AiIssueFollowUpStore.List()
-                .Where(watch => watch.Unread && watch.FollowUpEnabled)
-                .OrderByDescending(watch => watch.LastCommentAt ?? watch.SubmittedAt)
-                .FirstOrDefault();
-            AiChatDrawer.SetFollowUpAttention(pending is not null, pending?.ConversationId);
         }
         catch (OperationCanceledException) when (!_lifetime.IsCancellationRequested)
         {

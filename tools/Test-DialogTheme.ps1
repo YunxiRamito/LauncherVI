@@ -14,6 +14,7 @@ $limits = @{
     'Ai/AiChatDrawerPane.DeepSettings.cs' = 1
     'Ai/AiChatDrawerPane.FileAccess.cs' = 1
     'Ai/AiChatDrawerPane.Issue.cs' = 1
+    'Ai/AiChatDrawerPane.FollowUp.cs' = 3
     'Ai/AiChatDrawerPane.LocalMods.cs' = 1
     'Ai/AiChatDrawerPane.ManagedActions.cs' = 2
     'Ai/AiChatDrawerPane.Memory.cs' = 1

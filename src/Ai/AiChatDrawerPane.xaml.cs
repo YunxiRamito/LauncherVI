@@ -390,6 +390,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         AnimateDrawer(show: true);
         Opened?.Invoke(this, EventArgs.Empty);
         DeferFocus(NeedsAcknowledgement ? AcceptNoticeButton : InputBox);
+        if (HasPendingFollowUp)
+            _ = ShowPendingIssueFollowUpAsync();
         if (_settings.Mode == AiServiceMode.Official && !NeedsAcknowledgement)
             _ = RefreshHeaderQuotaAsync();
         UpdatePendingErrorBanner();
@@ -1187,6 +1189,23 @@ public sealed partial class AiChatDrawerPane : UserControl
             text = T("aiAttachmentsOnlyPrompt", "请查看我附加的文件并协助处理。");
         if (text.Length == 0 || _importing || _isStreaming || _isPreparingSkills || _isResettingConversation)
             return;
+
+        if (!_injectingIssueFollowUp && diagnostic is null && resume is null &&
+            AiIssueFollowUpStore.TryParseFollowUpRequest(text, out string followUpSource, out int followUpNumber))
+        {
+            await RequestIssueFollowUpAsync(followUpSource, followUpNumber).ConfigureAwait(true);
+            InputBox.Text = string.Empty;
+            return;
+        }
+        if (!_injectingIssueFollowUp && diagnostic is null && resume is null && IsIssueFollowUpStopRequest(text) &&
+            CurrentFollowUp() is { } currentFollowUp)
+        {
+            AiIssueFollowUpStore.Cancel(currentFollowUp.Id);
+            SetFollowUpAttention(false);
+            InputBox.Text = string.Empty;
+            ShowErrorInfoBar("action", T("aiFollowUpDisabled", "已停止这个 Issue 的主动跟进。"), null);
+            return;
+        }
 
         if (text.Length > AiConversationLimits.MaxContextChars)
         {
