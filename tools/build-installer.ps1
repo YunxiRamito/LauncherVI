@@ -6,7 +6,8 @@ param(
     [string]$TrustFile = 'Updates\trust.preview.json',
     # Optional local rehearsal only. This never changes the signed update payload.
     [string]$FontBaseline = '',
-    [switch]$BuildFontPatch
+    [switch]$BuildFontPatch,
+    [switch]$LegacyUpgrade
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,6 +16,9 @@ $project = Join-Path $root 'LauncherVI.csproj'
 $projectXml = [xml](Get-Content -Raw -Encoding UTF8 -LiteralPath $project)
 $label = $projectXml.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
 $isPreview = $label.Contains('-')
+if ($LegacyUpgrade -and (!$isPreview -or $BuildFontPatch -or $FontBaseline)) {
+    throw '覆盖版只使用完整预览版安装器，不生成更新清单或精简包。'
+}
 if ($BuildFontPatch -and ($isPreview -or !$FontBaseline)) {
     throw '字体精简包仅适用于已有正式版字体基线的 2.x 后续版本。'
 }
@@ -33,6 +37,7 @@ if ($Version -cne $fileVersion -or $Version -cnotmatch '\A(?:0|[1-9][0-9]*)(?:\.
     throw "更新包必须用项目的四段 FileVersion：$fileVersion。发布标签请传给 sync-gtahub.ps1 的 -Label。"
 }
 $publish = Join-Path (Split-Path $root -Parent) '.preview\publish'
+if ($LegacyUpgrade) { $publish = Join-Path $publish 'legacy-upgrade' }
 $appDir = Join-Path $publish 'alpha1-self-contained'
 $prereqDir = Join-Path $publish 'prereq'
 $setupDir = Join-Path $publish 'setup'
@@ -40,11 +45,12 @@ $feedDir = Join-Path $publish 'feed'
 $dotnet = if ($env:LAUNCHER_DOTNET) { $env:LAUNCHER_DOTNET } elseif ($env:DOTNET_ROOT) { Join-Path $env:DOTNET_ROOT 'dotnet.exe' } elseif (Test-Path (Join-Path $env:LOCALAPPDATA 'LauncherVI-dotnet8\dotnet.exe')) { Join-Path $env:LOCALAPPDATA 'LauncherVI-dotnet8\dotnet.exe' } else { 'dotnet' }
 
 Write-Host "== 1/5 发布应用（自包含 Windows App SDK + .NET）"
-& (Join-Path $PSScriptRoot 'Sync-ContributorsSnapshot.ps1') -Root $root
+if (!$LegacyUpgrade) { & (Join-Path $PSScriptRoot 'Sync-ContributorsSnapshot.ps1') -Root $root }
 if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force }
 & $dotnet publish $project -c Release -r win-x64 --self-contained true `
     -p:Platform=x64 `
     -p:WindowsAppSDKSelfContained=true `
+    "-p:LauncherLegacyUpgrade=$($LegacyUpgrade.IsPresent)" `
     -p:LauncherSelfContained=true `
     -p:LauncherSkipNativeBootstrap=true `
     -p:PublishSingleFile=false `
@@ -76,7 +82,7 @@ $appFiles = Get-ChildItem $appDir -Recurse -File
 Write-Host ("   产物：{0} 个文件 / {1:N1} MB（自包含 ✓）" -f $appFiles.Count, (($appFiles | Measure-Object Length -Sum).Sum / 1MB))
 
 Write-Host "== 2/5 构建运行时助手"
-& $dotnet publish (Join-Path $root 'bootstrap\Prereq\LauncherVI.Prereq.csproj') -c Release -o $prereqDir | Out-Null
+& $dotnet publish (Join-Path $root 'bootstrap\Prereq\LauncherVI.Prereq.csproj') -c Release "-p:LauncherLegacyUpgrade=$($LegacyUpgrade.IsPresent)" -o $prereqDir | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "运行库助手构建失败（退出码 $LASTEXITCODE）" }
 
 Write-Host "== 3/5 Inno Setup 编译"
@@ -87,14 +93,23 @@ $iscc = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw '找不到 ISCC.exe，请先安装 Inno Setup 6（winget install JRSoftware.InnoSetup）' }
 $innoOptions = @()
-if ($isPreview) { $innoOptions += '/DLauncherPreview=1' }
+$setupName = "LauncherVI-Setup-$Version.exe"
+if ($LegacyUpgrade) {
+    $innoOptions += '/DLauncherLegacyUpgrade=1'
+    $setupName = "LauncherVI-Upgrade-$Version.exe"
+} elseif ($isPreview) { $innoOptions += '/DLauncherPreview=1' }
 & $iscc @innoOptions "/DAppVersion=$Version" "/DAppFiles=$appDir" "/DOutputDir=$setupDir" `
     "/DPrereqExe=$prereqDir\LauncherVI.Prereq.exe" (Join-Path $root 'bootstrap\installer\installer.iss') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "安装包构建失败（退出码 $LASTEXITCODE）" }
-$setupInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $setupDir "LauncherVI-Setup-$Version.exe"))
+$setupInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $setupDir $setupName))
 # Inno Setup 为版本字符串预留定长空间，读取时忽略末尾填充空格。
 if ($setupInfo.FileVersion.TrimEnd() -cne $Version -or $setupInfo.ProductVersion.TrimEnd() -cne $Version) {
     throw "安装包文件版本或产品版本与项目的四段 FileVersion 不一致。"
+}
+
+if ($LegacyUpgrade) {
+    Write-Host "旧版覆盖安装器已生成：$setupName。仅手动安装，不上传到在线更新源。"
+    return
 }
 
 Write-Host "== 4/5 自更新包（zip，只放启动器自己的东西）"
