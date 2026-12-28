@@ -331,13 +331,21 @@ public sealed partial class AiChatDrawerPane
     private (Grid Row, Button Open) BuildConversationSessionRow(AiChatSession session)
     {
         bool current = _localConversationSaved && session.Id == _activeLocalConversationId;
+        bool followUp = HasPendingFollowUp && PendingFollowUpConversationId == session.Id;
         string title = string.IsNullOrWhiteSpace(session.Title) ? T("aiSessionsUntitled", "无标题聊天") : session.Title;
         string suffix = current ? T("aiSessionsCurrent", "当前聊天") : string.Empty;
         if (session.IsPinned)
             suffix = suffix.Length == 0 ? T("aiSessionsPinned", "已置顶") : $"{suffix}, {T("aiSessionsPinned", "已置顶")}";
+        if (followUp)
+            suffix = suffix.Length == 0 ? T("aiFollowUpReady", "最新 Issue 跟进") : $"{suffix}, {T("aiFollowUpReady", "最新 Issue 跟进")}";
         string name = suffix.Length == 0 ? title : $"{title} · {suffix}";
         var row = new Grid { CornerRadius = NewChatButton.CornerRadius, ColumnSpacing = 2 };
         if (current) row.Background = (Brush)Resources["AiAccentSoftBrush"];
+        if (followUp)
+        {
+            row.BorderBrush = (Brush)Resources["AiAccentStrongBrush"];
+            row.BorderThickness = new Thickness(1);
+        }
         var open = new Button
         {
             Content = new TextBlock
@@ -355,6 +363,8 @@ public sealed partial class AiChatDrawerPane
         };
         AutomationProperties.SetAutomationId(open, "AiDrawerSession_" + session.Id.ToString("N"));
         AutomationProperties.SetName(open, name);
+        if (followUp)
+            AutomationProperties.SetItemStatus(open, T("aiFollowUpReady", "最新 Issue 跟进"));
         ToolTipService.SetToolTip(open, name);
         open.Click += async (_, _) => await SelectConversationSessionAsync(session.Mode, session.Id);
 

@@ -24,6 +24,7 @@ public sealed partial class MainWindow
         AiChatDrawer.OpenConnectionSettingsRequested += (_, _) =>
             OpenSettingsCategory(PreferencesPane.SelectConnectionCategory, AiTitleButton, initialCategory: "connection");
         AiChatDrawer.RestartLauncherRequested += (_, _) => RestartLauncherForDataMigration();
+        AiChatDrawer.FollowUpAttentionChanged += (_, _) => UpdateAiEntrySweep();
         if (PreferencesPane.FindName("AiIntegrationControl") is AiIntegrationPane aiPane)
             aiPane.OpenConnectionSettingsRequested += (_, _) => PreferencesPane.SelectConnectionCategory();
         if (PreferencesPane.FindName("WorkshopControl") is WorkshopPane workshopPane)
@@ -90,5 +91,7 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(AiTitleButton, (_text.Get("aiAssistantButton") + " " + status).TrimEnd());
         TitleStar.ShowState(AiTitleButton.Foreground as SolidColorBrush ?? ink, busy, animate && !_closed && AiTitleButton.Visibility == Visibility.Visible,
             AiChatDrawer.LastReplySucceeded);
+        TitleStar.SetAttention(AiChatDrawer.HasPendingFollowUp,
+            animate && !_closed && AiTitleButton.Visibility == Visibility.Visible && !busy);
     }
 }

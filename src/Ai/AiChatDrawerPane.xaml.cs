@@ -76,6 +76,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     internal event EventHandler? Opened;
     internal event EventHandler<bool>? BusyChanged;
+    internal event EventHandler? FollowUpAttentionChanged;
     internal event EventHandler<string>? BackgroundReplyReady;
     internal event EventHandler? ConversationReset;
     internal event EventHandler? Dismissed;
@@ -92,7 +93,24 @@ public sealed partial class AiChatDrawerPane : UserControl
     internal bool IsOpen => _isOpen;
     internal bool IsBusy { get; private set; }
     internal bool LastReplySucceeded { get; private set; }
+    internal bool HasPendingFollowUp { get; private set; }
+    internal Guid? PendingFollowUpConversationId { get; private set; }
     private bool _scrollOnOpen;
+
+    /// <summary>
+    /// Marks that a previously submitted Issue has a new, safe follow-up ready for
+    /// the original conversation. The synchronizer calls this after deduplication.
+    /// </summary>
+    internal void SetFollowUpAttention(bool pending, Guid? conversationId = null)
+    {
+        Guid? nextConversation = pending ? conversationId : null;
+        if (HasPendingFollowUp == pending && PendingFollowUpConversationId == nextConversation) return;
+        HasPendingFollowUp = pending;
+        PendingFollowUpConversationId = nextConversation;
+        if (IsConversationSessionsOpen)
+            BuildSessionList(nextConversation);
+        FollowUpAttentionChanged?.Invoke(this, EventArgs.Empty);
+    }
 
     public AiChatDrawerPane()
     {
@@ -662,7 +680,19 @@ public sealed partial class AiChatDrawerPane : UserControl
         OverlayRoot.Opacity = show ? 1 : 0;
         PaneTransform.ScaleX = PaneTransform.ScaleY = 1;
         PaneTransform.TranslateX = PaneTransform.TranslateY = 0;
-        if (show) PlayDrawerIntro();
+        if (show)
+        {
+            PlayDrawerIntro();
+            // Keep the Codex-like session rail visible by default. LayoutSessions
+            // places it beside the drawer when there is room and turns it into a
+            // bounded overlay on narrow windows, so the composer stays reachable.
+            if (!NeedsAcknowledgement)
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (_isOpen && !_isClosing && !_isResettingConversation && !IsConversationSessionsOpen)
+                        ShowSessions();
+                });
+        }
         if (!show)
         {
             _isOpen = false;
