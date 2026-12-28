@@ -5,6 +5,8 @@ namespace LauncherVI.Ai;
 
 internal static class AiDiagnosticReport
 {
+    private static readonly JsonSerializerOptions DefaultIndentedJson = new(JsonSerializerOptions.Default) { WriteIndented = true };
+
     internal static string Compose(JsonNode hardware, JsonNode diagnostics, JsonNode settings, string version)
     {
         static JsonObject Select(JsonNode? from, params string[] keys)
@@ -39,6 +41,6 @@ internal static class AiDiagnosticReport
             ["launch"] = Select(settings["activeRepoLaunchParams"], "res", "fps", "dlss", "framegen", "rayTracing", "vsync"),
             ["launcherLog"] = Logs("launcherLogTail"), ["updateLog"] = Logs("watchdogLogTail")
         };
-        return data.ToJsonString(new JsonSerializerOptions(JsonSerializerOptions.Default) { WriteIndented = true });
+        return data.ToJsonString(DefaultIndentedJson);
     }
 }

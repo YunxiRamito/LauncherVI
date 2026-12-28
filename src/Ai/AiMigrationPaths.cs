@@ -8,6 +8,7 @@ namespace LauncherVI.Ai;
 
 internal static class AiMigrationPaths
 {
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
     private static AiDataMigration.Refused Invalid() => new("invalid_migration_config");
 
     internal static byte[]? Rewrite(string fileName, byte[] input, string source, string target)
@@ -68,7 +69,7 @@ internal static class AiMigrationPaths
                 }
             }
 
-            return changed ? JsonSerializer.SerializeToUtf8Bytes(root, new JsonSerializerOptions { WriteIndented = true }) : null;
+            return changed ? JsonSerializer.SerializeToUtf8Bytes(root, IndentedJson) : null;
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException or McpFileFault)
         {

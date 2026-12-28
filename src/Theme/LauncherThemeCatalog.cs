@@ -971,6 +971,9 @@ internal sealed class LauncherThemeInstallRecords
         _path = Path.GetFullPath(path);
     }
 
+    private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions WebIndentedJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
     internal string RecordPath => _path;
 
     /// <summary>Recorded catalogue version for an installed theme ID, or null when unknown.</summary>
@@ -988,7 +991,7 @@ internal sealed class LauncherThemeInstallRecords
             if (!File.Exists(_path))
                 return Empty;
             var document = JsonSerializer.Deserialize<RecordDocument>(File.ReadAllText(_path),
-                new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                WebJson);
             if (document?.Installed is null)
                 return Empty;
 
@@ -1059,10 +1062,7 @@ internal sealed class LauncherThemeInstallRecords
             };
             temporaryPath = $"{_path}.{Guid.NewGuid():N}.tmp";
             File.WriteAllText(temporaryPath,
-                JsonSerializer.Serialize(document, new JsonSerializerOptions(JsonSerializerDefaults.Web)
-                {
-                    WriteIndented = true
-                }));
+                JsonSerializer.Serialize(document, WebIndentedJson));
             File.Move(temporaryPath, _path, overwrite: true);
             temporaryPath = null;
         }

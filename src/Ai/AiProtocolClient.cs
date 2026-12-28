@@ -18,6 +18,11 @@ internal static class AiProtocolClient
 {
     private const string PrimarySiteOrigin = "https://vi.ramirinko.top";
 
+    private static readonly JsonSerializerOptions RelaxedJson = new(JsonSerializerOptions.Default)
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     private static readonly object ClientGate = new();
     private static HttpClient? _httpClient;
     private static string _httpSignature = string.Empty;
@@ -305,10 +310,7 @@ internal static class AiProtocolClient
         if (launcherContext is not null)
             payload["launcherContext"] = launcherContext.DeepClone();
 
-        string jsonBody = payload.ToJsonString(new JsonSerializerOptions(JsonSerializerOptions.Default)
-        {
-            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-        });
+        string jsonBody = payload.ToJsonString(RelaxedJson);
         if (Encoding.UTF8.GetByteCount(jsonBody) > AiConversationLimits.OfficialRequestBytes)
             throw new AiApiException(413, "context_too_large", "本轮内容过长，请精简后重试。");
         var client = GetHttpClient();

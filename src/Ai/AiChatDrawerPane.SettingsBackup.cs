@@ -52,7 +52,7 @@ public sealed partial class AiChatDrawerPane
     {
         // Reject any live file that the normal loader would migrate, replace with defaults, or
         // silently discard fields from. The backup is never deserialized into a settings object.
-        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { MaxDepth = 32 };
+        var options = WebMaxDepth32Json;
         var patch = plan.Changes;
         if (plan.Scope == "settings")
         {

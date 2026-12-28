@@ -149,12 +149,7 @@ internal static class ScoutDatabase
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, LauncherOnlineStatus.NetworkToken);
             deadline.CancelAfter(TimeSpan.FromSeconds(12));
-            var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-            using var client = new HttpClient(OnlineOperation.Guard(handler))
-            {
-                Timeout = TimeSpan.FromSeconds(5),
-                MaxResponseContentBufferSize = MaxBytes,
-            };
+            var client = LauncherConnectionHttp.GetSharedClient(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
             // One deadline covers all routes. A successful HTTP status can still carry
             // a placeholder page, so validate each response before replacing the cache.
             foreach (var origin in LauncherSiteRoutes.OrderedSiteOrigins())
@@ -162,9 +157,12 @@ internal static class ScoutDatabase
                 if (deadline.IsCancellationRequested) break;
                 try
                 {
-                    using var response = await client.GetAsync(new Uri(origin, SummaryPath), deadline.Token).ConfigureAwait(false);
+                    using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+                    attempt.CancelAfter(TimeSpan.FromSeconds(5));
+                    using var response = await client.GetAsync(new Uri(origin, SummaryPath),
+                        HttpCompletionOption.ResponseHeadersRead, attempt.Token).ConfigureAwait(false);
                     if (!response.IsSuccessStatusCode) continue;
-                    string json = await response.Content.ReadAsStringAsync(deadline.Token).ConfigureAwait(false);
+                    string json = await LauncherConnectionHttp.ReadBoundedStringAsync(response.Content, MaxBytes, attempt.Token).ConfigureAwait(false);
                     if (Parse(json) is not { } snapshot) continue;
                     deadline.Token.ThrowIfCancellationRequested();
                     try { LauncherPaths.WriteAllTextAtomic(path, json); }

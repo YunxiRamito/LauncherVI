@@ -61,14 +61,8 @@ internal static class LauncherConnectionRoutes
     internal static async Task<IReadOnlyDictionary<LauncherConnectionSource, LauncherProbeResult>> ProbeAsync(
         LauncherConnectionSettings settings, CancellationToken cancellation)
     {
-        using var client = new HttpClient(OnlineOperation.Guard(LauncherConnectionHttp.CreateHandler(settings, LauncherNetworkScope.Download)))
-        {
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
-        using var edge = new HttpClient(OnlineOperation.Guard(LauncherConnectionHttp.CreateDirectHandler()))
-        {
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
+        var client = LauncherConnectionHttp.GetSharedClient(settings, LauncherNetworkScope.Download);
+        var edge = LauncherConnectionHttp.GetSharedDirectClient();
         return await ProbeAsync(client, All, 39184, TimeSpan.FromSeconds(5), cancellation, edge).ConfigureAwait(false);
     }
 
@@ -299,10 +293,7 @@ internal static class LauncherSiteRoutes
     internal static async Task<IReadOnlyDictionary<LauncherSiteSource, LauncherProbeResult>> ProbeAsync(
         LauncherConnectionSettings settings, CancellationToken cancellation)
     {
-        using var client = new HttpClient(LauncherConnectionHttp.CreateHandler(settings, LauncherNetworkScope.PublicWebsite))
-        {
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
+        var client = LauncherConnectionHttp.GetSharedClient(settings, LauncherNetworkScope.PublicWebsite, guarded: false);
         return await ProbeAsync(client, All, TimeSpan.FromSeconds(5), cancellation).ConfigureAwait(false);
     }
 

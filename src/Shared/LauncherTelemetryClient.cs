@@ -211,16 +211,17 @@ internal static class LauncherTelemetryClient
     {
         try
         {
-            using var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-            using var client = new HttpClient(OnlineOperation.Guard(handler)) { Timeout = TimeSpan.FromSeconds(8) };
+            var client = LauncherConnectionHttp.GetSharedClient(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(8));
             using var request = new HttpRequestMessage(HttpMethod.Get, StatsSummaryEndpoint);
             request.Headers.UserAgent.ParseAdd($"LauncherVI/{LauncherBuildInfo.DisplayVersion}");
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct)
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token)
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
                 return default;
 
-            string body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            string body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(body))
                 return default;
 
@@ -248,8 +249,9 @@ internal static class LauncherTelemetryClient
     {
         try
         {
-            using var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-            using var client = new HttpClient(OnlineOperation.Guard(handler)) { Timeout = TimeSpan.FromSeconds(8) };
+            var client = LauncherConnectionHttp.GetSharedClient(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(8));
             using var request = new HttpRequestMessage(HttpMethod.Post, url)
             {
                 Content = new StringContent(jsonBody, Encoding.UTF8, "application/json"),
@@ -257,7 +259,7 @@ internal static class LauncherTelemetryClient
             request.Headers.UserAgent.ParseAdd($"LauncherVI/{LauncherBuildInfo.DisplayVersion}");
             if (!string.IsNullOrWhiteSpace(accessToken))
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken.Trim());
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation)
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
                 LauncherLog.Write("telemetry", $"{label} failed HTTP {(int)response.StatusCode}");
