@@ -161,13 +161,13 @@ foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
     foreach (var (key, help) in new[] { ("savesSection", "settingsOverviewSaves"), ("repositorySection", "settingsOverviewRepository") })
     {
         string name = text[key];
-        var pin = new SettingSearchResult(0, page, text["settingsRailLabel"] + " " + name, text["settingsRailPages"], Activate);
+        var related = new SettingSearchResult(0, page, window.Title + " " + name, window.Description, Activate);
         var direct = new SettingSearchResult(1, name, name, text[help], null);
-        Check(SettingSearchResult.Find([pin, direct], name).First() == direct,
-            language + " open " + key + " before its optional rail pin");
+        Check(SettingSearchResult.Find([related, direct], name).First() == direct,
+            language + " open " + key + " before a partial title match");
         var field = new SettingSearchResult(11, text["updates"], name, "", Activate, "internal-keyword");
         var other = new SettingSearchResult(2, text["account"], name, text[help], Activate);
-        Check(SettingSearchResult.Find([field, pin, other, direct], name).SequenceEqual([direct, field, other, pin]),
+        Check(SettingSearchResult.Find([field, related, other, direct], name).SequenceEqual([direct, field, other, related]),
             language + " exact " + key + " page before same-name fields in original order");
         Check(SettingSearchResult.Find([field, direct], name[..1]).SequenceEqual([field, direct]),
             language + " partial " + key + " preserves original order");

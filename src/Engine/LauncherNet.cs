@@ -353,18 +353,22 @@ internal sealed class DashboardCache
         }
     }
 
-    internal bool IsFresh(TimeSpan ttl)
+    internal static bool IsFresh(HttpCacheMeta meta, TimeSpan ttl)
     {
-        var meta = ReadMeta();
-        if (string.IsNullOrWhiteSpace(meta.FetchedAt) || !DateTime.TryParse(meta.FetchedAt, CultureInfo.InvariantCulture,
-                DateTimeStyles.RoundtripKind, out var fetched))
-            return false;
-        return DateTime.UtcNow - fetched.ToUniversalTime() < ttl;
+        if (!DateTimeOffset.TryParse(meta.FetchedAt, CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind, out var fetched)) return false;
+        var age = DateTimeOffset.UtcNow - fetched;
+        return age >= TimeSpan.Zero && age < ttl;
     }
 
     internal void Write(string body, HttpCacheMeta meta)
     {
         LauncherPaths.WriteAllTextAtomic(_bodyFile, body);
+        WriteMeta(meta);
+    }
+
+    internal void WriteMeta(HttpCacheMeta meta)
+    {
         LauncherPaths.WriteAllTextAtomic(_metaFile,
             JsonSerializer.Serialize(meta, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }));
     }

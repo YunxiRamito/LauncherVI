@@ -416,6 +416,8 @@ public sealed partial class MainWindow
         Stage.Opacity = page == ShellPage.Home ? 1 : 0;
         // Repository and save settings share the database tab but own the entire content area.
         DatabaseHost.Opacity = page == ShellPage.Launch && !PreferencesPane.IsOpen ? 1 : 0;
+        DatabaseHost.IsHitTestVisible = page == ShellPage.Launch &&
+            !PreferencesPane.IsOpen && !MainInteractionBlocked;
         SyncServerPolling();
         SyncShellTitleSurface();
         HideFramePreview();
@@ -448,7 +450,7 @@ public sealed partial class MainWindow
         if (!animate || !ShellMotion || PagePreset == SkinMotionPreset.None || Math.Abs(target - previous) < 1) return;
         _navMotion = new Storyboard { FillBehavior = FillBehavior.Stop };
         var spec = SkinMotionPolicy.Spec(PagePreset);
-        SkinMotionEffects.Tween(_navMotion, NavMotion, vertical ? "Y" : "X", previous, target, Math.Min(spec.EnterMs, 250), spec);
+        SkinMotionEffects.Tween(_navMotion, NavMotion, vertical ? "Y" : "X", previous, target, PagePreset == SkinMotionPreset.Native ? 167 : Math.Min(spec.EnterMs, 250), spec);
         _navMotion.Begin();
     }
 
@@ -479,8 +481,9 @@ public sealed partial class MainWindow
             PreferencesPane.ShowCategoryList();
             return;
         }
-        // A rapid second click must not capture the previous home snapshot again.
-        if (previous != ShellPage.Home && page != ShellPage.Home) FinishPageMotion();
+        // Settle the previous transition before capturing the next outgoing frame.
+        FinishPageMotion();
+        if (direction != 0) StopEntrance(DatabaseBody);
         var outgoing = direction != 0 && ShellMotion && PagePreset != SkinMotionPreset.None
             ? await _pageCapture.CaptureAsync(ContentViewport) : null;
         if (ticket != _navigationGeneration || _closed || RequiredUpdateBlocking || previous != _visiblePage || _startupHomePending ||
@@ -491,7 +494,6 @@ public sealed partial class MainWindow
         if (page is ShellPage.Workshop or ShellPage.Settings)
         {
             SetMainInteractive(false);
-            SetSettingsRailVisible(false, animate: false);
             PreferencesPane.Open(_links[(int)page], SuppressPageMotion, _text.Get,
                 page == ShellPage.Workshop ? "workshopSection" : null, shellTransition: true);
             AnimatePage(direction, outgoing);
@@ -502,7 +504,8 @@ public sealed partial class MainWindow
         bool dismissing = PreferencesPane.IsOpen;
         bool changed = _basePage != page;
         _basePage = page;
-        if (changed || page == ShellPage.Launch) SyncDatabasePage(section);
+        if (changed || (page == ShellPage.Launch && section.HasValue)) SyncDatabasePage(section);
+        else if (page == ShellPage.Launch) SyncDatabaseSources();
         if (changed) RefreshSelectedFps();
         SelectPageMark(page);
         if (changed)
@@ -546,7 +549,7 @@ public sealed partial class MainWindow
         _pageMotion = story;
         try
         {
-            double distance = direction * Math.Clamp(ContentViewport.ActualWidth * .08, 44, 112);
+            double distance = direction * Math.Clamp(ContentViewport.ActualWidth * .04, 24, 56);
             if (outgoing is not null)
             {
                 var oldOffset = PageTransform();
@@ -559,13 +562,13 @@ public sealed partial class MainWindow
                 AutomationProperties.SetAccessibilityView(_outgoingPage, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
                 ContentViewport.Children.Add(_outgoingPage);
                 Move(oldOffset, entering: false);
-                SkinMotionEffects.Tween(story, _outgoingPage, "Opacity", 1, 0, spec.ExitMs, spec);
+                SkinMotionEffects.Tween(story, _outgoingPage, "Opacity", 1, 0, preset == SkinMotionPreset.Native ? 150 : spec.ExitMs, spec);
             }
             var incoming = PageTransform();
             PageMotionHost.RenderTransform = incoming;
             Move(incoming, entering: true);
-            SkinMotionEffects.Tween(story, PageMotionHost, "Opacity", outgoing is null ? .48 : .12, 1,
-                preset == SkinMotionPreset.Native ? 230 : spec.EnterMs, spec);
+            SkinMotionEffects.Tween(story, PageMotionHost, "Opacity", outgoing is null ? .65 : .20, 1,
+                preset == SkinMotionPreset.Native ? 167 : spec.EnterMs, spec);
 
             CompositeTransform PageTransform() => new()
             {
@@ -575,8 +578,8 @@ public sealed partial class MainWindow
 
             void Move(CompositeTransform transform, bool entering)
             {
-                int ms = entering ? spec.EnterMs : preset == SkinMotionPreset.Native ? 250 : spec.ExitMs;
-                double travel = entering ? distance : -distance * .72;
+                int ms = preset == SkinMotionPreset.Native ? (entering ? 250 : 167) : (entering ? spec.EnterMs : spec.ExitMs);
+                double travel = entering ? distance : -distance * .60;
                 Axis("TranslateX", 0, travel * spec.X);
                 Axis("TranslateY", 0, travel * spec.Y);
                 Axis("ScaleX", 1, spec.Scale);

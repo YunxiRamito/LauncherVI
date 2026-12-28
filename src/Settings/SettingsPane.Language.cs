@@ -128,7 +128,7 @@ public sealed partial class SettingsPane
     private static readonly IReadOnlyDictionary<string, string> CategorySearchKeywords =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["general"] = "通用 语言 托盘 关闭 窗口 比例 缩放 内存 清理 快捷栏 一键启动 language tray window ratio scale memory cleanup rail one-click launch 言語 トレイ ウィンドウ スケール メモリ ワンクリック",
+            ["general"] = "通用 语言 托盘 关闭 窗口 比例 缩放 内存 清理 一键启动 language tray window ratio scale memory cleanup one-click launch 言語 トレイ ウィンドウ スケール メモリ ワンクリック",
             ["notifications"] = "通知 消息 提醒 提示 notification message alert notice 通知 メッセージ",
             ["account"] = "账号 账户 登录 登出 头像 头衔 星探 遥测 弹幕 account login sign in avatar rank scout telemetry アカウント ログイン スカウト",
             ["personalization"] = "个性化 外观 主题 深色 浅色 主题包 材质 云母 亚克力 动效 圆角 音效 theme dark light mica acrylic sound personalization パーソナライズ テーマ サウンド",

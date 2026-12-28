@@ -196,10 +196,12 @@ internal static class LauncherAppearanceFile
             string MediaPreset(JsonElement? element, bool? enabled) =>
                 element is null && enabled == false && !string.IsNullOrWhiteSpace(stored.ActiveThemePackId)
                     ? "none" : LauncherAppearanceSettings.NormalizeMotionPreset(Choice(element));
+            int? loadedScale = mode == AppearanceScaleMode.Custom &&
+                stored.UiScale is >= LauncherAppearanceSettings.MinimumUiScale and <= LauncherAppearanceSettings.MaximumUiScale
+                    ? stored.UiScale : null;
             return new LauncherAppearanceSettings(theme, stored.WindowStyle ?? defaults.WindowStyle,
                 stored.Material ?? defaults.Material, LauncherAppearanceSettings.NormalizeMotionEffects(stored.MotionEffects),
-                stored.UiScale is >= LauncherAppearanceSettings.MinimumUiScale and <= LauncherAppearanceSettings.MaximumUiScale
-                    ? stored.UiScale : defaults.UiScale,
+                loadedScale,
                 stored.WindowRatio ?? defaults.WindowRatio, mode,
                 stored.ActiveThemePackId is { Length: <= 64 } themeId ? themeId : defaults.ActiveThemePackId,
                 stored.UseLauncherIntro ?? defaults.UseLauncherIntro,
@@ -207,7 +209,10 @@ internal static class LauncherAppearanceFile
                 stored.UseGameLoadingScreen ?? defaults.UseGameLoadingScreen,
                 profile,
                 stored.LoadingStatusBarScalePercent is >= 75 and <= 140 ? stored.LoadingStatusBarScalePercent.Value : defaults.LoadingStatusBarScalePercent,
-                stored.EnableSettingsRail ?? defaults.EnableSettingsRail,
+                // The legacy rail is retired in the 2.0 shell. Keep the JSON field
+                // readable for downgrade compatibility, but never restore it into
+                // the running layout.
+                false,
                 LauncherAppearanceSettings.NormalizePinnedSettingsPages(stored.PinnedSettingsPages),
                 accent,
                 stored.RememberWindowBounds ?? defaults.RememberWindowBounds)

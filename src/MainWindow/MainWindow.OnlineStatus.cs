@@ -120,7 +120,13 @@ public sealed partial class MainWindow
         bool show = network || _showPermissionWarning;
         if (status.Mode != _shownOnlineMode)
         {
+            bool reconnected = _shownOnlineMode == OnlineMode.Offline && !offline;
             _shownOnlineMode = status.Mode;
+            if (reconnected && (_scoutFailed || _scoutData?.FromCache == true))
+            {
+                _nextScoutRefresh = 0;
+                if (OnLaunchPage && !PreferencesPane.IsOpen && UsesScoutSummary) _ = RefreshDatabaseAsync();
+            }
             if (offline) ShowGreetingPresence(null);
             else UpdatePresenceDot(status.Mode);
             TransitionHomeWarning(show);
