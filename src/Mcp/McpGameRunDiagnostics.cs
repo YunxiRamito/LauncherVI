@@ -33,7 +33,7 @@ internal static class McpGameRunDiagnostics
                 : "运行记录只说明启动器观察到的进程结果，不能单独证明游戏已进入画面或 Mod 已加载。"
         };
 
-        if (history.Runs.FirstOrDefault() is { } latest)
+        if (history.Runs.OrderByDescending(run => run.Ended).FirstOrDefault() is { } latest)
         {
             var latestObject = ProjectRun(latest);
             if (!string.IsNullOrWhiteSpace(evidenceReport))

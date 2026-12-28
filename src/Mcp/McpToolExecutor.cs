@@ -89,7 +89,7 @@ internal static partial class McpToolExecutor
             string file = Path.Combine(LauncherPaths.DataDir, "run-history.json");
             PersonalRunHistory history = PersonalRunHistory.ReadOrUpdate(file, null);
             LauncherPortLog.Evidence? evidence = null;
-            if (history.Runs.FirstOrDefault() is { } latest)
+            if (history.Runs.OrderByDescending(run => run.Ended).FirstOrDefault() is { } latest)
             {
                 DateTimeOffset start = latest.Ended.AddSeconds(-(latest.Seconds ?? 0));
                 evidence = LauncherPortLog.Scan(start.UtcDateTime);
