@@ -303,7 +303,7 @@ public sealed partial class MainWindow
         }
 
         _launchLoadingScreenOpen = true;
-        ApplySettingsRail();
+        UpdateFocusTargets();
         SetLaunchButtonState(starting: true, installAction);
         if (!await ThemePlayback.ShowGameLaunchAsync(theme, _text.Get, _reduceMotion,
                 _appearance.LoadingStatusBarScalePercent))
@@ -366,7 +366,7 @@ public sealed partial class MainWindow
             return;
 
         _launchLoadingScreenOpen = true;
-        ApplySettingsRail();
+        UpdateFocusTargets();
         LaunchButton.IsEnabled = false;
         _themePreviewCancellation?.Cancel();
         _themePreviewCancellation?.Dispose();
@@ -1003,7 +1003,7 @@ public sealed partial class MainWindow
         }
         if (_closed)
             return;
-        ApplySettingsRail();
+        UpdateFocusTargets();
         SetLaunchButtonState(starting: false);
         RefreshMainInteractive();
         if (!MainInteractionBlocked)

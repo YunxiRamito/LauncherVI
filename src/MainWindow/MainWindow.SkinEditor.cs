@@ -176,7 +176,7 @@ public sealed partial class MainWindow
         // These fixed controls are outside the editable set. Reserve their
         // bounds when they appear, including on the way back from a launch.
         if (page == "home")
-            foreach (var item in new FrameworkElement[] { AiAssistantButton, ParamsButton, LaunchProgressCard,
+            foreach (var item in new FrameworkElement[] { ParamsButton, LaunchProgressCard,
                 LaunchBuilds, LaunchShelf, SelectedFps })
                 targets.Add(new SkinEditorSlot(string.Empty, item, editable: false));
         if (page.StartsWith("settings.", StringComparison.Ordinal))
@@ -306,13 +306,6 @@ public sealed partial class MainWindow
                 if (page.Motion != null) page.Motion.Completed -= SkinEditorMotionEnded;
                 page.Motion = motion;
                 motion.Completed += SkinEditorMotionEnded;
-            }
-            if (SettingsRail.IsLoaded && SettingsRail.XamlRoot == page.Root.XamlRoot &&
-                SettingsRail.Visibility == Visibility.Visible && SettingsRail.IsHitTestVisible)
-            {
-                var rail = SkinEditorSlot.Bounds(SettingsRail, page.Root);
-                if (rail.Right > 0 && rail.Right < viewport.Width)
-                    viewport = new(rail.Right, 0, viewport.Width - rail.Right, viewport.Height);
             }
             var measured = new List<SkinEditorSlot>();
             foreach (var slot in page.Slots)

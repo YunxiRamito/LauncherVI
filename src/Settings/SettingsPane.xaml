@@ -348,41 +348,6 @@
                                                   AutomationProperties.AutomationId="LanguageSelector"/>
                                     </Grid>
                                 </Border>
-                                <!-- 左侧快捷栏与窗口比例属于窗口行为，需求要求放到通用分类。 -->
-                                <Border x:Name="SettingsRailCard" Style="{StaticResource AppearanceCardStyle}">
-                                    <StackPanel Spacing="10">
-                                        <Grid ColumnSpacing="12">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                            <StackPanel Spacing="4" VerticalAlignment="Center">
-                                                <TextBlock x:Name="SettingsRailLabel" Style="{StaticResource AppearanceLabelStyle}" />
-                                                <TextBlock x:Name="SettingsRailDescription" Style="{StaticResource PreviewLocationValueStyle}" />
-                                            </StackPanel>
-                                            <ToggleSwitch x:Name="SettingsRailToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
-                                                          HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                          Toggled="SettingsRailToggle_Toggled" AutomationProperties.AutomationId="SettingsRailToggle" />
-                                        </Grid>
-                                        <StackPanel x:Name="SettingsRailPagesContainer" Spacing="8" Visibility="Collapsed">
-                                            <Border Height="1" Background="{StaticResource LineBrush}" Opacity="0.5" />
-                                            <Button x:Name="SettingsRailEditButton" Background="Transparent" BorderThickness="0" Padding="0,4"
-                                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                                    Click="SettingsRailEditButton_Click"
-                                                    AutomationProperties.AutomationId="SettingsRailEditButton">
-                                                <Grid ColumnSpacing="8">
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                                    <TextBlock x:Name="SettingsRailPagesHeading" FontSize="13" FontWeight="SemiBold"
-                                                               Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                                    <FontIcon x:Name="SettingsRailEditChevron" Grid.Column="1" Glyph="&#xE70D;"
-                                                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11"
-                                                              Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
-                                                </Grid>
-                                            </Button>
-                                            <!-- Generated from LauncherAppearanceSettings.SettingsRailPageOrder so all first-level pages stay in sync. -->
-                                            <Grid x:Name="SettingsRailPagesGrid" ColumnSpacing="8" RowSpacing="2" Visibility="Collapsed">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                            </Grid>
-                                        </StackPanel>
-                                    </StackPanel>
-                                </Border>
                                 <Border x:Name="WindowRatioCard" Style="{StaticResource AppearanceCardStyle}">
                                     <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>

@@ -7,6 +7,47 @@ using System.Text;
 using System.Text.Json;
 using LauncherVI.Updates;
 
+static void CheckFontBaseline(string root, Uri feed)
+{
+    string[] names = ["Audiowide-Regular", "BarlowCondensed-ExtraBold", "DMSerifDisplay-Regular",
+        "RacingSansOne-Regular", "RussoOne-Regular", "SmileySans-Oblique"];
+    string folder = Path.Combine(root, "font-test");
+    Directory.CreateDirectory(Path.Combine(folder, "Resources", "fonts"));
+    var fonts = names.Select(name =>
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(name);
+        string path = $"Resources/fonts/{name}.ttf";
+        File.WriteAllBytes(Path.Combine(folder, path), bytes);
+        return new { path, sizeBytes = bytes.Length, sha256 = Convert.ToHexString(SHA256.HashData(bytes)) };
+    }).ToArray();
+    var json = JsonSerializer.SerializeToElement(new { schema = 2, requiredFonts = fonts });
+    const string next = "2.0.1.0";
+    var patch = new UpdateRelease(next, next, "stable", "test.zip", feed, "test", "", 1, [])
+        { RequiredFonts = UpdateRelease.ReadFontRequirements(json, next) };
+    Assert(patch.HasRequiredFonts(folder), "Matching installed font baseline");
+    string file = Path.Combine(folder, fonts[0].path);
+    File.WriteAllBytes(file, new byte[fonts[0].sizeBytes]);
+    Assert(!patch.HasRequiredFonts(folder), "Tampering at constant size must require full installer");
+    File.Delete(file);
+    Assert(!patch.HasRequiredFonts(folder), "Missing font must require full installer");
+    Assert(UpdateRelease.ReadFontRequirements(JsonSerializer.SerializeToElement(new { schema = 1 }), "1.9.0.0").Count == 0,
+        "Full package must be self-sufficient");
+    void Reject(JsonElement payload, string version)
+    {
+        try { UpdateRelease.ReadFontRequirements(payload, version); }
+        catch (InvalidDataException) { return; }
+        throw new Exception("Invalid font baseline accepted");
+    }
+    Reject(json, "2.0.0.0");
+    Reject(JsonSerializer.SerializeToElement(new { schema = 1, requiredFonts = fonts }), next);
+    Reject(JsonSerializer.SerializeToElement(new { schema = 2, requiredFonts = fonts.Skip(1) }), next);
+    fonts[0] = fonts[1];
+    Reject(JsonSerializer.SerializeToElement(new { schema = 2, requiredFonts = fonts }), next);
+    fonts[0] = new { path = "../font.ttf", sizeBytes = 1, sha256 = fonts[1].sha256 };
+    Reject(JsonSerializer.SerializeToElement(new { schema = 2, requiredFonts = fonts }), next);
+    Console.WriteLine("Font baseline and full-package fallback checks passed.");
+}
+
 Uri primary = new("https://primary.invalid/api/launcher/updates/stable/latest");
 Uri mirror = new("https://mirror.invalid/api/launcher/updates/stable/latest");
 if (args is [var isolated, "--interrupt-test"])
@@ -26,11 +67,35 @@ if (args is [var isolated, "--interrupt-test"])
 bool watchdogOnly = args is [_, "--watchdog-only"] or [_, "--watchdog-only", _];
 bool helperPathOnly = args is [_, "--helper-path-only"];
 bool coordinatorOnly = args is [_, "--coordinator-only"];
+bool previewOnly = args is [_, "--preview-only"];
 // The staged helper's executable path must fit CreateProcess even under a long workspace path.
-string root = Path.Combine(Path.GetFullPath(watchdogOnly || helperPathOnly || coordinatorOnly ? args[0] : args.Single()), Path.GetRandomFileName());
+string root = Path.Combine(Path.GetFullPath(watchdogOnly || helperPathOnly || coordinatorOnly || previewOnly ? args[0] : args.Single()), Path.GetRandomFileName());
 Directory.CreateDirectory(root);
 try
 {
+    if (previewOnly)
+    {
+        CheckFontBaseline(root, primary);
+        var profile = UpdateTrustConfiguration.Compiled;
+        Assert(profile.Channel == "preview" && !profile.IsConfigured && profile.FeedUris.Count == 0
+            && profile.ManifestPublicKeyPem.Length == 0, "preview must ship without automated update trust");
+        Assert(profile.StagingProductDirectory == "LauncherVI-Preview", "preview staging must be isolated");
+        await LauncherVI.MainWindow.CheckManualPreviewAsync();
+        PackageCleanupChecks.Run(root);
+        using var previewClient = new UpdateFeedClient();
+        foreach (bool probe in new[] { true, false })
+        {
+            try
+            {
+                await previewClient.CheckAsync("1.9.0.0", autoProbe: probe);
+                throw new Exception("Preview accepted an automatic update check.");
+            }
+            catch (InvalidOperationException error) when (error.Message.StartsWith("Self-update is disabled", StringComparison.Ordinal)) { }
+        }
+        Console.WriteLine("PASS: manual Preview trust, disabled feed checks, notice checks and user guidance");
+        return;
+    }
+
     if (!watchdogOnly && !coordinatorOnly && OperatingSystem.IsWindows())
     {
         const string helper = UpdateHelperStaging.HelperExecutableFileName;

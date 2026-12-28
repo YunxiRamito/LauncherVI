@@ -233,23 +233,17 @@
                         </Grid.RowDefinitions>
 
                         <StackPanel Spacing="4" VerticalAlignment="Center">
-                            <Grid ColumnSpacing="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <TextBlock x:Name="VersionTitle" Text="Launcher VI" FontSize="16" FontWeight="SemiBold"
-                                               Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
-                                               AutomationProperties.HeadingLevel="Level2" />
-                                    <TextBlock x:Name="CurrentVersionValue" FontSize="16" FontWeight="SemiBold"
-                                               Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
-                                               AutomationProperties.AutomationId="UpdateCurrentVersionValue" />
-                                </StackPanel>
-                                <TextBlock x:Name="ChannelValue" Grid.Column="1" FontSize="12" VerticalAlignment="Center"
+                            <local:LauncherRankBadgeWrapPanel>
+                                <TextBlock x:Name="VersionTitle" Text="Launcher VI" FontSize="16" FontWeight="SemiBold"
+                                           Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
+                                           AutomationProperties.HeadingLevel="Level2" />
+                                <TextBlock x:Name="CurrentVersionValue" FontSize="16" FontWeight="SemiBold"
+                                           Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
+                                           AutomationProperties.AutomationId="UpdateCurrentVersionValue" />
+                                <TextBlock x:Name="ChannelValue" FontSize="12" VerticalAlignment="Center"
                                            Foreground="{StaticResource PaneMutedBrush}" TextWrapping="Wrap"
                                            AutomationProperties.AutomationId="UpdateChannelValue" />
-                            </Grid>
+                            </local:LauncherRankBadgeWrapPanel>
                             <Grid x:Name="StatusLine" ColumnSpacing="7">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />

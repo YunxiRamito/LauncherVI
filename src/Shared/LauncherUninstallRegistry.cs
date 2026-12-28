@@ -12,9 +12,14 @@ namespace LauncherVI;
 /// </summary>
 internal static class LauncherUninstallRegistry
 {
-    // 与 bootstrap/installer/installer.iss 的 #define AppId "{{8E4A1D2C-5F3B-4C7E-9A16-2B0D7C41E5A9}" 保持一致。
+    // Keep both product identities in sync with bootstrap/installer/installer.iss.
+#if LAUNCHER_PREVIEW
+    internal const string UninstallSubKey =
+        @"Software\Microsoft\Windows\CurrentVersion\Uninstall\{96350D70-841F-41AE-95D7-020230C7BCA5}_is1";
+#else
     internal const string UninstallSubKey =
         @"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E4A1D2C-5F3B-4C7E-9A16-2B0D7C41E5A9}_is1";
+#endif
 
     internal static bool ShouldUpdateDisplayVersion(
         string? registeredInstallLocation,

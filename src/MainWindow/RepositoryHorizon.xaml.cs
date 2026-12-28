@@ -14,7 +14,6 @@ public sealed partial class RepositoryHorizon : UserControl
     private double _discScale = 1;
     private bool _compact;
     private bool _browsing;
-    private bool _rail;
     private bool? _darkShell;
     private bool _sunrise;
 
@@ -32,29 +31,17 @@ public sealed partial class RepositoryHorizon : UserControl
         DiscAspect.ScaleX = DiscAspect.ScaleY * ratio;
     }
 
-    internal void SetShadeLayout(bool compact, bool browsing, bool rail)
+    internal void SetShadeLayout(bool compact, bool browsing)
     {
-        if (_compact == compact && _browsing == browsing && _rail == rail) return;
+        if (_compact == compact && _browsing == browsing) return;
         _compact = compact;
         _browsing = browsing;
-        _rail = rail;
         SetShade();
     }
 
     private void SetShade()
     {
         if (InkShade.Fill is not LinearGradientBrush ink || DockShade.Fill is not LinearGradientBrush dock) return;
-        // Shade the windows behind the optional 80 DIP rail without dimming the rest of the bay.
-        if (_darkShell == true)
-        {
-            var stops = ink.GradientStops;
-            stops[0].Color = WithAlpha(stops[0].Color, _rail ? (byte)239 : (byte)198);
-            stops[1].Color = WithAlpha(stops[1].Color, _rail ? (byte)164 : (byte)139);
-        }
-        else if (!_sunrise)
-        {
-            ink.GradientStops[0].Color = WithAlpha(ink.GradientStops[0].Color, _rail ? (byte)218 : (byte)161);
-        }
         ink.GradientStops[1].Offset = _browsing ? .43 : .20;
         ink.GradientStops[2].Offset = _browsing ? .57 : .40;
         ink.GradientStops[3].Offset = _browsing ? .78 : .63;
@@ -80,11 +67,11 @@ public sealed partial class RepositoryHorizon : UserControl
     internal void Animate(Action<DependencyObject, string, double, double, int> change, int direction)
     {
         // A short parallax settle, without replacing or fading the whole scene.
-        change(SunDrift, "Y", SunDrift.Y + 4, SunDrift.Y, 450);
-        change(AirDrift, "X", -5 * direction, 0, 460);
-        change(CityDrift, "X", 5 * direction, 0, 390);
-        change(BridgeDrift, "X", 9 * direction, 0, 420);
-        change(PalmDrift, "X", 16 * direction, 0, 460);
+        change(SunDrift, "Y", SunDrift.Y + 2, SunDrift.Y, 250);
+        change(AirDrift, "X", -3 * direction, 0, 250);
+        change(CityDrift, "X", 3 * direction, 0, 200);
+        change(BridgeDrift, "X", 6 * direction, 0, 225);
+        change(PalmDrift, "X", 10 * direction, 0, 250);
     }
 
     internal void PaintCity(AppearanceTheme theme, bool darkShell)

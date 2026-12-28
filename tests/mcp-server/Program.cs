@@ -450,6 +450,19 @@ try
         "MCP shader path and cache mode changes clear completion state for the previous cache");
 
     string beforeRejectedChanges = File.ReadAllText(Path.Combine(dataDir, "settings.json"));
+    foreach (string key in new[] { "enableSettingsRail", "pinnedSettingsPages" })
+    {
+        Check(!settingsAfter["appearance"]!.AsObject().ContainsKey(key), "Retired appearance field hidden: " + key);
+        var appearance = new JsonObject { [key] = key == "enableSettingsRail" ? JsonValue.Create(true) : new JsonArray("general") };
+        var rejected = UnwrapToolResult(await SendAsync(new
+        {
+            jsonrpc = "2.0", id = "retired-" + key, method = "tools/call",
+            @params = new { name = "update_settings", arguments = new { language = "ja", appearance } }
+        }), out bool error);
+        Check(error && rejected["error"]?.GetValue<string>() == "unsupported_setting" &&
+            File.ReadAllText(Path.Combine(dataDir, "settings.json")) == beforeRejectedChanges,
+            "Retired field rejects the whole settings update: " + key);
+    }
     var deniedBuild = UnwrapToolResult(await SendAsync(new
     {
         jsonrpc = "2.0", id = 74, method = "tools/call",

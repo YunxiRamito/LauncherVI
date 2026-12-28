@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net.Http;
 using System.Text.Json;
+using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -23,7 +24,6 @@ public sealed partial class MainWindow
         ConsolePane.ApplyLocalization(_text);
         ParamsFlyout.ApplyLocalization(_text);
         AiChatDrawer.ApplyLocalization(_text);
-        ApplyDashboardShortcutLocalization();
         _homeMenuWidth = _compactMenuWidth = 0;
         _homeMenuSymbols.Clear();
         _homeMenuLabels.Clear();
@@ -36,7 +36,9 @@ public sealed partial class MainWindow
                 Glyph = key switch
                 {
                     "repositorySection" => "\uE7B8",
-                    _ => SettingsRailPages.First(page => page.Id == key).Glyph
+                    "launchParams" => "\uE9E9",
+                    "savesSection" => "\uE74E",
+                    _ => "\uE7B8"
                 },
                 FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
                 FontSize = 15,
@@ -55,7 +57,6 @@ public sealed partial class MainWindow
         string aiLabel = _text.Get("aiAssistantButton");
         if (string.IsNullOrEmpty(aiLabel) || aiLabel == "aiAssistantButton")
             aiLabel = "AI 助手";
-        AutomationProperties.SetName(AiAssistantButton, aiLabel);
         AutomationProperties.SetName(AiTitleButton, aiLabel);
         UpdateAiEntrySweep();
         AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
@@ -74,31 +75,50 @@ public sealed partial class MainWindow
         _configuration = config;
         RefreshRepositoryList(deferPanelLoad);
         ApplyStageAppearance();
-        UpdateLaunchHint();
-        UpdateLaunchAvailability();
+    }
+
+    private bool _repositoryRefreshPending;
+    private int _configurationGeneration;
+
+    // Both sources can finish during a selection. Coalesce their list rebuilds until
+    // the panel actually closes, including Escape or closing without changing a build.
+    private void ApplyPendingRepositoryRefresh()
+    {
+        if (_closed || RepositoryPicker.IsOpen || !_repositoryRefreshPending) return;
+        _repositoryRefreshPending = false;
+        RefreshRepositoryList();
+    }
+
+    private async Task RefreshCloudArchiveAsync(bool force)
+    {
+        try
+        {
+            var result = await LauncherRuntime.Catalog.RefreshAsync(force, _lifetime.Token);
+            if (_closed || !result.Ok || result.Cached) return;
+            _repositoryRefreshPending = true;
+            ApplyPendingRepositoryRefresh();
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            LauncherLog.Write("catalog", $"刷新云档案失败：{error.Message}");
+        }
     }
 
     private async Task RefreshConfigurationAsync(CancellationToken cancellation)
     {
+        int generation = ++_configurationGeneration;
         try
         {
             var config = await LauncherConfiguration.FetchAsync(cancellation);
-            if (config is null || _closed)
-                return;
+            if (config is null || _closed || generation != _configurationGeneration) return;
 
-            // Avoid rebuilding the list while the user is picking an item.
-            if (RepositoryPicker.IsOpen)
-            {
-                void OnClosed(object? sender, EventArgs args)
-                {
-                    RepositoryPicker.SelectionChanged -= OnClosed;
-                    if (!_closed)
-                        ApplyConfiguration(config);
-                }
-                RepositoryPicker.SelectionChanged += OnClosed;
-            }
-            else
-                ApplyConfiguration(config);
+            if (config.Background.ImageUrl != _configuration.Background.ImageUrl)
+                BackdropImage.Source = null;
+            _configuration = config;
+            _repositoryRefreshPending = true;
+            ApplyPendingRepositoryRefresh();
+            ApplyStageAppearance();
 
             if (Uri.TryCreate(config.Background.ImageUrl, UriKind.Absolute, out var uri) &&
                 uri.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(uri.UserInfo))
@@ -106,10 +126,9 @@ public sealed partial class MainWindow
                 using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
                 attempt.CancelAfter(TimeSpan.FromSeconds(8));
                 var data = await LauncherData.GetAsync(uri, 8 * 1024 * 1024, attempt.Token);
-                if (_closed)
-                    return;
+                if (_closed || generation != _configurationGeneration) return;
                 var image = await DecodeImageAsync(data, 1440);
-                if (!_closed && image is not null)
+                if (!_closed && generation == _configurationGeneration && image is not null)
                 {
                     BackdropImage.Source = image;
                     ApplyStageAppearance();

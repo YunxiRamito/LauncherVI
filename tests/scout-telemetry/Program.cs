@@ -433,6 +433,7 @@ Check(link.Query == "" && link.Fragment == "#whatsmyfps?repo=org%2Fproject&gpu=C
 CaptureHandler.Status = HttpStatusCode.ServiceUnavailable;
 Check(await LauncherTelemetryClient.FetchStarScoutTotalsAsync() == default, "unavailable stats are not displayed");
 Check(!await LauncherTelemetryClient.ReportHardwareAsync(new()), "HTTP failure stays retryable");
+await ScoutDatabaseChecks.RunAsync(Check);
 Console.WriteLine($"{checks} scout checks passed");
 
 internal sealed class CaptureHandler : HttpMessageHandler

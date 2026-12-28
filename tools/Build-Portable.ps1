@@ -20,7 +20,7 @@ $dist = Join-Path $root 'dist'
 $folder = Join-Path $dist 'portable-folder'
 $portableZip = Join-Path $dist ("LauncherVI-Portable-$Version-win-x64.zip")
 $stub = Join-Path $dist ("LauncherVI-Portable-$Version.exe")
-$trust = Join-Path $root 'Updates\trust.alpha.json'
+$trust = Join-Path $root 'Updates\trust.preview.json'
 
 $dotnet = $env:LAUNCHER_DOTNET
 if ([string]::IsNullOrWhiteSpace($dotnet)) {

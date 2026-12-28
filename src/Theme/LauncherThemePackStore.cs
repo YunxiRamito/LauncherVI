@@ -675,10 +675,14 @@ internal sealed class LauncherThemePackStore
             return NormalizeDirectoryPath(configuredRoot);
         }
 
+#if LAUNCHER_PREVIEW
+        return NormalizeDirectoryPath(Path.Combine(global::LauncherVI.Engine.LauncherPaths.DataDir, "Themes"));
+#else
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (string.IsNullOrWhiteSpace(localAppData) || !Path.IsPathFullyQualified(localAppData))
             throw new InvalidOperationException("The local application data directory is unavailable.");
         return NormalizeDirectoryPath(Path.Combine(localAppData, "Ramirinko", "LauncherVI", "Themes"));
+#endif
     }
 
     private static string NormalizeDirectoryPath(string path)

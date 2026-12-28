@@ -17,7 +17,7 @@ Write-Host '== Publish self-contained Windows App SDK + .NET app'
 & $dotnet publish $project -c $Configuration -r win-x64 --self-contained true `
     -p:Platform=x64 -p:WindowsAppSDKSelfContained=true -p:LauncherSelfContained=true `
     -p:LauncherSkipNativeBootstrap=true -p:PublishSingleFile=false -o $appDir `
-    "-p:UpdateTrustConfigurationFile=$((Resolve-Path (Join-Path $root 'Updates\trust.alpha.json')).Path)" -v minimal
+    "-p:UpdateTrustConfigurationFile=$((Resolve-Path (Join-Path $root 'Updates\trust.preview.json')).Path)" -v minimal
 if ($LASTEXITCODE -ne 0) { throw "App publish failed with exit code $LASTEXITCODE" }
 
 Write-Host '== Publish prerequisite checker'
@@ -45,6 +45,12 @@ foreach ($required in $requiredRuntime) {
 $sizeMB = [math]::Round(((Get-ChildItem $appDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
 Write-Host ("Self-contained app payload size: {0:N1} MB" -f $sizeMB)
 if ($sizeMB -lt 80) { throw "Payload only $sizeMB MB - runtime appears missing." }
+. (Join-Path $PSScriptRoot 'LauncherPayload.ps1')
+$payload = Split-LauncherPayload -Root $appDir
+if ('LICENSE.md' -notin $payload.App) { throw 'Missing launcher license in application payload.' }
+$fileVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $appDir 'LauncherVI.exe')).FileVersion
+$fonts = Get-LauncherFontInventory -Payload $payload -Version $fileVersion -Channel 'preview'
+Write-Host "PASS: validated $($fonts.files.Count) font resources including license and font history files."
 Write-Host "Installed app output: $appDir"
 Write-Host "Prerequisite checker output: $prereqDir"
 Write-Host 'PASS: bundled .NET + Windows App SDK; no machine-wide Windows App Runtime required.'

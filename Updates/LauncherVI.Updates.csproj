@@ -11,14 +11,10 @@
     <InternalsVisibleTo Include="LauncherVI.UpdateHelper" />
   </ItemGroup>
   <PropertyGroup>
-    <!--
-      没有显式给 -p:UpdateTrustConfigurationFile 时，Debug / 日常开发构建默认嵌入仓库里的
-      alpha 渠道信任材料，这样「设置 → 更新」在本地就是已配置状态、能真的读到 alpha 更新源。
-      Release 仍然由下面的 RequireUpdateTrustConfiguration 强制要求显式生产材料，占位文件只是
-      让它有一个确定的名字（那条 Error 会先中断构建）。
-    -->
+    <!-- Never point a development build of Preview at the production "alpha" feeds.
+         Release still requires an explicit profile. -->
     <UpdateTrustDefaultFile Condition="'$(Configuration)' == 'Release'">UpdateTrustConfiguration.json</UpdateTrustDefaultFile>
-    <UpdateTrustDefaultFile Condition="'$(UpdateTrustDefaultFile)' == ''">trust.alpha.json</UpdateTrustDefaultFile>
+    <UpdateTrustDefaultFile Condition="'$(UpdateTrustDefaultFile)' == ''">trust.preview.json</UpdateTrustDefaultFile>
   </PropertyGroup>
   <ItemGroup Condition="'$(UpdateTrustConfigurationFile)' != ''">
     <EmbeddedResource Include="$(UpdateTrustConfigurationFile)" LogicalName="LauncherVI.Updates.Trust.json" />

@@ -69,6 +69,19 @@ namespace LauncherVI
             internal void ShowLauncherCheckHint(string hint) => Hint = hint;
         }
         private readonly PreferencesStub PreferencesPane = new();
+        internal static async Task CheckManualPreviewAsync()
+        {
+            var window = new MainWindow(() => throw new Exception("Preview must not create an update client."));
+            await window.CheckForUpdatesAsync(interactive: false);
+            await window.CheckForUpdatesAsync(interactive: false, verifyRequiredUpdate: true);
+            Check(window.PreferencesPane.Hint is null, "silent checks must not show prompts");
+            await window.CheckForUpdatesAsync(interactive: true);
+            Check(window.PreferencesPane.Hint == "updateNotConfiguredHint"
+                && window._lastUpdateSnapshot.Activity == UpdateUiActivity.NotConfigured
+                && !window._lastUpdateSnapshot.CanInstall && window._downloads == 0 && window._preparations == 0,
+                "manual preview checks must show download guidance without staging a package");
+        }
+
         private void PublishUpdateState(UpdateUiSnapshot snapshot) => _lastUpdateSnapshot = snapshot;
         private void ClearStagedUpdate() => _verifiedUpdatePackage = null;
         private TaskCompletionSource? _restoreGate;

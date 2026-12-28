@@ -307,7 +307,6 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(AboutLinkGtaHubButton);
         _focusFrost.Attach(AboutLinkChangelogButton);
         _focusFrost.Attach(AboutCopyInfoButton);
-        _focusFrost.Attach(SettingsRailEditButton);
         _focusFrost.Attach(WidgetsResetLayoutButton);
         _focusFrost.Attach(WidgetDanmakuSettingsButton);
         _focusFrost.Attach(ThemePackPreviewIntroButton);
@@ -334,13 +333,12 @@ public sealed partial class SettingsPane : UserControl
             PageMotionComboBox, DialogMotionComboBox, ControlMotionComboBox, ThemeStatusBarScaleSlider,
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, MotionEffectsComboBox];
         _appearanceCards = [ThemeCard, WindowStyleCard, ThemeKeySoundCard];
-        InitializeSettingsRailCheckBoxes();
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
-        // 语言 → 快捷栏 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 内存清理 → 一键启动。
-        _generalAppearanceFields = [LanguageSelector, SettingsRailToggle, SettingsRailEditButton, .. _railPageCheckBoxes,
+        // 语言 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 内存清理 → 一键启动。
+        _generalAppearanceFields = [LanguageSelector,
             WindowRatioComboBox, RememberWindowBoundsToggle, UiScaleModeComboBox, UiScaleNumberBox,
             TrayCloseComboBox, MemoryCleanupToggle, OneClickLaunchToggle];
-        _generalAppearanceCards = [LanguageCard, SettingsRailCard, WindowRatioCard, RememberWindowBoundsCard, ScaleCard,
+        _generalAppearanceCards = [LanguageCard, WindowRatioCard, RememberWindowBoundsCard, ScaleCard,
             TrayBehaviorCard, MemoryCleanupCard, OneClickLaunchCard];
         InitializePanelControls();
         _sliderRepeatTimer = DispatcherQueue.CreateTimer();
@@ -956,8 +954,6 @@ public sealed partial class SettingsPane : UserControl
         : _selectedIndex >= 0 ? _categories[_selectedIndex]
         : BackButton.Visibility == Visibility.Visible ? BackButton : _categories[_lastCategoryIndex];
 
-    internal void SetDismissFocus(Control focus) => _returnFocus = focus;
-
     internal event Action? ShellBackRequested;
     private bool _openedFromShell;
 
@@ -1115,22 +1111,11 @@ public sealed partial class SettingsPane : UserControl
         UpdateLanguageControls();
         // 小组件页文案与动态插件小组件列表跟着词表重设。
         ApplyWidgetsLocalization();
-        SettingsRailLabel.Text = _text("settingsRailLabel");
-        SettingsRailDescription.Text = _text("settingsRailDescription");
         TrayCloseLabel.Text = _text("settingsTrayCloseLabel");
         TrayCloseOptionAsk.Content = _text("settingsTrayCloseAsk");
         TrayCloseOptionTray.Content = _text("settingsTrayCloseTray");
         TrayCloseOptionExit.Content = _text("settingsTrayCloseExit");
         AutomationProperties.SetName(TrayCloseComboBox, _text("settingsTrayCloseLabel"));
-        UpdateSettingsRailEditUi();
-        foreach (var pageCheckBox in _railPageCheckBoxes)
-        {
-            string pageId = pageCheckBox.Tag as string ?? string.Empty;
-            string pageLabel = pageId == "widgets" ? WidgetText("widgets", "小组件") : _text(pageId);
-            pageCheckBox.Content = pageLabel;
-            AutomationProperties.SetName(pageCheckBox, pageLabel);
-        }
-        AutomationProperties.SetName(SettingsRailToggle, _text("settingsRailToggle"));
         UpdateNavSearchLocalization();
         LocalizePreferenceMenu();
         ApplyNavSearchFilter();
@@ -1214,76 +1199,6 @@ public sealed partial class SettingsPane : UserControl
             comboBox.SelectedValue = selectedValue;
     }
 
-    private CheckBox[] _railPageCheckBoxes = Array.Empty<CheckBox>();
-
-    private void InitializeSettingsRailCheckBoxes()
-    {
-        SettingsRailPagesGrid.Children.Clear();
-        SettingsRailPagesGrid.RowDefinitions.Clear();
-        var order = LauncherAppearanceSettings.SettingsRailPageOrder;
-        int rows = (order.Length + 1) / 2;
-        for (int r = 0; r < rows; r++)
-            SettingsRailPagesGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-        var list = new List<CheckBox>(order.Length);
-        for (int i = 0; i < order.Length; i++)
-        {
-            string pageId = order[i];
-            var box = new CheckBox { Tag = pageId };
-            AutomationProperties.SetAutomationId(box, $"SettingsRailCheck_{pageId}");
-            box.Checked += SettingsRailPage_Changed;
-            box.Unchecked += SettingsRailPage_Changed;
-            Grid.SetRow(box, i / 2);
-            Grid.SetColumn(box, i % 2);
-            SettingsRailPagesGrid.Children.Add(box);
-            list.Add(box);
-        }
-        _railPageCheckBoxes = list.ToArray();
-    }
-
-    private CheckBox[] SettingsRailPageCheckBoxes() => _railPageCheckBoxes;
-
-    private bool _settingsRailPagesExpanded;
-
-    private void SettingsRailEditButton_Click(object sender, RoutedEventArgs args)
-    {
-        if (!_appearance.EnableSettingsRail)
-            return;
-        _settingsRailPagesExpanded = !_settingsRailPagesExpanded;
-        NotificationSoundRequested?.Invoke(this, "toggle");
-        UpdateSettingsRailEditUi();
-    }
-
-    private void UpdateSettingsRailEditUi()
-    {
-        if (SettingsRailPagesContainer is null || SettingsRailPagesGrid is null)
-            return;
-        bool railEnabled = _appearance.EnableSettingsRail;
-        if (!railEnabled)
-            _settingsRailPagesExpanded = false;
-        SettingsRailPagesContainer.Visibility = railEnabled ? Visibility.Visible : Visibility.Collapsed;
-        SettingsRailPagesGrid.Visibility = railEnabled && _settingsRailPagesExpanded ? Visibility.Visible : Visibility.Collapsed;
-        SettingsRailEditChevron.Glyph = _settingsRailPagesExpanded ? "\uE70E" : "\uE70D";
-        int pinnedCount = _appearance.PinnedSettingsPages?.Length ?? 0;
-        string heading = _text("settingsRailPages");
-        string label = _launcherText?.Language switch
-        {
-            "zh-Hant" => $"{heading} · 已固定 {pinnedCount} 項",
-            "en" => $"{heading} · {pinnedCount} pinned",
-            "ja" => $"{heading} · {pinnedCount} 件固定",
-            _ => $"{heading} · 已固定 {pinnedCount} 项",
-        };
-        SettingsRailPagesHeading.Text = label;
-        AutomationProperties.SetName(SettingsRailEditButton, label);
-    }
-
-    private void SettingsRailToggle_Toggled(object sender, RoutedEventArgs args)
-    {
-        if (_appearanceReady)
-            Commit(_appearance with { EnableSettingsRail = SettingsRailToggle.IsOn });
-        UpdateSettingsRailEditUi();
-    }
-
     private void MemoryCleanupToggle_Toggled(object sender, RoutedEventArgs args)
     {
         if (!_appearanceReady || MemoryCleanupToggle.IsOn == LauncherRuntime.Settings.Launch.CleanMemoryBeforeGame)
@@ -1340,30 +1255,6 @@ public sealed partial class SettingsPane : UserControl
             _trayCloseSyncing = false;
         }
     }
-    private void SettingsRailPage_Changed(object sender, RoutedEventArgs args)
-    {
-        if (!_appearanceReady)
-            return;
-
-        string[] pages = SettingsRailPageCheckBoxes()
-            .Where(checkBox => checkBox.IsChecked == true && checkBox.Tag is string)
-            .Select(checkBox => (string)checkBox.Tag!)
-            .ToArray();
-        // The rail is the only settings entry point while it is enabled, so the last
-        // pinned page stays pinned instead of leaving an empty rail behind.
-        if (pages.Length == 0 && sender is CheckBox lastUnpinned)
-        {
-            _appearanceReady = false;
-            lastUnpinned.IsChecked = true;
-            _appearanceReady = true;
-            return;
-        }
-        if (_appearance.PinnedSettingsPages.SequenceEqual(pages, StringComparer.Ordinal))
-            return;
-        Commit(_appearance with { PinnedSettingsPages = pages });
-        UpdateSettingsRailEditUi();
-    }
-
     private void SetItemText(ComboBox comboBox, string[] keys, string[]? fallback = null)
     {
         for (var i = 0; i < comboBox.Items.Count && i < keys.Length; i++)
@@ -1383,12 +1274,7 @@ public sealed partial class SettingsPane : UserControl
         RememberWindowBoundsToggle.IsOn = _appearance.RememberWindowBounds;
         MemoryCleanupToggle.IsOn = LauncherRuntime.Settings.Launch.CleanMemoryBeforeGame;
         OneClickLaunchToggle.IsOn = LauncherRuntime.Settings.Launch.OneClickLaunch;
-        SettingsRailToggle.IsOn = _appearance.EnableSettingsRail;
-        UpdateSettingsRailEditUi();
         SyncTrayCloseToggle();
-        var pinned = _appearance.PinnedSettingsPages.ToHashSet(StringComparer.Ordinal);
-        foreach (var pageCheckBox in SettingsRailPageCheckBoxes())
-            pageCheckBox.IsChecked = pageCheckBox.Tag is string page && pinned.Contains(page);
         UiScaleModeComboBox.SelectedIndex = _appearance.ScaleMode switch
         {
             AppearanceScaleMode.Adaptive => 1,
@@ -2239,7 +2125,7 @@ public sealed partial class SettingsPane : UserControl
         if (drill && !_reduceMotion && !_highContrast && _appearance.MotionEffects != AppearanceMotionEffects.Speed)
         {
             string query = NavSearchBox.Text;
-            frame = await _settingsCapture.CaptureAsync(SettingsPages, timeoutMs: 80);
+            frame = await _settingsCapture.CaptureAsync(SettingsPages);
             // The overview remains interactive while the outgoing frame is captured.
             if (entering && query != NavSearchBox.Text) return;
         }
