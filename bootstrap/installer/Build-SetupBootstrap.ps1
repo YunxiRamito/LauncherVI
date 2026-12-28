@@ -36,13 +36,19 @@ try {
     $bytes = $hash -replace '(..)','0x$1,'
     "constexpr unsigned char expectedHash[] = { $bytes };" | Set-Content digest.h -Encoding ascii
     $numbers = $version.Replace('.',',')
-    $manifest = '1 24 "setup.manifest"'
-    if ((& $compiler -dumpspecs | Select-String -SimpleMatch 'default-manifest.o') -and
-        (Test-Path -LiteralPath (& $compiler '-print-file-name=default-manifest.o'))) {
-        $manifest = '' # Recent MinGW already links its own asInvoker manifest.
+    # Some MinGW versions append an asInvoker manifest. Keep the rest of their
+    # endfile spec (including CRT teardown) and supply exactly one RT_MANIFEST.
+    $specArgs = @()
+    $specs = & $compiler -dumpspecs
+    $index = [array]::IndexOf($specs,'*endfile:')
+    if ($index -ge 0 -and $specs[$index + 1].Contains('default-manifest.o')) {
+        $endfile = $specs[$index + 1].Replace('%{!shared:%:if-exists(default-manifest.o%s)}','')
+        if ($endfile.Contains('default-manifest.o')) { throw '无法识别 MinGW 的默认清单规则' }
+        @('*endfile:', $endfile, '') | Set-Content setup.specs -Encoding ascii
+        $specArgs = @('-specs=setup.specs')
     }
     @"
-$manifest
+1 24 "setup.manifest"
 1 ICON "app.ico"
 101 RCDATA "payload.exe"
 1 VERSIONINFO
@@ -70,15 +76,16 @@ END
 "@ | Set-Content setup.rc -Encoding ascii
     & $windres -J rc -O coff -i setup.rc -o setup.o
     if ($LASTEXITCODE) { throw '编译安装资源失败' }
-    & $compiler -std=c++17 -Os -s -Wall -Wextra -Werror -municode -mwindows -static -finput-charset=UTF-8 '-Wl,--dynamicbase,--nxcompat,--high-entropy-va' setup-bootstrap.cpp setup.o -lbcrypt -lole32 -lshell32 -ladvapi32 -luuid -o setup.exe
+    & $compiler @specArgs -std=c++17 -Os -s -Wall -Wextra -Werror -municode -mwindows -static -finput-charset=UTF-8 '-Wl,--dynamicbase,--nxcompat,--high-entropy-va' setup-bootstrap.cpp setup.o -lbcrypt -lole32 -lshell32 -ladvapi32 -luuid -o setup.exe
     if ($LASTEXITCODE) { throw '构建安装入口失败' }
     $built = Get-Item -LiteralPath 'setup.exe'
     if ($built.Length -le $inner.Length -or $built.VersionInfo.FileVersion -cne $version -or
         $built.VersionInfo.ProductName -cne $product) { throw '成品标识、大小或版本异常' }
+    & "$PSScriptRoot/Test-SetupManifest.ps1" -Path $built.FullName
     [IO.File]::Move($built.FullName,$output,$true)
 } finally {
     Pop-Location
-    foreach ($name in 'payload.exe','app.ico','setup-bootstrap.cpp','setup.manifest','digest.h','setup.rc','setup.o','setup.exe') {
+    foreach ($name in 'payload.exe','app.ico','setup-bootstrap.cpp','setup.manifest','setup.specs','digest.h','setup.rc','setup.o','setup.exe') {
         [IO.File]::Delete((Join-Path $work $name))
     }
     [IO.Directory]::Delete($work,$false)

@@ -50,9 +50,10 @@ DefaultDirName={localappdata}\{#ProductFolder}\app
 #endif
 DefaultGroupName={#ProductName}
 DisableProgramGroupPage=yes
-; 每用户安装，不需要管理员；目录可改
+; The outer EXE requests UAC. Preserve the existing install scope and uninstall hive.
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+UsePreviousPrivileges=yes
 OutputDir={#OutputDir}
 #ifdef LauncherLegacyUpgrade
 OutputBaseFilename=LauncherVI-Upgrade-{#AppVersion}
@@ -120,23 +121,15 @@ Name: "{group}\{#ProductName}"; Filename: "{app}\LauncherVI.exe"; WorkingDir: "{
 Name: "{group}\卸载 {#ProductName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\LauncherVI.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
-[Run]
-; 先补运行时（缺什么装什么），再拉起启动器
-Filename: "{app}\LauncherVI.exe"; Description: "启动 {#ProductName}"; Flags: nowait postinstall skipifsilent; Check: PrerequisitesReady
+[Messages]
+zhcn.FinishedLabel=[name] 已安装。请从开始菜单或桌面快捷方式启动。
+en.FinishedLabel=[name] is installed. Start it from the Start menu or desktop shortcut.
 
 [Code]
+#ifdef LauncherLegacyUpgrade
 var
-  RuntimeReady: Boolean;
-#ifdef LauncherLegacyUpgrade
   ConfirmedFolder, ConfirmedVersion: String;
-#endif
 
-function PrerequisitesReady(): Boolean;
-begin
-  Result := RuntimeReady;
-end;
-
-#ifdef LauncherLegacyUpgrade
 function LegacyDirectory(Param: String): String;
 begin
   Result := ConfirmedFolder;
@@ -322,7 +315,6 @@ begin
   if Exec(ExpandConstant('{tmp}\LauncherVI.Prereq.exe'), '--check --quiet', ExpandConstant('{app}'),
           SW_HIDE, ewWaitUntilTerminated, resultCode) and (resultCode = 0) then
   begin
-    RuntimeReady := True;
     RestoreSetupEnvironment();
     Exit;
   end;
