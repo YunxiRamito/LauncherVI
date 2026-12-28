@@ -100,16 +100,16 @@ internal static partial class RepositoryDownloadRoutes
                         headers.ContentEncoding.Count != 0)
                         throw new HttpRequestException("CC 返回的分片范围无效。");
                     await using var input = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false);
+                    using var body = new Engine.LauncherDownloadGate.Body(idle, idleTimeout);
                     var buffer = new byte[65536];
                     var output = scratch[index] ?? target;
                     while (remaining > 0)
                     {
-                        idle.CancelAfter(idleTimeout);
                         int read;
                         try
                         {
-                            read = await input.ReadAsync(buffer.AsMemory(0, (int)Math.Min(remaining, buffer.Length)),
-                                idle.Token).ConfigureAwait(false);
+                            read = await body.ReadAsync(input, buffer.AsMemory(0, (int)Math.Min(remaining, buffer.Length)))
+                                .ConfigureAwait(false);
                         }
                         catch (IOException) { throw new HttpRequestException("CC 分片传输中断。"); }
                         if (read == 0) throw new HttpRequestException("CC 分片传输中断。");

@@ -1,7 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media.Animation;
 
 namespace LauncherVI;
 
@@ -49,11 +48,8 @@ public sealed partial class ModsPane
         string key = UpdateRowKey(mod);
         ProgressBar? bar = null;
         TextBlock? error = null;
-        if (ModMotionEnabled)
-        {
-            LauncherButtonMotion.AttachFade(button);
-            head.ChildrenTransitions = new TransitionCollection { new AddDeleteThemeTransition() };
-        }
+        // Animate only the update action. The title and metadata must be visible on the first frame.
+        if (ModMotionEnabled) LauncherButtonMotion.AttachFade(button);
 
         void Refresh()
         {

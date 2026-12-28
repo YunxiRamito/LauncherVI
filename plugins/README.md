@@ -421,6 +421,43 @@ public sealed class MyRecorder : ILauncherPlugin, ILaunchObserver
 }
 ```
 
+旧接口一次只展示一个会话。开始下一次尝试时，旧会话先收到一次退出通知（退出码 `-1`），原游戏可以继续运行。之后即使新尝试失败，旧会话也不会重播。自定义脚本仍有两秒启动宽限，期间失败可以只收到准备和退出。
+
+### 逐进程观察（可选，契约 v11）
+
+需要同时跟踪多个游戏的插件，在入口类实现 `IGameProcessObserver`，并在清单将 `contractVersion` 和 `minimumContractVersion` 都设为 `11`。只升级清单不会改变通知方式。若入口也实现了 `ILaunchObserver`，宿主只派发逐进程事件。兼有 `ILaunchHandoffObserver` 时，启动前的资源释放回调照常执行。
+
+```csharp
+public sealed class Recorder : ILauncherPlugin, IGameProcessObserver
+{
+    private readonly Dictionary<Guid, int> running = new();
+    public void Initialize(IPluginHost host) { }
+    public void Shutdown() => running.Clear();
+
+    public void OnGameProcessChanged(GameProcessEvent change)
+    {
+        if (change.Stage == GameProcessStage.Started)
+            running[change.AttemptId] = change.ProcessId;
+        else if (change.Stage is GameProcessStage.Exited or GameProcessStage.Detached)
+            running.Remove(change.AttemptId);
+    }
+}
+```
+
+每次尝试使用独立的 `AttemptId`，包括重试和恢复启动。按这个 ID 配对，仓库名和 PID 都可能重复。各尝试的事件可以交错，同一次尝试按下表派发。
+
+| 阶段 | 含义 |
+| --- | --- |
+| `Launching` | 已完成参数合并，PID 为 0。`Executable` 始终是计划启动的入口路径。 |
+| `Aborted` | 创建失败、接管前取消或准备被替换。没有 `Started`，PID 和时长均为 0，至此结束。 |
+| `Started` | 已接管游戏进程。Nerr 只报经确认的游戏子进程，自定义脚本从实际创建起就报告。此后取消启动界面不会提前结束进程观察。 |
+| `Exited` | 已确认进程退出，含实际退出码（可为 `-1`）。强停也要等到确认退出。 |
+| `Detached` | 关窗或停止等待时没有确认退出，游戏可能仍在运行。 |
+
+从 `Started` 起 PID 保持不变，随后只会收到 `Exited` 或 `Detached` 之一。仅 `Exited` 有非空 `ExitCode`。`DurationSeconds` 在终态给出运行秒数，排除准备及等待包装进程的时间。
+
+回调在 UI 线程执行，请尽快返回。每个插件的异常独立记录，宿主不会重发失败的事件。卸载时在 `Shutdown` 清理自身状态，热替换后的新实例从下一次尝试开始观察。
+
 ## 5.4 窗口 / 存储 / 系统 / 事件 / 标签（契约 v5）
 
 | 服务 | 能给什么 |
@@ -738,8 +775,10 @@ public sealed class MyPlugin : ILauncherPlugin, ISurfaceProvider
 
 ## 10. 契约版本
 
-`PluginContract.Version` 当前为 **10**。清单里写的 `contractVersion` 若高于启动器实现的版本，
+`PluginContract.Version` 当前为 **11**。清单里写的 `contractVersion` 若高于启动器实现的版本，
 插件会被拒绝加载并在日志里说明原因 —— 避免半加载导致的怪异行为。
+
+v11 增加 [逐进程观察](#逐进程观察可选契约-v11) 接口 `IGameProcessObserver`，保留旧接口和单可见会话行为。
 
 v10 保留 `IPluginHost` 旧成员，新服务通过 `host.Services.TryGet<T>()` 获取。插件应在服务不可用时隐藏对应操作。
 

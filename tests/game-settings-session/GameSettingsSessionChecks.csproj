@@ -6,8 +6,16 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/Engine/LauncherExe.cs" Link="LauncherExe.cs" />
+    <Compile Include="../../src/Engine/LauncherProcess.cs" Link="LauncherProcess.cs" />
+    <Compile Include="../../src/Engine/LauncherConsoleMirror.cs" Link="LauncherConsoleMirror.cs" />
+    <Compile Include="../../src/App/ConsoleHostMode.cs" Link="ConsoleHostMode.cs" />
     <Compile Include="../../src/Engine/LauncherContractPlans.cs" Link="LauncherContractPlans.cs" />
     <Compile Include="../../src/MainWindow/GameSettingsSession.cs" Link="GameSettingsSession.cs" />
+    <Compile Include="../../src/Plugins/PluginLaunchNotifications.cs" Link="PluginLaunchNotifications.cs" />
+    <Compile Include="../../src/MainWindow/LaunchSessions.cs" Link="LaunchSessions.cs" />
+    <Compile Include="../../LauncherVI.PluginApi/Mods.cs" Link="Mods.cs" />
+    <Compile Include="../../LauncherVI.PluginApi/PluginSettings.cs" Link="PluginSettings.cs" />
     <Compile Include="../../src/MainWindow/LarpSafeMode.cs" Link="LarpSafeMode.cs" />
   </ItemGroup>
 </Project>

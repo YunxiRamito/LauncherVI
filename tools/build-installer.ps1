@@ -106,9 +106,7 @@ $forbiddenInZip = @(
 )
 $requiredInZip = @(
     $whaleSprite,
-    'assets/sounds/gta-vi/back.mp3', 'assets/sounds/gta-vi/progress.mp3', 'assets/sounds/gta-vi/select.mp3',
-    'assets/sounds/gta-vi/selected.mp3', 'assets/sounds/gta-vi/toggle.mp3',
-    'licenses/fluentui-system-icons.txt',
+    'licenses/fluentui-system-icons.txt', 'licenses/webwallgl.txt',
     'LauncherVI.exe', 'LauncherVI.dll', 'LauncherVI.deps.json', 'LauncherVI.runtimeconfig.json',
     'LauncherVI.pri', 'src/App/App.xbf', 'App.xbf', 'Markdig.dll',
     'LauncherVI.InfoHost.exe', 'LauncherVI.InfoHost.dll', 'LauncherVI.InfoHost.pri',
@@ -117,7 +115,7 @@ $requiredInZip = @(
     'widgets/com.launcher.danmaku/LauncherV.Danmaku.dll',
     'widgets/com.launcher.danmaku/LauncherV.Danmaku.deps.json',
     'widgets/com.launcher.danmaku/assets/whale/whale_001.png',
-    'assets/themeplayer/index.html', 'Microsoft.Web.WebView2.Core.dll'
+    'assets/themeplayer/index.html', 'assets/wallpaper-scene/index.html', 'assets/wallpaper-scene/scene.js', 'assets/wallpaper-scene/video.html', 'Microsoft.Web.WebView2.Core.dll'
 )
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try { $zipEntries = @($archive.Entries | ForEach-Object { $_.FullName }) }
@@ -129,6 +127,9 @@ foreach ($requiredEntry in $requiredInZip) {
     if ($zipEntries -notcontains $requiredEntry) { throw "更新包缺少 $requiredEntry（更新完会缺文件）：$zip" }
 }
 foreach ($entry in $zipEntries) {
+    if ($entry.Replace('\', '/').StartsWith('assets/sounds/', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "更新包包含已移除的启动器内置音效：$entry"
+    }
     if ($forbiddenInZip -contains (Split-Path $entry -Leaf)) {
         throw ("更新包里带了运行时文件 {0}：自更新包只放启动器自有文件，运行时用安装目录里那份。" -f $entry +
             '检查 tools\LauncherPayload.ps1 的分类表。')

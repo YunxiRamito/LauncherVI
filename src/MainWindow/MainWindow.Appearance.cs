@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Media;
 using Windows.UI.ViewManagement;
 using WinRT;
 using Color = Windows.UI.Color;
+using SystemPower = Windows.System.Power.PowerManager;
 
 namespace LauncherVI;
 
@@ -30,11 +31,37 @@ public sealed partial class MainWindow
     private LauncherAppearanceSettings _appearance = LauncherAppearanceSettings.Defaults;
     private LauncherPalette _palette;
     private AppearanceWindowStyle? _appliedWindowStyle;
+    private double? _appliedSkinRadius;
+    private LauncherSkinPolicy _skinPolicy;
+    private AppearanceWindowStyle EffectiveWindowStyle => _skinPolicy.WindowStyle;
     private ISystemBackdropControllerWithTargets? _backdropController;
     private SystemBackdropConfiguration? _backdropConfiguration;
-    private AppearanceMaterial _appliedMaterial;
+    private bool _energySaver;
+    private bool _powerEventsAttached;
+    private bool SolidBackground => _highContrast || _energySaver || _appearance.MotionEffects == AppearanceMotionEffects.Speed;
+    private bool WantsGlass => ActiveSkinPack?.Skin?.Appearance.Material == "glass";
+    private bool GlassEnabled => WantsGlass && !SolidBackground && _systemColors.AdvancedEffectsEnabled;
+    private string EffectiveWidgetStyle => ActiveSkinPack?.Skin?.Appearance.WidgetStyle switch
+    {
+        "bevel" => "bevel",
+        "flat" => "flat",
+        _ when WantsGlass => GlassEnabled ? "glass" : "flat",
+        _ => "native"
+    };
+    private AppearanceMaterial EffectiveShellMaterial =>
+        SolidBackground || _skinPolicy.Colors?.Background is not null || !_systemColors.AdvancedEffectsEnabled
+            ? AppearanceMaterial.Solid : _appearance.EffectiveMaterial;
+    private ActiveWallpaper? _stageWallpaper;
+    private ActiveWallpaper? _resolvedWallpaper;
+    private string _wallpaperSourceKey = string.Empty;
+    private int _wallpaperSourceVersion;
+    private bool _wallpaperResolving;
+    private string? _failedCustomPath;
+    private DateTime _failedCustomWriteTime;
     private AppearanceMotionEffects? _appliedMotionEffects;
     private string? _wallpaperAccentHex;
+    private string? StageAccentId => _stageWallpaper is { Mode: "custom" } ? _appearance.EffectiveLauncherAccentId : null;
+    private bool HasChosenAccent => StageAccentId is not null;
     private string _wallpaperColorKey = string.Empty;
     private int _wallpaperColorVersion;
     private bool _windowActive;
@@ -43,6 +70,7 @@ public sealed partial class MainWindow
     private void InitializeAppearance()
     {
         _appearance = LauncherAppearanceFile.Load();
+        InitializeSkinPresentation();
         _appearanceDispatcher = DispatcherQueue;
         _appearanceHwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
         _appearanceSubclass = HandleSystemAppearanceMessage;
@@ -55,6 +83,14 @@ public sealed partial class MainWindow
         PreferencesPane.BindPortInUse(() => _closed || LauncherProcess.IsRunningNoPump(_gameProcess));
         PreferencesPane.AppearanceChanged += AppearanceChanged;
         WallpaperLayer.WallpaperColorExtracted += OnWallpaperColorExtracted;
+        WallpaperLayer.CustomWallpaperFailed += OnCustomWallpaperFailed;
+        _systemColors.AdvancedEffectsEnabledChanged += SystemColorsChanged;
+        try
+        {
+            SystemPower.EnergySaverStatusChanged += EnergySaverChanged;
+            _powerEventsAttached = true;
+        }
+        catch (Exception error) when (error is COMException or NotSupportedException or UnauthorizedAccessException) { }
         GameSettingsSession.Changed += OnGameSessionChangedForWallpaper;
         _systemColors.ColorValuesChanged += SystemColorsChanged;
         ContentViewport.SizeChanged += AdaptiveViewportChanged;
@@ -62,13 +98,8 @@ public sealed partial class MainWindow
         // 可视树；Root.Loaded 补一次，各覆盖层（设置页 / 画面参数 / 运行日志 / 仓库面板）
         // 每次展开再补一次 —— UserControl 的模板要到那时才实例化，否则 Win10 档会留着圆角。
         Root.Loaded += (_, _) => SyncCornerRadii(Root);
-        PreferencesPane.Opened += (_, _) =>
-        {
-            SyncCornerRadiiAfterLayout(PreferencesPane);
-            UpdateWallpaperFrostState(opening: true);
-        };
-        PreferencesPane.Closing += (_, _) => UpdateWallpaperFrostState(opening: false);
-        PreferencesPane.Dismissed += (_, _) => UpdateWallpaperFrostState(opening: false);
+        PreferencesPane.Opened += (_, _) => SyncCornerRadiiAfterLayout(PreferencesPane);
+        ArtworkBlur.Loaded += (_, _) => SyncHomePanelShade();
         PreferencesPane.Loaded += (_, _) => SyncCornerRadiiAfterLayout(PreferencesPane);
         ParamsFlyout.Loaded += (_, _) => SyncCornerRadiiAfterLayout(ParamsFlyout);
         ConsolePane.Loaded += (_, _) => SyncCornerRadiiAfterLayout(ConsolePane);
@@ -76,6 +107,10 @@ public sealed partial class MainWindow
         Activated += (_, args) =>
         {
             _windowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+            UpdateSkinPlaybackState();
+            if (_windowActive && !_closed && !_highContrast && !_wallpaperResolving &&
+                _appearance.WallpaperMode == "custom" && _appearance.HasWallpaper)
+                BeginWallpaperResolution();
             if (_backdropConfiguration is not null)
                 _backdropConfiguration.IsInputActive = _windowActive;
         };
@@ -84,33 +119,66 @@ public sealed partial class MainWindow
 
     private void DisposeAppearance()
     {
+        ++_wallpaperSourceVersion;
+        ++_wallpaperColorVersion;
         _systemColors.ColorValuesChanged -= SystemColorsChanged;
         ContentViewport.SizeChanged -= AdaptiveViewportChanged;
         if (_appearanceSubclass is not null)
             RemoveWindowSubclass(_appearanceHwnd, _appearanceSubclass, 1);
         PreferencesPane.AppearanceChanged -= AppearanceChanged;
         WallpaperLayer.WallpaperColorExtracted -= OnWallpaperColorExtracted;
+        WallpaperLayer.CustomWallpaperFailed -= OnCustomWallpaperFailed;
+        _systemColors.AdvancedEffectsEnabledChanged -= SystemColorsChanged;
+        if (_powerEventsAttached)
+        {
+            try { SystemPower.EnergySaverStatusChanged -= EnergySaverChanged; }
+            catch (Exception error) when (error is COMException or NotSupportedException or UnauthorizedAccessException) { }
+        }
         GameSettingsSession.Changed -= OnGameSessionChangedForWallpaper;
+        _artworkBlur?.Release();
+        DisposeSkinPresentation();
         WallpaperLayer.DisposeWallpaper();
         ReleaseBackdrop();
     }
 
     private void AppearanceChanged(object? sender, LauncherAppearanceSettings settings)
     {
-        if (!LauncherThemeSupport.IsSupported)
-            settings = WithoutThemePack(settings);
         if (settings == _appearance)
             return;
 
-        bool ratioChanged = settings.WindowRatio != _appearance.WindowRatio;
+        var previous = _appearance;
+        if (previous.ActiveThemePackId != settings.ActiveThemePackId || previous.WallpaperMode != settings.WallpaperMode)
+        {
+            CloseSkinEditor();
+            _skinRecovery = false;
+        }
+        if (settings.WallpaperMode != previous.WallpaperMode ||
+            !string.Equals(settings.WallpaperSource, previous.WallpaperSource, StringComparison.OrdinalIgnoreCase))
+            _failedCustomPath = null;
+        bool ratioChanged = settings.WindowRatio != previous.WindowRatio;
         _appearance = settings;
         if (ratioChanged)
             ApplyWindowRatio();
         ApplyAppearance();
-        PreferencesPane.SetAppearanceSaveFailed(!LauncherAppearanceFile.Save(settings));
+        bool saved = LauncherAppearanceFile.Save(settings);
+        PreferencesPane.SetAppearanceSaveFailed(!saved);
+        // A failed save still points at the prior file on disk.
+        if (saved && previous.WallpaperMode == "custom" &&
+            !string.Equals(previous.WallpaperSource, settings.WallpaperSource, StringComparison.OrdinalIgnoreCase))
+            LauncherWallpaperStore.RemoveImportedCopy(previous.WallpaperSource);
     }
 
     private void SystemColorsChanged(UISettings sender, object args) => QueueSystemAppearance();
+    private void EnergySaverChanged(object? sender, object args) => QueueSystemAppearance();
+
+    private static bool IsEnergySaverOn()
+    {
+        try { return SystemPower.EnergySaverStatus == Windows.System.Power.EnergySaverStatus.On; }
+        catch (Exception error) when (error is COMException or NotSupportedException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     private void AdaptiveViewportChanged(object sender, SizeChangedEventArgs args)
     {
@@ -155,20 +223,39 @@ public sealed partial class MainWindow
         var contrast = new HighContrastInfo { Size = (uint)Marshal.SizeOf<HighContrastInfo>() };
         _highContrast = SystemParametersInfoW(GetHighContrast, contrast.Size, ref contrast, 0) && (contrast.Flags & HighContrastOn) != 0;
         var systemForeground = _systemColors.GetColorValue(UIColorType.Foreground);
-        bool dark = _appearance.Theme == AppearanceTheme.Dark || (_appearance.Theme == AppearanceTheme.System &&
-            2 * systemForeground.R + 5 * systemForeground.G + systemForeground.B > 8 * 128);
+        bool systemDark = 2 * systemForeground.R + 5 * systemForeground.G + systemForeground.B > 8 * 128;
         _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
-        var accountStyle = _account?.DanmakuStyle;
-        string? themeAccent = _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null;
-        _palette = LauncherPalette.Create(_systemColors, dark, _highContrast, accountStyle, themeAccent,
-            _appearance.LauncherAccentId, _appearance.AccentMode, _wallpaperAccentHex);
-        ApplySystemAccentResources();
-        ThemePlayback.SetPalette(_palette, _highContrast, themeAccent);
+        _energySaver = IsEnergySaverOn();
+        _reduceMotion = !_systemColors.AnimationsEnabled;
+        RepositoryPicker.ReduceMotion = _reduceMotion;
+        RepositoryPickerPanel.ReduceMotion = _reduceMotion;
+        _stageWallpaper = ResolveStageWallpaper();
+        if (_stageWallpaper is not null) _failedCustomPath = null;
+        SyncWallpaperAccentExtraction(_stageWallpaper);
+        _skinPolicy = LauncherSkinPolicy.Resolve(_appearance, ActiveSkinPack?.Skin, systemDark, _highContrast, _skinRecovery);
+        bool dark = _skinPolicy.Dark;
+        var colors = _skinPolicy.Colors;
+        var accentId = colors?.Accent ?? StageAccentId;
+        _palette = LauncherPalette.Create(_systemColors, dark, _highContrast,
+            accentId, accentId is null ? "wallpaper" : "custom",
+            _stageWallpaper is not null && accentId is null ? _wallpaperAccentHex : null,
+            colors?.Background, colors?.Text);
+        ApplySkinMotionSettings();
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
 
         var requestedTheme = _highContrast ? ElementTheme.Default
             : dark ? ElementTheme.Dark : ElementTheme.Light;
-        bool rounded = _appearance.WindowStyle == AppearanceWindowStyle.Windows11;
+        // XML values temporarily shadow native properties. Detach the outgoing style before
+        // the global corner sweep so a later reset cannot put the previous skin's radius back.
+        if (_mountedLayout is { } mounted &&
+            (!ReferenceEquals(mounted.Pack, ActiveSkinPack) || _appliedWindowStyle != EffectiveWindowStyle ||
+                _appliedSkinRadius != _skinPolicy.Radius || mounted.Theme != requestedTheme))
+        {
+            // The editor's deferred close should see the new layout if the preference is still active.
+            if (SkinEditorOpen && ActiveSkinPack is not null) QueueSkinPresentation();
+            ClearSkinLayout();
+        }
+        bool rounded = EffectiveWindowStyle == AppearanceWindowStyle.Windows11;
         bool changedStyle = ApplyWindowStyle(rounded);
         if (changedStyle && Root.IsLoaded && Root.RequestedTheme == requestedTheme)
         {
@@ -177,7 +264,7 @@ public sealed partial class MainWindow
         }
         Root.RequestedTheme = requestedTheme;
 
-        var effectiveMaterial = _highContrast ? AppearanceMaterial.Solid : _appearance.EffectiveMaterial;
+        var effectiveMaterial = EffectiveShellMaterial;
         ApplyWindowMaterial(effectiveMaterial);
         bool translucent = _backdropController is not null;
 
@@ -185,74 +272,45 @@ public sealed partial class MainWindow
         Color lineColor = ResolveMaterialLineColor(_palette.Line, _palette.IsDark, effectiveMaterial, translucent, _highContrast);
 
         SetBrush(Root.Resources, "SurfaceBrush", surfaceColor);
-        SetBrush(Root.Resources, "SurfaceHoverBrush", _highContrast ? _palette.AccentSoft :
-            WithAlpha(LauncherPalette.Mix(_palette.Surface, _palette.Accent, _palette.IsDark ? 0.12 : 0.06),
-                translucent ? (byte)Math.Min(255, surfaceColor.A + 22) : (byte)255));
-        SetBrush(Root.Resources, "SurfacePressedBrush", _highContrast ? _palette.AccentSoft :
-            WithAlpha(LauncherPalette.Mix(_palette.Surface, _palette.Accent, _palette.IsDark ? 0.20 : 0.12),
-                translucent ? (byte)Math.Min(255, surfaceColor.A + 34) : (byte)255));
-        SetBrush(Root.Resources, "SurfaceHoverBorderBrush", _highContrast ? _palette.Accent :
-            LauncherPalette.Mix(_palette.Line, _palette.AccentStrong, _palette.IsDark ? 0.35 : 0.28));
-        SetBrush(Root.Resources, "RailButtonHoverBrush", _palette.AccentSoft);
-        SetBrush(Root.Resources, "RailButtonPressedBrush", _highContrast ? _palette.AccentSoft :
-            LauncherPalette.Mix(_palette.AccentSoft, _palette.Accent, _palette.IsDark ? 0.22 : 0.16));
-        SetBrush(Root.Resources, "RailButtonHoverForegroundBrush", _palette.OnAccentSoft);
+        SetBrush(Root.Resources, "ControlRestBrush", _highContrast ? surfaceColor : LauncherControlFill.Rest(_palette.IsDark));
+        SetBrush(Root.Resources, "ControlStrokeBrush", _highContrast ? lineColor : LauncherControlFill.Stroke(_palette.IsDark));
+        SetBrush(Root.Resources, "SurfaceHoverBrush", _highContrast ? _palette.AccentSoft : LauncherControlFill.Hover(_palette.IsDark));
+        SetBrush(Root.Resources, "SurfacePressedBrush", _highContrast ? _palette.AccentSoft : LauncherControlFill.Pressed(_palette.IsDark));
+        SetBrush(Root.Resources, "SurfaceHoverBorderBrush", _highContrast ? _palette.Accent : LauncherControlFill.Stroke(_palette.IsDark));
         SetBrush(Root.Resources, "LineBrush", lineColor);
-        SetBrush(Root.Resources, "TextBrush", _palette.Text);
-        SetBrush(Root.Resources, "MutedBrush", _palette.Muted);
-        SetBrush(Root.Resources, "AccentBrush", _palette.Accent);
-        SetBrush(Root.Resources, "AccentLabelBrush", _palette.AccentText);
-        SetBrush(Root.Resources, "GreetingAccentBrush", _palette.AccentStrong);
-        SetBrush(Root.Resources, "GreetingOnlineBrush", _highContrast ? _palette.Text
-            : _palette.IsDark ? ColorHelper.FromArgb(255, 44, 203, 108) : ColorHelper.FromArgb(255, 22, 116, 71));
-        SetBrush(Root.Resources, "FocusBrush", _palette.AccentStrong);
         SetBrush(Root.Resources, "FocusHaloBrush", _palette.Background);
-        SetBrush(Root.Resources, "BadgeBrush", _palette.AccentSoft);
-        SetBrush(Root.Resources, "BadgeLabelBrush", _palette.OnAccentSoft);
         // 仓库面板的语义色：浅色主题下「已部署」原来是系统警示黄，白底上几乎看不见，
         // 现在三种颜色都由 LauncherPalette 按当前表面算到 ≥4.5:1。
         SetBrush(Root.Resources, "RepositoryDeployableBrush", _palette.DeployableStatus);
         SetBrush(Root.Resources, "RepositoryInstalledBrush", _palette.InstalledStatus);
         SetBrush(Root.Resources, "RepositoryNewBadgeBrush", _palette.NewBadge);
-        bool lightTextOnAccent = _palette.AccentText.R > 128;
-        Color launchHover = _highContrast ? _palette.Accent
-            : lightTextOnAccent ? LauncherPalette.Mix(_palette.Accent, Colors.White, 0.10)
-            : LauncherPalette.Mix(_palette.Accent, Colors.White, 0.22);
-        Color launchPressed = _highContrast ? _palette.Accent
-            : lightTextOnAccent ? LauncherPalette.Mix(_palette.Accent, Colors.Black, 0.22)
-            : LauncherPalette.Mix(_palette.Accent, Colors.Black, 0.10);
-        Color launchBorder = _highContrast ? _palette.AccentText
-            : LauncherPalette.Mix(_palette.Accent, Colors.White, _palette.IsDark ? 0.24 : 0.16);
-        SetBrush(Root.Resources, "LaunchHoverBrush", launchHover);
-        SetBrush(Root.Resources, "LaunchPressedBrush", launchPressed);
-        SetBrush(Root.Resources, "LaunchBorderBrush", launchBorder);
+        SetBrush(Root.Resources, "CommandEdgeBrush", _highContrast ? _palette.Text :
+            WithAlpha(_palette.Text, _palette.IsDark ? (byte)39 : (byte)33));
         ApplyOnlineStatusAppearance(rounded);
-        // Subtle vertical luminance gradient that keeps >=4.5:1 contrast for both white and dark ink labels.
-        LaunchButton.Background = _highContrast
-            ? new SolidColorBrush(_palette.Accent)
-            : lightTextOnAccent
-                ? VerticalGradient(_palette.Accent, LauncherPalette.Mix(_palette.Accent, Colors.Black, 0.16))
-                : VerticalGradient(LauncherPalette.Mix(_palette.Accent, Colors.White, 0.14), _palette.Accent);
         Root.Background = new SolidColorBrush(translucent ? Colors.Transparent : _palette.Background);
-        ApplyTitleBarGradient();
-        SetCaptionColors();
         ApplyStageAppearance();
         if (_appearance.ScaleMode == AppearanceScaleMode.Adaptive)
             _appearance = _appearance with { UiScale = _appearance.EffectiveScalePercent(ContentViewport.ActualWidth, ContentViewport.ActualHeight) };
         ResizeScaledContent(ContentViewport.ActualWidth, ContentViewport.ActualHeight);
-        PreferencesPane.ApplyAppearance(_appearance, _palette, _text, _highContrast, _account is not null, accountStyle);
+        PreferencesPane.SetSkinAvailability(ActiveSkinPack?.Id, SkinMotionAllowed);
+        PreferencesPane.SetPluginSkin(EffectiveWidgetStyle, _skinPolicy.Radius);
+        PreferencesPane.ApplyAppearance(_appearance, _shellPalette, _text, _highContrast, _account is not null, _account?.DanmakuStyle);
         ApplyMotionEffects();
         ApplyConsolePalette();
         ApplyParamsFlyoutPalette();
+        _toolPalettePending = false;
         ApplySettingsRail();
-        _mainFocusFrost.UpdateTheme(_palette, _highContrast, _reduceMotion);
-        ApplyDashboardCardsPalette(_palette, _highContrast);
-        ApplyRepositoryPickerPalette(_palette, _highContrast);
+        _mainFocusFrost.UpdateTheme(_shellPalette, _highContrast, _reduceMotion);
+        ApplyDashboardCardsPalette(_shellPalette, _highContrast);
+        ApplyRepositoryPickerPalette(_shellPalette, _highContrast);
         RefreshNicknameRankBadges();
         // Every repaint is also the moment a theme plugin should hear about, so a handler that
         // only wants the fresh palette does not have to poll.
+        RefreshDanmakuBrushes();
+        ApplyWidgetSkin();
         _pluginHost?.RaiseThemeChanged();
         _widgetsSurface?.RefreshContent(forceRebuild: true);
+        QueueSkinPresentation();
     }
 
     /// <summary>
@@ -277,18 +335,18 @@ public sealed partial class MainWindow
     /// </summary>
     private void ApplyConsolePalette()
     {
-        var logSurface = _highContrast ? _palette.Surface
-            : _palette.IsDark ? LauncherPalette.Mix(_palette.Surface, Colors.Black, 0.28)
-            : LauncherPalette.Mix(_palette.Surface, Colors.White, 0.45);
-        var logText = _highContrast ? _palette.Text
-            : _palette.IsDark ? LauncherPalette.Mix(_palette.Text, Colors.White, 0.18)
-            : LauncherPalette.Mix(_palette.Text, Colors.Black, 0.12);
+        var logSurface = _highContrast ? _shellPalette.Surface
+            : _shellPalette.IsDark ? LauncherPalette.Mix(_shellPalette.Surface, Colors.Black, 0.28)
+            : LauncherPalette.Mix(_shellPalette.Surface, Colors.White, 0.45);
+        var logText = _highContrast ? _shellPalette.Text
+            : _shellPalette.IsDark ? LauncherPalette.Mix(_shellPalette.Text, Colors.White, 0.18)
+            : LauncherPalette.Mix(_shellPalette.Text, Colors.Black, 0.12);
         ConsolePane.ApplyPalette(
-            new SolidColorBrush(_palette.Surface), new SolidColorBrush(_palette.Line),
-            new SolidColorBrush(_palette.Text), new SolidColorBrush(_palette.Text),
-            new SolidColorBrush(_palette.Muted), new SolidColorBrush(_palette.AccentStrong),
-            new SolidColorBrush(_palette.AccentSoft), new SolidColorBrush(logSurface),
-            new SolidColorBrush(logText), new SolidColorBrush(_palette.Background), _palette.IsDark, _highContrast);
+            new SolidColorBrush(_shellPalette.Surface), new SolidColorBrush(_shellPalette.Line),
+            new SolidColorBrush(_shellPalette.Text), new SolidColorBrush(_shellPalette.Text),
+            new SolidColorBrush(_shellPalette.Muted), new SolidColorBrush(_shellPalette.AccentStrong),
+            new SolidColorBrush(_shellPalette.AccentSoft), new SolidColorBrush(logSurface),
+            new SolidColorBrush(logText), new SolidColorBrush(_shellPalette.Background), _shellPalette.IsDark, _highContrast);
         ConsolePane.SetReduceMotion(_reduceMotion);
     }
 
@@ -296,22 +354,22 @@ public sealed partial class MainWindow
     private void ApplyParamsFlyoutPalette()
     {
         ParamsFlyout.ApplyPalette(
-            new SolidColorBrush(_palette.Surface), new SolidColorBrush(_palette.Line),
-            new SolidColorBrush(_palette.Text), new SolidColorBrush(_palette.Text),
-            new SolidColorBrush(_palette.Muted), new SolidColorBrush(_palette.Accent),
-            new SolidColorBrush(_palette.AccentSoft), new SolidColorBrush(_palette.AccentText),
-            new SolidColorBrush(_palette.Background), _palette.IsDark, _highContrast,
-            new SolidColorBrush(_palette.AccentStrong), new SolidColorBrush(_palette.OnAccentSoft));
+            new SolidColorBrush(_shellPalette.Surface), new SolidColorBrush(_shellPalette.Line),
+            new SolidColorBrush(_shellPalette.Text), new SolidColorBrush(_shellPalette.Text),
+            new SolidColorBrush(_shellPalette.Muted), new SolidColorBrush(_shellPalette.Accent),
+            new SolidColorBrush(_shellPalette.AccentSoft), new SolidColorBrush(_shellPalette.AccentText),
+            new SolidColorBrush(_shellPalette.Background), _shellPalette.IsDark, _highContrast,
+            new SolidColorBrush(_shellPalette.AccentStrong), new SolidColorBrush(_shellPalette.OnAccentSoft));
         ParamsFlyout.SetReduceMotion(_reduceMotion);
         AiChatDrawer.ApplyPalette(
-            new SolidColorBrush(_palette.Surface), new SolidColorBrush(_palette.Line),
-            new SolidColorBrush(_palette.Text), new SolidColorBrush(_palette.Text),
-            new SolidColorBrush(_palette.Muted), new SolidColorBrush(_palette.Accent),
-            new SolidColorBrush(_palette.AccentSoft), new SolidColorBrush(_palette.AccentText),
-            _palette.IsDark, _highContrast,
-            new SolidColorBrush(_palette.AccentStrong), new SolidColorBrush(_palette.OnAccentSoft));
+            new SolidColorBrush(_shellPalette.Surface), new SolidColorBrush(_shellPalette.Line),
+            new SolidColorBrush(_shellPalette.Text), new SolidColorBrush(_shellPalette.Text),
+            new SolidColorBrush(_shellPalette.Muted), new SolidColorBrush(_shellPalette.Accent),
+            new SolidColorBrush(_shellPalette.AccentSoft), new SolidColorBrush(_shellPalette.AccentText),
+            _shellPalette.IsDark, _highContrast,
+            new SolidColorBrush(_shellPalette.AccentStrong), new SolidColorBrush(_shellPalette.OnAccentSoft));
         AiChatDrawer.SetReduceMotion(_reduceMotion);
-        AiChatDrawer.ApplyCornerStyle(_appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        AiChatDrawer.ApplyCornerStyle(EffectiveWindowStyle == AppearanceWindowStyle.Windows11);
     }
 
     /// <summary>
@@ -340,11 +398,6 @@ public sealed partial class MainWindow
             : "动态效果：完整（毛玻璃）");
     }
 
-    private void ApplySystemAccentResources()
-    {
-        Application.Current.Resources["SystemAccentColor"] = _palette.Accent;
-    }
-
     private void ApplyTitleBarGradient()
     {
         if (_highContrast)
@@ -359,7 +412,7 @@ public sealed partial class MainWindow
         // Keep a non-null Transparent brush on TitleBar so SetTitleBar hit-testing stays active
         // while the full-bleed wallpaper and vertical scrim gradient flow seamlessly behind it.
         TitleBar.Background = new SolidColorBrush(Colors.Transparent);
-        Color scrimBase = _palette.IsDark
+        Color scrimBase = _horizonEnabled ? SunsetTheme.Upper(_palette.IsDark) : _palette.IsDark
             ? LauncherPalette.Mix(_palette.Title, Colors.Black, 0.42)
             : LauncherPalette.Mix(_palette.Title, Colors.White, 0.24);
         var gradient = new LinearGradientBrush
@@ -384,7 +437,7 @@ public sealed partial class MainWindow
             gradient.GradientStops.Add(new GradientStop { Offset = 1.00, Color = LauncherPalette.WithAlpha(scrimBase, 0) });
         }
         TitleBarScrim.Background = gradient;
-        TitleBarScrim.Visibility = TitleBarContainer.Visibility;
+        SyncTitleBarScrimVisibility();
     }
 
     private void SetCaptionColors()
@@ -392,15 +445,40 @@ public sealed partial class MainWindow
         if (!ExtendsContentIntoTitleBar || !AppWindowTitleBar.IsCustomizationSupported())
             return;
 
+        var colors = _shellPalette == default ? _palette : _shellPalette;
         var caption = AppWindow.TitleBar;
-        caption.ButtonBackgroundColor = Colors.Transparent;
-        caption.ButtonForegroundColor = _palette.Text;
-        caption.ButtonInactiveBackgroundColor = Colors.Transparent;
-        caption.ButtonInactiveForegroundColor = _palette.Muted;
-        caption.ButtonHoverBackgroundColor = _palette.AccentSoft;
-        caption.ButtonHoverForegroundColor = _palette.OnAccentSoft;
-        caption.ButtonPressedBackgroundColor = _palette.Accent;
-        caption.ButtonPressedForegroundColor = _palette.AccentText;
+        // Use the OS caption API only. Hit testing, icons, Snap Layouts and Close feedback stay native.
+        (Color Background, Color Foreground) State(string state, Color fill, Color ink)
+        {
+            if (ActiveSkinPack?.Skin is not { } skin) return (fill, ink);
+            bool styled = false;
+            foreach (var rule in SkinLayoutXml.MatchingStyles(skin.ParsedStyles, "titlebar.caption", colors.IsDark, state))
+            {
+                if (LauncherPalette.TryParseColor(rule.Background, out var bg)) fill = bg;
+                if (LauncherPalette.TryParseColor(rule.Foreground, out var fg)) ink = fg;
+                styled = true;
+            }
+            if (styled)
+            {
+                var surface = fill.A == 255 ? fill : colors.Background;
+                if (LauncherPalette.Contrast(surface, ink) < 3)
+                    ink = LauncherPalette.Contrast(surface, Colors.Black) > LauncherPalette.Contrast(surface, Colors.White)
+                        ? Colors.Black : Colors.White;
+            }
+            return (fill, ink);
+        }
+        var normal = State("normal", Colors.Transparent, colors.Text);
+        var inactive = State("disabled", Colors.Transparent, colors.Muted);
+        var hover = State("hover", colors.AccentSoft, colors.OnAccentSoft);
+        var pressed = State("pressed", colors.Accent, colors.AccentText);
+        if (caption.ButtonBackgroundColor != normal.Background) caption.ButtonBackgroundColor = normal.Background;
+        if (caption.ButtonForegroundColor != normal.Foreground) caption.ButtonForegroundColor = normal.Foreground;
+        if (caption.ButtonInactiveBackgroundColor != inactive.Background) caption.ButtonInactiveBackgroundColor = inactive.Background;
+        if (caption.ButtonInactiveForegroundColor != inactive.Foreground) caption.ButtonInactiveForegroundColor = inactive.Foreground;
+        if (caption.ButtonHoverBackgroundColor != hover.Background) caption.ButtonHoverBackgroundColor = hover.Background;
+        if (caption.ButtonHoverForegroundColor != hover.Foreground) caption.ButtonHoverForegroundColor = hover.Foreground;
+        if (caption.ButtonPressedBackgroundColor != pressed.Background) caption.ButtonPressedBackgroundColor = pressed.Background;
+        if (caption.ButtonPressedForegroundColor != pressed.Foreground) caption.ButtonPressedForegroundColor = pressed.Foreground;
     }
 
     private static readonly FontFamily FluentIconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
@@ -442,17 +520,17 @@ public sealed partial class MainWindow
 
     private bool ApplyWindowStyle(bool rounded)
     {
-        if (_appliedWindowStyle == _appearance.WindowStyle)
+        LauncherCornerStyle.ThemeRounded = ActiveSkinPack?.Skin?.Appearance.WindowStyle is "windows10" or "windows11" or "custom"
+            ? rounded : null;
+        if (_appliedWindowStyle == EffectiveWindowStyle && _appliedSkinRadius == _skinPolicy.Radius)
             return false;
 
-        _appliedWindowStyle = _appearance.WindowStyle;
+        _appliedWindowStyle = EffectiveWindowStyle;
+        _appliedSkinRadius = LauncherCornerStyle.ThemeRadius = _skinPolicy.Radius;
         // 图标字体跟着窗口风格走：Win11 用 Fluent 图标字体（带回退），Win10 上的
         // Fluent Icons 字体不一定存在，退回纯 MDL2，才不会出现方框或错位字形。
         ApplyWindowStyleIconFont(rounded);
         GreetingAvatarButton.Template = (ControlTemplate)Root.Resources[rounded ? "SolidSurfaceButtonTemplate" : "UnframedButtonTemplate"];
-        // FocusFrost owns the original 8 DIP padding. Offset it and the transparent 1 DIP border
-        // together in the square style so the avatar lines up with the greeting.
-        GreetingAvatarButton.Margin = rounded ? default : new Thickness(-9, 0, 0, 0);
         // 圆角同理：Win10 档整窗直角，Win11 档回到设计稿的圆角。资源级 + 代码级 + 元素级一起改，
         // 原值登记在 MainWindow.CornerRadii.cs，切回 Win11 能逐元素还原。
         ApplyCornerRadii(rounded);
@@ -469,54 +547,45 @@ public sealed partial class MainWindow
     private void ApplyWindowMaterial(AppearanceMaterial material)
     {
         var theme = _palette.IsDark ? SystemBackdropTheme.Dark : SystemBackdropTheme.Light;
-        if (_appliedMaterial == material)
-        {
-            if (_backdropController is MicaController existingMica)
-                ConfigureMica(existingMica, material, theme);
-            else if (_backdropController is DesktopAcrylicController existingAcrylic)
-                ConfigureAcrylic(existingAcrylic, material, theme);
-            else if (_backdropConfiguration is not null)
-                _backdropConfiguration.Theme = theme;
-            return;
-        }
-        _appliedMaterial = material;
-
-        if ((material is AppearanceMaterial.Mica or AppearanceMaterial.MicaAlt) && _backdropController is MicaController mica)
-        {
-            ConfigureMica(mica, material, theme);
-            return;
-        }
-        if ((material is AppearanceMaterial.AcrylicThin or AppearanceMaterial.AcrylicBase) && _backdropController is DesktopAcrylicController acrylic)
-        {
-            ConfigureAcrylic(acrylic, material, theme);
-            return;
-        }
-
-        ReleaseBackdrop();
         if (material == AppearanceMaterial.Solid)
+        {
+            ReleaseBackdrop();
             return;
+        }
 
         try
         {
-            DispatcherQueue.EnsureSystemDispatcherQueue();
             bool wantsMica = material is AppearanceMaterial.Mica or AppearanceMaterial.MicaAlt;
-            if (wantsMica && MicaController.IsSupported())
+            if (wantsMica && _backdropController is MicaController mica)
             {
-                var controller = new MicaController();
-                ConfigureMica(controller, material, theme);
-                if (ConnectBackdrop(controller, theme))
-                    return;
+                ConfigureMica(mica, material, theme);
+                return;
             }
-            if (DesktopAcrylicController.IsSupported())
+            if (!wantsMica && _backdropController is DesktopAcrylicController acrylic)
+            {
+                ConfigureAcrylic(acrylic, material, theme);
+                return;
+            }
+
+            ReleaseBackdrop();
+            DispatcherQueue.EnsureSystemDispatcherQueue();
+            // An unavailable material falls back to the opaque root without changing the saved choice.
+            if (wantsMica)
+            {
+                if (!MicaController.IsSupported()) return;
+                var controller = new MicaController();
+                if (ConnectBackdrop(controller, theme)) ConfigureMica(controller, material, theme);
+            }
+            else if (DesktopAcrylicController.IsSupported())
             {
                 var controller = new DesktopAcrylicController();
-                ConfigureAcrylic(controller, material, theme);
-                _ = ConnectBackdrop(controller, theme);
+                if (ConnectBackdrop(controller, theme)) ConfigureAcrylic(controller, material, theme);
             }
         }
-        catch (Exception error) when (error is COMException or InvalidOperationException or NotSupportedException)
+        catch (Exception error) when (error is COMException or InvalidOperationException or NotSupportedException
+            or UnauthorizedAccessException or ArgumentException)
         {
-            ReleaseBackdrop(); // Unsupported environments retain the usable solid palette.
+            ReleaseBackdrop();
         }
     }
 
@@ -575,10 +644,70 @@ public sealed partial class MainWindow
         (controller as IDisposable)?.Dispose();
     }
 
+    private ActiveWallpaper? ResolveStageWallpaper()
+    {
+        string key = _skinRecovery || _highContrast || !_appearance.HasWallpaper
+            ? string.Empty : $"{_appearance.WallpaperMode}|{_appearance.WallpaperSource}";
+        if (!string.Equals(key, _wallpaperSourceKey, StringComparison.OrdinalIgnoreCase))
+        {
+            _wallpaperSourceKey = key;
+            _resolvedWallpaper = null;
+            BeginWallpaperResolution();
+        }
+
+        if (_resolvedWallpaper is not { } wallpaper) return null;
+        if (wallpaper.Mode == "custom" && string.Equals(_failedCustomPath, wallpaper.MainPath, StringComparison.OrdinalIgnoreCase)
+            && _failedCustomWriteTime == wallpaper.CustomWriteTimeUtc) return null;
+        if (wallpaper.Kind != WallpaperMediaKind.Image && string.IsNullOrEmpty(wallpaper.PreviewPath)
+            && (SolidBackground || _reduceMotion || !LauncherThemeSupport.IsSupported)) return null;
+        // Options may have changed while the project was loading. Never reopen it for a slider change.
+        return wallpaper.WithOptions(_appearance);
+    }
+
+    private void BeginWallpaperResolution()
+    {
+        int version = ++_wallpaperSourceVersion;
+        _wallpaperResolving = _wallpaperSourceKey.Length > 0;
+        if (_wallpaperResolving)
+            _ = ResolveStageWallpaperAsync(_appearance, version, _lifetime.Token);
+    }
+
+    private async Task ResolveStageWallpaperAsync(LauncherAppearanceSettings settings, int version, CancellationToken token)
+    {
+        ActiveWallpaper? resolved;
+        try
+        {
+            resolved = await LauncherWallpaperStore.ResolveActiveAsync(settings, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+
+        if (_closed || token.IsCancellationRequested || version != _wallpaperSourceVersion)
+            return;
+
+        _wallpaperResolving = false;
+        // An activation check can keep the current player, including its live frame color.
+        if (_resolvedWallpaper is not null && _resolvedWallpaper.WithOptions(settings) == resolved)
+            return;
+        _resolvedWallpaper = resolved;
+        QueueSystemAppearance();
+    }
+
+    private void OnCustomWallpaperFailed(ActiveWallpaper wallpaper)
+    {
+        if (_closed || _stageWallpaper != wallpaper) return;
+        _failedCustomPath = wallpaper.MainPath;
+        _failedCustomWriteTime = wallpaper.CustomWriteTimeUtc;
+        // Keep the saved source. A replacement file or a fresh selection can recover.
+        QueueSystemAppearance();
+    }
+
     private void ApplyStageAppearance()
     {
         var configured = _configuration.Background.Color;
-        bool hasColor = !_highContrast && !string.Equals(configured, "#FFF7FA", StringComparison.OrdinalIgnoreCase) &&
+        // Only an unavailable WE project can use the existing campaign fallback.
+        bool useCampaign = !SolidBackground && !_wallpaperResolving &&
+            _appearance.WallpaperMode == "we" && _stageWallpaper is null;
+        bool hasColor = useCampaign && !string.Equals(configured, "#FFF7FA", StringComparison.OrdinalIgnoreCase) &&
             LauncherPalette.TryParseColor(configured, out _);
         var baseColor = _palette.Background;
         if (hasColor && LauncherPalette.TryParseColor(configured, out var color))
@@ -587,33 +716,29 @@ public sealed partial class MainWindow
             baseColor = LauncherPalette.Mix(_palette.Background, color, _palette.IsDark ? 0.22 : 0.4);
         }
 
-        var activeWallpaper = !_highContrast ? LauncherWallpaperStore.ResolveActive(_appearance) : null;
-        bool hasUserWallpaper = activeWallpaper is not null;
-        WallpaperLayer.ApplyWallpaper(activeWallpaper, _palette.IsDark, _highContrast, _reduceMotion);
+        // Keep the previous player alive until the new source is known. Accessibility and power
+        // changes still take effect immediately, even during a slow read.
+        bool holdPlayer = _wallpaperResolving && _resolvedWallpaper is null && WallpaperLayer.HasActiveWallpaper &&
+            !SolidBackground && !_reduceMotion;
+        bool hasUserWallpaper = _stageWallpaper is not null || holdPlayer || HasPageSkinBackground;
+        if (!holdPlayer)
+            WallpaperLayer.ApplyWallpaper(_stageWallpaper, _palette.IsDark, _highContrast, _reduceMotion || SolidBackground,
+                !HasChosenAccent);
         PreferencesPane.SetHasWebWallpaper(WallpaperLayer.HasWebWallpaper);
         UpdateWallpaperPlaybackState();
-        UpdateWallpaperFrostState();
-        SyncWallpaperAccentExtraction(activeWallpaper);
 
         Stage.Background = hasUserWallpaper || !hasColor ? null : new SolidColorBrush(_backdropController is null ? baseColor
             : LauncherPalette.WithAlpha(baseColor, 145));
-        // User-selected dynamic wallpaper takes precedence over operator backdrop and default artwork.
-        bool showImage = !hasUserWallpaper && !_highContrast && BackdropImage.Source is not null;
+        bool showImage = !hasUserWallpaper && useCampaign && BackdropImage.Source is not null;
         BackdropLayer.Visibility = showImage ? Visibility.Visible : Visibility.Collapsed;
-        // 极速档的材质生效值是纯色，背景也要跟着变成纯色：不铺渐变底图。
-        // 完整档保留原来的渐变熏陶底图（就是那层随主题色走的背景）。
-        bool speedEffects = _appearance.MotionEffects == AppearanceMotionEffects.Speed;
-        bool showArtwork = !hasUserWallpaper && !speedEffects && !_highContrast && !showImage && !hasColor &&
-            _appearance.EffectiveMaterial == AppearanceMaterial.Solid;
-        BrandArtwork.Visibility = showArtwork ? Visibility.Visible : Visibility.Collapsed;
-        if (speedEffects && !hasUserWallpaper)
+        if (SolidBackground && !hasUserWallpaper)
             Stage.Background = new SolidColorBrush(_palette.Background);
-        if (showArtwork)
-        {
-            BrandArtwork.Background = VerticalGradient(
-                LauncherPalette.Mix(_palette.Background, _palette.Line, 0.40),
-                LauncherPalette.Mix(_palette.Background, _palette.Accent, _palette.IsDark ? 0.16 : 0.06));
-        }
+        // Keep an opaque palette under HTML while the isolated renderer starts, pauses or falls back.
+        SkinBackdropHost.Background = HasPageSkinBackground ? new SolidColorBrush(_palette.Background) : null;
+        // Never paint the city over a material, including an unsupported material on Win10.
+        SetHorizonEnabled(_appearance.WallpaperMode != "material" && !SolidBackground &&
+            !hasUserWallpaper && !showImage && !hasColor && _skinPolicy.Colors is null &&
+            (!_wallpaperResolving || _horizonEnabled));
         UpdateSettingsRailSurface();
     }
 
@@ -635,79 +760,60 @@ public sealed partial class MainWindow
     {
         if (_closed)
             return;
-        bool minimized = _themeSurfaceSuspended;
-        bool paused = minimized || _themePlaybackHidesCaption || GameSettingsSession.IsRunning;
-        WallpaperLayer.SetPaused(paused, collapseSurface: minimized);
-    }
-
-    private void UpdateWallpaperFrostState(bool? opening = null)
-    {
-        if (_closed)
-            return;
-        bool settingsOpen = opening ?? PreferencesPane.IsOpen;
-        bool frost = settingsOpen && !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
-        WallpaperLayer.SetFrosted(frost);
+        bool covered = _visiblePage == ShellPage.Settings;
+        bool paused = covered || _themeSurfaceSuspended || _hiddenInTray || _waitingForShellPaint ||
+            _themePlaybackHidesCaption || GameSettingsSession.IsRunning;
+        BackdropLayer.Opacity = covered ? 0 : 1;
+        WallpaperLayer.SetPaused(paused, collapseSurface: _hiddenInTray, covered: covered);
+        UpdateSkinPlaybackState();
     }
 
     private void SyncWallpaperAccentExtraction(ActiveWallpaper? wallpaper)
     {
         string key = wallpaper is null
             ? string.Empty
-            : $"{wallpaper.Mode}|{wallpaper.ProjectDir}|{wallpaper.MainPath}|{wallpaper.PreviewPath}";
-        if (string.Equals(_wallpaperColorKey, key, StringComparison.OrdinalIgnoreCase))
-            return;
+            : $"{wallpaper.Mode}|{wallpaper.ProjectDir}|{wallpaper.MainPath}|{wallpaper.PreviewPath}|{wallpaper.CustomWriteTimeUtc.Ticks}";
+        if (string.Equals(_wallpaperColorKey, key, StringComparison.OrdinalIgnoreCase)) return;
 
+        // The player may hold the previous image while the new source resolves. Its
+        // color must not become the fallback for the next image or the built-in theme.
         _wallpaperColorKey = key;
+        _wallpaperAccentHex = null;
         int version = ++_wallpaperColorVersion;
-        if (wallpaper is null)
-        {
-            if (_wallpaperAccentHex is not null)
-            {
-                _wallpaperAccentHex = null;
-                if (string.Equals(_appearance.AccentMode, "wallpaper", StringComparison.OrdinalIgnoreCase))
-                    QueueSystemAppearance();
-            }
-            return;
-        }
+        if (wallpaper is not null)
+            _ = ExtractWallpaperAccentAsync(wallpaper, version, _lifetime.Token);
+    }
 
-        _ = Task.Run(async () =>
+    private async Task ExtractWallpaperAccentAsync(ActiveWallpaper wallpaper, int version, CancellationToken token)
+    {
+        try
         {
-            string? hex = await LauncherWallpaperColorExtractor.ExtractAsync(wallpaper, _lifetime.Token).ConfigureAwait(false);
-            if (_closed || hex is null)
-                return;
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (_closed || version != _wallpaperColorVersion)
-                    return;
+            var hex = await Task.Run(() => LauncherWallpaperColorExtractor.ExtractAsync(wallpaper, token), token);
+            if (!_closed && !token.IsCancellationRequested && version == _wallpaperColorVersion && hex is not null)
                 ApplyExtractedWallpaperColor(hex);
-            });
-        });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     private void OnWallpaperColorExtracted(string hex)
     {
-        if (_closed || !LauncherPalette.TryParseColor(hex, out _))
-            return;
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (!_closed)
-                ApplyExtractedWallpaperColor(hex);
-        });
+        if (_closed || _stageWallpaper is null || !LauncherPalette.TryParseColor(hex, out _)) return;
+        // The wallpaper layer validates the renderer and publishes frames on the UI thread.
+        ++_wallpaperColorVersion;
+        ApplyExtractedWallpaperColor(hex);
     }
 
     private void ApplyExtractedWallpaperColor(string hex)
     {
-        if (string.Equals(_wallpaperAccentHex, hex, StringComparison.OrdinalIgnoreCase))
-            return;
+        if (string.Equals(_wallpaperAccentHex, hex, StringComparison.OrdinalIgnoreCase)) return;
         _wallpaperAccentHex = hex;
         LauncherLog.Write("wallpaper", $"已提取壁纸主题色：{hex}");
-        if (string.Equals(_appearance.AccentMode, "wallpaper", StringComparison.OrdinalIgnoreCase))
-            ApplyAppearance();
+        if (!HasChosenAccent) QueueSystemAppearance();
     }
 
-    private static LinearGradientBrush VerticalGradient(Color top, Color bottom)
+    private static LinearGradientBrush LaunchGradient(Color top, Color bottom)
     {
-        var brush = new LinearGradientBrush { StartPoint = new(0, 0), EndPoint = new(0, 1) };
+        var brush = new LinearGradientBrush { StartPoint = new(0, .15), EndPoint = new(1, .85) };
         brush.GradientStops.Add(new GradientStop { Color = top, Offset = 0 });
         brush.GradientStops.Add(new GradientStop { Color = bottom, Offset = 1 });
         return brush;

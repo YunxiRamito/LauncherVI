@@ -29,6 +29,14 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args is ["--launch-contract"])
+        {
+            FutureContractIsRejected();
+            CapabilitiesAreClassified();
+            HandoffChecks().GetAwaiter().GetResult();
+            Console.WriteLine($"{_pass} passed, {_fail} failed");
+            return _fail == 0 ? 0 : 1;
+        }
         if (args is ["--danmaku-migration", string archive, string temporaryRoot])
         {
             DanmakuMigrationChecks.Run(archive, temporaryRoot, (name, ok) => Check(name, ok));
@@ -427,7 +435,9 @@ internal static class Program
         Check("未知能力被识别出来", unknown.Count == 1 && unknown[0] == "made.up",
             string.Join(",", unknown));
         Check("网络能力前缀被认作已知", PluginCapabilities.IsKnown("net:https://example.com"));
-        Check("契约版本为 10", PluginContract.Version == 10, PluginContract.Version.ToString());
+        Check("契约版本为 11", PluginContract.Version == 11, PluginContract.Version.ToString());
+        Check("v11 可选逐进程观察", PluginContract.History.Any(entry => entry.Version == 11
+            && entry.Added.Contains(nameof(IGameProcessObserver))));
 
         // 版本历史是单一真相：只 bump Version 不写 History 的改动必须在这里失败。
         Check("契约版本历史非空", PluginContract.History.Length > 0);
@@ -464,6 +474,8 @@ internal static class Program
             MinimumContractVersion = minimumContractVersion,
         };
 
+        Check("旧版启动观察者仍能加载", Plumbing(4, 4).IsLoadable(out _) && Plumbing(10, 10).IsLoadable(out _));
+        Check("逐进程插件声明最低 v11", Plumbing(11, 11).IsLoadable(out _));
         Check("契约版本过高被拒", !Plumbing(PluginContract.Version + 1, 0).IsLoadable(out _));
         Check("最低契约高于宿主被拒", !Plumbing(0, PluginContract.Version + 1).IsLoadable(out _));
         Check("清单自相矛盾被拒", !Plumbing(3, 5).IsLoadable(out _));

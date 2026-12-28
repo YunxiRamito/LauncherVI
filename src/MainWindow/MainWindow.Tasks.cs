@@ -9,6 +9,15 @@ public sealed partial class MainWindow
 {
     private void ConsoleButton_Click(object sender, RoutedEventArgs args) => OpenConsolePane();
 
+    private bool _toolPalettePending;
+    private void FlushToolPalette()
+    {
+        if (!_toolPalettePending) return;
+        _toolPalettePending = false;
+        ApplyConsolePalette();
+        ApplyParamsFlyoutPalette();
+    }
+
     private bool _showAiQuickButton;
     private Button AiEntry => _appearance.EnableSettingsRail ? AiAssistantButton : AiTitleButton;
 
@@ -25,28 +34,21 @@ public sealed partial class MainWindow
         AiAssistantButton.Visibility = dock ? Visibility.Visible : Visibility.Collapsed;
         AiTitleButton.Visibility = !rail && _showAiQuickButton ? Visibility.Visible : Visibility.Collapsed;
         UpdateAiEntrySweep();
-        bool gear = !rail || dock;
-        SettingsButton.Visibility = gear ? Visibility.Visible : Visibility.Collapsed;
-        ControlPanel.ColumnDefinitions[0].Width = new GridLength(dock ? 100 : gear ? 60 : 0);
-        ControlPanel.MaxWidth = dock ? 486 : 384;
-        ControlPanel.Width = _compactLayout ? double.NaN : ControlPanel.MaxWidth;
-        Grid.SetColumn(LaunchProgressCard, gear ? 1 : 0);
-        Grid.SetColumnSpan(LaunchProgressCard, gear ? 2 : 3);
-        Grid.SetColumn(ContinueSaveCard, gear ? 1 : 0);
-        Grid.SetColumnSpan(ContinueSaveCard, gear ? 2 : 3);
-        Grid.SetColumn(RepositoryPicker, gear ? 1 : 0);
-        Grid.SetColumnSpan(RepositoryPicker, gear ? 2 : 3);
-        Grid.SetColumn(LaunchActionHost, gear ? 1 : 0);
-        Grid.SetColumnSpan(LaunchActionHost, gear ? 1 : 2);
+        ControlPanel.ColumnDefinitions[0].Width = new GridLength(dock ? 42 : 0);
+        Grid.SetColumn(LaunchActionHost, dock ? 1 : 0);
+        Grid.SetColumnSpan(LaunchActionHost, dock ? 1 : 2);
+        if (ScaledContent.Width > 0)
+            UpdateLayoutWidth(ScaledContent.Width);
         _spatialCentersValid = false;
     }
 
     private void AiAssistantButton_Click(object sender, RoutedEventArgs args)
     {
-        if (_launchLoadingScreenOpen)
+        if (SkinEditorOpen || RequiredUpdateBlocking || _launchLoadingScreenOpen)
             return;
         if (ParamsFlyout.IsOpen)
             ParamsFlyout.Dismiss();
+        FlushToolPalette();
         AiChatDrawer.Toggle(AiEntry, _reduceMotion);
     }
 
@@ -54,10 +56,11 @@ public sealed partial class MainWindow
 
     private void OpenQuickParams(string? pageId = null)
     {
-        if (ParamsFlyout.IsOpen || _launchLoadingScreenOpen)
+        if (SkinEditorOpen || RequiredUpdateBlocking || ParamsFlyout.IsOpen || _launchLoadingScreenOpen)
             return;
         SetMainInteractive(false);
         SetSettingsRailVisible(false, animate: false);
+        FlushToolPalette();
         ParamsFlyout.Open(ParamsButton, _reduceMotion, pageId);
         // 画面参数浮层自己有一批写死的圆角，Win10 档展开时补一遍直角。
         SyncCornerRadiiAfterLayout(ParamsFlyout);
@@ -79,10 +82,11 @@ public sealed partial class MainWindow
     /// </summary>
     private void OpenConsolePane()
     {
-        if (ConsolePane.IsOpen || _launchLoadingScreenOpen)
+        if (SkinEditorOpen || RequiredUpdateBlocking || ConsolePane.IsOpen || _launchLoadingScreenOpen)
             return;
         SetMainInteractive(false);
         SetSettingsRailVisible(false, animate: false);
+        FlushToolPalette();
         ConsolePane.Open(ConsoleButton, _reduceMotion);
         SyncCornerRadiiAfterLayout(ConsolePane);
     }

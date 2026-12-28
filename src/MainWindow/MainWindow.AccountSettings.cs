@@ -29,11 +29,12 @@ public sealed partial class MainWindow
             return;
         }
         long accountUid = _account.Uid;
+        var session = LauncherAccountClient.CurrentSession;
         PreferencesPane.SetAccountPreferencesSaving(true, _text.Get("accountPreferenceLoading"));
         try
         {
             var result = await LauncherAccountClient.GetPreferencesAsync(CancellationToken.None);
-            if (_closed || _account?.Uid != accountUid) return;
+            if (_closed || _account?.Uid != accountUid || !session.SameLogin(LauncherAccountClient.CurrentSession)) return;
             _accountPreferencesFetchedAt = DateTimeOffset.UtcNow;
             ApplyAccountPreferences(result, pushToPane: true);
         }
@@ -41,12 +42,14 @@ public sealed partial class MainWindow
                                           or InvalidDataException or LauncherAuthorizationUnavailableException
                                           or OperationCanceledException or TimeoutException)
         {
-            if (!_closed) PreferencesPane.SetAccountPreferences(null, _text.Get("accountPreferenceUnavailable"));
+            if (!_closed && session.SameLogin(LauncherAccountClient.CurrentSession))
+                PreferencesPane.SetAccountPreferences(null, _text.Get("accountPreferenceUnavailable"));
         }
         catch (Exception error)
         {
             LauncherLog.Write("account", $"加载账号弹幕偏好失败：{error.GetType().Name} — {error.Message}");
-            if (!_closed) PreferencesPane.SetAccountPreferences(null, _text.Get("accountPreferenceUnavailable"));
+            if (!_closed && session.SameLogin(LauncherAccountClient.CurrentSession))
+                PreferencesPane.SetAccountPreferences(null, _text.Get("accountPreferenceUnavailable"));
         }
     }
 
@@ -54,11 +57,12 @@ public sealed partial class MainWindow
     {
         if (_closed || LauncherOnlineStatus.AccountsDisabled || _account is null) return;
         long accountUid = _account.Uid;
+        var session = LauncherAccountClient.CurrentSession;
         PreferencesPane.SetAccountPreferencesSaving(true, _text.Get("accountPreferenceSaving"));
         try
         {
             var saved = await LauncherAccountClient.SavePreferencesAsync(selection.Color, selection.RankTags, CancellationToken.None);
-            if (_closed || _account?.Uid != accountUid) return;
+            if (_closed || _account?.Uid != accountUid || !session.SameLogin(LauncherAccountClient.CurrentSession)) return;
             _account = _account with
             {
                 DanmakuStyle = saved.DanmakuStyle,
@@ -68,11 +72,9 @@ public sealed partial class MainWindow
             // 账号换了身份 / 颜色：插件订阅的 IPluginAccount.Changed 在这一次里通知出去，
             // 插件会作废它自己的偏好缓存并按新值重读（谁改都一样，只有一个真相源）。
             UpdateAccountDisplay();
-            ApplyAppearance();
-            PreferencesPane.SetAccountDanmakuStyle(saved.DanmakuStyle);
 
             var result = await LauncherAccountClient.GetPreferencesAsync(CancellationToken.None);
-            if (!_closed && _account?.Uid == accountUid)
+            if (!_closed && _account?.Uid == accountUid && session.SameLogin(LauncherAccountClient.CurrentSession))
             {
                 _accountPreferencesFetchedAt = DateTimeOffset.UtcNow;
                 ApplyAccountPreferences(result, pushToPane: true, _text.Get("accountPreferenceSaved"));
@@ -82,18 +84,15 @@ public sealed partial class MainWindow
                                           or InvalidDataException or LauncherAuthorizationUnavailableException
                                           or OperationCanceledException or TimeoutException)
         {
-            if (!_closed) PreferencesPane.SetAccountPreferencesSaving(false, _text.Get("accountPreferenceSaveFailed"));
+            if (!_closed && session.SameLogin(LauncherAccountClient.CurrentSession))
+                PreferencesPane.SetAccountPreferencesSaving(false, _text.Get("accountPreferenceSaveFailed"));
         }
         catch (Exception error)
         {
             LauncherLog.Write("account", $"保存账号弹幕偏好失败：{error.GetType().Name} — {error.Message}");
-            if (!_closed) PreferencesPane.SetAccountPreferencesSaving(false, _text.Get("accountPreferenceSaveFailed"));
+            if (!_closed && session.SameLogin(LauncherAccountClient.CurrentSession))
+                PreferencesPane.SetAccountPreferencesSaving(false, _text.Get("accountPreferenceSaveFailed"));
         }
-    }
-
-    private void AccountPreferencesSignedOut()
-    {
-        _ = LauncherAccountClient.RevokeAsync();
     }
 
     /// <summary>
@@ -118,11 +117,13 @@ public sealed partial class MainWindow
             return;
 
         long uid = _account.Uid;
+        var session = LauncherAccountClient.CurrentSession;
         _accountPreferencesRefreshing = true;
         try
         {
             var result = await LauncherAccountClient.GetPreferencesAsync(CancellationToken.None);
-            if (_closed || LauncherOnlineStatus.AccountsDisabled || _account?.Uid != uid || _accountPreferencesRefreshQueued) return;
+            if (_closed || LauncherOnlineStatus.AccountsDisabled || _account?.Uid != uid || _accountPreferencesRefreshQueued ||
+                !session.SameLogin(LauncherAccountClient.CurrentSession)) return;
             _accountPreferencesFetchedAt = DateTimeOffset.UtcNow;
             // 玩家手上还有没保存的选择时，控件归他，别被一次外部刷新悄悄改回去。
             ApplyAccountPreferences(result, pushToPane: !PreferencesPane.AccountPreferencesDirty);
@@ -134,7 +135,8 @@ public sealed partial class MainWindow
         catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.Unauthorized)
         {
             // 后台偏好同步收到 401：走统一静默续期 / 过期退登对账，避免界面长期假装在线。
-            _ = HandlePluginAuthRejectedAsync(LauncherAccountClient.CurrentAccessToken ?? string.Empty, _lifetime.Token);
+            if (!_closed && session.Token is { } failedToken && ReferenceEquals(session, LauncherAccountClient.CurrentSession))
+                _ = HandlePluginAuthRejectedAsync(failedToken, _lifetime.Token);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or JsonException
                                           or InvalidDataException or LauncherAuthorizationUnavailableException
@@ -159,7 +161,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// 把一份偏好落到界面：账号样式（色块 / 账号主题色）、昵称旁的徽章、设置页的控件。
+    /// 把一份偏好落到界面：弹幕样式、昵称旁的徽章、设置页的控件。
     /// <paramref name="pushToPane"/> 为假时只更新主窗口，不动玩家正在编辑的那张卡。
     /// </summary>
     private void ApplyAccountPreferences(LauncherAccountPreferencesResponse result, bool pushToPane, string? status = null)
@@ -169,7 +171,6 @@ public sealed partial class MainWindow
         // RankTags = 账号**拥有**的（用于设置页列可选）；装备的那几个单独记在 _wornRankTags。
         // null 表示站点自动档 —— 别拿它去覆盖装备列表，否则界面会把全部称号都挂上。
         LauncherDanmakuStyle? style = LauncherAccountClient.StyleFromPreferences(result);
-        bool styleChanged = style is not null && !Equals(style, _account.DanmakuStyle);
         _account = _account with
         {
             RankTags = result.RankTags,
@@ -177,9 +178,8 @@ public sealed partial class MainWindow
         };
         _wornRankTags = result.Preferences.RankTags;
         RefreshNicknameRankBadges();
+        RefreshDanmakuBrushes();
         PreferencesPane.SetAccountDanmakuStyle(_account.DanmakuStyle);
-        if (styleChanged)
-            ApplyAppearance();
         if (pushToPane)
             PreferencesPane.SetAccountPreferences(result, status);
     }

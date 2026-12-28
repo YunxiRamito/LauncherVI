@@ -23,7 +23,7 @@ internal static class AiProtocolClient
     private static string _httpSignature = string.Empty;
 
     /// <summary>Optional hook wired by MainWindow to silently renew an expired Bearer token once on HTTP 401.</summary>
-    internal static Func<CancellationToken, Task<bool>>? TryRenewTokenAsync { get; set; }
+    internal static Func<LauncherSessionState.Snapshot, CancellationToken, Task<bool>>? TryRenewTokenAsync { get; set; }
 
     private static HttpClient GetHttpClient()
     {
@@ -207,7 +207,8 @@ internal static class AiProtocolClient
     {
         if (LauncherOnlineStatus.AccountsDisabled) return new AiQuotaStatus { Ok = false, ErrorCode = "ip_direct" };
         using var online = new OnlineOperation(OnlineFeature.Ai, ct);
-        string? token = LauncherAuth.AccessToken;
+        var login = LauncherAccountClient.CurrentSession;
+        string? token = LauncherAccountClient.AccessTokenFor(login);
         if (string.IsNullOrWhiteSpace(token))
         {
             return new AiQuotaStatus
@@ -233,6 +234,8 @@ internal static class AiProtocolClient
 
                     using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(origin, "/api/launcher-ai/quota"));
                     if (LauncherOnlineStatus.AccountsDisabled) return new AiQuotaStatus { Ok = false, ErrorCode = "ip_direct" };
+                    if (!login.SameLogin(LauncherAccountClient.CurrentSession))
+                        return new AiQuotaStatus { Ok = false, ErrorCode = "auth_required" };
                     req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                     req.Headers.TryAddWithoutValidation("X-Launcher-Machine-Id", LauncherAiMachineId.GetMachineId());
 
@@ -240,9 +243,9 @@ internal static class AiProtocolClient
                     if ((int)resp.StatusCode == 401 && !renewedOnce && TryRenewTokenAsync is { } renew)
                     {
                         renewedOnce = true;
-                        if (await renew(ct).ConfigureAwait(false))
+                        if (await renew(login, ct).ConfigureAwait(false))
                         {
-                            string? fresh = LauncherAuth.AccessToken;
+                            string? fresh = LauncherAccountClient.AccessTokenFor(login);
                             if (!string.IsNullOrWhiteSpace(fresh))
                             {
                                 token = fresh;
@@ -284,7 +287,8 @@ internal static class AiProtocolClient
     {
         if (LauncherOnlineStatus.AccountsDisabled) throw new OperationCanceledException(ct);
         using var online = new OnlineOperation(OnlineFeature.Ai, ct);
-        string? token = LauncherAuth.AccessToken;
+        var login = LauncherAccountClient.CurrentSession;
+        string? token = LauncherAccountClient.AccessTokenFor(login);
         if (string.IsNullOrWhiteSpace(token))
             throw new AiApiException(401, "auth_required", "请先登录启动器账号以使用官方 AI（哦鲸鲸）。");
 
@@ -323,16 +327,17 @@ internal static class AiProtocolClient
                 req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
                 using var headers = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                if (LauncherOnlineStatus.AccountsDisabled) throw new OperationCanceledException(ct);
+                if (LauncherOnlineStatus.AccountsDisabled || !login.SameLogin(LauncherAccountClient.CurrentSession))
+                    throw new OperationCanceledException(ct);
                 headers.CancelAfter(TimeSpan.FromSeconds(15));
                 using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headers.Token).ConfigureAwait(false);
                 headers.CancelAfter(Timeout.InfiniteTimeSpan);
                 if ((int)resp.StatusCode == 401 && !renewedOnce && TryRenewTokenAsync is { } renew)
                 {
                     renewedOnce = true;
-                    if (await renew(ct).ConfigureAwait(false))
+                    if (await renew(login, ct).ConfigureAwait(false))
                     {
-                        string? fresh = LauncherAuth.AccessToken;
+                        string? fresh = LauncherAccountClient.AccessTokenFor(login);
                         if (!string.IsNullOrWhiteSpace(fresh))
                         {
                             token = fresh;

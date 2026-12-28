@@ -14,7 +14,7 @@
     </UserControl.Resources>
     <Border x:Name="CardSurface" Height="96" Padding="11,8"
             Background="{StaticResource DashboardSurfaceBrush}"
-            BorderBrush="{StaticResource DashboardLineBrush}" BorderThickness="1" CornerRadius="10"
+            BorderBrush="{StaticResource DashboardLineBrush}" BorderThickness="1"
             PointerWheelChanged="Card_PointerWheelChanged">
         <Grid ColumnSpacing="9" RowSpacing="2">
             <Grid.RowDefinitions>
@@ -32,7 +32,7 @@
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                 <TextBlock x:Name="CardTitle" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource DashboardMutedBrush}"
                            TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center" />
-                <Border x:Name="StaleBadge" Grid.Column="1" Padding="4,0" CornerRadius="3"
+                <Border x:Name="StaleBadge" Grid.Column="1" Padding="4,0"
                         Background="{StaticResource DashboardAccentSoftBrush}" Visibility="Collapsed">
                     <TextBlock x:Name="StaleBadgeText" FontSize="9" Foreground="{StaticResource DashboardAccentBrush}" />
                 </Border>

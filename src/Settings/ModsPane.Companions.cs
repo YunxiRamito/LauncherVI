@@ -14,7 +14,7 @@ public sealed partial class ModsPane
 
     internal void RefreshCompanions()
     {
-        if (_inventory.Count == 0) return;
+        if (!IsModsPageActive || _inventory.Count == 0) return;
         ReadInstalledPlugins(LauncherWorkshopRegistry.Default().Load());
         ResolveCompanionHints();
         _refreshModTitles?.Invoke();

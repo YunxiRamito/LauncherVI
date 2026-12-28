@@ -256,7 +256,7 @@ public sealed partial class LaunchParamsPane
         AutomationProperties.SetName(only, label);
         AutomationProperties.SetItemStatus(only, _advancedModifiedOnly ? TextOr("portProfileModifiedOnly", "仅看已修改") : "");
         only.BorderBrush = (Brush)Resources[_advancedModifiedOnly ? "PaneAccentBrush" : "PaneLineBrush"];
-        only.Background = (Brush)Resources[_advancedModifiedOnly ? "PaneAccentSoftBrush" : "PaneSurfaceBrush"];
+        only.Background = (Brush)Resources[_advancedModifiedOnly ? "PaneAccentSoftBrush" : "PaneCommandBrush"];
         only.Foreground = (Brush)Resources[_advancedModifiedOnly ? "PaneOnAccentSoftBrush" : "PaneTextBrush"];
     }
 

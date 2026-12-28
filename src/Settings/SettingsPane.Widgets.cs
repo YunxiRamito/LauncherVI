@@ -20,6 +20,7 @@ public sealed partial class SettingsPane
 
     private LauncherPluginHost? _pluginHost;
     private bool _widgetsSyncing;
+    private string? _widgetsLanguage;
     private readonly List<ToggleSwitch> _pluginWidgetToggles = [];
 
     private string WidgetText(string key, string fallback)
@@ -62,7 +63,12 @@ public sealed partial class SettingsPane
         AutomationProperties.SetName(WidgetFpsToggle, WidgetFpsLabel.Text);
         AutomationProperties.SetLabeledBy(WidgetGpuOverrideBox, WidgetGpuOverrideLabel);
 
-        RefreshWidgetsPage();
+        string language = _launcherText?.Language ?? string.Empty;
+        if (_widgetsLanguage != language)
+        {
+            _widgetsLanguage = language;
+            RefreshWidgetsPage();
+        }
     }
 
     internal void RefreshWidgetsPage()
@@ -78,7 +84,8 @@ public sealed partial class SettingsPane
             WidgetPlayabilityToggle.IsOn = settings.EnablePlayability;
             WidgetFpsToggle.IsOn = settings.EnableFps;
             string gpuOverride = settings.GpuOverride ?? string.Empty;
-            if (!string.Equals(WidgetGpuOverrideBox.Text, gpuOverride, StringComparison.Ordinal))
+            if (WidgetGpuOverrideBox.FocusState == FocusState.Unfocused &&
+                !string.Equals(WidgetGpuOverrideBox.Text, gpuOverride, StringComparison.Ordinal))
                 WidgetGpuOverrideBox.Text = gpuOverride;
         }
         finally
@@ -103,7 +110,11 @@ public sealed partial class SettingsPane
         var widgets = _pluginHost?.AllWidgets().Where(item => !item.Plugin.IsDanmakuWidget).ToList() ?? [];
         PluginWidgetsEmptyText.Visibility = widgets.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (widgets.Count == 0)
+        {
+            ApplyPluginWidgetSkin();
+            InvalidateSettingIndex();
             return;
+        }
 
         string language = _launcherText?.Language ?? string.Empty;
         var textBrush = (Brush)Resources["TextBrush"];
@@ -124,6 +135,8 @@ public sealed partial class SettingsPane
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+            bool samePluginName = string.Equals(title.Trim(), pluginName.Trim(), StringComparison.OrdinalIgnoreCase);
+
             var textStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
             textStack.Children.Add(new TextBlock
             {
@@ -133,13 +146,16 @@ public sealed partial class SettingsPane
                 Foreground = textBrush,
                 TextWrapping = TextWrapping.Wrap,
             });
-            textStack.Children.Add(new TextBlock
+            if (!samePluginName)
             {
-                Text = pluginName,
-                FontSize = 12,
-                Foreground = mutedBrush,
-                TextWrapping = TextWrapping.Wrap,
-            });
+                textStack.Children.Add(new TextBlock
+                {
+                    Text = pluginName,
+                    FontSize = 12,
+                    Foreground = mutedBrush,
+                    TextWrapping = TextWrapping.Wrap,
+                });
+            }
             Grid.SetColumn(textStack, 0);
             grid.Children.Add(textStack);
 
@@ -151,7 +167,7 @@ public sealed partial class SettingsPane
                 MinWidth = 0,
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            AutomationProperties.SetName(toggle, $"{title} ({pluginName})");
+            AutomationProperties.SetName(toggle, samePluginName ? title : $"{title} ({pluginName})");
             string capturedKey = key;
             toggle.Toggled += (_, _) =>
             {
@@ -175,6 +191,8 @@ public sealed partial class SettingsPane
             LauncherCornerStyle.Sweep(rowCard);
             PluginWidgetsList.Children.Add(rowCard);
         }
+        ApplyPluginWidgetSkin();
+        InvalidateSettingIndex();
     }
 
     private Control[] WidgetsFocusStops()

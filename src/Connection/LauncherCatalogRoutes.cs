@@ -3,11 +3,12 @@ using System.Collections.Generic;
 
 namespace LauncherVI;
 
-/// <summary>Only the two public catalogs can use anonymous website mirrors.</summary>
+/// <summary>Only public catalogs can use anonymous website mirrors.</summary>
 internal static class LauncherCatalogRoutes
 {
     internal const string RepositoryUrl = "https://api.ramirinko.top/repos";
     internal const string ThemeUrl = "https://dl.ramirinko.top/theme-packs/themes.json";
+    internal const string ThemeV2Url = "https://dl.ramirinko.top/theme-packs/themes-v2.json";
 
     internal const string RepositoryV2Path = "/api/launcher/catalog/repos-v2";
 
@@ -26,7 +27,9 @@ internal static class LauncherCatalogRoutes
     }
 
     internal static IReadOnlyList<Uri> Themes(Uri url) =>
-        Resolve(url, ThemeUrl, "/api/launcher/catalog/themes.json");
+        url.OriginalString == ThemeV2Url
+            ? Resolve(url, ThemeV2Url, "/api/launcher/catalog/themes-v2.json")
+            : Resolve(url, ThemeUrl, "/api/launcher/catalog/themes.json");
 
     private static IReadOnlyList<Uri> Resolve(Uri url, string official, string mirrorPath)
     {

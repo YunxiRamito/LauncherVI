@@ -192,6 +192,11 @@ internal sealed class LocalModMigration
         if (selected.Length == 0) return "invalid_selection";
         var root = McpLocalPath.Parse(Path.TrimEndingDirectorySeparator(scan.Target.Directory));
         if (policy.Blocks(root)) return "unsafe_path";
+        // The AI confirmation handler owns PortOperation.TryEnter. Keep one
+        // write lease through shadow registration and any file compensation.
+        var acquire = LauncherWorkshopStore.AcquireRepoWriteLock;
+        using var lease = acquire?.Invoke(scan.Target.Repo, ct).GetAwaiter().GetResult();
+        if (acquire != null && !LauncherWorkshopStore.CurrentDeploymentTarget(scan.Target)) return "target_changed";
         using var build = new McpWindowsFiles.Chain(root, root.Parts.Length);
         var batch = new LocalModMigration(ct);
         bool committed = false, restored = true;

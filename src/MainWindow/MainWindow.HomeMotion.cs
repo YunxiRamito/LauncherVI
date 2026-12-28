@@ -1,5 +1,6 @@
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Windowing;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml.Media;
@@ -13,6 +14,127 @@ public sealed partial class MainWindow
     private Storyboard? _homeMotion;
     private Storyboard? _widgetMotion;
     private bool _startupHomePending;
+    private bool _preparingHome;
+    private bool _revealingHome;
+    private Storyboard? _launchExpansionMotion;
+
+    private bool AnimateHome => SkinMotionAllowed && !_hiddenInTray && !IsWindowMinimized();
+
+    private void RevealHomeBehindIntro()
+    {
+        // The theme still owns focus, pointer capture and the real title bar until
+        // it has detached. Restore the visual title row under it without resizing it.
+        if (!_startupHomePending || _revealingHome) return;
+        // Only the outgoing intro is allowed to reveal the shell underneath it.
+        // On failure, cancellation or a missing first frame the finally below owns it.
+        StartupCover.Visibility = Visibility.Collapsed;
+        if (!AnimateHome) return;
+        _revealingHome = true;
+        Grid.SetRow(ThemePlayback, 0);
+        Grid.SetRowSpan(ThemePlayback, 2);
+        TransitionHomeChrome(show: true);
+    }
+
+    private void StopLaunchExpansion()
+    {
+        var previous = _launchExpansionMotion;
+        _launchExpansionMotion = null;
+        StopHomeStoryboard(previous);
+        LaunchWash.Visibility = Visibility.Collapsed;
+        LaunchWash.Background = null;
+    }
+
+    // Give WinUI a presentation opportunity before synchronous launch preparation.
+    // Rendering may pause if the window is occluded or minimized while clicking.
+    private Task AwaitLaunchPaintAsync() =>
+        _launchExpansionMotion is null ? Task.CompletedTask : AwaitShellPaintAsync();
+
+    private static async Task AwaitShellPaintAsync()
+    {
+        var painted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int frames = 0;
+        void OnRender(object? sender, object args)
+        {
+            if (++frames == 2) painted.TrySetResult(true);
+        }
+        CompositionTarget.Rendering += OnRender;
+        try { await Task.WhenAny(painted.Task, Task.Delay(120)); }
+        finally { CompositionTarget.Rendering -= OnRender; }
+    }
+
+    private void ExpandLaunchButton()
+    {
+        var preset = LoadingPreset;
+        if (preset == SkinMotionPreset.None || !AnimateHome || !LaunchButton.IsLoaded || _startupHomePending || _themePlaybackHidesCaption ||
+            PreferencesPane.IsOpen || BottomDock.Visibility != Visibility.Visible)
+            return;
+        StopLaunchExpansion();
+        double width = Root.ActualWidth, height = Root.ActualHeight;
+        if (width <= 0 || height <= 0) return;
+        try
+        {
+            Rect origin = LaunchButton.TransformToVisual(Root).TransformBounds(
+                new Rect(0, 0, LaunchButton.ActualWidth, LaunchButton.ActualHeight));
+            if (origin.Width <= 0 || origin.Height <= 0 || origin.Right <= 0 || origin.Bottom <= 0 ||
+                origin.Left >= width || origin.Top >= height) return;
+
+            // Scale only two flat fills, never a live copy of the shell or a video.
+            // The easing and the playback fade run together, outside the launch task.
+            var motion = new Storyboard { FillBehavior = FillBehavior.Stop };
+            bool themed = UseSkinLoadingMedia;
+            var spec = SkinMotionPolicy.Spec(preset);
+            double overscan = LaunchButton.CornerRadius.TopLeft * 1.5;
+            // The transient fill stays separate from the live controls and their hit targets.
+            origin = preset switch
+            {
+                SkinMotionPreset.Fade => new Rect(-overscan, -overscan, width + 2 * overscan, height + 2 * overscan),
+                SkinMotionPreset.Slide => new Rect(width, 0, width, height),
+                SkinMotionPreset.Classic => new Rect(0, 0, 1, height),
+                SkinMotionPreset.Layers => new Rect(origin.X, 0, origin.Width, height),
+                SkinMotionPreset.Coast => new Rect(0, height * .75, width, height * .25),
+                SkinMotionPreset.Blocks => new Rect(origin.X, origin.Y, origin.Width, origin.Width),
+                _ => origin
+            };
+            LaunchWash.CornerRadius = LaunchTint.CornerRadius = new CornerRadius(overscan);
+            LaunchWash.Background = LaunchGradient(LauncherPalette.Mix(_palette.Background, _shellPalette.Accent, .28),
+                _palette.Background);
+            LaunchWash.Visibility = Visibility.Visible;
+            Animate(LaunchExpansion, "TranslateX", origin.X, -overscan);
+            Animate(LaunchExpansion, "TranslateY", origin.Y, -overscan);
+            Animate(LaunchExpansion, "ScaleX", origin.Width / width, 1 + 2 * overscan / width);
+            Animate(LaunchExpansion, "ScaleY", origin.Height / height, 1 + 2 * overscan / height);
+            Animate(LaunchTint, "Opacity", .93, .12);
+            var opacity = new DoubleAnimationUsingKeyFrames();
+            bool fadeOnly = preset == SkinMotionPreset.Fade;
+            opacity.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = fadeOnly ? 0 : .9 });
+            opacity.KeyFrames.Add(new LinearDoubleKeyFrame
+            {
+                KeyTime = TimeSpan.FromMilliseconds(spec.EnterMs * .56), Value = fadeOnly ? .40 : themed ? .94 : .84
+            });
+            opacity.KeyFrames.Add(new SplineDoubleKeyFrame
+            {
+                KeyTime = TimeSpan.FromMilliseconds(spec.EnterMs + spec.ExitMs * (themed ? .32 : .72)), Value = 0,
+                KeySpline = new KeySpline { ControlPoint1 = new Point(.32, 0), ControlPoint2 = new Point(.3, 1) }
+            });
+            Storyboard.SetTarget(opacity, LaunchWash);
+            Storyboard.SetTargetProperty(opacity, "Opacity");
+            motion.Children.Add(opacity);
+            _launchExpansionMotion = motion;
+            motion.Completed += (_, _) =>
+            {
+                if (ReferenceEquals(_launchExpansionMotion, motion)) StopLaunchExpansion();
+            };
+            motion.Begin();
+
+            void Animate(DependencyObject target, string property, double start, double end) =>
+                SkinMotionEffects.Tween(motion, target, property, start, end, spec.EnterMs, spec);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or COMException)
+        {
+            StopLaunchExpansion();
+            LauncherLog.Write("appearance", $"跳过启动过渡：{error.Message}");
+        }
+    }
 
     private WelcomePlan _welcome;
     private bool WelcomeShowTheme => _welcome.Theme;
@@ -40,7 +162,7 @@ public sealed partial class MainWindow
         int before = seen.Count;
         bool themeUsed = !seen.Contains("theme") && (
             _installedThemePacks.Count != 0 || !string.IsNullOrEmpty(_appearance.ActiveThemePackId) ||
-            _appearance.UseLauncherIntro || _appearance.UseThemeColorOverride || _appearance.UseGameLoadingScreen ||
+            _appearance.UseLauncherIntro || _appearance.UseGameLoadingScreen ||
             _appearance.LoadingStatusBarScalePercent != 100 ||
             new LauncherThemeInstallRecords(Path.Combine(LauncherPaths.CacheDir, "theme-packs", "installed.json")).ReadAll().Count != 0);
         _welcome = WelcomePlan.Create(seen, settings.WelcomePending, !_themeStoreUnavailable && _themePackStore != null,
@@ -57,11 +179,18 @@ public sealed partial class MainWindow
             string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE")))
             PlanWelcome();
         bool welcome = _welcome.Any;
-        bool intro = !_hasProtocolActivation && !_reduceMotion && !_highContrast &&
-            _appearance.UseLauncherIntro && _activeThemePack is not null && !LauncherSingleInstance.NotificationProbe;
-        _startupHomePending = welcome || intro;
+        bool intro = !_hasProtocolActivation && !LauncherSingleInstance.NotificationProbe && UseSkinIntroMedia;
+        _preparingHome = !welcome && !intro && !_hasProtocolActivation && !LauncherSingleInstance.NotificationProbe;
+        _startupHomePending = welcome || intro || _preparingHome;
+        if (_preparingHome)
+        {
+            StartupCover.Background = new SolidColorBrush(LauncherPalette.WithAlpha(_shellPalette.Background, 255));
+            HomeLoading.Visibility = Visibility.Visible;
+            HomeLoadingRing.IsActive = AnimateHome && IntroPreset != SkinMotionPreset.None;
+        }
         if (!_startupHomePending)
         {
+            StartupCover.Visibility = Visibility.Collapsed;
             if (!_themePlaybackHidesCaption)
             {
                 TransitionHomeChrome(show: true);
@@ -78,7 +207,24 @@ public sealed partial class MainWindow
         if (welcome) WelcomeDrag.Visibility = WelcomeHost.Visibility = Visibility.Visible;
     }
 
-    private async Task CompleteHomeStartupAsync()
+    // Called after mounting the canvas and reading the local version/PortWatch caches.
+    // A slow account renewal or missing renderer must never hold the window indefinitely.
+    private async Task WaitForHomeAsync(Task accountRestore)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        while (!_closed && !IsWindowMinimized() && elapsed.ElapsedMilliseconds < 3500)
+        {
+            bool wallpaperPending = _wallpaperResolving || _systemUpdateQueued != 0 || !WallpaperLayer.HasStartupFrame;
+            bool detailsPending = !accountRestore.IsCompleted || !_selectedIconLoad.IsCompleted || RepositoryPicker.IsSelectionIconLoading;
+            if (!wallpaperPending && (!detailsPending || elapsed.ElapsedMilliseconds >= 1800)) break;
+            await Task.Delay(40, _lifetime.Token);
+        }
+
+        if (!_closed && !IsWindowMinimized())
+            await AwaitShellPaintAsync();
+    }
+
+    private async Task CompleteHomeStartupAsync(Task? accountRestore = null)
     {
         bool welcome = WelcomeHost.Visibility == Visibility.Visible;
         try
@@ -87,23 +233,40 @@ public sealed partial class MainWindow
             // Only first-run choices affect which intro to play. Never wait on
             // the ordinary background Star Scout refresh to display the home UI.
             if (welcome) await consent;
-            if (_startupHomePending && !_closed)
+            if (_preparingHome)
+                await WaitForHomeAsync(accountRestore ?? Task.CompletedTask);
+            else if (_startupHomePending && !_closed)
                 await StartupStepAsync("theme-intro", PlayStartupThemeIntroAsync());
         }
         finally
         {
             if (_startupHomePending && !_closed)
             {
+                _preparingHome = false;
+                HomeLoadingRing.IsActive = false;
+                HomeLoading.Visibility = Visibility.Collapsed;
                 _startupHomePending = false;
+                StartupCover.Visibility = Visibility.Collapsed;
                 WelcomeDrag.Visibility = WelcomeHost.Visibility = Visibility.Collapsed;
                 WelcomeHost.Children.Clear();
                 TitleBarRight.IsHitTestVisible = true;
-                if (!_themePlaybackHidesCaption)
+                bool startedBehindIntro = _revealingHome;
+                _revealingHome = false;
+                Grid.SetRow(ThemePlayback, 1);
+                Grid.SetRowSpan(ThemePlayback, 1);
+                if (!_themePlaybackHidesCaption && !startedBehindIntro)
                     TransitionHomeChrome(show: true);
+                else if (startedBehindIntro && _homeMotion is null)
+                {
+                    // Minimize or a slow video teardown can finish the entrance early.
+                    _holdNativeCaption = false;
+                    CaptionEntrance.Visibility = Visibility.Collapsed;
+                    OnMaximizeAllowedChanged(IsMaximizeAllowed);
+                }
                 ApplySettingsRail();
                 ApplyOverlayVisibility();
                 RefreshMainInteractive();
-                if (welcome && _pendingProtocolRequest is { } request)
+                if (_pendingProtocolRequest is { } request)
                 {
                     _pendingProtocolRequest = null;
                     StartProtocolRequest(request);
@@ -132,13 +295,39 @@ public sealed partial class MainWindow
         PostWelcomeMove(WinRT.Interop.WindowNative.GetWindowHandle(this), 0x00A1, HitTestCaption, position);
     }
 
+    private static void StopHomeStoryboard(Storyboard? motion)
+    {
+        try { motion?.Stop(); }
+        catch (Exception error) when (error is InvalidOperationException or COMException)
+        {
+            LauncherLog.Write("appearance", $"过渡已中断：{error.Message}");
+        }
+    }
+
     private void TransitionHomeChrome(bool show)
     {
         if (_closed) return;
-        _homeMotion?.Stop();
+        try { AnimateHomeChrome(show); }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or COMException)
+        {
+            StopHomeStoryboard(_homeMotion);
+            _homeMotion = null;
+            _holdNativeCaption = !show;
+            CaptionEntrance.Visibility = Visibility.Collapsed;
+            TitleBarScrim.Opacity = TitleBarContainer.Opacity = TitleBarContent.Opacity = TitleBarRight.Opacity =
+                DashboardCardsHost.Opacity = BottomDock.Opacity = show ? 1 : 0;
+            if (!_startupHomePending) OnMaximizeAllowedChanged(IsMaximizeAllowed);
+            LauncherLog.Write("appearance", $"已直接切换首页：{error.Message}");
+        }
+    }
+
+    private void AnimateHomeChrome(bool show)
+    {
+        StopHomeStoryboard(_homeMotion);
         _homeMotion = null;
         var motion = new Storyboard { FillBehavior = FillBehavior.Stop };
-        bool animate = !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full && !IsWindowMinimized();
+        var preset = IntroPreset;
+        bool animate = AnimateHome && preset != SkinMotionPreset.None;
         // Native caption buttons live outside XAML. Animate the matching system glyphs with
         // the whole bar, then let Windows handle the real caption (including Snap Layouts).
         bool entering = show && animate && AppWindowTitleBar.IsCustomizationSupported();
@@ -154,11 +343,18 @@ public sealed partial class MainWindow
         }
         OnMaximizeAllowedChanged(IsMaximizeAllowed);
         TitleBarContent.Opacity = TitleBarRight.Opacity = show ? 1 : 0;
-        TransitionHomeWidgets(show);
-        Move(TitleBarScrim, -48);
-        Move(TitleBarContainer, -48);
-        Move(DashboardCardsHost, -Math.Max(64, DashboardCardsHost.ActualHeight + 24));
-        Move(BottomDock, Math.Max(112, BottomDock.ActualHeight + 24));
+        TransitionHomeWidgets(show, preset);
+        Move(TitleBarScrim, -10);
+        Move(TitleBarContainer, -10);
+        Move(DashboardCardsHost, -14);
+        Move(BottomDock, 23);
+        if (show && animate)
+        {
+            // Don't replace the user's draggable control transform.
+            if (_horizonEnabled) FadeIn(HorizonHost, .32, 285);
+            FadeIn(GreetingPanel, 0, 205);
+            FadeIn(ControlPanel, 0, 315);
+        }
         if (!animate)
         {
             SyncOverlayGeometry();
@@ -179,24 +375,31 @@ public sealed partial class MainWindow
         };
         motion.Begin();
 
+        void FadeIn(FrameworkElement element, double from, int duration)
+        {
+            var spec = SkinMotionPolicy.Spec(preset);
+            int ms = preset == SkinMotionPreset.Native ? duration : spec.EnterMs;
+            SkinMotionEffects.Tween(motion, element, "Opacity", from, 1, ms, spec);
+        }
+
         void Move(FrameworkElement element, double distance) =>
-            AddHomeMove(motion, element, distance, show, animate);
+            AddHomeMove(motion, element, distance, show, animate, preset);
     }
 
-    private void TransitionHomeWidgets(bool show)
+    private void TransitionHomeWidgets(bool show, SkinMotionPreset? startup = null)
     {
         if (_closed || !_homeCanvasInitialized) return;
-        _widgetMotion?.Stop();
+        StopHomeStoryboard(_widgetMotion);
         _widgetMotion = null;
-        bool animate = !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full && !IsWindowMinimized();
+        var preset = startup ?? ControlPreset;
+        bool animate = AnimateHome && preset != SkinMotionPreset.None;
         var motion = new Storyboard { FillBehavior = FillBehavior.Stop };
         if (_widgetsSurface is not null && ReferenceEquals(PluginSurfaceHost.Content, _widgetsSurface))
-            AddHomeMove(motion, _widgetsSurface, -176, show, animate);
+            AddHomeMove(motion, _widgetsSurface, -16, show, animate, preset);
         foreach (var mount in _overlayMounts)
         {
             if (!mount.Plugin.IsDanmakuWidget) continue;
-            double distance = _danmakuPosition is { Y: < .5 } ? -176 : Math.Max(192, ControlPanel.ActualHeight + 72);
-            AddHomeMove(motion, mount.Element, distance, show, animate);
+            AddHomeMove(motion, mount.Element, 23, show, animate, preset);
         }
         if (motion.Children.Count == 0) return;
         _widgetMotion = motion;
@@ -206,7 +409,13 @@ public sealed partial class MainWindow
             _widgetMotion = null;
             SyncOverlayGeometry();
         };
-        motion.Begin();
+        try { motion.Begin(); }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or COMException)
+        {
+            StopHomeStoryboard(motion);
+            _widgetMotion = null;
+            LauncherLog.Write("appearance", $"已直接切换小组件：{error.Message}");
+        }
     }
 
     private void SyncHomeMotionWithWindow(bool minimized)
@@ -219,10 +428,16 @@ public sealed partial class MainWindow
             return;
         }
 
+        StopLaunchExpansion();
+        HideFramePreview();
+        FinishPageMotion();
+        FinishHorizonTransition();
+        StopHomeStoryboard(_navMotion);
+        _navMotion = null;
         // Stop 恢复已写入的终态。只有被打断的入场动画才需要交还标题栏。
-        _homeMotion?.Stop();
+        StopHomeStoryboard(_homeMotion);
         _homeMotion = null;
-        _widgetMotion?.Stop();
+        StopHomeStoryboard(_widgetMotion);
         _widgetMotion = null;
         if (CaptionEntrance.Visibility == Visibility.Visible)
         {
@@ -232,31 +447,27 @@ public sealed partial class MainWindow
         }
     }
 
-    private static void AddHomeMove(Storyboard motion, FrameworkElement element, double distance, bool show, bool animate)
+    private static void AddHomeMove(Storyboard motion, FrameworkElement element, double distance, bool show,
+        bool animate, SkinMotionPreset preset)
     {
-        // Commit final values first so interrupted playback cannot strand
-        // the homepage offscreen or expose it under the fading scene.
+        // Commit final values first. A cancelled animation never leaves a hidden home page,
+        // or overwrites the user's own layout transform.
         element.Opacity = show ? 1 : 0;
-        if (element.RenderTransform is TranslateTransform existing)
-            existing.Y = 0;
         if (!animate) return;
-        if (element.RenderTransform is not TranslateTransform offset)
-            element.RenderTransform = offset = new TranslateTransform();
-        Add(offset, "Y", show ? distance : 0, show ? 0 : distance * .24, show ? 460 : 160);
-        Add(element, "Opacity", show ? 0 : 1, show ? 1 : 0, show ? 240 : 130);
-
-        void Add(DependencyObject target, string property, double start, double end, double duration)
+        var spec = SkinMotionPolicy.Spec(preset);
+        bool native = preset == SkinMotionPreset.Native;
+        int duration = show ? spec.EnterMs : spec.ExitMs;
+        if (element.RenderTransform is null) element.RenderTransform = new TranslateTransform();
+        if (element.RenderTransform is TranslateTransform offset)
         {
-            var frames = new DoubleAnimationUsingKeyFrames();
-            frames.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = start });
-            frames.KeyFrames.Add(new SplineDoubleKeyFrame
-            {
-                KeyTime = TimeSpan.FromMilliseconds(duration), Value = end,
-                KeySpline = new KeySpline { ControlPoint1 = new Point(.18, .82), ControlPoint2 = new Point(.22, 1) }
-            });
-            Storyboard.SetTarget(frames, target);
-            Storyboard.SetTargetProperty(frames, property);
-            motion.Children.Add(frames);
+            Move("X", offset.X, native ? 0 : distance * spec.X);
+            Move("Y", offset.Y, native ? distance : distance * spec.Y);
+
+            void Move(string property, double resting, double travel) =>
+                SkinMotionEffects.Tween(motion, offset, property, show ? resting + travel : resting,
+                    show ? resting : resting + travel * .24, native ? (show ? 340 : 160) : duration, spec);
         }
+        SkinMotionEffects.Tween(motion, element, "Opacity", show ? 0 : 1, show ? 1 : 0,
+            native ? (show ? 240 : 130) : duration, spec);
     }
 }

@@ -21,7 +21,11 @@ public sealed partial class LaunchParamsFlyoutPane
     private void SessionChanged()
     {
         if (!_isOpen || _isClosing || _activeFlyoutProfile is not { } profile) return;
-        if (GameSettingsSession.IsRunning) RefreshFlyoutDependsOn(profile);
+        if (GameSettingsSession.IsRunning)
+        {
+            RefreshFlyoutDependsOn(profile);
+            RefreshGraphicsTierCard();
+        }
         else Refresh();
     }
 
@@ -55,6 +59,7 @@ public sealed partial class LaunchParamsFlyoutPane
     private int _flyoutCloudRefreshInFlight;
     private readonly List<FlyoutOptionEntry> _flyoutBindings = [];
     private KeybindEditor? _flyoutEditor;
+    internal bool CapturingShortcut => _flyoutEditor?.IsCapturing == true;
     private double _categoryWidth;
     private bool FlyoutMotion => !_reduceMotion && new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
 
@@ -647,16 +652,12 @@ public sealed partial class LaunchParamsFlyoutPane
         }
         else
         {
-            settings.PortProfileValuesFor(_activeFlyoutRepo).TryGetValue(option.Key, out string? previous);
             bool isDefault = LauncherPortProfiles.IsBooleanKind(option.Kind)
                 ? IsFlyoutTruthy(newValue) == IsFlyoutTruthy(option.DefaultValue)
                 : string.Equals(newValue, option.DefaultValue, StringComparison.OrdinalIgnoreCase)
                   || (option.Nullable && string.IsNullOrWhiteSpace(newValue));
-            settings.SetPortProfileValue(_activeFlyoutRepo, option.Key, isDefault ? null : newValue);
-            saved = LauncherSettingsStore.Save(settings);
+            saved = LauncherSettingsChanges.SetProfileValue(_activeFlyoutRepo, option.Key, isDefault ? null : newValue);
             error = System.IO.Path.GetFileName(LauncherPaths.SettingsFile);
-            if (!saved)
-                settings.SetPortProfileValue(_activeFlyoutRepo, option.Key, previous);
 
             if (saved && target == "sidecar-ini")
             {
@@ -684,6 +685,7 @@ public sealed partial class LaunchParamsFlyoutPane
                 : string.Format(CultureInfo.CurrentCulture, Text("portProfileSaveFailedFormat"), error);
         }
         finally { _flyoutProfileLoading = false; }
+        RefreshGraphicsTierCard();
         if (saved)
             ParamsChanged?.Invoke(this, EventArgs.Empty);
     }

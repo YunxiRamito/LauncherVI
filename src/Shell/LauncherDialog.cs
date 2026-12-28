@@ -28,7 +28,7 @@ internal readonly record struct LauncherDialogTheme(
 
     internal static LauncherDialogTheme FromPalette(LauncherPalette palette, bool rounded) =>
         new(palette.Surface, palette.Line, palette.Text, palette.Text, palette.Muted, palette.AccentStrong,
-            palette.AccentText, palette.IsDark, rounded) { ControlAccent = palette.Accent };
+            palette.AccentText, palette.IsDark, LauncherCornerStyle.ThemeRounded ?? rounded) { ControlAccent = palette.Accent };
 
     /// <summary>设置页只有画刷：暗色按卡片底色的亮度推断，圆角默认跟主窗口一致。</summary>
     internal static LauncherDialogTheme FromBrushes(Brush surface, Brush line, Brush title, Brush text, Brush muted,
@@ -45,7 +45,7 @@ internal readonly record struct LauncherDialogTheme(
             accentColor,
             ContrastOn(accentColor),
             Luminance(card) < 0.45,
-            rounded);
+            LauncherCornerStyle.ThemeRounded ?? rounded);
     }
 
     /// <summary>外壳把 ControlCornerRadius 写成 0 就是直角模式，弹窗跟着走。</summary>
@@ -84,12 +84,14 @@ internal static class LauncherDialog
     /// 与 <see cref="ShowSerializedAsync"/> 共用同一把串行锁，但在弹窗未能展示时返回 <see langword="null"/>，
     /// 供需要区分「用户主动取消」与「弹窗展示失败」的调用方（如遥测授权提示）使用。
     /// </summary>
-    internal static async Task<ContentDialogResult?> TryShowSerializedAsync(ContentDialog dialog, string logCategory = "ui")
+    internal static async Task<ContentDialogResult?> TryShowSerializedAsync(ContentDialog dialog, string logCategory = "ui",
+        Func<bool>? canShow = null)
     {
         await _dialogGate.WaitAsync().ConfigureAwait(true);
         try
         {
-            if (dialog.XamlRoot is null)
+            // Navigation or a catalog refresh can retire the caller while a prior dialog owns the gate.
+            if (dialog.XamlRoot is null || canShow?.Invoke() == false)
                 return null;
             return await dialog.ShowAsync();
         }
@@ -116,7 +118,7 @@ internal static class LauncherDialog
             Background = new SolidColorBrush(theme.Surface),
             BorderBrush = new SolidColorBrush(theme.Line),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(theme.Rounded ? 10 : 0),
+            CornerRadius = new CornerRadius(theme.Rounded ? LauncherCornerStyle.ThemeRadius ?? 10 : 0),
             // Forms with a native scrolling presenter must not share a title visual across templates.
             Title = useNativeTitle ? title : new TextBlock
             {
@@ -146,6 +148,7 @@ internal static class LauncherDialog
             dialog.Resources["ContentDialogForeground"] = new SolidColorBrush(theme.Text);
             ApplyControlPalette(dialog.Resources, theme);
         }
+        SkinMotionEffects.AttachDialog(dialog);
         return dialog;
     }
 
@@ -169,9 +172,14 @@ internal static class LauncherDialog
             // 加深浅色字下的底色、提亮深色字下的底色，避免悬停时损失对比度。
             var emphasis = amount == 0 ? accent : new SolidColorBrush(LauncherPalette.Mix(theme.ControlAccent,
                 LauncherDialogTheme.Luminance(theme.OnAccent) > 0.5 ? Colors.Black : Colors.White, amount));
-            resources["ButtonBackground" + state] = soft;
+            resources["ButtonBackground" + state] = new SolidColorBrush(state switch
+            {
+                "PointerOver" => LauncherControlFill.Hover(theme.IsDark),
+                "Pressed" => LauncherControlFill.Pressed(theme.IsDark),
+                _ => LauncherControlFill.Rest(theme.IsDark)
+            });
             resources["ButtonForeground" + state] = text;
-            resources["ButtonBorderBrush" + state] = amount == 0 ? line : accent;
+            resources["ButtonBorderBrush" + state] = new SolidColorBrush(LauncherControlFill.Stroke(theme.IsDark));
             resources["AccentButtonBackground" + state] = emphasis;
             resources["AccentButtonForeground" + state] = ink;
             resources["AccentButtonBorderBrush" + state] = emphasis;
@@ -208,22 +216,49 @@ internal static class LauncherDialog
         }
     }
 
-    internal static void ApplyFlyoutPalette(MenuFlyout flyout, LauncherDialogTheme theme)
+    internal static void ApplyFlyoutPalette(MenuFlyout flyout, LauncherDialogTheme theme,
+        MenuFlyoutItem? criticalAction = null)
     {
         if (new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast) return;
+        var originalStyle = flyout.MenuFlyoutPresenterStyle;
         flyout.MenuFlyoutPresenterStyle = PresenterStyle(typeof(MenuFlyoutPresenter), theme);
         var text = new SolidColorBrush(theme.Text);
         var hover = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, 0.14));
         var pressed = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, 0.22));
+        // A menu may be cached across theme and high contrast switches. Restore its
+        // own values on close. Never write over the sign-out action's ThemeResource.
+        var undo = new Stack<Action>();
         foreach (var item in flyout.Items.OfType<MenuFlyoutItem>())
         {
+            var requested = item.RequestedTheme;
             item.RequestedTheme = theme.IsDark ? ElementTheme.Dark : ElementTheme.Light;
-            item.Foreground = text;
-            item.Resources["MenuFlyoutItemBackgroundPointerOver"] = hover;
-            item.Resources["MenuFlyoutItemBackgroundPressed"] = pressed;
-            item.Resources["MenuFlyoutItemForegroundPointerOver"] = text;
-            item.Resources["MenuFlyoutItemForegroundPressed"] = text;
+            undo.Push(() => item.RequestedTheme = requested);
+            var resources = new ResourceDictionary
+            {
+                ["MenuFlyoutItemBackgroundPointerOver"] = hover,
+                ["MenuFlyoutItemBackgroundPressed"] = pressed
+            };
+            if (item != criticalAction)
+            {
+                if (item.ReadLocalValue(Control.ForegroundProperty) == DependencyProperty.UnsetValue)
+                {
+                    item.Foreground = text;
+                    undo.Push(() => item.ClearValue(Control.ForegroundProperty));
+                }
+                resources["MenuFlyoutItemForegroundPointerOver"] = text;
+                resources["MenuFlyoutItemForegroundPressed"] = text;
+            }
+            var layers = item.Resources.MergedDictionaries;
+            layers.Add(resources);
+            undo.Push(() => layers.Remove(resources));
         }
+        void Reset(object? sender, object args)
+        {
+            flyout.Closed -= Reset;
+            flyout.MenuFlyoutPresenterStyle = originalStyle;
+            while (undo.TryPop(out var restore)) restore();
+        }
+        flyout.Closed += Reset;
     }
 
     private static Style PresenterStyle(Type type, LauncherDialogTheme theme) => new(type)
@@ -233,7 +268,7 @@ internal static class LauncherDialog
             new Setter { Property = Control.BackgroundProperty, Value = new SolidColorBrush(theme.Surface) },
             new Setter { Property = Control.BorderBrushProperty, Value = new SolidColorBrush(theme.Line) },
             new Setter { Property = Control.ForegroundProperty, Value = new SolidColorBrush(theme.Text) },
-            new Setter { Property = Control.CornerRadiusProperty, Value = new CornerRadius(theme.Rounded ? 8 : 0) },
+            new Setter { Property = Control.CornerRadiusProperty, Value = new CornerRadius(theme.Rounded ? LauncherCornerStyle.ThemeRadius ?? 8 : 0) },
         },
     };
 

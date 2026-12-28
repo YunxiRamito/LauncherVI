@@ -51,13 +51,18 @@
                             <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE945;" FontSize="16" Foreground="{StaticResource ConnectionFocusBrush}" />
                         </Button>
                     </Grid>
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="SiteAutoTitle" Style="{StaticResource ConnectionLabelStyle}" />
-                        <ToggleSwitch x:Name="SiteAutomaticToggle" AutomationProperties.AutomationId="ConnectionSiteAutomaticRoute" Toggled="SiteAutomatic_Toggled"
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <StackPanel Spacing="3" VerticalAlignment="Center">
+                            <TextBlock x:Name="SiteAutoTitle" Style="{StaticResource ConnectionLabelStyle}" />
+                            <TextBlock x:Name="SiteAutoHint" Style="{StaticResource ConnectionHintStyle}" Visibility="Collapsed" />
+                            <TextBlock x:Name="SiteTestStatus" Style="{StaticResource ConnectionHintStyle}" AutomationProperties.LiveSetting="Polite" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="SiteAutomaticToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                      HorizontalAlignment="Right" VerticalAlignment="Center"
+                                      AutomationProperties.AutomationId="ConnectionSiteAutomaticRoute" Toggled="SiteAutomatic_Toggled"
                                       FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}" />
-                        <TextBlock x:Name="SiteAutoHint" Style="{StaticResource ConnectionHintStyle}" Visibility="Collapsed" />
-                        <TextBlock x:Name="SiteTestStatus" Style="{StaticResource ConnectionHintStyle}" AutomationProperties.LiveSetting="Polite" />
-                    </StackPanel>
+                    </Grid>
                 </StackPanel>
             </Border>
             <Border x:Name="SourceCard" Style="{StaticResource ConnectionCardStyle}">
@@ -157,18 +162,30 @@
                         <TextBlock x:Name="InvalidAddress" Style="{StaticResource ConnectionHintStyle}" Foreground="{StaticResource ConnectionFocusBrush}"
                                    Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
                     </StackPanel>
-                    <Border Height="1" Background="{StaticResource ConnectionLineBrush}" />
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="DownloadTitle" Style="{StaticResource ConnectionLabelStyle}" />
-                        <TextBlock x:Name="DownloadHint" Style="{StaticResource ConnectionHintStyle}" />
-                        <ToggleSwitch x:Name="DownloadToggle" AutomationProperties.AutomationId="ConnectionProxyDownloadToggle" Toggled="Download_Toggled"
-                                      FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}" />
-                    </StackPanel>
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="WebsiteTitle" Style="{StaticResource ConnectionLabelStyle}" />
-                        <TextBlock x:Name="WebsiteHint" Style="{StaticResource ConnectionHintStyle}" />
-                        <ToggleSwitch x:Name="WebsiteToggle" AutomationProperties.AutomationId="ConnectionProxyWebsiteToggle" Toggled="Website_Toggled"
-                                      FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}" />
+                    <StackPanel x:Name="ProxyScopePanel" Spacing="12">
+                        <Border Height="1" Background="{StaticResource ConnectionLineBrush}" />
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <StackPanel Spacing="3" VerticalAlignment="Center">
+                                <TextBlock x:Name="DownloadTitle" Style="{StaticResource ConnectionLabelStyle}" />
+                                <TextBlock x:Name="DownloadHint" Style="{StaticResource ConnectionHintStyle}" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="DownloadToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                          HorizontalAlignment="Right" VerticalAlignment="Center"
+                                          AutomationProperties.AutomationId="ConnectionProxyDownloadToggle" Toggled="Download_Toggled"
+                                          FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}" />
+                        </Grid>
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <StackPanel Spacing="3" VerticalAlignment="Center">
+                                <TextBlock x:Name="WebsiteTitle" Style="{StaticResource ConnectionLabelStyle}" />
+                                <TextBlock x:Name="WebsiteHint" Style="{StaticResource ConnectionHintStyle}" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="WebsiteToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                          HorizontalAlignment="Right" VerticalAlignment="Center"
+                                          AutomationProperties.AutomationId="ConnectionProxyWebsiteToggle" Toggled="Website_Toggled"
+                                          FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}" />
+                        </Grid>
                     </StackPanel>
                     <Border Height="1" Background="{StaticResource ConnectionLineBrush}" />
                     <StackPanel Spacing="3">

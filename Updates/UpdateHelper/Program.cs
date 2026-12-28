@@ -98,9 +98,7 @@ try
             return 0;
         }
 
-        PendingUpdateRecord pendingRecord = UpdateWatchdog.ReadPendingUpdateFile(pendingFile);
-        UpdateWatchdog.ValidateBackupDirectory(pendingRecord.BackupDirectory, rollbackParentDir);
-        string rollbackInstall = UpdateWatchdog.ResolveInstallDirectoryForPending(pendingRecord, rollbackRuntimeRoot, rollbackParentDir);
+        string rollbackInstall = UpdateWatchdog.ReservePendingRollback(pendingFile, rollbackInstallLock).Install;
         string rollbackExe = Path.Combine(rollbackInstall, "LauncherVI.exe");
         UpdateInstallTransaction.EnsureNoReparsePoints(rollbackInstall);
         UpdateInstallTransaction.EnsureNoReparsePoints(rollbackExe);
@@ -127,31 +125,20 @@ try
                 }
                 catch (OperationCanceledException)
                 {
-                    Log($"Timed out waiting 15s for parent pid={parentPid}; attempting best-effort termination.");
-                    try
-                    {
-                        if (!rollbackParent.HasExited
-                            && rollbackParent.StartTime.ToUniversalTime().Ticks == parentTicks
-                            && UpdateParentProcess.TryGetProcessImagePath(rollbackParent) is { } img
-                            && StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(img), Path.GetFullPath(rollbackExe)))
-                        {
-                            rollbackParent.Kill(entireProcessTree: true);
-                            using var killWait = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                            await rollbackParent.WaitForExitAsync(killWait.Token);
-                        }
-                    }
-                    catch (Exception killErr) when (killErr is InvalidOperationException or Win32Exception or OperationCanceledException)
-                    {
-                        Log($"Best-effort parent termination ended with {killErr.GetType().Name}: {killErr.Message}");
-                    }
+                    Log($"Parent pid={parentPid} is still running. Deferring rollback until a later startup.");
+                    return 70;
                 }
             }
             // Brief grace window for Windows kernel SEC_IMAGE teardown before file replacement.
             await Task.Delay(150);
         }
 
-        // 确保同安装目录下没有其他抢跑/残留的 LauncherVI.exe 进程占用 DLL。
-        await TerminateSiblingLaunchersAsync(rollbackInstall, excludePid: null, Log);
+        // The launcher can own a running game. Leave both alone and keep the recovery point.
+        if (UpdateParentProcess.IsImageInUse(rollbackExe))
+        {
+            Log("A launcher still uses this installation. Deferring rollback until a later startup.");
+            return 70;
+        }
 
         PendingRollbackResult result = UpdateWatchdog.ExecutePendingRollback(pendingFile, rollbackInstallLock, rollbackReason, Log);
         string restoredExe = Path.Combine(result.InstallDirectory, "LauncherVI.exe");
@@ -322,7 +309,7 @@ try
             ? (directory, token) => ConfirmNewVersionAsync(directory, release.ComparableVersion, token, Log)
             : (directory, _) => Task.FromResult(ConfirmNewVersionSilent(directory, release.ComparableVersion, Log)),
         CancellationToken.None, preservedFiles, Log, previousVersion: handoff.InstalledVersion,
-        activeInstallLock: installLock);
+        activeInstallLock: installLock, installationInUse: UpdateParentProcess.IsImageInUse);
     exitCode = 0;
     Log($"UpdateHelper completed successfully (exitCode=0, version={release.ComparableVersion}, relaunch={handoff.Relaunch}).");
 }
@@ -472,7 +459,8 @@ static async Task<bool> ConfirmNewVersionAsync(string install, string version, C
                 try
                 {
                     log($"Terminating unconfirmed child pid={child.Id} before rollback.");
-                    child.Kill(entireProcessTree: true);
+                    // Only this helper's unconfirmed probe belongs to the transaction, never its children.
+                    child.Kill();
                     using var killTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
                     await child.WaitForExitAsync(killTimeout.Token);
                 }
@@ -483,7 +471,6 @@ static async Task<bool> ConfirmNewVersionAsync(string install, string version, C
             }
             // 给 Windows 内核回收刚终止进程的 SEC_IMAGE 映射留出短暂缓冲，再进入回滚覆盖。
             await Task.Delay(150);
-            await TerminateSiblingLaunchersAsync(install, excludePid: null, log);
         }
     }
 }
@@ -507,44 +494,6 @@ static FileStream? AcquireInstallLockWithWait(string lockPath, TimeSpan timeout,
             Thread.Sleep(200);
         }
     }
-}
-
-static async Task TerminateSiblingLaunchersAsync(string installDirectory, int? excludePid, Action<string> log)
-{
-    string targetExe = Path.GetFullPath(Path.Combine(installDirectory, "LauncherVI.exe"));
-    Process[] candidates;
-    try { candidates = Process.GetProcessesByName("LauncherVI"); }
-    catch (Exception error) when (error is InvalidOperationException or Win32Exception) { return; }
-
-    var killedAny = false;
-    foreach (Process proc in candidates)
-    {
-        using (proc)
-        {
-            try
-            {
-                if (proc.Id == Environment.ProcessId || (excludePid.HasValue && proc.Id == excludePid.Value) || proc.HasExited)
-                    continue;
-                string? imagePath = UpdateParentProcess.TryGetProcessImagePath(proc);
-                if (string.IsNullOrEmpty(imagePath)
-                    || !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(imagePath), targetExe))
-                    continue;
-
-                log($"Terminating lingering LauncherVI process pid={proc.Id} in '{installDirectory}' before rollback.");
-                proc.Kill(entireProcessTree: true);
-                killedAny = true;
-                using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-                await proc.WaitForExitAsync(waitCts.Token);
-            }
-            catch (Exception error) when (error is InvalidOperationException or Win32Exception or OperationCanceledException)
-            {
-                log($"Lingering process cleanup note: {error.GetType().Name}: {error.Message}");
-            }
-        }
-    }
-
-    if (killedAny)
-        await Task.Delay(150);
 }
 
 static async Task<byte[]> ReadLineAsync(Stream stream, int limit, CancellationToken cancellationToken)

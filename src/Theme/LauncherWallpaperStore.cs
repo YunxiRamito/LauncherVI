@@ -15,7 +15,21 @@ internal sealed record ActiveWallpaper(
     string Title,
     int DimPercent,
     int Fps,
-    string Fit);
+    string Fit)
+{
+    internal DateTime CustomWriteTimeUtc { get; init; }
+
+    internal ActiveWallpaper WithOptions(LauncherAppearanceSettings appearance)
+    {
+        var (dim, fps, fit) = LauncherWallpaperStore.ReadOptions(appearance);
+        return DimPercent == dim && Fps == fps && Fit == fit
+            ? this : this with { DimPercent = dim, Fps = fps, Fit = fit };
+    }
+
+    // The image brush displays either the actual wallpaper or a temporary poster.
+    // Only posters must avoid stretching. The renderer always receives Fit unchanged.
+    internal string FallbackFit => Kind == WallpaperMediaKind.Image || Fit == "contain" ? Fit : "cover";
+}
 
 internal sealed record ImportedWallpaperResult(
     string StoredFileName,
@@ -61,11 +75,11 @@ internal static class LauncherWallpaperStore
 
         string dir = WallpapersDir;
         Directory.CreateDirectory(dir);
-        ClearCustomFiles(dir);
-
-        string storedName = $"custom-{DateTime.UtcNow:yyyyMMddHHmmss}{ext}";
+        if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Wallpaper storage must be a local directory.");
+        string storedName = $"custom-{Guid.NewGuid():N}{ext}";
         string dest = Path.Combine(dir, storedName);
-        File.Copy(sourcePath, dest, overwrite: true);
+        File.Copy(sourcePath, dest, overwrite: false);
 
         string title = Path.GetFileNameWithoutExtension(sourcePath);
         if (string.IsNullOrWhiteSpace(title))
@@ -75,29 +89,27 @@ internal static class LauncherWallpaperStore
         return new ImportedWallpaperResult(storedName, isVideo ? WallpaperMediaKind.Video : WallpaperMediaKind.Image, title);
     }
 
-    internal static void ClearCustomFiles(string? dirOverride = null)
+    internal static void RemoveImportedCopy(string? storedName)
     {
-        string dir = dirOverride ?? WallpapersDir;
+        if (string.IsNullOrEmpty(storedName) || storedName != Path.GetFileName(storedName) ||
+            !storedName.StartsWith("custom-", StringComparison.OrdinalIgnoreCase) ||
+            (!LauncherWallpaperEngine.IsImageFile(storedName) && !LauncherWallpaperEngine.IsVideoFile(storedName)))
+            return;
+        string id = Path.GetFileNameWithoutExtension(storedName)["custom-".Length..];
+        if (!Guid.TryParseExact(id, "N", out _) && !(id.Length == 14 && id.All(char.IsAsciiDigit))) return;
+        string dir = WallpapersDir;
         if (!Directory.Exists(dir))
             return;
         try
         {
-            foreach (string file in Directory.EnumerateFiles(dir, "custom-*"))
-            {
-                try { File.Delete(file); }
-                catch (Exception error) when (IsIoError(error)) { }
-            }
+            if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) return;
+            File.Delete(Path.Combine(dir, storedName));
         }
         catch (Exception error) when (IsIoError(error)) { }
     }
 
-    internal static ActiveWallpaper? ResolveActive(LauncherAppearanceSettings appearance)
+    internal static (int Dim, int Fps, string Fit) ReadOptions(LauncherAppearanceSettings appearance)
     {
-        string mode = (appearance.WallpaperMode ?? string.Empty).Trim().ToLowerInvariant();
-        string source = (appearance.WallpaperSource ?? string.Empty).Trim();
-        if (mode is "" or "none" || source.Length == 0)
-            return null;
-
         int dim = Math.Clamp(appearance.WallpaperDimPercent, 0, 80);
         int fps = appearance.WallpaperFps switch
         {
@@ -106,16 +118,47 @@ internal static class LauncherWallpaperStore
             _ => 30,
         };
         string fit = appearance.WallpaperFit is "cover" or "contain" ? appearance.WallpaperFit : "stretch";
+        return (dim, fps, fit);
+    }
+
+    internal static Task<ActiveWallpaper?> ResolveActiveAsync(LauncherAppearanceSettings appearance,
+        CancellationToken cancellation) => Task.Run(() =>
+    {
+        try { return ResolveActive(appearance); }
+        catch (Exception error) when (IsIoError(error) || error is System.Text.Json.JsonException)
+        {
+            LauncherLog.Write("wallpaper", $"背景解析失败：{error.GetType().Name}");
+            return null;
+        }
+    }, cancellation);
+
+    internal static ActiveWallpaper? ResolveActive(LauncherAppearanceSettings appearance)
+    {
+        string mode = (appearance.WallpaperMode ?? string.Empty).Trim().ToLowerInvariant();
+        string source = (appearance.WallpaperSource ?? string.Empty).Trim();
+        if (mode is not ("we" or "custom") || source.Length == 0)
+            return null;
+
+        var (dim, fps, fit) = ReadOptions(appearance);
 
         if (mode == "custom")
         {
             string full = Path.IsPathFullyQualified(source) ? source : Path.Combine(WallpapersDir, source);
-            if (!File.Exists(full))
+            if (!LauncherWallpaperEngine.IsInsideDirectory(WallpapersDir, full) || !File.Exists(full))
                 return null;
             bool isVideo = LauncherWallpaperEngine.IsVideoFile(full);
             bool isImage = LauncherWallpaperEngine.IsImageFile(full);
             if (!isVideo && !isImage)
                 return null;
+            DateTime writeTime;
+            try
+            {
+                var info = new FileInfo(full);
+                long size = info.Length;
+                if (size <= 0 || size > (isVideo ? MaxVideoBytes : MaxImageBytes)) return null;
+                writeTime = info.LastWriteTimeUtc;
+            }
+            catch (Exception error) when (IsIoError(error)) { return null; }
             string title = !string.IsNullOrWhiteSpace(appearance.WallpaperTitle)
                 ? appearance.WallpaperTitle!
                 : Path.GetFileNameWithoutExtension(full);
@@ -129,7 +172,7 @@ internal static class LauncherWallpaperStore
                 Title: title,
                 DimPercent: dim,
                 Fps: fps,
-                Fit: fit);
+                Fit: fit) { CustomWriteTimeUtc = writeTime };
         }
 
         if (mode == "we")

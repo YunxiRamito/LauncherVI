@@ -12,11 +12,22 @@ internal static class WorkshopPreview
     {
         if (item.PreviewImage is not { } url ||
             LauncherWorkshopCatalogParser.PreviewUri(url.OriginalString, item.Kind == "theme") is null) return null;
-        using var response = await client.GetAsync(url, token).ConfigureAwait(false);
+        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
         if (response.StatusCode != HttpStatusCode.OK || response.RequestMessage?.RequestUri != url ||
             response.Content.Headers.ContentLength > MaxBytes) return null;
-        byte[] bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
-        return bytes.Length <= MaxBytes && MatchesType(url.AbsolutePath, bytes) ? bytes : null;
+        // Chunked and decompressed transfers may not advertise their actual size.
+        using var content = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        using var output = new MemoryStream();
+        byte[] buffer = new byte[32 * 1024];
+        while (true)
+        {
+            int available = Math.Min(buffer.Length, MaxBytes + 1 - (int)output.Length);
+            int count = await content.ReadAsync(buffer.AsMemory(0, available), token).ConfigureAwait(false);
+            if (count == 0) break;
+            if (output.Length + count > MaxBytes) return null;
+            output.Write(buffer, 0, count);
+        }
+        return MatchesType(url.AbsolutePath, output.GetBuffer().AsSpan(0, (int)output.Length)) ? output.ToArray() : null;
     }
 
     internal static async Task<SoftwareBitmap?> DecodeAsync(byte[] bytes, CancellationToken token)

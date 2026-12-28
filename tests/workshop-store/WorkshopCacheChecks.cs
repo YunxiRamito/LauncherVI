@@ -194,10 +194,26 @@ internal static class WorkshopCacheChecks
         Require(downloads == 1 && !File.Exists(Path.Combine(root, "cancelled.zip")), "waiter affected shared download");
         File.Delete(Path.Combine(root, "leader.zip"));
         Require(File.ReadAllBytes(Path.Combine(root, "follower.zip")).SequenceEqual(data), "staging copies not isolated");
-        await Get("missing-hash.zip", null);
-        await Get("empty-hash.zip", "");
-        await Get("invalid-hash.zip", new string('z', 64));
-        Require(downloads == 4, "unverified request used cache");
+        foreach (string? hash in new[] { null, "", new string('z', 64) })
+        {
+            try
+            {
+                await Get("invalid-hash.zip", hash);
+                throw new InvalidOperationException("invalid digest accepted");
+            }
+            catch (InvalidDataException) { }
+        }
+        foreach (long size in new[] { -1L, 0L, LauncherWorkshopStore.MaxPackageBytes + 1 })
+        {
+            try
+            {
+                await WorkshopPackageCache.FetchAsync(Path.Combine(root, "invalid-size.zip"), digest, size,
+                    () => throw new InvalidOperationException("invalid size reached download"), default);
+                throw new InvalidOperationException("invalid size restored from cache");
+            }
+            catch (InvalidDataException) { }
+        }
+        Require(downloads == 1 && File.Exists(Path.Combine(cache, digest + ".bin")), "invalid metadata used download or evicted cache");
         string wrong = Hash("another package"u8.ToArray());
         try
         {
@@ -205,6 +221,23 @@ internal static class WorkshopCacheChecks
             throw new InvalidOperationException("wrong download digest accepted");
         }
         catch (InvalidDataException) { }
-        Require(!File.Exists(Path.Combine(cache, wrong + ".bin")), "mismatch entered cache");
+        // A successful transport result cannot vouch for different bytes left in staging.
+        byte[] truncated = data[..^1];
+        foreach (var (payload, declaredHash) in new[] { (truncated, Hash(truncated)), (data, wrong) })
+        {
+            string path = Path.Combine(root, "wrong-file.zip");
+            try
+            {
+                await WorkshopPackageCache.FetchAsync(path, declaredHash, data.Length, async () =>
+                {
+                    await File.WriteAllBytesAsync(path, payload);
+                    return declaredHash;
+                }, default);
+                throw new InvalidOperationException("staged package mismatch accepted");
+            }
+            catch (InvalidDataException) { }
+        }
+        Require(!File.Exists(Path.Combine(cache, wrong + ".bin")) &&
+            !File.Exists(Path.Combine(cache, Hash(truncated) + ".bin")), "mismatch entered cache");
     }
 }

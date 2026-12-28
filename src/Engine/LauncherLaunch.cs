@@ -297,7 +297,10 @@ internal static class LauncherLaunch
                 AppearanceTheme.Dark => true,
                 _ => ReadSystemUsesDarkTheme(),
             };
-            return new PortThemeContext(dark, appearance.LauncherAccentId ?? string.Empty, string.Empty);
+            string accentId = appearance.EffectiveLauncherAccentId ?? string.Empty;
+            string accentHex = LauncherPalette.TryGetLauncherAccentColor(accentId, out var color)
+                ? $"#{color.R:X2}{color.G:X2}{color.B:X2}" : string.Empty;
+            return new PortThemeContext(dark, accentId, accentHex);
         }
         catch
         {

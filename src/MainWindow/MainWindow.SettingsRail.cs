@@ -30,6 +30,7 @@ public sealed partial class MainWindow
         ("updates", "\uE895", "settingsGroupLauncher"),
         ("workshopSection", "\uE719", "settingsGroupLauncher"),
         ("pluginsSection", "\uEA86", "settingsGroupLauncher"),
+        ("themesSection", "\uE790", "settingsGroupLauncher"),
         ("aiIntegration", "\uE99A", "settingsGroupLauncher"),
         ("about", "\uE946", "settingsGroupLauncher")
     ];
@@ -83,11 +84,16 @@ public sealed partial class MainWindow
     /// </summary>
     private void UpdateSettingsRailSurface()
     {
-        bool solid = _highContrast || _appearance.EffectiveMaterial == AppearanceMaterial.Solid;
-        bool fullEffects = !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
-        bool hasCustomBackdropImage = !_highContrast && BackdropLayer.Visibility == Visibility.Visible;
+        SettingsRailBorder.BorderThickness = _horizonEnabled ? default : new Thickness(0, 0, 1, 0);
+        if (_horizonEnabled)
+        {
+            SettingsRailSurface.Background = null;
+            return;
+        }
+        bool solid = SolidBackground || !_systemColors.AdvancedEffectsEnabled;
+        bool hasImage = HasPageSkinBackground || WallpaperLayer.HasActiveWallpaper || BackdropLayer.Visibility == Visibility.Visible;
 
-        if (!solid && fullEffects && hasCustomBackdropImage)
+        if (!solid && hasImage)
         {
             _settingsRailAcrylic ??= new AcrylicBrush();
             double targetTintOpacity = _palette.IsDark ? 0.78 : 0.76;
@@ -140,6 +146,9 @@ public sealed partial class MainWindow
         // PreferencesPane.Resources, which defers palette updates while the settings pane is closed.
         var lineBrush = (Brush)Root.Resources["LineBrush"];
         var railForeground = (Brush)(_highContrast ? Root.Resources["TextBrush"] : Root.Resources["MutedBrush"]);
+        // The 10 DIP shortcuts sit directly on the darker parts of the morning skyline.
+        if (_horizonEnabled && !_highContrast && _sunsetTheme?.RailInk is { } ink)
+            railForeground = ink;
         var focusPrimary = (Brush)Root.Resources["FocusBrush"];
         var focusSecondary = (Brush)(_highContrast ? Root.Resources["FocusHaloBrush"] : Root.Resources["BadgeBrush"]);
 
@@ -225,7 +234,6 @@ public sealed partial class MainWindow
                         Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                         BorderThickness = new Thickness(0),
                         Foreground = railForeground,
-                        CornerRadius = new CornerRadius(10),
                         Template = railButtonTemplate,
                         UseSystemFocusVisuals = false,
                         Tag = page.Id,
@@ -237,8 +245,7 @@ public sealed partial class MainWindow
                     AutomationProperties.SetName(button, label);
                     AutomationProperties.SetAutomationId(button, $"SettingsRail_{page.Id}");
                     ToolTipService.SetToolTip(button, label);
-                    // 侧栏按钮是代码建的，写死的 10 也要跟着窗口风格走（Win10 档直角）。
-                    LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(10));
+                    LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(ControlDesignCornerRadius));
                     _mainFocusFrost.Attach(button);
                     SettingsRailItems.Children.Add(button);
                 }
@@ -262,7 +269,7 @@ public sealed partial class MainWindow
         }
 
         if (reconcileDismissFocus && PreferencesPane.IsOpen)
-            PreferencesPane.SetDismissFocus(enabled ? SettingsRailButton : SettingsButton);
+            PreferencesPane.SetDismissFocus(enabled ? SettingsRailButton : NavSettings);
 
         bool overlayOpen = MainOverlayOpen;
         bool show = enabled && !_startupHomePending && !overlayOpen && !_launchLoadingScreenOpen && !_themePlaybackHidesCaption;
@@ -280,7 +287,7 @@ public sealed partial class MainWindow
         RepositoryPickerPanel.Dismiss();
         SetMainInteractive(false);
         SetSettingsRailVisible(false, animate: false);
-        PreferencesPane.Open(SettingsRailButton, _reduceMotion, _text.Get);
+        PreferencesPane.Open(SettingsRailButton, SuppressPageMotion, _text.Get);
     }
 
     private void SettingsRailPage_Click(object sender, RoutedEventArgs args)
@@ -291,7 +298,7 @@ public sealed partial class MainWindow
         RepositoryPickerPanel.Dismiss();
         SetMainInteractive(false);
         SetSettingsRailVisible(false, animate: false);
-        PreferencesPane.Open(button, _reduceMotion, _text.Get, category);
+        PreferencesPane.Open(button, SuppressPageMotion, _text.Get, category);
     }
 
     private void SetSettingsRailVisible(bool visible, bool animate)

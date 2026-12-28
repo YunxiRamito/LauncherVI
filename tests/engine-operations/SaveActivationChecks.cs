@@ -76,6 +76,33 @@ internal static class SaveActivationChecks
                 File.ReadAllText(current) == "D", "explicitly reselecting the same slot is a new request");
         }
 
+        // A sync client can change progress after validation, before the selection is applied.
+        foreach (bool copy in new[] { true, false })
+        {
+            var changed = new LauncherSettings();
+            string dir = Path.Combine(work, "changed-during-selection-" + copy);
+            string local = Path.Combine(dir, "local");
+            string source = copy ? Path.Combine(dir, "source") : local;
+            string progress = fixture(source, Slot, "playable");
+            string original = copy ? fixture(local, Slot, "original") : progress;
+            changed.Saves.BackupDir = Path.Combine(dir, "history");
+            changed.Saves.ActiveSlot = Slot;
+            LauncherSaves.QueueSlotSource(changed, "", source);
+            int writes = 0;
+            var missing = LauncherSaves.ApplyPendingSlot(changed, "Other/Port", local, () =>
+            {
+                if (++writes == 1)
+                {
+                    if (copy) File.WriteAllText(progress, "");
+                    else File.Delete(progress);
+                }
+                return true;
+            });
+            check(missing is { Ok: false, FailureOperation: "SaveCopy" } && writes == 1 &&
+                changed.Saves.PendingSlotSources.ContainsKey("") && (!copy || File.ReadAllText(original) == "original"),
+                $"changed progress cannot mark a slot as activated or replace a good copy (copy={copy})");
+        }
+
         var test = new LauncherSettings();
         const string key = ""; // Global selection, inherited by a repository with no override.
         string target = Path.Combine(work, "target"), from = Path.Combine(work, "from");

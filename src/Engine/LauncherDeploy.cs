@@ -435,24 +435,4 @@ internal static class LauncherDeploy
             return new DeployOutcome { Error = error.Message };
         }
     }
-
-    /// <summary>Delete a deployed port and its install record.</summary>
-    internal static bool Remove(string repo, bool deleteFiles)
-    {
-        var settings = LauncherSettingsStore.Current;
-        var entry = settings.FindInstalled(repo);
-        if (entry is null)
-            return false;
-
-        // Only delete a fully qualified folder, and never the data dir or one of its ancestors.
-        if (deleteFiles && Path.IsPathFullyQualified(entry.PortDir) &&
-            !LauncherPaths.IsInside(entry.PortDir, LauncherPaths.DataDir))
-        {
-            LauncherPaths.DeleteTree(entry.PortDir);
-        }
-
-        settings.UnmarkInstalled(repo);
-        LauncherSettingsStore.Save(settings);
-        return true;
-    }
 }

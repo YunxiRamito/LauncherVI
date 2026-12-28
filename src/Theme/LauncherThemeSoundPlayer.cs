@@ -23,16 +23,18 @@ internal sealed class LauncherThemeSoundPlayer : IDisposable
     /// </summary>
     private const int RepeatCoalesceMilliseconds = 150;
 
-    /// <summary>缓存的播放器上限。音效是一个有限集合（每个档位 5～7 个），正常远达不到；
-    /// 超了淘汰最久没用的那个，避免换主题包之后旧播放器一直留着。</summary>
+    /// <summary>覆盖一个完整的皮肤音效档位。旧包超过上限时淘汰最久没用的实例。</summary>
     private const int MaxCachedPlayers = 12;
 
     private readonly object _gate = new();
+    // Never wait for Media Foundation from the input thread.
+    private readonly object _decoderGate = new();
+    private readonly HashSet<string> _pending = new(StringComparer.OrdinalIgnoreCase);
     // 一个音效文件一个播放器：MediaPlayer + MediaSource 只建一次，之后复播只是 Seek(0) + Play。
     private readonly Dictionary<string, CachedPlayer> _players = new(StringComparer.OrdinalIgnoreCase);
     // 每个文件上一次真正起播的时刻（TickCount64），用来判断「这声还在响，别重开」。
     private readonly Dictionary<string, long> _lastStarted = new(StringComparer.OrdinalIgnoreCase);
-    private bool _disposed;
+    private volatile bool _disposed;
 
     internal bool Play(LauncherThemePack? theme, string? profileId, string actionId)
     {
@@ -40,7 +42,10 @@ internal sealed class LauncherThemeSoundPlayer : IDisposable
             return false;
 
         var sound = FindSound(theme, profileId, actionId);
-        if (sound is null || !TryResolvePath(theme, sound, out string path))
+        if (sound is null)
+            return false;
+        string path = sound.RelativePath;
+        if (string.IsNullOrEmpty(path))
             return false;
 
         // 有 wav 就走 winmm：同一台机器上 MediaPlayer 这条路时不时不出声，
@@ -68,10 +73,7 @@ internal sealed class LauncherThemeSoundPlayer : IDisposable
             return true;
         }
 
-        if (IsWaveFile(path))
-            StartWavePlayback(path);
-        else
-            StartMediaPlayback(path);
+        QueuePlayback(theme, sound, now);
         return true;
     }
 
@@ -92,7 +94,11 @@ internal sealed class LauncherThemeSoundPlayer : IDisposable
                 continue;
             if (!TryResolvePath(theme, sound, out string path) || IsWaveFile(path))
                 continue;
-            GetOrCreatePlayer(path);
+            lock (_decoderGate)
+            {
+                if (_disposed) return;
+                GetOrCreatePlayer(path);
+            }
         }
     }
 
@@ -102,97 +108,72 @@ internal sealed class LauncherThemeSoundPlayer : IDisposable
         path = string.Empty;
         try
         {
-            string root = Path.GetFullPath(theme.RootPath);
-            string candidate = Path.GetFullPath(
-                Path.Combine(root, sound.RelativePath.Replace('/', Path.DirectorySeparatorChar)));
-            string rootPrefix = Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar;
-            if (!candidate.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) || !File.Exists(candidate))
-                return false;
-            path = candidate;
+            path = LauncherSkinValidation.ResolveResourcePath(theme.RootPath, sound.RelativePath);
             return true;
         }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        catch (Exception error) when (error is LauncherThemePackStoreException or InvalidDataException ||
+            IsPlaybackError(error) || error is System.Security.SecurityException)
         {
             return false;
         }
     }
 
-    /// <summary>
-    /// 在线程池上起播 wav。PlaySound 用 SND_ASYNC 本身立刻返回，但「打开文件」那一步
-    /// 是同步 I/O，放后台免得设置面板被一次磁盘抖动卡住。
-    /// </summary>
-    private void StartWavePlayback(string path)
+    // Coalesce a cold request per file. Preload and replay share a decoder lock on worker threads,
+    // independent of the short input lock, and never accumulate an unbounded backlog of old clicks.
+    private void QueuePlayback(LauncherThemePack theme, LauncherThemeSound sound, long requested)
     {
+        lock (_gate)
+            if (_disposed || _pending.Count >= MaxCachedPlayers || !_pending.Add(sound.RelativePath)) return;
         _ = Task.Run(() =>
         {
-            string name = Path.GetFileName(path);
             try
             {
-                if (PlaySound(path, IntPtr.Zero, SndAsync | SndFilename | SndNoDefault))
+                if (_disposed || !TryResolvePath(theme, sound, out string path)) return;
+                if (IsWaveFile(path))
                 {
-                    Engine.LauncherLog.Write("sound", $"播放 {name}（wav/winmm）");
-                    return;
+                    try
+                    {
+                        if (!_disposed && PlaySound(path, IntPtr.Zero, SndAsync | SndFilename | SndNoDefault)) return;
+                    }
+                    catch (Exception error) when (IsPlaybackError(error))
+                    {
+                        Engine.LauncherLog.Write("sound", $"Wave playback fallback: {error.GetType().Name}");
+                    }
                 }
-
-                Engine.LauncherLog.Write("sound",
-                    $"播放失败 {name}：winmm PlaySound 返回 0（Win32={Marshal.GetLastWin32Error()}），回落 MediaPlayer");
+                lock (_decoderGate)
+                {
+                    if (_disposed || Environment.TickCount64 - requested > 350) return;
+                    var player = GetOrCreatePlayer(path);
+                    if (!_disposed && Environment.TickCount64 - requested <= 500) player?.Replay(path);
+                }
             }
             catch (Exception error) when (IsPlaybackError(error))
             {
-                Engine.LauncherLog.Write("sound", $"播放失败 {name}：{error.Message}（回落 MediaPlayer）");
+                Engine.LauncherLog.Write("sound", $"Playback unavailable: {error.GetType().Name}");
             }
-
-            StartMediaPlayback(path);
+            finally
+            {
+                lock (_gate) _pending.Remove(sound.RelativePath);
+            }
         });
     }
 
-    /// <summary>
-    /// mp3 一律走复用播放器：同一个文件第一次请求时建 MediaPlayer + MediaSource 并记下来，
-    /// 之后每次只是 Seek(0) + Play。**按键路径上不再有 COM 对象创建与文件打开**。
-    /// </summary>
-    private bool StartMediaPlayback(string path) =>
-        GetOrCreatePlayer(path) is { } player && player.Replay(path);
-
-    /// <summary>
-    /// 取这个文件对应的复用播放器，没有就建一个（建的时候记一行日志，方便数清「一共开了几次文件」）。
-    /// 创建/淘汰都在锁里做；淘汰出去的实例出锁之后再释放。
-    /// </summary>
+    // Called only under _decoderGate. No player can be evicted between lookup and replay.
     private CachedPlayer? GetOrCreatePlayer(string path)
     {
-        CachedPlayer? player;
-        List<CachedPlayer>? evicted = null;
-        lock (_gate)
+        if (!_players.TryGetValue(path, out var player))
         {
-            if (_disposed)
-                return null;
-
-            if (!_players.TryGetValue(path, out player))
+            player = CachedPlayer.Create(path);
+            if (player is null) return null;
+            if (_players.Count >= MaxCachedPlayers)
             {
-                player = CachedPlayer.Create(path);
-                if (player is null)
-                    return null;
-                _players[path] = player;
-                Engine.LauncherLog.Write("sound",
-                    $"创建播放器 {Path.GetFileName(path)}（该音效第一次播放，之后复用）");
-                if (_players.Count > MaxCachedPlayers)
-                {
-                    evicted = new List<CachedPlayer>();
-                    foreach (var pair in _players.OrderBy(pair => pair.Value.LastUsed)
-                                 .Take(_players.Count - MaxCachedPlayers).ToArray())
-                    {
-                        _players.Remove(pair.Key);
-                        evicted.Add(pair.Value);
-                    }
-                }
+                var stale = _players.MinBy(pair => pair.Value.LastUsed);
+                _players.Remove(stale.Key);
+                stale.Value.Dispose();
             }
-
-            player.LastUsed = Environment.TickCount64;
+            _players[path] = player;
         }
-
-        if (evicted is not null)
-            foreach (var stale in evicted)
-                stale.Dispose();
-
+        player.LastUsed = Environment.TickCount64;
         return player;
     }
 
@@ -209,34 +190,23 @@ internal sealed class LauncherThemeSoundPlayer : IDisposable
         LauncherThemeSound? FindAction(string? id) => id is null ? null : theme.ButtonSounds.FirstOrDefault(sound =>
             string.Equals(sound.ProfileId, profileId, StringComparison.Ordinal) && sound.Id == id);
 
-        // Never substitute a different action or a different profile when an asset is missing.
-        (string? legacyId, string? extractedId) = actionId switch
-        {
-            "selected" => ("click", "vi-02-click"),
-            "select" => ("move-setting", "vi-01-select"),
-            "progress" => ("seek-drag", "vi-03-seek-drag"),
-            "back" => (null, "vi-04-back"),
-            "toggle" => (null, "vi-05-toggle"),
-            _ => (null, null)
-        };
-        return FindAction(actionId) ?? FindAction(legacyId) ?? FindAction(extractedId);
+        var (alias, legacy, extracted) = SkinMotionPolicy.SoundAliases(actionId);
+        return FindAction(actionId) ?? FindAction(alias) ?? FindAction(legacy) ?? FindAction(extracted);
     }
 
     public void Dispose()
     {
-        CachedPlayer[] players;
         lock (_gate)
         {
-            if (_disposed)
-                return;
+            if (_disposed) return;
             _disposed = true;
-            players = _players.Values.ToArray();
-            _players.Clear();
             _lastStarted.Clear();
         }
-
-        foreach (var player in players)
-            player.Dispose();
+        lock (_decoderGate)
+        {
+            foreach (var player in _players.Values) player.Dispose();
+            _players.Clear();
+        }
     }
 
     private static bool IsPlaybackError(Exception error) => error is InvalidOperationException or IOException or
@@ -283,11 +253,16 @@ internal sealed class LauncherThemeSoundPlayer : IDisposable
                     Engine.LauncherLog.Write("sound", $"播放失败 {Path.GetFileName(path)}：{args.ErrorMessage}");
                     Debug.WriteLine($"Theme UI sound could not play: {args.ErrorMessage}");
                 };
-                // 「起播了但没声音」时，光看 played=true 分辨不出来：要知道 MediaOpened
-                // 有没有到、PlaybackState 是不是 Playing、时长是多少、音量是不是 1。
-                // 复用播放器之后这个事件每个文件只来一次，正好当「文件真开过」的凭据。
-                player.MediaOpened += (_, _) => Engine.LauncherLog.Write("sound",
-                    $"已打开 {Path.GetFileName(path)} 时长={player.PlaybackSession.NaturalDuration.TotalSeconds:0.00}s 音量={player.Volume}");
+                player.MediaOpened += (_, _) =>
+                {
+                    if (instance._disposed || Environment.GetEnvironmentVariable("LAUNCHER_VI_KEY_SOUND_DIAG") != "1") return;
+                    try
+                    {
+                        Engine.LauncherLog.Write("sound",
+                            $"已打开 {Path.GetFileName(path)} 时长={player.PlaybackSession.NaturalDuration.TotalSeconds:0.00}s 音量={player.Volume}");
+                    }
+                    catch (Exception error) when (IsPlaybackError(error)) { /* Theme changed during decode. */ }
+                };
                 player.Source = source;
                 return instance;
             }

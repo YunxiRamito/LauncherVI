@@ -51,6 +51,41 @@ public interface ILaunchHandoffObserver : ILaunchObserver
     Task<bool> PrepareForGameLaunchAsync(CancellationToken cancellation);
 }
 
+/// <summary>
+/// Optional v11 lifecycle for concurrent games. Implementing this on the entry point
+/// replaces the three legacy <see cref="ILaunchObserver"/> callbacks for that plugin.
+/// <see cref="ILaunchHandoffObserver"/> preparation still runs. Callbacks run on the UI thread.
+/// </summary>
+public interface IGameProcessObserver
+{
+    void OnGameProcessChanged(GameProcessEvent change);
+}
+
+/// <summary>One attempt produces Launching, then either Aborted or Started followed by Exited or Detached.</summary>
+public enum GameProcessStage
+{
+    Launching,
+    /// <summary>The tracked game was attached, including a custom script during its grace period.</summary>
+    Started,
+    /// <summary>Process termination was observed and the exit code is known.</summary>
+    Exited,
+    /// <summary>Preparation failed or was cancelled before a game was attached.</summary>
+    Aborted,
+    /// <summary>Observation ended without a confirmed exit. The game may still be running.</summary>
+    Detached,
+}
+
+/// <summary>Immutable snapshot. Correlate by AttemptId even when a PID is reused.</summary>
+/// <param name="AttemptId">Unique per attempt, including retries.</param>
+/// <param name="Stage">Lifecycle transition.</param>
+/// <param name="RepositoryId">Repository selected for this attempt.</param>
+/// <param name="Executable">Planned launch target. A wrapper may hand off to a different executable.</param>
+/// <param name="ProcessId">Tracked game PID, zero before attachment. Excludes preparation wrappers.</param>
+/// <param name="ExitCode">Only present for Exited.</param>
+/// <param name="DurationSeconds">Observed game time, excluding preparation. Zero until a terminal event.</param>
+public sealed record GameProcessEvent(Guid AttemptId, GameProcessStage Stage, string RepositoryId,
+    string Executable, int ProcessId, int? ExitCode, double DurationSeconds);
+
 /// <summary>One mod a plugin can load. Purely descriptive.</summary>
 public sealed class ModDefinition
 {

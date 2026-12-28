@@ -13,7 +13,7 @@ namespace LauncherVI;
 /// 场景层折叠起来（从合成树里摘出去），恢复时再放回来。
 /// </para>
 /// <para>
-/// 只在最小化时停，切到后台/失焦不停 —— 那样画面会在用户点别处时莫名其妙冻住。
+/// 在最小化或明确收进托盘时停，切到后台/失焦不停 —— 那样画面会在用户点别处时莫名其妙冻住。
 /// 音频是独立的 MediaPlayer，不受这里影响：最小化时只剩音乐在放。
 /// </para>
 /// <para>
@@ -26,7 +26,18 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private bool _renderSuspendWired;
+    private bool _hiddenInTray;
     private bool _themeSurfaceSuspended;
+    private bool _waitingForShellPaint;
+    private int _restoreGeneration;
+
+    private async Task ResumeWallpaperAfterPaintAsync(int generation)
+    {
+        await AwaitShellPaintAsync();
+        if (_closed || generation != _restoreGeneration) return;
+        _waitingForShellPaint = false;
+        UpdateWallpaperPlaybackState();
+    }
 
     /// <summary>装好最小化暂停/恢复的钩子；重复调用无副作用。</summary>
     internal void WireRenderSuspension()
@@ -44,6 +55,10 @@ public sealed partial class MainWindow
         {
             ApplyThemeSurfaceState(args.Visible ? "可见性事件：显示" : "可见性事件：隐藏");
         };
+        // VisibilityChanged can arrive before the presenter has changed state.
+        var window = AppWindow;
+        window.Changed += RenderWindowChanged;
+        Closed += (_, _) => window.Changed -= RenderWindowChanged;
         // 兜底二：窗口被激活说明它确实在屏幕上（最小化时不会走到这里），把场景层对一遍。
         Activated += (_, args) =>
         {
@@ -61,20 +76,31 @@ public sealed partial class MainWindow
         Engine.LauncherLog.Write("theme", "已装好最小化暂停钩子");
     }
 
+    private void RenderWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if (!_closed && (args.DidPresenterChange || args.DidVisibilityChange || args.DidSizeChange))
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (ReadMinimizedState() is bool minimized && minimized != _themeSurfaceSuspended)
+                    ApplyThemeSurfaceState("窗口状态确认");
+            });
+    }
+
     /// <summary>
     /// 按「窗口是不是真的最小化了」决定挂起与否。
     /// <para>
     /// Visible=false 不等于最小化：窗口还没显示出来、正在隐藏的时候它也会报 false，
     /// 而那些时候折叠场景层等于把渲染器关在盒子外面（折叠的元素不进合成树，rAF 直接停）。
-    /// 用 Presenter.State == Minimized 当唯一判据，这类「假隐藏」就不再折叠任何东西；
+    /// 用 Presenter.State 和 IsIconic 判断最小化，这类「假隐藏」就不再折叠任何东西；
     /// 事件到达时 Presenter 状态可能还没翻到 Minimized，所以延后一拍再确认。
-    /// 恢复方向（窗口回来了）立刻生效，不延后。
+    /// 恢复时复用已有的壁纸与小组件画面，避免两次重排。
     /// </para>
     /// </summary>
     private void ApplyThemeSurfaceState(string reason)
     {
         if (ReadMinimizedState() is not bool minimized)
             return;
+        if (minimized) FinishHorizonTransition();
         SyncHomeMotionWithWindow(minimized);
         SetThemeSurfaceSuspended(minimized, $"{reason}·最小化={minimized}");
     }
@@ -89,14 +115,15 @@ public sealed partial class MainWindow
     {
         if (_closed)
             return null;
+        if (_hiddenInTray)
+            return true;
         try
         {
             var window = AppWindow;
             if (window is null)
                 return null;
-            return window.Presenter is OverlappedPresenter presenter
-                ? presenter.State == OverlappedPresenterState.Minimized
-                : IsIconic(Win32Interop.GetWindowFromWindowId(window.Id));
+            return window.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized }
+                || IsIconic(Win32Interop.GetWindowFromWindowId(window.Id));
         }
         catch (Exception error) when (error is ArgumentException or ObjectDisposedException ||
             error is COMException { HResult: unchecked((int)0x80000013) }) // RO_E_CLOSED
@@ -111,16 +138,18 @@ public sealed partial class MainWindow
     {
         if (_themeSurfaceSuspended == suspended)
         {
-            // 同值的「恢复」也要对一遍：这个事件漏报过一次，画面就永久冻住。
-            if (!suspended)
-                EnsureThemeSurfaceVisible($"重复的恢复请求（{reason}）");
+            if (!suspended) ThemePlayback.EnsureSurfaceVisible(reason);
             return;
         }
-
         _themeSurfaceSuspended = suspended;
         ThemePlayback.SetWindowMinimized(suspended);
         ThemePlayback.SetSurfaceSuspended(suspended);
+        // Keep the last frame still until the shell paints. Recheck the current page
+        // after the wait, since another minimize or navigation can intervene.
+        int generation = ++_restoreGeneration;
+        _waitingForShellPaint = !suspended && WallpaperLayer.HasWebWallpaper;
         UpdateWallpaperPlaybackState();
+        if (_waitingForShellPaint) _ = ResumeWallpaperAfterPaintAsync(generation);
         // 插件浮层要的「窗口有没有最小化」就取这一个判定：这里已经是全启动器唯一的权威
         // 来源（Presenter.State + IsIconic 兜底），插件再自己 P/Invoke 一遍只会得出不一样的答案。
         _hostWindowState.SetMinimized(suspended);
@@ -136,19 +165,7 @@ public sealed partial class MainWindow
     /// <summary>把场景层拉回可见；真在最小化时不抢，折叠是有意的。</summary>
     private void EnsureThemeSurfaceVisible(string reason)
     {
-        if (_closed)
-            return;
-        if (IsWindowMinimized())
-            return;
-        // 走到这里说明窗口是真在屏幕上的：哪怕挂起标记还是 true（例如某次假隐藏留下的），
-        // 也得放开 —— 折叠着的场景层等于把渲染器关在盒子外面。
-        if (_themeSurfaceSuspended)
-        {
-            Engine.LauncherLog.Write("theme", $"挂起标记已过期（窗口确实可见），撤销：{reason}");
-            _themeSurfaceSuspended = false;
-            ThemePlayback.SetWindowMinimized(false);
-            ThemePlayback.SetSurfaceSuspended(false);
-        }
-        ThemePlayback.EnsureSurfaceVisible(reason);
+        if (_closed || IsWindowMinimized()) return;
+        SetThemeSurfaceSuspended(false, reason);
     }
 }

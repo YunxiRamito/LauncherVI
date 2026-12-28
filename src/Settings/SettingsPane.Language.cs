@@ -168,100 +168,29 @@ public sealed partial class SettingsPane
         {
             empty = lang switch
             {
-                "zh-Hant" => "沒有符合的設定頁面",
-                "en" => "No matching settings pages",
-                "ja" => "一致する設定ページがありません",
-                _ => "没有匹配的设置页面",
+                "zh-Hant" => "沒有符合的設定項目",
+                "en" => "No matching settings",
+                "ja" => "一致する設定項目がありません",
+                _ => "没有匹配的设置项",
             };
         }
         NavSearchBox.PlaceholderText = placeholder;
         AutomationProperties.SetName(NavSearchBox, placeholder);
+        AutomationProperties.SetName(DetailSearchButton, placeholder);
+        ToolTipService.SetToolTip(DetailSearchButton, placeholder);
+        AutomationProperties.SetName(SettingResults, placeholder);
         NavSearchEmptyText.Text = empty;
     }
 
     private void NavSearchBox_TextChanged(object sender, TextChangedEventArgs args) =>
-        ApplyNavSearchFilter();
-
-    private void NavSearchBox_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
-    {
-        if (args.Key == Windows.System.VirtualKey.Down)
-        {
-            int first = FirstVisibleCategoryIndex();
-            if (first >= 0)
-            {
-                args.Handled = true;
-                FocusControl(_categories[first]);
-            }
-        }
-        else if (args.Key == Windows.System.VirtualKey.Enter)
-        {
-            int first = FirstVisibleCategoryIndex();
-            if (first >= 0)
-            {
-                args.Handled = true;
-                OpenCategoryPage(first, focusDetail: true);
-            }
-        }
-    }
+        ShowSettingResults(NavSearchHost?.Visibility == Visibility.Visible ? ((TextBox)sender).Text.Trim() : string.Empty);
 
     private void ApplyNavSearchFilter()
     {
         if (_categories is null || _categories.Length == 0 || NavSearchBox is null)
             return;
-        string query = (NavSearchBox.Text ?? string.Empty).Trim();
-        string[] tokens = query.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-
-        int visibleCount = 0;
-        bool basicsVisible = false, gameVisible = false, deployVisible = false;
-        for (int i = 0; i < _categories.Length; i++)
-        {
-            var button = _categories[i];
-            string tag = button.Tag as string ?? string.Empty;
-            string title = _categoryTexts[i].Text ?? string.Empty;
-            string keywords = CategorySearchKeywords.TryGetValue(tag, out var kw) ? kw : string.Empty;
-            string haystack = $"{title} {tag} {keywords}";
-            bool match = tokens.Length == 0 || tokens.All(token => haystack.Contains(token, StringComparison.OrdinalIgnoreCase));
-            button.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
-            if (!match) continue;
-            visibleCount++;
-            if (i <= 5) basicsVisible = true;
-            else if (i <= 11) gameVisible = true;
-            else deployVisible = true;
-        }
-
-        CategoryGroupBasics.Visibility = basicsVisible ? Visibility.Visible : Visibility.Collapsed;
-        CategoryGroupGame.Visibility = gameVisible ? Visibility.Visible : Visibility.Collapsed;
-        CategoryGroupDeploy.Visibility = deployVisible ? Visibility.Visible : Visibility.Collapsed;
-        if (NavSearchEmptyText is not null)
-            NavSearchEmptyText.Visibility = visibleCount == 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private int FirstVisibleCategoryIndex()
-    {
-        for (int i = 0; i < _categories.Length; i++)
-            if (_categories[i].Visibility == Visibility.Visible)
-                return i;
-        return -1;
-    }
-
-    private int FindAdjacentVisibleCategory(int current, int direction, bool wrap)
-    {
-        if (_categories.Length == 0) return -1;
-        int idx = current;
-        for (int step = 0; step < _categories.Length; step++)
-        {
-            idx += direction;
-            if (wrap)
-            {
-                idx = (idx + _categories.Length) % _categories.Length;
-            }
-            else if (idx < 0 || idx >= _categories.Length)
-            {
-                return -1;
-            }
-            if (_categories[idx].Visibility == Visibility.Visible)
-                return idx;
-        }
-        return -1;
+        NavSearchHost.Visibility = IsSettingsOverview ? Visibility.Visible : Visibility.Collapsed;
+        ShowSettingResults(IsSettingsOverview ? NavSearchBox.Text.Trim() : string.Empty);
+        if (_showingOverview) LayoutOverviewTiles();
     }
 }

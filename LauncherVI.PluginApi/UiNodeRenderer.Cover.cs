@@ -15,11 +15,13 @@ public sealed partial class UiNodeRenderer
 
     private Grid RenderCover(UiNode node)
     {
+        // The host already paints a one-DIP stroke around the cover.
+        var innerCorner = Corner(HomeCorners.Card - 1);
         var cover = new Grid
         {
             MinHeight = double.IsFinite(node.Height) ? Math.Clamp(node.Height, 0, 480) : 0,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            CornerRadius = Corner(9)
+            CornerRadius = innerCorner
         };
         if (!string.IsNullOrEmpty(node.AutomationId))
             AutomationProperties.SetAutomationId(cover, node.AutomationId);
@@ -29,7 +31,7 @@ public sealed partial class UiNodeRenderer
         {
             // Always keep the host's own surface and outline. Only a decoded media cover
             // adds a background layer, with a scrim matched to the host's text polarity.
-            var art = new Border { CornerRadius = Corner(9), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+            var art = new Border { CornerRadius = innerCorner, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
             _options.AttachFade?.Invoke(art);
             cover.Children.Add(art);
             _ = LoadCoverAsync(art, url.AbsoluteUri);
@@ -130,7 +132,7 @@ public sealed partial class UiNodeRenderer
         string command = node.Command?.Trim() ?? "";
         var button = new Button
         {
-            Content = line, MinHeight = 42, CornerRadius = Corner(10), Background = background,
+            Content = line, MinHeight = 42, CornerRadius = Corner(HomeCorners.Control), Background = background,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = detail ? HorizontalAlignment.Stretch : HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,

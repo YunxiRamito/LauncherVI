@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 2,
+  "id": "studio-coast",
+  "displayName": "Tidal Hour",
+  "skin": {
+    "layoutVersion": 1,
+    "layouts": {
+      "home": "layouts/home.xml",
+      "navigation": "layouts/navigation.xml"
+    },
+    "styles": [
+      "styles/components.xml"
+    ],
+    "backgrounds": {
+      "default": "web/index.html"
+    },
+    "assets": [
+      "web/canvas.js",
+      "web/sky.css"
+    ],
+    "appearance": {
+      "windowStyle": "custom",
+      "cornerRadius": 13,
+      "mode": "user",
+      "light": {
+        "accent": "#994130",
+        "background": "#FFEFE1",
+        "text": "#322741"
+      },
+      "dark": {
+        "accent": "#FFCF8D",
+        "background": "#181630",
+        "text": "#FFFAF6"
+      }
+    },
+    "animations": {
+      "page": "coast",
+      "dialog": "fade",
+      "control": "coast"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+<Layout page="navigation">
+  <Slot id="navigation.home" order="0" />
+  <Slot id="navigation.workshop" order="1" />
+  <Slot id="navigation.database" order="2" />
+  <Slot id="navigation.settings" order="3" />
+</Layout>

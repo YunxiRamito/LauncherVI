@@ -46,10 +46,15 @@ foreach ($node in $xaml.SelectNodes('//*')) {
         if ($focusBlock -notmatch "\b$name\b") { throw "FocusStops() missing control: $name" }
     }
 }
-foreach ($requiredDetailStop in @('OpenFolderButton','UninstallButton','DeleteShadersCheckBox','HealthCheckRunButton','HealthCheckCancelButton')) {
+foreach ($requiredDetailStop in @('OpenFolderButton','UninstallButton','HealthCheckRunButton','HealthCheckCancelButton')) {
     if ($detailFocusBlock -notmatch "\b$requiredDetailStop\b") {
         throw "DetailFocusStops() missing control: $requiredDetailStop"
     }
+}
+$removal = Get-Content -LiteralPath (Join-Path $repoRoot 'src/Settings/RepositoryManagePane.Remove.cs') -Raw
+if ($removal -notmatch 'SetAutomationId\(deleteShadersCheckBox, "RepositoryManageDeleteShaders"\)' -or
+    $removal -notmatch 'allowShaderDeletion && deleteShadersCheckBox\?\.IsChecked == true') {
+    throw 'Shader deletion requires an explicit choice inside the uninstall dialog'
 }
 Write-Output 'PASS 1: XAML valid, unique AutomationIds, FocusStops & DetailFocusStops cover all controls'
 
@@ -224,7 +229,9 @@ var depItem = summary.Groups.First(g => g.AreaKey == "dependencies").Items[0];
 Expect(depItem.Message == "缺少必需运行库，请先补装。" && depItem.Advice == "可在设置 -> Mod -> 扩展组件中补装。",
     "Known code resolves description and optional advice");
 var gameItem = summary.Groups.First(g => g.AreaKey == "game").Items[0];
-Expect(gameItem.Advice is null, "Absent optional advice must remain null, never echoing key");
+Expect(gameItem.Advice?.Contains("game_scarlett_master.exe", StringComparison.Ordinal) == true,
+    "Missing game directory should offer the built-in recovery advice when the translation is absent");
+Expect(unknownAreaItem.Advice is null, "Absent optional advice must remain null, never echoing key");
 
 // B. All-Pass and Empty summaries
 var passSummary = RepositoryHealthCheckModel.BuildSummary(

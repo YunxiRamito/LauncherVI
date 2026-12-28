@@ -88,20 +88,7 @@ internal static partial class GameSettingPins
     // Other ports carry these same switches in the plan's environment.
     internal static string? ExplicitValue(string name, Dictionary<string, string> env, IReadOnlyList<string>? args)
     {
-        if (args is not null)
-        {
-            string? requested = null;
-            for (int i = 0; i < args.Count && args[i] != "--"; i++)
-            {
-                string assignment;
-                if (args[i] == "--set" && i + 1 < args.Count) assignment = args[++i];
-                else if (args[i].StartsWith("--set=", StringComparison.Ordinal)) assignment = args[i][6..];
-                else continue;
-                if (assignment.StartsWith(name + "=", StringComparison.OrdinalIgnoreCase))
-                    requested = assignment[(name.Length + 1)..];
-            }
-            if (requested is not null) return requested;
-        }
+        if (LaunchPlan.ArgumentValue(name, args) is { } requested) return requested;
         foreach (var pair in env)
             if (pair.Key.Equals(name, StringComparison.OrdinalIgnoreCase)) return pair.Value;
         return null;

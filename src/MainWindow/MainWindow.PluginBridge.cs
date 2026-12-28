@@ -29,9 +29,7 @@ public sealed partial class MainWindow : IPluginHostBridge
             ["FocusBrush"] = _palette.AccentStrong,
             ["FocusHaloBrush"] = _palette.Background,
             ["GreetingAccentBrush"] = _palette.AccentStrong,
-            ["GreetingOnlineBrush"] = _palette.IsDark
-                ? Color.FromArgb(255, 44, 203, 108)
-                : Color.FromArgb(255, 22, 116, 71),
+            ["GreetingOnlineBrush"] = _highContrast ? _shellPalette.Text : _shellPalette.AccentStrong,
             ["BackgroundBrush"] = _palette.Background,
             ["TitleBrush"] = _palette.Title,
             ["AccentStrongBrush"] = _palette.AccentStrong,
@@ -40,7 +38,7 @@ public sealed partial class MainWindow : IPluginHostBridge
 
         // A plugin override is what the shell actually paints with, so report it too: a theme
         // plugin that restyles itself must see its own colour when it reads the palette back.
-        if (_pluginHost is not null)
+        if (!_highContrast && _pluginHost is not null)
         {
             foreach (var (key, color) in _pluginHost.AllBrushOverrides())
                 palette[key] = color;
@@ -48,13 +46,15 @@ public sealed partial class MainWindow : IPluginHostBridge
 
         return new ThemeSnapshot
         {
-            ThemePackId = _appearance.ActiveThemePackId ?? string.Empty,
-            ThemePackName = _activeThemePack?.DisplayName ?? string.Empty,
+            ThemePackId = ActiveSkinPack?.Id ?? string.Empty,
+            ThemePackName = ActiveSkinPack?.DisplayName ?? string.Empty,
             IsDark = _palette.IsDark,
             HighContrast = _highContrast,
-            Rounded = _appearance.WindowStyle == AppearanceWindowStyle.Windows11,
-            WindowStyle = _appearance.WindowStyle.ToString(),
-            Material = _appearance.EffectiveMaterial.ToString(),
+            Rounded = EffectiveWindowStyle == AppearanceWindowStyle.Windows11,
+            WindowStyle = EffectiveWindowStyle.ToString(),
+            Material = EffectiveShellMaterial.ToString(),
+            WidgetStyle = EffectiveWidgetStyle,
+            CornerRadius = _skinPolicy.Radius,
             MotionEffects = _appearance.MotionEffects.ToString(),
             UiScale = (_appearance.UiScale ?? 100) / 100.0,
             Palette = palette,
@@ -74,7 +74,7 @@ public sealed partial class MainWindow : IPluginHostBridge
                 Author = string.Empty,
                 Version = string.Empty,
                 AccentHex = pack.DanmakuAccent ?? string.Empty,
-                IsActive = string.Equals(pack.Id, _appearance.ActiveThemePackId, StringComparison.OrdinalIgnoreCase),
+                IsActive = ReferenceEquals(pack, ActiveSkinPack),
             });
         }
         return result;
@@ -82,21 +82,19 @@ public sealed partial class MainWindow : IPluginHostBridge
 
     bool IPluginHostBridge.ActivateThemePack(string themePackId)
     {
-        if (!LauncherThemeSupport.IsSupported)
-            return false;
-        if (!_installedThemePacks.Any(pack =>
-                string.Equals(pack.Id, themePackId, StringComparison.OrdinalIgnoreCase)))
-            return false;
-        if (string.Equals(_appearance.ActiveThemePackId, themePackId, StringComparison.Ordinal))
-            return true;
+        if (_closed || SkinEditorOpen || RequiredUpdateBlocking ||
+            !LauncherSkinPolicy.AllowsSkin(_appearance, _highContrast, _skinRecovery)) return false;
+        var installed = _installedThemePacks.FirstOrDefault(pack =>
+            (pack.Skin is not null || LauncherThemeSupport.IsSupported) &&
+            string.Equals(pack.Id, themePackId, StringComparison.OrdinalIgnoreCase));
+        if (installed is null) return false;
+        if (ReferenceEquals(installed, ActiveSkinPack)) return true;
 
         PreserveKeySoundSource();
-        _appearance = _appearance with { ActiveThemePackId = themePackId };
-        LauncherAppearanceFile.Save(_appearance);
-        RefreshInstalledThemePacks();
-        ApplyAppearance();
-        LauncherLog.Write("plugins", $"插件切换主题包：{themePackId}");
-        return true;
+        AppearanceChanged(this, _appearance with { ActiveThemePackId = installed.Id });
+        RequestLauncherThemeRendererSync("插件切换主题");
+        LauncherLog.Write("plugins", $"插件切换主题包：{installed.Id}");
+        return ReferenceEquals(ActiveSkinPack, installed);
     }
 
     bool IPluginHostBridge.WindowIsActive => _windowActive;
@@ -129,7 +127,7 @@ public sealed partial class MainWindow : IPluginHostBridge
         if (!ai && !LauncherPreferenceLabels.IsTitle(id))
             return null;
 
-        var badge = new LauncherRankBadge
+        return new LauncherRankBadge
         {
             DataContext = new LauncherRankBadgeData(
                 id,
@@ -139,11 +137,6 @@ public sealed partial class MainWindow : IPluginHostBridge
                 _reduceMotion,
                 fontSize),
         };
-        // 先让紧凑圆角落地（DataContext 一到手 ApplyData 就按字号改 _frame.CornerRadius），
-        // 再登记设计值；顺序反了 LauncherCornerStyle 记的是构造函数里的 3，
-        // Win10 切回 Win11 时弹幕那枚就会弹回大圆角。
-        LauncherCornerStyle.Sweep(badge);
-        return badge;
     }
 
     MachineLoad IPluginHostBridge.ReadMachineLoad() => SampleMachineLoad();
@@ -190,8 +183,7 @@ public sealed partial class MainWindow : IPluginHostBridge
         var record = matches.Length == 1 ? matches[0] : null;
         bool ambiguous = builds.Length > 1 || matches.Length > 1 || (record is not null &&
             (record.TargetVersion != build!.Version || record.TargetBuildId != build.BuildId));
-        bool running = _pluginSession is not null || LauncherProcess.IsRunningNoPump(_gameProcess)
-            || LauncherProcess.IsRunningNoPump(_watchedGameProcess);
+        bool running = _pluginSession is not null || Sessions.AnyRunning(LauncherProcess.IsRunningNoPump);
         bool busy = LauncherRuntime.PortOperation.IsBusy;
         string health = ambiguous ? "conflict" : record is null ? "not-installed" :
             !record.Enabled ? "disabled" : LauncherWorkshopStore.GetModHealth(record) switch

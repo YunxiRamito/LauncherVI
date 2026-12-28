@@ -14,7 +14,7 @@ internal static partial class RepositoryDownloadRoutes
     }
 }
 
-internal static class Program
+internal static partial class Program
 {
     private static void CheckWelcomeCovers()
     {
@@ -106,6 +106,12 @@ internal static class Program
 
         try
         {
+            if (args.Contains("--validate-theme"))
+                return await ValidateThemeAsync(testRoot, args);
+            if (args.Length == 0 || args.Contains("--skin"))
+                await CheckSkinAsync(testRoot);
+            if (args.Contains("--skin"))
+                return 0;
             if (args.Length == 0 || args.Contains("--catalog-routes"))
                 await CheckCatalogRoutesAsync(testRoot);
             if (args.Contains("--catalog-routes"))
@@ -534,25 +540,26 @@ internal static class Program
         Console.WriteLine("PASS loading-video install/reload/reinstall/export/reimport, path and inventory safety, legacy compatibility and catalog");
     }
 
+    private static LauncherThemePack SoundSource(string id) => new(
+        id, id, "vi", null, null, LauncherThemeLoadingTextLayout.Vi, 0, null, null, [], [], [], [], [],
+        [new LauncherThemeSound(LauncherThemeDefaults.SoundProfileId, "VI", "selected", "Click", "click.wav")], id);
+
     private static void CheckSoundSources()
     {
         const string profile = LauncherThemeDefaults.SoundProfileId;
-        static LauncherThemePack Pack(string id) => new(
-            id, id, "vi", null, null, LauncherThemeLoadingTextLayout.Vi, 0,
-            null, null, [], [], [], [], [], [new LauncherThemeSound(profile, "VI", "selected", "Click", "click.wav")], id);
-        var first = Pack("first");
-        var second = Pack("second");
-        var collision = Pack("launcher-ui");
+        var first = SoundSource("first");
+        var second = SoundSource("second");
+        var collision = SoundSource("launcher-ui");
         LauncherThemePack[] installed = [first, second, collision];
         LauncherThemePack? Resolve(ThemeSoundSelection choice) =>
             LauncherThemeDefaults.ResolveSoundPack(installed, first, choice.ProfileId, choice.PackId);
 
         var legacy = new ThemeSoundSelection(profile, null);
-        var builtIn = legacy.Pin([], null);
-        Assert(Resolve(builtIn) == LauncherThemeDefaults.BuiltInSounds,
-            "download alone cannot replace built-in sounds with an incomplete profile");
-        Assert(Resolve(builtIn.Apply(first, useSounds: false)) == LauncherThemeDefaults.BuiltInSounds,
-            "applying visuals without audio preserves the old provider");
+        var builtIn = new ThemeSoundSelection(profile, ThemeSoundSelection.BuiltInPackId);
+        Assert(Resolve(builtIn) is null && builtIn.Pin(installed, first) == default,
+            "the retired built-in preference stays silent even with a matching profile installed");
+        Assert(Resolve(builtIn.Apply(first, useSounds: false)) is null,
+            "applying visuals without audio keeps the retired preference silent");
         Assert(Resolve(builtIn.Apply(second, useSounds: true)) == second, "explicit audio sync selects its own source");
         Assert(Resolve(legacy.Pin(installed, second)) == second && Resolve(legacy.Pin(installed, null)) == first,
             "legacy preferences retain active-first and then installed source priority");
@@ -576,15 +583,22 @@ internal static class Program
         var options = LauncherThemeDefaults.SoundOptions(classics, selected).ToArray();
         Assert(options.Length == 3 && options.Select(o => o.Sound.ProfileId).ToHashSet().SetEquals(families) &&
             options.Single(o => o.Sound.ProfileId == "gta-v").Pack.Id == selected.PackId &&
-            options.Single(o => o.Sound.ProfileId == profile).Pack == LauncherThemeDefaults.BuiltInSounds,
-            "one stock profile per game with stable V selection and a single built-in VI");
+            options.Single(o => o.Sound.ProfileId == profile).Pack == classics[^1],
+            "one stock profile per game with stable V selection and the installed VI archive");
+        Assert(LauncherThemeDefaults.ResolveSoundPack([], classics[^1], profile) is null,
+            "a stale active theme cannot play audio after uninstall");
+        var vi = ThemeSoundSelection.From(classics[^1], profile);
+        Assert(vi.PackId == "vi-classic" && default(ThemeSoundSelection).Apply(classics[^1], true) == vi &&
+            LauncherThemeDefaults.ResolveSoundPack(classics, null, profile, vi.PackId) == classics[^1] &&
+            Resolve(vi) is null && builtIn.Pin(classics, classics[^1]) == default,
+            "VI sounds belong to the installed VI archive and cannot fall back to a custom pack");
         Assert(new ThemeSoundSelection("gta-iv", "v-new-classic").Pin(classics, null).PackId == "iv-classic" &&
-            new ThemeSoundSelection(profile, "ol-classic").Pin(classics, null) == builtIn &&
-            legacy.Pin(classics, classics[^1]) == builtIn &&
+            new ThemeSoundSelection(profile, "ol-classic").Pin(classics, null) == vi &&
+            legacy.Pin(classics, classics[^1]) == vi &&
             default(ThemeSoundSelection).Apply(classics[1], true).ProfileId == "gta-v" &&
             LauncherThemeDefaults.SoundOptions([.. classics, first, second], selected).Count() == 5,
             "migrate wrong legacy provider and retain custom providers");
-        Console.WriteLine("PASS: legacy, built-in, duplicate, explicitly synced and missing sound providers");
+        Console.WriteLine("PASS: legacy, duplicate, explicitly synced and missing installed sound providers");
     }
 
     private sealed class ByteLog : List<long>, IProgress<long>
@@ -595,16 +609,13 @@ internal static class Program
     private static async Task CheckWelcomeThemeAsync(string root)
     {
         CheckSoundSources();
-        var sounds = LauncherThemeDefaults.ResolveSoundPack([], null, "gta-vi");
-        Assert(sounds is not null && sounds.ButtonSounds.Count == 5 &&
-               new[] { "select", "selected", "progress", "back", "toggle" }.All(action =>
-                   sounds.ButtonSounds.Any(sound => sound.Id == action &&
-                       new FileInfo(Path.Combine(sounds.RootPath, sound.RelativePath)).Length > 0)),
-            "the five built-in actions resolve without any theme installed");
+        Assert(!LauncherThemeDefaults.SoundOptions([], default).Any() &&
+               LauncherThemeDefaults.ResolveSoundPack([], null, "gta-vi") is null,
+            "a clean install has no sound providers or fallback assets");
         Assert(LauncherThemeDefaults.ResolveSoundPack([], null, null) is null &&
                LauncherThemeDefaults.ResolveSoundPack([], null, "gta-v") is null,
             "off and unavailable profiles do not fall back to GTA VI");
-        Console.WriteLine("PASS built-in sound assets and mute");
+        Console.WriteLine("PASS no default audio and no fallback");
 
         Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", Path.Combine(root, "welcome-store"));
         var store = new LauncherThemePackStore();

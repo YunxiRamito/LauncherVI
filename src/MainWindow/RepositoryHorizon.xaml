@@ -1,0 +1,99 @@
+<UserControl x:Class="LauncherVI.RepositoryHorizon"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsHitTestVisible="False" IsTabStop="False" AutomationProperties.AccessibilityView="Raw">
+    <!-- Depth comes from offline masks and transparent fog layers. Only transforms and opacity animate. -->
+    <Grid x:Name="Field">
+        <Viewbox Stretch="Fill">
+            <Canvas Width="1440" Height="840">
+                <Canvas.Clip><RectangleGeometry Rect="0,0,1440,840"/></Canvas.Clip>
+                <Canvas x:Name="Daylight" Width="1440" Height="840">
+                    <Canvas.RenderTransform><TranslateTransform x:Name="SunDrift" X="14" Y="21"/></Canvas.RenderTransform>
+                    <BitmapIcon x:Name="SunRays" UriSource="ms-appx:///Resources/Horizon/Daybreak.png"
+                        Canvas.Left="260" Canvas.Top="-100" Width="1340" Height="740" ShowAsMonochrome="True"/>
+                    <Canvas>
+                        <Canvas.RenderTransform><ScaleTransform x:Name="DiscAspect" CenterX="1018" CenterY="336"/></Canvas.RenderTransform>
+                        <Ellipse x:Name="Halo" Canvas.Left="503" Canvas.Top="-179" Width="1030" Height="1030"/>
+                        <Ellipse x:Name="Disc" Canvas.Left="864" Canvas.Top="182" Width="308" Height="308"/>
+                    </Canvas>
+                </Canvas>
+                <Canvas Width="1440" Height="840">
+                    <Canvas.RenderTransform><TranslateTransform x:Name="AirDrift"/></Canvas.RenderTransform>
+                    <BitmapIcon x:Name="Clouds" UriSource="ms-appx:///Resources/Horizon/Wisps.png"
+                        Canvas.Left="0" Canvas.Top="0" Width="1440" Height="500" ShowAsMonochrome="True"/>
+                    <BitmapIcon x:Name="Morning" UriSource="ms-appx:///Resources/Horizon/Morning.png"
+                        Canvas.Left="-40" Canvas.Top="0" Width="1520" Height="470" ShowAsMonochrome="True" Visibility="Collapsed"/>
+                    <Path x:Name="Birds" Data="M850,184q6,-2 12,2 q6,-6 12,-4 q-6,0 -12,8 q-6,-6 -12,-6zM885,195q4,-2 8,2 q4,-6 8,-4 q-4,0 -8,8 q-4,-6 -8,-6zM899,170q5,-2 10,2 q5,-6 10,-4 q-5,0 -10,8 q-5,-6 -10,-6zM934,167q3,-2 6,2 q3,-6 6,-4 q-3,0 -6,8 q-3,-6 -6,-6zM837,205q3,-2 6,2 q3,-6 6,-4 q-3,0 -6,8 q-3,-6 -6,-6zM787,183q2,-2 5,2 q2,-6 5,-4 q-3,0 -5,8 q-3,-6 -5,-6z"/>
+                </Canvas>
+                <Canvas Width="1440" Height="840">
+                    <Canvas.RenderTransform><TranslateTransform x:Name="CityDrift"/></Canvas.RenderTransform>
+                    <BitmapIcon x:Name="Distance" UriSource="ms-appx:///Resources/Horizon/Harbor.png"
+                        Canvas.Left="-80" Canvas.Top="180" Width="1600" Height="380" ShowAsMonochrome="True"/>
+                    <!-- Separate banks of sea fog behind the towers, behind the bridge and over the water. -->
+                    <Image x:Name="Offshore" Source="ms-appx:///Resources/Horizon/Offshore.png"
+                        Canvas.Left="-10" Canvas.Top="80" Width="1460" Height="475" Stretch="Fill" Visibility="Collapsed"
+                        AutomationProperties.AccessibilityView="Raw"/>
+                    <BitmapIcon x:Name="Towers" UriSource="ms-appx:///Resources/Horizon/Towers.png"
+                            Canvas.Left="380" Canvas.Top="160" Width="1160" Height="400" ShowAsMonochrome="True"/>
+                    <Canvas x:Name="CityAtNight" Visibility="Collapsed">
+                        <BitmapIcon x:Name="WindowBloom" UriSource="ms-appx:///Resources/Horizon/WindowBloom.png"
+                            Canvas.Left="380" Canvas.Top="160" Width="1160" Height="400" ShowAsMonochrome="True"/>
+                        <BitmapIcon x:Name="NeonTrim" UriSource="ms-appx:///Resources/Horizon/NeonTrim.png"
+                            Canvas.Left="380" Canvas.Top="160" Width="1160" Height="400" ShowAsMonochrome="True"/>
+                        <BitmapIcon x:Name="WindowsLit" UriSource="ms-appx:///Resources/Horizon/Windows.png"
+                            Canvas.Left="380" Canvas.Top="160" Width="1160" Height="400" ShowAsMonochrome="True"/>
+                    </Canvas>
+                    <BitmapIcon x:Name="Shore" UriSource="ms-appx:///Resources/Horizon/CityLights.png"
+                        Canvas.Left="420" Canvas.Top="294" Width="1130" Height="260" ShowAsMonochrome="True"/>
+                    <!-- The shoreline and its reflected silhouettes must move as one. -->
+                    <Rectangle x:Name="Bay" Canvas.Top="500" Canvas.Left="-12" Width="1464" Height="340"/>
+                    <BitmapIcon x:Name="Inlet" UriSource="ms-appx:///Resources/Horizon/Inlet.png"
+                        Canvas.Left="-32" Canvas.Top="320" Width="784" Height="464" ShowAsMonochrome="True"/>
+                    <BitmapIcon x:Name="DuskInlet" UriSource="ms-appx:///Resources/Horizon/DuskInlet.png"
+                        Canvas.Left="-32" Canvas.Top="304" Width="752" Height="240" ShowAsMonochrome="True" Visibility="Collapsed"/>
+                    <BitmapIcon x:Name="QuayLights" UriSource="ms-appx:///Resources/Horizon/QuayLights.png"
+                        Canvas.Left="-32" Canvas.Top="304" Width="704" Height="336" ShowAsMonochrome="True" Visibility="Collapsed"/>
+                    <BitmapIcon x:Name="Tide" UriSource="ms-appx:///Resources/Horizon/Tide.png"
+                        Canvas.Left="-12" Canvas.Top="490" Width="1464" Height="310" ShowAsMonochrome="True"/>
+                    <BitmapIcon x:Name="NightTide" UriSource="ms-appx:///Resources/Horizon/NightTide.png"
+                        Canvas.Left="-12" Canvas.Top="490" Width="1464" Height="310" ShowAsMonochrome="True"/>
+                </Canvas>
+                <Canvas x:Name="Sea" Width="1440" Height="840">
+                    <Canvas.RenderTransform><TranslateTransform X="14"/></Canvas.RenderTransform>
+                    <Ellipse x:Name="Afterglow" Canvas.Left="525" Canvas.Top="300" Width="986" Height="335"/>
+                    <Ellipse x:Name="Reflection" Canvas.Left="786" Canvas.Top="407" Width="464" Height="340"/>
+                    <BitmapIcon x:Name="FirstLight" UriSource="ms-appx:///Resources/Horizon/FirstLight.png"
+                        Canvas.Left="-46" Canvas.Top="300" Width="1552" Height="540" ShowAsMonochrome="True" Visibility="Collapsed"/>
+                    <BitmapIcon x:Name="Glints" UriSource="ms-appx:///Resources/Horizon/Ripples.png"
+                        Canvas.Left="350" Canvas.Top="510" Width="1160" Height="300" ShowAsMonochrome="True"/>
+                </Canvas>
+                <Image x:Name="InletFog" Source="ms-appx:///Resources/Horizon/InletFog.png"
+                    Canvas.Left="-10" Canvas.Top="155" Width="1460" Height="495" Stretch="Fill" Visibility="Collapsed"
+                    AutomationProperties.AccessibilityView="Raw"/>
+                <Canvas Width="1440" Height="840">
+                    <Canvas.RenderTransform><TranslateTransform x:Name="BridgeDrift"/></Canvas.RenderTransform>
+                    <BitmapIcon x:Name="Landmark" UriSource="ms-appx:///Resources/Horizon/Promenade.png"
+                        Canvas.Left="380" Canvas.Top="265" Width="1130" Height="475" ShowAsMonochrome="True"/>
+                    <BitmapIcon x:Name="SceneryLight" UriSource="ms-appx:///Resources/Horizon/Avenue.png"
+                        Canvas.Left="380" Canvas.Top="265" Width="1130" Height="475" ShowAsMonochrome="True"/>
+                </Canvas>
+                <Ellipse x:Name="SunWash" Canvas.Left="727" Canvas.Top="344" Width="610" Height="238"/>
+                <Image x:Name="PierMist" Source="ms-appx:///Resources/Horizon/PierMist.png"
+                    Canvas.Left="-10" Canvas.Top="355" Width="1460" Height="305" Stretch="Fill" Visibility="Collapsed"
+                    AutomationProperties.AccessibilityView="Raw"/>
+                <Canvas Width="1440" Height="840">
+                    <Canvas.RenderTransform><TranslateTransform x:Name="PalmDrift"/></Canvas.RenderTransform>
+                    <BitmapIcon x:Name="ForegroundDetail" UriSource="ms-appx:///Resources/Horizon/Fronds.png"
+                        Canvas.Left="950" Canvas.Top="0" Width="600" Height="840" ShowAsMonochrome="True"/>
+                    <BitmapIcon x:Name="FrondRim" UriSource="ms-appx:///Resources/Horizon/FrondRim.png"
+                        Canvas.Left="1090" Canvas.Top="60" Width="350" Height="560" ShowAsMonochrome="True"/>
+                </Canvas>
+            </Canvas>
+        </Viewbox>
+        <Rectangle x:Name="InkShade" />
+        <Rectangle x:Name="DockShade" />
+        <!-- A local wash behind the measured name lets long titles cross
+             the bright skyline without a plaque or a hard boundary. -->
+        <Rectangle x:Name="WordmarkShade" />
+    </Grid>
+</UserControl>

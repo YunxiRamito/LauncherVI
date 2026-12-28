@@ -5,6 +5,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -70,6 +71,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     private EventHandler<LauncherAiSettings>? _settingsChangedHandler;
     private AiServiceMode _conversationMode = LauncherAiSettings.Defaults.Mode;
     private TaskCompletionSource? _activeTurnCompletion;
+    private AiRecoveryStore? _activeTurnRecovery;
 
 
     internal event EventHandler? Opened;
@@ -263,6 +265,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (_visibleAiDialog is not null) _visibleAiDialog.RequestedTheme = _dialogTheme;
         SetBrush("AiSurfaceBrush", surface);
         SetBrush("AiCardBrush", surface);
+        SetBrush("AiCommandBrush", highContrast ? surface : new SolidColorBrush(LauncherControlFill.Rest(isDark)));
         if (!highContrast && surface is SolidColorBrush card)
         {
             var c = card.Color;
@@ -322,8 +325,9 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     internal void ApplyCornerStyle(bool rounded)
     {
+        LauncherCornerStyle.Apply(PaneSurface, Border.CornerRadiusProperty, new CornerRadius(14), rounded);
         IntroMask.CornerRadius = rounded ? new CornerRadius(13) : new CornerRadius(0);
-        SessionRail.CornerRadius = PaneSurface.CornerRadius = rounded ? new CornerRadius(14) : new CornerRadius(0);
+        SessionRail.CornerRadius = rounded ? new CornerRadius(14) : new CornerRadius(0);
         var ctrl = new CornerRadius(rounded ? 8 : 0);
         ComposerQuotaButton.CornerRadius = ctrl;
         AcceptNoticeButton.CornerRadius = ctrl;
@@ -508,18 +512,26 @@ public sealed partial class AiChatDrawerPane : UserControl
         LayoutSessions();
     }
 
+    private Brush? _readingSurface;
+    internal void SetReadingSurface(Brush? surface)
+    {
+        _readingSurface = surface;
+        ApplySurfaceTint();
+    }
+
     private void ApplySurfaceTint()
     {
-        bool useAcrylic = !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
+        bool integrated = _readingSurface is not null && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
+        bool useAcrylic = !integrated && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
         ((AcrylicBrush)Resources["AiQuotaAcrylic"]).AlwaysUseFallback = !useAcrylic;
         if (ComposerQuotaButton.Flyout is Flyout quotaFlyout)
             quotaFlyout.AreOpenCloseAnimationsEnabled = useAcrylic && !_reduceMotion;
-        if (useAcrylic)
+        if (integrated)
         {
-            if (!ReferenceEquals(PaneSurface.Background, PaneAcrylic))
-                PaneSurface.Background = PaneAcrylic;
+            PaneSurface.Background = _readingSurface;
             return;
         }
+        // A stable opaque backing avoids sampling the busy page under the drawer.
         _paneSpeedTint ??= new SolidColorBrush();
         _paneSpeedTint.Color = LauncherPalette.OpaqueSpeedTint(PaneAcrylic);
         if (!ReferenceEquals(PaneSurface.Background, _paneSpeedTint))
@@ -531,8 +543,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (_introSeen) return;
         if (_reduceMotion || _highContrast || IsBusy) return;
         _introSeen = true;
-        // Only the static backdrop travels with the drawer. At the initial button
-        // scale WinUI would otherwise rasterize both vector stars at a few pixels.
+        // Start the vector stars only after the drawer has reached its final position.
         IntroMask.Opacity = 1;
         IntroMask.Visibility = Visibility.Visible;
     }
@@ -603,7 +614,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         int gen = ++_animationGeneration;
         // Capture the presented pose before stopping, so rapid toggles can reverse in place.
         bool reversing = _activeStoryboard is not null;
-        double scale = PaneTransform.ScaleX, x = PaneTransform.TranslateX, y = PaneTransform.TranslateY;
+        double x = PaneTransform.TranslateX;
         double opacity = OverlayRoot.Opacity;
         _activeStoryboard?.Stop();
         _activeStoryboard = null;
@@ -613,25 +624,11 @@ public sealed partial class AiChatDrawerPane : UserControl
             return;
         }
 
-        // The caption lives outside ScaledViewport. Transform its actual centre into
-        // overlay DIPs only after the newly visible panel has completed layout.
-        UpdateLayout();
-        double width = PaneSurface.ActualWidth, height = PaneSurface.ActualHeight;
-        var margin = PaneSurface.Margin;
-        double cx = OverlayRoot.ActualWidth - margin.Right - width / 2;
-        double cy = margin.Top + height / 2;
-        var origin = new Windows.Foundation.Point(cx, margin.Top);
-        if (_returnFocus is { IsLoaded: true, Visibility: Visibility.Visible, ActualWidth: > 0 } entry
-            && entry != this && entry.XamlRoot == XamlRoot)
-        {
-            origin = entry.TransformToVisual(OverlayRoot).TransformPoint(
-                new Windows.Foundation.Point(entry.ActualWidth / 2, entry.ActualHeight / 2));
-        }
-        double dx = origin.X - cx, dy = origin.Y - cy;
-        double small = Math.Clamp(32 / Math.Max(1, Math.Max(width, height)), .035, .12);
-        if (!reversing && show) (scale, x, y, opacity) = (small, dx, dy, 0);
+        // Keep text at native scale for the entire transition.
+        const double offset = 28;
+        if (!reversing && show) (x, opacity) = (offset, 1);
         var sb = new Storyboard();
-        int duration = show ? 320 : 230;
+        int duration = show ? 210 : 155;
         void Tween(DependencyObject target, string property, double start, double end, int ms)
         {
             var animation = new DoubleAnimationUsingKeyFrames();
@@ -649,11 +646,9 @@ public sealed partial class AiChatDrawerPane : UserControl
             Storyboard.SetTargetProperty(animation, property);
             sb.Children.Add(animation);
         }
-        Tween(PaneTransform, "ScaleX", scale, show ? 1 : small, duration);
-        Tween(PaneTransform, "ScaleY", scale, show ? 1 : small, duration);
-        Tween(PaneTransform, "TranslateX", x, show ? 0 : dx, duration);
-        Tween(PaneTransform, "TranslateY", y, show ? 0 : dy, duration);
-        Tween(OverlayRoot, "Opacity", opacity, show ? 1 : 0, show ? 175 : duration);
+        Tween(PaneTransform, "TranslateX", x, show ? 0 : offset, duration);
+        if (!show || opacity < 1) Tween(OverlayRoot, "Opacity", opacity, show ? 1 : 0, duration);
+        else OverlayRoot.Opacity = 1;
         sb.Completed += (_, _) => FinishDrawerAnimation(show, gen);
         _activeStoryboard = sb;
         sb.Begin();
@@ -1272,6 +1267,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         long revision = ++_turnRevision;
         SetStreamingState(true);
         _activeTurnCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _activeTurnRecovery = store;
         _turnCts = new CancellationTokenSource();
         _turnDrawerGeneration = submission.Drawer;
         var ct = _turnCts.Token;
@@ -1280,7 +1276,9 @@ public sealed partial class AiChatDrawerPane : UserControl
         bool ActiveTurn() => !turnEnded && CurrentTurn();
         void RenderPreview(DispatcherQueueTimer sender, object args)
         {
-            if (!ActiveTurn() || sender != previewTimer) return;
+            // Leave the buffer pending while hidden. Subsequent chunks coalesce without
+            // dispatching more layout work. Opening the same turn flushes it once.
+            if (!ActiveTurn() || sender != previewTimer || !_isOpen || _isClosing) return;
             string preview = AiReplyPresentation.Streaming(streamedBuffer.Snapshot());
             if (preview.Contains('[')) preview = memes.ParseAssistantReply(turnMode, preview).Text;
             if (string.IsNullOrWhiteSpace(preview)) return;
@@ -1300,6 +1298,11 @@ public sealed partial class AiChatDrawerPane : UserControl
             previewTimer.Tick += RenderPreview;
         }
         BindPreviewTimer();
+        void ResumePreview(object? sender, EventArgs args)
+        {
+            if (ActiveTurn()) previewTimer.Start();
+        }
+        Opened += ResumePreview;
 
         void ReportTool(AiToolExecutionUpdate update)
         {
@@ -1559,6 +1562,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         finally
         {
             turnEnded = true;
+            Opened -= ResumePreview;
             try
             {
                 previewTimer.Stop();
@@ -1602,6 +1606,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                 _isStreaming = false;
                 _turnCts?.Dispose();
                 _turnCts = null;
+                _activeTurnRecovery = null;
                 _activeTurnCompletion?.TrySetResult();
                 _activeTurnCompletion = null;
             }
@@ -2005,14 +2010,14 @@ public sealed partial class AiChatDrawerPane : UserControl
     }
 
     // Timeline, code copy and action buttons follow their message in tab order.
-    private IEnumerable<Button> ActivityButtons => TranscriptButtons(MessagesPanel).Concat(TranscriptButtons(TurnActions));
+    private IEnumerable<ButtonBase> ActivityButtons => TranscriptButtons(MessagesPanel).Concat(TranscriptButtons(TurnActions));
 
-    private static IEnumerable<Button> TranscriptButtons(Panel panel)
+    private static IEnumerable<ButtonBase> TranscriptButtons(Panel panel)
     {
         foreach (var child in panel.Children)
         {
             if (child.Visibility != Visibility.Visible) continue;
-            if (child is Button button) yield return button;
+            if (child is ButtonBase button) yield return button;
             if (child is Panel nested)
                 foreach (var item in TranscriptButtons(nested)) yield return item;
         }

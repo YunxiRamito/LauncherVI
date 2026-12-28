@@ -68,9 +68,9 @@ if (args.Contains("--quota-only") || args.Length == 0)
         low.FormatPersonalSummary(Fallback) == "5 小时额度 还剩 6%\n7 天额度 还剩 85%",
         "The upper and lower halves retain their own percentages regardless of the site balance");
     var unlimited = snapshot with { Unlimited = true };
-    Check(unlimited.FormatPersonalSummary(Fallback) == "5 小时额度 不限额\n7 天额度 不限额" &&
+    Check(unlimited.FormatPersonalSummary(Fallback) == "个人额度 不限额" &&
         unlimited.FormatSummary(Fallback).EndsWith("全站今日额度 还剩 25%", StringComparison.Ordinal),
-        "Personal exemption never hides or overrides the site allowance");
+        "Personal exemption collapses duplicate personal windows without hiding the site allowance");
     var unknown = AiProtocolParsers.ParseQuotaJson("""{"ok":true,"dailyTokenLimit":500,"remainingTokens":50}""");
     Check(unknown.FormatSummary(Fallback) == "5 小时额度 —\n7 天额度 —\n全站今日额度 —", "Legacy daily data does not impersonate site or rolling data");
     var depleted = AiProtocolParsers.ParseOfficialSseEvent("quota",
@@ -282,6 +282,44 @@ if (args.Contains("--recovery-only"))
             next.RetestContext!.Contains("Check the module."), "Next turn remembers the unsuccessful step without replay");
         testStore.Delete(turn.ConversationId);
         Check(testStore.Read(null) is null, "A dismissed checkpoint stays dismissed after restart");
+
+        // Delete the active chat between a tool checkpoint and the cancelled turn's final write.
+        const AiServiceMode mode = AiServiceMode.Official;
+        const string otherScope = "official-202";
+        var historyStore = new AiConversationStore(Path.Combine(tempRoot, testScope));
+        var otherHistory = new AiConversationStore(Path.Combine(tempRoot, otherScope));
+        var otherStore = new AiRecoveryStore(tempRoot, otherScope);
+        var id = turn.ConversationId;
+        var siblingId = Guid.NewGuid();
+        AiSavedChatMessage[] transcript = [new(AiSavedChatRole.User, "test"), new(AiSavedChatRole.Assistant, "reply")];
+        Check(historyStore.AppendTurn(mode, id, transcript) && historyStore.AppendTurn(mode, siblingId, transcript) &&
+            otherHistory.AppendTurn(mode, id, transcript) && otherStore.Save(restored with { Scope = otherScope }),
+            "Separate chats and accounts can share a synthetic conversation ID");
+        Check(testStore.Save(restored), "Ordinary discard permits a later checkpoint in the same conversation");
+        string checkpoint = Directory.GetFiles(Path.Combine(tempRoot, testScope), "*.bin", SearchOption.AllDirectories).Single();
+        using (File.Open(checkpoint, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Check(!testStore.Delete(id) && !testStore.Delete(id, preventFurtherSaves: true) &&
+                historyStore.Find(mode, id) is not null, "Locked recovery reports failed discard and leaves a retryable chat");
+        }
+        Check(testStore.Save(restored), "A failed deletion does not revoke the writer");
+        var releaseWriter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateWrite = Task.Run(async () =>
+        {
+            await releaseWriter.Task;
+            return testStore.Save(restored);
+        });
+        bool removed = testStore.Delete(id, preventFurtherSaves: true);
+        if (removed) historyStore.Delete(mode, id);
+        releaseWriter.SetResult();
+        Check(removed && !await lateWrite && !testStore.Save(feedback), "Retry blocks late checkpoints and the old finally");
+        var reopenedHistory = new AiConversationStore(Path.Combine(tempRoot, testScope));
+        var reopened = new AiRecoveryStore(tempRoot, testScope);
+        Check(reopenedHistory.Find(mode, id) is null && reopened.Read(null) is null && reopened.Read(id) is null,
+            "A restart cannot recover the deleted transcript or the deleted summary");
+        Check(otherStore.Read(id)?.Scope == otherScope && otherHistory.Find(mode, id) is not null &&
+            reopenedHistory.Find(mode, siblingId) is not null && testStore.Save(restored with { ConversationId = siblingId }) &&
+            reopened.Read(null)?.ConversationId == siblingId, "Deletion preserves the other account and sibling conversation");
     }
     finally
     {
@@ -472,8 +510,8 @@ Check(!AiOfficialOriginPolicy.IsAllowed(new Uri("ftp://localhost")), "Official o
         partialWindow.FormatSummary(QuotaFallback) == "5 小时额度 还剩 39%\n7 天额度 —\n全站今日额度 —",
         "One available allowance does not invent the missing window or ring value");
     var noCap = new AiQuotaStatus { Unlimited = true };
-    Check(noCap.LimitingPercent == 100 && noCap.FormatSummary(QuotaFallback) == "5 小时额度 不限额\n7 天额度 不限额\n全站今日额度 —",
-        "Both exempt windows remain unlimited");
+    Check(noCap.LimitingPercent == 100 && noCap.FormatSummary(QuotaFallback) == "个人额度 不限额\n全站今日额度 —",
+        "Unlimited personal quota is shown once and does not imply an unlimited site allowance");
     Check(AiQuotaStatus.FormatPercent(0) == "0%" && AiQuotaStatus.FormatPercent(100) == "100%" &&
         AiQuotaStatus.FormatPercent(.0001) == $"{.01:0.##}%" && AiQuotaStatus.FormatPercent(.45) == $"{.45:0.##}%" &&
         AiQuotaStatus.FormatPercent(99.9999) == $"{99.99:0.##}%" && AiQuotaStatus.FormatPercent(39) == "39%",

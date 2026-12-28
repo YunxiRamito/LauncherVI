@@ -13,42 +13,58 @@ public sealed partial class WorkshopPane
     private readonly SemaphoreSlim _previewSlots = new(3);
     private readonly Dictionary<(string, Uri?, string), WriteableBitmap> _previewCache = [];
 
-    private void AttachPreview(StackPanel root, Grid layout, WorkshopItem item)
+    private Border? AttachPreview(Grid layout, WorkshopItem item)
     {
-        var frame = new Border
-        {
-            Background = _lineBrush, CornerRadius = new CornerRadius(6),
-            Child = new FontIcon { Glyph = item.Kind == "theme" ? "\uE790" : "\uE74C", FontSize = 32, Foreground = _mutedBrush }
-        };
-        AutomationProperties.SetName(frame, item.LocalizedTitle(_language));
-        frame.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetRow(frame, 0);
-        layout.Children.Add(frame);
-        Storyboard? motion = null;
-        CancellationTokenSource? lifetime = null;
-        bool started = false;
+        return AttachPreview(layout, item, WorkshopScrollViewer);
+    }
 
+    private Border? AttachPreview(Grid layout, WorkshopItem item, ScrollViewer viewport)
+    {
+        if (item.PreviewImage is null) return null;
+
+        var frame = CreatePreview(item, viewport);
+        layout.Children.Add(frame);
         frame.SizeChanged += (_, args) =>
         {
             if (args.NewSize.Width != args.PreviousSize.Width)
                 frame.Height = args.NewSize.Width * 9 / 16;
         };
+        return frame;
+    }
 
-        if (item.PreviewImage == null) return;
+    internal Border CreatePreview(WorkshopItem item, ScrollViewer viewport)
+    {
+        var frame = new Border
+        {
+            Background = _lineBrush, CornerRadius = new CornerRadius(6),
+            Child = new FontIcon
+            {
+                Glyph = item.Kind == "theme" ? "\uE790" : "\uE74C",
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize = 32,
+                Foreground = _mutedBrush,
+            }
+        };
+        AutomationProperties.SetName(frame, item.LocalizedTitle(_language));
+        frame.VerticalAlignment = VerticalAlignment.Center;
+        Storyboard? motion = null;
+        CancellationTokenSource? lifetime = null;
+        bool started = false;
+
         async void LoadVisible()
         {
-            if (started || !root.IsLoaded || root.ActualWidth <= 0 || frame.Child is null) return;
+            if (started || !frame.IsLoaded || frame.ActualWidth <= 0 || frame.Child is null) return;
             try
             {
-                double top = layout.TransformToVisual(WorkshopScrollViewer).TransformPoint(default).Y;
-                if (top > WorkshopScrollViewer.ActualHeight + 200 || top + layout.ActualHeight < -200) return;
+                double top = frame.TransformToVisual(viewport).TransformPoint(default).Y;
+                if (top > viewport.ActualHeight + 200 || top + frame.ActualHeight < -200) return;
                 started = true;
                 using var attempt = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
                 lifetime = attempt;
                 try
                 {
                     var image = await PreviewBitmapAsync(item, attempt.Token);
-                    if (image is null || attempt.IsCancellationRequested || !root.IsLoaded) return;
+                    if (image is null || attempt.IsCancellationRequested || !frame.IsLoaded) return;
                     frame.Child = null;
                     frame.Background = new ImageBrush { ImageSource = image, Stretch = Stretch.UniformToFill };
                     frame.Opacity = 1;
@@ -72,25 +88,27 @@ public sealed partial class WorkshopPane
                 // Artwork is optional. Keep the normal text-only card and controls.
             }
         }
-        root.Loaded += (_, _) => LoadVisible();
-        layout.EffectiveViewportChanged += (_, _) => LoadVisible();
-        root.SizeChanged += (_, args) =>
+        frame.Loaded += (_, _) => LoadVisible();
+        frame.EffectiveViewportChanged += (_, _) => LoadVisible();
+        frame.SizeChanged += (_, args) =>
         {
             if (args.PreviousSize.Width == args.NewSize.Width) return;
             LoadVisible();
         };
-        root.Unloaded += (_, _) => { lifetime?.Cancel(); started = false; motion?.Stop(); };
+        frame.Unloaded += (_, _) => { lifetime?.Cancel(); started = false; motion?.Stop(); };
+        return frame;
     }
 
     private async Task<WriteableBitmap?> PreviewBitmapAsync(WorkshopItem item, CancellationToken token)
     {
         var key = (item.Id, item.PreviewImage, item.Version);
         if (_previewCache.TryGetValue(key, out var cached)) return cached;
-        if (LauncherOnlineStatus.ManualOffline) return null;
+        if (WorkshopOffline) return null;
         await _previewSlots.WaitAsync(token);
         try
         {
             if (_previewCache.TryGetValue(key, out cached)) return cached;
+            if (WorkshopOffline) return null;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, LauncherOnlineStatus.NetworkToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
             var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);

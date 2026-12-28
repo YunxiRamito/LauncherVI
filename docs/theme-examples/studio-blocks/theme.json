@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 2,
+  "id": "studio-blocks",
+  "displayName": "Tin Keys",
+  "skin": {
+    "appearance": {
+      "mode": "light",
+      "windowStyle": "custom",
+      "cornerRadius": 2,
+      "light": {
+        "accent": "#3B52AB",
+        "background": "#F1F2F8",
+        "text": "#222B47"
+      }
+    },
+    "animations": {
+      "intro": "blocks",
+      "loading": "blocks",
+      "page": "blocks",
+      "dialog": "fade",
+      "control": "blocks"
+    },
+    "sounds": {
+      "click": "sounds/dot.wav",
+      "back": "sounds/down.wav",
+      "select": "sounds/soft.wav",
+      "toggleOn": "sounds/up.wav",
+      "toggleOff": "sounds/down.wav",
+      "sliderDrag": "sounds/tick.wav",
+      "sliderRelease": "sounds/soft.wav",
+      "expand": "sounds/up.wav",
+      "collapse": "sounds/down.wav",
+      "success": "sounds/chord.wav",
+      "error": "sounds/low.wav"
+    }
+  }
+}

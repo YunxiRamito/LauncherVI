@@ -71,6 +71,7 @@ internal static class DownloadRetryChecks
 
     internal static async Task RunAsync(string root, Action<bool, string> check)
     {
+        await CheckDownloadControlsAsync(root, check);
         var data = Enumerable.Range(0, 4096).Select(n => (byte)(n % 251)).ToArray();
         string hash = Convert.ToHexString(SHA256.HashData(data));
         foreach (string mode in new[] { "complete", "complete-cancel", "complete-bad", "complete-none", "complete-long", "complete-link", "destination-link" })
@@ -239,6 +240,138 @@ internal static class DownloadRetryChecks
                 "quota body parsed");
             if (mode == "denied") check(fault is RepositoryAuthorizationException, "authentication classification");
         }
+    }
+
+    private sealed class PauseOnce(string task) : IProgress<(long Received, long Total)>
+    {
+        internal readonly TaskCompletionSource Paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int Calls;
+        public void Report((long Received, long Total) value)
+        {
+            if (++Calls != 1) return;
+            LauncherDownloadGate.SetPaused(task, true);
+            Paused.TrySetResult();
+        }
+    }
+
+    private sealed class HeldRead : MemoryStream
+    {
+        internal readonly TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Ready.Task.WaitAsync(cancellationToken);
+            return 1;
+        }
+    }
+
+    private static async Task CheckDownloadControlsAsync(string root, Action<bool, string> check)
+    {
+        const string task = "fixture-repo";
+        var data = new byte[240_000];
+        new Random(42).NextBytes(data);
+        var asset = new RepositoryBuildAsset
+        {
+            AssetId = "flow", FileName = "flow.exe", SizeBytes = data.Length,
+            Sha256 = Convert.ToHexString(SHA256.HashData(data)),
+        };
+        string dir = Directory.CreateDirectory(Path.Combine(root, "flow")).FullName;
+        string destination = Path.Combine(dir, asset.FileName);
+        File.WriteAllText(destination, "installed");
+        int requests = 0;
+        long? offset = null;
+        using var client = new HttpClient(new FixtureHttpHandler((request, _) =>
+        {
+            requests++;
+            offset = request.Headers.Range?.Ranges.Single().From;
+            if (offset is not { } start)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(data) });
+            var content = new ByteArrayContent(data[(int)start..]);
+            content.Headers.ContentRange = new ContentRangeHeaderValue(start, data.Length - 1, data.Length);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent) { Content = content });
+        }));
+        var downloader = new RepositoryDownloader(client, "https://fixture.invalid", "https://fixture.invalid/catalog");
+        int prefix = 0;
+        foreach (bool cancel in new[] { true, false })
+        {
+            using var context = LauncherDownloadGate.Bind(task);
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var progress = new PauseOnce(task);
+            var transfer = downloader.DownloadAsync(asset, dir, null, progress, stop.Token, idleTimeout: TimeSpan.FromMilliseconds(120));
+            await Task.WhenAny(transfer, progress.Paused.Task).WaitAsync(stop.Token);
+            if (!progress.Paused.Task.IsCompleted) await transfer;
+            await Task.Delay(220);
+            check(LauncherDownloadGate.IsPaused(task) && progress.Calls == 1 && !transfer.IsCompleted &&
+                File.ReadAllText(destination) == "installed", "paused download survives idle timeout without publishing");
+            if (cancel)
+            {
+                stop.Cancel();
+                bool cancelled = false;
+                try { await transfer.WaitAsync(TimeSpan.FromSeconds(2)); }
+                catch (OperationCanceledException) { cancelled = true; }
+                byte[] part = File.ReadAllBytes(destination + ".part");
+                prefix = part.Length;
+                check(cancelled && prefix > 0 && prefix < data.Length && data.AsSpan(0, prefix).SequenceEqual(part) &&
+                    File.ReadAllText(destination) == "installed", "cancel wakes a paused download and preserves only the prefix");
+            }
+            else
+            {
+                LauncherDownloadGate.SetPaused(task, false);
+                await transfer;
+                check(requests == 2 && offset == prefix && data.SequenceEqual(File.ReadAllBytes(destination)) &&
+                    !File.Exists(destination + ".part"), "resume uses the previous Range and verifies the final payload");
+            }
+            check(!LauncherDownloadGate.CanPause(task), "no pause action after a transfer ends");
+        }
+
+        using var scope = LauncherDownloadGate.Bind(task);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var transitions = new List<bool>();
+        void Changed() => transitions.Add(LauncherDownloadGate.CanPause(task));
+        LauncherDownloadGate.ActivityChanged += Changed;
+        try
+        {
+            using var first = new CancellationTokenSource();
+            using var second = new CancellationTokenSource();
+            using var one = new LauncherDownloadGate.Body(first, TimeSpan.FromSeconds(1));
+            using var two = new LauncherDownloadGate.Body(second, TimeSpan.FromSeconds(1));
+            check(transitions.SequenceEqual([true]), "first stream enables pause before any bytes arrive");
+        }
+        finally { LauncherDownloadGate.ActivityChanged -= Changed; }
+        check(transitions.SequenceEqual([true, false]), "last stream disables pause before verification");
+        using (var idle = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token))
+        using (var body = new LauncherDownloadGate.Body(idle, TimeSpan.FromMilliseconds(120)))
+        using (var held = new HeldRead())
+        {
+            var inflight = body.ReadAsync(held, new byte[1]);
+            LauncherDownloadGate.SetPaused(task, true);
+            await Task.Delay(220, timeout.Token);
+            held.Ready.TrySetResult();
+            check(!inflight.IsCompleted && !idle.IsCancellationRequested,
+                "pausing an in-flight read disarms its network idle timer");
+            LauncherDownloadGate.SetPaused(task, false);
+            check(await inflight == 1, "resuming releases the held bytes");
+            using var stalled = new HeldRead();
+            bool expired = false;
+            try { await body.ReadAsync(stalled, new byte[1]); }
+            catch (OperationCanceledException) when (!timeout.IsCancellationRequested) { expired = true; }
+            check(expired, "ordinary network stalls still expire after resume");
+        }
+        async Task ReadChunkAsync()
+        {
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            using var body = new LauncherDownloadGate.Body(idle, TimeSpan.FromMilliseconds(100));
+            using var stream = new MemoryStream(new byte[256 * 1024]);
+            await body.ReadAsync(stream, new byte[256 * 1024]);
+        }
+        try
+        {
+            LauncherDownloadGate.LimitMbps = 1;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            await Task.WhenAll(ReadChunkAsync(), ReadChunkAsync());
+            check(clock.ElapsedMilliseconds >= 440 && LauncherDownloadGate.Shaped,
+                "concurrent bodies share one bandwidth limit, excluding throttling from the idle timer");
+        }
+        finally { LauncherDownloadGate.LimitMbps = 0; }
     }
 
     internal sealed class StalledBody : HttpContent

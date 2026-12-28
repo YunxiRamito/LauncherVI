@@ -24,7 +24,7 @@ public sealed partial class LauncherRepositoryPane
 
     // A legacy path can point inside Player~…\vN. Only suggest a correction here.
     // The user must review the chosen root before the setting is persisted.
-    private async Task CheckConfiguredFolderAsync(string path)
+    private async Task CheckConfiguredFolderAsync(string path, LauncherSettings snapshot)
     {
         using var hint = new CancellationTokenSource();
         _saveFolderHint = hint;
@@ -45,9 +45,10 @@ public sealed partial class LauncherRepositoryPane
                 _saveFolderHint = null;
         }
 
-        if (hint.IsCancellationRequested || !IsLoaded || !_showSaves || path != _currentSavesDir)
+        if (hint.IsCancellationRequested || !SavePageVisible || !SameSaveContext(snapshot) || path != _currentSavesDir)
             return;
         SavesStatusCard.Visibility = Visibility.Collapsed;
+        SavesDirInfoGrid.Visibility = Visibility.Visible;
         SavesEmptyCard.Visibility = Visibility.Visible;
         SavesEmptyTitle.Text = Get("savesFolderWrongLevel");
         SavesEmptyBody.Text = roots.Count switch
@@ -81,19 +82,19 @@ public sealed partial class LauncherRepositoryPane
 
     private async Task RunSaveFolderAsync(bool import, string? path = null, bool fromArchive = false)
     {
-        if (_savesBusy || XamlRoot is null || (!import && LauncherRuntime.Settings.Saves.Profile != 0))
+        if (XamlRoot is null || (!import && LauncherRuntime.Settings.Saves.Profile != 0) ||
+            !BeginSaveWork(requireRows: import || path is not null))
             return;
         string? work = null;
-        _savesBusy = true;
+        int generation = _saveViewGeneration;
         try
         {
             var settings = LauncherRuntime.Settings;
-            string repo = settings.Ui.SelectedRepo;
-            int profile = settings.Saves.Profile;
+            var snapshot = SaveSnapshot(settings);
             string previous = settings.Saves.Dir;
             string target = SavesDirNow();
-            bool StillCurrent() => IsLoaded && _showSaves && ReferenceEquals(settings, LauncherRuntime.Settings)
-                && repo == settings.Ui.SelectedRepo && previous == settings.Saves.Dir && profile == settings.Saves.Profile
+            bool StillCurrent() => IsCurrentSaveView(generation) && ReferenceEquals(settings, LauncherRuntime.Settings)
+                && SameSaveContext(snapshot)
                 && string.Equals(target, SavesDirNow(), StringComparison.OrdinalIgnoreCase);
             bool Busy() => PortInUse?.Invoke() == true || McpToolHelpers.DetectRunningGameProcesses(settings).Running;
 
@@ -104,10 +105,11 @@ public sealed partial class LauncherRepositoryPane
             }
             if (import && !await Task.Run(() => LauncherSaves.IsValidSaveTarget(target)))
             {
-                ShowSavesNotice("savesFolderInvalidTarget");
+                if (IsCurrentSaveView(generation)) ShowSavesNotice("savesFolderInvalidTarget");
                 return;
             }
 
+            if (!StillCurrent()) return;
             path ??= fromArchive ? await PickOpenFileAsync(SaveArchiveExtensions) : await PickSaveDirectoryAsync();
             if (string.IsNullOrWhiteSpace(path) || !StillCurrent())
                 return;
@@ -121,6 +123,7 @@ public sealed partial class LauncherRepositoryPane
                         found.Add(new SaveFolderScan(path, []));
                     return found;
                 }, ct));
+                if (!StillCurrent()) return;
                 if (roots.Count == 0)
                 {
                     ShowSavesNotice("savesFolderNoRoot");
@@ -131,7 +134,7 @@ public sealed partial class LauncherRepositoryPane
                     return;
                 if (!await Task.Run(() => LauncherSaves.IsValidSaveTarget(chosen)) || !StillCurrent())
                 {
-                    ShowSavesNotice("savesFolderChanged");
+                    if (IsCurrentSaveView(generation)) ShowSavesNotice("savesFolderChanged");
                     return;
                 }
                 using var operation = LauncherRuntime.PortOperation.TryEnter();
@@ -162,6 +165,7 @@ public sealed partial class LauncherRepositoryPane
                     await LauncherSaves.ExtractSaveArchiveAsync(path, extraction, ct).ConfigureAwait(false);
                 return PrepareFolderImport(extraction ?? path, target, loose, ct);
             }, ct));
+            if (!StillCurrent()) return;
             if (scan.Rows.Count == 0)
             {
                 if (scan.Invalid.Count > 0)
@@ -171,7 +175,7 @@ public sealed partial class LauncherRepositoryPane
                 return;
             }
             var selected = await PreviewFolderImportAsync(target, scan, path, extraction);
-            if (selected.Count == 0)
+            if (selected.Count == 0 || !StillCurrent())
                 return;
             // Recheck after the progress dialog acquires the UI gate. The engine
             // owns the port operation lock and revalidates both fingerprints.
@@ -181,8 +185,10 @@ public sealed partial class LauncherRepositoryPane
                     return Task.FromResult(SaveOperationResult.Fail("", "SaveChanged"));
                 if (Busy())
                     return Task.FromResult(SaveOperationResult.Fail("", "SaveBusy"));
-                return LauncherSaves.ImportSaveFoldersAsync(settings, target, selected, ct, preserveArchive: archive);
+                return TrackSaveAsync(fromArchive ? "savesImportAction" : "savesFolderAction",
+                    () => LauncherSaves.ImportSaveFoldersAsync(settings, target, selected, ct, preserveArchive: archive));
             });
+            if (!IsCurrentSaveView(generation)) return;
             RefreshSaves();
             ShowSavesNoticeText(result.Ok
                 ? string.Format(Get("savesFolderDone"), result.Imported, result.Replaced)
@@ -198,15 +204,21 @@ public sealed partial class LauncherRepositoryPane
                     _ => string.Format(Get("savesFolderFailed"), result.Error),
                 });
         }
-        catch (OperationCanceledException) { ShowSavesNotice("savesFolderCanceled"); }
-        catch (InvalidDataException) { ShowSavesNotice(fromArchive ? "savesArchiveInvalid" : "savesFolderInvalid"); }
+        catch (OperationCanceledException)
+        {
+            if (IsCurrentSaveView(generation)) ShowSavesNotice("savesFolderCanceled");
+        }
+        catch (InvalidDataException)
+        {
+            if (IsCurrentSaveView(generation)) ShowSavesNotice(fromArchive ? "savesArchiveInvalid" : "savesFolderInvalid");
+        }
         catch (Exception error) when (IsFolderError(error))
         {
-            ShowSavesNoticeText(string.Format(Get("savesFolderFailed"), error.Message));
+            if (IsCurrentSaveView(generation)) ShowSavesNoticeText(string.Format(Get("savesFolderFailed"), error.Message));
         }
         finally
         {
-            _savesBusy = false;
+            EndSaveWork();
             if (work is not null)
                 await Task.Run(() => LauncherPaths.DeleteTree(work));
         }
@@ -414,7 +426,7 @@ public sealed partial class LauncherRepositoryPane
         // WinUI paints HighlightBackground behind the normal combo surface on focus.
         // Let that plate own the outline and distinguish the idle field with a fill.
         picker.BorderThickness = new Thickness(0);
-        picker.Background = MixBrush(_cardBrush, _accentBrush, 0.10, _accentSoftBrush);
+        picker.Background = (Brush)Resources["RepositoryControlBrush"];
         r["ComboBoxForeground"] = _textBrush;
         r["ComboBoxItemForeground"] = _textBrush;
         foreach (string state in new[] { "PointerOver", "Pressed" })

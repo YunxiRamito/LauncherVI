@@ -14,7 +14,7 @@ internal static class LauncherLarpLaunch
     internal enum Rdna4CrashKind
     {
         None = 0,
-        /// <summary>VODKA / Larp 1.4.0+ 在 AMD RDNA 4 上因超分层参与初始化触发 0x80000003 断言，LARP_UPSCALER=off 可规避。</summary>
+        /// <summary>RDNA 4 启动期断点可能与超分初始化有关，可尝试关闭超分。</summary>
         UpscalerInitBreakpoint = 1,
         /// <summary>MiniXS 等端口在 AMD RDNA 4 上触发 0x887A0005 / 0x887A0020 驱动内部错误，改配置无法规避。</summary>
         MiniXsDriverInternalError = 2,
@@ -389,10 +389,11 @@ internal static class LauncherLarpLaunch
         Failure failures,
         string? detail,
         IReadOnlyDictionary<string, string>? env,
+        bool startupExit,
         IReadOnlyList<GpuAdapter>? adapters = null)
     {
         var gpuList = adapters ?? LauncherGpuInventory.Detect();
-        if (!LauncherGpuInventory.HasArchitecture("RDNA 4", gpuList))
+        if (!string.Equals(SelectGpu(gpuList)?.Architecture, "RDNA 4", StringComparison.OrdinalIgnoreCase))
             return Rdna4CrashKind.None;
 
         bool isLarpFamily = LauncherPortRegistry.IsLarpFamily(repo)
@@ -417,8 +418,11 @@ internal static class LauncherLarpLaunch
         if ((isMiniXs && (hasDeviceRemoved || hasDriverInternalError)) || hasDriverInternalError)
             return Rdna4CrashKind.MiniXsDriverInternalError;
 
-        // 2. VODKA / Larp 1.4.0+ 在 RDNA 4 上因超分层参与初始化触发 0x80000003 断言。
-        // 若已经设置了 LARP_UPSCALER=off，则不是这个原因。
+        // A breakpoint during gameplay is not evidence of an initialization failure.
+        // Preserve specific memory, device and driver diagnostics even on early exit.
+        if (!startupExit || failures != Failure.None || hasDeviceRemoved)
+            return Rdna4CrashKind.None;
+
         bool isBreakpoint = code == 0x80000003 || Contains(text, "0x80000003");
         bool upscalerAlreadyOff = env is not null
             && env.TryGetValue("LARP_UPSCALER", out string? upscaler)

@@ -15,16 +15,35 @@ public sealed partial class MainWindow
     private int _pendingPorts, _pendingMods, _pendingPlugins;
     private readonly HashSet<TitleUpdateKind> _activeTitleDialogs = [];
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _activityTimer;
-    private bool _activityDirty;
+    private int _activityDirty;
+    private volatile bool _activitySuspended;
+    private bool _titleRefreshQueued;
+
+    private void ApplyTitleUpdatesAppearance() =>
+        _titleUpdates?.ApplyAppearance(_shellPalette, _highContrast,
+            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
 
     private void InitializeTitleUpdates()
     {
         _titleUpdates = new LauncherTitleUpdates(
-            TitleUpdateHost,
-            (Style)Root.Resources["TitleUpdateButtonStyle"],
-            (Microsoft.UI.Xaml.Media.Brush)Root.Resources["BadgeLabelBrush"],
+            HomeTaskHost,
+            (Style)Root.Resources["ShellCommand"],
+            (Microsoft.UI.Xaml.Media.Brush)Root.Resources["GreetingAccentBrush"],
             _reduceMotion);
+        _titleUpdates.OpenRequested += ShowTaskCenterAt;
+        PreferencesPane.TaskCenterRequested += ShowTaskCenterAt;
         _titleUpdates.Requested += OnTitleUpdateRequested;
+        _titleUpdates.RetryRequested += ReviewFailedTask;
+        _titleUpdates.PauseTaskRequested += (id, paused) =>
+        {
+            LauncherDownloadGate.SetPaused(id, paused);
+            RefreshUpdateActivity();
+        };
+        _titleUpdates.SpeedLimitRequested += limit =>
+        {
+            LauncherDownloadGate.LimitMbps = limit;
+            RefreshUpdateActivity();
+        };
         _titleUpdates.ClearCompletedRequested += () =>
         {
             LauncherRuntime.UpdateCoordinator.ClearCompleted();
@@ -35,31 +54,45 @@ public sealed partial class MainWindow
             LauncherRuntime.UpdateCoordinator.Cancel(taskId);
             RefreshUpdateActivity();
         };
-        LauncherRuntime.UpdateCoordinator.Changed += OnUpdateCoordinatorChanged;
         _activityTimer = DispatcherQueue.CreateTimer();
         _activityTimer.Interval = TimeSpan.FromMilliseconds(250);
-        _activityTimer.IsRepeating = true;
+        _activityTimer.IsRepeating = false;
         _activityTimer.Tick += (_, _) =>
         {
-            if (_closed) { _activityTimer.Stop(); return; }
-            if (!_activityDirty && !_titleUpdates.IsActivityFlyoutOpen)
-            {
-                var summary = LauncherRuntime.UpdateCoordinator.GetSummary();
-                if (summary.ActiveCount == 0) { _activityTimer.Stop(); return; }
-            }
-            _activityDirty = false;
+            if (_closed || _activitySuspended) return;
+            Interlocked.Exchange(ref _activityDirty, 0);
             RefreshUpdateActivity();
         };
-        TitleBarContent.SizeChanged += (_, _) => Resize();
-        TitleBrand.SizeChanged += (_, _) => Resize();
-        TitleUpdateHost.SizeChanged += (_, _) => UpdateTitleHitRegions();
-        TitleBarRight.SizeChanged += (_, _) => UpdateTitleHitRegions();
-        // Leave a drag target between the last update and the window commands.
-        void Resize()
+        _hostWindowState.MinimizedChanged += TaskSurfaceChanged;
+        LauncherRuntime.UpdateCoordinator.Changed += OnUpdateCoordinatorChanged;
+        LauncherDownloadGate.ActivityChanged += OnUpdateCoordinatorChanged;
+        Closed += (_, _) =>
         {
-            _titleUpdates.Layout(TitleBarContent.ActualWidth - TitleBrand.ActualWidth - TitleBarContent.ColumnSpacing - 44);
-            UpdateTitleHitRegions();
-        }
+            _hostWindowState.MinimizedChanged -= TaskSurfaceChanged;
+            LauncherRuntime.UpdateCoordinator.Changed -= OnUpdateCoordinatorChanged;
+            LauncherDownloadGate.ActivityChanged -= OnUpdateCoordinatorChanged;
+            _activityTimer.Stop();
+        };
+        TitleBarContent.SizeChanged += (_, _) => UpdateTitleHitRegions();
+        TitleBrand.SizeChanged += (_, _) => UpdateTitleHitRegions();
+        TitleBarRight.SizeChanged += (_, _) => UpdateTitleHitRegions();
+        // Restoring can move the tools without changing their size. The inset callback
+        // runs before Arrange, so read the new positions after that layout pass.
+        CaptionInset.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.ColumnDefinition.WidthProperty,
+            (_, _) =>
+            {
+                TitleBar.LayoutUpdated -= TitleBar_AfterInsetChange;
+                TitleBar.LayoutUpdated += TitleBar_AfterInsetChange;
+            });
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated)
+                QueueTitleRefresh();
+        };
+        VisibilityChanged += (_, args) =>
+        {
+            if (args.Visible) QueueTitleRefresh();
+        };
         PreferencesPane.PluginUpdateCountChanged += count =>
         {
             _pendingPlugins = count;
@@ -72,50 +105,120 @@ public sealed partial class MainWindow
         };
     }
 
-    private void OnUpdateCoordinatorChanged()
+    private void TaskSurfaceChanged(object? sender, bool suspended)
     {
-        _activityDirty = true;
-        if (_closed) return;
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (_closed) return;
-            if (_activityTimer is { IsRunning: false })
-            {
-                RefreshUpdateActivity();
-                _activityTimer.Start();
-            }
-        });
+        // The shell publishes the same state for minimize and hide-to-tray.
+        // Keep transfers running, without dispatching UI work until the window is restored.
+        _activitySuspended = suspended;
+        _activityTimer?.Stop();
+        if (suspended || _closed) return;
+        Interlocked.Exchange(ref _activityDirty, 0);
+        RefreshTitleUpdates();
+        RefreshUpdateActivity();
     }
 
-    private int _lastActiveTaskCount;
+    private void OnUpdateCoordinatorChanged()
+    {
+        // Hundreds of byte callbacks may arrive in one frame. Only schedule one tick.
+        if (_closed || Interlocked.Exchange(ref _activityDirty, 1) != 0 || _activitySuspended) return;
+        if (!DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_closed && !_activitySuspended && _activityTimer is { IsRunning: false })
+                _activityTimer.Start();
+        }))
+            Interlocked.Exchange(ref _activityDirty, 0);
+    }
 
     private void RefreshUpdateActivity()
     {
-        if (_closed) return;
-        var coordinator = LauncherRuntime.UpdateCoordinator;
-        var tasks = coordinator.GetSnapshots();
-        var (active, _, avg, speed) = coordinator.GetSummary();
-        _titleUpdates.RefreshActivity(_text, tasks, active, avg, speed);
-        if (active > _lastActiveTaskCount && !_titleUpdates.IsActivityFlyoutOpen)
-            _titleUpdates.PulseAttention();
-        _lastActiveTaskCount = active;
+        if (_closed || _activitySuspended) return;
+        var tasks = LauncherRuntime.UpdateCoordinator.GetSnapshots();
+        var pausable = tasks.Where(t => t.IsActive && LauncherDownloadGate.CanPause(t.Id))
+            .ToDictionary(t => t.Id, t => LauncherDownloadGate.IsPaused(t.Id), StringComparer.Ordinal);
+        RefreshInstallProgress(tasks);
+        _titleUpdates.RefreshActivity(_text, tasks, pausable, LauncherDownloadGate.LimitMbps);
         ShowWorkshopProgress();
+        // An open flyout with a live transfer may need one last sample to expire stale
+        // speed/ETA. Paused, waiting, hidden and completed tasks never need polling.
+        if (_titleUpdates.IsActivityFlyoutOpen && tasks.Any(t =>
+                t.SpeedBytesPerSecond > 0 && !pausable.GetValueOrDefault(t.Id)))
+            _activityTimer?.Start();
     }
 
-    // SetTitleBar owns the drag area. Only pass the two command groups through to XAML.
+    internal void OpenTaskCenter() => ShowTaskCenterAt(DetachedNavigation ? TitleBar : ShellNav);
+
+    private void ShowTaskCenterAt(FrameworkElement anchor)
+    {
+        if (TitleUpdateInteractionBlocked || _updateDialogOpen || _exitRequested || anchor.XamlRoot is null) return;
+        RefreshTitleUpdates();
+        RefreshUpdateActivity();
+        PlayThemeSound(_titleUpdates.IsActivityFlyoutOpen ? "back" : "selected");
+        // Align the home flyout with the launch controls. Right-aligning it to the
+        // small download button pushes the wider panel against the window edge.
+        bool home = anchor == _titleUpdates.Buttons[0];
+        _titleUpdates.Show(home ? RepositoryStatusRow : anchor, home);
+    }
+
+    private void ReviewFailedTask(UpdateTaskSnapshot task)
+    {
+        if (TitleUpdateInteractionBlocked || _exitRequested || !task.IsError || !task.IsUpdate) return;
+        // Retrying a stale row must never silently install a different version.
+        if (task.Kind == "repo" && task.RepoKey.Length > 0 &&
+            LauncherRuntime.Settings.Updates.LastResult?.Updates.FirstOrDefault(item =>
+                LauncherRepositoryInstall.Same(item.Repo, task.RepoKey)) is { } target &&
+            target.LatestVersion == task.Subtitle && !LauncherRuntime.UpdateCoordinator.IsRepoUpdating(target.Repo))
+        {
+            PortUpdateApplyOne(target.Repo);
+            return;
+        }
+        OnTitleUpdateRequested(task.Kind switch
+        {
+            "launcher" when PendingLauncherVersion == task.Subtitle => TitleUpdateKind.Launcher,
+            "plugin" => TitleUpdateKind.Plugins,
+            "mod" => TitleUpdateKind.Mods,
+            _ => TitleUpdateKind.Settings,
+        });
+    }
+
+    private void TitleBar_AfterInsetChange(object? sender, object args)
+    {
+        TitleBar.LayoutUpdated -= TitleBar_AfterInsetChange;
+        UpdateTitleHitRegions();
+    }
+
+    private void QueueTitleRefresh()
+    {
+        if (_closed || _titleRefreshQueued) return;
+        _titleRefreshQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _titleRefreshQueued = false;
+            if (!_closed && _customTitleBarRegistered && !IsWindowMinimized())
+                UpdateCaptionInset();
+        });
+    }
+
+    // SetTitleBar owns the drag area. Pass the page links and window commands through to XAML.
     private void UpdateTitleHitRegions()
     {
-        if (_closed || !_customTitleBarRegistered || TitleBar.XamlRoot is not { } root) return;
+        if (_closed || !_customTitleBarRegistered || TitleBar.XamlRoot is not { } root || IsWindowMinimized()) return;
         try
         {
             double scale = root.RasterizationScale;
+            // Never let a stale XAML position mask native caption buttons during restore.
+            int inset = AppWindow.TitleBar.RightInset;
+            int limit = AppWindow.ClientSize.Width - inset;
+            if (inset <= 0 || limit <= 0) return;
             var regions = new List<RectInt32>(2);
-            foreach (var group in new[] { TitleUpdateHost, TitleBarRight })
+            foreach (var group in new FrameworkElement[] { TitleBarRight, ShellNav })
             {
+                if (group == ShellNav && DetachedNavigation) continue;
                 if (group.ActualWidth <= 0 || group.ActualHeight <= 0) continue;
                 var pos = group.TransformToVisual(Root).TransformPoint(new(0, 0));
-                regions.Add(new RectInt32((int)Math.Floor(pos.X * scale), (int)Math.Floor(pos.Y * scale),
-                    (int)Math.Ceiling(group.ActualWidth * scale), (int)Math.Ceiling(group.ActualHeight * scale)));
+                int left = Math.Max(0, (int)Math.Floor(pos.X * scale));
+                int right = Math.Min(limit, (int)Math.Ceiling((pos.X + group.ActualWidth) * scale));
+                if (right <= left) continue;
+                regions.Add(new RectInt32(left, (int)Math.Floor(pos.Y * scale),
+                    right - left, (int)Math.Ceiling(group.ActualHeight * scale)));
             }
             InputNonClientPointerSource.GetForWindowId(AppWindow.Id)
                 .SetRegionRects(NonClientRegionKind.Passthrough, regions.ToArray());
@@ -142,12 +245,12 @@ public sealed partial class MainWindow
 
     private void RefreshTitleUpdates()
     {
-        if (_closed) return;
+        if (_closed || _activitySuspended) return;
         bool downloading = _lastUpdateSnapshot.Activity == Updates.UpdateUiActivity.Downloading
             && _lastUpdateSnapshot.BackgroundDownload;
         bool ready = _lastUpdateSnapshot.Activity == Updates.UpdateUiActivity.ReadyToInstall;
-        double? progress = downloading ? (_lastUpdateSnapshot.ProgressPercent ?? 0) : null;
-        _titleUpdates.Refresh(_text, PendingLauncherVersion, _pendingPorts, _pendingMods, progress, ready, _pendingPlugins);
+        // A background download already has a live task, so do not count it twice.
+        _titleUpdates.Refresh(_text, downloading ? null : PendingLauncherVersion, _pendingPorts, _pendingMods, ready, _pendingPlugins);
     }
 
     private async Task CheckWorkshopUpdatesAsync(bool startup = false)
@@ -169,7 +272,7 @@ public sealed partial class MainWindow
 
     private async void OnTitleUpdateRequested(TitleUpdateKind kind)
     {
-        if (MainInteractionBlocked || _activeTitleDialogs.Contains(kind) || _updateDialogOpen || Root.XamlRoot is not { } root)
+        if (TitleUpdateInteractionBlocked || _activeTitleDialogs.Contains(kind) || _updateDialogOpen || Root.XamlRoot is not { } root)
             return;
         _activeTitleDialogs.Add(kind);
         try
@@ -181,7 +284,7 @@ public sealed partial class MainWindow
                     if (_lastUpdateSnapshot.Activity == Updates.UpdateUiActivity.Downloading && _lastUpdateSnapshot.BackgroundDownload)
                     {
                         if (!PreferencesPane.IsOpen)
-                            SettingsButton_Click(SettingsButton, new RoutedEventArgs());
+                            OpenShellSection(NavSettings, "updates");
                         PreferencesPane.SelectUpdatesCategory();
                         break;
                     }
@@ -196,9 +299,12 @@ public sealed partial class MainWindow
                         }
                     }
                     break;
+                case TitleUpdateKind.Settings:
+                    OpenSettingsCategory(PreferencesPane.SelectUpdatesCategory, initialCategory: "updates");
+                    break;
                 case TitleUpdateKind.Plugins:
                     if (!PreferencesPane.IsOpen)
-                        SettingsButton_Click(SettingsButton, new RoutedEventArgs());
+                        OpenShellSection(NavSettings, "updates");
                     PreferencesPane.SelectPluginUpdates();
                     break;
                 case TitleUpdateKind.Repositories:
@@ -213,7 +319,7 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is COMException or InvalidOperationException or ArgumentException
             or IOException or HttpRequestException or UnauthorizedAccessException or JsonException)
         {
-            LauncherLog.Write("updates", $"标题栏更新失败：{error.Message}");
+            LauncherLog.Write("updates", $"任务中心操作失败：{error.Message}");
             if (!_closed) ShowLauncherNotice("updates.failure", _text.Get("updates"), _text.Get("updateFailed"));
         }
         finally { _activeTitleDialogs.Remove(kind); }

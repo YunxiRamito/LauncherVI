@@ -48,12 +48,14 @@ internal sealed class LauncherTrayIcon : IDisposable
     private readonly Action _onExit;
     private readonly Action _onMenu;
     private readonly string _tip;
+    private readonly uint _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
     private readonly WndProcDelegate _wndProc;   // 必须字段持有，否则 GC 后回调地址失效
 
     private ushort _classAtom;
     private nint _hwnd;
     private nint _icon;
     private bool _iconOwned;
+    private nint _themeIcon;
     private bool _added;
     private bool _disposed;
     private long _lastMenuAt;
@@ -92,6 +94,33 @@ internal sealed class LauncherTrayIcon : IDisposable
 
     /// <summary>Shell 是否接受了 NIM_ADD。失败通常是 explorer 重启期间，图标没进通知区。</summary>
     internal bool IsAttached => _added;
+    internal int LastAddError { get; private set; }
+
+    internal void EnsureAttached()
+    {
+        if (!_disposed && !_added && _hwnd != 0) AddIcon();
+    }
+
+    // The theme owns this handle. Reuse the default icon after a theme change and
+    // retain the current choice across Explorer's TaskbarCreated notification.
+    internal void SetThemeIcon(nint icon)
+    {
+        if (_disposed || (_themeIcon == icon && _added)) return;
+        _themeIcon = icon;
+        if (!_added)
+        {
+            EnsureAttached();
+            return;
+        }
+        var data = NewData();
+        data.uFlags = NIF_ICON;
+        data.hIcon = _themeIcon != 0 ? _themeIcon : _icon;
+        if (!Shell_NotifyIcon(NIM_MODIFY, ref data))
+        {
+            _added = false;
+            EnsureAttached();
+        }
+    }
 
     /// <summary>托盘气泡提示。只在第一次收到“关闭/最小化到托盘”时用。</summary>
     internal void Notify(string title, string message)
@@ -142,11 +171,16 @@ internal sealed class LauncherTrayIcon : IDisposable
         var data = NewData();
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = (int)WM_TRAY;
-        data.hIcon = _icon;
+        data.hIcon = _themeIcon != 0 ? _themeIcon : _icon;
         data.szTip = Truncate(_tip, 127);
         if (!Shell_NotifyIcon(NIM_ADD, ref data))
-            return;
-
+        {
+            LastAddError = Marshal.GetLastPInvokeError();
+            // Explorer can have accepted the icon before the initial call timed out.
+            // MODIFY addresses only this instance's HWND and id.
+            if (!Shell_NotifyIcon(NIM_MODIFY, ref data)) return;
+        }
+        LastAddError = 0;
         _added = true;
 
         // NIM_SETVERSION 之后 uCallbackMessage 的回参才带事件码；不设的话只能收到老式 WM_*。
@@ -178,6 +212,12 @@ internal sealed class LauncherTrayIcon : IDisposable
 
     private nint WindowProc(nint hwnd, uint message, nint wParam, nint lParam)
     {
+        if (_taskbarCreated != 0 && message == _taskbarCreated && !_disposed && _hwnd != 0)
+        {
+            _added = false;
+            EnsureAttached();
+            return 0;
+        }
         switch ((int)message)
         {
             case (int)WM_TRAY:
@@ -310,6 +350,9 @@ internal sealed class LauncherTrayIcon : IDisposable
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern nint LoadIcon(nint instance, nint name);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessage(string name);
 
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(nint icon);

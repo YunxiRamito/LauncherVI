@@ -4,15 +4,16 @@ namespace LauncherVI;
 // before the installed list or active theme changes, then keep it on disk.
 internal readonly record struct ThemeSoundSelection(string? ProfileId, string? PackId)
 {
-    internal const string BuiltInPackId = "@builtin"; // '@' is not a valid theme slug.
+    internal const string BuiltInPackId = "@builtin"; // Legacy preference only. Never a theme slug.
     internal string Key => string.IsNullOrEmpty(ProfileId) ? string.Empty : $"{PackId}/{ProfileId}";
 
     internal static ThemeSoundSelection From(LauncherThemePack pack, string profileId) =>
-        new(profileId, ReferenceEquals(pack, LauncherThemeDefaults.BuiltInSounds) ||
-            pack.Id == "vi-classic" && profileId == LauncherThemeDefaults.SoundProfileId ? BuiltInPackId : pack.Id);
+        new(profileId, pack.Id);
 
     internal ThemeSoundSelection Pin(IReadOnlyList<LauncherThemePack> installed, LauncherThemePack? active)
     {
+        if (PackId == BuiltInPackId)
+            return default;
         if (string.IsNullOrEmpty(ProfileId) || PackId != null && LauncherThemePack.ClassicProfile(PackId) == null)
             return this;
         var source = LauncherThemeDefaults.ResolveSoundPack(installed, active, ProfileId, PackId);
@@ -27,35 +28,34 @@ internal static class LauncherThemeDefaults
 {
     internal const string SoundProfileId = "gta-vi";
 
-    // This audio-only source is never added to the installed list or used for scene playback.
-    internal static LauncherThemePack BuiltInSounds { get; } = new(
-        "launcher-ui", "GTA VI", "vi", null, null, LauncherThemeLoadingTextLayout.Vi, 0,
-        null, null, [], [], [], [], [],
-        new[] { "select", "selected", "progress", "back", "toggle" }.Select(action =>
-            new LauncherThemeSound(SoundProfileId, "GTA VI UI sounds", action, action, action + ".mp3")),
-        Path.Combine(AppContext.BaseDirectory, "assets", "sounds", SoundProfileId));
-
     internal static LauncherThemePack? ResolveSoundPack(IReadOnlyList<LauncherThemePack> installed,
         LauncherThemePack? active, string? profileId, string? packId = null)
     {
-        if (string.IsNullOrEmpty(profileId))
+        if (string.IsNullOrEmpty(profileId) || packId == ThemeSoundSelection.BuiltInPackId)
             return null;
         bool Provides(LauncherThemePack pack) => pack.ButtonSounds.Any(s => s.ProfileId == profileId);
-        if (packId == ThemeSoundSelection.BuiltInPackId)
-            return Provides(BuiltInSounds) ? BuiltInSounds : null;
-        if (LauncherThemePack.ClassicProfile(packId) != null)
+        if (profileId != "skin" && LauncherThemePack.ClassicProfile(packId) != null)
         {
             // Migrate a profile pinned to the wrong old all-in-one pack, without redirecting
             // to a third-party provider that happens to use the same ID.
-            if (profileId == SoundProfileId) return BuiltInSounds;
             return installed.FirstOrDefault(pack => pack.Id == packId && Provides(pack))
                 ?? installed.FirstOrDefault(pack => LauncherThemePack.ClassicProfile(pack.Id) == profileId && Provides(pack));
         }
         if (packId is not null)
             return installed.FirstOrDefault(pack => pack.Id == packId && Provides(pack));
-        if (active is not null && Provides(active))
-            return active;
-        return installed.FirstOrDefault(Provides) ?? (profileId == SoundProfileId ? BuiltInSounds : null);
+        return installed.FirstOrDefault(pack => pack.Id == active?.Id && Provides(pack))
+            ?? installed.FirstOrDefault(Provides);
+    }
+
+    internal static (LauncherThemePack? Pack, string? Profile) EffectiveSound(
+        IReadOnlyList<LauncherThemePack> installed, LauncherThemePack? active, string mode, ThemeSoundSelection manual)
+    {
+        if (mode == "manual")
+            return (ResolveSoundPack(installed, active, manual.ProfileId, manual.PackId), manual.ProfileId);
+        if (mode != "theme" || active is null || active.ButtonSounds.Count == 0)
+            return default;
+        var profile = active.ButtonSounds.FirstOrDefault(sound => sound.ProfileId == "skin") ?? active.ButtonSounds[0];
+        return (active, profile.ProfileId);
     }
 
     internal static IEnumerable<(LauncherThemePack Pack, LauncherThemeSound Sound)> SoundOptions(
@@ -64,13 +64,16 @@ internal static class LauncherThemeDefaults
         // The V editions and Online share the same recordings. Keep a selected provider
         // stable and show one choice per classic family. Custom packs stay independent.
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var pack in installed.Append(BuiltInSounds))
+        foreach (var pack in installed)
         {
             var family = LauncherThemePack.ClassicProfile(pack.Id);
             foreach (var sound in pack.ButtonSounds.DistinctBy(s => s.ProfileId))
             {
-                if (family != null && (family == SoundProfileId || !seen.Add(family))) continue;
-                var source = family == null ? pack : installed.FirstOrDefault(p => p.Id == selected.PackId &&
+                // A V2 skin profile is unique to its package, even when the ID also
+                // names a classic edition with a shared legacy sound library.
+                bool shared = family is not null && sound.ProfileId == family;
+                if (shared && !seen.Add(family!)) continue;
+                var source = !shared ? pack : installed.FirstOrDefault(p => p.Id == selected.PackId &&
                     LauncherThemePack.ClassicProfile(p.Id) == family && p.ButtonSounds.Any(s => s.ProfileId == family)) ?? pack;
                 yield return (source, sound);
             }
@@ -87,7 +90,8 @@ internal static class LauncherThemeDefaults
         try
         {
             archive = await client.DownloadAsync(entry, staging, progress, cancellation).ConfigureAwait(false);
-            await store.InstallArchiveAsync(archive, entry.Id, cancellation).ConfigureAwait(false);
+            await store.InstallArchiveAsync(archive, entry.Id, cancellation, entry.ThemeSchema, entry.Tags,
+                entry.MinLauncherVersion).ConfigureAwait(false);
             new LauncherThemeInstallRecords(Path.Combine(cache, "installed.json"))
                 .Record(entry.Id, entry.Version, DateTimeOffset.UtcNow);
         }

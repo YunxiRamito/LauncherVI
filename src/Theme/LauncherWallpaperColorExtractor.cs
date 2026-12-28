@@ -19,7 +19,7 @@ internal static class LauncherWallpaperColorExtractor
 {
     private const int SampleDimension = 64;
     private const int HueBuckets = 24;
-    private static readonly ConcurrentDictionary<string, string?> Cache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, string> Cache = new(StringComparer.OrdinalIgnoreCase);
 
     internal static async Task<string?> ExtractAsync(ActiveWallpaper? wallpaper, CancellationToken cancellation = default)
     {
@@ -27,46 +27,39 @@ internal static class LauncherWallpaperColorExtractor
             return null;
 
         string key = BuildCacheKey(wallpaper);
-        if (Cache.TryGetValue(key, out string? cached))
+        if (Cache.TryGetValue(key, out var cached))
             return cached;
 
-        string? result = await Task.Run(async () =>
+        var result = await Task.Run(async () =>
         {
             string? imagePath = wallpaper.Kind == WallpaperMediaKind.Image
                 ? wallpaper.MainPath
                 : wallpaper.PreviewPath;
 
-            if (!string.IsNullOrWhiteSpace(imagePath) && File.Exists(imagePath))
-            {
-                string? fromPixels = await ExtractFromImageFileAsync(imagePath, cancellation).ConfigureAwait(false);
-                if (fromPixels is not null)
-                    return fromPixels;
-            }
-
-            if (!string.IsNullOrWhiteSpace(wallpaper.ProjectDir))
-            {
-                string? fromScheme = TryReadProjectSchemeColor(wallpaper.ProjectDir);
-                if (fromScheme is not null)
-                    return fromScheme;
-            }
-
-            return null;
+            var pixels = !string.IsNullOrWhiteSpace(imagePath) && File.Exists(imagePath)
+                ? await ExtractFromImageFileAsync(imagePath, cancellation).ConfigureAwait(false)
+                : null;
+            if (pixels is not null || string.IsNullOrWhiteSpace(wallpaper.ProjectDir))
+                return pixels;
+            return TryReadProjectSchemeColor(wallpaper.ProjectDir);
         }, cancellation).ConfigureAwait(false);
 
-        if (!cancellation.IsCancellationRequested)
+        if (result is not null && !cancellation.IsCancellationRequested)
         {
             if (Cache.Count > 128)
                 Cache.Clear();
-            Cache[key] = result;
+            // Do not overwrite a live sample that arrived while decoding the preview.
+            Cache.TryAdd(key, result);
         }
         return result;
     }
 
     internal static void RememberColor(ActiveWallpaper? wallpaper, string hex)
     {
-        if (wallpaper is null || !LauncherPalette.TryParseColor(hex, out _))
+        if (wallpaper is null)
             return;
         string key = BuildCacheKey(wallpaper);
+        if (Cache.Count > 128) Cache.Clear();
         Cache[key] = hex;
     }
 
@@ -95,35 +88,40 @@ internal static class LauncherWallpaperColorExtractor
             using var memory = new MemoryStream(fileBytes, writable: false);
             using IRandomAccessStream stream = memory.AsRandomAccessStream();
 
-            BitmapDecoder decoder = await BitmapDecoder.CreateAsync(stream);
-            uint srcW = decoder.PixelWidth;
-            uint srcH = decoder.PixelHeight;
-            if (srcW == 0 || srcH == 0)
-                return null;
-
-            uint dstW = Math.Clamp(srcW, 1u, (uint)SampleDimension);
-            uint dstH = Math.Clamp(srcH, 1u, (uint)SampleDimension);
-            var transform = new BitmapTransform
-            {
-                ScaledWidth = dstW,
-                ScaledHeight = dstH,
-                InterpolationMode = BitmapInterpolationMode.Linear,
-            };
-
-            PixelDataProvider provider = await decoder.GetPixelDataAsync(
-                BitmapPixelFormat.Bgra8,
-                BitmapAlphaMode.Straight,
-                transform,
-                ExifOrientationMode.IgnoreExifOrientation,
-                ColorManagementMode.DoNotColorManage);
-
-            byte[] bgra = provider.DetachPixelData();
-            return QuantizeDominantAccent(bgra);
+            return await ExtractFrameAsync(stream).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or ArgumentException or OperationCanceledException)
         {
             return null;
         }
+    }
+
+    internal static async Task<string?> ExtractFrameAsync(IRandomAccessStream stream)
+    {
+        BitmapDecoder decoder = await BitmapDecoder.CreateAsync(stream);
+        uint srcW = decoder.PixelWidth;
+        uint srcH = decoder.PixelHeight;
+        if (srcW == 0 || srcH == 0)
+            return null;
+
+        uint dstW = Math.Clamp(srcW, 1u, (uint)SampleDimension);
+        uint dstH = Math.Clamp(srcH, 1u, (uint)SampleDimension);
+        var transform = new BitmapTransform
+        {
+            ScaledWidth = dstW,
+            ScaledHeight = dstH,
+            InterpolationMode = BitmapInterpolationMode.Linear,
+        };
+
+        PixelDataProvider provider = await decoder.GetPixelDataAsync(
+            BitmapPixelFormat.Bgra8,
+            BitmapAlphaMode.Straight,
+            transform,
+            ExifOrientationMode.IgnoreExifOrientation,
+            ColorManagementMode.DoNotColorManage);
+
+        byte[] bgra = provider.DetachPixelData();
+        return QuantizeDominantAccent(bgra);
     }
 
     internal static string? QuantizeDominantAccent(byte[] bgra)

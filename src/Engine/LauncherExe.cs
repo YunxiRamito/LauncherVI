@@ -196,7 +196,7 @@ internal static class LauncherExe
         var info = LauncherProcess.StartInfo(fileName, arguments, workdir, environment, redirect: false,
             nativeConsole: showConsole);
         var process = new Process { StartInfo = info };
-        process.Start();
+        StartOrDispose(process);
         // redirect:false 时 StandardInput 不存在（访问即抛 InvalidOperationException），
         // 所以"关掉 stdin 让端口不再等交互输入"只能靠重定向来做 —— 见 StartTracked。
         return process;
@@ -214,12 +214,11 @@ internal static class LauncherExe
     {
         var info = LauncherProcess.StartInfo(fileName, arguments, workdir, environment, redirect: true,
             encoding: outputEncoding);
-        var process = new Process { StartInfo = info, EnableRaisingEvents = true };
-
         // 日志模式：输出照旧重定向（进度解析靠它），同时每行再转发一份到镜像控制台窗口，
         // 这样窗口里能实时看到，启动器里的进度也不会断。
         LauncherConsoleMirror? mirror = showConsole ? LauncherConsoleMirror.Start(Path.GetFileName(fileName)) : null;
 
+        var process = new TrackedProcess(info, mirror);
         void Relay(string? line)
         {
             if (string.IsNullOrWhiteSpace(line))
@@ -235,14 +234,14 @@ internal static class LauncherExe
             mirror.Write($"── {Path.GetFileName(fileName)} ──");
             // 控制台只是观察窗口，不是游戏的生命线（P1-4）：窗口被关、宿主退出、管道断开
             // 都只停镜像（LauncherConsoleMirror 已经记了「控制台已关闭，日志继续写入文件」），
-            // 游戏继续跑。结束游戏只走用户点「强行停止」或关闭启动器主窗口。
+            // 游戏继续跑。只有用户明确选择「强行停止」才强制终止游戏。
             mirror.ConsoleClosed += () =>
                 LauncherLog.Write("launch", "控制台已关闭，游戏进程继续运行（输出仍写入日志文件）");
-            process.Exited += (_, _) => mirror.Dispose();
         }
-        process.Start();
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
+        StartOrDispose(process);
+        // Once started, the caller must receive the game even if either output pipe closed.
+        StartReader(process.BeginOutputReadLine);
+        StartReader(process.BeginErrorReadLine);
         // 重定向模式下我们不留可写的 stdin：立刻关掉，端口读到 EOF 就走非交互分支，
         // 不会卡在"请输入 y/n"这种提问上（redirect:false 的路径根本没这个机会）。
         try
@@ -254,5 +253,51 @@ internal static class LauncherExe
             LauncherLog.Write("launch", $"关闭子进程 stdin 失败：{error.Message}");
         }
         return process;
+    }
+
+    // Process.Dispose can stop exit monitoring before Exited is raised (wrapper handoff,
+    // cancelled wait). Process does not reliably raise Component.Disposed on .NET 8.
+    internal sealed class TrackedProcess : Process
+    {
+        private IDisposable? _mirror;
+
+        internal TrackedProcess(ProcessStartInfo info, IDisposable? mirror)
+        {
+            StartInfo = info;
+            EnableRaisingEvents = true;
+            _mirror = mirror;
+            if (mirror is not null) Exited += (_, _) => ReleaseMirror();
+        }
+
+        private void ReleaseMirror() => Interlocked.Exchange(ref _mirror, null)?.Dispose();
+
+        protected override void Dispose(bool disposing)
+        {
+            try { if (disposing) ReleaseMirror(); }
+            finally { base.Dispose(disposing); }
+        }
+    }
+
+    internal static void StartOrDispose(Process process)
+    {
+        try
+        {
+            if (!process.Start())
+                throw new InvalidOperationException("未能创建游戏进程。");
+        }
+        catch
+        {
+            process.Dispose();
+            throw;
+        }
+    }
+
+    private static void StartReader(Action begin)
+    {
+        try { begin(); }
+        catch (Exception error) when (error is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+        {
+            LauncherLog.Write("launch", $"读取子进程输出失败：{error.Message}");
+        }
     }
 }

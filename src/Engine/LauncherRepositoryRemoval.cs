@@ -1,4 +1,6 @@
 using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace LauncherVI.Engine;
 
@@ -12,7 +14,19 @@ internal sealed record RefusedFolder(string Path, string Reason);
 internal sealed record RepositoryRemovalPlan(
     string Repo,
     IReadOnlyList<string> Folders,
-    IReadOnlyList<RefusedFolder> Refused);
+    IReadOnlyList<RefusedFolder> Refused)
+{
+    internal string? TargetVersion { get; init; }
+    internal RemovalProtection? Protection { get; init; }
+    internal IReadOnlyList<string> InstallFolders { get; init; } = [];
+    internal IReadOnlyDictionary<string, RemovalDirectoryId?>? Identities { get; init; }
+    internal string? BlockedReason { get; init; }
+}
+
+// UI provides the live deployment root and the configured save, backup and launch paths.
+internal sealed record RemovalProtection(string DeployRoot, IReadOnlyList<string> ProtectedPaths);
+internal readonly record struct RemovalDirectoryId(ulong Volume, ulong Low, ulong High);
+
 
 /// <summary>执行结果：<see cref="Leftover"/> 非空说明有目录没删掉，调用方不能清登记。</summary>
 internal sealed record RepositoryRemovalOutcome(
@@ -133,7 +147,41 @@ internal static class LauncherRepositoryRemoval
         bool deleteFiles,
         bool deleteShaders,
         string dataDir,
-        string gameDir)
+        string gameDir,
+        RemovalProtection? protection = null)
+    {
+        var plan = PlanCore(repo, allVersions, targetVersion, repoExtraInstallDirs, repoLevelShaderDirs,
+            perVersionShaderIsolation, deleteFiles, deleteShaders, dataDir, gameDir);
+        if (!deleteFiles) return plan;
+
+        var disk = plan.DiskPlan with
+        {
+            TargetVersion = plan.TargetVersion,
+            Protection = protection,
+            InstallFolders = plan.PlannedInstallFolders,
+        };
+        string? reason = Validate(disk, out var identities);
+        // Only shared directories explicitly shown as retained may be skipped.
+        reason ??= disk.Refused.FirstOrDefault(item =>
+            !plan.ProtectedSharedFolders.Contains(item.Path, StringComparer.OrdinalIgnoreCase))?.Reason;
+        if (reason is null)
+            return plan with { DiskPlan = disk with { Identities = identities } };
+
+        // Do not delete an unrelated subset after an ownership check failed.
+        return plan with
+        {
+            DiskPlan = disk with { Folders = [], BlockedReason = reason,
+                Refused = [.. disk.Refused, .. disk.Folders.Select(path => new RefusedFolder(path, reason))] },
+            PlannedInstallFolders = [],
+            PlannedShaderFolders = [],
+            RemovesShaderCache = false,
+        };
+    }
+
+    private static VersionRemovalPlan PlanCore(
+        string repo, IReadOnlyList<InstalledVersionSnapshot> allVersions, string? targetVersion,
+        IEnumerable<string> repoExtraInstallDirs, IEnumerable<string> repoLevelShaderDirs,
+        bool perVersionShaderIsolation, bool deleteFiles, bool deleteShaders, string dataDir, string gameDir)
     {
         bool explicitFullRepo = string.IsNullOrWhiteSpace(targetVersion);
         InstalledVersionSnapshot? target = explicitFullRepo
@@ -197,7 +245,7 @@ internal static class LauncherRepositoryRemoval
         var keptShaderDirs = NormalizeValidFolders(remaining.SelectMany(v => v.ShaderDirectories));
         var keptAllDirs = keptInstallDirs.Concat(keptShaderDirs).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-        var safeInstallDirs = FilterProtectedFolders(target.Directories, keptInstallDirs, protectedShared, extraRefused);
+        var safeInstallDirs = FilterProtectedFolders(target.Directories, keptAllDirs, protectedShared, extraRefused);
         // 仅在版本隔离（perPort）模式下清理该版本专属着色器目录；共享着色器缓存绝不随单版本删除。
         var safeShaderDirs = perVersionShaderIsolation
             ? FilterProtectedFolders(target.ShaderDirectories, keptAllDirs, protectedShared, extraRefused)
@@ -388,20 +436,31 @@ internal static class LauncherRepositoryRemoval
     }
 
     /// <summary>统计多个目录的总占用空间，自动去重并跳过被上级目录已覆盖的子目录，避免重复累加。</summary>
-    internal static long SumNonOverlappingDirSizes(IEnumerable<string> directories, int maxEntries = 50_000)
+    internal static long SumNonOverlappingDirSizes(IEnumerable<string> directories, int maxEntries = 50_000) =>
+        new DirectorySizeScan(default, maxEntries).Sum(directories);
+
+    // One scan owns one cache. Reuse measurements across version rows and their
+    // repository total, never across refreshes or installation changes.
+    internal sealed class DirectorySizeScan(CancellationToken cancellation, int maxEntries = 50_000)
     {
-        var normalized = NormalizeValidFolders(directories)
-            .Where(Directory.Exists)
-            .OrderBy(path => path.Length)
-            .ToList();
-        var topLevel = new List<string>(normalized.Count);
-        foreach (string path in normalized)
+        private readonly Dictionary<string, long> _bytes = new(StringComparer.OrdinalIgnoreCase);
+
+        internal long Sum(IEnumerable<string> directories)
         {
-            if (topLevel.Any(parent => LauncherPaths.IsInside(parent, path)))
-                continue;
-            topLevel.Add(path);
+            cancellation.ThrowIfCancellationRequested();
+            var roots = new List<string>();
+            long total = 0;
+            foreach (string path in NormalizeValidFolders(directories).OrderBy(path => path.Length))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (roots.Any(parent => LauncherPaths.IsInside(parent, path))) continue;
+                roots.Add(path);
+                if (!_bytes.TryGetValue(path, out long bytes))
+                    _bytes[path] = bytes = LauncherPaths.DirSize(path, maxEntries, cancellation: cancellation);
+                total = checked(total + bytes);
+            }
+            return total;
         }
-        return topLevel.Sum(dir => LauncherPaths.DirSize(dir, maxEntries));
     }
 
     /// <summary>删掉着色器缓存目录后收掉空壳上级目录（停在对应缓存根，绝不越界）。</summary>
@@ -507,7 +566,7 @@ internal static class LauncherRepositoryRemoval
             }
 
             if (Path.IsPathFullyQualified(full) &&
-                protectedRoots.Any(kept => LauncherPaths.IsInside(full, kept)))
+                protectedRoots.Any(kept => Overlaps(full, kept)))
             {
                 if (seenProtected.Add(full))
                 {
@@ -524,6 +583,105 @@ internal static class LauncherRepositoryRemoval
 
         return safe;
     }
+
+    private static bool Overlaps(string a, string b) =>
+        LauncherPaths.IsInside(a, b) || LauncherPaths.IsInside(b, a);
+
+    // Resolve aliases of protected roots too. The deletion side rejects links on the
+    // path entirely, but a *different* repository can be registered through a junction.
+    private static void Protect(HashSet<string> paths, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        if (!Path.IsPathFullyQualified(path))
+            throw new IOException("受保护目录不是绝对路径。");
+        string full = Path.GetFullPath(path);
+        if (!paths.Add(full)) return;
+        string current = Path.GetPathRoot(full)!;
+        foreach (string part in Path.GetRelativePath(current, full).Split(Separators, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            FileSystemInfo item = File.Exists(current) ? new FileInfo(current) : new DirectoryInfo(current);
+            if (item.Exists && (item.Attributes & FileAttributes.ReparsePoint) != 0)
+                current = item.ResolveLinkTarget(true)?.FullName ?? throw new IOException("无法确认受保护目录的实际路径。");
+        }
+        paths.Add(current);
+    }
+
+    private static string? Validate(RepositoryRemovalPlan plan, out Dictionary<string, RemovalDirectoryId?> identities)
+    {
+        identities = new(StringComparer.OrdinalIgnoreCase);
+        if (plan.BlockedReason is not null || plan.Folders.Count == 0) return plan.BlockedReason;
+        try
+        {
+            var protectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Protect(protectedPaths, LauncherPaths.SaveBackupDir);
+            Protect(protectedPaths, AppContext.BaseDirectory);
+            if (plan.Protection is { } protection)
+                foreach (string path in protection.ProtectedPaths) Protect(protectedPaths, path);
+            foreach (var entry in LauncherInstalledBuilds.ReadForRemoval())
+            {
+                if (!Same(entry.Repo, plan.Repo) || Same(entry.Source, "adopt")
+                    || (plan.TargetVersion is { Length: > 0 } version && !Same(version, entry.Version)))
+                {
+                    Protect(protectedPaths, entry.Directory);
+                    continue;
+                }
+                if (plan.Protection is not { } policy || !Path.IsPathFullyQualified(policy.DeployRoot)) continue;
+                string expected = Path.Combine(policy.DeployRoot, LauncherPaths.RepoSegment(entry.Repo),
+                    LauncherPaths.SafeSegment(entry.Version), LauncherPaths.SafeSegment(entry.BuildId));
+                expected = Path.GetFullPath(expected);
+                if (LauncherPaths.IsInside(policy.DeployRoot, expected)
+                    && Same(Path.TrimEndingDirectorySeparator(Path.GetFullPath(entry.Directory)), expected))
+                    owned.Add(expected);
+            }
+            if (plan.Protection is not null && plan.InstallFolders.Any(folder => !owned.Contains(Path.TrimEndingDirectorySeparator(folder))))
+                return "无法确认安装目录归属。外部导入或已迁移的目录仅可移出列表。";
+
+            foreach (string path in plan.Folders)
+            {
+                string refusal = SafetyRefusal(path, LauncherPaths.DataDir, string.Empty);
+                if (refusal.Length != 0) return refusal;
+                if (protectedPaths.Any(protectedPath => Overlaps(path, protectedPath)))
+                    return $"与其它仓库、外部导入目录或受保护数据重叠，已阻止删除：{path}";
+                var identity = DirectoryIdentity(path);
+                if (plan.Identities is { } confirmed
+                    && (!confirmed.TryGetValue(path, out var prior) || identity != prior))
+                    return $"确认后目录已变化，已阻止删除：{path}";
+                identities[path] = identity;
+            }
+            return null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return $"无法确认目录归属，已阻止删除：{error.Message}";
+        }
+    }
+
+    // Compare volume + file ID, not just the path. A directory can be replaced
+    // between displaying the confirmation dialog and executing its plan.
+    private static RemovalDirectoryId? DirectoryIdentity(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+            return Directory.Exists(path) ? new(0, (ulong)Directory.GetCreationTimeUtc(path).Ticks, 0) : null;
+        const uint openExisting = 3, backupSemantics = 0x02000000, openReparsePoint = 0x00200000;
+        const int fileIdInfo = 18;
+        using var handle = CreateFileW(path, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero,
+            openExisting, backupSemantics | openReparsePoint, IntPtr.Zero);
+        if (handle.IsInvalid && Marshal.GetLastWin32Error() is 2 or 3) return null;
+        if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, fileIdInfo, out var id, 24))
+            throw new IOException($"无法读取目录标识：{path}");
+        return id;
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass,
+        out RemovalDirectoryId id, uint size);
 
     /// <summary>
     /// 这个目录能不能直接删：必须是绝对路径、不能是盘根、不能与数据目录互相包含、
@@ -550,6 +708,11 @@ internal static class LauncherRepositoryRemoval
         if (root.Length > 0 && Same(full.TrimEnd(Separators), root.TrimEnd(Separators)))
             return "盘符根目录";
 
+        if (LauncherPaths.HasReparsePoint(root, full))
+            return "目录路径包含链接或连接点";
+        if (Overlaps(full, LauncherPaths.SaveBackupDir) || Overlaps(full, AppContext.BaseDirectory))
+            return "与存档备份或启动器安装目录重叠";
+
         if (!string.IsNullOrWhiteSpace(dataDir))
         {
             // 数据目录本身、它的上级、以及它的直系子目录（settings.json / logs / cache 根）都不动；
@@ -561,6 +724,15 @@ internal static class LauncherRepositoryRemoval
                 return "是启动器数据目录的上级";
             if (LauncherPaths.IsInside(dataDir, full) && IsDirectChild(data, full))
                 return "是启动器数据目录的直系子目录";
+            if (LauncherPaths.IsInside(dataDir, full))
+            {
+                // Default layouts: <data>/<title>/saves and <data>/data/<title>/saves.
+                var parts = Path.GetRelativePath(data, full).Split(Separators, StringSplitOptions.RemoveEmptyEntries);
+                int title = parts.Length > 0 && Same(parts[0], "data") ? 1 : 0;
+                if (parts.Length > title && parts[title].Length is >= 6 and <= 16 && parts[title].All(Uri.IsHexDigit)
+                    && (parts.Length == title + 1 || Same(parts[title + 1], "saves")))
+                    return "与游戏存档目录重叠";
+            }
         }
 
         if (DownloadPackageCache.Overlaps(full))
@@ -581,6 +753,12 @@ internal static class LauncherRepositoryRemoval
         Action<RepositoryRemovalProgress>? progress = null)
     {
         using var cacheBatch = DownloadPackageCache.BeginBatch();
+        if (Validate(plan, out var initial) is { } refusal)
+        {
+            LauncherLog.Write("repository", $"卸载 {plan.Repo} 失败：{refusal}");
+            return new RepositoryRemovalOutcome(false, refusal, [], plan.Folders);
+        }
+        if (plan.Identities is null) plan = plan with { Identities = initial };
         var deleted = new List<string>();
         var leftover = new List<string>();
         if (progress is null)
@@ -655,6 +833,9 @@ internal static class LauncherRepositoryRemoval
             }
 
             Report(folderEntries.FirstOrDefault().Label ?? string.Empty, force: true);
+            // Scanning may take long enough for another process to replace a directory.
+            if (Validate(plan, out _) is { } changed)
+                return new RepositoryRemovalOutcome(false, changed, [], plan.Folders);
             foreach (var entry in folderEntries)
             {
                 if (!entry.Exists || entry.Reparse)
@@ -808,6 +989,12 @@ internal static class LauncherRepositoryRemoval
         {
             if (string.IsNullOrWhiteSpace(raw))
                 continue;
+
+            if (!Path.IsPathFullyQualified(raw))
+            {
+                refused.Add(new RefusedFolder(raw, "不是绝对路径"));
+                continue;
+            }
 
             string full;
             try

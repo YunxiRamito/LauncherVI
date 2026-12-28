@@ -24,6 +24,9 @@ internal sealed class DanmakuTheme : IDisposable
 
     private FrameworkElement? _hostRoot;
     private Border? _cornerSentinel;
+    private const string WidgetResourceKey = "LauncherVI.BuiltIn.Danmaku.Appearance";
+    private Windows.Foundation.Collections.PropertySet? _widgetOptions;
+    internal WidgetPaint? Widget { get; private set; }
     private bool _refreshQueued;
     private bool _disposed;
 
@@ -54,6 +57,8 @@ internal sealed class DanmakuTheme : IDisposable
         WatchBrushColor(AccentBrush);
         WatchBrushColor(LineBrush);
         WatchBrushColor(TextBrush);
+        WatchBrushColor(MutedBrush);
+        WatchBrushColor(AccentStrongBrush);
     }
 
     /// <summary>宿主深浅主题、主题色或圆角/方角切换后触发（已合并到同一帧 UI 回调）。</summary>
@@ -92,6 +97,10 @@ internal sealed class DanmakuTheme : IDisposable
 
     internal bool IsDark => Luminance(SurfaceColor) < 0.5;
 
+    // Keep the reading surface neutral even when the launcher artwork changes hue.
+    internal Color MessageSurface => Widget?.Fill ?? (IsHighContrast ? SurfaceColor :
+        IsDark ? Color.FromArgb(255, 34, 35, 37) : Color.FromArgb(255, 250, 250, 250));
+
     internal bool IsHighContrast
     {
         get
@@ -107,27 +116,34 @@ internal sealed class DanmakuTheme : IDisposable
         }
     }
 
-    internal bool SquareCorners =>
+    internal bool SquareCorners => Widget?.CornerRadius is double corner ? corner == 0 :
         Application.Current.Resources.TryGetValue("ControlCornerRadius", out object? value) &&
         value is CornerRadius radius && radius.TopLeft <= 0;
 
     internal FontFamily IconFont => SquareCorners ? LegacyIconFont : FluentIconFont;
 
-    internal CornerRadius CardRadius(double zoom = 1) =>
-        SquareCorners ? new CornerRadius(0) : new CornerRadius(Math.Round(10 * zoom, 1));
+    internal CornerRadius Radius(double native, double zoom = 1) =>
+        new(Widget?.CornerRadius ?? (SquareCorners ? 0 : Math.Round(native * zoom, 1)));
 
-    internal CornerRadius ControlRadius(double zoom = 1) =>
-        SquareCorners ? new CornerRadius(0) : new CornerRadius(Math.Round(6 * zoom, 1));
+    internal CornerRadius CardRadius(double zoom = 1) => Radius(10, zoom);
+    internal CornerRadius ControlRadius(double zoom = 1) => Radius(6, zoom);
+    internal CornerRadius SmallRadius(double zoom = 1) => Radius(4, zoom);
 
-    internal CornerRadius SmallRadius(double zoom = 1) =>
-        SquareCorners ? new CornerRadius(0) : new CornerRadius(Math.Round(4 * zoom, 1));
+    internal CornerRadius QuoteRadius(double zoom = 1)
+    {
+        double edge = SmallRadius(zoom).TopLeft;
+        return new CornerRadius(0, edge, edge, 0);
+    }
 
     /// <summary>
     /// 胶囊圆角按控件实际高度折半（WinUI 的 Border.CornerRadius 不会像 CSS <c>border-radius: 999px</c>
     /// 那样自动截断成半圆，写死大数会把长条拉成极端椭圆）。高度未知时用 22 的缺省值。
     /// </summary>
-    internal CornerRadius PillRadius(double height = 22) =>
-        SquareCorners ? new CornerRadius(0) : new CornerRadius(Math.Round(Math.Max(0, height) / 2.0, 1));
+    internal CornerRadius PillRadius(double height = 22)
+    {
+        double half = Math.Round(Math.Max(0, height) / 2, 1);
+        return new CornerRadius(Math.Min(half, Radius(half).TopLeft));
+    }
 
     /// <summary>
     /// 挂到浮层根画布上：监听 ActualThemeChanged 与宿主圆角扫树（LauncherCornerStyle.Sweep），
@@ -155,6 +171,55 @@ internal sealed class DanmakuTheme : IDisposable
         long token = _cornerSentinel.RegisterPropertyChangedCallback(
             Border.CornerRadiusProperty, (_, _) => ScheduleRefresh());
         _callbacks.Add((_cornerSentinel, Border.CornerRadiusProperty, token));
+
+        // Local opt-in only. A host predating widget styles never writes this resource.
+        try
+        {
+            _widgetOptions = new Windows.Foundation.Collections.PropertySet();
+            _widgetOptions.MapChanged += WidgetOptionsChanged;
+            overlayRoot.Resources[WidgetResourceKey] = _widgetOptions;
+        }
+        catch (Exception error)
+        {
+            _context.Log.Warn($"弹幕沿用原生外观（{error.GetType().Name}）");
+        }
+    }
+
+    private void WidgetOptionsChanged(object sender, object args) => ScheduleRefresh();
+
+    private void RefreshWidgetStyle()
+    {
+        Widget = null;
+        try
+        {
+            if (_widgetOptions is null) return;
+            object? Read(string key) => _widgetOptions.TryGetValue(key, out var value) ? value : null;
+            var palette = new HostPalette(SurfaceColor, TextColor, MutedColor, LineColor, AccentStrongColor);
+            if (WidgetPaint.Resolve(Read("widgetStyle") as string, IsDark, IsHighContrast,
+                    Read("skinActive") as bool?, Read("cornerRadius") as double?, palette) is { } next)
+            {
+                // Resolve the two shared brushes before any live card adopts the new style.
+                _ = next.Frame();
+                _ = next.Frame(hover: true);
+                Widget = next;
+            }
+        }
+        catch (Exception error)
+        {
+            _context.Log.Warn($"弹幕样式已还原（{error.GetType().Name}）");
+        }
+    }
+
+    internal static (Color Background, Color Name, Color Body) HistoryColors(
+        DanmakuPalette palette, bool dark, Color surface, Color text)
+    {
+        var tone = DanmakuColors.ForTheme(palette, dark);
+        Color background = Mix(surface, tone.Accent, dark ? .16 : .14);
+        // Check against the slightly brighter/darker hover fill as well.
+        Color hover = Mix(background, text, .045);
+        Color name = ReadableAccent(tone.Accent, hover, text);
+        Color body = ReadableAccent(Mix(text, tone.Ink, .58), hover, text);
+        return (background, name, body);
     }
 
     /// <summary>
@@ -164,6 +229,9 @@ internal sealed class DanmakuTheme : IDisposable
     /// </summary>
     internal CardAppearance ResolveCard(DanmakuPalette palette, double opacity, bool history)
     {
+        // Native-themed member messages retain their chosen ink and paper pair.
+        if (Widget is { } widget && (!widget.Native || palette.Name == "default"))
+            return widget.Card(palette, AccentStrongColor);
         Color surface = SurfaceColor;
         Color line = LineColor;
         Color text = TextColor;
@@ -197,16 +265,30 @@ internal sealed class DanmakuTheme : IDisposable
             baseSurface = surface;
             border = line;
             hoverBorder = hostAccent;
-            stripe = isDefault ? null : hostAccent;
+            stripe = isDefault || history ? null : hostAccent;
             nameInk = text;
             bodyInk = text;
             quoteBorder = hostAccent;
         }
+        else if (history)
+        {
+            baseSurface = surface = MessageSurface;
+            stripe = isDefault ? null : palette.Accent;
+            border = WithAlpha(text, dark ? (byte)28 : (byte)21);
+            hoverBorder = WithAlpha(text, 56);
+            bodyInk = nameInk = text;
+            if (!isDefault)
+            {
+                (baseSurface, nameInk, bodyInk) = HistoryColors(palette, dark, surface, text);
+                muted = ReadableAccent(muted, Mix(baseSurface, text, .045), text);
+            }
+            quoteBorder = isDefault ? hostAccentStrong : nameInk;
+        }
         else if (isDefault)
         {
-            baseSurface = surface;
-            border = line;
-            hoverBorder = SurfaceHoverBorderColor;
+            baseSurface = MessageSurface;
+            border = WithAlpha(text, dark ? (byte)36 : (byte)28);
+            hoverBorder = WithAlpha(text, 88);
             stripe = null;
             nameInk = text;
             bodyInk = text;
@@ -236,7 +318,7 @@ internal sealed class DanmakuTheme : IDisposable
         }
         else
         {
-            // Use the site's paired light/dark ink and background in the picker, history and live cards.
+            // Live messages with an explicit color keep the website's paired ink and surface.
             palette = DanmakuColors.ForTheme(palette, dark);
             cardAlpha = Math.Min(cardAlpha, palette.Surface.A);
             surface = baseSurface = palette.Surface;
@@ -247,7 +329,7 @@ internal sealed class DanmakuTheme : IDisposable
             nameInk = hostAccentStrong = ReadableAccent(palette.Accent, baseSurface, text);
         }
 
-        Color cardBg = WithAlpha(baseSurface, cardAlpha);
+        Color cardBg = history && isDefault && !highContrast ? Colors.Transparent : WithAlpha(baseSurface, cardAlpha);
         Color quoteBg = highContrast
             ? surface
             : WithAlpha(Mix(baseSurface, text, dark ? 0.06 : 0.045), dark ? (byte)210 : (byte)220);
@@ -337,6 +419,72 @@ internal sealed class DanmakuTheme : IDisposable
         button.Content = sample;
     }
 
+    // Keep the brush instances in use by WinUI's live visual states. A theme can change
+    // while a button is pressed or the input is focused. Never mutate system resources.
+    private readonly Dictionary<string, SolidColorBrush> _stateBrushes = new(StringComparer.Ordinal);
+
+    internal Brush ControlText => Widget is { } w ? StateBrush("Ink", w.Ink) : TextBrush;
+    internal Brush ControlMuted => Widget is { } w ? StateBrush("Muted", w.Muted) : MutedBrush;
+    internal Brush ControlAccent => Widget is { } w ? StateBrush("Accent", w.Accent) : AccentStrongBrush;
+
+    private SolidColorBrush StateBrush(string key, Color color)
+    {
+        if (!_stateBrushes.TryGetValue(key, out var brush))
+            _stateBrushes[key] = brush = new SolidColorBrush(color);
+        else if (!brush.Color.Equals(color))
+            brush.Color = color;
+        return brush;
+    }
+
+    private void SetState(Control control, string key, Color? next)
+    {
+        if (next is { } color)
+            control.Resources[key] = StateBrush(key, color);
+        else if (_stateBrushes.TryGetValue(key, out var ours) &&
+            control.Resources.TryGetValue(key, out var current) && ReferenceEquals(current, ours))
+            control.Resources.Remove(key);
+    }
+
+    internal void ApplyControlStates(Control control)
+    {
+        var widget = Widget;
+        control.FocusVisualPrimaryBrush = widget is null ? FocusBrush : StateBrush("Focus", widget.Accent);
+        control.FocusVisualSecondaryBrush = widget is null ? FocusHaloBrush : StateBrush("Halo", widget.Fill);
+        if (widget is null && _stateBrushes.Count == 0) return;
+
+        if (control is TextBox input)
+        {
+            SetState(input, "TextControlBackgroundPointerOver", widget?.Hover);
+            SetState(input, "TextControlBackgroundFocused", widget?.Fill);
+            SetState(input, "TextControlBackgroundDisabled", widget?.Fill);
+            SetState(input, "TextControlBorderBrushPointerOver", widget?.Ink);
+            SetState(input, "TextControlBorderBrushFocused", widget?.Accent);
+            SetState(input, "TextControlBorderBrushDisabled", widget?.Line);
+            SetState(input, "TextControlForegroundPointerOver", widget?.Ink);
+            SetState(input, "TextControlForegroundFocused", widget?.Ink);
+            SetState(input, "TextControlForegroundDisabled", widget?.Muted);
+            SetState(input, "TextControlPlaceholderForegroundPointerOver", widget?.Muted);
+            SetState(input, "TextControlPlaceholderForegroundFocused", widget?.Muted);
+            SetState(input, "TextControlPlaceholderForegroundDisabled", widget?.Muted);
+            if (widget is not null)
+                input.SelectionHighlightColor = StateBrush("Selection", WithAlpha(widget.Accent, 96));
+            else if (_stateBrushes.TryGetValue("Selection", out var selection) &&
+                ReferenceEquals(input.SelectionHighlightColor, selection))
+                input.ClearValue(TextBox.SelectionHighlightColorProperty);
+            return;
+        }
+
+        SetState(control, "ButtonBackgroundPointerOver", widget?.Hover);
+        SetState(control, "ButtonBackgroundPressed", widget?.Pressed);
+        SetState(control, "ButtonBackgroundDisabled", widget?.Fill);
+        SetState(control, "ButtonBorderBrushPointerOver", widget?.Accent);
+        SetState(control, "ButtonBorderBrushPressed", widget?.Ink);
+        SetState(control, "ButtonBorderBrushDisabled", widget?.Line);
+        SetState(control, "ButtonForegroundPointerOver", widget?.Ink);
+        SetState(control, "ButtonForegroundPressed", widget?.Ink);
+        SetState(control, "ButtonForegroundDisabled", widget?.Muted);
+    }
+
     private Brush ResolveBrush(string key, Color fallback)
     {
         try
@@ -380,6 +528,7 @@ internal sealed class DanmakuTheme : IDisposable
                 return;
             try
             {
+                RefreshWidgetStyle();
                 Changed?.Invoke(this, EventArgs.Empty);
             }
             catch (Exception error)
@@ -461,6 +610,22 @@ internal sealed class DanmakuTheme : IDisposable
         _disposed = true;
         Changed = null;
 
+        if (_widgetOptions is not null)
+        {
+            try
+            {
+                _widgetOptions.MapChanged -= WidgetOptionsChanged;
+                if (_hostRoot?.Resources.ContainsKey(WidgetResourceKey) == true)
+                    _hostRoot.Resources.Remove(WidgetResourceKey);
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
+            {
+                // An unloading XamlRoot may already have discarded local resources.
+            }
+            _widgetOptions = null;
+            Widget = null;
+        }
+
         if (_hostRoot is not null)
         {
             try
@@ -486,11 +651,146 @@ internal sealed class DanmakuTheme : IDisposable
             }
         }
         _callbacks.Clear();
+        _stateBrushes.Clear();
         _cornerSentinel = null;
+    }
+
+    internal readonly record struct HostPalette(Color Surface, Color Text, Color Muted, Color Line, Color Accent);
+
+    // The skin owns the frame and paper. Message identity, role tags and permitted
+    // member colors still come from the existing DanmakuColors resolver.
+    internal sealed class WidgetPaint
+    {
+        private Brush? _frame;
+        private Brush? _hoverFrame;
+        private readonly bool dark;
+
+        internal static WidgetPaint? Resolve(string? style, bool dark, bool highContrast,
+            bool? skinActive = null, double? radius = null, HostPalette? palette = null)
+        {
+            // Older hosts only announce bevel/flat. Native needs an explicit opt-in
+            // to distinguish a color-only skin from the launcher's unmodified UI.
+            if (highContrast || skinActive == false || style is not ("native" or "bevel" or "flat" or "glass") ||
+                (style == "native" && skinActive != true)) return null;
+            return new WidgetPaint(style, dark, radius, palette);
+        }
+
+        private WidgetPaint(string style, bool dark, double? radius, HostPalette? palette)
+        {
+            this.dark = dark;
+            Native = style == "native";
+            Bevel = style == "bevel";
+            Glass = style == "glass";
+            CornerRadius = radius is >= 0 and <= 48 ? radius : Native || Glass ? null : 0;
+            Color paper = Gray(dark ? (byte)0 : (byte)255);
+            Color ink = Gray(dark ? (byte)255 : (byte)0);
+            // Match the launcher's card surface. Keep a subdued tint for bevel/flat
+            // and the actual surface for native skins. Never tint with a user's chat color.
+            Color neutral = Mix(paper, ink, Bevel ? .14 : .035);
+            Color target = palette is { } host
+                ? Native || Glass ? WithAlpha(host.Surface, 255) : Mix(neutral, host.Surface, Bevel ? .22 : .08)
+                : neutral;
+            if (!Native && !Glass && palette is { } source)
+            {
+                for (int step = 0; step <= 10; step++)
+                {
+                    var candidate = Mix(target, source.Surface, step / 10d);
+                    if (Contrast(source.Text, candidate) < 4.5 || Contrast(source.Muted, candidate) < 4.5) continue;
+                    target = candidate;
+                    break;
+                }
+            }
+            // Validate against the brightest/darkest interaction state, not just rest.
+            // A mismatched custom surface must not make pressed text disappear.
+            Fill = target;
+            for (int step = 1; step <= 10 && Contrast(ink, Mix(Fill, ink, .14)) < 4.5; step++)
+                Fill = Mix(target, paper, step / 10d);
+            Hover = Mix(Fill, ink, .07);
+            Pressed = Mix(Fill, ink, .14);
+            Ink = ReadableAccent(WithAlpha(palette?.Text ?? ink, 255), Pressed, ink);
+            Muted = ReadableAccent(WithAlpha(palette?.Muted ?? Mix(Ink, Fill, .22), 255), Pressed, Ink);
+            Accent = ReadableAccent(WithAlpha(palette?.Accent ?? Ink, 255), Pressed, Ink);
+            Line = palette is { } colors && Contrast(colors.Line, Fill) >= 2
+                ? WithAlpha(colors.Line, 255) : Mix(Fill, Ink, .52);
+        }
+
+        private static Color Gray(byte level) => Color.FromArgb(255, level, level, level);
+        internal bool Bevel { get; }
+        internal bool Native { get; }
+        internal bool Glass { get; }
+        internal Color OuterFill => Glass ? WithAlpha(Fill, 239) : Fill;
+        internal double? CornerRadius { get; }
+        internal Color Fill { get; }
+        internal Color Ink { get; }
+        internal Color Muted { get; }
+        internal Color Line { get; }
+        internal Color Accent { get; }
+        internal Color Hover { get; }
+        internal Color Pressed { get; }
+        internal Thickness FrameWidth => Bevel ? new Thickness(1, 1, 2, 2) : new Thickness(1);
+
+        internal Brush Frame(bool hover = false) => hover
+            ? _hoverFrame ??= MakeFrame(true) : _frame ??= MakeFrame(false);
+
+        private Brush MakeFrame(bool hover)
+        {
+            if (Glass && !hover)
+                return new LinearGradientBrush
+                {
+                    StartPoint = new Windows.Foundation.Point(0, 0),
+                    EndPoint = new Windows.Foundation.Point(0, 1),
+                    GradientStops =
+                    {
+                        new GradientStop { Offset = 0, Color = WithAlpha(Gray(255), dark ? (byte)138 : (byte)235) },
+                        new GradientStop { Offset = 1, Color = WithAlpha(Line, 164) }
+                    }
+                };
+            if (!Bevel) return new SolidColorBrush(hover ? Accent : Line);
+            // A hard diagonal stop puts light on the top and left edges only.
+            Color highlight = hover ? Accent : Mix(Fill, Gray(255), dark ? .54 : .90);
+            Color shadow = Mix(Fill, Gray(0), dark || hover ? .92 : .65);
+            return new LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(0, 0),
+                EndPoint = new Windows.Foundation.Point(1, 1),
+                GradientStops =
+                {
+                    new GradientStop { Offset = .5, Color = highlight },
+                    new GradientStop { Offset = .5, Color = shadow }
+                }
+            };
+        }
+
+        internal CardAppearance Card(DanmakuPalette palette, Color accent)
+        {
+            Color? stripe = palette.Name == "default" ? null : palette.Accent;
+            Color name = stripe is { } tint ? ReadableAccent(tint, Hover, Ink) : Ink;
+            Color body = palette.Name switch
+            {
+                "moderation" => name,
+                "default" or "ai-blue" => Ink,
+                _ => ReadableAccent(DanmakuColors.ForTheme(palette, dark).Ink, Hover, Ink)
+            };
+            Color ai = ReadableAccent(DanmakuColors.AiBlue.Accent, Hover, Ink);
+            Color link = stripe.HasValue ? name : ReadableAccent(accent, Hover, Ink);
+            Color heart = dark ? Color.FromArgb(255, 255, 114, 148) : Color.FromArgb(255, 214, 43, 108);
+            return new CardAppearance
+            {
+                Widget = this, IsDark = dark, IsHighContrast = false,
+                Background = Fill, Border = Line, HoverBorder = Ink, Stripe = stripe,
+                NameInk = name, GuestNameInk = stripe.HasValue ? name : Muted, BodyInk = body, LinkInk = link,
+                QuoteBackground = Hover, QuoteBorder = stripe ?? link, QuoteInk = Muted,
+                LikeIdle = Muted, LikeActive = ReadableAccent(heart, Hover, Ink), TimeInk = Muted,
+                AvatarBackground = Hover, AvatarInk = name,
+                ThinkingBackground = Hover, ThinkingBorder = ai, ThinkingInk = ai,
+                AnswerPillBackground = Hover, AnswerPillBorder = ai, AnswerPillInk = ai
+            };
+        }
     }
 
     internal readonly record struct CardAppearance
     {
+        internal WidgetPaint? Widget { get; init; }
         internal required Color Background { get; init; }
         internal required Color Border { get; init; }
         internal required Color HoverBorder { get; init; }
@@ -578,15 +878,13 @@ internal static class DanmakuLocale
     internal static string ClearQuoteLabel(string? language) => Pick(language, "取消引用", "取消引用", "Cancel quote", "引用を解除");
     internal static string ShowFeedTooltip(string? language) => Pick(language, "显示弹幕", "顯示彈幕", "Show danmaku", "弾幕を表示");
     internal static string HideFeedTooltip(string? language) => Pick(language, "隐藏弹幕", "隱藏彈幕", "Hide danmaku", "弾幕を非表示");
+    internal static string DockLabel(string? language, bool expanded) => expanded
+        ? Pick(language, "收起", "收合", "Hide", "閉じる")
+        : Pick(language, "弹幕", "彈幕", "Chat", "弾幕");
     internal static string CollapseDockTooltip(string? language) =>
         Pick(language, "收起输入栏（弹幕保持显示）", "收合輸入列（彈幕保持顯示）", "Collapse input bar (keep danmaku visible)", "入力バーをたたむ（弾幕は表示したまま）");
     internal static string ExpandDockTooltip(string? language) =>
         Pick(language, "展开弹幕输入栏", "展開彈幕輸入列", "Expand danmaku input bar", "弾幕入力バーを開く");
-    internal static string DragDockTooltip(string? language) =>
-        Pick(language, "点按展开输入栏，长按拖动调整位置，右键可复位", "點按展開輸入列，長按拖曳調整位置，按右鍵可復位",
-            "Click to open, hold and drag to move, or right-click to reset", "クリックで入力欄を開く、長押ししてドラッグで移動、右クリックで位置をリセット");
-    internal static string ResetDockPosition(string? language) =>
-        Pick(language, "重置弹幕位置", "重設彈幕位置", "Reset danmaku position", "弾幕の位置をリセット");
     internal static string FeedHiddenSuffix(string? language) =>
         Pick(language, "（已隐藏）", "（已隱藏）", " (Hidden)", "（非表示）");
     internal static string HistoryTitle(string? language) => Pick(language, "历史弹幕", "歷史彈幕", "Danmaku history", "弾幕履歴");

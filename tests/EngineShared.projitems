@@ -4,6 +4,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)CatalogSiteRoutesStub.cs" Link="CatalogSiteRoutesStub.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/DownloadPackageCache.cs" Link="DownloadPackageCache.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Connection/OnlineOperation.cs" Link="OnlineOperation.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherDownloadGate.cs" Link="LauncherDownloadGate.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Connection/RepositoryDownloadRoutes.cs" Link="RepositoryDownloadRoutes.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Connection/HostedDownloads.cs" Link="HostedDownloads.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Connection/RepositoryDownloadRoutes.Parallel.cs" Link="RepositoryDownloadRoutes.Parallel.cs" />

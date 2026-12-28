@@ -20,9 +20,11 @@ public sealed partial class SettingsPane
     private string _workshopFailure = "", _operationMessage = "";
 
     internal event Action<int>? PluginUpdateCountChanged;
+    internal event Action<FrameworkElement>? TaskCenterRequested;
 
     private void InitializeUpdateCenter()
     {
+        TaskCenterButton.Click += (_, _) => TaskCenterRequested?.Invoke(TaskCenterButton);
         foreach (var filter in Enum.GetValues<ContentFilter>())
         {
             var button = new Button
@@ -34,6 +36,7 @@ public sealed partial class SettingsPane
                 Content = new TextBlock { TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center }
             };
             AutomationProperties.SetAutomationId(button, "UpdateFilter" + filter);
+            SetPanelControlStates(button);
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(6));
             button.Click += (_, _) =>
             {
@@ -120,7 +123,7 @@ public sealed partial class SettingsPane
     {
         if (!reduceMotion && !_updateMotionAttached)
         {
-            foreach (var section in new UIElement[] { RepositorySection, PluginSection, ModSection, WorkshopUpdateFeedback,
+            foreach (var section in new UIElement[] { TaskCenterButton, RepositorySection, PluginSection, ModSection, WorkshopUpdateFeedback,
                 PluginUpdateProgressBar, ContentEmpty, PortUpdateListCard, PortOptionsButton, PortUpdateOptionsCard })
                 LauncherButtonMotion.AttachFade(section);
             _updateMotionAttached = true;
@@ -149,6 +152,9 @@ public sealed partial class SettingsPane
 
     private void UpdatePortOptionsLabel()
     {
+        TaskCenterButtonLabel.Text = _text("taskCenterTitle");
+        AutomationProperties.SetName(TaskCenterButton, TaskCenterButtonLabel.Text);
+        AutomationProperties.SetAcceleratorKey(TaskCenterButton, "Ctrl+J");
         bool expanded = PortUpdateOptionsCard.Visibility == Visibility.Visible;
         PortOptionsChevron.Glyph = expanded ? "\uE70E" : "\uE70D";
         AutomationProperties.SetName(PortOptionsButton, _text("portUpdateOptions"));
@@ -195,9 +201,9 @@ public sealed partial class SettingsPane
             ((TextBlock)button.Content).Text = label;
             AutomationProperties.SetName(button, label);
             AutomationProperties.SetItemStatus(button, selected ? _text("updatesSelected") : "");
-            button.Background = (Brush)Resources[selected ? "AccentSoftBrush" : "SurfaceBrush"];
+            button.Background = (Brush)Resources[selected ? "AccentSoftBrush" : "CommandBrush"];
             button.Foreground = (Brush)Resources[selected ? "OnAccentSoftBrush" : "MutedBrush"];
-            button.BorderBrush = (Brush)Resources[selected ? "AccentStrongBrush" : "LineBrush"];
+            button.BorderBrush = (Brush)Resources[selected ? "AccentStrongBrush" : "CommandStrokeBrush"];
         }
         bool all = _contentFilter == ContentFilter.All;
         bool includeRepo = all || _contentFilter == ContentFilter.Repositories;
@@ -320,15 +326,51 @@ public sealed partial class SettingsPane
             batch.Click += (_, _) => ApplyWorkshopContentAsync(null, null);
             ModSection.Children.Add(batch);
         }
-        foreach (var mod in _modUpdates)
+        var modGroups = _modUpdates
+            .GroupBy(mod => mod.Item.Id, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.ToList())
+            .ToList();
+        foreach (var group in modGroups)
         {
-            var item = mod.Item;
-            string scope = string.Join(" · ", new[] { mod.Build.Repo, mod.Build.Version, mod.Build.BuildId }
-                .Where(s => !string.IsNullOrWhiteSpace(s)));
-            bool fixLayout = LauncherWorkshopStore.IsPandaMartLayoutFix(mod.Installed, item);
-            ModSection.Children.Add(BuildContentUpdateRow(item.LocalizedTitle(language), fixLayout ? "mods/plugins/" : mod.Installed.Version,
-                fixLayout ? "VISE plugins/" : item.Version, item.SizeBytes, scope, $"ModUpdate_{item.Id}_{mod.Build.Repo}_{mod.Build.BuildId}",
-                !_applyingContent, () => ApplyWorkshopContentAsync(null, mod), CompanionNote(item)));
+            if (group.Count == 1)
+            {
+                var mod = group[0];
+                var item = mod.Item;
+                string scope = string.Join(" · ", new[] { mod.Build.Repo, mod.Build.Version, mod.Build.BuildId }
+                    .Where(s => !string.IsNullOrWhiteSpace(s)));
+                bool fixLayout = LauncherWorkshopStore.IsPandaMartLayoutFix(mod.Installed, item);
+                ModSection.Children.Add(BuildContentUpdateRow(item.LocalizedTitle(language), fixLayout ? "mods/plugins/" : mod.Installed.Version,
+                    fixLayout ? "VISE plugins/" : item.Version, item.SizeBytes, scope, $"ModUpdate_{item.Id}_{mod.Build.Repo}_{mod.Build.BuildId}",
+                    !_applyingContent, () => ApplyWorkshopContentAsync(null, mod), CompanionNote(item)));
+                continue;
+            }
+
+            var first = group[0];
+            var groupedItem = first.Item;
+            string[] currentVersions = group
+                .Select(m => LauncherWorkshopStore.IsPandaMartLayoutFix(m.Installed, m.Item) ? "mods/plugins/" : m.Installed.Version)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            bool allFixLayout = group.All(m => LauncherWorkshopStore.IsPandaMartLayoutFix(m.Installed, m.Item));
+            string currentText = currentVersions.Length == 1
+                ? currentVersions[0]
+                : AboutLoc("updatesMultipleVersions", "多个版本");
+            string latestText = allFixLayout ? "VISE plugins/" : groupedItem.Version;
+            string[] targets = group
+                .Select(m => string.Join(" ", new[] { m.Build.Repo, m.Build.Version }.Where(s => !string.IsNullOrWhiteSpace(s))))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(2)
+                .ToArray();
+            string targetSummary = string.Join(" · ", targets);
+            string installCountLabel = string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                AboutLoc("updatesModInstallCountFormat", "{0} 份安装"), group.Count);
+            string groupedContext = string.IsNullOrWhiteSpace(targetSummary)
+                ? installCountLabel
+                : $"{installCountLabel} · {targetSummary}";
+            var installs = group.Select(m => m.Installed).ToList();
+            ModSection.Children.Add(BuildContentUpdateRow(groupedItem.LocalizedTitle(language), currentText,
+                latestText, groupedItem.SizeBytes, groupedContext, $"ModUpdate_{groupedItem.Id}",
+                !_applyingContent, () => ApplyWorkshopContentAsync(null, null, installs), CompanionNote(groupedItem)));
         }
     }
 
@@ -357,7 +399,8 @@ public sealed partial class SettingsPane
         WorkshopUpdateFeedback.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = !_reduceMotion });
     });
 
-    private async void ApplyWorkshopContentAsync(WorkshopPluginUpdate? plugin, WorkshopModUpdate? mod)
+    private async void ApplyWorkshopContentAsync(WorkshopPluginUpdate? plugin, WorkshopModUpdate? mod,
+        IReadOnlyList<WorkshopInstalledRecord>? modSelection = null)
     {
         if (_applyingContent || XamlRoot is not { } root) return;
         _applyingContent = true;
@@ -377,7 +420,7 @@ public sealed partial class SettingsPane
             }
             else
             {
-                await WorkshopControl.ShowModUpdatesAsync(root, mod?.Installed);
+                await WorkshopControl.ShowModUpdatesAsync(root, mod?.Installed, modSelection);
                 _operationMessage = "";
             }
         }

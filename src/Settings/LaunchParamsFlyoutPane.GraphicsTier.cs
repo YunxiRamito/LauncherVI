@@ -10,7 +10,7 @@ using Windows.UI;
 namespace LauncherVI;
 
 /// <summary>
-/// Five-tier Performance <-> Quality slider card inside the Quick Params flyout,
+/// Five-tier Performance to Quality slider card inside the Quick Params flyout,
 /// providing real-time hardware-anchored FPS and VRAM pressure estimates plus 1-click apply.
 /// </summary>
 public sealed partial class LaunchParamsFlyoutPane
@@ -18,8 +18,7 @@ public sealed partial class LaunchParamsFlyoutPane
     private PrimaryGpuInfo? _tierGpu;
     private GraphicsTierPlan? _tierPlan;
     private bool _tierLoading;
-    private bool _tierInitializedForRepo;
-    private string _tierRepoSignature = string.Empty;
+    private (LaunchParameterTarget Target, string Version, string? Directory, string? Profile)? _tierIdentity;
 
     private static readonly string[] TierNameKeys =
     [
@@ -36,18 +35,19 @@ public sealed partial class LaunchParamsFlyoutPane
         GraphicsTierApplyButton.Content = Text("graphicsTierApply");
         AutomationProperties.SetName(GraphicsTierSlider, Text("graphicsTierHeading"));
         AutomationProperties.SetName(GraphicsTierApplyButton, Text("graphicsTierApply"));
-        RefreshGraphicsTierCard();
     }
 
     private void RefreshGraphicsTierCard()
     {
-        if (GraphicsTierCard is null)
+        if (GraphicsTierCard is null || !_isOpen || _isClosing)
             return;
 
         var settings = LauncherRuntime.Settings;
-        string repo = settings.Ui.SelectedRepo;
+        string repo = _parameterTarget.Repo;
         if (string.IsNullOrWhiteSpace(repo) || repo == LauncherLocalRepository.Id)
         {
+            _tierPlan = null;
+            _tierIdentity = null;
             GraphicsTierCard.Visibility = Visibility.Collapsed;
             return;
         }
@@ -55,11 +55,10 @@ public sealed partial class LaunchParamsFlyoutPane
         GraphicsTierCard.Visibility = Visibility.Visible;
         _tierGpu ??= LauncherGraphicsTier.DetectPrimaryGpu();
 
-        string sig = $"{repo}|{_activeFlyoutProfile?.Id ?? "classic"}|{settings.Ui.SelectedVersion}";
-        if (!_tierInitializedForRepo || !string.Equals(_tierRepoSignature, sig, StringComparison.OrdinalIgnoreCase))
+        var identity = (_parameterTarget, _activeFlyoutVersion, _activeFlyoutInstallDir, _activeFlyoutProfile?.Id);
+        if (_tierIdentity != identity)
         {
-            _tierRepoSignature = sig;
-            _tierInitializedForRepo = true;
+            _tierIdentity = identity;
             int inferred = LauncherGraphicsTier.InferInitialTier(
                 _activeFlyoutProfile, repo, settings, _flyoutSettingsIni, _flyoutControlsIni, _tierGpu);
             _tierLoading = true;
@@ -72,12 +71,12 @@ public sealed partial class LaunchParamsFlyoutPane
 
     private void UpdateGraphicsTierPreview(int tier)
     {
-        if (_tierGpu is null)
+        if (_tierGpu is null || !_isOpen || _isClosing || GraphicsTierCard.Visibility != Visibility.Visible)
             return;
 
         tier = Math.Clamp(tier, 0, LauncherGraphicsTier.TierCount - 1);
         var settings = LauncherRuntime.Settings;
-        string repo = settings.Ui.SelectedRepo;
+        string repo = _parameterTarget.Repo;
 
         GraphicsTierPlan plan = _activeFlyoutProfile is { } profile
             ? LauncherGraphicsTier.BuildPortProfilePlan(
@@ -129,7 +128,7 @@ public sealed partial class LaunchParamsFlyoutPane
             : Text("graphicsTierNoChanges");
 
         bool gameRunning = GameSettingsSession.IsRunning && _activeFlyoutProfile is not null;
-        GraphicsTierApplyButton.IsEnabled = !gameRunning && plan.ChangedCount > 0;
+        GraphicsTierApplyButton.IsEnabled = ApplyButton.IsEnabled && !gameRunning && plan.ChangedCount > 0;
         GraphicsTierApplyButton.Content = plan.ChangedCount > 0
             ? string.Format(CultureInfo.CurrentCulture, Text("graphicsTierApplyCount"), plan.ChangedCount)
             : Text("graphicsTierAlreadyMatched");
@@ -137,23 +136,32 @@ public sealed partial class LaunchParamsFlyoutPane
 
     private void GraphicsTierSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs args)
     {
-        if (GraphicsTierNameText is null)
+        if (_tierLoading || GraphicsTierNameText is null || _tierGpu is null)
             return;
         int tier = Math.Clamp((int)Math.Round(args.NewValue), 0, LauncherGraphicsTier.TierCount - 1);
-        if (!_tierLoading)
-            SoundRequested?.Invoke(this, "progress");
+        SoundRequested?.Invoke(this, "progress");
         UpdateGraphicsTierPreview(tier);
     }
 
     private void GraphicsTierApplyButton_Click(object sender, RoutedEventArgs args)
     {
-        if (_tierPlan is not { } plan || _tierGpu is null)
+        if (!_isOpen || _isClosing || _loading || _flyoutProfileLoading || !ApplyButton.IsEnabled ||
+            _tierPlan is not { ChangedCount: > 0 } plan || _tierGpu is null)
             return;
 
+        // A delayed click must never apply another repository's preview or switch
+        // from an independent profile to the global parameter set.
         var settings = LauncherRuntime.Settings;
-        string repo = settings.Ui.SelectedRepo;
-        if (string.IsNullOrWhiteSpace(repo))
+        var target = LaunchParameterTarget.Selected(settings);
+        string repo = target.Repo;
+        if (target != _parameterTarget || string.IsNullOrWhiteSpace(repo) || repo == LauncherLocalRepository.Id
+            || _tierIdentity != (target, settings.Ui.SelectedVersion, FlyoutInstallDir(repo), _activeFlyoutProfile?.Id)
+            || plan.ClassicMode != (_activeFlyoutProfile is null)
+            || (_activeFlyoutProfile is { } active && !IsCurrentFlyoutProfile(active)))
+        {
+            Refresh();
             return;
+        }
 
         if (_activeFlyoutProfile is { } profile)
         {
@@ -176,7 +184,7 @@ public sealed partial class LaunchParamsFlyoutPane
         }
         else
         {
-            if (!LauncherGraphicsTier.ApplyClassicPlan(settings, repo, plan.Tier, _tierGpu))
+            if (!LauncherGraphicsTier.ApplyClassicPlan(target, plan.Tier, _tierGpu))
             {
                 ApplyHint.Text = Text("graphicsTierSaveFailed");
                 return;

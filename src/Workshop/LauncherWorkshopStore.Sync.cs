@@ -221,6 +221,7 @@ internal static partial class LauncherWorkshopStore
             GetModHealth(current, verifyHashes: true) == (step.Action == "repair" ? ModHealth.Missing : ModHealth.Ready);
     }
 
+    // ModsPane.Sync owns the exclusive PortOperation for this whole plan.
     internal static async Task<IReadOnlyList<ModSyncResult>> RunModSyncAsync(IReadOnlyList<ModSyncStep> plan,
         IProgress<(int Index, int Total, string Title, double Fraction)>? progress,
         CancellationToken cancellation, string language = "zh-CN", LauncherWorkshopRegistry? registry = null,
@@ -242,14 +243,19 @@ internal static partial class LauncherWorkshopStore
                     results.Add(new(step, false, DependencyMissing(language, failed.Step.Title).Message));
                 else if (step.Action == "install" && step.Package is { } item)
                 {
-                    var result = await SyncModAcrossReposAsync(item, [step.Target], [], reporter, cancellation,
+                    var result = await SyncModUnderOperationAsync(item, [step.Target], [], reporter, cancellation,
                         reg, httpClientOverride, runningProcessChecker, language, sync: step).ConfigureAwait(false);
                     results.Add(new(step, result.Ok, result.Details.FirstOrDefault()?.Message ?? result.Summary));
                 }
                 else
                 {
+                    using var lease = AcquireRepoWriteLock == null ? null :
+                        await AcquireRepoWriteLock(step.Target.Repo, cancellation).ConfigureAwait(false);
                     lock (LauncherWorkshopRegistry.MutationGate)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
                         results.Add(ApplyLocal(step));
+                    }
                 }
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { break; }
@@ -292,7 +298,7 @@ internal static partial class LauncherWorkshopStore
                 if (prior.Enabled == step.Enabled) return new(step, true, step.Message);
             }
             if (step.Existing == null) return Changed();
-            var change = SetModEnabled(step.Existing, step.Enabled, reg, runningProcessChecker, language);
+            var change = ChangeModsUnderWriteLocks([step.Existing], step.Enabled, null, reg, runningProcessChecker, language);
             return new(step, change.Ok, change.Message);
         }
     }

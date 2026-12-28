@@ -44,7 +44,7 @@ public static class PluginContract
     /// install / uninstall on <see cref="IThemeService"/>. Additive again: a v5 plugin keeps
     /// working unchanged.
     /// </summary>
-    public const int Version = 10;
+    public const int Version = 11;
 
     /// <summary>
     /// One entry per contract version, oldest first.
@@ -64,6 +64,7 @@ public static class PluginContract
         (8, "IPluginHostV8 核心接口（Manifest/Log/Launcher/Services/HasCapability/RequestRefresh）；IPluginHost 冻结：保留全部旧成员、不再新增，v9 之前不删"),
         (9, "IPluginNotifications 通知注册、显示和用户偏好，兼容旧版 ShowNotice"),
         (10, "ICommandProviderV10 参数化命令、UiNode 扩展（row/avatar/badge/menu-button/select 与 button 扩展）、IModBridgeService 与 IPluginDialogService"),
+        (11, "IGameProcessObserver 可选逐进程通知，按 GameProcessEvent.AttemptId 配对多开与重试"),
     ];
 
     /// <summary>File name every plugin entry assembly uses, so discovery is unambiguous.</summary>

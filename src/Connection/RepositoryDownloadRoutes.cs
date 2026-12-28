@@ -69,6 +69,7 @@ internal sealed class RepositorySpeedMeter
     // Ignore the first five seconds. A healthy interval cancels the slow streak.
     internal bool Observe(int bytes)
     {
+        if (Engine.LauncherDownloadGate.Shaped) _finished = true;
         _total += bytes;
         if (_suggested || _finished || _generation != Volatile.Read(ref generation)) return false;
         var now = _clock.GetTimestamp();
@@ -106,7 +107,7 @@ internal sealed class RepositorySpeedMeter
     {
         lock (Gate)
         {
-            if (!_finished && _generation == generation) Record(_cc, rate);
+            if (!_finished && _generation == generation && !Engine.LauncherDownloadGate.Shaped) Record(_cc, rate);
             _finished = true;
         }
     }

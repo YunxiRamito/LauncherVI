@@ -5,6 +5,17 @@ internal static class AiIssueDraftChecks
     internal static void Run(Action<bool, string> check)
     {
         const string version = "Launcher VI TEST";
+        var header = AiIssueDraft.VersionHeader("1.1.0.2");
+        var report = AiIssueDraft.Parse("现象：连接 192.0.2.10 失败", header)[0];
+        foreach (bool github in new[] { true, false })
+        {
+            string edited = AiConversationStore.Scrub(report.Body + "\nLauncher VI 203.0.113.7", null);
+            var uri = AiReplyPresentation.IssueUri(github, "测试 198.51.100.9", edited);
+            string text = Uri.UnescapeDataString(uri.OriginalString);
+            check(text.Contains("&body=Launcher VI v1.1.0.2\n现象：") &&
+                  !text.Contains("192.0.2.10") && !text.Contains("203.0.113.7") && !text.Contains("198.51.100.9"),
+                $"Issue form preserves the generated build and scrubs draft and edited IPs (GitHub={github})");
+        }
         static IReadOnlyList<AiIssueDraft> Parse(string reply) =>
             AiIssueDraft.Parse(AiConversationStore.Scrub(reply, "test-private-key"), version);
         var drafts = Parse("""

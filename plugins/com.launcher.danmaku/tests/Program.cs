@@ -15,6 +15,138 @@ void Assert(bool condition, string message)
     passed++;
 }
 
+if (args is [] or ["--widget-style"])
+{
+    foreach (bool dark in new[] { false, true })
+    {
+        foreach (string? id in new[] { null, "", "native", "unknown", "bevel", "flat" })
+        {
+            Assert(DanmakuTheme.WidgetPaint.Resolve(id, dark, true) is null, "high contrast keeps native colors");
+            var widget = DanmakuTheme.WidgetPaint.Resolve(id, dark, false);
+            if (id is not ("bevel" or "flat"))
+            {
+                Assert(widget is null, "missing or unknown styles keep the native overlay");
+                continue;
+            }
+            Assert(widget is not null && widget.Bevel == (id == "bevel"), "only the requested style is enabled");
+            var paint = widget!;
+            Assert(paint.Fill.R == paint.Fill.G && paint.Fill.G == paint.Fill.B, "neutral message paper");
+            Assert(paint.FrameWidth.Left == 1 && paint.FrameWidth.Bottom == (paint.Bevel ? 2 : 1), "square frame");
+            foreach (var fill in new[] { paint.Fill, paint.Hover, paint.Pressed })
+                Assert(fill.A == 255 && DanmakuTheme.Contrast(paint.Ink, fill) >= 4.5, "opaque and legible controls");
+            foreach (var palette in DanmakuColors.All)
+            {
+                var card = paint.Card(palette, DanmakuColors.ViceCityPink.Accent);
+                Assert(card.Background.Equals(paint.Fill) && card.IsDark == dark, "skin always owns the full background");
+                Assert(palette.Name == "default" ? card.Stripe is null : card.Stripe.Equals(palette.Accent),
+                    $"keep the original member and role colors for {palette.Name}");
+                foreach (var fill in new[] { paint.Fill, paint.Hover })
+                    foreach (var ink in new[] { card.NameInk, card.GuestNameInk, card.BodyInk, card.LinkInk,
+                        card.TimeInk, card.LikeIdle, card.LikeActive, card.QuoteInk, card.ThinkingInk, card.AvatarInk })
+                        Assert(DanmakuTheme.Contrast(ink, fill) >= 4.5, $"contrast for {palette.Name} on {id}");
+                if (palette.Name == "moderation")
+                    Assert(card.BodyInk.R > card.BodyInk.G && card.BodyInk.R > card.BodyInk.B, "moderation remains red");
+                if (palette.Name == "ai-blue")
+                    Assert(card.NameInk.B > card.NameInk.R, "AI remains identifiable");
+            }
+        }
+    }
+    // Old hosts only send a style. The new host also identifies color-only skins
+    // and can remove a radius override while the same plugin is still mounted.
+    foreach (bool dark in new[] { false, true })
+    {
+        static Windows.UI.Color Rgb(byte r, byte g, byte b) => Windows.UI.Color.FromArgb(255, r, g, b);
+        var surface = dark ? Rgb(32, 29, 61) : Rgb(249, 244, 231);
+        var text = dark ? Rgb(255, 248, 239) : Rgb(29, 30, 42);
+        var accent = dark ? Rgb(255, 224, 141) : Rgb(19, 74, 135);
+        var palette = new DanmakuTheme.HostPalette(surface, text, text, accent, accent);
+        foreach (string id in new[] { "native", "flat", "bevel", "glass" })
+        {
+            var active = DanmakuTheme.WidgetPaint.Resolve(id, dark, false, true, 7.5, palette)!;
+            Assert(active.Native == (id == "native") && active.Glass == (id == "glass"), "single style");
+            Assert(active.CornerRadius == 7.5, "authored non-integral corner has priority on all skins");
+            Assert(active.Fill.R != active.Fill.B && active.Accent.Equals(accent), "skin surface and accent reach controls");
+            Assert(active.Fill.A == 255 && (active.OuterFill.A < 255) == active.Glass, "only glass shell uses translucent paper");
+            Assert(active.FrameWidth.Right == (id == "bevel" ? 2 : 1), "hairline except for the raised frame");
+            Assert(DanmakuTheme.WidgetPaint.Resolve(id, dark, true, true, 48, palette) is null, "contrast mode restores native");
+            Assert(DanmakuTheme.WidgetPaint.Resolve(id, dark, false, false, 48, palette) is null, "detached skin restores native");
+            foreach (double? corner in new double?[] { null, 0, 3, 48, -1, 49, double.NaN, double.PositiveInfinity })
+            {
+                var adjusted = DanmakuTheme.WidgetPaint.Resolve(id, dark, false, true, corner, palette)!;
+                double? expected = corner is >= 0 and <= 48 ? corner : id is "bevel" or "flat" ? 0 : null;
+                Assert(adjusted.CornerRadius == expected, "cleared/invalid corners restore style default");
+            }
+            foreach (var source in new[] { palette, new DanmakuTheme.HostPalette(surface, surface, surface, surface, surface) })
+            {
+                var ink = DanmakuTheme.WidgetPaint.Resolve(id, dark, false, true, 0, source)!;
+                foreach (var background in new[] { ink.Fill, ink.Hover, ink.Pressed })
+                    foreach (var foreground in new[] { ink.Ink, ink.Muted, ink.Accent })
+                        Assert(DanmakuTheme.Contrast(foreground, background) >= 4.5, "legible interaction and focus states");
+                foreach (var member in DanmakuColors.All)
+                {
+                    var message = ink.Card(member, ink.Accent);
+                    Assert(member.Name == "default" ? message.Stripe is null : message.Stripe.Equals(member.Accent),
+                        "member choice and role stripe survive palette changes");
+                    var chosen = DanmakuColors.ForTheme(member, dark).Ink;
+                    if (member.Name is not ("default" or "ai-blue" or "moderation") &&
+                        DanmakuTheme.Contrast(chosen, ink.Hover) >= 4.5)
+                        Assert(message.BodyInk.Equals(chosen), "preserve legible member text colors exactly");
+                }
+            }
+        }
+    }
+    if (args.Length != 0)
+    {
+        Console.WriteLine($"PASS: {passed} widget style checks");
+        return;
+    }
+}
+
+if (args is [] or ["--history"])
+{
+    var first = new DanmakuMessage("a", "one", "Alice", "sky", false)
+        { Uid = 42, Member = true, RankTags = ["creator"], CreatedAt = "2026-12-26T08:52:00Z" };
+    var second = first with { Id = "b", Text = "two", CreatedAt = "2026-12-26T16:53:00+08:00", ReplyTo = "a", Likes = 2 };
+    var third = second with { Id = "c", Uid = 43, CreatedAt = "2026-12-26T08:53:01Z" };
+    DanmakuMessage[] cache = [third, second, first];
+    var rows = DanmakuHistoryRow.FromCache(cache).ToArray();
+    Assert(rows.Select(x => x.Message.Id).SequenceEqual(["a", "b", "c"]) && cache[0] == third,
+        "display oldest first without changing the shared live archive");
+    Assert(rows.Select(x => x.Continuation).SequenceEqual([false, true, false]) &&
+        rows[1].Message is { ReplyTo: "a", Likes: 2 }, "distinct messages share only their author header");
+    Assert(!DanmakuHistoryRow.FromCache([third, second]).First().Continuation, "restore header when the oldest row expires");
+    Assert(!DanmakuHistoryRow.FromCache([second, third, first]).Last().Continuation, "another sender interrupts a group");
+    Assert(!first.ContinuesHistoryOf(second), "out-of-order timestamps");
+    Assert(!DanmakuHistoryRow.FromCache([]).Any(), "empty cache");
+    foreach (var other in new[] {
+        second with { CreatedAt = "2026-12-26T08:53:01Z" }, second with { CreatedAt = "" },
+        second with { Color = "rose" }, second with { RankTags = [] }, second with { Nickname = "Bob" },
+        second with { GroupTag = 3 }, second with { Kind = "moderation" }, second with { Kind = "ai" },
+        second with { IsGuest = true }, second with { Anonymous = true }, second with { Uid = 0 } })
+        Assert(!other.ContinuesHistoryOf(first), "do not hide a changed or unknown identity");
+    var guest = first with { Uid = -1, Member = false, IsGuest = true };
+    Assert(!guest.ContinuesHistoryOf(guest), "two unnamed guests never share a header");
+    const string avatar = "0123456789abcdef0123456789abcdef";
+    var publicFirst = first with { Uid = -1, Avatar = avatar };
+    var publicNext = second with { Uid = -1, Avatar = avatar };
+    Assert(publicNext.ContinuesHistoryOf(publicFirst), "public member messages without uid");
+    Assert(!(publicNext with { Avatar = new string('a', 32) }).ContinuesHistoryOf(publicFirst) &&
+        !(publicNext with { Avatar = "" }).ContinuesHistoryOf(publicFirst with { Avatar = "" }),
+        "nickname alone is insufficient");
+    var known = new HashSet<string> { first.Id };
+    Assert(DanmakuHistoryRow.WithArrivals(cache, known, [first]).SequenceEqual(cache), "preserve live messages during reload");
+    Assert(DanmakuHistoryRow.WithArrivals(cache, known, [second, first]).SequenceEqual(cache), "no duplicate live messages");
+    Assert(DanmakuHistoryRow.WithArrivals(cache, known, [second], partial: true).SequenceEqual(cache),
+        "a partial archive does not replace older cached rows or move them below recent arrivals");
+    Assert(DanmakuHistoryRow.AtBottom(0, 0) && DanmakuHistoryRow.AtBottom(300, 299.5) &&
+        !DanmakuHistoryRow.AtBottom(300, 270), "only follow incoming messages when already at the bottom");
+    if (args.Length != 0)
+    {
+        Console.WriteLine($"PASS: {passed} history checks");
+        return;
+    }
+}
+
 if (args is [] or ["--rank-styles"])
 {
     DanmakuMessage ParseRank(string json)
@@ -65,8 +197,20 @@ if (args is [] or ["--rank-styles"])
         Assert(light.AccentHex == preset.AccentHex && DanmakuColors.ForTheme(preset, true) == preset,
             "keep the same accent in both themes " + preset.Name);
         if (preset.Name != "default")
+        {
             Assert(DanmakuColors.ContrastReport(light, light.Surface.A).OnLight >= 4.5,
                 "light preset contrast " + preset.Name);
+            foreach (bool dark in new[] { false, true })
+            {
+                var surface = dark ? Windows.UI.Color.FromArgb(255, 34, 35, 37) : Windows.UI.Color.FromArgb(255, 250, 250, 250);
+                var ink = dark ? Windows.UI.Color.FromArgb(255, 246, 245, 244) : Windows.UI.Color.FromArgb(255, 26, 25, 24);
+                var row = DanmakuTheme.HistoryColors(preset, dark, surface, ink);
+                Assert(row.Background != surface, "distinct history tint " + preset.Name);
+                foreach (var background in new[] { row.Background, DanmakuTheme.Mix(row.Background, row.Body, .045) })
+                    Assert(DanmakuTheme.Contrast(row.Name, background) >= 4.5 && DanmakuTheme.Contrast(row.Body, background) >= 4.5,
+                        "history label and body contrast " + preset.Name);
+            }
+        }
     }
     Assert(DanmakuColors.ForTheme(DanmakuColors.TianyiBlue, true) is { InkHex: "#66CCFF", SurfaceHex: "#092A41" },
         "dark creator preview");
@@ -147,30 +291,86 @@ if (args is [] or ["--rank-styles"])
 }
 
 // Test actual layout math without creating a XAML window or requesting a live connection.
-foreach (var bounds in new[] { new Rect(18, 14, 950, 580), new Rect(8, 30, 400, 290) })
 {
-    var bubble = new Size(42, 42);
-    var editor = new Size(378, 74);
-    var origin = new Point(bounds.Right - 42, bounds.Bottom - 50);
-    var normal = DanmakuDockLayout.Place(bounds, null, origin, bubble, editor);
-    Assert(normal.Button.Right == bounds.Right && normal.Button.Bottom == bounds.Bottom - 8, "default gap");
-    foreach (double x in new[] { 0d, .4, 1d })
-    foreach (double y in new[] { 0d, .6, 1d })
+    Assert(DanmakuDockLayout.ToggleSize(626, 304) == new Size(34, 34) &&
+        DanmakuDockLayout.ToggleSize(699, 350) == new Size(35, 35) &&
+        DanmakuDockLayout.ToggleSize(700, 349) == new Size(35, 35) &&
+        DanmakuDockLayout.ToggleSize(700, 350) == new Size(80, 35) &&
+        DanmakuDockLayout.ToggleSize(1024, 528) == new Size(80, 40) &&
+        DanmakuDockLayout.ToggleSize(2560, 1392) == new Size(80, 40), "toggle respects caption breakpoints and height limits");
+    foreach (var (language, closed, open) in new[] {
+        ("zh-CN", "弹幕", "收起"), ("zh-Hant", "彈幕", "收合"), ("en", "Chat", "Hide"), ("ja", "弾幕", "閉じる") })
     {
-        var result = DanmakuDockLayout.Place(bounds, new Point(x, y), origin, bubble, editor);
-        var b = result.Button;
-        var e = result.Editor;
-        var position = DanmakuDockLayout.Ratios(bounds, b.Left, b.Top, bubble);
-        Assert(Math.Abs(position.X - x) < .0001 && Math.Abs(position.Y - y) < .0001, "position round-trip");
-        Assert(b.Left >= e.Left && b.Right <= e.Right && b.Top >= e.Top && b.Bottom <= e.Bottom,
-            "button fits the actual animation clip");
-        Assert(e.Left >= bounds.Left && e.Right <= bounds.Right && e.Top >= bounds.Top && e.Bottom <= bounds.Bottom,
-            "expanded editor stays in bounds");
-        Assert((x != 0 || e.Left == bounds.Left) && (x != 1 || e.Right == bounds.Right) &&
-            (y != 0 || e.Top == bounds.Top) && (y != 1 || e.Bottom == bounds.Bottom), "edge positions are exact");
-        Rect band = DanmakuDockLayout.Band(bounds, e.Top, e.Bottom, 8);
-        Assert(band.Height > 48 && (band.Top >= e.Bottom + 8 || band.Bottom <= e.Top - 8),
-            "message lanes never overlap the dock");
+        Assert(DanmakuLocale.DockLabel(language, false) == closed && DanmakuLocale.DockLabel(language, true) == open,
+            "toggle uses the localized editor action");
+        var expand = DanmakuLocale.ExpandDockTooltip(language);
+        var collapse = DanmakuLocale.CollapseDockTooltip(language);
+        Assert(expand.Length > 1 && collapse.Length > 1 && expand != collapse &&
+            expand != DanmakuLocale.ShowFeedTooltip(language) && collapse != DanmakuLocale.HideFeedTooltip(language),
+            "editor actions have distinct accessible labels from feed visibility");
+    }
+    foreach (double gap in new[] { 40d, 42d, 45d, 56d, 79d, 80d, 83d, 85d })
+    {
+        var slot = new Rect(310, 200, gap, 80);
+        var dock = DanmakuDockLayout.BesideAccount(slot, 580, new Size(260, 42), 8, new Size(80, 40));
+        double expectedWidth = gap < 80 ? 40 : 80;
+        Assert(dock.Button.Width == expectedWidth && dock.Button.Left >= slot.Left &&
+            dock.Button.Right == slot.Right - Math.Min(5, gap - expectedWidth),
+            "narrow slots give up the caption or inset before overlapping the launch button");
+    }
+    foreach (double viewport in new[] { 320d, 640d, 842d, 1280d, 1920d })
+    {
+        double right = viewport - 24;
+        Size toggleSize = DanmakuDockLayout.ToggleSize(viewport, viewport * .5625 - 48);
+        foreach (double gap in new[] { 52d, 115d, 265d, 440d })
+        foreach (double height in new[] { 42d, 76d })
+        {
+            double accountLeft = right - 116;
+            var slot = new Rect(Math.Max(8, accountLeft - gap), 247, Math.Min(accountLeft - 8, gap), 103);
+            double width = DanmakuDockLayout.EditorWidth(slot, right, viewport, 228);
+            var dock = DanmakuDockLayout.BesideAccount(slot, right, new Size(width, height), 8, toggleSize);
+            var compact = DanmakuDockLayout.BesideAccount(slot, right, new Size(228, 42), 8, toggleSize);
+            Assert(dock.Button == compact.Button && dock.Button.Right == accountLeft - 5 &&
+                dock.Button.Left >= slot.Left && dock.Button.Top + toggleSize.Height / 2 == slot.Bottom &&
+                dock.Button.Width == (slot.Width < toggleSize.Width ? toggleSize.Height : toggleSize.Width) &&
+                dock.Button.Height == toggleSize.Height,
+                "toggle and collapse share a centred target clear of launch controls");
+            Assert(dock.Editor.Bottom <= dock.Button.Top - 8 && dock.Editor.Right == right &&
+                dock.Editor.Left >= 8, "editor opens upwards within the window");
+            Assert(dock.Editor.Left >= slot.Left || dock.Editor.Bottom <= slot.Top - 8,
+                "narrow editor clears the launcher controls");
+            foreach (bool scrolling in new[] { false, true })
+            {
+                var feed = DanmakuDockLayout.AccountFeed(right, dock.Editor.Top, 16, 8, 8, scrolling);
+                Assert(feed.Left >= 8 && (scrolling || feed.Width <= 312) && feed.Right == right &&
+                    feed.Bottom == dock.Editor.Top - 8, "cards clear the open editor");
+                var shorter = DanmakuDockLayout.AccountFeed(right, dock.Editor.Top, 155, 8, 8, scrolling);
+                Assert(shorter.Top == 155 && shorter.Bottom == feed.Bottom && shorter.Right == feed.Right,
+                    "right-side widgets shorten the feed from the top only");
+            }
+        }
+        Assert(DanmakuDockLayout.AccountFeed(right, 72, 90, 8, 8, false).Height == 0, "no negative card space");
+        foreach (double room in new[] { 48d, 140d, 208d, 580d })
+        {
+            var wideSlot = new Rect(8, 150, right - 124, 100);
+            double editor = DanmakuDockLayout.EditorWidth(wideSlot, right, viewport, 260);
+            var size = DanmakuDockLayout.HistorySize(editor, viewport * .5625, room);
+            Assert(size.Width + DanmakuDockLayout.HistoryFrame == editor &&
+                size.Height >= 0 && size.Height <= Math.Max(0, room - 58) &&
+                size.Height <= 400, "history matches the editor and respects available space");
+        }
+    }
+    double previousWidth = 0, previousHeight = 0;
+    foreach (double viewport in new[] { 626d, 842d, 1280d, 1500d, 1920d })
+    {
+        double right = viewport - 24;
+        double editor = DanmakuDockLayout.EditorWidth(new Rect(332, 200, right - 448, 85), right, viewport, 228);
+        var size = DanmakuDockLayout.HistorySize(editor, viewport * .5625 - 48, viewport * .5625 - 172);
+        Assert((editor > previousWidth || editor == previousWidth && editor == DanmakuDockLayout.MaxEditorWidth) &&
+            editor <= DanmakuDockLayout.MaxEditorWidth && size.Height >= previousHeight,
+            "editor and history grow together until capped");
+        previousWidth = editor;
+        previousHeight = size.Height;
     }
 }
 if (args is ["--dock-layout"])

@@ -50,8 +50,10 @@ public sealed partial class SettingsPane
 
     internal void OpenWorkshopCategoryFiltered(string kind)
     {
-        SelectWorkshopCategory();
-        WorkshopControl.SetKindFilter(kind);
+        // Carry the filter with this navigation, including any deferred transition.
+        // A dismissed settings pane must not change the next workshop visit.
+        if (!IsOpenAndActive) return;
+        OpenCategoryPage(Array.IndexOf(_categories, WorkshopButton), workshopKind: kind);
     }
 
     internal Task FocusWorkshopItemAsync(string kind, string id)

@@ -1570,13 +1570,13 @@ internal sealed class RepositoryDownloader
         Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(body)));
 
     /// <summary>
-    /// Downloads <paramref name="asset"/> into <paramref name="directory"/>. An already
-    /// verified copy is reused; an interrupted transfer resumes from its <c>.part</c>.
+    /// Writes only to the caller's staging directory. RepositoryDeployment owns final publication.
+    /// An interrupted transfer resumes from its <c>.part</c>.
     /// </summary>
     internal async Task<RepositoryDownloadOutcome> DownloadAsync(RepositoryBuildAsset asset, string directory,
         string? accessToken, IProgress<(long Received, long Total)>? progress, CancellationToken cancellation,
         string? deployRoot = null, TimeSpan? idleTimeout = null, RepositoryDownloadTrace? trace = null,
-        bool reusePackage = false)
+        bool reusePackage = false, bool resumeByDigest = false)
     {
         if (trace != null) trace.AssetId = asset.AssetId;
         using var online = new OnlineOperation(OnlineFeature.Downloads, cancellation);
@@ -1628,7 +1628,20 @@ internal sealed class RepositoryDownloader
 
         using var package = await DownloadPackageCache.AcquireAsync(reusePackage ? asset.Sha256 : null, cancellation)
             .ConfigureAwait(false);
+        // GUID staging directories are retired after every attempt. A single digest lease
+        // owns the resumable bytes outside all build directories, including across repos.
+        // Each caller still receives its own verified copy before this lease is released.
+        if (resumeByDigest && package != null)
+            part = Path.Combine(root, $".launchervi-{asset.Sha256.ToLowerInvariant()}.part");
         ValidatePaths();
+
+        // This move completes the download. The installer checks cancellation again before publishing.
+        async Task CachePublishedBuildAsync()
+        {
+            if (package is null || cancellation.IsCancellationRequested) return;
+            try { await package.StoreAsync(destination, asset.SizeBytes, cancellation).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        }
 
         if (File.Exists(destination))
         {
@@ -1658,7 +1671,7 @@ internal sealed class RepositoryDownloader
                 && await MatchesAsync(part, asset.Sha256, cancellation).ConfigureAwait(false))
             {
                 PublishPartial(pending.LastWriteTimeUtc);
-                if (package != null) await package.StoreAsync(destination, asset.SizeBytes, cancellation).ConfigureAwait(false);
+                await CachePublishedBuildAsync().ConfigureAwait(false);
                 return new RepositoryDownloadOutcome(destination, partial, true);
             }
             if (partial > 0 && partial < asset.SizeBytes)
@@ -1673,8 +1686,10 @@ internal sealed class RepositoryDownloader
         TimeSpan timeout = idleTimeout ?? TimeSpan.FromSeconds(30);
         var original = github ?? (_consoleBase == ConsoleBase && IsSha256(asset.Sha256) ? asset.PublicR2Url : null);
         bool automatic = original != null && RepositoryDownloadRoutes.Automatic;
+        var session = OnlineOperation.SessionToken;
         bool switched = false;
         bool triedCc = false;
+        bool consoleUnavailable = false;
         Uri route = originUri;
         try
         {
@@ -1707,6 +1722,25 @@ internal sealed class RepositoryDownloader
                     if (switched && trace != null) trace.Fallback = "succeeded";
                     return new RepositoryDownloadOutcome(destination, attempt.Received, false);
                 }
+                catch (Exception error) when (!mirror && !switched && !triedCc && automatic &&
+                    github == null && original != null && IsConsoleOutage(error) &&
+                    !cancellation.IsCancellationRequested && !session.IsCancellationRequested &&
+                    !OnlineOperation.SessionToken.IsCancellationRequested && RepositoryDownloadRoutes.Automatic)
+                {
+                    // Only an explicitly public, hashed R2 asset on the official console
+                    // reaches here. Never construct a mirror path from an asset ID.
+                    ValidatePaths();
+                    start = File.Exists(part) ? new FileInfo(part).Length : 0;
+                    if (start >= asset.SizeBytes) throw;
+                    var next = await RepositoryDownloadRoutes.ResolveAsync(original, asset.SizeBytes - start,
+                        cancellation, forceCc: true, sha256: asset.Sha256).ConfigureAwait(false);
+                    cancellation.ThrowIfCancellationRequested();
+                    session.ThrowIfCancellationRequested();
+                    if (next == original || !RepositoryDownloadRoutes.Automatic) throw;
+                    route = next;
+                    switched = true;
+                    consoleUnavailable = true;
+                }
                 catch (Exception error) when (mirror && !cancellation.IsCancellationRequested &&
                     !OnlineOperation.SessionToken.IsCancellationRequested &&
                     (error is HttpRequestException or RepositoryMirrorQuotaException ||
@@ -1718,9 +1752,10 @@ internal sealed class RepositoryDownloader
                         throw new HttpRequestException("CC 下载失败，请稍后重试或切换到 R2。", null,
                             (error as HttpRequestException)?.StatusCode);
                     }
-                    // Quota can change between preflight and GET. Return to R2 at most
-                    // once, including when a speed-driven switch to CC failed.
                     if (trace != null) trace.MirrorTransferFailed = error is HttpRequestException;
+                    // A slow console can still resume after CC fails. A console
+                    // that already failed this request must not be tried again.
+                    if (consoleUnavailable) throw;
                     ValidatePaths();
                     start = File.Exists(part) ? new FileInfo(part).Length : 0;
                     if (start >= asset.SizeBytes) start = 0;
@@ -1763,11 +1798,22 @@ internal sealed class RepositoryDownloader
 
             if (mirror || attempt.Meter != null) RepositoryDownloadRoutes.ReportRoute(mirror, switched, github != null);
             PublishPartial(writeTime);
-            if (package != null) await package.StoreAsync(destination, asset.SizeBytes, cancellation).ConfigureAwait(false);
+            await CachePublishedBuildAsync().ConfigureAwait(false);
             attempt.Meter?.Complete();
             return attempt;
         }
     }
+
+    private sealed class ResponseTimeoutException(string message = "下载响应超时，请重试。") : IOException(message);
+
+    // Leave 503 and its Retry-After policy to the existing same-source retry.
+    // Generic HTTP/IO errors can also mean rejected redirects, TLS or local disk errors.
+    private static bool IsConsoleOutage(Exception error) => error is
+        ResponseTimeoutException or
+        HttpRequestException { StatusCode: null, HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError } or
+        HttpRequestException { StatusCode: HttpStatusCode.RequestTimeout or HttpStatusCode.InternalServerError or
+            HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout or (HttpStatusCode)520 or (HttpStatusCode)521 or
+            (HttpStatusCode)522 or (HttpStatusCode)523 or (HttpStatusCode)524 };
 
     private static TimeSpan? RetryServiceUnavailable(HttpResponseHeaders headers)
     {
@@ -1833,7 +1879,7 @@ internal sealed class RepositoryDownloader
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
             {
                 if (mirror) throw new HttpRequestException("CC 下载响应超时，请重试。");
-                throw new IOException("下载响应超时，请重试。");
+                throw new ResponseTimeoutException();
             }
             catch (IOException) when (mirror) { throw new HttpRequestException("CC 连接中断。"); }
             finally { idle.CancelAfter(Timeout.InfiniteTimeSpan); }
@@ -1912,32 +1958,31 @@ internal sealed class RepositoryDownloader
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
             {
                 if (mirror) throw new HttpRequestException("CC 下载响应超时，请重试。");
-                throw new IOException("下载响应超时，请重试。");
+                throw new ResponseTimeoutException();
             }
             catch (IOException) when (mirror) { throw new HttpRequestException("CC 连接中断。"); }
             await using var source = stream;
+            using var body = new LauncherDownloadGate.Body(idle, timeout);
             byte[] buffer = new byte[81920];
             while (true)
             {
                 // Scope recovery to the network read only, never file writes or callbacks.
                 int read;
-                idle.CancelAfter(timeout);
                 try
                 {
-                    read = await source.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                    read = await body.ReadAsync(source, buffer).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
                 {
                     if (CanResume() && !(mirror && canSwitch)) return new(received, TimeSpan.FromMilliseconds(500));
                     if (mirror) throw new HttpRequestException("CC 下载连接超时。");
-                    throw new IOException("下载连接超时，可以从已保存的进度重试。");
+                    throw new ResponseTimeoutException("下载连接超时，可以从已保存的进度重试。");
                 }
                 catch (IOException error) when (CanResume() && IsInterruptedRead(error))
                 {
                     return new(received, TimeSpan.FromMilliseconds(500));
                 }
                 catch (IOException) when (mirror) { throw new HttpRequestException("CC 连接中断。"); }
-                finally { idle.CancelAfter(Timeout.InfiniteTimeSpan); }
                 if (read == 0) break;
                 if (read > asset.SizeBytes - received)
                     throw InvalidResponse("下载内容超过目录声明的大小");

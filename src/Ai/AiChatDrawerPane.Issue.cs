@@ -20,7 +20,7 @@ public sealed partial class AiChatDrawerPane
         {
             string Sanitize(string value) => AiConversationStore.Scrub(value,
                 _settings.Mode == AiServiceMode.Custom ? _settings.GetDecryptedApiKey() : null);
-            string version = $"Launcher VI {LauncherBuildInfo.DisplayVersion}";
+            string version = AiIssueDraft.VersionHeader(LauncherBuildInfo.DisplayVersion);
             var drafts = AiIssueDraft.Parse(Sanitize(cleaned), version);
             int selected = 0;
             var title = new TextBox

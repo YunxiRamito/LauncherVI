@@ -142,6 +142,7 @@ public sealed partial class LauncherConsolePane : UserControl
     {
         _text = text.Get;
         PaneHeading.Text = Text("consoleHeading");
+        AskAiConsoleButton.SetLabel(Text("aiAskWhale"), Text("aiAskLogHint"));
         PaneSubtitle.Text = Text("consoleSubtitle");
         ClearButton.Content = Text("consoleClear");
         CopyButton.Content = Text("consoleCopy");
@@ -179,7 +180,8 @@ public sealed partial class LauncherConsolePane : UserControl
         SetBrushColor("ConsoleMutedBrush", muted);
         SetBrushColor("ConsoleAccentBrush", accent);
         SetBrushColor("ConsoleAccentSoftBrush", accentSoft);
-        SetBrushColor("ConsoleLogBrush", logSurface);
+        SetBrushColor("ConsoleLogBrush", highContrast ? logSurface : new SolidColorBrush(isDark
+            ? LauncherPalette.WithAlpha(Colors.Black, 38) : LauncherPalette.WithAlpha(Colors.White, 100)));
         SetBrushColor("ConsoleLogTextBrush", logText);
         // 勾选框（自动滚动 / 日志模式）：未勾选用弱化描边，勾上用主题强调色 + 反色对勾。
         // 这三处颜色不进 Foreground —— 方框和对勾是模板里的主题笔刷，Foreground 只管文字。
@@ -204,6 +206,8 @@ public sealed partial class LauncherConsolePane : UserControl
         _levelError = Color.FromArgb(255, 255, 143, 143);
         _levelDebug = LauncherPalette.Mix(logColor, ((SolidColorBrush)logSurface).Color, 0.35);
 
+        AskAiConsoleButton.ApplyPalette(LauncherDialogTheme.FromBrushes(surface, line, title, text, muted,
+            accent, LauncherCornerStyle.Rounded), highContrast);
         PaneSurface.BorderBrush = lineBrush;
         Color elevatedColor = ((SolidColorBrush)surfaceBrush).Color;
         Color backdropBase = (backdrop as SolidColorBrush)?.Color ?? elevatedColor;
@@ -231,9 +235,12 @@ public sealed partial class LauncherConsolePane : UserControl
         CurrentHeader.Foreground = mutedBrush;
         FollowCheck.Foreground = mutedBrush;
         LogModeCheck.Foreground = mutedBrush;
-        foreach (var button in new[] { CopyButton, ClearButton, CancelAllButton })
+        Brush command = highContrast ? accentSoftBrush : new SolidColorBrush(LauncherControlFill.Rest(isDark));
+        Brush stroke = highContrast ? lineBrush : new SolidColorBrush(LauncherControlFill.Stroke(isDark));
+        foreach (var button in new[] { CopyButton, ClearButton, CancelAllButton, ExportButton })
         {
-            button.Background = accentSoftBrush;
+            button.Background = command;
+            button.BorderBrush = stroke;
             button.Foreground = textBrush;
             button.FocusVisualPrimaryBrush = accentBrush;
             button.FocusVisualSecondaryBrush = accentSoftBrush;
@@ -258,7 +265,11 @@ public sealed partial class LauncherConsolePane : UserControl
             brush.Color = incoming.Color;
     }
 
-    internal void SetReduceMotion(bool reduceMotion) => _reduceMotion = reduceMotion;
+    internal void SetReduceMotion(bool reduceMotion)
+    {
+        _reduceMotion = reduceMotion;
+        AskAiConsoleButton.SetMotion(_isOpen && !_isClosing && !reduceMotion);
+    }
 
     /// <summary>
     /// 「启动器动态效果」的极速档：把遮罩和日志面板的 AcrylicBrush 换成等效的半透明实色。
@@ -270,11 +281,27 @@ public sealed partial class LauncherConsolePane : UserControl
         ApplySurfaceEffects();
     }
 
+    private bool _usesShellBackground;
+    internal void SetShellBackgroundEnabled(bool enabled)
+    {
+        if (_usesShellBackground == enabled) return;
+        _usesShellBackground = enabled;
+        ApplySurfaceEffects();
+    }
+
+    private Brush? _readingSurface;
+    internal void SetReadingSurface(Brush? surface)
+    {
+        _readingSurface = surface;
+        ApplySurfaceEffects();
+    }
+
     private void ApplySurfaceEffects()
     {
         // 固定实色遮罩叠在共享高斯模糊之上，透明度动画只作用于遮罩。
         // 极速档 / 高对比度释放模糊层，保留现有实色降级。
         _backdropSpeedTint ??= new SolidColorBrush();
+        _backdropSpeedTint.Opacity = _usesShellBackground ? 0 : 1;
         var backdropTint = _highContrast
             ? LauncherPalette.OpaqueSpeedTint(BackdropAcrylic)
             : LauncherPalette.SpeedTint(BackdropAcrylic);
@@ -285,7 +312,15 @@ public sealed partial class LauncherConsolePane : UserControl
         if (!ReferenceEquals(Backdrop.Background, backdropWanted))
             Backdrop.Background = backdropWanted;
 
-        _overlayBlur.Update(_motionEffects == AppearanceMotionEffects.Full && !_highContrast && Visibility == Visibility.Visible,
+        bool integrated = _readingSurface is not null && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
+        PaneSurface.BorderThickness = integrated ? new Thickness(0) : new Thickness(1, 0, 0, 0);
+        if (integrated)
+        {
+            _overlayBlur.Release();
+            PaneSurface.Background = _readingSurface;
+            return;
+        }
+        _overlayBlur.Update(!_usesShellBackground && _motionEffects == AppearanceMotionEffects.Full && !_highContrast && Visibility == Visibility.Visible,
             BackdropAcrylic.TintColor);
 
         // 面板层根据动效设置保留亚克力
@@ -307,8 +342,10 @@ public sealed partial class LauncherConsolePane : UserControl
     /// <summary>打开日志页；若已打开则只把视图带到前台，不重放动画。</summary>
     internal void Open(Control? returnFocus, bool reduceMotion)
     {
+        LogModeCheck.IsChecked = LauncherRuntime.Settings.Ui.LogMode;
         _returnFocus = returnFocus;
         _reduceMotion = reduceMotion;
+        AskAiConsoleButton.SetMotion(!reduceMotion);
         if (_isOpen && !_isClosing)
             return;
 
@@ -346,6 +383,7 @@ public sealed partial class LauncherConsolePane : UserControl
         if (!_isOpen || _isClosing)
             return;
         _isClosing = true;
+        AskAiConsoleButton.SetMotion(false);
         Animate(opening: false, ++_animationGeneration);
     }
 
