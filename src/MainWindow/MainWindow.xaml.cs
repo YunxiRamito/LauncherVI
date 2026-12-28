@@ -280,6 +280,7 @@ public sealed partial class MainWindow : Window
         {
             LauncherCrashContext.Record(LauncherCrashContext.Action.Closed);
             _closed = true;
+            _windowEcoQoS.SetEnabled(false);
             _greetingTimerEnabled = false;
             StopLaunchProgressAnimation();
             _onlineStatusTimer.Stop();

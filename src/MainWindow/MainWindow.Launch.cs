@@ -947,11 +947,15 @@ public sealed partial class MainWindow
     {
         token.ThrowIfCancellationRequested();
         bool enabled = LauncherRuntime.Settings.Launch.CleanMemoryBeforeGame;
-        if (enabled && (_inlineLaunchLoading || _launchLoadingScreenOpen))
-            StartStage(_text.Get("memoryCleanupStage"));
-        var result = await LauncherMemoryCleanup.BeforeGameAsync(enabled, token);
+        bool started = false;
+        var result = await LauncherMemoryCleanup.BeforeGameAsync(enabled, token, onStarting: () =>
+        {
+            started = true;
+            if (_inlineLaunchLoading || _launchLoadingScreenOpen)
+                StartStage(_text.Get("memoryCleanupStage"));
+        });
         token.ThrowIfCancellationRequested();
-        if (!enabled) return;
+        if (!started) return;
         LauncherLog.Write("launch", $"System memory cleanup (working sets + standby list): {result}");
         if (_inlineLaunchLoading || _launchLoadingScreenOpen)
             StartStage(nextStageText ?? _text.Get("launchStarting"));
@@ -1448,7 +1452,7 @@ public sealed partial class MainWindow
                         scoutDispatcher.TryEnqueue(() => ConfirmGameSafeMode(settingsRun));
                     larpOutput?.Observe(line);
                     if (CanSampleRun()) benchmarkFpsObserver.ObserveText(line);
-                    gameJob.Log(line);
+                    gameJob.LogGameOutput(line);
                     // 游戏自己在启动阶段也会打进度（着色器缓存、管线预热），一起塞进加载动画。
                     ApplyGameStartupLine(line, gameGeneration);
                 }, showConsole);
@@ -1567,6 +1571,7 @@ public sealed partial class MainWindow
         {
             EnsureStartupWatcher(attempt);
             _launchInFlight = false;
+            ResumeDeferredContentCheck();
             if (_resumeSilentUpdate) ResumeSilentUpdate();
             _forceStoppedByUser = false;
             _launchJob = null;

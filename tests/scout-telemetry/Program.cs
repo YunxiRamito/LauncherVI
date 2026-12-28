@@ -1,6 +1,15 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using LauncherVI;
+
+// A same-installation child for the live ownership test. The parent closes
+// stdin to release it, including on test failure.
+if (args is ["--owned-child"])
+{
+    Console.ReadLine();
+    return;
+}
 
 int checks = 0;
 void Check(bool value, string label)
@@ -191,6 +200,28 @@ Check(ScoutCapture.FeedbackTextKey(ScoutCaptureFeedback.GateInactive) == "scoutF
       ScoutCapture.FeedbackTextKey(ScoutCaptureFeedback.None) == string.Empty,
     "feedback text keys stay mapped");
 
+foreach (var (line, expected) in new (string, double)[]
+{
+    ("GPU: 59.94 fPs", 59.94), ("FPS = 60", 60), ("FPS: 30 / 45 FPS", 45),
+    ("Frame\tTime = 20 mS", 50), ("frametime: 10ms", 100), ("25 MS/Frame", 40),
+    ("FPS: 999, 8 ms/frame", 125)
+})
+    Check(FallbackFpsCollector.TryExtractFps(line, out double parsed) && Math.Abs(parsed - expected) < 0.0001,
+        "FPS and frame time literal guards preserve formats and precedence: " + line);
+Check(!FallbackFpsCollector.TryExtractFps("created buffer #93204, 5 ms", out _), "unrelated timing skipped");
+var diagnostics = new FallbackFpsCollector();
+diagnostics.ObserveText("DLSS-G activated but unsupported");
+Check(diagnostics.DetectedFrameGenType == "", "unsupported frame generation ignored");
+diagnostics.ObserveText("DlSsG initialized");
+Check(diagnostics.DetectedFrameGenType == "dlss", "DLSS frame generation still recognized");
+diagnostics.ObserveText("settings menu: frame_generator -> off");
+diagnostics.ObserveText("FSR frame generation enabled");
+Check(diagnostics.DetectedFrameGenType == "fsr", "FSR after menu reset still recognized");
+diagnostics.ObserveText("FATAL: device lost");
+Check(diagnostics.DetectedErrorSummary.Contains("device lost"), "error without timing tokens still recorded");
+diagnostics.ObserveText("F\u001b[33mPS\u001b[0m: 24");
+Check(diagnostics.FirstFrameSeconds(null).HasValue, "strip split ANSI sequences before filtering FPS tokens");
+
 const string larpLine = "INFO times between presents over 301 frames: shortest 8.0 ms, median 16.0, "
     + "95th percentile 20.0, 99th percentile 39.0, longest 50.0; change from one to the next: median 1.0 ms, "
     + "95th percentile 2.0, largest 3.0; total interval 5000000 us";
@@ -271,6 +302,36 @@ Check(ProcessOwnershipProbe.TryCaptureStartTicks(Environment.ProcessId, out long
       !ProcessOwnershipProbe.TryCaptureStartTicks(0, out _) &&
       !ProcessOwnershipProbe.TryCaptureStartTicks(-1, out _),
     "process identity capture rejects invalid pids");
+if (OperatingSystem.IsWindows())
+{
+    using var self = Process.GetCurrentProcess();
+    Check(self.StartTime.ToUniversalTime().Ticks == selfStart, "native start time matches the wrapper identity");
+    var probe = new ProcessOwnershipProbe(self.Id, selfStart);
+    Check(probe.Probe(self.Id) == ForegroundOwnership.Game &&
+        ProcessOwnershipProbe.Probe(self.Id, selfStart - 1, self.Id) == ForegroundOwnership.Unknown,
+        "live root accepted only with original creation time");
+    var start = new ProcessStartInfo(Environment.ProcessPath!)
+    {
+        UseShellExecute = false, RedirectStandardInput = true, CreateNoWindow = true
+    };
+    if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+        start.ArgumentList.Add(typeof(CaptureHandler).Assembly.Location);
+    start.ArgumentList.Add("--owned-child");
+    using var child = Process.Start(start)!;
+    try
+    {
+        Check(probe.Probe(child.Id) == ForegroundOwnership.OwnedChild &&
+              probe.Probe(child.Id) == ForegroundOwnership.OwnedChild, "live and cached child identities agree");
+        Check(ProcessOwnershipProbe.Probe(child.Id, child.StartTime.ToUniversalTime().Ticks, self.Id)
+            == ForegroundOwnership.Other, "older process cannot be owned by a younger root");
+    }
+    finally
+    {
+        child.StandardInput.Close();
+        Check(child.WaitForExit(15000) && child.ExitCode == 0, "probe child exited");
+    }
+    Check(probe.Probe(child.Id) == ForegroundOwnership.Unknown, "cached child ownership expires on exit");
+}
 Check(EtwDxgiFrameSampler.TryStart(0, 0) is null && EtwDxgiFrameSampler.TryStart(-1, 0) is null,
     "invalid ETW pids do not start");
 

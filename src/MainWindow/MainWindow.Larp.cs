@@ -185,7 +185,7 @@ public sealed partial class MainWindow
                     if (LarpSafeMode.IsBanner(line))
                         dispatcher.TryEnqueue(() => ConfirmGameSafeMode(settingsRun));
                     output.Observe(line);
-                    LauncherLog.Write("larp", line);
+                    LauncherLog.WriteGameOutput("larp", line);
                 }, LauncherRuntime.Settings.Ui.LogMode);
             attempt.AttachGame(process, process.Id);
             UpdateForceStopButton();

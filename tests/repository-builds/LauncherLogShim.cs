@@ -7,6 +7,7 @@ namespace LauncherVI.Engine;
 /// </summary>
 internal static class LauncherLog
 {
+    internal static void WriteGameOutput(string area, string line) => Write(area, line);
     internal static void Write(string area, string message)
     {
     }

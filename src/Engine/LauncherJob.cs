@@ -37,7 +37,9 @@ internal sealed class LauncherJobSnapshot
 /// </summary>
 internal sealed class LauncherJob
 {
-    private const int MaxLogLines = 4000;
+    // Snapshots expose only the last 400 lines. Do not shift or retain thousands of
+    // unreachable entries every time a long-running game prints another line.
+    private const int MaxLogLines = 400;
 
     /// <summary>
     /// 端口（着色器编译器 / 游戏自己）每帧能刷几万行 debug 输出。以前这些全都写进
@@ -51,7 +53,8 @@ internal sealed class LauncherJob
     private int _debugLinesSkipped;
 
     private readonly object _gate = new();
-    private readonly List<LauncherJobLogEntry> _logs = [];
+    private readonly Queue<LauncherJobLogEntry> _logs = new();
+    private readonly string _logArea;
     private readonly List<System.Diagnostics.Process> _children = [];
     private readonly CancellationTokenSource _cancel = new();
     private LauncherJobProgress _progress = new(0, string.Empty, string.Empty);
@@ -63,6 +66,7 @@ internal sealed class LauncherJob
     internal LauncherJob(string kind, string label, string repo = "")
     {
         Kind = kind;
+        _logArea = $"job/{kind}";
         Label = label;
         Repo = repo;
         int counter = Interlocked.Increment(ref _counter);
@@ -80,8 +84,26 @@ internal sealed class LauncherJob
     internal bool IsRunning => State == LauncherJobState.Running;
     internal object? Result { get; private set; }
 
-    /// <summary>Raised on any progress or log change; always on a worker thread.</summary>
+    /// <summary>Job progress and diagnostics. The console reads game output directly from the log.</summary>
     internal event Action<LauncherJob>? Changed;
+
+    // StartTracked already delivers individual, nonempty lines. The launch job is
+    // marked Done at process creation, so these lines are not job state transitions.
+    internal void LogGameOutput(string line)
+    {
+        lock (_gate)
+        {
+            AppendLocked(line, "info");
+            LauncherLog.WriteGameOutput(_logArea, line);
+        }
+    }
+
+    private void AppendLocked(string text, string level)
+    {
+        if (_logs.Count == MaxLogLines)
+            _logs.Dequeue();
+        _logs.Enqueue(new LauncherJobLogEntry(DateTime.Now, level, text));
+    }
 
     internal void Log(string line, string level = "info")
     {
@@ -90,16 +112,10 @@ internal sealed class LauncherJob
         {
             if (string.IsNullOrWhiteSpace(part))
                 continue;
-            lock (_gate)
-            {
-                _logs.Add(new LauncherJobLogEntry(DateTime.Now, level, part));
-                if (_logs.Count > MaxLogLines)
-                    _logs.RemoveRange(0, _logs.Count - MaxLogLines);
-            }
-
             bool toFile;
             lock (_gate)
             {
+                AppendLocked(part, level);
                 if (string.Equals(level, "debug", StringComparison.OrdinalIgnoreCase))
                 {
                     toFile = _debugLinesWritten < MaxDebugLinesToFile;
@@ -115,7 +131,7 @@ internal sealed class LauncherJob
             }
 
             if (toFile)
-                LauncherLog.Write($"job/{Kind}", part);
+                LauncherLog.Write(_logArea, part);
             Changed?.Invoke(this);
         }
     }
@@ -223,7 +239,7 @@ internal sealed class LauncherJob
                 EndedAt = _endedAt,
                 Progress = _progress,
                 Error = Error,
-                Logs = _logs.Count <= 400 ? [.. _logs] : [.. _logs.GetRange(_logs.Count - 400, 400)],
+                Logs = _logs.ToArray(),
             };
         }
     }

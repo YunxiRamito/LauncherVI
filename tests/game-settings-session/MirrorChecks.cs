@@ -3,7 +3,11 @@ using System.Diagnostics;
 namespace LauncherVI.Engine;
 
 // Only the launch helpers are linked into these checks. No launcher log, job or game directory is needed.
-internal static class LauncherLog { internal static void Write(string category, string text) { } }
+internal static class LauncherLog
+{
+    internal static void Write(string category, string text) { }
+    internal static void FlushGameOutput() { }
+}
 internal static class LauncherGameAssets { internal const string ScarlettExecutable = "game.exe"; }
 internal static class LauncherJob { internal static void KillTree(Process process) => throw new NotSupportedException(); }
 
