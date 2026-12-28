@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using LauncherVI.Engine;
 
@@ -55,7 +56,7 @@ internal static class McpWorkshopDiagnostics
         bool idOk = TryText(args, "modId", out id);
         bool repoOk = TryText(args, "targetRepo", out repo);
         bool versionOk = TryText(args, "targetVersion", out version);
-        return idOk && repoOk && versionOk && args.Keys.All(k => k is "modId" or "targetRepo" or "targetVersion");
+        return idOk && repoOk && versionOk && args.Select(p => p.Key).All(k => k is "modId" or "targetRepo" or "targetVersion");
     }
 
     private static bool TryText(JsonObject args, string name, out string? result)
