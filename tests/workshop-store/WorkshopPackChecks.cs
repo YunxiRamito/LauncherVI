@@ -55,6 +55,7 @@ internal static class WorkshopPackChecks
             id, version = "2.0", required, requires,
             titles = new Dictionary<string, string> { ["zh-CN"] = id, ["zh-TW"] = id, ["en"] = id, ["ja"] = id },
             packageUrl = $"https://dl.ramirinko.top/workshop/test/{id}.zip",
+            imageUrl = id == "car" ? "https://dl.ramirinko.top/workshop/test/car.png" : null,
             sha256 = new string(digest, 64), sizeBytes = 800_000_000
         };
         var entry = JsonSerializer.SerializeToNode(new
@@ -72,6 +73,8 @@ internal static class WorkshopPackChecks
         var item = Parse(entry).Single();
         var pack = item.Pack!;
         Check(item.SizeBytes == 3_200_000_000 && !item.TryPackage(out _), "Aggregate size and legacy download guard");
+        Check(pack.Components.Single(c => c.Id == "car").ImageUrl?.AbsoluteUri ==
+            "https://dl.ramirinko.top/workshop/test/car.png", "Component artwork URL is retained");
         Check(LauncherWorkshopStore.ComputeState(item, [], new HashSet<string>(), null, null) ==
             WorkshopInstallState.NotInstalled, "Not a repository extra");
         void Reject(Action<JsonNode> mutate)
@@ -91,6 +94,37 @@ internal static class WorkshopPackChecks
         Reject(n => n["pack"]!["components"]![1]!["packageUrl"] = "https://dl.ramirinko.top/a/../b.zip");
         Reject(n => n["pack"]!["components"]![1]!["sha256"] = "");
         Reject(n => n["pack"]!["components"]![1]!["minCoreVersion"] = "3.0");
+        Reject(n => n["pack"]!["components"]![2]!["imageUrl"] = "https://images.example/car.png");
+        Reject(n => n["pack"]!["components"]![2]!["imageUrl"] = "https://dl.ramirinko.top/other/car.png");
+        Reject(n => n["pack"]!["components"]![2]!["imageUrl"] = "https://dl.ramirinko.top/workshop/test/../car.png");
+        var larpEntry = JsonSerializer.SerializeToNode(new
+        {
+            id = "community.ursa", kind = "mod", packageMode = "mod-pack", version = "2.0",
+            minLauncherVersion = "1.9.0.2", targetRepos = new[] { "gamingwithhomie/larp" },
+            pack = new
+            {
+                schema = 1, layout = "ursa-v1",
+                targetProfiles = new Dictionary<string, object> { ["gamingwithhomie/larp"] = new { prefix = "bin" } },
+                activation = new { provider = "ursa" },
+                components = new[] { Component("core", 'a', true) }
+            }
+        })!;
+        var larpItem = Parse(larpEntry).Single();
+        Check(larpItem.Pack?.Targets["gamingwithhomie/larp"].Prefix == "bin",
+            "Explicit Ursa target capability is retained");
+        var missingProfile = larpEntry.DeepClone();
+        missingProfile["pack"]!["targetProfiles"] = null;
+        Check(Parse(missingProfile).Count == 0, "Unverified Ursa repository must require a target profile");
+        var invalidPrefix = larpEntry.DeepClone();
+        invalidPrefix["pack"]!["targetProfiles"]!["gamingwithhomie/larp"]!["prefix"] = "mods";
+        Check(Parse(invalidPrefix).Count == 0, "Ursa target prefix must stay constrained");
+        foreach (string repo in new[] { "skuza-oss/vodka-continued", "recompdev/tequila-classic" })
+        {
+            var unverified = larpEntry.DeepClone();
+            unverified["targetRepos"] = new JsonArray(repo);
+            unverified["pack"]!["targetProfiles"] = null;
+            Check(Parse(unverified).Count == 0, $"Unverified Ursa mode must stay blocked: {repo}");
+        }
         var plan = WorkshopPackPlanner.Plan(pack, null, ["car"], [], "en");
         Check(plan.Downloads.Select(c => c.Id).ToHashSet().SetEquals(["core", "sound", "car"]),
             "Include required and transitive dependencies only");

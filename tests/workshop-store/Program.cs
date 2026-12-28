@@ -69,10 +69,16 @@ try
         await WorkshopPackChecks.VerifyFixtureAsync(testRoot, draft, directory);
         return 0;
     }
+    if (args is ["--pack-parse"])
+    {
+        WorkshopPackChecks.Run();
+        return 0;
+    }
     if (args is ["--packs"] || args.Length == 0)
     {
         WorkshopPackChecks.Run();
         await WorkshopActivationChecks.RunAsync();
+        await UrsaActivatorChecks.RunAsync();
         await PackDeploymentChecks.RunAsync(testRoot);
         Console.WriteLine("PASS  Workshop packs, deployment and activation");
         if (args is ["--packs"]) return 0;

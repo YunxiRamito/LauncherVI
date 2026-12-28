@@ -7,16 +7,16 @@ using System.Text.RegularExpressions;
 namespace LauncherVI;
 
 // Keep the cooperation key, device policy and order identity on the account server.
-// Never include a submitted code, token or returned card in a diagnostic message.
+// Never include a submitted code or returned token in a diagnostic message.
 internal static class WorkshopActivationClient
 {
     internal enum Status { Issued, Recovered, InvalidCode, SignIn, DeviceLimit, RateLimited, Quota, Unavailable, Failed }
 
-    // Avoid the generated record formatter, which would print the card in diagnostics.
-    internal sealed class Result(Status state, string? card = null)
+    // Avoid the generated record formatter, which could print a vendor credential.
+    internal sealed class Result(Status state, string? token = null)
     {
         internal Status State { get; } = state;
-        internal string? Card { get; } = card;
+        internal string? ActivationToken { get; } = token;
     }
 
     private const string IssuePath = "/api/launcher/workshop/activation/ursa/issue";
@@ -62,10 +62,15 @@ internal static class WorkshopActivationClient
             var root = json.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("ok", out var ok)) return new(Status.Failed);
             if (response.StatusCode == HttpStatusCode.OK && ok.ValueKind == JsonValueKind.True &&
-                root.TryGetProperty("cardKey", out var key) && key.ValueKind == JsonValueKind.String &&
-                key.GetString() is { } card && Regex.IsMatch(card, @"\AURSA-API-[A-Z0-9]{4}(-[A-Z0-9]{4}){2}\z") &&
                 root.TryGetProperty("idempotentReplay", out var replay) && replay.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                return new(replay.GetBoolean() ? Status.Recovered : Status.Issued, card);
+            {
+                string? activationToken = root.TryGetProperty("activationToken", out var tokenValue) &&
+                    tokenValue.ValueKind == JsonValueKind.String ? tokenValue.GetString() : null;
+                if (activationToken is not null && !UrsaActivatorCli.ValidActivationToken(activationToken))
+                    activationToken = null;
+                if (activationToken is not null)
+                    return new(replay.GetBoolean() ? Status.Recovered : Status.Issued, activationToken);
+            }
 
             if (ok.ValueKind != JsonValueKind.False || !root.TryGetProperty("error", out var error) ||
                 error.ValueKind != JsonValueKind.String) return new(Status.Failed);
@@ -81,7 +86,7 @@ internal static class WorkshopActivationClient
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
         catch (Exception e) when (e is HttpRequestException or IOException or JsonException or OperationCanceledException or FormatException)
         {
-            // A timeout can mean the provider issued a card. Never retry automatically.
+            // A timeout can mean the provider issued a token. Never retry automatically.
             return new(Status.Failed);
         }
     }

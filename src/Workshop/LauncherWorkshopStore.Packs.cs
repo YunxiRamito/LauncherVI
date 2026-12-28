@@ -18,11 +18,45 @@ internal static partial class LauncherWorkshopStore
     private static readonly string[] UrsaBinaries =
         ["winmm.dll", "native/winmm.dll", "plugins/ursa_core.asi", "Ursa_卡密激活器.exe"];
 
+    private static WorkshopPackTarget? UrsaTargetProfile(WorkshopPack pack, ModTargetBuild target,
+        string? root = null)
+    {
+        if (pack.Layout != "ursa-v1") return null;
+        WorkshopPackTarget? profile = null;
+        if (pack.Targets is not null && pack.Targets.TryGetValue(target.Repo, out var declared))
+            profile = declared;
+        else if (target.Repo.Equals("skuza-oss/vodka", StringComparison.OrdinalIgnoreCase))
+            profile = new WorkshopPackTarget("", true, "0.9.6");
+        else if (target.Repo.Equals("recompdev/tequila", StringComparison.OrdinalIgnoreCase))
+            profile = new WorkshopPackTarget("", false, "");
+        if (profile is null) return null;
+        if (profile.Prefix == "bin" && !Directory.Exists(Path.Combine(root ?? target.Directory, "bin")))
+            return null;
+        return profile;
+    }
+
+    internal static bool SupportsUrsaPackTarget(WorkshopPack pack, ModTargetBuild target) =>
+        UrsaTargetProfile(pack, target) is not null;
+
+    private static string UrsaTargetPath(WorkshopPackTarget profile, string path) =>
+        profile.Prefix.Length == 0 ? path : profile.Prefix + "/" + path;
+
     internal static string UrsaInstallDirectory(ModTargetBuild target) => target.Directory;
 
-    private static bool PackPathAllowed(string path, bool ursaCore, bool installed)
+    internal static string UrsaInstallDirectory(WorkshopPack pack, ModTargetBuild target)
+    {
+        var profile = UrsaTargetProfile(pack, target);
+        return profile?.Prefix == "bin" ? Path.Combine(target.Directory, "bin") : target.Directory;
+    }
+
+    private static bool PackPathAllowed(string path, bool ursaCore, bool installed, string? targetPrefix = null)
     {
         if (!LocalModMigration.SafeRelative(path)) return false;
+        if (targetPrefix == "bin")
+        {
+            if (!path.StartsWith("bin/", StringComparison.OrdinalIgnoreCase)) return false;
+            path = path[4..];
+        }
         if (path.StartsWith("mods/", StringComparison.OrdinalIgnoreCase))
             return PackDataExtensions.Contains(Path.GetExtension(path));
         return ursaCore && (UrsaBinaries.Contains(path, StringComparer.OrdinalIgnoreCase) ||
@@ -35,6 +69,8 @@ internal static partial class LauncherWorkshopStore
         if (record.PackComponents is not { Count: > 0 } components ||
             record.PackLayout is not ("mods-dir" or "ursa-v1") ||
             (record.PackLayout == "ursa-v1" && record.Id != "community.ursa") ||
+            record.PackTargetPrefix is not (null or "" or "bin") ||
+            (record.PackLayout == "mods-dir" && !string.IsNullOrEmpty(record.PackTargetPrefix)) ||
             record.Files.Count != record.FileHashes.Count) return false;
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -44,7 +80,7 @@ internal static partial class LauncherWorkshopStore
             bool core = record.PackLayout == "ursa-v1" && part == components[0];
             foreach (string rel in part.Files)
             {
-                if (string.IsNullOrEmpty(rel) || !PackPathAllowed(rel, core, installed: true) ||
+                if (string.IsNullOrEmpty(rel) || !PackPathAllowed(rel, core, installed: true, record.PackTargetPrefix) ||
                     !files.Add(rel) || record.FileHashes.GetValueOrDefault(rel) is not { Length: 64 })
                     return false;
             }
@@ -106,7 +142,7 @@ internal static partial class LauncherWorkshopStore
             pack.Layout is not ("mods-dir" or "ursa-v1") || pack.Components.Count == 0 ||
             (item.TargetRepos.Count > 0 && !item.TargetRepos.Contains(target.Repo, StringComparer.OrdinalIgnoreCase)) ||
             (pack.Layout == "ursa-v1" && (item.Id != "community.ursa" ||
-                target.Repo.ToLowerInvariant() is not ("skuza-oss/vodka" or "recompdev/tequila"))))
+                UrsaTargetProfile(pack, target) is null)))
             return RepairChanged(language);
 
         using var stage = new PackageStage();
@@ -151,6 +187,8 @@ internal static partial class LauncherWorkshopStore
         if ((expected == null) != (previous == null) || (previous != null &&
             (RecordDigest(previous) != RecordDigest(expected!) || previous.PackLayout != pack.Layout ||
              previous.TargetVersion != target.Version || previous.TargetBuildId != target.BuildId ||
+             (previous.PackTargetPrefix ?? string.Empty) !=
+                (pack.Layout == "ursa-v1" ? UrsaTargetProfile(pack, target, root)?.Prefix ?? string.Empty : string.Empty) ||
              !LauncherWorkshopRegistry.SameNormalizedPath(root, previous.InstalledPath) || !ValidPackInventory(previous))))
             return RepairChanged(language);
         if (MissingDependency(records, target, item.Id, item.EffectiveDependencies) is { } missing)
@@ -158,11 +196,16 @@ internal static partial class LauncherWorkshopStore
 
         var comparer = StringComparer.OrdinalIgnoreCase;
         bool ursa = pack.Layout == "ursa-v1";
-        if (ursa && target.Repo.Equals("skuza-oss/vodka", StringComparison.OrdinalIgnoreCase) &&
+        WorkshopPackTarget? ursaProfile = ursa ? UrsaTargetProfile(pack, target, root) : null;
+        if (ursa && ursaProfile is null) return RepairChanged(language);
+        if (ursa && ursaProfile!.RuntimeProxy &&
             Version.TryParse(target.Version.TrimStart('v', 'V').Split('-', 2)[0], out var version) &&
-            version >= new Version(0, 9, 6) && Directory.Exists(Path.Combine(root, "runtime")) &&
+            version >= (LauncherVersionRequirement.Parse(ursaProfile.RuntimeProxyMinVersion) ?? new Version(0, 0)) &&
+            Directory.Exists(Path.Combine(root, "runtime")) &&
             staged.SingleOrDefault(f => comparer.Equals(f.Path, "winmm.dll")) is { } proxy)
             staged.Add(proxy with { Path = "runtime/winmm.dll" });
+        if (ursa && ursaProfile!.Prefix.Length > 0)
+            staged = staged.Select(file => file with { Path = UrsaTargetPath(ursaProfile, file.Path) }).ToList();
 
         var next = new WorkshopInstalledRecord
         {
@@ -171,7 +214,9 @@ internal static partial class LauncherWorkshopStore
             InstalledPath = root, InstalledAt = DateTimeOffset.UtcNow.ToString("O"),
             InstallId = previous?.InstallId ?? Guid.NewGuid().ToString("N"),
             Enabled = previous?.Enabled ?? true, Dependencies = [.. item.EffectiveDependencies],
-            PackLayout = pack.Layout, PackComponents = [], ProxyFiles = ursa ? ["winmm.dll"] : []
+            PackLayout = pack.Layout, PackComponents = [], ProxyFiles = ursa
+                ? [UrsaTargetPath(ursaProfile!, "winmm.dll")] : [],
+            PackTargetPrefix = ursa ? ursaProfile!.Prefix : null
         };
         var retained = plan.Retained.ToDictionary(c => c.Id, comparer);
         var refreshed = plan.Downloads.Select(c => c.Id).ToHashSet(comparer);

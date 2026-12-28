@@ -17,6 +17,10 @@ internal static partial class LauncherWorkshopStore
             previous != null && (previous.Id != item.Id || !MatchesTargetBuild(previous, target) ||
                 previous.PackLayout != pack.Layout || previous.SourceType != "workshop"))
             return new(false, InvalidPackageNotice(language));
+        if (pack.Layout == "ursa-v1" && !SupportsUrsaPackTarget(pack, target))
+            return new(false, Loc(language, "此端口暂不支持 Ursa 的安装布局。", "此連接埠暫不支援 Ursa 的安裝配置。",
+                "This port does not support the Ursa installation layout yet.",
+                "このポートは Ursa のインストール構成にまだ対応していません。"));
         if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
             return new(false, LauncherVersionRequirement.Label(item.MinLauncherVersion, language));
 

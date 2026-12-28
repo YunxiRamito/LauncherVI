@@ -2,6 +2,8 @@ using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 
 namespace LauncherVI;
@@ -9,7 +11,7 @@ namespace LauncherVI;
 public sealed partial class WorkshopPane
 {
     private sealed record PackRow(PackComponent Component, CheckBox Pick, Control? Policy, CheckBox? Repair,
-        TextBlock State, StackPanel Panel);
+        Border Thumbnail, TextBlock State, StackPanel Panel);
 
     private async Task<PackChoice?> ChoosePackComponentsAsync(WorkshopItem item, ModTargetBuild target,
         WorkshopInstalledRecord? previous, string? block, Func<bool> current)
@@ -29,9 +31,19 @@ public sealed partial class WorkshopPane
         var body = new StackPanel { Spacing = 8 };
         var rows = new List<PackRow>();
         var list = new StackPanel { Spacing = 4 };
+        var gallery = new ItemsWrapGrid
+        {
+            ItemWidth = 192,
+            ItemHeight = 182,
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Visibility = Visibility.Collapsed,
+        };
+        AutomationProperties.SetAutomationId(gallery, "WorkshopPackGallery");
         if (animate)
         {
             list.ChildrenTransitions = new TransitionCollection { new RepositionThemeTransition(), new AddDeleteThemeTransition() };
+            gallery.ChildrenTransitions = new TransitionCollection { new RepositionThemeTransition(), new AddDeleteThemeTransition() };
             body.ChildrenTransitions = new TransitionCollection { new RepositionThemeTransition() };
         }
 
@@ -87,7 +99,20 @@ public sealed partial class WorkshopPane
         if (pack.Components.Count > 4) controls.Children.Add(query);
         if (pack.Components.Count(c => !c.Required) > 1 && block is null) controls.Children.Add(all);
         controls.Children.Add(list);
+        controls.Children.Add(gallery);
         body.Children.Add(controls);
+
+        bool galleryMode = false;
+        var viewMode = new ToggleButton
+        {
+            Content = PackText("图廊视图", "圖廊檢視", "Gallery view", "ギャラリー表示"),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            MinWidth = 0,
+        };
+        AutomationProperties.SetAutomationId(viewMode, "WorkshopPackGalleryToggle");
+        AutomationProperties.SetName(viewMode, (string)viewMode.Content);
+        if (animate) LauncherButtonMotion.AttachFade(viewMode);
+        controls.Children.Insert(0, viewMode);
 
         string lockLabel = PackText("锁定当前版本", "鎖定目前版本", "Pin current version", "現在の版に固定");
         var remove = Option("Uninstall", PackText("卸载此构建上的整个模组包", "解除安裝此版本上的整個模組包",
@@ -108,7 +133,23 @@ public sealed partial class WorkshopPane
             var pick = Option("Pick_" + component.Id, name, selected.Contains(component.Id));
             var details = Note("");
             details.Margin = new Thickness(32, 0, 0, 4);
-            var panel = new StackPanel { MinHeight = 48, Children = { pick, details } };
+            var thumbnail = new Border
+            {
+                Width = 180,
+                Height = 101,
+                Margin = new Thickness(0, 0, 0, 6),
+                Background = _lineBrush,
+                CornerRadius = new CornerRadius(6),
+                Child = new FontIcon
+                {
+                    Glyph = "\uE7B3",
+                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                    FontSize = 26,
+                    Foreground = _mutedBrush,
+                },
+            };
+            AutomationProperties.SetName(thumbnail, name + " · " + PackText("预览图", "預覽圖", "preview", "プレビュー"));
+            var panel = new StackPanel { MinHeight = 48, Children = { thumbnail, pick, details } };
             Control? policy = null;
             CheckBox? restore = null;
             if (installed.TryGetValue(component.Id, out var installedPart) && block is null)
@@ -170,11 +211,69 @@ public sealed partial class WorkshopPane
                 if (pick.IsChecked == true) selected.Add(component.Id); else selected.Remove(component.Id);
                 Refresh();
             };
-            rows.Add(new(component, pick, policy, restore, details, panel));
+            rows.Add(new(component, pick, policy, restore, thumbnail, details, panel));
             list.Children.Add(panel);
             if (animate) LauncherButtonMotion.AttachFade(panel);
         }
         PackChoice? choice = null;
+        void SetGalleryMode(bool enabled)
+        {
+            if (galleryMode == enabled) return;
+            galleryMode = enabled;
+            foreach (var row in rows)
+            {
+                if (enabled)
+                {
+                    list.Children.Remove(row.Panel);
+                    if (!gallery.Children.Contains(row.Panel)) gallery.Children.Add(row.Panel);
+                    row.Panel.Width = 180;
+                    row.Thumbnail.Visibility = Visibility.Visible;
+                    EnsurePackThumbnailAsync(item, row.Component, row.Thumbnail);
+                }
+                else
+                {
+                    gallery.Children.Remove(row.Panel);
+                    if (!list.Children.Contains(row.Panel)) list.Children.Add(row.Panel);
+                    row.Panel.Width = double.NaN;
+                    row.Thumbnail.Visibility = Visibility.Collapsed;
+                }
+            }
+            list.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
+            gallery.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        }
+        viewMode.Checked += (_, _) => { SetGalleryMode(true); Refresh(); };
+        viewMode.Unchecked += (_, _) => { SetGalleryMode(false); Refresh(); };
+
+        async void EnsurePackThumbnailAsync(WorkshopItem packItem, PackComponent component, Border frame)
+        {
+            if (component.ImageUrl is not { } imageUrl || frame.Tag is true) return;
+            frame.Tag = true;
+            try
+            {
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
+                var bitmap = await PreviewBitmapAsync(packItem with { PreviewImage = imageUrl }, attempt.Token);
+                if (bitmap is null || attempt.IsCancellationRequested || !frame.IsLoaded) return;
+                var image = new Image { Source = bitmap, Stretch = Stretch.UniformToFill, Opacity = 0 };
+                frame.Child = image;
+                if (_animateDetails)
+                {
+                    var fade = new DoubleAnimation { From = 0, To = 1,
+                        Duration = TimeSpan.FromMilliseconds(167),
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+                    Storyboard.SetTarget(fade, image);
+                    Storyboard.SetTargetProperty(fade, nameof(UIElement.Opacity));
+                    var storyboard = new Storyboard();
+                    storyboard.Children.Add(fade);
+                    storyboard.Begin();
+                }
+                else image.Opacity = 1;
+            }
+            catch (Exception error) when (error is OperationCanceledException or HttpRequestException or IOException or
+                ArgumentException or System.Runtime.InteropServices.COMException or InvalidOperationException or NotSupportedException)
+            {
+                // Keep the icon fallback. Artwork is optional and never blocks installation.
+            }
+        }
         void Refresh()
         {
             bool uninstall = previous is not null && remove.IsChecked == true;
@@ -243,6 +342,8 @@ public sealed partial class WorkshopPane
                 row.State.Text = string.Join(" · ", labels);
                 AutomationProperties.SetHelpText(row.Pick, row.State.Text);
                 row.Panel.Visibility = search.Length == 0 || MatchesPackSearch(c, search) ? Visibility.Visible : Visibility.Collapsed;
+                row.Thumbnail.Visibility = galleryMode ? Visibility.Visible : Visibility.Collapsed;
+                if (galleryMode) EnsurePackThumbnailAsync(item, c, row.Thumbnail);
             }
             var visible = rows.Where(r => !r.Component.Required && r.Panel.Visibility == Visibility.Visible).ToArray();
             all.IsEnabled = visible.Length > 0;

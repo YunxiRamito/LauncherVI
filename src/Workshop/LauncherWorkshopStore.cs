@@ -77,6 +77,13 @@ internal sealed class WorkshopInstalledRecord
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PackLayout { get; set; }
 
+    // Target capability selected by a mod-pack manifest. An empty prefix is
+    // omitted for legacy records, while "bin" is retained so inventory checks
+    // cannot reinterpret an installed package after a catalog change.
+    [JsonPropertyName("packTargetPrefix")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PackTargetPrefix { get; set; }
+
     [JsonPropertyName("packComponents")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<InstalledPackComponent>? PackComponents { get; set; }

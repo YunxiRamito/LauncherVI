@@ -6,7 +6,7 @@ namespace LauncherVI;
 internal static class WorkshopActivationChecks
 {
     private const string Device = "URSA-TEST-ABCD";
-    private const string DemoCard = "URSA-API-ONLY-TEST-DATA";
+    private const string DemoToken = "URSATOK-ABCDEFGHIJKLMNOP";
 
     private sealed class Handler : HttpMessageHandler
     {
@@ -43,7 +43,7 @@ internal static class WorkshopActivationChecks
         if ((await Send(token: null)).State != WorkshopActivationClient.Status.SignIn ||
             (await Send(code: "URSA-BAD")).State != WorkshopActivationClient.Status.InvalidCode ||
             (await WorkshopActivationClient.IssueAsync(http, new Uri("http://account.invalid"), "test-session",
-                Device, default)).Card != null)
+                Device, default)).ActivationToken != null)
             throw new InvalidOperationException("Invalid activation preconditions");
         try
         {
@@ -55,11 +55,11 @@ internal static class WorkshopActivationChecks
 
         foreach (bool replay in new[] { false, true })
         {
-            handler.Payload = JsonSerializer.Serialize(new { ok = true, cardKey = DemoCard, idempotentReplay = replay });
+            handler.Payload = JsonSerializer.Serialize(new { ok = true, activationToken = DemoToken, idempotentReplay = replay });
             var result = await Send();
             if (result.State != (replay ? WorkshopActivationClient.Status.Recovered : WorkshopActivationClient.Status.Issued) ||
-                result.Card != DemoCard || result.ToString()!.Contains(DemoCard))
-                throw new InvalidOperationException("Issued and recovered keys must be distinguished and redacted");
+                result.ActivationToken != DemoToken || result.ToString()!.Contains(DemoToken))
+                throw new InvalidOperationException("Issued and recovered tokens must be distinguished and redacted");
         }
         foreach (var (status, error, state) in new[]
         {
@@ -74,15 +74,15 @@ internal static class WorkshopActivationChecks
         })
         {
             handler.Status = (HttpStatusCode)status;
-            handler.Payload = JsonSerializer.Serialize(new { ok = false, error, cardKey = DemoCard });
+            handler.Payload = JsonSerializer.Serialize(new { ok = false, error });
             var result = await Send();
-            if (result.State != state || result.Card != null) throw new InvalidOperationException("Wrong activation error handling");
+            if (result.State != state || result.ActivationToken != null) throw new InvalidOperationException("Wrong activation error handling");
         }
         handler.Status = HttpStatusCode.OK;
         foreach (string invalid in new[] { "", "{", "[]", new string('a', 5000), "{}",
-            JsonSerializer.Serialize(new { ok = false, cardKey = DemoCard, idempotentReplay = false }),
-            JsonSerializer.Serialize(new { ok = true, cardKey = "wrong-format", idempotentReplay = false }),
-            JsonSerializer.Serialize(new { ok = true, cardKey = DemoCard }) })
+            JsonSerializer.Serialize(new { ok = false, activationToken = DemoToken, idempotentReplay = false }),
+            JsonSerializer.Serialize(new { ok = true, activationToken = "wrong-format", idempotentReplay = false }),
+            JsonSerializer.Serialize(new { ok = true, activationToken = DemoToken }) })
         {
             handler.Payload = invalid;
             if ((await Send()).State != WorkshopActivationClient.Status.Failed)

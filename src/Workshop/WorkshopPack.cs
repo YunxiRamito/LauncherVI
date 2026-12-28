@@ -3,11 +3,17 @@ using System.Text.Json.Serialization;
 
 namespace LauncherVI;
 
-internal sealed record WorkshopPack(string Layout, IReadOnlyList<PackComponent> Components, string ActivationProvider);
+// A pack target is a capability declaration supplied by the trusted pack
+// manifest.  The launcher never guesses a repository's layout from its name.
+// Prefix is intentionally a tiny enum-like value instead of an arbitrary path.
+internal sealed record WorkshopPackTarget(string Prefix, bool RuntimeProxy, string RuntimeProxyMinVersion);
+
+internal sealed record WorkshopPack(string Layout, IReadOnlyList<PackComponent> Components, string ActivationProvider,
+    IReadOnlyDictionary<string, WorkshopPackTarget>? Targets = null);
 
 internal sealed record PackComponent(string Id, string Version, IReadOnlyDictionary<string, string> Titles,
     bool Required, string Group, string PackageUrl, long SizeBytes, string Sha256,
-    IReadOnlyList<string> Requires, string Replaces, string MinCoreVersion)
+    IReadOnlyList<string> Requires, string Replaces, string MinCoreVersion, Uri? ImageUrl = null)
 {
     internal string LocalizedTitle(string language) => WorkshopItem.PickLocalized(Titles, language, Id);
 }
@@ -61,9 +67,47 @@ internal static partial class LauncherWorkshopCatalogParser
             list.GetArrayLength() is < 1 or > 128) return null;
 
         string layout = ReadString(pack, "layout");
-        if (layout is not ("mods-dir" or "ursa-v1") || layout == "ursa-v1" &&
-            (id != "community.ursa" || ReadStringArray(item, "targetRepos").Any(repo =>
-                repo is not ("skuza-oss/vodka" or "recompdev/tequila")))) return null;
+        var targetRepos = ReadStringArray(item, "targetRepos");
+        if (layout is not ("mods-dir" or "ursa-v1") || layout == "ursa-v1" && id != "community.ursa") return null;
+        var targets = new Dictionary<string, WorkshopPackTarget>(StringComparer.OrdinalIgnoreCase);
+        if (layout == "ursa-v1")
+        {
+            if (pack.TryGetProperty("targetProfiles", out var profileElement))
+            {
+                if (profileElement.ValueKind != JsonValueKind.Object || profileElement.EnumerateObject().Count() > 64)
+                    return null;
+                foreach (var profile in profileElement.EnumerateObject())
+                {
+                    string repo = profile.Name.Trim();
+                    if (repo.Length is < 3 or > 160 || repo.Any(char.IsControl) ||
+                        repo.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.')) ||
+                        !targetRepos.Contains(repo, StringComparer.OrdinalIgnoreCase) ||
+                        profile.Value.ValueKind != JsonValueKind.Object) return null;
+                    string prefix = ReadString(profile.Value, "prefix");
+                    if (prefix is not ("" or "bin")) return null;
+                    bool runtimeProxy = false;
+                    if (profile.Value.TryGetProperty("runtimeProxy", out var runtime) &&
+                        (runtime.ValueKind is not (JsonValueKind.True or JsonValueKind.False))) return null;
+                    if (runtime.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                        runtimeProxy = runtime.GetBoolean();
+                    string runtimeMin = ReadString(profile.Value, "runtimeProxyMinVersion");
+                    if (runtimeProxy && (runtimeMin.Length == 0 || !PackVersion(runtimeMin))) return null;
+                    if (!runtimeProxy && runtimeMin.Length > 0 && !PackVersion(runtimeMin)) return null;
+                    if (!targets.TryAdd(repo, new(prefix, runtimeProxy, runtimeMin))) return null;
+                }
+            }
+            // Preserve the original schema for the two verified standard roots.
+            // New repositories must carry an explicit targetProfiles declaration.
+            foreach (string repo in targetRepos)
+            {
+                if (targets.ContainsKey(repo)) continue;
+                if (repo.Equals("skuza-oss/vodka", StringComparison.OrdinalIgnoreCase))
+                    targets[repo] = new("", true, "0.9.6");
+                else if (repo.Equals("recompdev/tequila", StringComparison.OrdinalIgnoreCase))
+                    targets[repo] = new("", false, "");
+                else return null;
+            }
+        }
         string provider = "";
         if (pack.TryGetProperty("activation", out var activation))
         {
@@ -71,6 +115,7 @@ internal static partial class LauncherWorkshopCatalogParser
                 ReadString(activation, "provider") != "ursa") return null;
             provider = "ursa";
         }
+        else if (layout == "ursa-v1") return null;
 
         var components = new List<PackComponent>();
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -81,6 +126,8 @@ internal static partial class LauncherWorkshopCatalogParser
             string url = ReadString(part, "packageUrl"), hash = ReadString(part, "sha256");
             string group = ReadString(part, "group"), replaces = ReadString(part, "replaces");
             string min = ReadString(part, "minCoreVersion");
+            string imageRaw = ReadString(part, "imageUrl");
+            Uri? image = string.IsNullOrWhiteSpace(imageRaw) ? null : PreviewUri(imageRaw, theme: false);
             var titles = ReadLocalizedMap(part, "titles");
             if (!PackToken(key) || !ids.Add(key) || !PackVersion(version) ||
                 !part.TryGetProperty("required", out var mandatory) ||
@@ -91,6 +138,7 @@ internal static partial class LauncherWorkshopCatalogParser
                     text.Length > 120 || text.Any(char.IsControl)) ||
                 group.Length > 80 || group.Any(char.IsControl) || replaces.Length > 0 && !PackToken(replaces, true) ||
                 min.Length > 0 && !PackVersion(min)) return null;
+            if (imageRaw.Length > 0 && image is null) return null;
             var deps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (part.TryGetProperty("requires", out var refs))
             {
@@ -100,7 +148,7 @@ internal static partial class LauncherWorkshopCatalogParser
                         !deps.Add(dep.GetString()!)) return null;
             }
             components.Add(new(key, version, titles, mandatory.GetBoolean(), group, url, size,
-                hash.ToLowerInvariant(), deps.ToArray(), replaces, min));
+                hash.ToLowerInvariant(), deps.ToArray(), replaces, min, image));
         }
 
         var core = components[0];
@@ -117,7 +165,7 @@ internal static partial class LauncherWorkshopCatalogParser
             active.Remove(key);
             return done.Add(key);
         }
-        return components.All(c => Valid(c.Id)) ? new(layout, components, provider) : null;
+        return components.All(c => Valid(c.Id)) ? new(layout, components, provider, targets) : null;
     }
 }
 
