@@ -46,6 +46,9 @@ public sealed class UpdateFeedClient : IDisposable
     private const int ProbeMaxTimeoutMs = 3500;
     private const int ProbeFastGraceMs = 600;
     private const int MaxGitHubRedirects = 4;
+    private const string BridgeVersion = "1.2.1.0";
+    private const string PreviewFloor = "1.9.0.0";
+    private const string V2Floor = "2.0.0.0";
     internal const string DirectEdgeIpHost = "156.233.227.16";
     private static readonly byte[] DirectEdgeIpSpkiSha256 =
         Convert.FromHexString("2BC23E5A19C5024620534C0727986E3807CAD54C21E803572720FD9112B31FE2");
@@ -172,31 +175,45 @@ public sealed class UpdateFeedClient : IDisposable
 
         List<string> errors = [];
         bool trustedResponse = false;
-        foreach (Uri feedUri in rankedFeeds)
+        // Production's historic channel is named "alpha". Never publish previews to it.
+        // The v2 lookup is independent of a legacy manifest's availability or expiry.
+        bool production = _expectedChannel == "alpha";
+        bool bridge = production && UpdateVersion.Compare(installedVersion, BridgeVersion) >= 0;
+        var requests = rankedFeeds.Take(bridge ? 2 : 0).Select(feed => (feed, v2: true))
+            .Concat(rankedFeeds.Select(feed => (feed, v2: false)));
+        foreach (var (feedUri, v2) in requests)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            deadline.CancelAfter(TimeSpan.FromSeconds(6));
+            deadline.CancelAfter(TimeSpan.FromMilliseconds(v2 ? 1250 : 6000));
             try
             {
-                using HttpResponseMessage response = await GetAsync(feedUri, deadline.Token).ConfigureAwait(false);
+                // Only the GET path changes. Keep the compiled URI for package lookup and helper verification.
+                Uri manifestUri = v2 ? new Uri(feedUri, "manifest-v2.json") : feedUri;
+                using HttpResponseMessage response = await GetAsync(manifestUri, deadline.Token).ConfigureAwait(false);
                 if (response.Content.Headers.ContentLength is > 262144) throw new InvalidDataException("Update manifest exceeds the size limit.");
                 byte[] envelopeBytes = await ReadBoundedAsync(response.Content, 262144, deadline.Token).ConfigureAwait(false);
                 UpdateRelease release = VerifyEnvelope(envelopeBytes, _trustedRsaPublicKeyPem, feedUri, rankedFeeds);
                 if (!StringComparer.Ordinal.Equals(release.Channel, _expectedChannel))
                     throw new InvalidDataException("Update feed channel does not match the configured channel.");
+                if (v2 && (!UpdateVersion.IsValid(release.Version) ||
+                    UpdateVersion.Compare(release.Version, V2Floor) < 0))
+                    continue;
                 trustedResponse = true;
                 LastActiveFeedUri ??= feedUri;
+                if (!v2 && production && UpdateVersion.Compare(release.ComparableVersion, PreviewFloor) >= 0)
+                    continue;
                 if (UpdateVersion.Compare(release.ComparableVersion, installedVersion) > 0)
                 {
                     LastActiveFeedUri = feedUri;
                     return release;
                 }
                 // 关闭自动测速时，首选/回退源已返回有效签名清单且本机已是最新，直接结束以免继续等待后续慢源超时。
-                if (!autoProbe)
+                if (v2 || !autoProbe)
                     return null;
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { errors.Add($"{FormatSourceLabel(feedUri)}: timed out"); }
-            catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or CryptographicException or InvalidDataException or FormatException or KeyNotFoundException or InvalidOperationException)
+            catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or CryptographicException or InvalidDataException or FormatException or OverflowException or KeyNotFoundException or InvalidOperationException)
             {
                 errors.Add($"{FormatSourceLabel(feedUri)}: {ex.GetType().Name}");
             }

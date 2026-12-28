@@ -25,7 +25,8 @@ if (args is [var isolated, "--interrupt-test"])
 }
 bool watchdogOnly = args is [_, "--watchdog-only"] or [_, "--watchdog-only", _];
 bool helperPathOnly = args is [_, "--helper-path-only"];
-bool coordinatorOnly = args is [_, "--coordinator-only"];
+bool bridgeOnly = args is [_, "--bridge-only"];
+bool coordinatorOnly = bridgeOnly || args is [_, "--coordinator-only"];
 // The staged helper's executable path must fit CreateProcess even under a long workspace path.
 string root = Path.Combine(Path.GetFullPath(watchdogOnly || helperPathOnly || coordinatorOnly ? args[0] : args.Single()), Path.GetRandomFileName());
 Directory.CreateDirectory(root);
@@ -108,6 +109,8 @@ try
     }
     using RSA rsa = RSA.Create(2048);
     string publicKey = rsa.ExportSubjectPublicKeyInfoPem();
+    if (bridgeOnly || args.Length == 1) await CheckBridgeAsync(root, publicKey, Sign);
+    if (bridgeOnly) return;
     using var handler = new FakeHandler();
     using var client = new UpdateFeedClient(handler, publicKey, "stable", [primary, mirror]);
     await LauncherVI.MainWindow.CheckSilentUpdateAsync(root, publicKey, [primary, mirror], Sign);
@@ -480,6 +483,89 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
     }
 }
 finally { Directory.Delete(root, recursive: true); }
+
+static async Task CheckBridgeAsync(string root, string publicKey, Func<byte[], string, string, byte[]> sign)
+{
+    Uri r2 = new("https://dl.ramirinko.top/launcher/manifest.json");
+    Uri vi = new("https://vi.ramirinko.top/api/launcher/update/manifest.json");
+    Uri vix = new("https://vix.ramirinko.top/api/launcher/update/manifest.json");
+    Uri first = new(vi, "manifest-v2.json");
+    Uri backup = new(r2, "manifest-v2.json");
+    byte[] package = Archive("LauncherVI.exe");
+    byte[] legacy = sign(package, "1.2.1.0", "alpha");
+    byte[] final = sign(package, "2.0.0.0", "alpha");
+    List<Uri> requests = [];
+    using var handler = new AsyncFakeHandler();
+    using var client = new UpdateFeedClient(handler, publicKey, "alpha", [r2, vi, vix]);
+    Func<Uri, HttpResponseMessage> reply = uri => Response(uri == vi ? legacy : final);
+    handler.ReplyAsync = (request, _) =>
+    {
+        Assert(request.Method == HttpMethod.Get, "manual selection must not probe");
+        requests.Add(request.RequestUri!);
+        return Task.FromResult(reply(request.RequestUri!));
+    };
+    Task<UpdateRelease?> Check(string installed = "1.2.1.0") => client.CheckAsync(installed, false, "VI");
+    Assert((await Check("1.2.0.0"))?.Version == "1.2.1.0" && requests.SequenceEqual([vi]),
+        "old versions can only find the bridge");
+    requests.Clear();
+    reply = _ => Response(final);
+    Assert(await Check("1.2.0.0") is null && !requests.Contains(first), "never accept v2 via a legacy path");
+    requests.Clear();
+    var release = await Check() ?? throw new Exception("missing v2");
+    Assert(requests.SequenceEqual([first]) && release.Version == "2.0.0.0" && release.FeedUri == vi &&
+        client.LastActiveFeedUri == vi && release.RankedFeedUris.SequenceEqual([vi, r2, vix]) &&
+        client.VerifyConfiguredEnvelope(release.ExportSignedManifest(), vi).Version == release.Version,
+        "manual discovery and helper handoff do not depend on a legacy manifest");
+    reply = _ => Response(package);
+    string path = await client.DownloadVerifiedAsync(release, Path.Combine(root, "bridge-download"));
+    Assert(File.ReadAllBytes(path).SequenceEqual(package) && requests.Last() == new Uri(vi, "packages/LauncherVI-2.0.0.0.zip"),
+        "download uses the original source and signed package");
+    requests.Clear();
+    reply = uri => uri == first ? new HttpResponseMessage(HttpStatusCode.NotFound) : Response(final);
+    Assert((await Check())?.FeedUri == r2 && requests.SequenceEqual([first, backup]), "one alternate source");
+    requests.Clear();
+    reply = _ => Response(final);
+    Assert(await Check("2.0.0.0") is null && requests.SequenceEqual([first]), "do not reinstall");
+    using var doc = JsonDocument.Parse(final);
+    byte[] invalidSignature = JsonSerializer.SerializeToUtf8Bytes(new {
+        payload = doc.RootElement.GetProperty("payload").GetString(),
+        signature = Convert.ToBase64String(new byte[256]) });
+    foreach (Func<HttpResponseMessage> rejected in new Func<HttpResponseMessage>[] {
+        () => new HttpResponseMessage(HttpStatusCode.NotFound),
+        () => throw new HttpRequestException(),
+        () => throw new TaskCanceledException(),
+        () => Response(invalidSignature),
+        () => Response(sign(package, "2.0.0.0", "preview")),
+        () => Response(sign(package, "2.0.0-alpha.1", "alpha")),
+        () => Response(sign(package, "2.0.0", "alpha")),
+        () => Response(sign(package, "1.9.0.0", "alpha")) })
+    {
+        requests.Clear();
+        reply = uri => uri == vi ? Response(legacy) : rejected();
+        Assert(await Check() is null && requests.SequenceEqual([first, backup, vi]), "invalid v2 falls back once");
+    }
+    requests.Clear();
+    var patch = sign(package, "1.2.1.1", "alpha");
+    reply = uri => uri == vi ? Response(patch) : new HttpResponseMessage(HttpStatusCode.NotFound);
+    Assert((await Check())?.Version == "1.2.1.1" && requests.SequenceEqual([first, backup, vi]), "preserve 1.x hotfixes");
+    int v2Reads = 0;
+    using var automatic = new UpdateFeedClient(new AsyncFakeHandler
+    {
+        ReplyAsync = (req, _) =>
+        {
+            if (req.Method == HttpMethod.Head) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+            if (!req.RequestUri!.AbsolutePath.EndsWith("/manifest-v2.json", StringComparison.Ordinal))
+                return Task.FromResult(Response(legacy));
+            Interlocked.Increment(ref v2Reads);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
+    }, publicKey, "alpha", UpdateTrustConfiguration.Compiled.FeedUris);
+    Assert(await automatic.CheckAsync("1.2.1.0") is null && v2Reads == 2, "automatic checks cap v2 requests at two");
+    using var cancel = new CancellationTokenSource();
+    handler.ReplyAsync = (_, ct) => { cancel.Cancel(); return Task.FromCanceled<HttpResponseMessage>(ct); };
+    await Reject<OperationCanceledException>(() => client.CheckAsync("1.2.1.0", false, "VI", cancel.Token));
+    Console.WriteLine("PASS: 1.2.1 bridge, signed v2 discovery, handoff, download, fallback, preview exclusion and cancellation");
+}
 
 static async Task CheckParentExitAsync()
 {
