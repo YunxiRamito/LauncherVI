@@ -217,8 +217,6 @@ public sealed partial class SettingsPane
                 AppearanceAspectRatio.Ratio16x10 => "16:10",
                 _ => "16:9"
             };
-            if (appearance.EnableSettingsRail != defaults.EnableSettingsRail)
-                changes.Add(new(_text("settingsRailLabel"), Toggle(appearance.EnableSettingsRail), Toggle(defaults.EnableSettingsRail)));
             if (appearance.RememberWindowBounds != defaults.RememberWindowBounds)
                 changes.Add(new(_text("settingsRememberWindowBounds"), Toggle(appearance.RememberWindowBounds), Toggle(defaults.RememberWindowBounds)));
             if (appearance.WindowRatio != defaults.WindowRatio)
@@ -227,7 +225,6 @@ public sealed partial class SettingsPane
                 changes.Add(new(_text("appearanceScale"), Scale(appearance), Scale(defaults)));
             nextAppearance = appearance with
             {
-                EnableSettingsRail = defaults.EnableSettingsRail,
                 RememberWindowBounds = defaults.RememberWindowBounds,
                 WindowRatio = defaults.WindowRatio,
                 ScaleMode = defaults.ScaleMode,

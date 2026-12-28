@@ -12,7 +12,7 @@ public sealed partial class MainWindow
 
     private void SyncServerPolling(bool force = false)
     {
-        bool show = !_closed && _visiblePage == ShellPage.Launch && _scoutSection == ScoutSection.Servers;
+        bool show = !_closed && !PreferencesPane.IsOpen && _visiblePage == ShellPage.Launch && _scoutSection == ScoutSection.Servers;
         if (show && !force && _serverPoll is not null) return;
         _serverPoll?.Cancel();
         _serverPoll = null;
@@ -103,7 +103,7 @@ public sealed partial class MainWindow
         stack.Children.Add(header);
 
         (string Id, string Key)[] nodes = [("main", "MainName"), ("mirror", "MirrorName"), ("mirror_cc", "CcName")];
-        int cols = DatabaseDetail.ActualWidth < 500 ? 1 : 3;
+        int cols = ScoutCompact ? 1 : 3;
         var cards = DbGrid(Enumerable.Repeat(1d, cols).ToArray());
         cards.ColumnSpacing = 8;
         for (int i = 0; i < nodes.Length; ++i)

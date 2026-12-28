@@ -177,8 +177,8 @@ public sealed partial class MainWindow
         _identitySpace = room;
         _identityHeight = headroom;
         FitRepositoryName();
-        _activeHorizon?.SetShadeLayout(compact, OnLaunchPage, _appearance.EnableSettingsRail);
-        _spareHorizon?.SetShadeLayout(compact, OnLaunchPage, _appearance.EnableSettingsRail);
+        _activeHorizon?.SetShadeLayout(compact, OnLaunchPage);
+        _spareHorizon?.SetShadeLayout(compact, OnLaunchPage);
     }
 
     private void FitRepositoryName()
@@ -415,9 +415,7 @@ public sealed partial class MainWindow
         HorizonHost.Visibility = Visibility.Visible;
         bool changeScene = _paintedLightCity != (_appearance.Theme == AppearanceTheme.Light);
         if (_activeHorizon is null || changeScene || _paintedPalette != _palette)
-            PaintHorizon(changeScene && !_reduceMotion && _systemColors.AnimationsEnabled && Root.IsLoaded
-                && !_startupHomePending && !_launchLoadingScreenOpen && !_themePlaybackHidesCaption
-                && !_themeSurfaceSuspended && !_hiddenInTray && ReadMinimizedState() == false);
+            PaintHorizon(changeScene && ShellMotion && !_launchLoadingScreenOpen && !_themePlaybackHidesCaption);
     }
 
     private void ShowHomeRepository(string repository, string placeholder)
@@ -485,7 +483,7 @@ public sealed partial class MainWindow
         if (!animate || _activeHorizon is null)
         {
             _activeHorizon ??= new RepositoryHorizon();
-            _activeHorizon.SetShadeLayout(_compactLayout, OnLaunchPage, _appearance.EnableSettingsRail);
+            _activeHorizon.SetShadeLayout(_compactLayout, OnLaunchPage);
             _activeHorizon.PaintCity(_appearance.Theme, _palette.IsDark);
             FitWordmarkShade();
             if (HorizonHost.Children.Count == 0) HorizonHost.Children.Add(_activeHorizon);
@@ -496,7 +494,7 @@ public sealed partial class MainWindow
         // Reuse two visual trees even during rapid keyboard navigation. The old one
         // stays opaque underneath until the new one covers it, avoiding a flash.
         var next = replace ? _activeHorizon : _spareHorizon ?? new RepositoryHorizon();
-        next.SetShadeLayout(_compactLayout, OnLaunchPage, _appearance.EnableSettingsRail);
+        next.SetShadeLayout(_compactLayout, OnLaunchPage);
         next.PaintCity(_appearance.Theme, _palette.IsDark);
         if (!replace)
         {
@@ -509,10 +507,10 @@ public sealed partial class MainWindow
         void Change(DependencyObject target, string property, double from, double to, int ms) =>
             ShellTween(transition, target, property, from, to, ms);
         next.Animate(Change, _travelDirection);
-        Change(next, "Opacity", 0, 1, 430);
-        Change(RepositoryOffset, "X", 34 * _travelDirection, 0, 360);
-        Change(RepositoryOffset, "Y", 9, 0, 310);
-        Change(RepositoryIdentity, "Opacity", replace ? .54 : .10, 1, replace ? 175 : 290);
+        Change(next, "Opacity", 0, 1, 250);
+        Change(RepositoryOffset, "X", 20 * _travelDirection, 0, 250);
+        Change(RepositoryOffset, "Y", 5, 0, 200);
+        Change(RepositoryIdentity, "Opacity", replace ? .54 : .10, 1, replace ? 125 : 167);
         _travelDirection = 1;
         transition.Completed += (_, _) =>
         {

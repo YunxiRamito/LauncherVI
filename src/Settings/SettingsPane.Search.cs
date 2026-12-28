@@ -80,10 +80,6 @@ public sealed partial class SettingsPane
                         _text("settingsTransferDescription"), OpenConfigurationTransfer));
                     index.Add(new SettingSearchResult(category, page, _text("settingsChangesTitle"),
                         _text("settingsChangesScope"), () => _ = ReviewSettingsAsync(null)));
-                    foreach (var box in _railPageCheckBoxes)
-                        if (box.Content is string name)
-                            Add(SettingsRailLabel.Text + " " + name, _text("settingsRailPages"),
-                                () => SettingsRailToggle.IsOn ? box : SettingsRailToggle);
                     Add(AutomationProperties.GetName(UiScaleNumberBox), ScaleLabel.Text,
                         () => UiScaleNumberBox.IsEnabled ? UiScaleNumberBox : UiScaleModeComboBox);
                 }
@@ -310,13 +306,6 @@ public sealed partial class SettingsPane
             }
         if (_categories[_selectedIndex] == AccountButton && _nickname is null && !IsWithin(target, StarScoutTelemetryCard))
             target = AccountActionButton;
-        if (target == SettingsRailEditButton && !SettingsRailToggle.IsOn)
-            target = SettingsRailToggle;
-        if (IsWithin(target, SettingsRailPagesGrid) && !_settingsRailPagesExpanded)
-        {
-            _settingsRailPagesExpanded = true;
-            UpdateSettingsRailEditUi();
-        }
         if (IsWithin(target, PortUpdateOptionsCard) && PortUpdateOptionsCard.Visibility == Visibility.Collapsed)
         {
             PortUpdateOptionsCard.Visibility = Visibility.Visible;

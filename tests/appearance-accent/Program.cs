@@ -11,6 +11,12 @@ Environment.SetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR", directory.FullName
 var path = LauncherAppearanceFile.FilePath();
 try
 {
+    File.WriteAllText(path, """{"enableSettingsRail":true,"pinnedSettingsPages":["general"],"uiScale":110}""");
+    Check(LauncherAppearanceFile.Load() is { EnableSettingsRail: false, UiScale: 110 }, "legacy rail stays disabled without resetting scale");
+    File.WriteAllText(path, """{"scaleMode":"System","uiScale":125}""");
+    Check(LauncherAppearanceFile.Load() is { ScaleMode: AppearanceScaleMode.System, UiScale: null }, "system scale clears stale custom value");
+    File.WriteAllText(path, """{"scaleMode":"Adaptive","uiScale":125}""");
+    Check(LauncherAppearanceFile.Load() is { ScaleMode: AppearanceScaleMode.Adaptive, UiScale: null }, "adaptive scale clears stale custom value");
     var custom = LauncherAppearanceSettings.Defaults with
     {
         WallpaperMode = "custom", WallpaperSource = "sample.png", AccentMode = "custom", LauncherAccentId = "#05aBcD"

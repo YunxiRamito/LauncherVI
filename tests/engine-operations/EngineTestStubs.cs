@@ -57,12 +57,20 @@ internal sealed class LauncherSettings
         return copy;
     }
     internal SaveSettings Saves { get; } = new();
+    // Workshop rollback now records the skipped version in the shared update
+    // settings. Keep the engine-only test host compatible with that contract.
+    internal UpdateSettings Updates { get; } = new();
     internal UiSettings Ui { get; } = new();
     internal Dictionary<string, InstalledPort> Installed { get; } = new(StringComparer.OrdinalIgnoreCase);
     internal InstalledPort? FindInstalled(string repo) => Installed.GetValueOrDefault(repo);
 
     // LauncherSaves 现在也会扫游戏目录（PR #47），桩里得有这个字段。
     internal string GameDir { get; set; } = string.Empty;
+}
+
+internal sealed class UpdateSettings
+{
+    internal Dictionary<string, string> SkippedModVersions { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 internal static class LauncherSettingsStore
@@ -98,6 +106,7 @@ internal static class LauncherRuntime
     internal static RepositoryCatalog? RepositoryCatalog { get; set; }
     internal static LauncherPortOperation PortOperation { get; } = new();
     internal static LauncherSettings Settings { get; } = new();
+    internal static bool Save() => LauncherSettingsStore.Save(LauncherSettingsStore.Current);
     internal static LauncherAdapter? AdapterFor(string repo) => null;
     internal static InstalledPort RegisterInstalledPort(LauncherSettings settings, string repo,
         InstalledBuild build, LauncherAdapter? adapter)

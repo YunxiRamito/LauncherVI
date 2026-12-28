@@ -317,6 +317,8 @@ public sealed partial class MainWindow
         Stage.Opacity = page == ShellPage.Home ? 1 : 0;
         // Repository and save settings share the database tab but own the entire content area.
         DatabaseHost.Opacity = page == ShellPage.Launch && !PreferencesPane.IsOpen ? 1 : 0;
+        DatabaseHost.IsHitTestVisible = page == ShellPage.Launch &&
+            !PreferencesPane.IsOpen && !MainInteractionBlocked;
         SyncServerPolling();
         SyncShellTitleSurface();
         HideFramePreview();
@@ -343,7 +345,7 @@ public sealed partial class MainWindow
         NavMotion.X = x;
         if (!animate || !ShellMotion || Math.Abs(x - previous) < 1) return;
         _navMotion = new Storyboard { FillBehavior = FillBehavior.Stop };
-        ShellTween(_navMotion, NavMotion, "X", previous, x, 250);
+        ShellTween(_navMotion, NavMotion, "X", previous, x, 167);
         _navMotion.Begin();
     }
 
@@ -373,8 +375,9 @@ public sealed partial class MainWindow
             PreferencesPane.ShowCategoryList();
             return;
         }
-        // A rapid second click must not capture the previous home snapshot again.
-        if (previous != ShellPage.Home && page != ShellPage.Home) FinishPageMotion();
+        // Settle the previous transition before capturing the next outgoing frame.
+        FinishPageMotion();
+        if (direction != 0) StopEntrance(DatabaseBody);
         var outgoing = direction != 0 && ShellMotion ? await _pageCapture.CaptureAsync(ContentViewport) : null;
         if (ticket != _navigationGeneration || _closed || previous != _visiblePage || _startupHomePending ||
             _themePlaybackHidesCaption || _launchLoadingScreenOpen || _customRepositoryDialogOpen ||
@@ -384,7 +387,6 @@ public sealed partial class MainWindow
         if (page is ShellPage.Workshop or ShellPage.Settings)
         {
             SetMainInteractive(false);
-            SetSettingsRailVisible(false, animate: false);
             PreferencesPane.Open(_links[(int)page], !ShellMotion, _text.Get,
                 page == ShellPage.Workshop ? "workshopSection" : null, shellTransition: true);
             AnimatePage(direction, outgoing);
@@ -395,7 +397,8 @@ public sealed partial class MainWindow
         bool dismissing = PreferencesPane.IsOpen;
         bool changed = _basePage != page;
         _basePage = page;
-        if (changed || page == ShellPage.Launch) SyncDatabasePage(section);
+        if (changed || (page == ShellPage.Launch && section.HasValue)) SyncDatabasePage(section);
+        else if (page == ShellPage.Launch) SyncDatabaseSources();
         if (changed) RefreshSelectedFps();
         SelectPageMark(page);
         if (changed)
@@ -437,7 +440,7 @@ public sealed partial class MainWindow
         _pageMotion = story;
         try
         {
-            double distance = direction * Math.Clamp(ContentViewport.ActualWidth * .08, 44, 112);
+            double distance = direction * Math.Clamp(ContentViewport.ActualWidth * .04, 24, 56);
             if (outgoing is not null)
             {
                 var oldOffset = new TranslateTransform();
@@ -449,13 +452,13 @@ public sealed partial class MainWindow
                 };
                 AutomationProperties.SetAccessibilityView(_outgoingPage, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
                 ContentViewport.Children.Add(_outgoingPage);
-                ShellTween(story, oldOffset, "X", 0, -distance * .72, 250);
-                ShellTween(story, _outgoingPage, "Opacity", 1, 0, 210);
+                ShellTween(story, oldOffset, "X", 0, -distance * .60, 167);
+                ShellTween(story, _outgoingPage, "Opacity", 1, 0, 150);
             }
             var incoming = new TranslateTransform();
             PageMotionHost.RenderTransform = incoming;
-            ShellTween(story, incoming, "X", distance, 0, 320);
-            ShellTween(story, PageMotionHost, "Opacity", outgoing is null ? .48 : .12, 1, 230);
+            ShellTween(story, incoming, "X", distance, 0, 250);
+            ShellTween(story, PageMotionHost, "Opacity", outgoing is null ? .65 : .20, 1, 167);
             story.Completed += (_, _) =>
             {
                 if (ReferenceEquals(_pageMotion, story)) FinishPageMotion();

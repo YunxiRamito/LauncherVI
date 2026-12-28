@@ -92,7 +92,7 @@ public sealed partial class MainWindow
             return;
         _overlayPanelsOpen = open;
         ApplyOverlayVisibility();
-        ApplySettingsRail(reconcileDismissFocus: false);
+        UpdateFocusTargets();
     }
 
     /// <summary>
@@ -275,7 +275,7 @@ public sealed partial class MainWindow
     {
         if (_widgetsSurface is { IsLoaded: true } surface && ReferenceEquals(PluginSurfaceHost.Content, surface))
             surface.FitDefaultWidgets(GreetingPanel, ControlPanel,
-                _compactLayout ? 64d / Math.Max(.5, (_appearance.UiScale ?? 100) / 100d) : 0);
+                _compactLayout ? 64d / Math.Max(.5, EffectiveUiScaleFactor()) : 0);
         if (PluginOverlayHost is null || _overlayMounts.Count == 0)
             return;
 

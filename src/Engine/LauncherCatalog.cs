@@ -91,7 +91,7 @@ internal sealed class LauncherCatalog
         LoadCached();
     }
 
-    internal string GeneratedAt { get { lock (_gate) return _dashboard?["generatedAt"]?.GetValue<string>() ?? string.Empty; } }
+    internal string GeneratedAt { get { lock (_gate) return ReadString(_dashboard?["generatedAt"]) ?? string.Empty; } }
     internal bool UsingSeed { get { lock (_gate) return _dashboardFromSeed; } }
     internal string LastError { get { lock (_gate) return _dashboardError; } }
     internal bool HasDashboard { get { lock (_gate) return _dashboard is not null; } }
@@ -121,7 +121,7 @@ internal sealed class LauncherCatalog
         try
         {
             var parsed = JsonNode.Parse(body, documentOptions: new JsonDocumentOptions { MaxDepth = 64 });
-            if (parsed is JsonObject obj)
+            if (parsed is JsonObject obj && obj["projects"] is JsonArray)
             {
                 lock (_gate)
                 {
@@ -131,7 +131,7 @@ internal sealed class LauncherCatalog
                 }
             }
         }
-        catch (JsonException error)
+        catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException)
         {
             LauncherLog.Write("catalog", $"缓存档案损坏：{error.Message}");
         }
@@ -148,34 +148,31 @@ internal sealed class LauncherCatalog
         if (!LauncherNet.IsHttpsUrl(url))
             return new CatalogRefresh(false, true, false, "云档案地址必须是 HTTPS");
 
-        var ttl = TimeSpan.FromMinutes(settings.Cloud.ManifestTtlMinutes);
-        if (!force && _cache.IsFresh(ttl) && HasDashboard)
-            return new CatalogRefresh(true, false, false, string.Empty);
-
+        // The bundled seed is available offline, but has no matching HTTP validators.
+        // A stale metadata file alone must never suppress the next full download.
         var meta = _cache.ReadMeta();
+        bool reuse = !force && !meta.Seed && meta.Url == url && HasDashboard && !UsingSeed;
+        if (reuse && DashboardCache.IsFresh(meta, TimeSpan.FromMinutes(settings.Cloud.ManifestTtlMinutes)))
+            return new CatalogRefresh(true, true, false, string.Empty);
+
         try
         {
-            var document = await LauncherNet.GetTextAsync(url, force ? null : meta, MaxDashboardBytes, cancellation,
+            var document = await LauncherNet.GetTextAsync(url, reuse ? meta : null, MaxDashboardBytes, cancellation,
                 TimeSpan.FromSeconds(30)).ConfigureAwait(false);
 
             if (!document.HasBody)
             {
-                // 304: the cached body is still current, only the timestamp moves.
-                _cache.Write(_cache.ReadBody() ?? "{}", new HttpCacheMeta
-                {
-                    ETag = meta.ETag,
-                    LastModified = meta.LastModified,
-                    FetchedAt = DateTime.UtcNow.ToString("o"),
-                    Url = url,
-                });
+                if (!reuse) throw new InvalidDataException("云档案没有可复用的缓存");
+                // A 304 only changes the timestamp. Never replace a missing body with {}.
+                meta.FetchedAt = DateTime.UtcNow.ToString("o");
+                _cache.WriteMeta(meta);
                 lock (_gate)
                     _dashboardError = string.Empty;
                 return new CatalogRefresh(true, true, false, string.Empty);
             }
 
-            var parsed = JsonNode.Parse(document.Body, documentOptions: new JsonDocumentOptions { MaxDepth = 64 })
-                         ?? throw new InvalidDataException("云档案为空");
-            if (parsed["projects"] is not JsonArray)
+            if (JsonNode.Parse(document.Body, documentOptions: new JsonDocumentOptions { MaxDepth = 64 })
+                is not JsonObject parsed || parsed["projects"] is not JsonArray projects)
                 throw new InvalidDataException("云档案缺少 projects 数组");
 
             var metaToWrite = document.Meta;
@@ -183,17 +180,17 @@ internal sealed class LauncherCatalog
             _cache.Write(document.Body, metaToWrite);
             lock (_gate)
             {
-                _dashboard = parsed as JsonObject;
+                _dashboard = parsed;
                 _dashboardFromSeed = false;
                 _dashboardError = string.Empty;
                 ApplyLabelMaps(parsed);
             }
-            LauncherLog.Write("catalog", $"云档案已更新：{(parsed["projects"] as JsonArray)?.Count ?? 0} 个项目");
+            LauncherLog.Write("catalog", $"云档案已更新：{projects.Count} 个项目");
             return new CatalogRefresh(true, false, false, string.Empty);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or JsonException
                                           or InvalidDataException or OperationCanceledException
-                                          or TaskCanceledException)
+                                          or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
         {
             lock (_gate)
                 _dashboardError = error.Message;
@@ -222,10 +219,10 @@ internal sealed class LauncherCatalog
         {
             if (node is not JsonObject project)
                 continue;
-            string repo = project["repo"]?.GetValue<string>() ?? string.Empty;
+            string repo = ReadString(project["repo"]) ?? string.Empty;
             if (repo.Length == 0)
                 continue;
-            if (!string.Equals(project["type"]?.GetValue<string>(), "runner", StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(ReadString(project["type"]), "runner", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             byRepo.TryGetValue(repo, out var adapter);
@@ -258,9 +255,9 @@ internal sealed class LauncherCatalog
 
     private CatalogProject Decorate(JsonObject project, LauncherAdapter? adapter, LauncherSettings settings)
     {
-        string repo = project["repo"]?.GetValue<string>() ?? string.Empty;
-        string status = project["status"]?.GetValue<string>() ?? "early";
-        string type = project["type"]?.GetValue<string>() ?? "runner";
+        string repo = ReadString(project["repo"]) ?? string.Empty;
+        string status = ReadString(project["status"]) ?? "early";
+        string type = ReadString(project["type"]) ?? "runner";
         var installed = settings.FindInstalled(repo);
 
         // 档案标签优先，适配清单补缺（部署清单里的 tags 与档案同源，仅用于补上档案没写的项）。
@@ -277,26 +274,26 @@ internal sealed class LauncherCatalog
         return new CatalogProject
         {
             Repo = repo,
-            Title = project["title"]?.GetValue<string>() is { Length: > 0 } title ? title : adapter?.Title ?? repo,
+            Title = ReadString(project["title"]) is { Length: > 0 } title ? title : adapter?.Title ?? repo,
             Status = status,
             // 名称/描述/状态一律用官网文档里的字段与标签表，本地没有第二套叫法。
-            StatusLabel = project["statusLabel"]?.GetValue<string>() is { Length: > 0 } statusLabel
+            StatusLabel = ReadString(project["statusLabel"]) is { Length: > 0 } statusLabel
                 ? statusLabel
                 : _statusLabels.GetValueOrDefault(status, StatusLabels.GetValueOrDefault(status, status)),
-            TypeLabel = project["typeLabel"]?.GetValue<string>() is { Length: > 0 } typeLabel
+            TypeLabel = ReadString(project["typeLabel"]) is { Length: > 0 } typeLabel
                 ? typeLabel
                 : _typeLabels.GetValueOrDefault(type, TypeLabels.GetValueOrDefault(type, type)),
-            Summary = project["summary"]?.GetValue<string>() ?? adapter?.Summary ?? string.Empty,
-            Approach = project["approach"]?.GetValue<string>() ?? string.Empty,
-            State = project["state"]?.GetValue<string>() ?? string.Empty,
-            Progress = project["progress"]?.GetValue<string>() ?? string.Empty,
-            Game = project["game"]?.GetValue<string>() ?? string.Empty,
+            Summary = ReadString(project["summary"]) ?? adapter?.Summary ?? string.Empty,
+            Approach = ReadString(project["approach"]) ?? string.Empty,
+            State = ReadString(project["state"]) ?? string.Empty,
+            Progress = ReadString(project["progress"]) ?? string.Empty,
+            Game = ReadString(project["game"]) ?? string.Empty,
             Tags = tags,
             Brands = LauncherRepositoryBrands.FromTags(tags),
-            Url = project["url"]?.GetValue<string>() is { Length: > 0 } url ? url : $"https://github.com/{repo}",
-            Logo = project["logo"]?.GetValue<string>() ?? string.Empty,
-            Stars = ReadStars(project["github"] as JsonObject),
-            DaysSincePush = project["daysSincePush"]?.GetValue<int>() ?? 0,
+            Url = ReadString(project["url"]) is { Length: > 0 } url ? url : $"https://github.com/{repo}",
+            Logo = ReadString(project["logo"]) ?? string.Empty,
+            Stars = ReadInt((project["github"] as JsonObject)?["stars"]),
+            DaysSincePush = ReadInt(project["daysSincePush"]),
             Deployable = adapter?.Deployable ?? false,
             Buildable = adapter?.Buildable ?? false,
             SkipReason = adapter?.SkipReason is { Length: > 0 } reason
@@ -307,7 +304,7 @@ internal sealed class LauncherCatalog
             Adapter = adapter,
             Installed = installed is not null,
             InstalledVersion = installed?.Version ?? string.Empty,
-            IconPath = LauncherIcons.Resolve(repo, project["logo"]?.GetValue<string>() ?? adapter?.Logo ?? string.Empty),
+            IconPath = LauncherIcons.Resolve(repo, ReadString(project["logo"]) ?? adapter?.Logo ?? string.Empty),
         };
     }
 
@@ -333,26 +330,21 @@ internal sealed class LauncherCatalog
             return map;
         foreach (var (key, value) in entries)
         {
-            if (value is JsonObject entry && entry["label"]?.GetValue<string>() is { Length: > 0 } label)
+            if (value is JsonObject entry && ReadString(entry["label"]) is { Length: > 0 } label)
                 map[key] = label;
         }
         return map;
     }
 
-    private static int ReadStars(JsonObject? github)
-    {
-        if (github is null)
-            return 0;
-        var stars = github["stars"];
-        if (stars is null)
-            return 0;
-        try { return stars.GetValue<int>(); }
-        catch (Exception error) when (error is InvalidOperationException or FormatException) { return 0; }
-    }
+    private static string? ReadString(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    private static int ReadInt(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<int>(out var number) ? number : 0;
 
     private static List<string> ReadStrings(JsonNode? node) =>
         node is JsonArray array
-            ? array.Select(item => item?.GetValue<string>()).Where(text => !string.IsNullOrWhiteSpace(text))
+            ? array.Select(ReadString).Where(text => !string.IsNullOrWhiteSpace(text))
                 .Select(text => text!).ToList()
             : [];
 
@@ -380,7 +372,7 @@ internal sealed class LauncherCatalog
         lock (_gate)
         {
             timeline = _dashboard?["timeline"] as JsonArray;
-            generatedAt = _dashboard?["generatedAt"]?.GetValue<string>() ?? string.Empty;
+            generatedAt = ReadString(_dashboard?["generatedAt"]) ?? string.Empty;
         }
         return LauncherNews.Build(timeline, limit, days, generatedAt);
     }

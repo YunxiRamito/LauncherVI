@@ -172,6 +172,20 @@ public sealed partial class MainWindow
         ResizeScaledContent(args.NewSize.Width, args.NewSize.Height);
     }
 
+    private double EffectiveUiScaleFactor(double viewportWidth = 0, double viewportHeight = 0)
+    {
+        return _appearance.ScaleMode switch
+        {
+            AppearanceScaleMode.Custom => Math.Clamp(_appearance.UiScale ?? 100,
+                LauncherAppearanceSettings.MinimumUiScale, LauncherAppearanceSettings.MaximumUiScale) / 100d,
+            AppearanceScaleMode.Adaptive when viewportWidth > 0 && viewportHeight > 0 =>
+                _appearance.EffectiveScalePercent(viewportWidth, viewportHeight) / 100d,
+            AppearanceScaleMode.Adaptive => Math.Clamp(_appearance.UiScale ?? 100,
+                LauncherAppearanceSettings.MinimumUiScale, LauncherAppearanceSettings.MaximumUiScale) / 100d,
+            _ => 1d,
+        };
+    }
+
     private nint HandleSystemAppearanceMessage(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
     {
         if (ShouldSuppressMaximize(message, wParam))
@@ -260,7 +274,7 @@ public sealed partial class MainWindow
         ApplyConsolePalette();
         ApplyParamsFlyoutPalette();
         _toolPalettePending = false;
-        ApplySettingsRail();
+        UpdateFocusTargets();
         _mainFocusFrost.UpdateTheme(_shellPalette, _highContrast, _reduceMotion);
         ApplyDashboardCardsPalette(_shellPalette, _highContrast);
         ApplyRepositoryPickerPalette(_shellPalette, _highContrast);
@@ -668,7 +682,6 @@ public sealed partial class MainWindow
         // Never paint the city over a material, including an unsupported material on Win10.
         SetHorizonEnabled(_appearance.WallpaperMode != "material" && !SolidBackground &&
             !hasUserWallpaper && !showImage && !hasColor && (!_wallpaperResolving || _horizonEnabled));
-        UpdateSettingsRailSurface();
     }
 
     private void OnGameSessionChangedForWallpaper()

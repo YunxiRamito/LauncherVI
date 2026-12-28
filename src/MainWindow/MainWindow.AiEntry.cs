@@ -18,7 +18,7 @@ public sealed partial class MainWindow
         if (_aiEntryHooksWired) return;
         _aiEntryHooksWired = true;
         AiChatDrawer.OpenConnectionSettingsRequested += (_, _) =>
-            OpenSettingsCategory(PreferencesPane.SelectConnectionCategory, AiEntry, initialCategory: "connection");
+            OpenSettingsCategory(PreferencesPane.SelectConnectionCategory, AiTitleButton, initialCategory: "connection");
         AiChatDrawer.RestartLauncherRequested += (_, _) => RestartLauncherForDataMigration();
         if (PreferencesPane.FindName("AiIntegrationControl") is AiIntegrationPane aiPane)
             aiPane.OpenConnectionSettingsRequested += (_, _) => PreferencesPane.SelectConnectionCategory();
@@ -82,12 +82,9 @@ public sealed partial class MainWindow
         bool animate = !_reduceMotion && !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full;
         var ink = (SolidColorBrush)Root.Resources["BadgeLabelBrush"];
         string status = busy ? _text.Get("aiWorking") : string.Empty;
-        foreach (var (button, star) in new[] { (AiTitleButton, TitleStar), (AiAssistantButton, DockStar) })
-        {
-            AutomationProperties.SetItemStatus(button, status);
-            ToolTipService.SetToolTip(button, (_text.Get("aiAssistantButton") + " " + status).TrimEnd());
-            star.ShowState(ink, busy, animate && !_closed && button.Visibility == Visibility.Visible,
-                AiChatDrawer.LastReplySucceeded);
-        }
+        AutomationProperties.SetItemStatus(AiTitleButton, status);
+        ToolTipService.SetToolTip(AiTitleButton, (_text.Get("aiAssistantButton") + " " + status).TrimEnd());
+        TitleStar.ShowState(ink, busy, animate && !_closed && AiTitleButton.Visibility == Visibility.Visible,
+            AiChatDrawer.LastReplySucceeded);
     }
 }

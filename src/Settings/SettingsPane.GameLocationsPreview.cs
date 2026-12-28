@@ -9,8 +9,6 @@ public sealed partial class SettingsPane
     // The general page shares its visual order with the controls registered in SettingsPane.
     private Control[] GeneralSettingsFocusStops() => _generalAppearanceFields
         .Where(control => control.IsEnabled && control.Visibility == Visibility.Visible)
-        .Where(control => control != SettingsRailEditButton || SettingsRailPagesContainer.Visibility == Visibility.Visible)
-        .Where(control => control.Parent != SettingsRailPagesGrid || SettingsRailPagesGrid.Visibility == Visibility.Visible)
         .ToArray();
 
     private static Control? FindGeneralHorizontalStop(Control focused, int direction) => null;

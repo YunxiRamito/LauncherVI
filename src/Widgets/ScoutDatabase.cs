@@ -134,7 +134,7 @@ internal sealed class ScoutSnapshot
 
 internal static class ScoutDatabase
 {
-    private const string Endpoint = "https://vi.ramirinko.top/api/stats/summary";
+    private const string SummaryPath = "/api/stats/summary";
     private const int MaxBytes = 4 * 1024 * 1024;
 
     // Fetching this public aggregate never needs a telemetry identity or a running widget.
@@ -143,33 +143,50 @@ internal static class ScoutDatabase
 
     private static async Task<ScoutSnapshot?> LoadCoreAsync(CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         string path = Path.Combine(LauncherPaths.CacheDir, "scout-summary.json");
         if (LauncherOnlineStatus.Current.Mode != OnlineMode.Offline)
         {
-            try
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, LauncherOnlineStatus.NetworkToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(12));
+            var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
+            using var client = new HttpClient(OnlineOperation.Guard(handler))
             {
-                using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct, LauncherOnlineStatus.NetworkToken);
-                var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-                using var client = new HttpClient(OnlineOperation.Guard(handler))
+                Timeout = TimeSpan.FromSeconds(5),
+                MaxResponseContentBufferSize = MaxBytes,
+            };
+            // One deadline covers all routes. A successful HTTP status can still carry
+            // a placeholder page, so validate each response before replacing the cache.
+            foreach (var origin in LauncherSiteRoutes.OrderedSiteOrigins())
+            {
+                if (deadline.IsCancellationRequested) break;
+                try
                 {
-                    Timeout = TimeSpan.FromSeconds(12),
-                    MaxResponseContentBufferSize = MaxBytes,
-                };
-                string json = await client.GetStringAsync(Endpoint, cancel.Token).ConfigureAwait(false);
-                if (Parse(json) is { } snapshot)
-                {
-                    cancel.Token.ThrowIfCancellationRequested();
+                    using var response = await client.GetAsync(new Uri(origin, SummaryPath), deadline.Token).ConfigureAwait(false);
+                    if (!response.IsSuccessStatusCode) continue;
+                    string json = await response.Content.ReadAsStringAsync(deadline.Token).ConfigureAwait(false);
+                    if (Parse(json) is not { } snapshot) continue;
+                    deadline.Token.ThrowIfCancellationRequested();
                     try { LauncherPaths.WriteAllTextAtomic(path, json); }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
                     return snapshot;
                 }
-            }
-            catch (Exception error) when (error is HttpRequestException or OperationCanceledException
-                or IOException or InvalidOperationException)
-            {
-                ct.ThrowIfCancellationRequested();
+                catch (Exception error) when (error is HttpRequestException or OperationCanceledException
+                    or IOException or InvalidOperationException)
+                {
+                    ct.ThrowIfCancellationRequested();
+                }
             }
         }
+
+        // The home widget stores the same public response. It may be the only copy
+        // available when opening the database offline for the first time.
+        return await ReadCacheAsync(path, ct).ConfigureAwait(false) ??
+            await ReadCacheAsync(Path.Combine(LauncherPaths.DataDir, "portwatch-cache", "site-stats.json"), ct).ConfigureAwait(false);
+    }
+
+    private static async Task<ScoutSnapshot?> ReadCacheAsync(string path, CancellationToken ct)
+    {
         ct.ThrowIfCancellationRequested();
         try
         {
@@ -194,7 +211,7 @@ internal static class ScoutDatabase
             var snapshot = new ScoutSnapshot(root, fromCache);
             return snapshot.Samples > 0 && snapshot.Repos.Count == 0 ? null : snapshot;
         }
-        catch (JsonException) { return null; }
+        catch (Exception error) when (error is JsonException or InvalidOperationException) { return null; }
     }
 
     internal static JsonElement Field(JsonElement row, string key) =>

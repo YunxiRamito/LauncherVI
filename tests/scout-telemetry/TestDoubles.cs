@@ -7,7 +7,8 @@ internal static class LauncherBenchmarkCollector
 
 internal static class LauncherConnectionHttp
 {
-    public static HttpMessageHandler CreateHandler(object settings, LauncherNetworkScope scope) => new CaptureHandler();
+    public static Func<HttpMessageHandler> Create { get; set; } = () => new CaptureHandler();
+    public static HttpMessageHandler CreateHandler(object settings, LauncherNetworkScope scope) => Create();
 }
 
 internal static class LauncherConnectionRuntime
