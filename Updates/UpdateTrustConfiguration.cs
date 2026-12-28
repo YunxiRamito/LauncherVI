@@ -32,8 +32,10 @@ public sealed class UpdateTrustConfiguration
     public bool IsConfigured => _feedUris.Length is >= MinFeedCount and <= MaxFeedCount && _manifestPublicKeyPem.Length != 0;
     public IReadOnlyList<Uri> FeedUris => Array.AsReadOnly((Uri[])_feedUris.Clone());
 
-    /// <summary>信任材料声明的更新渠道（stable / alpha）；清单里的 channel 必须与它一致。</summary>
+    /// <summary>信任材料声明的更新渠道。首版 preview 仅支持手动下载安装器。</summary>
     public string Channel => _channel;
+
+    public string StagingProductDirectory => Channel == "preview" ? "LauncherVI-Preview" : "LauncherVI";
 
     internal string ManifestPublicKeyPem => _manifestPublicKeyPem;
 
@@ -50,13 +52,17 @@ public sealed class UpdateTrustConfiguration
         JsonElement root = document.RootElement;
         RequireExactProperties(root, "schema", "channel", "manifestPublicKeyPem", "feedUris");
         string channel = root.GetProperty("channel").GetString() ?? string.Empty;
-        if (root.GetProperty("schema").GetInt32() != 1 || !FeedPaths.ContainsKey(channel))
+        if (root.GetProperty("schema").GetInt32() != 1 || (channel != "preview" && !FeedPaths.ContainsKey(channel)))
             throw new InvalidDataException("Compiled update trust schema or channel is unsupported.");
         if (root.GetProperty("feedUris").ValueKind != JsonValueKind.Array)
             throw new InvalidDataException("Compiled feed list is invalid.");
         string publicKey = root.GetProperty("manifestPublicKeyPem").GetString() ?? string.Empty;
         string[] feedValues = root.GetProperty("feedUris").EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToArray();
         if (publicKey.Length == 0 && feedValues.Length == 0) return new UpdateTrustConfiguration(string.Empty, channel, []);
+        // Keep preview out of FeedPaths. Even a malformed preview profile must never
+        // opt this build into the historical "alpha" (production) endpoints.
+        if (channel == "preview")
+            throw new InvalidDataException("Preview installs use manual downloads only.");
         if (publicKey.Length == 0 || feedValues.Length is < MinFeedCount or > MaxFeedCount || feedValues.Any(string.IsNullOrEmpty))
             throw new InvalidDataException("Update trust must contain both the public key and between 2 and 8 trusted feeds, or remain fully unconfigured.");
         return Validate(publicKey, channel, feedValues.Select(value => new Uri(value, UriKind.Absolute)));

@@ -41,7 +41,6 @@ public sealed partial class MainWindow
 
     private void InitializeUpdateSupport()
     {
-        _ = ReclaimPreviousUpdateFilesAsync(_lifetime.Token);
 #if DEBUG
         // 只有 Debug 构建才有这个演示入口（见 MainWindow.UpdateDemo.cs）。
         _ = RunUpdateDialogDemoIfRequestedAsync();
@@ -56,6 +55,7 @@ public sealed partial class MainWindow
             }
 
             UpdateTrustConfiguration trust = UpdateTrustConfiguration.Compiled;
+            _ = ReclaimPreviousUpdateFilesAsync(_lifetime.Token);
             LauncherLog.Write("update", $"更新信任材料已载入：channel={trust.Channel} feeds={trust.FeedUris.Count} [{string.Join(", ", trust.FeedUris.Select(uri => uri.Host))}]");
             _updateFeed = new UpdateFeedClient();
             PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.Idle, SourceConfigured: true));
@@ -1042,7 +1042,9 @@ public sealed partial class MainWindow
     private static string? DefaultUpdateStagingDirectory()
     {
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.IsPathFullyQualified(local) ? Path.Combine(local, "Ramirinko", "LauncherVI", "Updates", "staging") : null;
+        return Path.IsPathFullyQualified(local)
+            ? Path.Combine(local, "Ramirinko", UpdateTrustConfiguration.Compiled.StagingProductDirectory, "Updates", "staging")
+            : null;
     }
 
     private static string UpdateStagingDirectory()

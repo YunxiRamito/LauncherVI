@@ -20,7 +20,13 @@ internal static class PackageCleanupChecks
         }
 
         string work = Path.Combine(root, "package-cleanup");
-        string staging = Path.Combine(work, "Ramirinko", "LauncherVI", "Updates", "staging");
+        string product = UpdateTrustConfiguration.Compiled.StagingProductDirectory;
+        string sibling = product == "LauncherVI" ? "LauncherVI-Preview" : "LauncherVI";
+        string foreign = Directory.CreateDirectory(Path.Combine(work, "Ramirinko", sibling, "Updates", "staging")).FullName;
+        string untouched = Write(foreign, Download());
+        UpdatePackageCleanup.CleanupExpired(foreign, null);
+        Check(File.Exists(untouched), "cleanup must never claim another channel's staging directory");
+        string staging = Path.Combine(work, "Ramirinko", product, "Updates", "staging");
         UpdatePackageCleanup.CleanupExpired(staging, null);
         Check(!Directory.Exists(staging), "startup created a missing staging directory");
         Directory.CreateDirectory(staging);
