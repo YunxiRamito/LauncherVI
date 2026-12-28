@@ -49,7 +49,7 @@ public sealed partial class AiChatDrawerPane
         if (!_settings.AllowLauncherTools)
             suggestions.RemoveAll(s => s.Kind == AiSuggestionKind.Command && s.Target != "report-issue");
         if (prompt is not null && AiReplyPresentation.RequestsIssue(prompt) && suggestions.All(s => s.Target != "report-issue"))
-            suggestions.Insert(0, new(AiSuggestionKind.Command, "report-issue", "aiReportIssue", "上报问题"));
+            suggestions.Insert(0, new(AiSuggestionKind.Command, "report-issue", "aiReportIssue", "起草问题报告"));
         // Receipts come from completed local operations only. Never parse a path, UI label
         // or command out of a tool payload. Keep the two management pages within the cap.
         void AddReceipt(string key, string message)
@@ -103,7 +103,7 @@ public sealed partial class AiChatDrawerPane
             AutomationProperties.SetName(button, label);
             AutomationProperties.SetAutomationId(button, "AiSuggestedAction_" + suggestion.Kind + "_" + suggestion.Target.Replace('/', '_'));
             if (suggestion.Target == "report-issue")
-                button.Click += async (_, _) => await ShowIssueDraftAsync(cleaned);
+                button.Click += async (_, _) => await ShowIssueDraftAsync(cleaned, prompt ?? "");
             else button.Click += SuggestedAction_Click;
             int index = row.Children.Count;
             if (index % columns == 0) row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -157,7 +157,7 @@ public sealed partial class AiChatDrawerPane
                     {
                         "check-launcher-update" => new(AiSuggestionKind.Command, target, "aiCheckUpdate", "检查更新"),
                         "refresh-repositories" => new(AiSuggestionKind.Command, target, "aiRefreshRepos", "刷新仓库"),
-                        "report-issue" => new(AiSuggestionKind.Command, target, "aiReportIssue", "上报问题"),
+                        "report-issue" => new(AiSuggestionKind.Command, target, "aiReportIssue", "起草问题报告"),
                         _ => null
                     };
                 }

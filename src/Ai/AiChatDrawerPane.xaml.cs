@@ -937,15 +937,20 @@ public sealed partial class AiChatDrawerPane : UserControl
             if (restored.Count != 0)
             {
                 AiOfficialMemeCatalog memes = await LoadMemeCatalogAsync(_conversationMode, CancellationToken.None);
+                string? restoredPrompt = null;
                 foreach (var message in restored)
                 {
                     if (resetGeneration != _conversationGeneration) break;
-                    if (message.Role == "user") AppendUserBubble(message.Content);
+                    if (message.Role == "user")
+                    {
+                        restoredPrompt = message.Content;
+                        AppendUserBubble(message.Content);
+                    }
                     else
                     {
                         var (reply, _, actions) = AppendAssistantBubblePlaceholder();
                         var memeReply = memes.ParseAssistantReply(_conversationMode, message.Content);
-                        RenderAnswer(reply, CleanAssistantTextAndRenderActions(memeReply.Text, actions));
+                        RenderAnswer(reply, CleanAssistantTextAndRenderActions(memeReply.Text, actions, restoredPrompt));
                         await RenderOfficialMemesAsync(memeReply.Memes, actions, resetGeneration, CancellationToken.None);
                         if (actions.Children.Count > 0 && actions.Parent is StackPanel bubble) bubble.Visibility = Visibility.Visible;
                     }
@@ -1117,6 +1122,26 @@ public sealed partial class AiChatDrawerPane : UserControl
             return;
         }
         _ = SendCurrentInputAsync();
+    }
+
+    private void ApplyModeration(AiModerationEvent mod)
+    {
+        if (string.Equals(mod.Action, "silence", StringComparison.OrdinalIgnoreCase))
+        {
+            ++_quotaGeneration;
+            _lastQuota = (_lastQuota ?? new AiQuotaStatus()) with
+            {
+                Silenced = true,
+                SilencedUntil = mod.SilencedUntil,
+                LastAbuseReason = mod.Reason
+            };
+            UpdateHeaderBadges();
+        }
+        else
+        {
+            _warningDays = mod.SilenceDays;
+            UpdateModerationStrip(null);
+        }
     }
 
     private async Task SendCurrentInputAsync(AiErrorContext? diagnostic = null, AiTurnRecovery? resume = null)
@@ -1406,22 +1431,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                 OnModeration = mod => dispatcher.TryEnqueue(() =>
                 {
                     if (!CurrentTurn()) return;
-                    if (string.Equals(mod.Action, "silence", StringComparison.OrdinalIgnoreCase))
-                    {
-                        ++_quotaGeneration;
-                        _lastQuota = (_lastQuota ?? new AiQuotaStatus()) with
-                        {
-                            Silenced = true,
-                            SilencedUntil = mod.SilencedUntil,
-                            LastAbuseReason = mod.Reason
-                        };
-                        UpdateHeaderBadges();
-                    }
-                    else
-                    {
-                        _warningDays = mod.SilenceDays;
-                        UpdateModerationStrip(null);
-                    }
+                    ApplyModeration(mod);
                 })
             };
 

@@ -1547,8 +1547,8 @@ internal static class AiHarnessReplyContract
         When useful, end with one block outside code, e.g. [[launcher-actions]]{"actions":[{"type":"page","target":"repository-picker"}]}[[/launcher-actions]].
         Prefer one or two buttons. Use page with a Launcher VI page slug (e.g. launch-params, settings/shaders),
         folder with data, logs, cache, downloads, save-backups or ports, or command with check-launcher-update, refresh-repositories or report-issue.
-        For each issue, use separate lines labeled Title, Observed, Steps and Expected in the user's language
-        (中文用“标题、现象、复现、预期”). Give each issue a specific, concise title. Omit identifying details and unknowns.
+        When asked to report an issue, briefly summarize the confirmed symptoms and offer report-issue.
+        Clicking it starts a separate drafting request. Omit identifying details and unknowns.
         The user must click, edit and choose GitHub or the official QA site, then submit there. Never claim a button has run.
         """;
 }

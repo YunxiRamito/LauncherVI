@@ -1,4 +1,5 @@
 # Run only via the managed workspace runner. Never instrument the shipping executable.
+param([switch]$IssueOnly)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
 if (!$env:GTAVI_TMP -or !$env:GTAVI_ROOT) { throw 'Use the workspace runner.' }
@@ -40,10 +41,14 @@ if (!$exe.StartsWith($test + '\')) { throw 'Expected isolated test host.' }
 # apphost cannot reach the normal save approval flow.
 $runtime = Join-Path $env:ProgramFiles 'dotnet/dotnet.exe'
 $assembly = [IO.Path]::ChangeExtension($exe, '.dll')
-& $runtime exec $assembly --save-tools
-if ($LASTEXITCODE) {
-    Get-Content -LiteralPath (Join-Path $tmp 'native-result.txt') -ErrorAction SilentlyContinue
-    throw 'Isolated save tool test failed.'
+if ($IssueOnly) {
+    $env:LAUNCHER_VI_TEST_ISSUE_ONLY = '1'
+} else {
+    & $runtime exec $assembly --save-tools
+    if ($LASTEXITCODE) {
+        Get-Content -LiteralPath (Join-Path $tmp 'native-result.txt') -ErrorAction SilentlyContinue
+        throw 'Isolated save tool test failed.'
+    }
 }
 # XAML resolves resources relative to the apphost, not dotnet.exe.
 $child = Start-Process -FilePath $exe -WorkingDirectory $test -WindowStyle Hidden -PassThru
