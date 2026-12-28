@@ -682,9 +682,9 @@ public sealed partial class AiChatDrawerPane : UserControl
         OverlayRoot.Opacity = show ? 1 : 0;
         PaneTransform.ScaleX = PaneTransform.ScaleY = 1;
         PaneTransform.TranslateX = PaneTransform.TranslateY = 0;
+        if (show) PlayDrawerIntro();
         if (show)
         {
-            PlayDrawerIntro();
             // Keep the Codex-like session rail visible by default. LayoutSessions
             // places it beside the drawer when there is room and turns it into a
             // bounded overlay on narrow windows, so the composer stays reachable.
