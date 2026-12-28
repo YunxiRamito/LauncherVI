@@ -278,10 +278,10 @@ try
     // 自更新 zip 只带启动器自己的东西，运行时还是安装目录里那份。两者对不上就别往上覆盖：
     // 覆盖完只会得到一个起不来的安装（清单里的运行时版本比本机新/旧），走安装包才是对的答案。
     string installedRuntime = UpdateRuntimeIdentity.Capture(install);
-    if (!UpdateRuntimeIdentity.Matches(installedRuntime, release.Runtime))
+    if (!UpdateRuntimeIdentity.Matches(installedRuntime, release.Runtime) || !release.HasRequiredFonts(install))
     {
         string runtimeMsg =
-            $"Launcher VI update: this update targets runtime '{release.Runtime}' but the installation provides '{installedRuntime}'; "
+            $"Launcher VI update: runtime or font baseline mismatch (required '{release.Runtime}', installed '{installedRuntime}'); "
             + "the full installer is required for this release.";
         Console.Error.WriteLine(runtimeMsg);
         Log("Abort(66): " + runtimeMsg);

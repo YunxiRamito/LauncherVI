@@ -35,6 +35,64 @@ public sealed class UpdateRelease
     /// </summary>
     public string Runtime { get; }
 
+    // Schema 1 carries all application files. A schema 2 patch can reuse only
+    // the exact six installed fonts named in the verified release payload.
+    internal sealed record FontFile(string Path, long Size, string Sha256);
+    internal IReadOnlyList<FontFile> RequiredFonts { get; init; } = [];
+
+    internal static IReadOnlyList<FontFile> ReadFontRequirements(JsonElement payload, string version)
+    {
+        int schema = payload.GetProperty("schema").GetInt32();
+        bool hasFonts = payload.TryGetProperty("requiredFonts", out var values);
+        if (schema == 1 && !hasFonts) return [];
+        if (schema != 2 || !UpdateVersion.IsValid(version) || UpdateVersion.Compare(version, "2.0.0.0") <= 0 ||
+            !hasFonts || values.ValueKind != JsonValueKind.Array || values.GetArrayLength() != 6)
+            throw new InvalidDataException("Unsupported manifest schema or font requirements.");
+
+        var remaining = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Resources/fonts/Audiowide-Regular.ttf", "Resources/fonts/BarlowCondensed-ExtraBold.ttf",
+            "Resources/fonts/DMSerifDisplay-Regular.ttf", "Resources/fonts/RacingSansOne-Regular.ttf",
+            "Resources/fonts/RussoOne-Regular.ttf", "Resources/fonts/SmileySans-Oblique.ttf"
+        };
+        var result = new List<FontFile>(6);
+        foreach (JsonElement item in values.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object ||
+                !item.TryGetProperty("path", out var path) || path.ValueKind != JsonValueKind.String ||
+                !remaining.Remove(path.GetString()!) ||
+                !item.TryGetProperty("sizeBytes", out var size) || size.ValueKind != JsonValueKind.Number ||
+                !size.TryGetInt64(out var length) || length is < 1 or > 33554432 ||
+                !item.TryGetProperty("sha256", out var hash) || hash.ValueKind != JsonValueKind.String ||
+                hash.GetString() is not { Length: 64 } digest || !digest.All(char.IsAsciiHexDigit))
+                throw new InvalidDataException("Invalid font requirement.");
+            result.Add(new FontFile(path.GetString()!, length, digest));
+        }
+        return result;
+    }
+
+    public bool HasRequiredFonts(string installation)
+    {
+        try
+        {
+            foreach (FontFile font in RequiredFonts)
+            {
+                string path = Path.Combine(installation, font.Path);
+                UpdateInstallTransaction.EnsureNoReparsePoints(path);
+                using var input = File.OpenRead(path);
+                if (input.Length != font.Size ||
+                    !StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexString(SHA256.HashData(input)), font.Sha256))
+                    return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+                                   ArgumentException or System.Security.SecurityException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
     public string Sha256 { get; }
     public long SizeBytes { get; }
     internal byte[] Envelope { get; }
@@ -483,14 +541,15 @@ public sealed class UpdateFeedClient : IDisposable
             System.Globalization.DateTimeStyles.AssumeUniversal, out DateTimeOffset published))
             throw new InvalidDataException("Invalid manifest timestamp.");
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        if (data.GetProperty("schema").GetInt32() != 1
-            || !System.Text.RegularExpressions.Regex.IsMatch(channel, @"\A[a-z0-9-]{1,24}\z")
+        var requiredFonts = UpdateRelease.ReadFontRequirements(data, version);
+        if (!System.Text.RegularExpressions.Regex.IsMatch(channel, @"\A[a-z0-9-]{1,24}\z")
             || packageFile != $"LauncherVI-{version}.zip"
             || (runtime.Length != 0 && !System.Text.RegularExpressions.Regex.IsMatch(runtime, @"\Anet=[0-9.]+;winui=[0-9.]+;sdk=[0-9.]+\z"))
             || !System.Text.RegularExpressions.Regex.IsMatch(hash, @"\A[a-f0-9]{64}\z") || size is < 1 or > 2147483648
             || published > now.AddMinutes(10) || published < now.AddDays(-90))
             throw new InvalidDataException("Signed manifest fields are invalid.");
-        return new UpdateRelease(version, comparableVersion, channel, packageFile, feedUri, runtime, hash, size, envelopeBytes.ToArray(), rankedFeedUris);
+        return new UpdateRelease(version, comparableVersion, channel, packageFile, feedUri, runtime, hash, size, envelopeBytes.ToArray(), rankedFeedUris)
+            { RequiredFonts = requiredFonts };
     }
 
     private static string ComparableVersionOf(string version)
@@ -624,6 +683,8 @@ internal static class UpdateInstallTransaction
     {
         ArgumentNullException.ThrowIfNull(confirmNewVersionStartedAsync);
         string install = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
+        if (!release.HasRequiredFonts(install))
+            throw new InvalidDataException("Installed fonts differ from this update's baseline. Use the full installer.");
         string parent = Directory.GetParent(install)?.FullName ?? throw new InvalidOperationException("Install directory cannot be a volume root.");
         string executable = Path.Combine(install, "LauncherVI.exe");
         EnsureNoReparsePoints(executable);

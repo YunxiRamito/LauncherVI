@@ -48,6 +48,9 @@ if ($sizeMB -lt 80) { throw "Payload only $sizeMB MB - runtime appears missing."
 . (Join-Path $PSScriptRoot 'LauncherPayload.ps1')
 $payload = Split-LauncherPayload -Root $appDir
 if ('LICENSE.md' -notin $payload.App) { throw 'Missing launcher license in application payload.' }
+$fileVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $appDir 'LauncherVI.exe')).FileVersion
+$fonts = Get-LauncherFontInventory -Payload $payload -Version $fileVersion -Channel 'preview'
+Write-Host "PASS: validated $($fonts.files.Count) font resources including license and font history files."
 Write-Host "Installed app output: $appDir"
 Write-Host "Prerequisite checker output: $prereqDir"
 Write-Host 'PASS: bundled .NET + Windows App SDK; no machine-wide Windows App Runtime required.'
