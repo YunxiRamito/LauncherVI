@@ -56,7 +56,7 @@ public sealed partial class MainWindow
 
     private void InitializeHomeCanvas()
     {
-        _pluginServices = new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+        _pluginServices = new LauncherPluginServices(() => _text.Language, PluginGreeting);
         _pluginServices.AttachLoadSampler(SampleMachineLoad);
         // Plugins get the window's own view of the theme, window state and machine load.
         _pluginServices.Bridge = this;
@@ -107,17 +107,39 @@ public sealed partial class MainWindow
         // Account restoration can finish before the widget settings are available.
         if (_account != null) RefreshNicknameRankBadges();
 
+        _frameSettings = LauncherWidgetSettingsStore.Load();
+        RefreshSelectedFps();
+        _ = CacheFrameGpuAsync();
+        var widgetDispatcher = DispatcherQueue;
         _portWatchClient = new PortWatchClient(
             refreshInterval: () => TimeSpan.FromMinutes(Math.Clamp(LauncherWidgetSettingsStore.Load().RefreshMinutes, 2, 60)),
-            onUpdated: () => _widgetsSurface?.RefreshPortWatch());
+            onUpdated: () => widgetDispatcher.TryEnqueue(() =>
+            {
+                if (_closed) return;
+                _widgetsSurface?.RefreshPortWatch();
+                RefreshVisiblePreview();
+            }));
         Ai.AiV2Actions.Attach(_portWatchClient);
         if (!LauncherSingleInstance.NotificationProbe)
             _portWatchClient.Start();
+#if DEBUG
+        else if (Environment.GetEnvironmentVariable("LAUNCHER_VI_PORTWATCH_PROBE") is { Length: > 0 } sample)
+        {
+            // UI automation runs offline and never modifies the regular PortWatch cache.
+            PortWatchParser.ParseCommunity(sample, _portWatchClient.Current);
+            _portWatchClient.Current.LiveViewers = PortWatchParser.ParseLiveViewers(sample);
+            _widgetsSurface?.RefreshPortWatch();
+        }
+#endif
 
         PreferencesPane.WidgetsSettingsChanged += (_, _) =>
         {
+            _frameSettings = LauncherWidgetSettingsStore.Load();
+            HideFramePreview();
+            if (OnLaunchPage) RenderBuildChoices(force: true);
+            else RefreshSelectedFps();
             _widgetsSurface?.ReloadSettings();
-            RefreshDanmakuLayout();
+            SyncOverlayGeometry();
         };
         PreferencesPane.WidgetsResetRequested += (_, _) =>
         {
@@ -128,7 +150,7 @@ public sealed partial class MainWindow
                 var settings = LauncherWidgetSettingsStore.Load();
                 settings.Positions.Clear();
                 LauncherWidgetSettingsStore.Save(settings);
-                RefreshDanmakuLayout();
+                SyncOverlayGeometry();
             }
         };
 
@@ -155,8 +177,7 @@ public sealed partial class MainWindow
         ApplyPluginOverlays();
         ApplySurfaceShell();
         _homeCanvasInitialized = true;
-        // Ordinary startup has already begun moving the shell while plugins loaded.
-        // Start these elements on their first frame, even after a slow update handshake.
+        // The ordinary startup cover releases widgets and shell together.
         TransitionHomeWidgets(!_startupHomePending && !_themePlaybackHidesCaption);
         SyncDashboardCardsWithSurface();
 
@@ -164,7 +185,14 @@ public sealed partial class MainWindow
 
         // Dropping a plugin folder next to the exe is enough: re-scan whenever the window
         // comes back to the foreground, then mount whatever is new.
-        Activated += (_, _) => RescanPlugins();
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated)
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (!_closed && !IsWindowMinimized()) RescanPlugins();
+                });
+        };
     }
 
     /// <summary>
@@ -203,14 +231,14 @@ public sealed partial class MainWindow
             if (_widgetsSurface is null)
             {
                 _widgetsSurface = CreateBuiltInWidgetsSurface();
-                _widgetsSurface.LayoutReset += RefreshDanmakuLayout;
+                ApplyWidgetSkin();
+                _widgetsSurface.LayoutReset += SyncOverlayGeometry;
                 _widgetsSurface.CardBoundsChanged += QueueSyncOverlayGeometry;
+                _widgetsSurface.SkinWidgetPositionChanged += SkinWidgetPositionChanged;
             }
             _pluginSurfaceElement = _widgetsSurface;
-            if (!ReferenceEquals(PluginSurfaceHost.Content, _widgetsSurface))
-                PluginSurfaceHost.Content = _widgetsSurface;
+            MountHomeSurface(_widgetsSurface);
             PluginSurfaceHost.Visibility = Visibility.Visible;
-            _widgetsSurface.SetSelectedRepo(SelectedRepository ?? string.Empty);
             _widgetsSurface.SetLanguage(_text.Language);
             _widgetsSurface.RefreshContent();
             SyncCornerRadii(_widgetsSurface);
@@ -230,7 +258,7 @@ public sealed partial class MainWindow
 
         try
         {
-            var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+            var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, PluginGreeting);
             services.AttachLoadSampler(SampleMachineLoad);
             services.Bridge = this;
             var context = new PluginSurfaceContext(
@@ -252,7 +280,7 @@ public sealed partial class MainWindow
 
             _pluginSurfaceElement = _pluginHost.Guard(provider,
                 () => provider.SurfaceProvider!.CreateSurface(context));
-            PluginSurfaceHost.Content = _pluginSurfaceElement;
+            MountHomeSurface(_pluginSurfaceElement);
             PluginSurfaceHost.Visibility = _pluginSurfaceElement is null
                 ? Visibility.Collapsed
                 : Visibility.Visible;
@@ -268,16 +296,27 @@ public sealed partial class MainWindow
             // A surface that throws must not take the home screen with it.
             LauncherLog.Write("plugins", $"{provider.Manifest.Id} 界面构建失败：{error}");
             _pluginSurfaceElement = null;
-            PluginSurfaceHost.Content = null;
+            MountHomeSurface(null);
             PluginSurfaceHost.Visibility = Visibility.Collapsed;
             SyncDashboardCardsWithSurface();
         }
     }
 
+    private void MountHomeSurface(FrameworkElement? surface)
+    {
+        if (ReferenceEquals(PluginSurfaceHost.Content, surface)) return;
+        PluginSurfaceHost.Content = surface;
+        // Skin startup can precede the built-in canvas. Also rebind when a
+        // plugin takes ownership of the stage, without moving that plugin.
+        if (_mountedLayout is not { Page: "home" }) return;
+        _mountedLayout = null;
+        QueueSkinPresentation();
+    }
+
     /// <summary>Palette lookup that works both before and after the shell is loaded.</summary>
     private object ResolvePaletteBrush(string key)
     {
-        if (_pluginHost?.BrushOverrideFor(key) is { } overridden)
+        if (!_highContrast && _pluginHost?.BrushOverrideFor(key) is { } overridden)
             return new SolidColorBrush(overridden);
         if (Root.Resources.TryGetValue(key, out object? local) && local is Brush localBrush)
             return localBrush;
@@ -317,8 +356,8 @@ public sealed partial class MainWindow
     {
         SetControlsEnabled(ControlPanel, enabled);
         SetControlsEnabled(GreetingProfileRow, enabled);
-        if (AiAssistantButton is not null)
-            AiAssistantButton.IsEnabled = AiTitleButton.IsEnabled = enabled;
+        if (AiTitleButton is not null)
+            AiTitleButton.IsEnabled = enabled;
     }
 
     private static void SetControlsEnabled(DependencyObject root, bool enabled)
@@ -372,23 +411,15 @@ public sealed partial class MainWindow
 
     private LauncherWidgetsSurface CreateBuiltInWidgetsSurface()
     {
-        var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+        var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, PluginGreeting);
         services.AttachLoadSampler(SampleMachineLoad);
         services.Bridge = this;
 
-        var fpsSources = new IFpsEstimateSource[]
-        {
-            new PortWatchFpsSource(() => _portWatchClient?.Current ?? new PortWatchSnapshot()),
-            new SiteStatsFpsSource(() => _portWatchClient?.Current ?? new PortWatchSnapshot()),
-        };
-
         return new LauncherWidgetsSurface(
             getSnapshot: () => _portWatchClient?.Current ?? new PortWatchSnapshot(),
-            getSelectedRepo: () => SelectedRepository ?? string.Empty,
             initialLanguage: _text.Language,
             brush: key => (Brush)ResolvePaletteBrush(key),
             getPluginWidgets: () => CollectWidgetContributions(builtIn: true),
-            fpsSources: fpsSources,
             getPluginSettings: pluginId => _pluginHost!.SettingsFor(pluginId),
             getLauncherInfo: () => services.Snapshot(),
             getLauncherText: _text.Get,
@@ -397,10 +428,35 @@ public sealed partial class MainWindow
             prepareFlyout: PreparePluginFlyout,
             isDark: () => _palette.IsDark,
             isHighContrast: () => _highContrast,
+            isSeamless: () => _horizonEnabled,
             createHttpClient: PluginHttpAccess.CreateImageClient,
-            activePack: () => _activeThemePack?.Id ?? "",
+            activePack: () => ActiveSkinPack?.Id ?? "",
             readFont: (id, file, ct) => WidgetThemeFont.ReadAsync(
                 _installedThemePacks.FirstOrDefault(p => p.Id == id), file, ct));
+    }
+
+    private void ApplyWidgetSkin()
+    {
+        if (_widgetsSurface is null) return;
+        FontFamily? font = null;
+        if (ActiveSkinPack is { Skin: { } skin } pack)
+        {
+            string scheme = _palette.IsDark ? "dark" : "light";
+            var rule = skin.ParsedStyles.Where(r => r.Target == "home.widgets" && r.State == "normal" &&
+                r.FontFamily is not null && (r.Mode == "any" || r.Mode == scheme))
+                .OrderBy(r => r.Mode == scheme).LastOrDefault();
+            if (rule is not null)
+            {
+                try { font = SkinLayoutStyles.ResolveFont(pack, rule); }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                {
+                    LauncherLog.Write("theme", $"Using the default widget font ({error.GetType().Name}).");
+                }
+            }
+        }
+        _widgetsSurface.SetSkinStyle(EffectiveWidgetStyle,
+            (ControlTemplate)Root.Resources["SkinBevelButtonTemplate"],
+            (ControlTemplate)Root.Resources["SkinSurfaceButtonTemplate"], _skinPolicy.Radius, font);
     }
 
     private void PreparePluginFlyout(FlyoutBase flyout)
@@ -408,8 +464,8 @@ public sealed partial class MainWindow
         if (_closed)
             return;
 
-        var theme = LauncherDialogTheme.FromPalette(_palette,
-            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        var theme = LauncherDialogTheme.FromPalette(_shellPalette,
+            EffectiveWindowStyle == AppearanceWindowStyle.Windows11);
         switch (flyout)
         {
             case Flyout contentFlyout:
@@ -503,12 +559,6 @@ public sealed partial class MainWindow
     /// <summary>Shell elements the surface plugin may reposition.</summary>
     private IReadOnlyList<HostMovableElement> CollectMovables() =>
     [
-        new HostMovableElement
-        {
-            Id = "greeting",
-            Element = GreetingText,
-            Move = (x, y) => GreetingText.RenderTransform = new TranslateTransform { X = x, Y = y },
-        },
         new HostMovableElement
         {
             Id = "account",

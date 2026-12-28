@@ -100,7 +100,7 @@ internal static class McpToolDefinitions
 
             Tool(
                 "get_all_settings",
-                "Read-only sanitized Launcher VI settings (language, appearance, connection, directories, precompile, telemetry, build, updates, launch, saves, active repo & launch params). updates.effectiveMode is the launcher update mode (silent, prompt or manual). updates.autoApply controls repository updates. For appearance questions quote localized uiLabels, not internal IDs. Never exposes tokens or passwords.",
+                "Read-only sanitized Launcher VI settings (language, appearance, connection, directories, precompile, telemetry, updates, launch, saves, active repo & launch params). updates.effectiveMode is the launcher update mode (silent, prompt or manual). updates.autoApply controls repository updates. For appearance questions quote localized uiLabels. The effective accent follows the background unless a custom background has a preset or RGB color. Never exposes tokens or passwords.",
                 Obj()),
 
             Tool(
@@ -194,7 +194,7 @@ internal static class McpToolDefinitions
 
             Tool(
                 "update_settings",
-                "Update Launcher VI settings (language, appearance, connection/proxy/mirror, directories with safety guards, version isolation, shader auto-prune, precompile, build, updates, launch, saves, UI flags). Reports verified persisted fields. GUI reload is requested, not verified.",
+                "Update Launcher VI settings (language, appearance, connection/proxy/mirror, directories with safety guards, version isolation, shader auto-prune, precompile, updates, launch, saves, UI flags). Reports verified persisted fields. GUI reload is requested, not verified.",
                 Obj(new JsonObject
                 {
                     ["language"] = new JsonObject
@@ -205,7 +205,7 @@ internal static class McpToolDefinitions
                     ["appearance"] = new JsonObject
                     {
                         ["type"] = "object",
-                        ["description"] = "Appearance settings: theme (Light|Dark|System), windowStyle (Windows10|Windows11), material (Solid|Mica|MicaAlt|AcrylicThin|AcrylicBase), motionEffects (Full|Speed), uiScale (75-125), scaleMode (System|Adaptive|Custom), windowRatio (Ratio16x9|Ratio16x10|Free), useLauncherIntro, useGameLoadingScreen, enableSettingsRail, pinnedSettingsPages, rememberWindowBounds. Set launcherAccentId to a named preset only when get_all_settings reports appearance.canCustomizeBackgroundAccent. A null or empty ID restores background colors. accentMode accepts wallpaper or custom with a matching ID. RGB values are read-only.",
+                        ["description"] = "Appearance settings: theme (Light|Dark|System), windowStyle (Windows10|Windows11), material (Solid|Mica|MicaAlt|AcrylicThin|AcrylicBase), motionEffects (Full|Speed), uiScale (75-125), scaleMode (System|Adaptive|Custom), windowRatio (Ratio16x9|Ratio16x10|Free), useLauncherIntro, useGameLoadingScreen, rememberWindowBounds. Set launcherAccentId to a named preset only when get_all_settings reports appearance.canCustomizeBackgroundAccent. A null or empty ID restores background colors. accentMode accepts wallpaper or custom with a matching ID. RGB values are read-only.",
                     },
                     ["connection"] = new JsonObject
                     {
@@ -221,11 +221,6 @@ internal static class McpToolDefinitions
                     {
                         ["type"] = "object",
                         ["description"] = "Precompile & shader cache settings: onLaunch, cacheMode (perPort|shared), jobs (0-256), mode (auto|used|all), extraArgs (string[]), clearOnVersionChange, autoPruneCache, autoPruneMaxGb (1-200)."
-                    },
-                    ["build"] = new JsonObject
-                    {
-                        ["type"] = "object",
-                        ["description"] = "Source build settings: sourceMode (auto|git|zip), jobs (0-256), targetDir, keepSource, rustflags, autoUpdate."
                     },
                     ["updates"] = new JsonObject
                     {

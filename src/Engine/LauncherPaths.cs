@@ -13,6 +13,12 @@ namespace LauncherVI.Engine;
 /// </summary>
 internal static class LauncherPaths
 {
+#if LAUNCHER_PREVIEW
+    internal const string ProductFolder = "LauncherVI-Preview";
+#else
+    internal const string ProductFolder = "LauncherVI";
+#endif
+
     private static readonly Regex UnsafeSegment = new(@"[\\/:*?""<>|]", RegexOptions.Compiled);
     private static readonly Regex Whitespace = new(@"\s+", RegexOptions.Compiled);
     private static readonly Regex SlugNoise = new(@"[^a-z0-9._-]+", RegexOptions.Compiled);
@@ -111,7 +117,7 @@ internal static class LauncherPaths
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (string.IsNullOrWhiteSpace(local) || !Path.IsPathFullyQualified(local))
             local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "Local");
-        return Path.Combine(local, "LauncherVI");
+        return Path.Combine(local, ProductFolder);
     }
 
     /// <summary>
@@ -159,6 +165,10 @@ internal static class LauncherPaths
         if (saved.Length > 0 && Path.IsPathFullyQualified(saved))
         {
             string anchor = Path.GetFullPath(saved);
+#if LAUNCHER_PREVIEW
+            if (OverlapsStableData(anchor))
+                return (DefaultDataDir, anchor, DataDirOrigin.Default, "预览版已忽略指向正式版数据目录的配置。");
+#endif
             if (Directory.Exists(anchor))
                 return (anchor, anchor, DataDirOrigin.AnchorFile, string.Empty);
 
@@ -207,6 +217,10 @@ internal static class LauncherPaths
             throw new InvalidOperationException("不能把数据目录设成盘符根目录（例如 D:\\），请选一个文件夹。");
 
         EnsureDataOutsideInstallation(root);
+#if LAUNCHER_PREVIEW
+        if (OverlapsStableData(root))
+            throw new InvalidOperationException("预览版不能使用正式版的数据目录，请选择独立文件夹。");
+#endif
 
         string current = DataDir;
         // 选中的就是默认目录：等于"恢复默认位置"，把指针撤掉而不是报错 —— 用户从别的盘搬回来
@@ -410,16 +424,42 @@ internal static class LauncherPaths
         return (copied, failed);
     }
 
+    // Resolve existing parent junctions too. A migration target may not exist yet.
+    private static string ResolveDirectory(DirectoryInfo directory)
+    {
+        if (directory.Parent is null) return directory.FullName;
+        var path = new DirectoryInfo(Path.Combine(ResolveDirectory(directory.Parent), directory.Name));
+        return path.Exists && path.ResolveLinkTarget(true) is { } target ? target.FullName : path.FullName;
+    }
+
+#if LAUNCHER_PREVIEW
+    private static bool OverlapsStableData(string path)
+    {
+        string stable = Path.Combine(Path.GetDirectoryName(DefaultDataDir)!, "LauncherVI");
+        string target = ResolveDirectory(new DirectoryInfo(path));
+        bool Overlaps(string root)
+        {
+            string resolved = ResolveDirectory(new DirectoryInfo(root));
+            return IsInside(resolved, target) || IsInside(target, resolved);
+        }
+        if (Overlaps(stable)) return true;
+        string pointer = Path.Combine(stable, "data-root.txt");
+        try
+        {
+            if (!File.Exists(pointer)) return false;
+            if (new FileInfo(pointer).Length > 131072) return true;
+            string configured = File.ReadAllText(pointer).Trim();
+            return Path.IsPathFullyQualified(configured) && Overlaps(configured);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return true;
+        }
+    }
+#endif
+
     internal static void EnsureDataOutsideInstallation(string dataDirectory)
     {
-        // Resolve existing parent junctions too. A migration target may not exist yet.
-        static string ResolveDirectory(DirectoryInfo directory)
-        {
-            if (directory.Parent is null) return directory.FullName;
-            var path = new DirectoryInfo(Path.Combine(ResolveDirectory(directory.Parent), directory.Name));
-            return path.Exists && path.ResolveLinkTarget(true) is { } target ? target.FullName : path.FullName;
-        }
-
         string installation = ResolveDirectory(new DirectoryInfo(AppContext.BaseDirectory));
         string target = ResolveDirectory(new DirectoryInfo(dataDirectory));
 
@@ -584,41 +624,43 @@ internal static class LauncherPaths
     }
 
     /// <summary>Directory size with a hard entry cap so a runaway tree cannot hang the UI.</summary>
-    internal static long DirSize(string dir, int maxEntries = 200_000, IReadOnlySet<string>? separateRoots = null) =>
-        MeasureDirSize(dir, maxEntries, separateRoots).Bytes;
+    internal static long DirSize(string dir, int maxEntries = 200_000, IReadOnlySet<string>? separateRoots = null,
+        CancellationToken cancellation = default) =>
+        MeasureDirSize(dir, maxEntries, separateRoots, cancellation).Bytes;
 
-    /// <summary>Directory size with a hard entry cap, reporting whether the cap was reached.</summary>
-    internal static (long Bytes, bool Capped) MeasureDirSize(string dir, int maxEntries = 200_000, IReadOnlySet<string>? separateRoots = null)
+    /// <summary>Reports a lower bound when the file limit stops the scan.</summary>
+    internal static (long Bytes, bool Capped) MeasureDirSize(string dir, int maxEntries = 200_000,
+        IReadOnlySet<string>? separateRoots = null,
+        CancellationToken cancellation = default)
     {
+        cancellation.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
             return (0, false);
+        if (maxEntries <= 0)
+            return (0, true);
 
         long total = 0;
         int seen = 0;
-        bool capped = false;
         var stack = new Stack<string>();
         stack.Push(dir);
-        while (stack.Count > 0 && seen < maxEntries)
+        while (stack.Count > 0)
         {
+            cancellation.ThrowIfCancellationRequested();
             string current = stack.Pop();
             try
             {
                 var info = new DirectoryInfo(current);
                 foreach (var file in info.EnumerateFiles())
                 {
-                    seen += 1;
-                    if (seen >= maxEntries)
-                    {
-                        capped = true;
-                        break;
-                    }
+                    cancellation.ThrowIfCancellationRequested();
                     try { total += file.Length; }
                     catch (IOException) { }
+                    if (++seen >= maxEntries)
+                        return (total, true);
                 }
-                if (capped)
-                    break;
                 foreach (var child in info.EnumerateDirectories())
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     if (child.Attributes.HasFlag(FileAttributes.ReparsePoint) || separateRoots?.Contains(child.FullName) == true)
                         continue;
                     stack.Push(child.FullName);
@@ -629,7 +671,7 @@ internal static class LauncherPaths
                 // A protected subfolder simply does not contribute to the total.
             }
         }
-        return (total, capped);
+        return (total, false);
     }
 
     /// <summary>Best-effort delete; reparse points are unlinked, never followed.</summary>

@@ -34,6 +34,14 @@ internal static class LauncherCornerStyle
     // 内部动态镜像圆角的辅助元素（例如 LauncherFocusFrost.FrostLayer）：Sweep 扫树时必须跳过，
     // 否则会在 Loaded / 补扫时把构造期尚未对齐的旧圆角写回，造成内外圆角错位。
     private static readonly ConditionalWeakTable<DependencyObject, object> Excluded = new();
+    private static readonly ConditionalWeakTable<DependencyObject, object> SkinOverrides = new();
+
+    // Explicit per-component XML styles take precedence. The layout owner restores the original DP on detach.
+    internal static void SetSkinOverride(DependencyObject element, double? radius)
+    {
+        if (radius is null) SkinOverrides.Remove(element);
+        else SkinOverrides.GetValue(element, _ => new object());
+    }
 
     /// <summary>标记某个内部辅助元素由外部逻辑自行同步圆角，Sweep 扫树时不登记也不覆写。</summary>
     internal static void Exclude(DependencyObject element) => Excluded.GetValue(element, _ => new object());
@@ -42,7 +50,9 @@ internal static class LauncherCornerStyle
     /// 当前是不是圆角档。判据与 <see cref="LauncherDialogTheme.RoundedFromResources"/> 一致：
     /// 外壳把 ControlCornerRadius 写成 0 就是直角档。
     /// </summary>
-    internal static bool Rounded => LauncherDialogTheme.RoundedFromResources();
+    internal static bool? ThemeRounded { get; set; }
+    internal static double? ThemeRadius { get; set; }
+    internal static bool Rounded => ThemeRounded ?? LauncherDialogTheme.RoundedFromResources();
 
     /// <summary>单个控件，显式给设计值。代码 new 出来的控件设完 CornerRadius 后叫它最准。</summary>
     internal static void Apply(DependencyObject element, DependencyProperty property, CornerRadius design) =>
@@ -52,7 +62,7 @@ internal static class LauncherCornerStyle
         bool rounded)
     {
         Designs.AddOrUpdate(element, new Design(design));
-        SetRadius(element, property, rounded ? design : default);
+        SetRadius(element, property, (ThemeRounded ?? rounded) ? design : default);
     }
 
     /// <summary>扫一棵子树（一整个面板、一整行卡片）。返回本次落值的元素个数。</summary>
@@ -118,7 +128,8 @@ internal static class LauncherCornerStyle
         {
             if (VisualTreeHelper.GetChild(item, index) is not ListViewItemPresenter presenter)
                 continue;
-            Apply(presenter, ContentPresenter.CornerRadiusProperty, presenter.CornerRadius, rounded);
+            var design = Designs.GetValue(presenter, _ => new Design(presenter.CornerRadius));
+            SetRadius(presenter, ContentPresenter.CornerRadiusProperty, (ThemeRounded ?? rounded) ? design.Value : default);
             applied++;
         }
         return applied;
@@ -146,6 +157,7 @@ internal static class LauncherCornerStyle
 
     private static int SweepElement(DependencyObject element, DependencyProperty property, bool rounded)
     {
+        if (SkinOverrides.TryGetValue(element, out _)) return 0;
         if (!Designs.TryGetValue(element, out var design))
         {
             if (!TryReadDesign(element, property, out var original))
@@ -154,7 +166,7 @@ internal static class LauncherCornerStyle
             Designs.Add(element, design);
         }
 
-        SetRadius(element, property, rounded ? design.Value : default);
+        SetRadius(element, property, (ThemeRounded ?? rounded) ? design.Value : default);
         return 1;
     }
 
@@ -196,6 +208,17 @@ internal static class LauncherCornerStyle
 
     private static void SetRadius(DependencyObject element, DependencyProperty property, CornerRadius value)
     {
+        // Preserve the original mask (e.g. only the top two corners on a joined card).
+        // Circles, avatars and switch thumbs keep their geometry.
+        if (SkinOverrides.TryGetValue(element, out _)) return;
+        if (!IsSquare(value))
+        {
+            double limit = element is FrameworkElement sized
+                ? LauncherSkinPolicy.IndicatorRadiusLimit(sized.Width, sized.Height)
+                : double.PositiveInfinity;
+            double Map(double design) => design is > 0 and <= 20 ? Math.Min(ThemeRadius ?? design, limit) : design;
+            value = new CornerRadius(Map(value.TopLeft), Map(value.TopRight), Map(value.BottomRight), Map(value.BottomLeft));
+        }
         if (element.GetValue(property) is CornerRadius current && IsSame(current, value))
             return;
         element.SetValue(property, value);

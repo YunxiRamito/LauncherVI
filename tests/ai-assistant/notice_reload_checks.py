@@ -34,6 +34,13 @@ def method(source, name):
 
 
 class AiNoticeReloadContracts(unittest.TestCase):
+    def test_local_overview_reads_disk_without_migration(self):
+        source = (ROOT / 'src/Ai/AiChatDrawerPane.LocalOverview.cs').read_text('utf-8')
+        overview = method(source, 'BuildLocalOverviewAsync')
+        self.assertIn('LauncherSettingsStore.Load(persistMigration: false)', overview)
+        self.assertNotIn('LauncherSettingsStore.Current', overview)
+        self.assertNotIn('LauncherSettingsStore.Reload', overview)
+
     def test_deleting_an_active_session_revokes_its_writer_before_removing_history(self):
         sessions = (ROOT / 'src/Ai/AiChatDrawerPane.Sessions.cs').read_text('utf-8')
         deletion = method(sessions, 'private async Task DeleteConversationSessionAsync')

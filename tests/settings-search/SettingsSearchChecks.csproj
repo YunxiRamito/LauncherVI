@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Settings/SettingSearchResult.cs" Link="SettingSearchResult.cs" />
+    <Compile Include="../../src/Settings/SettingsOverviewLayout.cs" Link="SettingsOverviewLayout.cs" />
+    <None Include="../../launcher-strings.json" Link="launcher-strings.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

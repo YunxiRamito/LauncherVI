@@ -338,6 +338,18 @@ internal static class LauncherPortProfiles
         }
     }
 
+    // Searching before the first normal profile load must neither open the user's
+    // cache nor mark the bundled catalog as authoritative for subsequent launches.
+    private static IReadOnlyList<PortLaunchProfile>? _embeddedForSearch;
+    internal static IReadOnlyList<PortLaunchProfile> ProfilesForSearch
+    {
+        get
+        {
+            lock (Gate)
+                return _builtIn ?? (_embeddedForSearch ??= ParseCatalog(ReadEmbeddedCatalogJson()));
+        }
+    }
+
     internal static bool IsBooleanKind(string? kind) =>
         string.Equals(kind, "toggle", StringComparison.OrdinalIgnoreCase)
         || string.Equals(kind, "checkbox", StringComparison.OrdinalIgnoreCase);
@@ -1253,6 +1265,8 @@ internal static class LauncherPortProfiles
 
     private static IReadOnlyList<PortLaunchProfile> LoadInitialProfilesLocked()
     {
+        var parsedBundle = _embeddedForSearch;
+        _embeddedForSearch = null;
         string embeddedJson = ReadEmbeddedCatalogJson();
         string bundledHash = embeddedJson.Length > 0 ? HashCatalogBody(embeddedJson) : string.Empty;
         _bundledHash = bundledHash;
@@ -1270,7 +1284,7 @@ internal static class LauncherPortProfiles
 
         _activeEtag = null;
         _activeContentHash = bundledHash.Length > 0 ? bundledHash : null;
-        return embeddedJson.Length > 0 ? ParseCatalog(embeddedJson) : [];
+        return parsedBundle ?? (embeddedJson.Length > 0 ? ParseCatalog(embeddedJson) : []);
     }
 
     private static string ReadEmbeddedCatalogJson()
@@ -1668,6 +1682,46 @@ internal static class LauncherPortProfiles
         Layout = ov["layout"] is not null ? Text(ov["layout"]) : baseOpt.Layout,
         DependsOn = ov["dependsOn"] is JsonObject dep ? ParseCondition(dep) : baseOpt.DependsOn,
     };
+
+    // Validate a temporary choice against the final plan using the actual emit rules.
+    // Re-applying a CLI option should not change the resulting tokens.
+    internal static bool MatchesEmittedOption(PortProfileOption option, string value, LaunchPlan plan)
+    {
+        bool emit = ShouldEmit(option, value);
+        if (option.Target == "env")
+        {
+            string key = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
+            string? actual = GameSettingPins.ExplicitValue(key, plan.Env, plan.Args);
+            if (option.EnvJoinToken.Length > 0)
+                return (actual?.Split(option.EnvJoinSeparator.Length > 0 ? option.EnvJoinSeparator : ",")
+                    .Contains(option.EnvJoinToken, StringComparer.OrdinalIgnoreCase) == true) == emit;
+            if (!emit && actual == null) return true;
+            return string.Equals(actual, MapEmittedValue(option, value, "", "", ""), StringComparison.OrdinalIgnoreCase);
+        }
+        if (option.Target != "cli") return false;
+        int split = plan.Args.IndexOf("--");
+        var args = split < 0 ? new List<string>(plan.Args) : plan.Args.Take(split).ToList();
+        var pass = split < 0 ? new List<string>() : plan.Args.Skip(split + 1).ToList();
+        string flag = option.CliFlag.Trim();
+        if (flag.Length > 0)
+        {
+            int count = args.Count(arg => arg == flag || arg.StartsWith(flag + "=", StringComparison.Ordinal));
+            if (!emit || count != 1) return !emit && count == 0;
+        }
+        if (option.CliArgs.Count > 0 || flag.Length == 0)
+        {
+            var tokens = new List<string>();
+            var extra = new List<string>();
+            ApplyCliOption(tokens, extra, option, value, "", "", "");
+            var expected = tokens.Count == 0 ? extra : tokens;
+            var actual = tokens.Count == 0 ? pass : args;
+            bool present = expected.Count > 0 && Enumerable.Range(0, actual.Count)
+                .Any(i => actual.Skip(i).Take(expected.Count).SequenceEqual(expected));
+            return present == emit;
+        }
+        var original = args.ToArray();
+        return ApplyCliOption(args, pass, option, value, "", "", "") && original.SequenceEqual(args);
+    }
 
     private static bool ShouldEmit(PortProfileOption option, string effective)
     {

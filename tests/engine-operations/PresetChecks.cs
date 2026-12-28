@@ -82,6 +82,14 @@ internal static class PresetChecks
             ["hdr"] = "on", ["bind.Headlights"] = "execute", ["Sensitivity"] = "NaN", ["vsync"] = "yes",
             ["mfgUnlocker"] = "evil", ["streamBudget"] = "9999999", ["extraArgs"] = "-x"
         } };
+        var portable = LauncherPresets.CapturePortablePreset();
+        check(portable is not null && LauncherPresets.IsPortablePreset(portable), "portable capture");
+        check(portable!.Settings.Count > 100 && portable.Settings["hdr"] == "off" &&
+            !portable.Settings.ContainsKey("resolution") && !portable.Settings.ContainsKey("mfgUnlocker"), "portable ignores private data");
+        check(!LauncherPresets.IsPortablePreset(hostile), "portable rejects injection");
+        check(!LauncherPresets.IsPortablePreset(source with { Settings = new() { ["hdr"] = "arbitrary" } }), "portable rejects invalid selection");
+        check(!LauncherPresets.IsPortablePreset(source with { Settings = new() { ["extraArgs"] = "--command" } }), "portable rejects launch commands");
+        check(!LauncherPresets.IsPortablePreset(source with { Settings = new() { ["Sensitivity"] = "NaN" } }), "portable rejects invalid numbers");
         var partial = LauncherPresets.Preview(hostile, "ja");
         check(partial.Compatibility == "partial" && partial.Changes.Count(c => c.Supported) == 1,
             "invalid enum, number, binding and arbitrary command skipped");
@@ -121,7 +129,10 @@ internal static class PresetChecks
         var local = LauncherPresets.ListLocal().Single();
         check(!local.IsBackup && local.Name == "Daily" && local.Data.Settings.Count == capture.Settings.Count,
             "named snapshot survives round trip");
+        settings.Ui.LogMode = true;
         LauncherPresets.Apply(plan, ["hdr", "bind.Headlights", "vsync"]);
+        check(LauncherSettingsStore.SavedProfile?.Ui.LogMode == false && settings.Ui.LogMode,
+            "preset commit leaves unrelated local edits untouched");
         var changed = LauncherPresets.Capture()!;
         check(changed.Settings["hdr"] == "on" && changed.Settings["bind.Headlights"] == "Y, Mouse3"
             && changed.Settings["vsync"] == "true" && changed.Settings["Sensitivity"] == "0.27", "only chosen settings applied");
@@ -139,6 +150,14 @@ internal static class PresetChecks
             && originalIni.SequenceEqual(File.ReadAllBytes(ini)) && originalKeys.SequenceEqual(File.ReadAllBytes(keys))
             && capture.Settings.SequenceEqual(LauncherPresets.Capture()!.Settings),
             "settings save failure rolls back both files and in-memory options");
+        LauncherSettingsStore.BeforeProfileSave = () => File.WriteAllText(ini, "; changed externally");
+        bool conflict = false;
+        try { LauncherPresets.Apply(LauncherPresets.Preview(source, "en"), source.Settings.Keys); }
+        catch (AggregateException) { conflict = true; }
+        finally { LauncherSettingsStore.BeforeProfileSave = null; }
+        check(conflict && File.ReadAllText(ini) == "; changed externally" && originalKeys.SequenceEqual(File.ReadAllBytes(keys)),
+            "rollback keeps an external edit while restoring the other file");
+        File.WriteAllBytes(ini, originalIni);
         LauncherSettingsStore.FailSave = false;
         LauncherPresets.DeleteLocal(local.Id);
         check(LauncherPresets.ListLocal().All(x => x.IsBackup) && Rejected(() => LauncherPresets.DeleteLocal("../settings")),
@@ -202,6 +221,11 @@ internal static class PresetChecks
         LauncherPresets.Apply(LauncherPresets.Preview(Graphics("default"), "en"), ["upscaler"], true);
         check(Pinned(upscale) is null && Shared("upscaler") is null && Pinned(reflex) == "boost",
             "engine defaults cannot be force-pinned");
+        int space = 256 - settings.PortProfileValuesFor(repo).Count;
+        for (int i = 0; i < space; i++) settings.SetPortProfileValue(repo, $"other{i}", "on");
+        check(Rejected(() => LauncherPresets.Apply(LauncherPresets.Preview(Graphics("fsr"), "en"), ["upscaler"], true))
+            && Pinned(upscale) is null, "reject profile overflow before publishing");
+        for (int i = 0; i < space; i++) settings.SetPortProfileValue(repo, $"other{i}", null);
 
         settings.Ui.SelectedRepo = "test/builds";
         settings.Ui.SelectedVersion = "build-b";

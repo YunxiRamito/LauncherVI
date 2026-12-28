@@ -83,17 +83,16 @@ internal static class LauncherWallpaperEngine
     internal static bool IsImageFile(string? path) =>
         !string.IsNullOrWhiteSpace(path) && ImageExtensions.Contains(Path.GetExtension(path));
 
-    internal static WallpaperEngineInfo Detect()
+    private static string FindInstallDirectory(IReadOnlyList<string>? steamRoots = null)
     {
         string exe = ReadRegistryString(@"Software\WallpaperEngine", "installPath");
         string installDir = string.Empty;
         if (!string.IsNullOrWhiteSpace(exe) && File.Exists(exe))
             installDir = Path.GetDirectoryName(exe) ?? string.Empty;
 
-        var steamRoots = DiscoverSteamRoots();
         if (installDir.Length == 0)
         {
-            foreach (string steam in steamRoots)
+            foreach (string steam in steamRoots ?? DiscoverSteamRoots())
             {
                 foreach (string folderName in new[] { "wallpaper_engine", "Wallpaper Engine", "wallpaper engine" })
                 {
@@ -110,6 +109,20 @@ internal static class LauncherWallpaperEngine
             }
         }
 
+        return installDir;
+    }
+
+    private static string AssetsDirectory(string installDir) =>
+        installDir.Length > 0 && Directory.Exists(Path.Combine(installDir, "assets", "materials"))
+            ? Path.Combine(installDir, "assets") : string.Empty;
+
+    // Playback only needs bundled resources, never workshop roots or the library index.
+    internal static string FindAssetsDirectory() => AssetsDirectory(FindInstallDirectory());
+
+    internal static WallpaperEngineInfo Detect()
+    {
+        var steamRoots = DiscoverSteamRoots();
+        string installDir = FindInstallDirectory(steamRoots);
         var workshopRoots = new List<string>();
         var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -163,9 +176,7 @@ internal static class LauncherWallpaperEngine
                 ? Path.Combine(installDir, "wallpaper64.exe")
                 : Path.Combine(installDir, "wallpaper32.exe"))
             : string.Empty;
-        string assetsDir = installDir.Length > 0 && Directory.Exists(Path.Combine(installDir, "assets", "materials"))
-            ? Path.Combine(installDir, "assets")
-            : string.Empty;
+        string assetsDir = AssetsDirectory(installDir);
         string configFile = installDir.Length > 0 ? Path.Combine(installDir, "config.json") : string.Empty;
 
         return new WallpaperEngineInfo(
@@ -249,7 +260,7 @@ internal static class LauncherWallpaperEngine
             return null;
 
         string projectFile = Path.Combine(dir, "project.json");
-        if (!File.Exists(projectFile))
+        if (!File.Exists(projectFile) || !IsInsideDirectory(dir, projectFile))
             return null;
 
         string declaredFile = string.Empty;
@@ -324,6 +335,8 @@ internal static class LauncherWallpaperEngine
                 previewPath = Path.Combine(dir, fallbackPreview);
         }
 
+        if (mainPath.Length > 0 && !IsInsideDirectory(dir, mainPath)) mainPath = string.Empty;
+        if (previewPath.Length > 0 && !IsInsideDirectory(dir, previewPath)) previewPath = string.Empty;
         if (mainPath.Length == 0 && previewPath.Length == 0)
             return null;
 
@@ -436,8 +449,15 @@ internal static class LauncherWallpaperEngine
         {
             string root = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string full = Path.GetFullPath(candidatePath);
-            return string.Equals(full, root, StringComparison.OrdinalIgnoreCase) ||
-                full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                full.AsSpan(root.Length + 1).Contains(':')) return false;
+            // Treat a link inside a wallpaper project as outside its asset root.
+            for (string? path = full; path is not null; path = Path.GetDirectoryName(path))
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
+                if (string.Equals(path, root, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
         }
         catch (Exception error) when (IsFsError(error))
         {

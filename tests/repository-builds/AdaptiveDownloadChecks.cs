@@ -61,7 +61,7 @@ internal static class AdaptiveDownloadChecks
     {
         byte[] data = "verified fixture"u8.ToArray();
         const string key = "sample/v1/fixture.exe";
-        foreach (string mode in new[] { "522", "resume", "timeout", "connect", "manual-r2", "manual-cc",
+        foreach (string mode in new[] { "522", "resume", "digest-resume", "timeout", "connect", "manual-r2", "manual-cc",
             "body-timeout", "resume-timeout", "manual-body-timeout",
             "local", "mismatch", "no-hash", "custom", "401", "403", "404", "429", "tls", "cancel",
             "no-quota", "cc-first", "cc-down", "cc-429", "corrupt", "cancel-quota", "pin-r2" })
@@ -78,8 +78,11 @@ internal static class AdaptiveDownloadChecks
             var asset = RepositoryCatalog.Parse(json).Repositories.Single().Versions.Single().Builds.Single().Asset;
             string dir = Directory.CreateDirectory(Path.Combine(root, "console-" + mode)).FullName;
             string file = Path.Combine(dir, asset.FileName);
-            int offset = mode is "resume" or "resume-timeout" ? 4 : 0;
-            if (offset > 0) File.WriteAllBytes(file + ".part", data[..offset]);
+            bool byDigest = mode == "digest-resume";
+            int offset = mode is "resume" or "resume-timeout" || byDigest ? 4 : 0;
+            // The 2.0 installer stages builds in a fresh directory but resumes by digest at the deployment root.
+            string part = byDigest ? Path.Combine(root, $".launchervi-{asset.Sha256.ToLowerInvariant()}.part") : file + ".part";
+            if (offset > 0) File.WriteAllBytes(part, data[..offset]);
             using var cancel = new CancellationTokenSource();
             var trace = new RepositoryDownloadTrace("1");
             int console = 0, quota = 0, tickets = 0, gets = 0;
@@ -150,12 +153,15 @@ internal static class AdaptiveDownloadChecks
             try
             {
                 await new RepositoryDownloader(client, origin).DownloadAsync(asset, dir, "test", null, cancel.Token,
+                    deployRoot: byDigest ? root : null, reusePackage: byDigest, resumeByDigest: byDigest,
                     idleTimeout: mode.EndsWith("timeout", StringComparison.Ordinal) ? TimeSpan.FromMilliseconds(150) : null, trace: trace);
             }
             catch (Exception ex) { error = ex; }
             finally { RepositoryDownloadRoutes.TestRoute = null; }
 
-            bool success = mode is "522" or "resume" or "timeout" or "connect" or "body-timeout" or "resume-timeout";
+            if (byDigest)
+                check(!File.Exists(part) && DownloadPackageCache.Contains(asset.Sha256), "CC resumes and caches a digest-scoped partial");
+            bool success = mode is "522" or "resume" or "digest-resume" or "timeout" or "connect" or "body-timeout" or "resume-timeout";
             bool transfer = success || mode is "cc-down" or "cc-first" or "manual-cc" or "corrupt" or "cc-429";
             bool preflight = transfer || mode is "no-quota" or "cancel-quota" or "pin-r2";
             int expectedConsole = mode switch { "manual-cc" => 0, "resume-timeout" => 2, _ => 1 };

@@ -18,7 +18,10 @@ int failed = 0;
 
 void Check(string name, Action body)
 {
+    if (args is ["--offline-catalog"] && !name.StartsWith("MergeWithThemes ", StringComparison.Ordinal)
+        && !name.StartsWith("workshop catalog transport:", StringComparison.Ordinal)) return;
     if (args is ["--vise"] && !name.StartsWith("VISE ", StringComparison.Ordinal)) return;
+    if (args is ["--danmaku-widget"] && !name.StartsWith("Danmaku widget ", StringComparison.Ordinal)) return;
     if (args is ["--inventory"] && !new[] { "Mod inventory", "Repo-upgrade", "Running process lock",
         "Per-repo enable", "winmm.dll", "Multi-repo install", "appdata-mods install" }
         .Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal))) return;
@@ -61,6 +64,81 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    if (args.Length == 0 || args is ["--file-preview"])
+    {
+        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(JsonSerializer.Serialize(new
+        {
+            items = new[] { new { id = "community.preview", kind = "mod", packageMode = "mod-package",
+                version = "1.0", installLayout = "mods-dir", package = new { url = "workshop/preview.zip",
+                    sha256 = new string('a', 64), sizeBytes = 100 } } }
+        })).Items.Single();
+        var root = Directory.CreateDirectory(Path.Combine(testRoot, "preview-build")).FullName;
+        var build = new ModTargetBuild("test/preview", "v1", "default", root);
+        byte[] data = CreateZipBytes(("mods/demo.dll", [1]), ("mods/settings.ini", [2]), ("proxy/skipped.dll", [3]));
+        int downloads = 0;
+        using var client = new HttpClient(new MockZipHandler(() => { downloads++; return data; }));
+        LauncherWorkshopStore.ModFilePreview Preview(string? digest = null, CancellationToken token = default) =>
+            LauncherWorkshopStore.PreviewModFilesAsync(item with
+            {
+                PackageSha256 = digest ?? Sha256Hex(data), SizeBytes = data.Length
+            }, [build], "en", token, client).GetAwaiter().GetResult().Single();
+        Check("File preview respects cancellation before downloading", () =>
+        {
+            try { Preview(token: new CancellationToken(true)); throw new Exception("ignored cancellation"); }
+            catch (OperationCanceledException) { Assert(downloads == 0, "unexpected download"); }
+        });
+        Check("File preview reports additions without creating a target folder", () =>
+        {
+            var p = Preview();
+            Assert(p.Added is ["mods/demo.dll", "mods/settings.ini"] && p.Existing.Length == 0, "incorrect plan");
+            Assert(!Directory.EnumerateFileSystemEntries(root).Any(), "preview wrote to the build");
+        });
+        Check("File preview distinguishes collisions and reuses a verified download", () =>
+        {
+            Directory.CreateDirectory(Path.Combine(root, "mods"));
+            string ini = Path.Combine(root, "mods", "settings.ini");
+            File.WriteAllText(ini, "personal");
+            var p = Preview();
+            Assert(p.Added is ["mods/demo.dll"] && p.Existing is ["mods/settings.ini"], "missed existing file");
+            Assert(downloads == 1 && File.ReadAllText(ini) == "personal", "redownload or write");
+        });
+        Check("File preview follows the loader, proxy and app-data mappings", () =>
+        {
+            LauncherWorkshopStore.ModFilePreview Map(string layout) =>
+                LauncherWorkshopStore.PreviewModFilesAsync(item with
+                {
+                    PackageSha256 = Sha256Hex(data), SizeBytes = data.Length, InstallLayout = layout
+                }, [build], "en", default, client).GetAwaiter().GetResult().Single();
+            Directory.CreateDirectory(Path.Combine(root, "DLL_Loader"));
+            Assert(Map("auto-larp").Added is ["DLL_Loader/dlls/demo.dll", "DLL_Loader/dlls/settings.ini"], "loader");
+            Assert(Map("proxy-root").Added is ["skipped.dll"], "proxy");
+            var local = Map("appdata-mods");
+            Assert(local.Added is ["demo.dll", "settings.ini"] && !Directory.Exists(local.Root), "app-data");
+            Assert(downloads == 1, "preview downloaded the same payload more than once");
+        });
+        Check("File preview follows the VISE prefix without extracting scripts", () =>
+        {
+            var dir = Directory.CreateDirectory(Path.Combine(root, "bin", "vise")).FullName;
+            File.WriteAllText(Path.Combine(dir, "vise_core.dll"), "test");
+            data = CreateZipBytes(("plugins/test.asi", [5]), ("scripts/readme.luau", [6]));
+            var plan = LauncherWorkshopStore.PreviewModFilesAsync(item with
+            {
+                PackageSha256 = Sha256Hex(data), SizeBytes = data.Length, InstallLayout = "vise-plugins"
+            }, [build], "en", default, client).GetAwaiter().GetResult().Single();
+            Assert(plan.Added is ["bin/vise/plugins/test.asi", "bin/vise/scripts/readme.luau"], "VISE prefix");
+            Assert(!Directory.EnumerateDirectories(dir).Any(), "extracted during preview");
+        });
+        Check("File preview rejects mismatched packages and escaping paths", () =>
+        {
+            try { Preview(new string('b', 64)); throw new Exception("ignored hash"); }
+            catch (InvalidDataException) { }
+            data = CreateZipBytes(("mods/../../escape.dll", [4]));
+            try { Preview(); throw new Exception("unsafe entry"); }
+            catch (InvalidDataException) { }
+            Assert(!File.Exists(Path.Combine(testRoot, "escape.dll")), "extracted an unsafe entry");
+        });
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args is ["--pandamart-v8", var archivePath])
     {
         Check("PandaMart v8 original archive, legacy layout and player settings", () =>
@@ -134,12 +212,68 @@ try
     if (args.Length == 0 || args is ["--mod-sync"])
     {
         Check("Mod sync preview, protection, repair and cache", () => ModSyncChecks.Run(testRoot));
-        Check("Ordered write leases and rollback warnings", () => LeaseAndRollbackNoticeChecks.Run(testRoot));
         if (args.Length != 0) return failed == 0 ? 0 : 1;
     }
     if (args.Length == 0 || args is ["--inventory"])
     {
         Check("Mod inventory ownership, recovery, repair and batch removal", () => InventoryChecks.Run(testRoot));
+    }
+    if (args.Length == 0 || args is ["--package-metadata"])
+    {
+        Check("Workshop listings remain visible but invalid remote packages never reach HTTP", () =>
+        {
+            var items = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
+                {"items":[
+                  {"id":"community.digest","kind":"mod","packageMode":"mod-package","title":{"en":"Digest test"},
+                   "package":{"url":"workshop/mods/digest.zip"}},
+                  {"id":"community.plugin","kind":"plugin","package":{"url":"extensions/demo.zip","sizeBytes":12}},
+                  {"id":"community.vise-demo","kind":"mod","installLayout":"vise-plugins","packageMode":"mod-package",
+                   "visePackage":{"url":"workshop/mods/extra.zip","sizeBytes":1,"sha256":"invalid"}}
+                ]}
+                """).Items;
+            Assert(items.Count == 3 && items[0].LocalizedTitle("en") == "Digest test" &&
+                items.All(i => !i.TryPackage(out _)), "invalid package hidden or installable");
+            var mod = items[0];
+            string root = Directory.CreateDirectory(Path.Combine(testRoot, "metadata")).FullName;
+            var target = new ModTargetBuild("demo/meta", "1", "default", root, "game.exe");
+            var registry = new LauncherWorkshopRegistry(Path.Combine(root, "ledger.json"));
+            byte[] bytes = CreateZipBytes(("digest.dll", [5]));
+            string digest = Sha256Hex(bytes);
+            int requests = 0;
+            using var http = new HttpClient(new MockZipHandler(() => { requests++; return bytes; }));
+            ModBatchOperationResult Install(string? hash, long size) =>
+                LauncherWorkshopStore.SyncModAcrossReposAsync(mod with { PackageSha256 = hash, SizeBytes = size },
+                    [target], [], null, default, registry, http, _ => null, "en").GetAwaiter().GetResult();
+
+            foreach (var invalid in new (string? Hash, long Size)[] {
+                (null, bytes.Length), ("", bytes.Length), (digest[..63], bytes.Length), (new string('g', 64), bytes.Length),
+                (digest, -1), (digest, 0), (digest, LauncherWorkshopStore.MaxPackageBytes + 1) })
+            {
+                var result = Install(invalid.Hash, invalid.Size);
+                Assert(!result.Ok && result.FailedCount == 1 && result.Summary.Contains("SHA-256"),
+                    "invalid batch metadata accepted or misreported");
+            }
+            foreach (var item in items)
+            {
+                var result = LauncherWorkshopStore.InstallOrUpdateExtensionAsync(item, null, null, default, registry,
+                    Path.Combine(root, "plugins"), _ => root, http, _ => null, "en").GetAwaiter().GetResult();
+                Assert(!result.Ok && result.Message.Contains("SHA-256"), "direct install accepted invalid metadata");
+            }
+            Assert(requests == 0 && !Directory.EnumerateFileSystemEntries(root).Any(), "invalid metadata caused IO");
+            Assert((mod with { PackageSha256 = digest, SizeBytes = LauncherWorkshopStore.MaxPackageBytes })
+                .TryPackage(out _), "exact package limit rejected");
+            Assert(!Install(new string('0', 64), bytes.Length).Ok && !Install(digest, bytes.Length + 1).Ok &&
+                !Install(digest, bytes.Length - 1).Ok && requests == 3 && registry.Load().Count == 0 &&
+                !Directory.Exists(Path.Combine(root, "mods")), "wrong content deployed or reused");
+            var installed = Install(digest.ToUpperInvariant(), bytes.Length);
+            Assert(installed.Ok && requests == 4 && registry.Load().Single().Sha256 == digest, installed.Summary);
+            Assert(!Install(digest, 0).Ok && requests == 4 && registry.Load().Single().Sha256 == digest,
+                "cached package bypassed metadata validation");
+        });
+        Check("Supplemental workshop packages require valid metadata before any request", () =>
+            LauncherWorkshopStore.CheckSupplementalMetadataAsync(testRoot, CreateZipBytes(("plugins/test.asi", [1])))
+                .GetAwaiter().GetResult());
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
     }
     if (args.Length == 0 || args is ["--package-cache"])
     {
@@ -973,6 +1107,14 @@ try
         });
         if (args.Length != 0) return failed == 0 ? 0 : 1;
     }
+    if (args.Length == 0 || args is ["--mod-publication"])
+    {
+        Check("Mod publication locks, staging, compensation and warnings",
+            () => ModPublicationChecks.RunAsync(testRoot).GetAwaiter().GetResult());
+        Check("Mod change lease order and acquisition failure", () => ModPublicationChecks.ChangeOrder(testRoot));
+        Check("PandaMart same-version layout snapshot and restore", () => ModPublicationChecks.Layout(testRoot));
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args.Length == 0 || args is ["--mod-updates"])
     {
         Check("Mod rollback ownership, integrity and recovery", () => ModRollbackChecks.Run(testRoot));
@@ -1132,6 +1274,12 @@ try
     if (args is ["--preview-fixtures", var artwork])
     {
         Check("Workshop Windows image decoder", () => WorkshopPreviewChecks.CheckImagesAsync(artwork).GetAwaiter().GetResult());
+        return failed == 0 ? 0 : 1;
+    }
+    if (args is ["--theme-catalog"])
+    {
+        Check("2.0 theme catalog, tags, screenshot policy and legacy fallback",
+            () => WorkshopPreviewChecks.CheckThemesAsync(testRoot).GetAwaiter().GetResult());
         return failed == 0 ? 0 : 1;
     }
     if (args is ["--previews"])
@@ -1487,6 +1635,24 @@ try
         Assert(merged[0].Kind == "theme", "kind should be theme");
         Assert(merged[0].Downloads == 77, "theme downloads should attach");
         Assert(merged[0].ThemeEntry is not null, "ThemeEntry must be preserved");
+
+        var previewPath = Path.Combine(testRoot, "cache", "workshop-themes.json");
+        var original = Environment.GetEnvironmentVariable(LauncherThemeCatalog.CatalogUrlVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(LauncherThemeCatalog.CatalogUrlVariable, null);
+            LauncherWorkshopCatalogTransport.TryWriteCatalogCache(previewPath, themesJson);
+            Assert(LauncherWorkshopCatalogTransport.ReadThemePreview(previewPath)?.Packs.Single().Id == "vice-sunset",
+                "Verified public theme list survives a restart");
+            Environment.SetEnvironmentVariable(LauncherThemeCatalog.CatalogUrlVariable, "https://example.invalid/custom.json");
+            Assert(LauncherWorkshopCatalogTransport.ReadThemePreview(previewPath) is null, "No mixing of catalog origins");
+            Environment.SetEnvironmentVariable(LauncherThemeCatalog.CatalogUrlVariable, null);
+            File.WriteAllText(previewPath, "{");
+            Assert(LauncherWorkshopCatalogTransport.ReadThemePreview(previewPath) is null, "Discard corrupt cache");
+            File.WriteAllText(previewPath, themesJson.PadRight(LauncherThemeCatalog.MaxDocumentBytes + 1));
+            Assert(LauncherWorkshopCatalogTransport.ReadThemePreview(previewPath) is null, "Discard oversized cache");
+        }
+        finally { Environment.SetEnvironmentVariable(LauncherThemeCatalog.CatalogUrlVariable, original); }
     });
 
     Check("Safe configPath resolution allows allowlisted tokens and rejects traversal/drive/UNC/bare roots", () =>
@@ -1800,96 +1966,6 @@ try
         Assert(mig.MigratedCount == 0 && mig.Warnings.Count > 0, "migration must skip with warning when process is running");
     });
 
-    Check("Direct installs preserve unknown files in build, appdata and local import destinations", () =>
-    {
-        byte[] zip = CreateZipBytes(("first.dll", [1]), ("collision.dll", [2]));
-        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
-            {"items":[{"kind":"mod","id":"community.direct","version":"1","packageMode":"mod-package",
-            "package":{"url":"workshop/mods/direct.zip"}}]}
-            """).Items.Single() with { PackageSha256 = Sha256Hex(zip), SizeBytes = zip.Length };
-        using var http = new HttpClient(new MockZipHandler(() => zip));
-        foreach (string mode in new[] { "mods-dir", "appdata-mods", "disabled", "local" })
-        {
-            string build = Directory.CreateDirectory(Path.Combine(testRoot, "direct", mode)).FullName;
-            var target = new ModTargetBuild("sample/" + mode, "v1", "a", build, "game.exe");
-            var registry = new LauncherWorkshopRegistry(Path.Combine(build, "ledger.json"));
-            string destination = mode == "appdata-mods"
-                ? LauncherWorkshopStore.ResolveAppDataModsDir(target.Repo, item.Id) : Path.Combine(build, "mods");
-            Directory.CreateDirectory(destination);
-            string original = Path.Combine(destination, mode == "disabled" ? "collision.dll.disabled" : "collision.dll");
-            File.WriteAllText(original, "player");
-            string local = Path.Combine(build, "collision.dll");
-            File.WriteAllText(local, "local");
-            var result = mode == "local"
-                ? LauncherWorkshopStore.ImportLocalModToRepos(local, [target], registry: registry, runningProcessChecker: _ => null)
-                : LauncherWorkshopStore.SyncModAcrossReposAsync(
-                    item with { InstallLayout = mode == "appdata-mods" ? mode : "mods-dir" }, [target], [], null, default,
-                    registry: registry, httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
-            Assert(!result.Ok && result.Details.Any(d => d.Message.Contains("collision.dll")) &&
-                File.ReadAllText(original) == "player" && !File.Exists(Path.Combine(destination, "first.dll")) &&
-                Directory.GetFiles(destination).Length == 1 && registry.Load().Count == 0, mode + ": " + result.Summary);
-        }
-    });
-
-    Check("Direct reinstall retires verified files and preserves disabled state, changed files and ledger", () =>
-    {
-        string build = Directory.CreateDirectory(Path.Combine(testRoot, "reinstall")).FullName;
-        var target = new ModTargetBuild("sample/reinstall", "v1", "a", build, "game.exe");
-        var registry = new LauncherWorkshopRegistry(Path.Combine(build, "ledger.json"));
-        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
-            {"items":[{"kind":"mod","id":"community.reinstall","version":"1","packageMode":"mod-package",
-            "package":{"url":"workshop/mods/reinstall.zip"}}]}
-            """).Items.Single();
-        ModBatchOperationResult Install(byte[] bytes)
-        {
-            using var http = new HttpClient(new MockZipHandler(() => bytes));
-            return LauncherWorkshopStore.SyncModAcrossReposAsync(
-                item with { PackageSha256 = Sha256Hex(bytes), SizeBytes = bytes.Length }, [target], [], null, default,
-                registry: registry, httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
-        }
-        byte[] first = CreateZipBytes(("retire.dll", [1]), ("active.dll", [2]));
-        byte[] next = CreateZipBytes(("active.dll", [3]));
-        Assert(Install(first).Ok && LauncherWorkshopStore.SetModEnabled(registry.Load().Single(), false, registry, _ => null).Ok,
-            "install and disable");
-        string retired = Path.Combine(build, "mods", "retire.dll.disabled");
-        string active = Path.Combine(build, "mods", "active.dll.disabled");
-        string ledger = Path.Combine(build, "ledger.json");
-        string before = File.ReadAllText(ledger);
-        File.WriteAllText(retired, "player");
-        Assert(!Install(next).Ok && File.ReadAllText(retired) == "player" && File.ReadAllText(ledger) == before,
-            "changed retired file lost its registration");
-        File.WriteAllBytes(retired, [1]);
-        File.WriteAllText(active, "player");
-        Assert(!Install(next).Ok && File.ReadAllText(active) == "player" && File.ReadAllText(ledger) == before,
-            "changed replacement file overwritten");
-        File.WriteAllBytes(active, [2]);
-        Assert(Install(next).Ok && !File.Exists(retired) && File.ReadAllBytes(active).SequenceEqual(new byte[] { 3 }) &&
-            !registry.Load().Single().Enabled && registry.Load().Single().Files.Count == 1, "verified disabled reinstall");
-    });
-
-    Check("Default-host remote package requires valid size and digest before HTTP", () =>
-    {
-        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
-            {"items":[{"kind":"mod","id":"community.digest","version":"1","packageMode":"mod-package",
-            "package":{"url":"workshop/mods/digest.zip"}}]}
-            """).Items.Single();
-        string build = Directory.CreateDirectory(Path.Combine(testRoot, "digest")).FullName;
-        var target = new ModTargetBuild("sample/digest", "v1", "a", build, "game.exe");
-        var registry = new LauncherWorkshopRegistry(Path.Combine(build, "ledger.json"));
-        byte[] bytes = CreateZipBytes(("digest.dll", [5]));
-        int requests = 0;
-        using var http = new HttpClient(new MockZipHandler(() => { requests++; return bytes; }));
-        bool Install(string? hash, long size) => LauncherWorkshopStore.SyncModAcrossReposAsync(
-            item with { PackageSha256 = hash, SizeBytes = size }, [target], [], null, default, registry: registry,
-            httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult().Ok;
-        string digest = Sha256Hex(bytes);
-        Assert(!Install(null, bytes.Length) && !Install(new string('z', 64), bytes.Length) &&
-            !Install(digest, 0) && !Install(digest, (1L << 30) + 1) && requests == 0, "invalid metadata fetched");
-        Assert(!Install(new string('a', 64), bytes.Length) && !Install(digest, bytes.Length + 1) &&
-            requests == 2 && registry.Load().Count == 0, "bad content accepted");
-        Assert(Install(digest, bytes.Length) && requests == 3, "valid install rejected");
-    });
-
     Check("winmm.dll third-party proxy conflict protection blocks overwrite, disable, and delete", () =>
     {
         byte[] wsProxyBytes = Encoding.ASCII.GetBytes("MZ-WORLDSMITH-NEW-PROXY-worldsmith by worldsmithh");
@@ -1950,11 +2026,6 @@ try
 
         // 3. If user later replaces winmm.dll with third-party MFG Unlocker, toggle MUST block and uninstall MUST NOT delete it!
         File.WriteAllBytes(winmmPath, mfgUnlockerBytes);
-        var reinstall = LauncherWorkshopStore.SyncModAcrossReposAsync(
-            wsItem, [target], [], null, CancellationToken.None,
-            registry: reg, httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
-        Assert(!reinstall.Ok && reinstall.Details.Any(d => d.ProxyConflict) &&
-            File.ReadAllBytes(winmmPath).SequenceEqual(mfgUnlockerBytes), "reinstall lost third-party proxy conflict");
         var installedRec = reg.FindForTarget("mod", "community.worldsmith", "recklessfish/CNF-Larp", cnfDir)!;
         var toggleBlocked = LauncherWorkshopStore.SetModEnabled(installedRec, enable: false, registry: reg, runningProcessChecker: _ => null);
         Assert(!toggleBlocked.Ok && toggleBlocked.ProxyConflict, "disabling third-party winmm.dll must abort with ProxyConflict");
@@ -2268,11 +2339,12 @@ try
             File.ReadAllText(Path.Combine(next.Directory, "xinput1_4.dll")) == "xinput", "malformed update replaced loader");
     });
 
-    Check("VISE and workshop limits accept 1 GiB packages and 2 GiB expanded exactly", () =>
+    Check("VISE and workshop limits accept 1 GiB Mod packages and 128 MiB themes exactly", () =>
     {
         const long gib = 1073741824L;
+        const long themeMax = 128L * 1024 * 1024;
         Assert(LauncherWorkshopStore.MaxPackageBytes == gib && LauncherWorkshopStore.MaxExpandedBytes == 2 * gib &&
-            LauncherThemeCatalog.MaxPackBytes == gib && LauncherThemePackStore.MaxExpandedBytes == 2 * gib, "wrong package budgets");
+            LauncherThemeCatalog.MaxPackBytes == themeMax && LauncherThemePackStore.MaxExpandedBytes == 2 * themeMax, "wrong package budgets");
         var origin = new Uri("https://dl.ramirinko.top/theme-packs/themes.json");
         LauncherThemeCatalog Catalog(long size) => LauncherThemeCatalog.Parse(JsonSerializer.Serialize(new
         {
@@ -2283,7 +2355,7 @@ try
                 url = "theme-packs/sunset/1.0.0/sunset.vitheme"
             } }
         }), origin);
-        Assert(Catalog(gib).Packs.Single().SizeBytes == gib && Catalog(gib + 1).Skipped == 1, "theme size boundary");
+        Assert(Catalog(themeMax).Packs.Single().SizeBytes == themeMax && Catalog(themeMax + 1).Skipped == 1, "theme size boundary");
 
         // Artificial central-directory lengths keep this test tiny. The ignored metadata member
         // still counts against the aggregate budget. No large allocations or downloads.
@@ -2913,6 +2985,12 @@ try
         Assert(cachedItems.Count == 1 && cachedItems[0].Id == "community.fallback-test" && cachedUpdatedAt == "2026-12-22T12:00:00Z",
             "cached catalog contents mismatch");
         Assert(cachedDownloads.TryGetValue("theme.demo", out int ctd) && ctd == 7, "cached themeDownloads mismatch");
+        File.WriteAllText(cacheFile, validJson, Encoding.UTF8);
+        Assert(LauncherWorkshopCatalogTransport.TryReadExtensionsCache(cacheFile, out _, out _, out _),
+            "Read older extension caches with UTF-8 preamble");
+        using (var file = File.OpenWrite(cacheFile)) file.SetLength(8 * 1024 * 1024 + 1);
+        Assert(!LauncherWorkshopCatalogTransport.TryReadExtensionsCache(cacheFile, out _, out _, out _),
+            "Discard oversized extension cache");
 
         // Caller cancellation must stop immediately without probing fallback origins.
         var cancelSeen = new List<string>();

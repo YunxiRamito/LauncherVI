@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Settings/LauncherAppearance.cs" />
+    <Compile Include="../../src/Theme/LauncherSkin.cs" />
+    <Compile Include="../../src/Theme/LauncherSkinPolicy.cs" />
     <Compile Include="../../src/Engine/LauncherSettingsPaths.cs" />
   </ItemGroup>
 </Project>

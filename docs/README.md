@@ -25,7 +25,8 @@
 
 - 为 Mod 添加设置界面时，从 [Mod 菜单](mod-menu.md) 和[基础控件示例](examples/community.example.vi-menu.json)开始。音乐播放控制另见 [Better Radio 联调说明](betterradio-author-handoff.md)。
 - [插件开发](../plugins/README.md)和 [VISE 脚本包](distribution/vise-scripts.md)分别说明两类扩展的接入方式。
-- 制作加载主题可参考 [Minecraft 主题](minecraft-theme.md)，分发步骤见[主题包发布](distribution/themes.md)。
+- [制作与导入 2.0 主题](theme-v2.md)，含 XML 组件、网页背景、动画、音效、最低版本和[四个示例](theme-examples/)。
+- 原有加载媒体可参考 [Minecraft 主题](minecraft-theme.md)。旧分发目录见 [1.x 媒体兼容说明](distribution/themes.md)。
 - [官方 AI 表情包](ai-official-memes.md)记录资源授权、包格式与校验方式。
 
 ## 端口与更新

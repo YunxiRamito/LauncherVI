@@ -48,6 +48,9 @@ public static class Program
         if (LauncherWindowStartup.Prepare(args, out bool healthProbe) is int exitCode)
             return exitCode;
 
+        if (args is ["--restore-upgrade-settings"])
+            return RestoreUpgradeSettings();
+
 #if !LAUNCHER_SELF_CONTAINED
         // 自包含产物把 Microsoft.WindowsAppRuntime.dll 摆在 exe 旁边，那就是它自己的运行时；
         // 这时候还去 Bootstrap 等于问系统再要一份并不需要的，系统没有就白弹一个「缺运行时」。
@@ -70,6 +73,47 @@ public static class Program
 #endif
 
         return RunApp(healthProbe);
+    }
+
+    // Explicit local recovery only. Single-instance ownership and the install lock
+    // have already been checked. This remains usable if WinUI cannot initialize.
+    private static int RestoreUpgradeSettings()
+    {
+        var text = new LauncherText(System.Globalization.CultureInfo.CurrentUICulture);
+        try
+        {
+            var preview = LauncherSettingsStore.PreviewUpgradeRestore();
+            text.SetLanguage(preview.Language);
+            const uint confirmDefaultNo = 0x04 | 0x30 | 0x100;
+            if (ShowMessage(text.Get("upgradeRecoveryPrompt"), "Launcher VI", confirmDefaultNo) != 6)
+                return 2;
+
+            var registered = LauncherInstalledBuilds.Load();
+            bool StillInstalled(InstalledPort port)
+            {
+                if (string.IsNullOrWhiteSpace(port.Exe) || Path.GetFileName(port.Exe) != port.Exe ||
+                    !Path.IsPathFullyQualified(port.PortDir) || port.SizeBytes <= 0 ||
+                    !registered.Any(item => item.Repo == port.Repo && item.Version == port.Version &&
+                        item.Directory == port.PortDir && item.FileName == port.Exe && item.SizeBytes == port.SizeBytes))
+                    return false;
+                var executable = new FileInfo(Path.Combine(port.PortDir, port.Exe));
+                return executable.Exists && executable.Length == port.SizeBytes &&
+                    !executable.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
+                    !LauncherInstalledBuilds.HasPendingInstall(port.PortDir);
+            }
+            if (LauncherSettingsStore.RestoreUpgrade(preview, StillInstalled))
+            {
+                ShowMessage(text.Get("upgradeRecoveryDone"), "Launcher VI", 0x40);
+                return 0;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            System.Text.Json.JsonException or ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            LauncherLog.Write("settings", $"升级设置恢复失败：{error.GetType().Name}");
+        }
+        ShowMessage(text.Get("upgradeRecoveryFailed"), "Launcher VI", 0x10);
+        return 1;
     }
 
     // Keep WinUI type resolution out of Main until the framework is on the package graph.
@@ -145,8 +189,7 @@ public static class Program
     private static int ReportMissingRuntime(string state)
     {
         const uint okCancel = 0x00000001 | 0x00000040;
-        string logPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LauncherVI", "prereq.log");
+        string logPath = Path.Combine(LauncherPaths.DefaultDataDir, "prereq.log");
         int answer = ShowMessage(
             $"无法加载 Windows App Runtime 1.8（x64）。\n\n" +
             $"Windows App SDK 诊断：{state}\n\n" +

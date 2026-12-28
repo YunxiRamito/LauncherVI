@@ -195,12 +195,11 @@ internal static class LauncherNet
                 if (idleTimeout is { } wait)
                     idle.CancelAfter(wait);
                 await using var source = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false);
+                using var body = new LauncherDownloadGate.Body(idle, headerTimeout);
                 byte[] buffer = new byte[81920];
                 int read;
-                while ((read = await source.ReadAsync(buffer, idle.Token).ConfigureAwait(false)) > 0)
+                while ((read = await body.ReadAsync(source, buffer).ConfigureAwait(false)) > 0)
                 {
-                    if (idleTimeout is { } nextWait)
-                        idle.CancelAfter(nextWait);
                     received += read;
                     if (maxBytes > 0 && received > maxBytes)
                         throw new InvalidDataException($"下载体积超过上限 {LauncherPaths.FormatBytes(maxBytes)}");
@@ -354,18 +353,22 @@ internal sealed class DashboardCache
         }
     }
 
-    internal bool IsFresh(TimeSpan ttl)
+    internal static bool IsFresh(HttpCacheMeta meta, TimeSpan ttl)
     {
-        var meta = ReadMeta();
-        if (string.IsNullOrWhiteSpace(meta.FetchedAt) || !DateTime.TryParse(meta.FetchedAt, CultureInfo.InvariantCulture,
-                DateTimeStyles.RoundtripKind, out var fetched))
-            return false;
-        return DateTime.UtcNow - fetched.ToUniversalTime() < ttl;
+        if (!DateTimeOffset.TryParse(meta.FetchedAt, CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind, out var fetched)) return false;
+        var age = DateTimeOffset.UtcNow - fetched;
+        return age >= TimeSpan.Zero && age < ttl;
     }
 
     internal void Write(string body, HttpCacheMeta meta)
     {
         LauncherPaths.WriteAllTextAtomic(_bodyFile, body);
+        WriteMeta(meta);
+    }
+
+    internal void WriteMeta(HttpCacheMeta meta)
+    {
         LauncherPaths.WriteAllTextAtomic(_metaFile,
             JsonSerializer.Serialize(meta, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }));
     }

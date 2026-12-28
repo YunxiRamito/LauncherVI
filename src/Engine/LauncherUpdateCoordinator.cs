@@ -16,14 +16,19 @@ internal sealed record UpdateTaskSnapshot(
     bool IsError,
     bool IsCancelling,
     bool IsUpdate,
-    DateTime StartedAt);
+    DateTime StartedAt,
+    bool CanCancel,
+    bool IsCancelled,
+    bool IsQueued,
+    string RepoKey,
+    DateTime? FinishedAt);
 
 /// <summary>
 /// Coordinates concurrent repository and workshop mod updates:
 /// - Shared dynamic concurrency slot pool (controlled by <see cref="UpdateSettings.MaxConcurrency"/>).
 /// - Per-repository write lock so downloads for the same repo run in parallel,
 ///   while directory writes/commits serialize safely.
-/// - Live task registry with smoothed per-item download speed for the expandable title-bar list.
+/// - Tasks shared by the home page and Settings. Only this session's recent history is retained.
 /// </summary>
 internal sealed class LauncherUpdateCoordinator
 {
@@ -36,7 +41,22 @@ internal sealed class LauncherUpdateCoordinator
     private readonly ConcurrentDictionary<string, int> _activeRepos = new(StringComparer.OrdinalIgnoreCase);
     private int _counter;
 
-    internal event Action? Changed;
+    // A progress subscriber may disappear with its window. Publish an immutable list at
+    // subscription time so byte reports don't allocate or run callbacks under a lock.
+    private readonly object _observerGate = new();
+    private volatile Action[] _observers = [];
+    internal event Action Changed
+    {
+        add { lock (_observerGate) _observers = [.. _observers, value]; }
+        remove
+        {
+            lock (_observerGate)
+            {
+                int index = Array.LastIndexOf(_observers, value);
+                if (index >= 0) _observers = [.. _observers[..index], .. _observers[(index + 1)..]];
+            }
+        }
+    }
 
     internal static int EffectiveMaxConcurrency() =>
         UpdateSettings.NormalizeMaxConcurrency(LauncherRuntime.Settings.Updates.MaxConcurrency);
@@ -102,24 +122,27 @@ internal sealed class LauncherUpdateCoordinator
         return key.Length > 0 && _activeRepos.TryGetValue(key, out int count) && count > 0;
     }
 
-    internal UpdateTaskHandle Track(string kind, string title, string subtitle = "", string repo = "", bool isUpdate = true)
+    internal UpdateTaskHandle Track(string kind, string title, string subtitle = "", string repo = "",
+        bool isUpdate = true, bool canCancel = true, CancellationToken parent = default)
     {
         int id = Interlocked.Increment(ref _counter);
         string key = $"{kind}-{id}";
         string repoKey = NormalizeRepoKey(repo);
         if (repoKey.Length > 0)
             _activeRepos.AddOrUpdate(repoKey, 1, (_, c) => c + 1);
-        var entry = new TaskEntry(key, kind, title, subtitle, repoKey, isUpdate);
+        var entry = new TaskEntry(key, kind, title, subtitle, repoKey, isUpdate, canCancel);
         _tasks[key] = entry;
-        Changed?.Invoke();
-        return new UpdateTaskHandle(this, entry);
+        RaiseChanged();
+        return new UpdateTaskHandle(this, entry, parent);
     }
 
     internal IReadOnlyList<UpdateTaskSnapshot> GetSnapshots() =>
         _tasks.Values
             .Select(e => e.Snapshot())
             .OrderByDescending(s => s.IsActive)
-            .ThenByDescending(s => s.StartedAt)
+            .ThenBy(s => s.IsQueued)
+            .ThenByDescending(s => s.FinishedAt)
+            .ThenBy(s => s.StartedAt)
             .ToList();
 
     internal (int ActiveCount, int TotalCount, double AveragePercent, double TotalSpeedBps) GetSummary()
@@ -138,13 +161,9 @@ internal sealed class LauncherUpdateCoordinator
                 speedSum += snap.SpeedBytesPerSecond;
                 percentSum += Math.Clamp(snap.Percent, 0, 100);
             }
-            else if (!snap.IsError)
-            {
-                percentSum += 100;
-            }
         }
-        // Always reflect overall batch progress across all visible tasks (queued + active + completed).
-        double overall = total > 0 ? Math.Clamp(percentSum / total, 0, 100) : 0;
+        // Older completed jobs must not make a newly started download appear almost finished.
+        double overall = active > 0 ? Math.Clamp(percentSum / active, 0, 100) : 0;
         return (active, total, overall, speedSum);
     }
 
@@ -154,11 +173,12 @@ internal sealed class LauncherUpdateCoordinator
             return false;
         if (!entry.RequestCancel())
             return false;
-        Changed?.Invoke();
+        RaiseChanged();
         return true;
     }
 
     internal bool HasCompleted => _tasks.Values.Any(e => !e.IsActive);
+    internal bool HasActiveContentTransfer => _tasks.Values.Any(e => e.IsContentTransfer && e.IsActive);
 
     internal void ClearCompleted()
     {
@@ -168,12 +188,12 @@ internal sealed class LauncherUpdateCoordinator
             if (!entry.IsActive && _tasks.TryRemove(key, out _))
                 removed = true;
         }
-        if (removed) Changed?.Invoke();
+        if (removed) RaiseChanged();
     }
 
-    private void CompleteEntry(TaskEntry entry, bool ok, string? status)
+    private void CompleteEntry(TaskEntry entry, bool ok, string? status, bool cancelled = false)
     {
-        if (!entry.TryComplete(ok, status))
+        if (!entry.TryComplete(ok, status, cancelled))
             return;
         if (entry.RepoKey.Length > 0)
         {
@@ -181,10 +201,27 @@ internal sealed class LauncherUpdateCoordinator
             if (_activeRepos.TryGetValue(entry.RepoKey, out int remain) && remain == 0)
                 _activeRepos.TryRemove(new KeyValuePair<string, int>(entry.RepoKey, 0));
         }
-        Changed?.Invoke();
+        const int historyLimit = 24;
+        if (_tasks.Count > historyLimit)
+        {
+            foreach (var old in _tasks.Values.Where(e => !e.IsActive)
+                         .OrderByDescending(e => e.FinishedAt).Skip(historyLimit))
+                _tasks.TryRemove(old.Id, out _);
+        }
+        RaiseChanged();
     }
 
-    private void RaiseChanged() => Changed?.Invoke();
+    private void RaiseChanged()
+    {
+        foreach (var notify in _observers)
+        {
+            try { notify(); }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                System.Diagnostics.Trace.TraceWarning("Task observer failed: {0}", error.GetType().Name);
+            }
+        }
+    }
 
     private static string NormalizeRepoKey(string? repo) => (repo ?? string.Empty).Trim().ToLowerInvariant();
 
@@ -192,19 +229,36 @@ internal sealed class LauncherUpdateCoordinator
     {
         private readonly LauncherUpdateCoordinator _owner;
         private readonly TaskEntry _entry;
+        private readonly CancellationToken _parent;
         private bool _disposed;
 
-        internal UpdateTaskHandle(LauncherUpdateCoordinator owner, TaskEntry entry)
+        internal UpdateTaskHandle(LauncherUpdateCoordinator owner, TaskEntry entry, CancellationToken parent)
         {
             _owner = owner;
             _entry = entry;
+            _parent = parent;
         }
 
+        internal string Id => _entry.Id;
         internal CancellationToken Token => _entry.Token;
 
-        internal void ReportBytes(long received, long total)
+        internal void ReportQueued(string status)
         {
-            _entry.ReportBytes(received, total);
+            _entry.ReportQueued(status);
+            _owner.RaiseChanged();
+        }
+
+        internal void Cancelled(string status)
+        {
+            _disposed = true;
+            _owner.CompleteEntry(_entry, ok: false, status, cancelled: true);
+        }
+
+        internal void ReportBytes(long received, long total) => ReportBytes(received, total, restart: false);
+
+        internal void ReportBytes(long received, long total, bool restart)
+        {
+            _entry.ReportBytes(received, total, restart);
             _owner.RaiseChanged();
         }
 
@@ -223,18 +277,21 @@ internal sealed class LauncherUpdateCoordinator
         internal void Complete(bool ok = true, string? status = null)
         {
             _disposed = true;
-            _owner.CompleteEntry(_entry, ok, status);
+            _owner.CompleteEntry(_entry, ok, status, cancelled: !ok && _parent.IsCancellationRequested);
         }
 
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
-            _owner.CompleteEntry(_entry, ok: false, status: null);
+            // The parent may request cancellation during a non-interruptible write.
+            // Keep the task active until the work actually unwinds.
+            _owner.CompleteEntry(_entry, ok: false, status: null, cancelled: _parent.IsCancellationRequested);
         }
     }
 
-    internal sealed class TaskEntry(string id, string kind, string title, string subtitle, string repoKey, bool isUpdate)
+    internal sealed class TaskEntry(string id, string kind, string title, string subtitle, string repoKey, bool isUpdate,
+        bool canCancel)
     {
         private readonly object _gate = new();
         private readonly DateTime _startedAt = DateTime.UtcNow;
@@ -249,7 +306,25 @@ internal sealed class LauncherUpdateCoordinator
         private bool _isError;
         private bool _isCancelling;
 
-        internal string RepoKey { get; } = repoKey;
+        private bool _isQueued;
+        private bool _cancelled;
+        private DateTime? _finishedAt;
+        private long _lastSampleTick;
+
+        internal string Id => id;
+        internal string RepoKey => repoKey;
+        internal DateTime? FinishedAt { get { lock (_gate) return _finishedAt; } }
+        internal bool IsContentTransfer => kind is "repo" or "mod" or "plugin" or "extra" or "theme";
+
+        internal void ReportQueued(string status)
+        {
+            lock (_gate)
+            {
+                if (!_isActive || _isCancelling) return;
+                _isQueued = true;
+                _status = status;
+            }
+        }
         internal bool IsActive { get { lock (_gate) return _isActive; } }
         internal CancellationToken Token => _cancel.Token;
 
@@ -257,21 +332,33 @@ internal sealed class LauncherUpdateCoordinator
         {
             lock (_gate)
             {
-                if (!_isActive || _isCancelling) return false;
+                if (!canCancel || !_isActive || _isCancelling) return false;
                 _isCancelling = true;
                 _speedBps = 0;
             }
             try { _cancel.Cancel(); }
             catch (ObjectDisposedException) { }
+            catch (AggregateException error)
+            {
+                System.Diagnostics.Trace.TraceWarning("Task cancellation callback failed: {0}", error.GetType().Name);
+            }
             return true;
         }
 
-        internal void ReportBytes(long received, long total)
+        internal void ReportBytes(long received, long total, bool restart)
         {
             long now = Environment.TickCount64;
             lock (_gate)
             {
                 if (!_isActive || _isCancelling) return;
+                _isQueued = false;
+                _lastSampleTick = now;
+                if (restart)
+                {
+                    _received = _total = 0;
+                    _percent = _speedBps = 0;
+                    _samples.Clear();
+                }
                 bool largerFileStarted = total > 0 && total > _total && received < total;
                 if (total > 0) _total = total;
                 long effectiveReceived = largerFileStarted
@@ -307,6 +394,7 @@ internal sealed class LauncherUpdateCoordinator
             lock (_gate)
             {
                 if (!_isActive || _isCancelling) return;
+                _isQueued = false;
                 double clamped = double.IsFinite(ratio) ? Math.Clamp(ratio, 0, 1) * 100d : 0;
                 if (clamped > _percent) _percent = clamped;
             }
@@ -317,8 +405,9 @@ internal sealed class LauncherUpdateCoordinator
             lock (_gate)
             {
                 if (!_isActive) return;
+                _isQueued = false;
                 _status = status ?? string.Empty;
-                if (percent.HasValue)
+                if (percent.HasValue && double.IsFinite(percent.Value))
                 {
                     double clamped = Math.Clamp(percent.Value, 0, 100);
                     if (clamped > _percent) _percent = clamped;
@@ -326,17 +415,20 @@ internal sealed class LauncherUpdateCoordinator
             }
         }
 
-        internal bool TryComplete(bool ok, string? status)
+        internal bool TryComplete(bool ok, string? status, bool cancelled)
         {
             lock (_gate)
             {
                 if (!_isActive) return false;
                 _isActive = false;
-                _isError = !ok;
-                _isCancelling = false;
+                _finishedAt = DateTime.UtcNow;
+                _cancelled = !ok && (cancelled || _isCancelling);
+                _isError = !ok && !_cancelled;
+                _isCancelling = _isQueued = false;
+                _samples.Clear();
                 _speedBps = 0;
                 if (ok) _percent = 100;
-                if (status is not null) _status = status;
+                _status = status ?? string.Empty;
                 return true;
             }
         }
@@ -348,8 +440,9 @@ internal sealed class LauncherUpdateCoordinator
                 return new UpdateTaskSnapshot(
                     id, kind, title, subtitle,
                     _percent, _received, _total,
-                    _isActive && !_isCancelling ? _speedBps : 0,
-                    _status, _isActive, _isError, _isCancelling, isUpdate, _startedAt);
+                    _isActive && !_isCancelling && Environment.TickCount64 - _lastSampleTick <= 3000 ? _speedBps : 0,
+                    _status, _isActive, _isError, _isCancelling, isUpdate, _startedAt,
+                    canCancel && _isActive, _cancelled, _isQueued, repoKey, _finishedAt);
             }
         }
     }

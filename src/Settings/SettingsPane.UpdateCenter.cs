@@ -20,9 +20,11 @@ public sealed partial class SettingsPane
     private string _workshopFailure = "", _operationMessage = "";
 
     internal event Action<int>? PluginUpdateCountChanged;
+    internal event Action<FrameworkElement>? TaskCenterRequested;
 
     private void InitializeUpdateCenter()
     {
+        TaskCenterButton.Click += (_, _) => TaskCenterRequested?.Invoke(TaskCenterButton);
         foreach (var filter in Enum.GetValues<ContentFilter>())
         {
             var button = new Button
@@ -34,6 +36,7 @@ public sealed partial class SettingsPane
                 Content = new TextBlock { TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center }
             };
             AutomationProperties.SetAutomationId(button, "UpdateFilter" + filter);
+            SetPanelControlStates(button);
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(6));
             button.Click += (_, _) =>
             {
@@ -120,7 +123,7 @@ public sealed partial class SettingsPane
     {
         if (!reduceMotion && !_updateMotionAttached)
         {
-            foreach (var section in new UIElement[] { RepositorySection, PluginSection, ModSection, WorkshopUpdateFeedback,
+            foreach (var section in new UIElement[] { TaskCenterButton, RepositorySection, PluginSection, ModSection, WorkshopUpdateFeedback,
                 PluginUpdateProgressBar, ContentEmpty, PortUpdateListCard, PortOptionsButton, PortUpdateOptionsCard })
                 LauncherButtonMotion.AttachFade(section);
             _updateMotionAttached = true;
@@ -149,6 +152,9 @@ public sealed partial class SettingsPane
 
     private void UpdatePortOptionsLabel()
     {
+        TaskCenterButtonLabel.Text = _text("taskCenterTitle");
+        AutomationProperties.SetName(TaskCenterButton, TaskCenterButtonLabel.Text);
+        AutomationProperties.SetAcceleratorKey(TaskCenterButton, "Ctrl+J");
         bool expanded = PortUpdateOptionsCard.Visibility == Visibility.Visible;
         PortOptionsChevron.Glyph = expanded ? "\uE70E" : "\uE70D";
         AutomationProperties.SetName(PortOptionsButton, _text("portUpdateOptions"));
@@ -195,9 +201,9 @@ public sealed partial class SettingsPane
             ((TextBlock)button.Content).Text = label;
             AutomationProperties.SetName(button, label);
             AutomationProperties.SetItemStatus(button, selected ? _text("updatesSelected") : "");
-            button.Background = (Brush)Resources[selected ? "AccentSoftBrush" : "SurfaceBrush"];
+            button.Background = (Brush)Resources[selected ? "AccentSoftBrush" : "CommandBrush"];
             button.Foreground = (Brush)Resources[selected ? "OnAccentSoftBrush" : "MutedBrush"];
-            button.BorderBrush = (Brush)Resources[selected ? "AccentStrongBrush" : "LineBrush"];
+            button.BorderBrush = (Brush)Resources[selected ? "AccentStrongBrush" : "CommandStrokeBrush"];
         }
         bool all = _contentFilter == ContentFilter.All;
         bool includeRepo = all || _contentFilter == ContentFilter.Repositories;

@@ -763,6 +763,10 @@ public sealed partial class ConnectionPane : UserControl
         }
     }
 
+    internal FrameworkElement SearchTarget(FrameworkElement target) =>
+        ProxyScopePanel.Visibility == Visibility.Collapsed && (target == DownloadToggle || target == WebsiteToggle)
+            ? DirectRadio : target;
+
     private void UpdateProxyRouteSummary()
     {
         if (ProxyRouteSummaryTitle is null || ProxyRouteSummaryText is null)

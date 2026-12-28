@@ -14,21 +14,43 @@ internal enum LauncherThemePreviewKind { LauncherIntro, GameLoading }
 public sealed partial class SettingsPane
 {
     private IReadOnlyList<LauncherThemePack> _themePacks = Array.Empty<LauncherThemePack>();
+    private IReadOnlyList<LauncherThemePackIncompatibility> _incompatibleThemes = [];
     private Storyboard? _themePackStatusStoryboard;
     private MenuFlyout? _themeRemovalMenu;
     private bool _themeControlsReady;
+    private (string? Id, bool External)? _lastThemeSelection;
+    private string? _activeSkinId;
+    private bool _skinMotionAllowed;
+
+    // The host includes recovery, contrast, power and system animation settings.
+    // Receive its decision before ApplyAppearance, without persisting those temporary limits.
+    internal void SetSkinAvailability(string? activeId, bool motionAllowed)
+    {
+        if (_activeSkinId == activeId && _skinMotionAllowed == motionAllowed) return;
+        _activeSkinId = activeId;
+        _skinMotionAllowed = motionAllowed;
+        _lastThemeSelection = null;
+    }
 
     internal event EventHandler? ThemePackInstallRequested;
     internal event Action<LauncherThemePreviewKind>? ThemePreviewRequested;
+    internal event Action? LayoutEditRequested;
     internal event Action<string>? ThemePackUninstallRequested;
+    internal Func<string[], Task>? RemoveThemesAsync { set => WorkshopControl.RemoveThemesAsync = value; }
 
     /// <summary>在线主题包安装完成，主窗口据此重新读取已安装目录。</summary>
     internal event EventHandler? ThemePackStoreInstalled;
 
+    private static bool CanApplyTheme(LauncherThemePack pack) =>
+        pack.Skin is not null || LauncherThemeSupport.IsSupported;
+
+    // Selecting a wallpaper suspends the skin, without forgetting the selected pack.
+    private LauncherThemePack? RememberedTheme =>
+        _themePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId && CanApplyTheme(theme));
+
     internal LauncherThemePack? SelectedThemePack =>
-        LauncherThemeSupport.IsSupported
-            ? _themePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId)
-            : null;
+        ActiveBackgroundSource == BackgroundSource.Launcher && _activeSkinId == _appearance.ActiveThemePackId
+            ? RememberedTheme : null;
 
     /// <summary>把主题 store 交给创意工坊控件（在线主题包统一由创意工坊管理）。</summary>
     internal void InitializeThemeStore(LauncherThemePackStore? store, CancellationToken lifetime)
@@ -36,25 +58,26 @@ public sealed partial class SettingsPane
         WorkshopControl.InitializeThemeStore(store, lifetime);
     }
 
+    internal bool IsThemeBusy(string id) => WorkshopControl.ThemeBusy(id);
+    internal void ForgetThemeInstall(string id) => WorkshopControl.ForgetThemeInstall(id);
+
     private void ThemePackOpenWorkshopButton_Click(object sender, RoutedEventArgs args)
     {
-        if (LauncherThemeSupport.IsSupported)
-            AfterAppearanceDialog(() => OpenWorkshopCategoryFiltered("theme"));
+        AfterPersonalizationDialog(() => OpenWorkshopCategoryFiltered("theme"));
     }
 
     internal void ThemeStoreSetActiveRequested(string id)
     {
-        if (!_themeControlsReady || !LauncherThemeSupport.IsSupported || string.IsNullOrEmpty(id))
-            return;
-        if (!_themePacks.Any(theme => theme.Id == id))
-            return;
-        // 与下拉框走同一条路径：SelectionChanged 会把 ActiveThemePackId 提交出去。
-        ActiveThemePackComboBox.SelectedValue = id;
+        if (_themePacks.FirstOrDefault(theme => theme.Id == id && CanApplyTheme(theme)) is { } pack)
+            ApplySelectedTheme(pack);
     }
 
-    internal void SetThemePacks(IReadOnlyList<LauncherThemePack> themePacks)
+    internal void SetThemePacks(IReadOnlyList<LauncherThemePack> themePacks,
+        IReadOnlyList<LauncherThemePackIncompatibility> incompatible, bool storeUnavailable)
     {
-        _themePacks = themePacks ?? Array.Empty<LauncherThemePack>();
+        _themePacks = themePacks;
+        _incompatibleThemes = incompatible;
+        WorkshopControl.SetInstalledThemePacks(_themePacks, incompatible, storeUnavailable);
         UpdateThemePackControls();
     }
 
@@ -63,6 +86,18 @@ public sealed partial class SettingsPane
         _themePackStatusStoryboard?.Stop();
         _themePackStatusStoryboard = null;
         ThemePackStatus.Text = message;
+        WorkshopControl.SetThemeManagementStatus(message, error);
+        // Removal and installation can finish after the popup has closed.
+        // Keep the active pack visible and report the result on the same row.
+        if (_isOpen && _personalizationDialog is null && PersonalizationScrollViewer.Visibility == Visibility.Visible)
+        {
+            UpdateBackgroundSection();
+            if (!string.IsNullOrWhiteSpace(message))
+            {
+                BackgroundSummaryText.Text += "\n" + message;
+                AutomationProperties.SetItemStatus(BackgroundSummaryButton, message);
+            }
+        }
         if (error && !_highContrast)
         {
             var criticalColor = ActualTheme == ElementTheme.Dark
@@ -105,23 +140,90 @@ public sealed partial class SettingsPane
 
     private void ApplyThemePackLabels()
     {
-        ThemePacksHeading.Text = _text("themePacksHeading");
-        ThemePackLabel.Text = _text("themePackLabel");
-        ThemeGroupsLabel.Text = _text("themeGroupsLabel");
-        ThemeIntroLabel.Text = _text("themeIntroGroup");
-        ThemeLoadingLabel.Text = _text("themeLoadingGroup");
-        AutomationProperties.SetLabeledBy(ThemeIntroToggle, ThemeIntroLabel);
-        AutomationProperties.SetLabeledBy(ThemeLoadingToggle, ThemeLoadingLabel);
-        ThemePackInstallButton.Content = _text("themePackInstall");
-        ThemePackPreviewIntroButton.Content = _text("themePackPreviewLauncher");
-        ThemePackPreviewLoadingButton.Content = _text("themePackPreviewGame");
-        ThemeKeySoundLabel.Text = _text("themeKeySound");
-        ThemeSoundDescription.Text = _text("themeSoundDescription");
-        ThemeStatusBarScaleLabel.Text = _text("themeStatusBarScale");
-        AutomationProperties.SetLabeledBy(ActiveThemePackComboBox, ThemePackLabel);
+        static void LabelAction(Button button, string title)
+        {
+            AutomationProperties.SetName(button, title);
+            ToolTipService.SetToolTip(button, title);
+        }
+
+        LabelAction(ThemePackInstallButton, _text("themePackInstall"));
+        LabelAction(ThemePackRemoveButton, _text("themePackRemove"));
+        ThemeWorkshopAction.Text = _text("skinBrowseWorkshop");
+        AutomationProperties.SetName(ThemePackOpenWorkshopButton, ThemeWorkshopAction.Text);
+        AutomationProperties.SetName(ActiveThemePackComboBox, _text("skinSourceLauncher"));
+        ThemeKeySoundLabel.Text = _text("skinSounds");
         AutomationProperties.SetLabeledBy(ThemeKeySoundComboBox, ThemeKeySoundLabel);
-        AutomationProperties.SetLabeledBy(ThemeStatusBarScaleSlider, ThemeStatusBarScaleLabel);
+        ApplyMotionLabels();
         UpdateThemePackControls();
+    }
+
+    private void UpdateSkinLocks(LauncherThemePack? theme)
+    {
+        // Only the displayed value follows a skin lock. Never commit a synthetic selection.
+        bool ready = _appearanceReady;
+        _appearanceReady = false;
+        try
+        {
+            var appearance = theme?.Skin?.Appearance;
+            bool fixedMode = appearance?.Mode is "light" or "dark";
+            bool fixedStyle = appearance?.WindowStyle is "windows10" or "windows11" or "custom";
+            string reason = fixedMode || fixedStyle
+                ? string.Format(_text("skinLockedByTheme"), theme?.DisplayName) : string.Empty;
+            ThemeComboBox.IsEnabled = !fixedMode;
+            ThemeComboBox.SelectedIndex = appearance?.Mode switch
+            {
+                "light" => 0, "dark" => 1,
+                _ => _appearance.Theme switch { AppearanceTheme.Light => 0, AppearanceTheme.Dark => 1, _ => 2 }
+            };
+            ThemeLockHint.Text = fixedMode ? reason : string.Empty;
+            ThemeLockHint.Visibility = fixedMode ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetHelpText(ThemeComboBox, ThemeLockHint.Text);
+
+            WindowStyleComboBox.IsEnabled = !fixedStyle;
+            WindowStyleComboBox.PlaceholderText = appearance?.WindowStyle == "custom"
+                ? string.Format(_text("skinRadius"), appearance.CornerRadius ?? 0) : string.Empty;
+            WindowStyleComboBox.SelectedIndex = appearance?.WindowStyle switch
+            {
+                "windows10" => 0, "windows11" => 1, "custom" => -1,
+                _ => _appearance.WindowStyle == AppearanceWindowStyle.Windows10 ? 0 : 1
+            };
+            WindowStyleLockHint.Text = fixedStyle ? reason : string.Empty;
+            WindowStyleLockHint.Visibility = fixedStyle ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetHelpText(WindowStyleComboBox, WindowStyleLockHint.Text);
+        }
+        finally { _appearanceReady = ready; }
+    }
+
+    private void UpdateSoundOptions(LauncherThemePack? theme)
+    {
+        var sounds = new List<ThemeSoundOption>
+        {
+            new(default, _text("skinFollowTheme"), "theme"),
+            new(default, _text("themeKeySoundOff"), "off")
+        };
+        var pinned = _appearance.KeySound.Pin(_themePacks, theme);
+        foreach (var group in LauncherThemeDefaults.SoundOptions(_themePacks, pinned).GroupBy(item => item.Sound.ProfileId))
+        {
+            bool showSource = group.Count() > 1;
+            foreach (var (pack, sound) in group)
+            {
+                string label = sound.ProfileId == "skin" ? pack.DisplayName : SoundProfileLabel(sound.ProfileLabel, sound.ProfileId);
+                if (showSource && sound.ProfileId != "skin")
+                    label = string.Format(_text("skinNamedOption"), label, pack.DisplayName);
+                sounds.Add(new ThemeSoundOption(ThemeSoundSelection.From(pack, sound.ProfileId), label));
+            }
+        }
+
+        string selected = _appearance.SoundMode == "manual"
+            ? string.IsNullOrEmpty(pinned.ProfileId) ? "off" : pinned.Key
+            : _appearance.SoundMode;
+        if (sounds.All(option => option.Id != selected))
+            sounds.Add(new ThemeSoundOption(pinned, string.Format(_text("themeKeySoundUnavailableFormat"),
+                pinned.ProfileId == "skin" ? pinned.PackId : pinned.ProfileId)));
+        SyncComboBoxOptions(ThemeKeySoundComboBox, sounds, selected);
+        ThemeSoundDescription.Text = _text(_appearance.SoundMode == "theme" && !(theme?.ButtonSounds.Count > 0)
+            ? "skinNoSounds" : "skinSoundsHint");
+        AutomationProperties.SetHelpText(ThemeKeySoundComboBox, ThemeSoundDescription.Text);
     }
 
     private void UpdateThemePackControls()
@@ -132,63 +234,23 @@ public sealed partial class SettingsPane
         _themeControlsReady = false;
         try
         {
-            bool supported = LauncherThemeSupport.IsSupported;
             var selectedTheme = SelectedThemePack;
-            ThemePacksSummary.Text = selectedTheme?.DisplayName ?? _text("themePackNone");
-            AutomationProperties.SetName(ThemePacksEntry, $"{ThemePacksHeading.Text} · {ThemePacksSummary.Text}");
-            ThemePacksDescription.Text = _text(supported ? "themePacksDescription" : "themeWebViewUnavailable");
-            AutomationProperties.SetHelpText(ActiveThemePackComboBox, ThemePacksDescription.Text);
-            ActiveThemePackComboBox.IsEnabled = supported;
-            ThemePackInstallButton.IsEnabled = supported;
-            ThemePackOpenWorkshopButton.IsEnabled = supported;
-            ThemeStatusBarScaleSlider.IsEnabled = supported;
-            var options = new List<ThemePackOption> { new(string.Empty, _text("themePackNone")) };
-            options.AddRange(_themePacks.Select(theme => new ThemePackOption(theme.Id, theme.DisplayName)));
-            SyncComboBoxOptions(ActiveThemePackComboBox, options, selectedTheme?.Id ?? string.Empty);
-
-            ThemeIntroToggle.IsEnabled = selectedTheme is not null && (selectedTheme.LauncherIntroFrames.Count > 0 || selectedTheme.LauncherIntroVideo is not null || selectedTheme.SupportsLayeredScenePlayback);
-            ThemeIntroToggle.IsOn = selectedTheme is not null && _appearance.UseLauncherIntro;
-            ThemeLoadingToggle.IsEnabled = selectedTheme is not null;
-            ThemeLoadingToggle.IsOn = selectedTheme is not null && _appearance.UseGameLoadingScreen;
-
-            var sounds = new List<ThemeSoundOption> { new(default, _text("themeKeySoundOff")) };
-            var selectedSound = _appearance.KeySound.Pin(_themePacks, selectedTheme);
-            var profiles = LauncherThemeDefaults.SoundOptions(_themePacks, selectedSound);
-            foreach (var group in profiles.GroupBy(item => item.Sound.ProfileId))
-            {
-                bool showSource = group.Count() > 1;
-                foreach (var (pack, sound) in group)
-                {
-                    var selection = ThemeSoundSelection.From(pack, sound.ProfileId);
-                    string label = SoundProfileLabel(sound.ProfileLabel, sound.ProfileId);
-                    if (showSource)
-                        label += " · " + pack.DisplayName;
-                    sounds.Add(new ThemeSoundOption(selection, label));
-                }
-            }
-            if (sounds.All(option => option.Id != selectedSound.Key))
-                sounds.Add(new ThemeSoundOption(selectedSound,
-                    string.Format(_text("themeKeySoundUnavailableFormat"), selectedSound.ProfileId)));
-            SyncComboBoxOptions(ThemeKeySoundComboBox, sounds, selectedSound.Key);
-            ThemeKeySoundComboBox.IsEnabled = sounds.Count > 1;
-            AutomationProperties.SetHelpText(ThemeKeySoundComboBox, ThemeSoundDescription.Text);
-            ThemePackPreviewIntroButton.IsEnabled = selectedTheme is not null && (selectedTheme.LauncherIntroFrames.Count > 0 || selectedTheme.LauncherIntroVideo is not null || selectedTheme.SupportsLayeredScenePlayback);
-            ThemePackPreviewLoadingButton.IsEnabled = selectedTheme is not null;
-            ThemePackRemoveButton.Content = _text(supported ? "themePackRemove" : "workshopUninstall");
-            ThemePackRemoveButton.IsEnabled = supported ? selectedTheme is not null : _themePacks.Count > 0;
-            ThemeStatusBarScaleSlider.Value = Math.Clamp(_appearance.LoadingStatusBarScalePercent, 75, 140);
-            ThemeStatusBarScaleValue.Text = string.Format(_text("themeStatusBarScaleFormat"), (int)ThemeStatusBarScaleSlider.Value);
-            ThemeStatusBarScaleSection.Visibility = supported && ThemeLoadingToggle.IsEnabled && ThemeLoadingToggle.IsOn
-                ? Visibility.Visible : Visibility.Collapsed;
-            if (_themePacks.Count == 0 && string.IsNullOrEmpty(ThemePackStatus.Text))
-            {
-                // 首帧可能在本地化之前就跑过一次，记下占位 key，等拿到真 localizer 再翻一遍。
-                ThemePackStatus.Tag = "themePackEmpty";
-                ThemePackStatus.Text = _text("themePackEmpty");
-            }
-            ThemePackStatus.Visibility = string.IsNullOrWhiteSpace(ThemePackStatus.Text)
-                ? Visibility.Collapsed : Visibility.Visible;
+            UpdateSkinLocks(selectedTheme);
+            var options = new List<ThemePackOption> { new(string.Empty, _text("styleDefault")) };
+            options.AddRange(_themePacks.Where(CanApplyTheme).Select(theme => new ThemePackOption(theme.Id, theme.DisplayName)));
+            var remembered = selectedTheme ?? RememberedTheme;
+            SyncComboBoxOptions(ActiveThemePackComboBox, options, remembered?.Id ?? string.Empty);
+            ThemePackRemoveButton.IsEnabled = remembered is not null || _themePacks.Any(pack => !CanApplyTheme(pack));
+            bool offerLayout = _appearance.HasWallpaper || selectedTheme is not null;
+            ThemeLayoutButton.Visibility = offerLayout ? Visibility.Visible : Visibility.Collapsed;
+            Grid.SetColumnSpan(ThemePackOpenWorkshopButton, offerLayout ? 1 : 2);
+            ThemeLayoutAction.Text = _text(_appearance.HasWallpaper ? "skinRestoreTheme" : "skinEditLayout");
+            AutomationProperties.SetName(ThemeLayoutButton, ThemeLayoutAction.Text);
+            UpdateBackgroundSection();
+            UpdateSoundOptions(selectedTheme);
+            UpdateMotionOptions(selectedTheme);
             WorkshopControl.SetActiveThemeId(selectedTheme?.Id);
+            _lastThemeSelection = (_appearance.ActiveThemePackId, _appearance.HasWallpaper);
         }
         finally
         {
@@ -198,51 +260,54 @@ public sealed partial class SettingsPane
 
     private void ActiveThemePackComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (!_themeControlsReady || !LauncherThemeSupport.IsSupported || ActiveThemePackComboBox.SelectedValue is not string id)
+        if (!_themeControlsReady || ActiveThemePackComboBox.SelectedValue is not string id)
             return;
-        string? selectedId = string.IsNullOrEmpty(id) ? null : id;
-        var theme = _themePacks.FirstOrDefault(item => item.Id == selectedId);
-        ApplySelectedTheme(theme, useSounds: false);
+        if (id.Length == 0) ApplySelectedTheme(null);
+        else ThemeStoreSetActiveRequested(id);
     }
 
     internal void ApplyWelcomeTheme(string id, bool useSounds)
     {
-        if (_themePacks.FirstOrDefault(pack => pack.Id == id) is { } theme)
+        if (_themePacks.FirstOrDefault(pack => pack.Id == id && CanApplyTheme(pack)) is { } theme)
             ApplySelectedTheme(theme, useSounds);
     }
 
-    private void ApplySelectedTheme(LauncherThemePack? theme, bool useSounds)
+    private void ApplySelectedTheme(LauncherThemePack? theme, bool? welcomeSounds = null)
     {
-        if (!LauncherThemeSupport.IsSupported)
-            return;
-        bool hasIntro = theme is not null && (theme.LauncherIntroFrames.Count > 0 || theme.LauncherIntroVideo is not null || theme.SupportsLayeredScenePlayback);
-        bool hasLoading = theme is not null && (theme.GameLaunchLoopVideo is not null || theme.GameLaunchIntroFrames.Count > 0 || theme.GameLaunchLoopFrames.Count > 0 || theme.SupportsLayeredScenePlayback);
-        var sound = _appearance.KeySound.Pin(_themePacks, SelectedThemePack).Apply(theme, useSounds);
+        // Pin legacy profile-only selections before switching their provider. Only the
+        // first-run prompt offers to turn sound off. Normal theme switches keep all overrides.
+        var settings = _appearance.WithKeySound(_appearance.KeySound.Pin(_themePacks, SelectedThemePack));
         ThemePackStatus.Text = string.Empty;
-        Commit(_appearance.WithKeySound(sound) with
+        ThemePackStatus.Visibility = Visibility.Collapsed;
+        WallpaperImportGeneration++;
+        Commit(settings with
         {
             ActiveThemePackId = theme?.Id,
-            UseLauncherIntro = hasIntro,
+            WallpaperMode = settings.HasWallpaper ? "none" : settings.WallpaperMode,
+            WallpaperSource = null, WallpaperKind = null, WallpaperTitle = null,
             UseThemeColorOverride = false,
-            UseGameLoadingScreen = hasLoading
+            SoundMode = welcomeSounds == false && settings.SoundMode == "theme" ? "off" : settings.SoundMode
         });
+        UpdateThemePackControls();
     }
 
-    private void ThemeIntroToggle_Toggled(object sender, RoutedEventArgs args)
+    private void ThemeLayoutButton_Click(object sender, RoutedEventArgs args)
     {
-        if (_themeControlsReady && ThemeIntroToggle.IsEnabled) Commit(_appearance with { UseLauncherIntro = ThemeIntroToggle.IsOn });
-    }
-
-    private void ThemeLoadingToggle_Toggled(object sender, RoutedEventArgs args)
-    {
-        if (_themeControlsReady && ThemeLoadingToggle.IsEnabled) Commit(_appearance with { UseGameLoadingScreen = ThemeLoadingToggle.IsOn });
+        if (_appearance.HasWallpaper)
+            ApplySelectedTheme(RememberedTheme);
+        else if (SelectedThemePack is { } selected)
+            AfterPersonalizationDialog(() =>
+            {
+                if (SelectedThemePack?.Id == selected.Id) LayoutEditRequested?.Invoke();
+            });
     }
 
     private void ThemeKeySoundComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
         if (!_themeControlsReady || ThemeKeySoundComboBox.SelectedItem is not ThemeSoundOption option)
             return;
-        Commit(_appearance.WithKeySound(option.Selection));
+        var settings = option.Mode == "manual" ? _appearance.WithKeySound(option.Selection) : _appearance;
+        Commit(settings with { SoundMode = option.Mode });
     }
 
     private void ThemeStatusBarScaleSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs args)
@@ -256,47 +321,76 @@ public sealed partial class SettingsPane
 
     private void ThemePackInstallButton_Click(object sender, RoutedEventArgs args)
     {
-        if (LauncherThemeSupport.IsSupported) ThemePackInstallRequested?.Invoke(this, EventArgs.Empty);
+        ThemePackInstallRequested?.Invoke(this, EventArgs.Empty);
     }
 
     private void ThemePackPreviewIntroButton_Click(object sender, RoutedEventArgs args)
     {
-        if (ThemePackPreviewIntroButton.IsEnabled) AfterAppearanceDialog(() => ThemePreviewRequested?.Invoke(LauncherThemePreviewKind.LauncherIntro));
+        if (ThemePackPreviewIntroButton.IsEnabled)
+            RequestThemePreview(LauncherThemePreviewKind.LauncherIntro);
     }
 
     private void ThemePackPreviewLoadingButton_Click(object sender, RoutedEventArgs args)
     {
-        if (ThemePackPreviewLoadingButton.IsEnabled) AfterAppearanceDialog(() => ThemePreviewRequested?.Invoke(LauncherThemePreviewKind.GameLoading));
+        if (ThemePackPreviewLoadingButton.IsEnabled)
+            RequestThemePreview(LauncherThemePreviewKind.GameLoading);
+    }
+
+    private void RequestThemePreview(LauncherThemePreviewKind kind)
+    {
+        if (SelectedThemePack is not { } selected) return;
+        if (_highContrast)
+        {
+            SetThemePackStatus(_text("themePlaybackContrast"));
+            return;
+        }
+        AfterPersonalizationDialog(() =>
+        {
+            if (SelectedThemePack?.Id == selected.Id)
+                ThemePreviewRequested?.Invoke(kind);
+        });
+    }
+
+    private void RequestThemeRemoval(string id)
+    {
+        if (_themePacks.Any(pack => pack.Id == id) || _incompatibleThemes.Any(pack => pack.Id == id))
+            ThemePackUninstallRequested?.Invoke(id);
     }
 
     private void ThemePackRemoveButton_Click(object sender, RoutedEventArgs args)
     {
-        if (!LauncherThemeSupport.IsSupported)
+        if (_themeRemovalMenu is not null) return;
+        // Keep deletion deliberate, without opening another modal over the theme picker.
+        // A legacy media pack can be removed even if it cannot run on this machine.
+        var menu = new MenuFlyout { AreOpenCloseAnimationsEnabled = !_reduceMotion };
+        var selected = RememberedTheme;
+        foreach (var pack in _themePacks)
         {
-            // 选择要卸载的包时不激活主题，也不改动独立的音效选择。
-            if (_themePacks.Count == 0 || _themeRemovalMenu is not null)
-                return;
-            var menu = new MenuFlyout { AreOpenCloseAnimationsEnabled = !_reduceMotion };
-            foreach (var pack in _themePacks)
+            if (pack != selected && CanApplyTheme(pack)) continue;
+            var item = new MenuFlyoutItem
             {
-                var item = new MenuFlyoutItem { Text = pack.DisplayName, RequestedTheme = ActualTheme };
-                AutomationProperties.SetAutomationId(item, "ThemePackRemove_" + pack.Id);
-                item.Click += (_, _) => ThemePackUninstallRequested?.Invoke(pack.Id);
-                menu.Items.Add(item);
-            }
-            menu.Opened += (_, _) =>
-            {
-                if (XamlRoot is { } root)
-                    foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root))
-                        LauncherCornerStyle.Sweep(popup.Child);
+                Text = string.Format(_text("skinNamedOption"), _text("workshopUninstall"), pack.DisplayName),
+                RequestedTheme = ActualTheme
             };
-            menu.Closed += (_, _) => _themeRemovalMenu = null;
-            menu.ShowAt(ThemePackRemoveButton);
-            _themeRemovalMenu = menu;
-            return;
+            AutomationProperties.SetAutomationId(item, "ThemePackRemove_" + pack.Id);
+            item.Click += (_, _) =>
+            {
+                menu.Hide();
+                if (BackgroundDialogOpen && _backgroundSource == BackgroundSource.Launcher)
+                    RequestThemeRemoval(pack.Id);
+            };
+            menu.Items.Add(item);
         }
-        if (SelectedThemePack is { } theme)
-            ThemePackUninstallRequested?.Invoke(theme.Id);
+        if (menu.Items.Count == 0) return;
+        menu.Opened += (_, _) =>
+        {
+            if (XamlRoot is { } root)
+                foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root))
+                    LauncherCornerStyle.Sweep(popup.Child);
+        };
+        menu.Closed += (_, _) => _themeRemovalMenu = null;
+        menu.ShowAt(ThemePackRemoveButton);
+        _themeRemovalMenu = menu;
     }
 
     private string SoundProfileLabel(string label, string id) => id switch
@@ -309,8 +403,8 @@ public sealed partial class SettingsPane
     };
 
     private sealed record ThemePackOption(string Id, string Label);
-    private sealed record ThemeSoundOption(ThemeSoundSelection Selection, string Label)
+    private sealed record ThemeSoundOption(ThemeSoundSelection Selection, string Label, string Mode = "manual")
     {
-        public string Id => Selection.Key;
+        public string Id => Mode == "manual" ? Selection.Key : Mode;
     }
 }

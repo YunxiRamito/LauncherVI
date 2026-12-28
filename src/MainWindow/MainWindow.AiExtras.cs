@@ -95,7 +95,7 @@ public sealed partial class MainWindow
         if (!_closed && settings == LauncherRuntime.Settings && SelectedAiExtra()?.Identity == plan.Identity &&
             ExtraState(settings, repo, extraId) != plan.InstalledState)
         {
-            try { MarkExtraState(settings, repo, extraId, plan.InstalledState); }
+            try { MarkExtraState(repo, extraId, plan.InstalledState); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 LauncherLog.Write("ai", "install_extra: state_save_failed");

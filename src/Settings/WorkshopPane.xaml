@@ -6,6 +6,8 @@
     <UserControl.Resources>
         <!-- 颜色由 ApplyPalette / ApplyExtendedPalette 原地写入，以自适应深浅主题与主题色。 -->
         <SolidColorBrush x:Key="WorkshopCardBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="WorkshopCommandBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="WorkshopCommandStrokeBrush" Color="Transparent" />
         <SolidColorBrush x:Key="WorkshopSurfaceBrush" Color="Transparent" />
         <SolidColorBrush x:Key="WorkshopLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="WorkshopTextBrush" Color="Transparent" />
@@ -19,17 +21,22 @@
         <SolidColorBrush x:Key="WorkshopControlHoverForegroundBrush" Color="Transparent" />
         <SolidColorBrush x:Key="WorkshopAccentHoverBrush" Color="Transparent" />
         <SolidColorBrush x:Key="WorkshopAccentPressedBrush" Color="Transparent" />
+        <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="WorkshopControlHoverBrush" />
+        <StaticResource x:Key="TextControlBackgroundFocused" ResourceKey="WorkshopCommandBrush" />
+        <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="WorkshopBorderHoverBrush" />
+        <StaticResource x:Key="TextControlForegroundPointerOver" ResourceKey="WorkshopControlHoverForegroundBrush" />
+        <StaticResource x:Key="TextControlPlaceholderForegroundPointerOver" ResourceKey="WorkshopControlHoverForegroundBrush" />
 
         <Style x:Key="WorkshopSecondaryButtonStyle" TargetType="Button">
-            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="MinHeight" Value="34" />
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="Padding" Value="12,5" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="10" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Background" Value="{StaticResource WorkshopSurfaceBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource WorkshopLineBrush}" />
+            <Setter Property="Background" Value="{StaticResource WorkshopCommandBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource WorkshopCommandStrokeBrush}" />
             <Setter Property="Foreground" Value="{StaticResource WorkshopTextBrush}" />
-            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource WorkshopAccentBrush}" />
@@ -74,7 +81,7 @@
                                                 <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource WorkshopControlPressedBrush}" />
                                             </ObjectAnimationUsingKeyFrames>
                                             <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
-                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource WorkshopAccentBrush}" />
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource WorkshopBorderHoverBrush}" />
                                             </ObjectAnimationUsingKeyFrames>
                                             <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Foreground">
                                                 <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource WorkshopControlHoverForegroundBrush}" />
@@ -95,15 +102,15 @@
         </Style>
 
         <Style x:Key="WorkshopAccentButtonStyle" TargetType="Button">
-            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="MinHeight" Value="34" />
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="Padding" Value="12,5" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="CornerRadius" Value="10" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Background" Value="{StaticResource WorkshopAccentSoftBrush}" />
             <Setter Property="BorderBrush" Value="{StaticResource WorkshopLineBrush}" />
             <Setter Property="Foreground" Value="{StaticResource WorkshopOnAccentSoftBrush}" />
-            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -163,9 +170,11 @@
             </Setter>
         </Style>
 
-        <Style x:Key="WorkshopFilterButtonStyle" BasedOn="{StaticResource WorkshopSecondaryButtonStyle}" TargetType="Button">
+        <Style x:Key="WorkshopIconButtonStyle" BasedOn="{StaticResource WorkshopSecondaryButtonStyle}" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+        <Style x:Key="WorkshopFilterButtonStyle" BasedOn="{StaticResource WorkshopSecondaryButtonStyle}" TargetType="Button">
             <Setter Property="Foreground" Value="{StaticResource WorkshopMutedBrush}" />
         </Style>
         <Style x:Key="WorkshopFilterActiveButtonStyle" BasedOn="{StaticResource WorkshopAccentButtonStyle}" TargetType="Button">
@@ -177,20 +186,21 @@
     <Grid RowDefinitions="Auto,Auto,*">
     <Border x:Name="TransferHost" Visibility="Collapsed" Margin="3,0,30,4"/>
 
-    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="6,0,30,4" ColumnSpacing="8">
-        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
+    <Grid x:Name="DiscoveryStatus" Grid.Row="1" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" Margin="3,0,30,4"
+          ColumnSpacing="8" SizeChanged="StatusGrid_SizeChanged">
+        <Grid x:Name="StatusHost" ColumnDefinitions="*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
             <TextBlock x:Name="StatusText" MinHeight="28" Padding="0,5,0,0" MaxLines="2" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center"
                        Foreground="{StaticResource WorkshopMutedBrush}" TextWrapping="Wrap"
                        IsTextTrimmedChanged="StatusText_IsTextTrimmedChanged"
                        Tapped="StatusText_Tapped"
-                       AutomationProperties.AutomationId="WorkshopStatusText" />
+                       AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="WorkshopStatusText" />
             <Button x:Name="StatusExpandButton" Grid.Column="1" Visibility="Collapsed"
                     Style="{StaticResource WorkshopSecondaryButtonStyle}"
                     MinHeight="24" Padding="8,2" FontSize="11.5" VerticalAlignment="Top" Margin="0,2,0,0"
                     Click="StatusExpandButton_Click"
                     AutomationProperties.AutomationId="WorkshopStatusExpandButton" />
         </Grid>
-        <Border Grid.Column="1" x:Name="BatchHost" />
+        <Border Grid.Column="1" x:Name="BatchHost" HorizontalAlignment="Right" />
     </Grid>
     <ScrollViewer Grid.Row="2" x:Name="WorkshopScrollViewer"
                   IsTabStop="False"
@@ -200,21 +210,28 @@
                   Padding="0,0,18,0">
         <StackPanel Spacing="10" Padding="3,4,12,18">
             <Border x:Name="HeaderCard">
-                <StackPanel Spacing="9">
+                <StackPanel Spacing="8">
                     <Grid x:Name="HeaderGrid" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto"
                           ColumnSpacing="8" SizeChanged="HeaderGrid_SizeChanged">
-                        <Grid x:Name="SearchTools" ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                            <TextBox x:Name="SearchBox" MinWidth="0" TextChanged="SearchBox_TextChanged"
+                        <Grid x:Name="SearchTools" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                            <TextBox x:Name="SearchBox" MinWidth="0" MinHeight="34" Padding="10,5" FontSize="14"
+                                     TextChanged="SearchBox_TextChanged"
+                                     Background="{StaticResource WorkshopCommandBrush}" BorderBrush="{StaticResource WorkshopCommandStrokeBrush}"
                                      PlaceholderText="搜索插件、Mod、主题、作者或仓库…"
                                      AutomationProperties.AutomationId="WorkshopSearchBox" />
                             <Button x:Name="RefreshButton" Grid.Column="1" Width="34" Padding="0"
-                                    Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                                    Style="{StaticResource WorkshopIconButtonStyle}"
                                     Click="RefreshButton_Click"
                                     AutomationProperties.AutomationId="WorkshopRefreshButton">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                    <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />
                                     <TextBlock x:Name="RefreshButtonText" Visibility="Collapsed" Text="刷新" FontSize="12" />
                                 </StackPanel>
+                            </Button>
+                            <Button x:Name="LibraryButton" Grid.Column="2" Width="34" MinHeight="34" Padding="0"
+                                    Style="{StaticResource WorkshopIconButtonStyle}" Click="LibraryButton_Click"
+                                    AutomationProperties.AutomationId="WorkshopLibrary">
+                                <FontIcon x:Name="LibraryIcon" Glyph="&#xE734;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
                             </Button>
                         </Grid>
                         <Grid x:Name="HeaderActions" Grid.Column="1" MinWidth="124" VerticalAlignment="Center" HorizontalAlignment="Right">
@@ -245,7 +262,7 @@
                         </Grid>
                     </Grid>
                     <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8">
-                        <local:LauncherRankBadgeWrapPanel x:Name="KindButtons">
+                        <local:LauncherRankBadgeWrapPanel x:Name="KindButtons" VerticalAlignment="Center">
                             <Button x:Name="FilterAllButton" Tag="all" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterAll" />
                             <Button x:Name="FilterPluginButton" Tag="plugin" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterPlugin" />
                             <Button x:Name="FilterModButton" Tag="mod" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterMod" />
@@ -261,9 +278,17 @@
                             <Grid.Transitions>
                                 <TransitionCollection><RepositionThemeTransition /></TransitionCollection>
                             </Grid.Transitions>
-                            <CheckBox x:Name="InstalledOnlyCheckBox" MinWidth="0" Content="仅看已安装"
-                                      Checked="InstalledOnlyCheckBox_Changed" Unchecked="InstalledOnlyCheckBox_Changed"
-                                      VerticalAlignment="Center" AutomationProperties.AutomationId="WorkshopInstalledOnlyCheckBox" />
+                            <local:LauncherRankBadgeWrapPanel>
+                                <CheckBox x:Name="InstalledOnlyCheckBox" MinWidth="0" Content="仅看已安装"
+                                          Checked="InstalledOnlyCheckBox_Changed" Unchecked="InstalledOnlyCheckBox_Changed"
+                                          VerticalAlignment="Center" AutomationProperties.AutomationId="WorkshopInstalledOnlyCheckBox" />
+                                <CheckBox x:Name="ThemeAnimationCheckBox" MinWidth="0" Visibility="Collapsed"
+                                          Click="ThemeTag_Click" AutomationProperties.AutomationId="WorkshopThemeAnimation" />
+                                <CheckBox x:Name="ThemeSoundCheckBox" MinWidth="0" Visibility="Collapsed"
+                                          Click="ThemeTag_Click" AutomationProperties.AutomationId="WorkshopThemeSound" />
+                                <CheckBox x:Name="ThemeDualModeCheckBox" MinWidth="0" Visibility="Collapsed"
+                                          Click="ThemeTag_Click" AutomationProperties.AutomationId="WorkshopThemeDualMode" />
+                            </local:LauncherRankBadgeWrapPanel>
                             <local:LauncherRankBadgeWrapPanel x:Name="SaveActions" Visibility="Collapsed">
                                 <Button x:Name="MySavesButton" MinWidth="116" Style="{StaticResource WorkshopSecondaryButtonStyle}"
                                         Click="MySaves_Click" AutomationProperties.AutomationId="WorkshopMySaves">
@@ -304,6 +329,18 @@
                 </StackPanel>
             </Border>
 
+            <StackPanel x:Name="NoMatches" Visibility="Collapsed" HorizontalAlignment="Center"
+                        MaxWidth="430" Margin="12,18,12,8" Spacing="9">
+                <FontIcon Glyph="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                          FontSize="26" Foreground="{StaticResource WorkshopMutedBrush}"
+                          AutomationProperties.AccessibilityView="Raw"/>
+                <TextBlock x:Name="NoMatchesTitle" TextWrapping="Wrap" TextAlignment="Center"
+                           FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource WorkshopTextBrush}"
+                           AutomationProperties.LiveSetting="Polite" AutomationProperties.HeadingLevel="Level2"/>
+                <Button x:Name="ClearFiltersButton" HorizontalAlignment="Center" MinHeight="36" Padding="15,7"
+                        Style="{StaticResource WorkshopAccentButtonStyle}" Click="ClearFilters_Click"
+                        AutomationProperties.AutomationId="WorkshopClearFilters"/>
+            </StackPanel>
             <StackPanel x:Name="PresetEmptyPanel" Visibility="Collapsed" Spacing="5" Margin="12,5">
                 <TextBlock x:Name="PresetEmptyTitle" FontSize="15" FontWeight="SemiBold" TextAlignment="Center"
                            TextWrapping="Wrap" Foreground="{StaticResource WorkshopTextBrush}" />
@@ -315,8 +352,34 @@
                     <TextBlock x:Name="PresetEmptyActionText" />
                 </Button>
             </StackPanel>
+            <ProgressBar x:Name="CatalogProgress" Height="3" IsIndeterminate="True" Visibility="Collapsed"
+                         Foreground="{StaticResource WorkshopAccentBrush}" AutomationProperties.AccessibilityView="Raw" />
             <Grid x:Name="ItemsHost" RowSpacing="10" ColumnSpacing="10"
                         AutomationProperties.AutomationId="WorkshopItemsHost" />
+        </StackPanel>
+    </ScrollViewer>
+    <ScrollViewer x:Name="ThemeManagementScroll" Grid.Row="2"
+                  Visibility="Collapsed" IsTabStop="False" VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                  Padding="0,0,18,0" AutomationProperties.AutomationId="WorkshopThemeManagement">
+        <StackPanel Spacing="10" Padding="3,4,12,18">
+            <local:LauncherRankBadgeWrapPanel>
+                <Button x:Name="BrowseThemesButton" Style="{StaticResource WorkshopAccentButtonStyle}"
+                        Click="BrowseThemes_Click" AutomationProperties.AutomationId="WorkshopBrowseThemes" />
+                <Button x:Name="ImportThemeButton" Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                        Click="ImportTheme_Click" AutomationProperties.AutomationId="WorkshopThemeImport" />
+                <Button x:Name="ThemeBatchButton" Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                        Click="ThemeBatch_Click" AutomationProperties.AutomationId="WorkshopThemeBatch" />
+            </local:LauncherRankBadgeWrapPanel>
+            <TextBlock x:Name="ThemeManagementStatus" TextWrapping="Wrap" Visibility="Collapsed"
+                       Foreground="{StaticResource WorkshopMutedBrush}" AutomationProperties.LiveSetting="Polite"
+                       AutomationProperties.AutomationId="WorkshopThemeManagementStatus" />
+            <TextBlock x:Name="InstalledThemesSummary" FontSize="13" TextWrapping="Wrap"
+                       Foreground="{StaticResource WorkshopMutedBrush}" AutomationProperties.LiveSetting="Polite"
+                       AutomationProperties.AutomationId="WorkshopInstalledThemeCount" />
+            <Border x:Name="ThemeBatchHost" Visibility="Collapsed" />
+            <Grid x:Name="InstalledThemesHost" ColumnSpacing="10" RowSpacing="10"
+                  SizeChanged="InstalledThemesHost_SizeChanged" />
         </StackPanel>
     </ScrollViewer>
     </Grid>

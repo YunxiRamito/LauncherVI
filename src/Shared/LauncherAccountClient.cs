@@ -53,6 +53,7 @@ internal static class LauncherPreferenceLabels
 {
     internal static string Color(string id) => id switch
     {
+        "repository" => "launcherAccentRepository",
         "default" => "styleDefault", "mint" => "styleMint", "sky" => "styleSky", "rose" => "styleRose",
         "lemon" => "styleLemon", "star-scout" => "styleStarScout", "owner-red" => "styleRed",
         "admin-teal" => "styleAdminBlue", "moderator-teal" => "styleModeratorViolet", "hatsune-green" => "styleMiku",
@@ -134,11 +135,16 @@ internal static class LauncherAccountClient
     // 剩余不到这个时间就静默续期，不打扰玩家。一次续期换一整段新的 12 小时。
     internal static readonly TimeSpan RenewalLeadTime = TimeSpan.FromHours(1);
     internal static TimeSpan RefreshGracePeriod => LauncherAccountSession.RefreshGracePeriod;
-    private static string? _accessToken;
-    private static DateTimeOffset? _expiresAt;
     private static Uri? _activeAuthOrigin;
-    // 令牌与到期时刻要成对读写（续期会同时换掉两者），改动都在这把锁里。
-    private static readonly object SessionLock = new();
+    private static readonly LauncherSessionState Sessions = new(static stored =>
+    {
+        if (stored is null)
+            LauncherAccountSession.Clear();
+        else
+            LauncherAccountSession.Save(stored.Token, stored.Profile, stored.ExpiresAt, stored.TokenClearedReason);
+    });
+
+    internal static LauncherSessionState.Snapshot CurrentSession => Sessions.Current;
 
     internal static IReadOnlyList<Uri> ResolveAuthOrigins()
     {
@@ -149,7 +155,7 @@ internal static class LauncherAccountClient
     private static bool IsTransientAuthStatus(HttpStatusCode? status) =>
         status is null || (int)status.Value >= 500 || status.Value == HttpStatusCode.RequestTimeout;
 
-    internal static bool CanEditPreferences => Volatile.Read(ref _accessToken) is not null;
+    internal static bool CanEditPreferences => CurrentSession.Token is not null;
 
     static LauncherAccountClient()
     {
@@ -158,17 +164,13 @@ internal static class LauncherAccountClient
 
     /// <summary>宿主内部读当前令牌（绝不暴露给插件、绝不写日志），用于并发 401 去重。</summary>
     internal static string? CurrentAccessToken =>
-        LauncherOnlineStatus.AccountsDisabled ? null : Volatile.Read(ref _accessToken);
+        LauncherOnlineStatus.AccountsDisabled ? null : CurrentSession.Token;
+
+    internal static string? AccessTokenFor(LauncherSessionState.Snapshot login) =>
+        LauncherOnlineStatus.AccountsDisabled ? null : Sessions.TokenFor(login);
 
     /// <summary>令牌到期时刻（UTC）。没有令牌、或老会话文件没记这一项时为 null。</summary>
-    internal static DateTimeOffset? TokenExpiresAt
-    {
-        get
-        {
-            lock (SessionLock)
-                return Volatile.Read(ref _accessToken) is null ? null : _expiresAt;
-        }
-    }
+    internal static DateTimeOffset? TokenExpiresAt => CurrentSession.ExpiresAt;
 
     /// <summary>离到期还有多久；未知有效期按 12 小时估算，已过期返回负数。</summary>
     internal static TimeSpan? TokenRemaining => TokenExpiresAt is { } expiresAt ? expiresAt - DateTimeOffset.UtcNow : null;
@@ -189,10 +191,12 @@ internal static class LauncherAccountClient
     internal static string DescribeMissingTokenLog(string? clearedReason) =>
         LauncherAccountSession.DescribeMissingTokenLog(clearedReason);
 
-    internal static async Task<LauncherAccount> SignInAsync(LauncherSignInCallback callback, CancellationToken cancellation,
+    internal static async Task<(LauncherAccount Account, LauncherSessionState.Snapshot Session)> SignInAsync(
+        LauncherSignInCallback callback, CancellationToken cancellation,
         Action<Uri> authorizationPageReady)
     {
         using var online = new OnlineOperation(OnlineFeature.Account, cancellation);
+        var expected = CurrentSession;
         var primary = LauncherData.ServiceOrigin("LAUNCHER_AUTH_ORIGIN", DefaultAuthOrigin);
         IReadOnlyList<Uri> candidates = LauncherSiteRoutes.OrderedAuthOrigins(primary);
         if (candidates.Count == 0) throw new LauncherAuthorizationUnavailableException();
@@ -280,10 +284,10 @@ internal static class LauncherAccountClient
         // 关掉启动器不再等于退出登录：把令牌、到期时刻与资料存下来，下次启动直接续用。
         var signedIn = account.DanmakuStyle is { IsValid: true } ? account : account with { DanmakuStyle = null };
         DateTimeOffset? expiresAt = exchangeResult.AccessToken is null ? null : ResolveExpiry(exchangeResult.ExpiresIn);
-        SetToken(exchangeResult.AccessToken, expiresAt);
-        LauncherAccountSession.Save(exchangeResult.AccessToken, signedIn, expiresAt);
+        var session = Sessions.Activate(expected, new LauncherStoredSession(exchangeResult.AccessToken, signedIn, expiresAt),
+            restoring: false) ?? throw new OperationCanceledException(cancellation);
         MentionSoundSync.Pair(state);
-        return signedIn;
+        return (signedIn, session);
     }
 
     /// <summary>
@@ -295,23 +299,14 @@ internal static class LauncherAccountClient
             ? DateTimeOffset.UtcNow.AddSeconds(expiresInSeconds.Value)
             : DateTimeOffset.UtcNow + DefaultTokenLifetime;
 
-    private static void SetToken(string? token, DateTimeOffset? expiresAt)
-    {
-        lock (SessionLock)
-        {
-            Volatile.Write(ref _accessToken, string.IsNullOrWhiteSpace(token) ? null : token);
-            _expiresAt = string.IsNullOrWhiteSpace(token) ? null : expiresAt;
-            LauncherAuth.TokenProvider = static () => CurrentAccessToken;
-        }
-    }
-
     internal static async Task<Uri> GetPersonalCenterUriAsync(string language, CancellationToken cancellation)
     {
         using var online = new OnlineOperation(OnlineFeature.Account, cancellation);
         IReadOnlyList<Uri> candidates = ResolveAuthOrigins();
         if (candidates.Count == 0) throw new OperationCanceledException(cancellation);
         var fallback = new Uri(candidates[0], "/admin/#/account/profile");
-        if (!CanEditPreferences)
+        var login = CurrentSession;
+        if (login.Token is null)
             return fallback;
 
         foreach (Uri origin in candidates)
@@ -320,7 +315,7 @@ internal static class LauncherAccountClient
             timeout.CancelAfter(TimeSpan.FromSeconds(4));
             try
             {
-                using var request = AuthorizedRequest(origin, HttpMethod.Post, "/api/launcher/auth/browser-ticket");
+                using var request = AuthorizedRequest(login, origin, HttpMethod.Post, "/api/launcher/auth/browser-ticket");
                 request.Content = JsonContent.Create(new { lang = language });
                 byte[] payload = await LauncherData.RequestAsync(request, 1024, timeout.Token).ConfigureAwait(false);
                 var result = JsonSerializer.Deserialize<BrowserTicketResponse>(payload, LauncherData.Json);
@@ -343,12 +338,13 @@ internal static class LauncherAccountClient
     internal static async Task<LauncherAccountPreferencesResponse> GetPreferencesAsync(CancellationToken cancellation)
     {
         using var online = new OnlineOperation(OnlineFeature.Account, cancellation);
+        var login = CurrentSession;
         Exception? lastError = null;
         foreach (Uri origin in ResolveAuthOrigins())
         {
             try
             {
-                using var request = AuthorizedRequest(origin, HttpMethod.Get, "/api/launcher/preferences");
+                using var request = AuthorizedRequest(login, origin, HttpMethod.Get, "/api/launcher/preferences");
                 using var response = await LauncherData.Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
                 if (IsTransientAuthStatus(response.StatusCode))
                 {
@@ -381,12 +377,13 @@ internal static class LauncherAccountClient
     internal static async Task<LauncherPreferenceSaveResponse> SavePreferencesAsync(string color, string[]? rankTags, CancellationToken cancellation)
     {
         using var online = new OnlineOperation(OnlineFeature.Account, cancellation);
+        var login = CurrentSession;
         Exception? lastError = null;
         foreach (Uri origin in ResolveAuthOrigins())
         {
             try
             {
-                using var request = AuthorizedRequest(origin, HttpMethod.Put, "/api/launcher/preferences");
+                using var request = AuthorizedRequest(login, origin, HttpMethod.Put, "/api/launcher/preferences");
                 request.Content = JsonContent.Create(new { color, rankTags });
                 using var response = await LauncherData.Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
                 if (IsTransientAuthStatus(response.StatusCode))
@@ -410,16 +407,10 @@ internal static class LauncherAccountClient
         throw lastError ?? new HttpRequestException("Account service unavailable.");
     }
 
-    internal static async Task RevokeAsync()
+    internal static async Task RevokeAsync(LauncherSessionState.Snapshot expected)
     {
-        // 显式退出（或服务端拒绝）才清本地会话；关窗口不再走这里。
-        LauncherAccountSession.Clear();
-        string? token;
-        lock (SessionLock)
-        {
-            token = _accessToken;
-            SetToken(null, null);
-        }
+        // Clear the local session before issuing the remote request, even offline.
+        string? token = Sessions.SignOut(expected);
         if (token is null) return;
         foreach (Uri origin in ResolveAuthOrigins())
         {
@@ -437,9 +428,10 @@ internal static class LauncherAccountClient
         }
     }
 
-    private static HttpRequestMessage AuthorizedRequest(Uri origin, HttpMethod method, string path)
+    private static HttpRequestMessage AuthorizedRequest(LauncherSessionState.Snapshot login,
+        Uri origin, HttpMethod method, string path)
     {
-        var token = CurrentAccessToken ?? throw new LauncherAuthorizationUnavailableException();
+        var token = AccessTokenFor(login) ?? throw new LauncherAuthorizationUnavailableException();
         var request = new HttpRequestMessage(method, new Uri(origin, path));
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         return request;
@@ -493,7 +485,9 @@ internal static class LauncherAccountClient
     internal static LauncherStoredSession? LoadStoredSession() => LauncherAccountSession.Load();
 
     /// <summary>把会话里的令牌接回内存（没有令牌就什么都不做，资料由调用方处理）。</summary>
-    internal static void ResumeStoredToken(LauncherStoredSession stored) => SetToken(stored.Token, stored.ExpiresAt);
+    internal static LauncherSessionState.Snapshot? ResumeStoredToken(
+        LauncherSessionState.Snapshot expected, LauncherStoredSession stored) =>
+        Sessions.Activate(expected, stored, restoring: true);
 
     /// <summary>
     /// 静默续期：用当前令牌换一枚新的，全程不弹网页、不弹提示。
@@ -505,19 +499,13 @@ internal static class LauncherAccountClient
     /// </para>
     /// 日志只写"已续期，剩余 N 小时"，绝不写令牌本身或其任何片段。
     /// </summary>
-    internal static async Task<bool> RenewAsync(LauncherAccount profile, CancellationToken cancellation) =>
-        await RenewWithOutcomeAsync(profile, cancellation).ConfigureAwait(false) == LauncherRenewalOutcome.Renewed;
-
-    /// <summary>
-    /// 静默续期并区分「服务端明确拒绝」与「临时网络抖动」：
-    /// 401/403/404/405 才返回 <see cref="LauncherRenewalOutcome.Rejected"/>（调用方应退出登录态）；
-    /// 超时 / 断网 / 5xx 返回 <see cref="LauncherRenewalOutcome.TransientFailure"/>（保留登录态稍后再试）。
-    /// </summary>
-    internal static async Task<LauncherRenewalOutcome> RenewWithOutcomeAsync(LauncherAccount profile, CancellationToken cancellation)
+    internal static async Task<LauncherRenewalOutcome> RenewWithOutcomeAsync(LauncherAccount profile,
+        LauncherSessionState.Snapshot session, CancellationToken cancellation)
     {
         using var online = new OnlineOperation(OnlineFeature.Account, cancellation);
-        if (LauncherOnlineStatus.AccountsDisabled) return LauncherRenewalOutcome.TransientFailure;
-        if (Volatile.Read(ref _accessToken) is not { } token)
+        if (LauncherOnlineStatus.AccountsDisabled || !ReferenceEquals(CurrentSession, session) || session.Uid != profile.Uid)
+            return LauncherRenewalOutcome.TransientFailure;
+        if (session.Token is not { } token)
             return LauncherRenewalOutcome.Rejected;
 
         byte[]? payload = null;
@@ -578,8 +566,8 @@ internal static class LauncherAccountClient
 
         cancellation.ThrowIfCancellationRequested();
         DateTimeOffset expiresAt = ResolveExpiry(renewed.ExpiresIn);
-        SetToken(fresh, expiresAt);
-        LauncherAccountSession.Save(fresh, profile, expiresAt);
+        if (!Sessions.TryRenew(session, profile, fresh, expiresAt))
+            return LauncherRenewalOutcome.TransientFailure;
         LauncherLog.Write("account",
             $"账号令牌已静默续期，剩余 {(expiresAt - DateTimeOffset.UtcNow).TotalHours:0.#} 小时");
         return LauncherRenewalOutcome.Renewed;
@@ -589,22 +577,10 @@ internal static class LauncherAccountClient
     /// 令牌续不上时回到未登录：内存里的令牌清掉，会话文件里**只清令牌**，昵称 / 头像 / 徽章
     /// 原样留着 —— 下一次登录成功会被新的整套资料覆盖，中间不让玩家失去"上次是谁"的线索。
     /// </summary>
-    internal static void ForgetToken(LauncherAccount profile, bool writeSession = true, string? reason = null)
+    internal static bool TryForgetToken(LauncherSessionState.Snapshot session, LauncherAccount profile, string reason)
     {
-        string? previous;
-        lock (SessionLock)
-        {
-            previous = _accessToken;
-            SetToken(null, null);
-        }
-        // 会话文件里本来就没有令牌时不必重写：每次启动都摸一遍 DPAPI 文件没有意义。
-        if (writeSession)
-            LauncherAccountSession.Save(null, profile, null, reason);
-        string message = reason is "rejected" or "expired"
-            ? "上次登录令牌已失效，已保留账号资料，请重新授权登录"
-            : previous is null
-                ? "账号会话里没有令牌，需要重新登录后才能带身份"
-                : "账号令牌已失效，已保留资料并回到未登录状态";
-        LauncherLog.Write("account", message);
+        if (!Sessions.TryExpire(session, profile, reason)) return false;
+        LauncherLog.Write("account", "上次登录令牌已失效，已保留账号资料，请重新授权登录");
+        return true;
     }
 }

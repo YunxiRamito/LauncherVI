@@ -1,9 +1,7 @@
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using LauncherVI.Engine;
-using LauncherVI.Plugins;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -170,18 +168,18 @@ public sealed partial class MainWindow
     private async Task<bool> TryRestartLarpAsync(LaunchPlan recovery, string repo, GpuAdapter? gpu, string? runPortDir)
     {
         var output = new LauncherLarpLaunch.Output();
-        LaunchSessionInfo? pluginSession = null;
-        Process? process = null;
+        LaunchSessions.Attempt? attempt = null;
         try
         {
             LauncherLog.Write("launch", $"larp: restarting {repo} once with a lower streaming budget and frame generation off");
-            pluginSession = await BeginPluginLaunchAsync(recovery, repo, string.Empty, note => LauncherLog.Write("plugins", note));
-            if (_closed || _exitRequested || _lifetime.IsCancellationRequested || _forceStoppedByUser ||
-                !ReferenceEquals(pluginSession, _pluginSession))
+            attempt = await BeginPluginLaunchAsync(recovery, repo, string.Empty,
+                note => LauncherLog.Write("plugins", note), recovery: true);
+            if (!attempt.IsVisible || _closed || _exitRequested || _updateHandoffInProgress || _closingForExplicitUpdate ||
+                _lifetime.IsCancellationRequested || _forceStoppedByUser)
                 return false;
-            var settingsRun = new GameSettingsSession.Run(repo, recovery: true);
+            var settingsRun = attempt.Settings;
             var dispatcher = DispatcherQueue;
-            process = LauncherExe.StartTracked(recovery.Exe, recovery.Args, recovery.Workdir, recovery.Env,
+            var process = LauncherExe.StartTracked(recovery.Exe, recovery.Args, recovery.Workdir, recovery.Env,
                 line =>
                 {
                     if (LarpSafeMode.IsBanner(line))
@@ -189,13 +187,10 @@ public sealed partial class MainWindow
                     output.Observe(line);
                     LauncherLog.Write("larp", line);
                 }, LauncherRuntime.Settings.Ui.LogMode);
-            _gameProcess = process;
-            MarkPluginSessionStarted(pluginSession, process);
-            settingsRun.Started(process);
+            attempt.AttachGame(process, process.Id);
             UpdateForceStopButton();
             SetLaunchHint(_text.Get("launchLarpRecovery"));
-            _watchedGameProcess = process;
-            _ = WatchGameExitAsync(process, pluginSession, recovery, repo, output, gpu, larpRetried: true, runPortDir: runPortDir);
+            _ = WatchGameExitAsync(attempt, recovery, repo, output, gpu, larpRetried: true, runPortDir: runPortDir);
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
@@ -206,7 +201,7 @@ public sealed partial class MainWindow
         }
         finally
         {
-            EnsureStartupWatcher(process, repo, pluginSession);
+            EnsureStartupWatcher(attempt);
         }
     }
 }

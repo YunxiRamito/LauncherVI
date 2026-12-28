@@ -13,9 +13,14 @@ public sealed partial class MainWindow
     private TextBlock? _welcomeScoutStats;
     private int _scoutEpoch;
     private readonly SemaphoreSlim _scoutSync = new(1, 1);
+    private readonly ScoutSyncReceipt _scoutReceipt = new();
+    private CancellationTokenSource? _activeScoutGrant;
 
     private void InitializeTelemetryUi()
     {
+        Closed += (_, _) => LauncherSettingsStore.RetryScoutWithdrawal();
+        if (LauncherSettingsStore.RetryScoutWithdrawal() != ScoutChoiceSave.Saved)
+            _ = RetryScoutWithdrawalAsync(Volatile.Read(ref _scoutEpoch));
         var telemetry = LauncherRuntime.Settings.Telemetry;
         PreferencesPane.SetStarScoutConsent(string.Equals(telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase));
         PreferencesPane.StarScoutConsentChanged += StarScoutConsentChanged;
@@ -223,70 +228,67 @@ public sealed partial class MainWindow
         // A run spanning any change of consent is never uploaded, even after quick off/on.
         int epoch = Interlocked.Increment(ref _scoutEpoch);
         long uid = _account?.Uid ?? 0;
+        _activeScoutGrant?.Cancel();
+        bool retry = false;
         while (!_closed && epoch == Volatile.Read(ref _scoutEpoch) && uid == (_account?.Uid ?? 0))
         {
-            var saved = LauncherSettingsStore.CommitScoutChoice(accepted, initialPrompt, uid);
-            PreferencesPane.SetStarScoutConsent(accepted && saved == ScoutChoiceSave.Saved);
-            if (saved == ScoutChoiceSave.Saved)
+            var result = retry && !accepted
+                ? LauncherSettingsStore.RetryScoutWithdrawal()
+                : LauncherSettingsStore.CommitScoutChoice(accepted, initialPrompt, uid);
+            PreferencesPane.SetStarScoutConsent(LauncherRuntime.Settings.Telemetry.ConsentState == "accepted");
+            if (result == ScoutChoiceSave.Saved)
             {
                 await SyncStarScoutAsync();
                 return;
             }
 
-            // A failed local write must not hold up withdrawal or start a new grant.
-            if (!accepted) _ = SyncStarScoutAsync();
-            if (!await RetryScoutSaveAsync(accepted, saved)) return;
-        }
-    }
-
-    private async Task<bool> RetryScoutSaveAsync(bool accepted, ScoutChoiceSave result)
-    {
-        string title = _text.Get("scoutTitle");
-        string detail = accepted
-            ? GameText("无法保存参与设置，未开启采集。请检查数据目录的写入权限后重试。",
-                "無法儲存參與設定，未開啟收集。請檢查資料目錄的寫入權限後重試。",
-                "Could not save your choice. Collection remains off. Check write access to the data folder and retry.",
-                "設定を保存できず、収集を開始しませんでした。データフォルダーの書き込み権限を確認し、再試行してください。")
-            : result == ScoutChoiceSave.WithdrawalMarkerOnly
-                ? GameText("已停止采集并单独保存退出选择。设置文件写入失败，请重试。",
-                    "已停止收集並單獨儲存退出選擇。設定檔寫入失敗，請重試。",
-                    "Collection stopped and your opt-out was saved separately. Retry saving the settings file.",
-                    "収集を停止し、参加の取り消しを個別に保存しました。設定ファイルの保存を再試行してください。")
-                : GameText("本次运行已停止采集，但无法保存退出选择。重启后可能恢复采集，请在关闭前重试。",
-                    "本次執行已停止收集，但無法儲存退出選擇。重新啟動後可能恢復收集，請在關閉前重試。",
-                    "Collection stopped for this session. Your opt-out could not be saved and collection may resume on restart. Retry before closing.",
-                    "今回は収集を停止しましたが、参加の取り消しを保存できません。再起動後に収集が再開される可能性があります。終了前に再試行してください。");
-        if (Root.XamlRoot is { } root)
-        {
-            var theme = LauncherDialogTheme.FromPalette(_palette, _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-            var dialog = LauncherDialog.Create(root, theme, title, LauncherDialog.Text(detail, theme),
-                primaryButtonText: _text.Get("welcomeThemeRetry"), closeButtonText: _text.Get("cancel"),
-                defaultButton: ContentDialogButton.Close);
+            // Do not wait for local write access before sending an account withdrawal.
+            if (!accepted && !retry) _ = SyncStarScoutAsync();
+            string message = accepted
+                ? GameText("未能保存授权，尚未开始采集。", "未能儲存授權，尚未開始收集。",
+                    "Consent could not be saved. Collection has not started.",
+                    "同意を保存できなかったため、収集を開始していません。")
+                : result == ScoutChoiceSave.MarkerOnly
+                    ? GameText("已停止采集，撤回决定已单独保存。请重试写入设置文件。",
+                        "已停止收集，撤回決定已另行儲存。請重試寫入設定檔。",
+                        "Collection stopped. Your opt-out was saved separately. Retry saving the settings file.",
+                        "収集を停止し、撤回の選択を別途保存しました。設定ファイルへの保存を再試行してください。")
+                    : GameText("本次运行已停采。数据目录无法写入，重启后可能恢复采集。请在关闭前恢复写入权限并重试。",
+                        "本次執行已停止收集。資料夾無法寫入，重新啟動後可能恢復收集。請在關閉前恢復寫入權限並重試。",
+                        "Collection stopped for this session and may resume on restart. Restore write access to the data folder and retry before closing.",
+                        "今回は収集を停止しましたが、再起動後に再開する可能性があります。終了前にデータフォルダーの書き込み権限を戻し、再試行してください。");
+            if (!retry) _ = RetryScoutWithdrawalAsync(epoch);
+            retry = true;
+            if (Root.XamlRoot is not { } root)
+            {
+                ShowLauncherNotice("scout.save", _text.Get("scoutTitle"), message);
+                return;
+            }
+            var theme = LauncherDialogTheme.FromPalette(_palette,
+                _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+            var dialog = LauncherDialog.Create(root, theme, _text.Get("scoutTitle"),
+                LauncherDialog.Text(message, theme), primaryButtonText: _text.Get("themeStoreRetry"),
+                closeButtonText: _text.Get("close"));
             var choice = await LauncherDialog.TryShowSerializedAsync(dialog, "telemetry");
-            if (choice.HasValue) return choice == ContentDialogResult.Primary;
+            if (choice is null && !_closed) ShowLauncherNotice("scout.save", _text.Get("scoutTitle"), message);
+            if (choice != ContentDialogResult.Primary) return;
         }
-        if (!_closed) ShowLauncherNotice("scout.save", title, detail);
-        return false;
     }
 
-    // Ignore stale acknowledgments after a settings reload, sign-out or new choice.
-    // Keep a successful remote acknowledgment in memory even when its local receipt fails.
-    private bool CommitScoutSync(TelemetrySettings telemetry, int epoch, long uid, Action<TelemetrySettings> mutate)
+    private async Task RetryScoutWithdrawalAsync(int epoch)
     {
-        if (_closed || epoch != Volatile.Read(ref _scoutEpoch) || uid != (_account?.Uid ?? 0)) return false;
-        bool? saved = LauncherSettingsStore.WithCurrent<bool?>(settings =>
+        try
         {
-            if (!ReferenceEquals(settings.Telemetry, telemetry)) return null;
-            mutate(telemetry);
-            return LauncherSettingsStore.Save(settings);
-        });
-        if (saved == false)
-            ShowLauncherNotice("scout.save", _text.Get("scoutTitle"),
-                GameText("无法保存同步状态，请检查数据目录的写入权限。",
-                    "無法儲存同步狀態，請檢查資料目錄的寫入權限。",
-                    "Could not save sync status. Check write access to the data folder.",
-                    "同期状態を保存できません。データフォルダーの書き込み権限を確認してください。"));
-        return saved == true;
+            for (int seconds = 5; !_closed && epoch == Volatile.Read(ref _scoutEpoch); seconds = Math.Min(60, seconds * 2))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(seconds), _lifetime.Token);
+                if (_closed || epoch != Volatile.Read(ref _scoutEpoch)) return;
+                if (LauncherSettingsStore.RetryScoutWithdrawal() != ScoutChoiceSave.Saved) continue;
+                if (LauncherRuntime.Settings.Telemetry.ConsentState == "declined") await SyncStarScoutAsync();
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (_closed) { }
     }
 
     private async Task SyncStarScoutAsync()
@@ -298,32 +300,51 @@ public sealed partial class MainWindow
         {
             if (_closed) return;
             int epoch = Volatile.Read(ref _scoutEpoch);
+            long uid = _account?.Uid ?? 0;
+            if (!_scoutReceipt.Retry(LauncherRuntime.Settings.Telemetry, uid))
+            {
+                ScoutSyncSaveFailed();
+                return;
+            }
             var telemetry = LauncherRuntime.Settings.Telemetry;
             bool accepted = telemetry.ConsentState == "accepted";
-            long uid = _account?.Uid ?? 0;
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            if (accepted) _activeScoutGrant = request;
+            bool StillCurrent() => !_closed && epoch == Volatile.Read(ref _scoutEpoch)
+                && uid == (_account?.Uid ?? 0) && ReferenceEquals(telemetry, LauncherRuntime.Settings.Telemetry);
             string? token = LauncherAccountClient.CurrentAccessToken;
             var action = ScoutConsentPlan.Resolve(accepted, telemetry.StarScoutChoicePending,
                 telemetry.StarScoutSynced, telemetry.StarScoutSyncUid, uid);
             if (action != ScoutAccountAction.None && !string.IsNullOrWhiteSpace(token))
             {
-                // Persist the account binding before issuing a grant, even after
-                // a previous attempt failed to write the guest's target account.
-                if (action == ScoutAccountAction.Grant &&
-                    !CommitScoutSync(telemetry, epoch, uid, current => current.StarScoutSyncUid = uid))
-                    return;
+                if (action == ScoutAccountAction.Grant && telemetry.StarScoutSyncUid == 0)
+                {
+                    if (!LauncherSettingsChanges.EditScoutSync(telemetry, t => t.StarScoutSyncUid = uid))
+                    {
+                        ScoutSyncSaveFailed();
+                        return;
+                    }
+                    telemetry = LauncherRuntime.Settings.Telemetry;
+                }
                 // Existing installations only reconcile existing grants. Only a new explicit
                 // choice may grant access, so an older device cannot restore a revoked badge.
+                if (!StillCurrent()) return;
                 bool synced = await LauncherTelemetryClient.UpdateStarScoutConsentAsync(
-                    accepted, token, syncOnly: action == ScoutAccountAction.Reconcile, _lifetime.Token).ConfigureAwait(true);
-                if (_closed || epoch != Volatile.Read(ref _scoutEpoch) || uid != (_account?.Uid ?? 0)) return;
+                    accepted, token, syncOnly: action == ScoutAccountAction.Reconcile, request.Token).ConfigureAwait(true);
+                if (!StillCurrent()) return;
                 if (synced)
                 {
-                    if (!CommitScoutSync(telemetry, epoch, uid, current =>
+                    if (!_scoutReceipt.Record(telemetry, uid, t =>
                     {
-                        current.StarScoutSynced = accepted;
-                        current.StarScoutChoicePending = false;
-                        current.StarScoutSyncUid = uid;
-                    })) return;
+                        t.StarScoutSynced = accepted;
+                        t.StarScoutChoicePending = false;
+                        t.StarScoutSyncUid = uid;
+                    }))
+                    {
+                        ScoutSyncSaveFailed();
+                        return;
+                    }
+                    telemetry = LauncherRuntime.Settings.Telemetry;
                     if (_account?.Uid == uid)
                     {
                         RefreshAccountPreferences(force: true);
@@ -332,13 +353,14 @@ public sealed partial class MainWindow
                 }
             }
 
-            if (!accepted || telemetry.StarScoutHardwareV2Sent || epoch != Volatile.Read(ref _scoutEpoch)
-                || !ReferenceEquals(LauncherRuntime.Settings.Telemetry, telemetry)) return;
+            if (!accepted || telemetry.StarScoutHardwareV2Sent || !StillCurrent() || telemetry.ConsentState != "accepted") return;
             var spec = LauncherBenchmarkCollector.GetHardwareSpec() with { ConsentVersion = telemetry.ConsentVersion };
-            bool sent = await LauncherTelemetryClient.ReportHardwareAsync(spec, _lifetime.Token).ConfigureAwait(true);
-            if (sent && !_closed && epoch == Volatile.Read(ref _scoutEpoch))
+            if (!StillCurrent()) return;
+            bool sent = await LauncherTelemetryClient.ReportHardwareAsync(spec, request.Token).ConfigureAwait(true);
+            if (sent && StillCurrent())
             {
-                CommitScoutSync(telemetry, epoch, uid, current => current.StarScoutHardwareV2Sent = true);
+                if (!_scoutReceipt.Record(telemetry, uid, t => t.StarScoutHardwareV2Sent = true))
+                    ScoutSyncSaveFailed();
             }
         }
         catch (Exception error)
@@ -347,7 +369,12 @@ public sealed partial class MainWindow
         }
         finally
         {
+            _activeScoutGrant = null;
             _scoutSync.Release();
         }
     }
+
+    private void ScoutSyncSaveFailed() =>
+        ShowLauncherNotice("scout.save", _text.Get("scoutTitle"),
+            string.Format(_text.Get("portProfileSaveFailedFormat"), "settings.json"));
 }

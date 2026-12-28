@@ -27,7 +27,7 @@ public sealed partial class PluginsPane
     {
         if (!_motion) return;
         foreach (var element in new UIElement[] { PluginHeader, StatusText, PolicyAlertBanner, PluginListFrame,
-                     PermissionsCard, PolicyBody, EmptyText, InstallLabel, OpenFolderLabel })
+                     PermissionsCard, PolicyBody, EmptyLibrary, InstallLabel, OpenFolderLabel })
             LauncherButtonMotion.AttachFade(element);
         // Disable list child transitions to avoid cross-tab ghosting and rebuild stalls.
         PluginList.ChildrenTransitions = null;

@@ -39,11 +39,17 @@ public sealed partial class WorkshopPane
         AutomationProperties.SetAutomationId(dialog, "WorkshopModUpdateDialog");
 
         CompanionSelectionSection? companionSection = null;
+        var preview = new WorkshopInstallPreview(theme, T, _language, s => SoundRequested?.Invoke(this, s),
+            () => !_lifetime.IsCancellationRequested && !WorkshopOffline && ReferenceEquals(catalog, _modUpdateCatalog));
         WorkshopModUpdate[] Selected() => choices.Where(c => c.Box.IsEnabled && c.Box.IsChecked == true).Select(c => c.Update).ToArray();
         void RefreshSelection()
         {
             var selectable = choices.Where(c => c.Box.IsEnabled).ToArray();
             var selected = Selected();
+            preview.SetPlan(selected.GroupBy(u => u.Item).Select(group => (
+                group.Key, (IReadOnlyList<ModTargetBuild>)group.Select(u => u.Build).ToArray(),
+                (IReadOnlyList<WorkshopModDialogs.Requirement>)WorkshopModDialogs.Requirements(group.Key, catalog, _language)
+            )).ToArray(), []);
             if (companionSection is not null)
             {
                 var activeCompanionIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -160,6 +166,7 @@ public sealed partial class WorkshopPane
             companionSection.Root.Margin = new Thickness(0, 8, 0, 0);
             rows.Children.Add(companionSection.Root);
         }
+        rows.Children.Add(preview.View);
         RefreshSelection();
         LauncherCornerStyle.Sweep(panel, theme.Rounded);
         dialog.Opened += (_, _) =>

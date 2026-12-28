@@ -28,7 +28,7 @@ body { display: grid; place-items: center; }
   width: max-content; max-width: 62%;
   color: #f6eee9; pointer-events: none; isolation: isolate;
   transform: scale(var(--loading-scale)); transform-origin: right bottom;
-  transition: transform .2s var(--hud-ease);
+  transition: transform .2s var(--hud-ease), opacity .14s var(--hud-ease);
   animation: caption-in .24s var(--hud-ease) backwards;
 }
 #loading-caption { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
@@ -36,8 +36,21 @@ body { display: grid; place-items: center; }
 #loading-spinner.has-cue { display: block; }
 #loading-spinner > img { display: block; width: 100%; height: 100%; object-fit: contain; }
 #loading-spinner > img + img { position: absolute; inset: 0; }
-#loading-indicator[data-suspended='true'], #loading-indicator[data-suspended='true'] * { animation-play-state: paused; }
 @keyframes caption-in { from { opacity: 0; translate: 0 3px; } }
+
+/* Individual transforms keep the user's loading-scale and the renderer's cue clock intact. */
+#loading-indicator[data-variant='iv'] {
+  animation: caption-cut .167s cubic-bezier(.12,.82,.17,1) backwards;
+}
+#loading-indicator:is([data-variant='v'], [data-variant='v-legacy'], [data-variant='v-new'], [data-variant='ol']) {
+  animation: caption-layer .26s cubic-bezier(.19,.89,.21,1) backwards;
+}
+#loading-indicator[data-variant='vi'] {
+  animation: caption-rise .3s cubic-bezier(.23,.8,.19,1) backwards;
+}
+@keyframes caption-cut { from { opacity: 0; translate: -8px 0; } }
+@keyframes caption-layer { from { opacity: 0; translate: 18px -2px; scale: .978; } }
+@keyframes caption-rise { from { opacity: 0; translate: 2px 11px; scale: .987; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes caption-sweep { to { background-position: 0 0; } }
 
@@ -108,7 +121,7 @@ body { display: grid; place-items: center; }
   translate: -50% 0; transform-origin: center bottom;
   width: 62%; max-width: 90%; flex-direction: column; align-items: stretch;
   gap: clamp(10px, 1.04cqw, 20px);
-  animation: minecraft-hud-in .28s var(--hud-ease) backwards;
+  animation: minecraft-hud-in .18s cubic-bezier(.12,.68,.20,1) backwards;
   transition: opacity .2s var(--hud-ease), transform .2s var(--hud-ease);
 }
 [data-variant='minecraft'] #loading-caption {
@@ -135,10 +148,16 @@ body { display: grid; place-items: center; }
   width: 24%; animation: minecraft-progress-scan 1.55s cubic-bezier(.4,0,.6,1) infinite;
   transition: none;
 }
-#loading-indicator[data-variant='minecraft'][data-stopped='true'] { opacity: 0; }
+#loading-indicator[data-stopped='true'] { opacity: 0; }
+#loading-indicator[data-suspended='true'], #loading-indicator[data-suspended='true'] * {
+  animation-play-state: paused !important;
+}
 @keyframes minecraft-progress-scan { from { translate: -105% 0; } to { translate: 425% 0; } }
-@keyframes minecraft-hud-in { from { opacity: 0; } }
+@keyframes minecraft-hud-in {
+  from { opacity: 0; scale: .966; }
+  56% { opacity: 1; scale: .988; }
+}
 @media (prefers-reduced-motion: reduce) {
-  #loading-indicator[data-variant='minecraft'], [data-variant='minecraft'] #loading-progress-fill { animation: none; transition: none; }
+  #loading-indicator, #loading-indicator * { animation: none !important; transition: none !important; }
   [data-variant='minecraft'][data-determinate='false'] #loading-progress-fill { animation: none; translate: 158% 0; opacity: .7; }
 }

@@ -3,13 +3,12 @@ using Microsoft.UI.Xaml;
 namespace LauncherVI.Plugins;
 
 /// <summary>
-/// 启动器自己的身份标签（昵称旁那枚金属徽章）。插件直接要一枚来用，不要自己画一套 ——
-/// 自己画的那份没有金属薄膜动效，也不会跟随窗口圆角与高对比度。
+/// 昵称旁的身份标签由宿主统一绘制，使用固定小圆角，支持金属薄膜动效和高对比度。
 /// </summary>
 public interface IRankBadgeService
 {
     /// <summary>
-    /// 创建一枚和主界面完全相同的身份标签（含金属薄膜动效，跟随 Win11 / Win10 圆角与高对比度）。
+    /// 创建一枚和主界面相同的身份标签。
     /// </summary>
     /// <param name="rankId">
     /// 站点 <c>rankTags</c> 的键：<c>owner</c> / <c>admin</c> / <c>moderator</c> / <c>sponsor</c> /
@@ -20,8 +19,7 @@ public interface IRankBadgeService
     FrameworkElement? Create(string rankId, string? colorId = null);
 
     /// <summary>
-    /// 按自己的字号创建同一枚身份标签：弹幕里的标签要小一档（比昵称还小），
-    /// 内边距、行高、圆角都跟着字号按比例缩，标签总高才不会顶过 18 DIP 的头像。
+    /// 按指定字号调整内边距和行高，圆角保持不变。
     /// </summary>
     /// <param name="rankId">同 <see cref="Create(string, string?)"/>。</param>
     /// <param name="colorId">同 <see cref="Create(string, string?)"/>。</param>

@@ -1311,26 +1311,6 @@ internal readonly record struct CatalogRefreshResult(
     bool UsedFallback,
     string? Error);
 
-// The installer owns the lease through registration. The downloader enters it only
-// once verified bytes are ready, including the local-file and package-cache paths.
-internal sealed class RepositoryPublication(Func<Task<IDisposable>>? acquire, Func<string> resolveDirectory,
-    string expectedDirectory, CancellationToken cancellation) : IDisposable
-{
-    private IDisposable? _lease;
-
-    internal async Task EnterAsync()
-    {
-        cancellation.ThrowIfCancellationRequested();
-        if (acquire is not null && _lease is null)
-            _lease = await acquire().ConfigureAwait(false);
-        cancellation.ThrowIfCancellationRequested();
-        if (!string.Equals(resolveDirectory(), expectedDirectory, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("安装目录已变更，请重新选择目标后重试。");
-    }
-
-    public void Dispose() => Interlocked.Exchange(ref _lease, null)?.Dispose();
-}
-
 /// <summary>
 /// Downloads one build from the console endpoint. Resume, quota and hash handling
 /// live here so the UI only reports progress.
@@ -1590,13 +1570,13 @@ internal sealed class RepositoryDownloader
         Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(body)));
 
     /// <summary>
-    /// Downloads <paramref name="asset"/> into <paramref name="directory"/>. An already
-    /// verified copy is reused; an interrupted transfer resumes from its <c>.part</c>.
+    /// Writes only to the caller's staging directory. RepositoryDeployment owns final publication.
+    /// An interrupted transfer resumes from its <c>.part</c>.
     /// </summary>
     internal async Task<RepositoryDownloadOutcome> DownloadAsync(RepositoryBuildAsset asset, string directory,
         string? accessToken, IProgress<(long Received, long Total)>? progress, CancellationToken cancellation,
         string? deployRoot = null, TimeSpan? idleTimeout = null, RepositoryDownloadTrace? trace = null,
-        bool reusePackage = false, Func<Task>? beforePublish = null)
+        bool reusePackage = false, bool resumeByDigest = false)
     {
         if (trace != null) trace.AssetId = asset.AssetId;
         using var online = new OnlineOperation(OnlineFeature.Downloads, cancellation);
@@ -1635,9 +1615,8 @@ internal sealed class RepositoryDownloader
             CheckLeaf(destination);
             CheckLeaf(part);
         }
-        async Task PublishPartialAsync(DateTime writeTime)
+        void PublishPartial(DateTime writeTime)
         {
-            if (beforePublish is not null) await beforePublish().ConfigureAwait(false);
             ValidatePaths();
             var current = new FileInfo(part);
             if (current.Length != asset.SizeBytes || current.LastWriteTimeUtc != writeTime)
@@ -1649,30 +1628,31 @@ internal sealed class RepositoryDownloader
 
         using var package = await DownloadPackageCache.AcquireAsync(reusePackage ? asset.Sha256 : null, cancellation)
             .ConfigureAwait(false);
+        // GUID staging directories are retired after every attempt. A single digest lease
+        // owns the resumable bytes outside all build directories, including across repos.
+        // Each caller still receives its own verified copy before this lease is released.
+        if (resumeByDigest && package != null)
+            part = Path.Combine(root, $".launchervi-{asset.Sha256.ToLowerInvariant()}.part");
         ValidatePaths();
+
+        // This move completes the download. The installer checks cancellation again before publishing.
+        async Task CachePublishedBuildAsync()
+        {
+            if (package is null || cancellation.IsCancellationRequested) return;
+            try { await package.StoreAsync(destination, asset.SizeBytes, cancellation).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        }
 
         if (File.Exists(destination))
         {
             var existing = new FileInfo(destination);
             if (existing.Length == asset.SizeBytes && await MatchesAsync(destination, asset.Sha256, cancellation)
                     .ConfigureAwait(false))
-            {
-                if (beforePublish is not null)
-                {
-                    await beforePublish().ConfigureAwait(false);
-                    ValidatePaths();
-                    var locked = new FileInfo(destination);
-                    if (!locked.Exists || locked.Length != existing.Length || locked.LastWriteTimeUtc != existing.LastWriteTimeUtc)
-                        throw new InvalidDataException("已安装文件在校验后发生变化，请重试。");
-                    cancellation.ThrowIfCancellationRequested();
-                }
                 return new RepositoryDownloadOutcome(destination, existing.Length, true);
-            }
             // Keep the installed file until a verified replacement can be moved into place.
         }
 
-        if (package != null && await package.RestoreAsync(destination, asset.SizeBytes, cancellation, ValidatePaths,
-                beforePublish: beforePublish)
+        if (package != null && await package.RestoreAsync(destination, asset.SizeBytes, cancellation, ValidatePaths)
             .ConfigureAwait(false))
         {
             if (trace != null) trace.Source = "cache";
@@ -1690,8 +1670,8 @@ internal sealed class RepositoryDownloader
             if (partial == asset.SizeBytes && IsSha256(asset.Sha256)
                 && await MatchesAsync(part, asset.Sha256, cancellation).ConfigureAwait(false))
             {
-                await PublishPartialAsync(pending.LastWriteTimeUtc).ConfigureAwait(false);
-                if (package != null) await package.StoreAsync(destination, asset.SizeBytes, CancellationToken.None).ConfigureAwait(false);
+                PublishPartial(pending.LastWriteTimeUtc);
+                await CachePublishedBuildAsync().ConfigureAwait(false);
                 return new RepositoryDownloadOutcome(destination, partial, true);
             }
             if (partial > 0 && partial < asset.SizeBytes)
@@ -1817,8 +1797,8 @@ internal sealed class RepositoryDownloader
             }
 
             if (mirror || attempt.Meter != null) RepositoryDownloadRoutes.ReportRoute(mirror, switched, github != null);
-            await PublishPartialAsync(writeTime).ConfigureAwait(false);
-            if (package != null) await package.StoreAsync(destination, asset.SizeBytes, CancellationToken.None).ConfigureAwait(false);
+            PublishPartial(writeTime);
+            await CachePublishedBuildAsync().ConfigureAwait(false);
             attempt.Meter?.Complete();
             return attempt;
         }
@@ -1982,15 +1962,15 @@ internal sealed class RepositoryDownloader
             }
             catch (IOException) when (mirror) { throw new HttpRequestException("CC 连接中断。"); }
             await using var source = stream;
+            using var body = new LauncherDownloadGate.Body(idle, timeout);
             byte[] buffer = new byte[81920];
             while (true)
             {
                 // Scope recovery to the network read only, never file writes or callbacks.
                 int read;
-                idle.CancelAfter(timeout);
                 try
                 {
-                    read = await source.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                    read = await body.ReadAsync(source, buffer).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
                 {
@@ -2003,7 +1983,6 @@ internal sealed class RepositoryDownloader
                     return new(received, TimeSpan.FromMilliseconds(500));
                 }
                 catch (IOException) when (mirror) { throw new HttpRequestException("CC 连接中断。"); }
-                finally { idle.CancelAfter(Timeout.InfiniteTimeSpan); }
                 if (read == 0) break;
                 if (read > asset.SizeBytes - received)
                     throw InvalidResponse("下载内容超过目录声明的大小");

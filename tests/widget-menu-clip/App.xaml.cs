@@ -60,11 +60,17 @@ namespace WidgetMenuChecks
             try
             {
                 using var view = new SampleView();
-                using var guard = BetterRadioMenuClip.Attach(view, view.Root)
+                var frame = BetterRadioMenuClip.CreateFrame(view.Root, new SolidColorBrush(Colors.Black),
+                    new SolidColorBrush(Colors.White), border => border.CornerRadius = new CornerRadius(8), out var edge);
+                frame.Margin = view.Root.Margin;
+                view.Root.Margin = default;
+                frame.HorizontalAlignment = HorizontalAlignment.Left;
+                frame.VerticalAlignment = VerticalAlignment.Top;
+                using var guard = BetterRadioMenuClip.Attach(view, view.Root, edge)
                     ?? throw new InvalidOperationException("Expected Quick 2.4 view guard");
                 var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 view.Root.Loaded += (_, _) => loaded.TrySetResult();
-                _window.Content = new Grid { Background = new SolidColorBrush(Colors.Coral), Children = { view.Root } };
+                _window.Content = new Grid { Background = new SolidColorBrush(Colors.Coral), Children = { frame } };
                 _window.Activate();
                 await loaded.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 double scale = view.Root.XamlRoot.RasterizationScale;
@@ -135,6 +141,9 @@ namespace WidgetMenuChecks
                     string Pixel(int x, int y) => (bitmap.GetPixel((int)(x * scale), (int)(y * scale)).ToArgb() & 0xffffff).ToString("X6");
                     string area = Pixel(110, 270), card = Pixel(90, 80), menu = Pixel(226, 270);
                     File.AppendAllText(Path.Combine(output, "checks.log"), $"{name} {scale} {area} {card} {menu}\n");
+                    if (edge.IsHitTestVisible || edge.CornerRadius.TopLeft != 8 ||
+                        edge.Visibility != (open ? Visibility.Collapsed : Visibility.Visible))
+                        failures.Add(name + "-outline");
                     if (area != "FF7F50" || card != "055871" || menu != (open ? "101929" : "FF7F50"))
                         failures.Add(name);
                 }

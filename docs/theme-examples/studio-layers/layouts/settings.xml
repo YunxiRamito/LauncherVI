@@ -1,0 +1,5 @@
+<Layout page="settings">
+  <Slot id="settings.personalization" order="0" />
+  <Slot id="settings.general" order="1" />
+  <Slot id="settings.account" order="2" />
+</Layout>

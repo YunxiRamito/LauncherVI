@@ -25,15 +25,12 @@
     <AssemblyName>LauncherVI</AssemblyName>
     <RootNamespace>LauncherVI</RootNamespace>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-    <Version>1.2.1</Version>
-    <!--
-      版本号规则见 agent.md：发布标签 0.2.6 ⇔ 四段 0.2.6.0（第四段 0 留给正式版）；
-      历史标签 0.2.0-alpha.1 这类仍可比，0.2.0-alpha.1 ⇔ 0.2.0.1。
-      清单里的 version 必须与 FileVersion 一致 —— 更新助手装完要拿它校验新 exe。
-    -->
-    <AssemblyVersion>1.2.1.0</AssemblyVersion>
-    <FileVersion>1.2.1.0</FileVersion>
-    <InformationalVersion>1.2.1</InformationalVersion>
+    <Version>2.0.0-alpha.1</Version>
+    <DefineConstants Condition="$(Version.Contains('-'))">$(DefineConstants);LAUNCHER_PREVIEW</DefineConstants>
+    <!-- 更新、兼容性和安装器使用四段数字。展示标签保留预览序号。 -->
+    <AssemblyVersion>1.9.0.0</AssemblyVersion>
+    <FileVersion>1.9.0.0</FileVersion>
+    <InformationalVersion>$(Version)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- 优先 PowerShell 7（pwsh），没有就退回 Windows PowerShell；两者都找不到时构建立刻失败，
          免得又出现「字符串改了但嵌入资源没更新」的静默坑。 -->
@@ -107,6 +104,10 @@
     <EmbeddedResource Include="Resources/compiled/seed-dashboard.json.gz" LogicalName="LauncherVI.Engine.seed-dashboard.json" />
     <EmbeddedResource Include="Resources/compiled/contributors-snapshot.json.gz" LogicalName="LauncherVI.Engine.contributors-snapshot.json" />
     <None Update="licenses/fluentui-system-icons.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Remove="Resources/Horizon/*.png" />
+    <Content Include="Resources/Horizon/*.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Resources/fonts/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="LICENSE.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="Resources/seed/icons/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="Register-LauncherProtocol.ps1;Unregister-LauncherProtocol.ps1"
           CopyToOutputDirectory="PreserveNewest"
@@ -114,6 +115,7 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260710003" />
     <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
     <!-- 插件契约。插件只引用这个程序集，不引用启动器。 -->
+    <Compile Include="LauncherVI.PluginApi/HomeCorners.cs" Link="src/Shared/HomeCorners.cs" />
     <ProjectReference Include="LauncherVI.PluginApi/LauncherVI.PluginApi.csproj" GlobalPropertiesToRemove="WindowsAppSDKSelfContained;LauncherSelfContained;PublishDir;RuntimeIdentifier;SelfContained;Platform" />
     <!-- 内置插件随主项目一起构建；只构建，不把它的输出当成程序集引用。 -->
     <ProjectReference Include="plugins/com.launcher.danmaku/src/LauncherV.Danmaku.csproj"
@@ -131,6 +133,11 @@
   </Target>
 
   <!-- Keep the checked-in compressed payloads in sync with their JSON sources. -->
+  <Target Name="VerifyManualPreviewTrust" BeforeTargets="PrepareForBuild"
+          Condition="$(Version.Contains('-')) and '$(UpdateTrustConfigurationFile)' != ''">
+    <Error Condition="'$([System.IO.Path]::GetFullPath($(UpdateTrustConfigurationFile)))' != '$(MSBuildProjectDirectory)\Updates\trust.preview.json'"
+           Text="Preview builds must use Updates\trust.preview.json." />
+  </Target>
   <Target Name="CompressEmbeddedResources" BeforeTargets="PrepareForBuild;AssignTargetPaths"
           Condition="Exists('$(MSBuildProjectDirectory)/tools/Compress-Resources.ps1')">
     <!-- 优先 PowerShell 7（pwsh），没有就退回 Windows PowerShell；两者都找不到时构建立刻失败，

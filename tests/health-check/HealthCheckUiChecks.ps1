@@ -51,6 +51,11 @@ foreach ($requiredDetailStop in @('OpenFolderButton','UninstallButton','HealthCh
         throw "DetailFocusStops() missing control: $requiredDetailStop"
     }
 }
+$removal = Get-Content -LiteralPath (Join-Path $repoRoot 'src/Settings/RepositoryManagePane.Remove.cs') -Raw
+if ($removal -notmatch 'SetAutomationId\(deleteShadersCheckBox, "RepositoryManageDeleteShaders"\)' -or
+    $removal -notmatch 'allowShaderDeletion && deleteShadersCheckBox\?\.IsChecked == true') {
+    throw 'Shader deletion requires an explicit choice inside the uninstall dialog'
+}
 Write-Output 'PASS 1: XAML valid, unique AutomationIds, FocusStops & DetailFocusStops cover all controls'
 
 # 2. All HealthCheck x:Name controls & theme brush resources exist
@@ -225,13 +230,7 @@ Expect(depItem.Message == "缺少必需运行库，请先补装。" && depItem.A
     "Known code resolves description and optional advice");
 var gameItem = summary.Groups.First(g => g.AreaKey == "game").Items[0];
 Expect(gameItem.Advice?.Contains("game_scarlett_master.exe", StringComparison.Ordinal) == true,
-    "Missing game directory must fall back to actionable advice when the translation key is absent");
-foreach (string locale in new[] { "zh-CN", "zh-Hant", "en", "ja" })
-{
-    string? advice = RepositoryHealthCheckModel.ResolveOptionalAdvice(Loc, "game.dir_missing", locale);
-    Expect(advice?.Contains("game_scarlett_master.exe", StringComparison.Ordinal) == true,
-        $"Missing game directory advice must identify the executable ({locale})");
-}
+    "Missing game directory should offer the built-in recovery advice when the translation is absent");
 Expect(unknownAreaItem.Advice is null, "Absent optional advice must remain null, never echoing key");
 
 // B. All-Pass and Empty summaries

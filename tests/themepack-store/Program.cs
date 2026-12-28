@@ -14,7 +14,7 @@ internal static partial class RepositoryDownloadRoutes
     }
 }
 
-internal static class Program
+internal static partial class Program
 {
     private static void CheckWelcomeCovers()
     {
@@ -106,6 +106,12 @@ internal static class Program
 
         try
         {
+            if (args.Contains("--validate-theme"))
+                return await ValidateThemeAsync(testRoot, args);
+            if (args.Length == 0 || args.Contains("--skin"))
+                await CheckSkinAsync(testRoot);
+            if (args.Contains("--skin"))
+                return 0;
             if (args.Length == 0 || args.Contains("--catalog-routes"))
                 await CheckCatalogRoutesAsync(testRoot);
             if (args.Contains("--catalog-routes"))
@@ -534,15 +540,16 @@ internal static class Program
         Console.WriteLine("PASS loading-video install/reload/reinstall/export/reimport, path and inventory safety, legacy compatibility and catalog");
     }
 
+    private static LauncherThemePack SoundSource(string id) => new(
+        id, id, "vi", null, null, LauncherThemeLoadingTextLayout.Vi, 0, null, null, [], [], [], [], [],
+        [new LauncherThemeSound(LauncherThemeDefaults.SoundProfileId, "VI", "selected", "Click", "click.wav")], id);
+
     private static void CheckSoundSources()
     {
         const string profile = LauncherThemeDefaults.SoundProfileId;
-        static LauncherThemePack Pack(string id) => new(
-            id, id, "vi", null, null, LauncherThemeLoadingTextLayout.Vi, 0,
-            null, null, [], [], [], [], [], [new LauncherThemeSound(profile, "VI", "selected", "Click", "click.wav")], id);
-        var first = Pack("first");
-        var second = Pack("second");
-        var collision = Pack("launcher-ui");
+        var first = SoundSource("first");
+        var second = SoundSource("second");
+        var collision = SoundSource("launcher-ui");
         LauncherThemePack[] installed = [first, second, collision];
         LauncherThemePack? Resolve(ThemeSoundSelection choice) =>
             LauncherThemeDefaults.ResolveSoundPack(installed, first, choice.ProfileId, choice.PackId);

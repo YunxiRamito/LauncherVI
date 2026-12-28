@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using LauncherVI.Shared;
 
 static void Assert(bool condition, string message)
@@ -95,6 +96,19 @@ Assert(xaml.Contains("x:Name=\"LaunchProgressCard\""), "LaunchProgressCard missi
 Assert(xaml.Contains("x:Name=\"LaunchProgressDetailText\"") && xaml.Contains("TextWrapping=\"Wrap\""), "wrappable detail text missing");
 Assert(xaml.Contains("x:Name=\"LaunchCardProgressBar\""), "LaunchCardProgressBar missing");
 Assert(Regex.IsMatch(xaml, @"x:Name=""Disabled""[\s\S]{0,200}To=""0\.82"""), "LaunchButton Disabled opacity should be >= 0.82");
+// Check that the gold presenter preserves the button's shape, content and progress feedback.
+var gold = XDocument.Load(Path.Combine(repoRoot, "src", "MainWindow", "GoldLaunch.xaml"));
+XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+var presenter = gold.Descendants(ui + "ContentPresenter").Single();
+Assert((string?)presenter.Attribute("CornerRadius") == "{TemplateBinding CornerRadius}" &&
+    (string?)presenter.Attribute("Content") == "{TemplateBinding Content}",
+    "the gold presenter must preserve the shell's corner radius and launch content");
+var states = presenter.Descendants(ui + "VisualState").ToDictionary(s => (string)s.Attribute(x + "Name")!);
+Assert(new[] { "Normal", "PointerOver", "Pressed", "Disabled" }.All(states.ContainsKey) &&
+    states["Disabled"].Descendants(ui + "Setter").Any(s =>
+        (string?)s.Attribute("Target") == "ContentPresenter.Opacity" && (string?)s.Attribute("Value") == ".82"),
+    "the gold action must retain input feedback and legible disabled progress");
 Assert(progressCs.Contains("preservePercentWhenNull") && progressCs.Contains("_reduceMotion"), "LaunchProgress.cs must preserve percent and respect _reduceMotion");
 Assert(progressCs.Contains("CompositionTarget.Rendering += RenderLaunchProgress") &&
     progressCs.Contains("CompositionTarget.Rendering -= RenderLaunchProgress") &&
@@ -112,6 +126,10 @@ Assert(progressCs.Contains("PreferencesPane.WorkshopTransferChanged +=") &&
     progressCs.Contains("available ? _workshopTransfer : null") &&
     progressCs.Contains("LaunchProgressCard.RegisterPropertyChangedCallback"),
     "Workshop progress must yield to the game or repository and resume on visibility changes");
+Assert(Regex.IsMatch(progressCs, @"if \(_buttonInstallAction is not null\)\s*\{\s*LaunchProgressCard.Visibility = Visibility.Collapsed;\s*ShowInstallProgress\([^;]+;\s*return;") &&
+    progressCs.Contains("t.Id == _buttonDownloadId && t.IsActive") &&
+    progressCs.Contains("if (_buttonInstallAction is not null || _unifiedDownloadDepth > 0) return;"),
+    "Deployment must stay in the button before, during and between downloads and use only its own progress");
 Assert(workshopTransfers.Contains("TransferHost.Child = _transferCard.Card") &&
     workshopTransfers.Contains("generation == _generation") && workshopTransfers.Contains("owner._transfers.Remove(this)") &&
     workshopTransfers.Contains("_current?.Cancel()") && workshopTransfers.Contains("_bar.Value = 0"),
@@ -155,15 +173,41 @@ Assert(back.Contains("VirtualKey.Escape or VirtualKey.Back") &&
     Regex.IsMatch(back, @"if \(args\.KeyStatus\.WasKeyDown \|\| _returningFromLaunchLoading\)\s*return;"),
     "Esc and Backspace must ignore key repeat and the entire dismissal animation");
 Assert(Regex.IsMatch(back, @"if \(_themePreviewCancellation is null && _launchInFlight\)\s*\{\s*ForceStopCurrentLaunch\(\);\s*return;\s*\}") &&
-    !back.Contains("CancelPendingLaunch(") && back.Contains("ReturnFromLaunchLoadingAsync()"),
+    !back.Contains("CancelLaunchPreparation(") && !back.Contains("KillTrackedPortProcesses(") && back.Contains("ReturnFromLaunchLoadingAsync()"),
     "only a real, pending launch may enter the normal stop flow from the loading screen");
 string stop = MethodBody(launchCs, "void ForceStopCurrentLaunch(");
 Assert(Regex.IsMatch(stop, @"case GameSettingsSession.StopAction.Close:\s*RequestGameClose\(target\);\s*return;") &&
     Regex.IsMatch(stop, @"case GameSettingsSession.StopAction.Wait:\s*SetLaunchHint\(WaitingForGameExit\);\s*return;") &&
-    stop.IndexOf("CancelPendingLaunch(target)", StringComparison.Ordinal) > stop.IndexOf("GameSettingsSession.StopAction.Wait", StringComparison.Ordinal),
+    stop.IndexOf("CancelLaunchPreparation()", StringComparison.Ordinal) > stop.IndexOf("GameSettingsSession.StopAction.Wait", StringComparison.Ordinal) &&
+    stop.IndexOf("KillTrackedPortProcesses(target,", StringComparison.Ordinal) > stop.IndexOf("CancelLaunchPreparation()", StringComparison.Ordinal),
     "requesting a normal close and waiting for exit must both return before forced cancellation");
+string trayCs = File.ReadAllText(Path.Combine(repoRoot, "src", "MainWindow", "MainWindow.Tray.cs"));
+string windowCs = File.ReadAllText(Path.Combine(repoRoot, "src", "MainWindow", "MainWindow.xaml.cs"));
+string sessionCs = File.ReadAllText(Path.Combine(repoRoot, "src", "MainWindow", "MainWindow.GameSettings.cs"));
+Assert(Regex.IsMatch(trayCs, @"void ExitFromTray\(\)\s*=>\s*RequestExit\(warnedAboutTasks:\s*false\);"),
+    "tray Exit must enter the shared exit path without skipping the active-task prompt");
+string trayExit = MethodBody(trayCs, "void RequestExit(");
+string taskPrompt = MethodBody(trayCs, "Task ConfirmTaskExitAsync(");
+Assert(Regex.IsMatch(trayExit, @"if \(!warnedAboutTasks && !Environment\.HasShutdownStarted && !GameSettingsSession\.IsRunning && HasPendingTasks\)\s*\{\s*_ = ConfirmTaskExitAsync\(\);\s*return;") &&
+    trayExit.IndexOf("ConfirmTaskExitAsync()", StringComparison.Ordinal) < trayExit.IndexOf("_deferredExit.Request()", StringComparison.Ordinal) &&
+    taskPrompt.Contains("defaultButton: ContentDialogButton.Close") &&
+    Regex.IsMatch(taskPrompt, @"== ContentDialogResult\.Primary\)\s*RequestExit\(warnedAboutTasks:\s*true\);") &&
+    !taskPrompt.Contains("_lifetime.Cancel()") && !taskPrompt.Contains("_exitRequested = true"),
+    "only an explicit confirmation can dismiss active tasks when no game is running");
+Assert(Regex.IsMatch(taskPrompt, @"if \(_taskExitPromptOpen\)\s*\{\s*ShowFromTray\(\);\s*return;") &&
+    taskPrompt.Contains("IsWindowMinimized()) ShowFromTray()") &&
+    taskPrompt.Contains("finally { _taskExitPromptOpen = false; }"),
+    "restore the minimized window and focus an existing exit prompt on repeated requests");
+string prepareCancel = MethodBody(launchCs, "void CancelLaunchPreparation(");
+Assert(!trayCs.Contains("KillTrackedPortProcesses(") && !trayCs.Contains("TryRequestGameClose(") &&
+    !windowCs.Contains("KillTrackedPortProcesses(") && !prepareCancel.Contains("Kill") && !prepareCancel.Contains("_gameProcess") &&
+    trayExit.Contains("_deferredExit.Request()") && trayExit.Contains("MinimizeToTaskbarForGame()") &&
+    trayExit.IndexOf("_lifetime.Cancel()", StringComparison.Ordinal) > trayExit.IndexOf("_deferredExit.Request()", StringComparison.Ordinal) &&
+    MethodBody(trayCs, "void ShowFromTray(").Contains("_deferredExit.Cancel()") &&
+    MethodBody(sessionCs, "void ReleaseGameProcess(").Contains("_deferredExit.TryComplete()"),
+    "closing the launcher must keep tracked games and their pipe readers alive until the last game exits");
 string preview = MethodBody(themesCs, "Task ShowGameLoadingPreviewAsync(");
-Assert(preview.Contains("ReturnFromLaunchLoadingAsync()") && !preview.Contains("CancelPendingLaunch(") &&
+Assert(preview.Contains("ReturnFromLaunchLoadingAsync()") && !preview.Contains("CancelLaunchPreparation(") && !preview.Contains("KillTrackedPortProcesses(") &&
     !preview.Contains("ForceStopCurrentLaunch("),
     "preview timeout must only dismiss playback");
 
@@ -175,9 +219,10 @@ string first = MethodBody(playback, "void MarkFirstFrame(");
 Assert(first.Contains("PublishLoadingStatus(run)") && first.Contains("run.FirstFrame.TrySetResult()"),
     "the renderer must receive the current status at first frame");
 Assert(MethodBody(playback, "bool TryStartFrames(").Contains("first.ImageOpened += (_, _) => MarkFirstFrame(run)") &&
-    first.Contains("!IsActive(run)") && Regex.IsMatch(first, @"if \(_frames\.Length != 0\)\s*_renderClock\.Start\(\);") &&
+    first.Contains("!IsActive(run)") && Regex.Matches(first, @"_renderClock\.Start\(\);").Count == 1 &&
+    Regex.IsMatch(first, @"if \(_frames\.Length > 1 \|\| \(_frames\.Length == 1 && run\.IsIntro\)\)\s*_renderClock\.Start\(\);") &&
     MethodBody(playback, "void ClearFrames(").Contains("_renderClock.Stop()"),
-    "only the active run's decoded first bitmap starts its clock, and cleanup stops it before reuse");
+    "only decoded animation frames and timed intros start the clock, never a still loading screen");
 
 string startup = MethodBody(playback, "Task StartWebRendererAsync(");
 Assert(startup.Contains("Task.WhenAny(") && startup.Contains("!run.FirstFrame.Task.IsCompleted") &&
@@ -189,7 +234,7 @@ Assert(preview.Contains("isPreview: true") && show.Contains("await StartWebRende
     startup.Contains("await startup;"), "preview duration must start after renderer startup, even during a slow launch");
 string initialize = MethodBody(playback, "Task InitializeRendererAsync(");
 Assert(initialize.Contains("CreateLinkedTokenSource(run.Token)") && initialize.Contains("startup.CancelAfter(WebStartupTimeout)") &&
-    initialize.Contains("if (IsActive(run))") && initialize.Contains("ReportWebFailure(run,"),
+    initialize.Contains("if (IsActive(run) && !run.Token.IsCancellationRequested)") && initialize.Contains("ReportWebFailure(run,"),
     "late WebView initialization must honor playback cancellation and report failures only to its own run");
 string failed = MethodBody(playback, "void ReportGameFailure(");
 Assert(failed.Contains("run.FailureReported") && failed.Contains("ReleaseSoundtrack(run);") &&
@@ -202,10 +247,14 @@ Assert(!playback.Contains("LauncherThemePreview.Open(") && !playback.Contains("S
     intro.Contains("themePlaybackMediaFailed") && intro.Contains("await ClosePlaybackAsync(run);"),
     "intro playback skips reduced motion, reports failures and never substitutes cover art");
 
-Assert(launchCs.Contains("() => installAction ??= \"launchDeployNow\"") &&
-    Regex.IsMatch(launchCs, @"installed!\.IsAdopted[\s\S]*?wanted = targetVersion;\s*needsInstall = true;[\s\S]*?onDeployment\(\);[\s\S]*?StartStage\(action\);") &&
+Assert(Regex.IsMatch(launchCs, @"await EnsureInstalledAsync\([^;]*?\(\) =>\s*\{[^}]*?if \(trial is not null\) throw new InvalidOperationException\([^;]*;\s*installAction \?\?= ""launchDeployNow"";\s*\}\)") &&
+    launchCs.Contains("bool oneClickLaunch = trial is not null || settings.Launch.OneClickLaunch;") &&
+    Regex.IsMatch(launchCs, @"!retired && !installed!\.IsAdopted[\s\S]*?VerifyCurrentAsync\([\s\S]*?if \(verified is not null\) return verified;[\s\S]*?if \(retired\)[\s\S]*?return null;[\s\S]*?wanted = targetVersion;[\s\S]*?onDeployment\(\);[\s\S]*?StartStage\(action\);") &&
     Regex.IsMatch(launchCs, @"if \(installAction is not null\)[\s\S]*?RenderRepositorySelection\(\);[\s\S]*?if \(!oneClickLaunch\)[\s\S]*?job\.Finish\(LauncherJobState\.Done, installed\);[\s\S]*?return;"),
     "Repairing a damaged import must pin the chosen version and stop after deployment by default");
-Assert(Regex.Matches(launchCs, @"!string\.Equals\(installed\.Source, verified\.Source, StringComparison\.OrdinalIgnoreCase\)").Count >= 2,
-    "Both adopted and retired installs must recheck the verified source before choosing dependency policy");
+string registration = File.ReadAllText(Path.Combine(repoRoot, "src", "Engine", "LauncherRepositoryRegistration.cs"));
+string verifyCurrent = MethodBody(registration, "VerifyCurrentAsync(");
+Assert(verifyCurrent.Contains("Same(current.Source, verified.Source)") &&
+    verifyCurrent.Contains("? current : Commit(verified, resetShaders: false)"),
+    "adopted and retired installs must recheck the source without resetting shaders during verification");
 Console.WriteLine("LaunchProgressChecks: ALL PASSED");

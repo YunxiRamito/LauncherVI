@@ -93,7 +93,7 @@ public sealed partial class ModsPane
 {
     internal Func<IReadOnlyList<WorkshopInstalledRecord>, Task>? CheckSelectedAsync { get; set; }
 
-    private static Grid CompactRow(Panel head, Panel actions, CheckBox pick, ToggleSwitch toggle)
+    private Grid CompactRow(Panel head, Panel actions, CheckBox pick, ToggleSwitch toggle, Border artwork)
     {
         var row = new Grid { ColumnSpacing = 6 };
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -104,20 +104,27 @@ public sealed partial class ModsPane
         row.RowDefinitions.Add(new() { Height = GridLength.Auto });
         row.Children.Add(pick);
         head.VerticalAlignment = actions.VerticalAlignment = VerticalAlignment.Center;
+        var content = new Grid();
+        content.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        content.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        content.Children.Add(artwork);
         Grid.SetColumn(head, 1);
-        row.Children.Add(head);
+        content.Children.Add(head);
+        Grid.SetColumn(content, 1);
+        row.Children.Add(content);
         row.Children.Add(actions);
         Grid.SetColumn(toggle, 3);
         row.Children.Add(toggle);
         void Layout(double width)
         {
             bool wide = width >= 460;
-            Grid.SetColumnSpan(head, wide ? 1 : 2);
+            artwork.Visibility = width >= 580 ? Visibility.Visible : Visibility.Collapsed;
+            Grid.SetColumnSpan(content, wide ? 1 : 2);
             Grid.SetColumn(actions, wide ? 2 : 1);
             Grid.SetColumnSpan(actions, wide ? 1 : 3);
             Grid.SetRow(actions, wide ? 0 : 1);
         }
-        Layout(0);
+        Layout(WorkshopModsHost.ActualWidth - 20);
         row.SizeChanged += (_, args) => Layout(args.NewSize.Width);
         return row;
     }
@@ -216,24 +223,7 @@ public sealed partial class ModsPane
             }
             var companions = enable is null
                 ? LauncherWorkshopStore.CaptureModCompanionMap(records, _catalog.Values.ToArray()) : null;
-            WorkshopOperationResult result;
-            using (var operation = LauncherRuntime.PortOperation.TryEnterUpdate())
-            {
-                if (operation is null)
-                {
-                    StatusText.Text = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
-                    return;
-                }
-                IEnumerable<string> repos = records.Select(r => r.TargetRepo);
-                if (approved is not null)
-                    repos = repos.Concat(approved.Select(r => r.TargetRepo));
-                using (var repoWriteScope = await LauncherWorkshopStore.AcquireOrderedRepoWriteLocksAsync(repos)
-                           .ConfigureAwait(true))
-                {
-                    result = await Task.Run(() => LauncherWorkshopStore.ChangeMods(records, enable, approved, language: _language))
-                        .ConfigureAwait(true);
-                }
-            }
+            var result = await Task.Run(() => LauncherWorkshopStore.ChangeMods(records, enable, approved, language: _language));
             Refresh();
             ModsChanged?.Invoke(this, EventArgs.Empty);
             StatusText.Text = result.Message;

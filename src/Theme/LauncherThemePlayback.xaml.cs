@@ -85,6 +85,10 @@ public sealed partial class LauncherThemePlayback : UserControl
     internal event EventHandler? ReturnRequested;
     internal event Action<string>? PlaybackFailed;
     internal event Action<bool>? PlaybackPresentationChanged;
+    internal event Action? IntroFadingOut;
+    internal Func<bool>? HasStartupCover { get; set; }
+    internal SkinMotionPreset IntroPreset { get; set; }
+    internal SkinMotionPreset LoadingPreset { get; set; }
     /// <summary>
     /// 帧停摆时请宿主按「窗口到底可不可见」重新裁决一次场景层。
     /// 折叠/恢复的唯一真相在 MainWindow 的 _themeSurfaceSuspended，自愈不能自己另立一套，
@@ -103,9 +107,11 @@ public sealed partial class LauncherThemePlayback : UserControl
     internal void SetPalette(LauncherPalette palette, bool highContrast)
     {
         _highContrast = highContrast;
-        SetBrush("AccentBrush", palette.Accent);
+        Color accent = palette.Accent;
+
+        SetBrush("AccentBrush", accent);
         SetBrush("TextBrush", palette.Text);
-        FallbackProgressRing.Foreground = new SolidColorBrush(palette.Accent);
+        FallbackProgressRing.Foreground = new SolidColorBrush(accent);
         _fallbackBackground = palette.Background;
         if (FallbackPanel.Visibility == Visibility.Visible)
             PlaybackRoot.Background = new SolidColorBrush(_fallbackBackground);
@@ -316,7 +322,8 @@ public sealed partial class LauncherThemePlayback : UserControl
         }
     }
 
-    internal async Task PlayLauncherIntroAsync(LauncherThemePack theme, Func<string, string> text, bool reduceMotion)
+    internal async Task PlayLauncherIntroAsync(LauncherThemePack theme, Func<string, string> text, bool reduceMotion,
+        bool isPreview = false)
     {
         bool useLayeredRenderer = theme.SupportsLayeredScenePlayback;
         if (reduceMotion || _highContrast ||
@@ -328,7 +335,7 @@ public sealed partial class LauncherThemePlayback : UserControl
             await existing.Closed.Task;
             return;
         }
-        if (BeginPlayback(theme, text, isIntro: true, reduceMotion: reduceMotion) is not { } run)
+        if (BeginPlayback(theme, text, isIntro: true, reduceMotion, isPreview) is not { } run)
             return;
         try
         {
@@ -367,7 +374,7 @@ public sealed partial class LauncherThemePlayback : UserControl
     internal async Task<bool> ShowGameLaunchAsync(LauncherThemePack? theme, Func<string, string> text,
         bool reduceMotion, int statusBarScalePercent, bool isPreview = false)
     {
-        if (BeginPlayback(theme, text, isIntro: false, reduceMotion) is not { } run)
+        if (BeginPlayback(theme, text, isIntro: false, reduceMotion, isPreview) is not { } run)
             return false;
 
         SetLoadingScale(statusBarScalePercent);
@@ -386,7 +393,7 @@ public sealed partial class LauncherThemePlayback : UserControl
             if (!IsActive(run))
                 return false;
 
-            if (theme is null || reduceMotion || _highContrast)
+            if (theme is null || _reduceMotion || _highContrast)
             {
                 // 无主题、减少动画或高对比度时只展示真实加载进度。
                 ThemeLog($"加载画面走了兜底分支：theme={(theme is null ? "null" : theme.Id)} " +
@@ -501,6 +508,22 @@ public sealed partial class LauncherThemePlayback : UserControl
         };
     }
 
+    // A power or accessibility change can arrive while WebView2 is starting.
+    // Retire only the renderer. Keep progress, Escape and the actual launch task alive.
+    internal void UseStaticLoading()
+    {
+        if (_reduceMotion || _run is not { IsIntro: false, IsClosing: false } run) return;
+        _reduceMotion = true;
+        run.Cancellation.Cancel();
+        _frameWatchdog.Stop();
+        StopSurfaceAnimation(1);
+        ReleaseSoundtrack(run);
+        ClearFrames();
+        ReleaseWebRenderer(run);
+        run.FirstFrame.TrySetResult();
+        ShowStatusPanel();
+    }
+
     internal Task HideAsync() => _run is { } run ? ClosePlaybackAsync(run) : Task.CompletedTask;
 
     internal void DisposePlayback()
@@ -515,7 +538,8 @@ public sealed partial class LauncherThemePlayback : UserControl
         _windowRoot = null;
     }
 
-    private PlaybackRun? BeginPlayback(LauncherThemePack? theme, Func<string, string> text, bool isIntro, bool reduceMotion)
+    private PlaybackRun? BeginPlayback(LauncherThemePack? theme, Func<string, string> text, bool isIntro,
+        bool reduceMotion, bool isPreview)
     {
         if (_disposed || !EnsurePlaybackLayer())
             return null;
@@ -523,6 +547,14 @@ public sealed partial class LauncherThemePlayback : UserControl
         ResetPlayback();
         var run = new PlaybackRun(isIntro, reduceMotion);
         _run = run;
+        if (isPreview)
+        {
+            // The preview owns both the shell caption row and the page below it.
+            // Restore in ResetPlayback, even when a real launch replaces this run.
+            run.PreviewViewport = (Grid.GetRow(this), Grid.GetRowSpan(this));
+            Grid.SetRow(this, 0);
+            Grid.SetRowSpan(this, Math.Max(1, _windowRoot!.RowDefinitions.Count));
+        }
         _windowRoot!.PreviewKeyDown += Playback_PreviewKeyDown;
         _windowRoot.PreviewKeyUp += Playback_PreviewKeyUp;
         _text = text;
@@ -583,7 +615,9 @@ public sealed partial class LauncherThemePlayback : UserControl
                     Focus(FocusState.Programmatic);
             });
         }
-        await AnimateSurfaceAsync(opening: true, run.ReduceMotion);
+        // The startup cover already owns the black lead-in. Do not wait for
+        // a black-on-black entrance animation before starting the first frame.
+        await AnimateSurfaceAsync(opening: true, run.ReduceMotion || (run.IsIntro && HasStartupCover?.Invoke() == true));
         if (IsActive(run) && FocusState == FocusState.Unfocused)
             Focus(FocusState.Programmatic);
     }
@@ -615,7 +649,11 @@ public sealed partial class LauncherThemePlayback : UserControl
                 }
             }
             if (run.IsPresented)
+            {
+                // Start revealing the home scene behind the final 240 ms of the intro.
+                if (run.IsIntro && !run.ReduceMotion) IntroFadingOut?.Invoke();
                 await AnimateSurfaceAsync(opening: false, run.ReduceMotion);
+            }
         }
         catch (Exception error) when (IsPlaybackError(error))
         {
@@ -671,6 +709,11 @@ public sealed partial class LauncherThemePlayback : UserControl
         {
             try
             {
+                if (run?.PreviewViewport is { } viewport)
+                {
+                    Grid.SetRow(this, viewport.Row);
+                    Grid.SetRowSpan(this, viewport.Span);
+                }
                 if (run is { IsPresented: true })
                     PlaybackPresentationChanged?.Invoke(false);
             }
@@ -710,7 +753,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         catch (OperationCanceledException) when (run.Token.IsCancellationRequested) { }
         catch (Exception error) when (IsPlaybackError(error))
         {
-            if (IsActive(run))
+            if (IsActive(run) && !run.Token.IsCancellationRequested)
                 ReportWebFailure(run, startup.IsCancellationRequested ? "Renderer startup timed out." : error.Message);
         }
     }
@@ -743,7 +786,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         ThemeLog("已发起 CoreWebView2 初始化");
         await run.WebInitialization.WaitAsync(startup);
         ThemeLog("CoreWebView2 初始化完成");
-        if (!IsActive(run))
+        if (!IsActive(run) || run.Token.IsCancellationRequested)
             return;
 
         CoreWebView2 core = renderer.CoreWebView2 ?? throw new InvalidOperationException("The theme renderer did not initialize.");
@@ -996,7 +1039,7 @@ public sealed partial class LauncherThemePlayback : UserControl
             return;
         HideStatusPanel();
         // 播放层已在装载素材前打开，逐帧主题从本次播放的首图解码完成时起计时。
-        if (_frames.Length != 0)
+        if (_frames.Length > 1 || (_frames.Length == 1 && run.IsIntro))
             _renderClock.Start();
         if (!run.IsIntro)
             PublishLoadingStatus(run);
@@ -1254,12 +1297,16 @@ public sealed partial class LauncherThemePlayback : UserControl
     private bool TryStartFrames(PlaybackRun run, int intervalMilliseconds, string[] intro, string[] loop)
     {
         string[] frames = [.. intro, .. loop];
-        if (frames.Length < 2 || !frames.All(File.Exists))
+        bool stillPreview = run.PreviewViewport.HasValue && frames.Length == 1;
+        if ((!stillPreview && frames.Length < 2) || !frames.All(File.Exists))
             return false;
 
         _frames = frames;
         _loopStartIndex = intro.Length;
         _frameDurationMilliseconds = Math.Clamp(intervalMilliseconds > 0 ? intervalMilliseconds : DefaultFrameDurationMilliseconds, 16, 10_000);
+        // The intro clock starts on ImageOpened. Loading stills stay up until the preview closes.
+        if (stillPreview && run.IsIntro)
+            _frameDurationMilliseconds = Math.Max(_frameDurationMilliseconds, 3_000);
         // Bind readiness to this run's bitmap, not to events on the shared Image control.
         var first = new BitmapImage();
         first.ImageOpened += (_, _) => MarkFirstFrame(run);
@@ -1388,35 +1435,25 @@ public sealed partial class LauncherThemePlayback : UserControl
         double from = PlaybackRoot.Opacity;
         StopSurfaceAnimation();
         double target = opening ? 1 : 0;
-        if (reduceMotion || Math.Abs(from - target) < 0.001)
+        var preset = _run is { IsIntro: true } ? IntroPreset : LoadingPreset;
+        if (reduceMotion || preset == SkinMotionPreset.None || Math.Abs(from - target) < 0.001)
         {
             PlaybackRoot.Opacity = target;
             return Task.CompletedTask;
         }
 
         var storyboard = new Storyboard();
-        var fade = new DoubleAnimation
-        {
-            From = from,
-            To = target,
-            Duration = TimeSpan.FromMilliseconds(opening ? 300 : 240),
-            EasingFunction = new CubicEase { EasingMode = opening ? EasingMode.EaseOut : EasingMode.EaseIn },
-        };
-        Storyboard.SetTarget(fade, PlaybackRoot);
-        Storyboard.SetTargetProperty(fade, "Opacity");
-        storyboard.Children.Add(fade);
+        var spec = SkinMotionPolicy.Spec(preset);
+        var duration = preset == SkinMotionPreset.Native ? (opening ? 300 : 240)
+            : (opening ? spec.EnterMs : spec.ExitMs);
+        SkinMotionEffects.Tween(storyboard, PlaybackRoot, "Opacity", from, target, duration, spec);
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _surfaceCompletion = completion;
         storyboard.Completed += (_, _) =>
         {
             if (!ReferenceEquals(_surfaceStoryboard, storyboard))
                 return;
-            _surfaceStoryboard = null;
-            _surfaceCompletion = null;
-            storyboard.Stop();
-            // Stop removes the animated value; retain the final opacity in layout.
-            PlaybackRoot.Opacity = target;
-            completion.TrySetResult();
+            StopSurfaceAnimation(target);
         };
         _surfaceStoryboard = storyboard;
         try
@@ -1425,14 +1462,14 @@ public sealed partial class LauncherThemePlayback : UserControl
         }
         catch (Exception error) when (IsPlaybackError(error))
         {
-            StopSurfaceAnimation();
-            PlaybackRoot.Opacity = target;
+            if (ReferenceEquals(_surfaceStoryboard, storyboard))
+                StopSurfaceAnimation(target);
             Debug.WriteLine($"Theme surface transition skipped: {error.Message}");
         }
         return completion.Task;
     }
 
-    private void StopSurfaceAnimation()
+    private void StopSurfaceAnimation(double? finalOpacity = null)
     {
         var storyboard = _surfaceStoryboard;
         var completion = _surfaceCompletion;
@@ -1440,7 +1477,21 @@ public sealed partial class LauncherThemePlayback : UserControl
         _surfaceCompletion = null;
         try
         {
-            storyboard?.Stop();
+            try
+            {
+                storyboard?.Stop();
+            }
+            finally
+            {
+                // Stop removes the animated value. An interruption keeps the
+                // sampled opacity for the next animation instead of snapping.
+                if (finalOpacity is double target)
+                    PlaybackRoot.Opacity = target;
+            }
+        }
+        catch (Exception error) when (IsPlaybackError(error))
+        {
+            Debug.WriteLine($"Theme surface transition cleanup failed: {error.Message}");
         }
         finally
         {
@@ -1483,6 +1534,9 @@ public sealed partial class LauncherThemePlayback : UserControl
             if (args.Key is VirtualKey.Space or VirtualKey.Tab or VirtualKey.Enter or VirtualKey.Escape or VirtualKey.Back
                 or VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down)
                 args.Handled = true;
+            if (run.PreviewViewport.HasValue && args.Key is (VirtualKey.Escape or VirtualKey.Back)
+                && !args.KeyStatus.WasKeyDown)
+                RequestReturn();
             if (args.Key == VirtualKey.Space && !args.KeyStatus.WasKeyDown && IsActive(run))
                 run.SkipArmed = true;
             return;
@@ -1533,6 +1587,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         }
 
         internal bool IsIntro { get; }
+        internal (int Row, int Span)? PreviewViewport { get; set; }
         internal bool FailureReported { get; set; }
         internal bool MediaFailed { get; set; }
         internal string Mode => IsIntro ? "launcher" : "game";

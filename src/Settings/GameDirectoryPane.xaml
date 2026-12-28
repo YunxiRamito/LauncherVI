@@ -5,6 +5,8 @@
     IsTabStop="False">
     <UserControl.Resources>
         <SolidColorBrush x:Key="PaneCardBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneCommandBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneCommandStrokeBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneSurfaceBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneTextBrush" Color="Transparent" />
@@ -25,20 +27,20 @@
         <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="PaneControlHoverForegroundBrush" />
         <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="PaneTextBrush" />
         <Style TargetType="Button">
-            <Setter Property="Background" Value="{StaticResource PaneSurfaceBrush}" />
+            <Setter Property="Background" Value="{StaticResource PaneCommandBrush}" />
             <Setter Property="Foreground" Value="{StaticResource PaneTextBrush}" />
-            <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource PaneCommandStrokeBrush}" />
             <Setter Property="MinHeight" Value="32" />
             <Setter Property="MinWidth" Value="0" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Padding" Value="12,5" />
         </Style>
         <Style x:Key="PaneCardStyle" TargetType="Border">
-            <Setter Property="Padding" Value="14,12" />
-            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="2,12,4,16" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
             <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
-            <Setter Property="Background" Value="{StaticResource PaneCardBrush}" />
-            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="0" />
         </Style>
         <Style x:Key="PaneLabelStyle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="14" />
@@ -165,9 +167,10 @@
                             <ComboBoxItem x:Name="SharedScope" />
                             <ComboBoxItem x:Name="VersionScope" />
                         </local:LauncherComboBox>
-                        <Grid ColumnSpacing="12">
+                        <Grid ColumnSpacing="12" SizeChanged="CleanupToggleRow_SizeChanged">
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                            <TextBlock x:Name="AutoPruneShadersLabel" FontSize="13" Foreground="{StaticResource PaneTextBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <TextBlock x:Name="AutoPruneShadersLabel" FontSize="14" Foreground="{StaticResource PaneTextBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
                             <ToggleSwitch x:Name="AutoPruneShadersToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
                                           HorizontalAlignment="Right" VerticalAlignment="Center"
                                           Toggled="AutoPruneShaders_Toggled" AutomationProperties.AutomationId="GameDirectoryAutoPruneShadersToggle" />
@@ -226,9 +229,10 @@
                     </Grid>
                     <TextBlock x:Name="CrashDumpsStatus" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
                     <StackPanel x:Name="CrashDumpsDetails" Spacing="8" Margin="32,0,0,0" Visibility="Collapsed">
-                        <Grid ColumnSpacing="12">
+                        <Grid ColumnSpacing="12" SizeChanged="CleanupToggleRow_SizeChanged">
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                            <TextBlock x:Name="AutoCleanCrashDumpsLabel" FontSize="13" Foreground="{StaticResource PaneTextBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <TextBlock x:Name="AutoCleanCrashDumpsLabel" FontSize="14" Foreground="{StaticResource PaneTextBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
                             <ToggleSwitch x:Name="AutoCleanCrashDumpsToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
                                           HorizontalAlignment="Right" VerticalAlignment="Center"
                                           Toggled="AutoCleanCrashDumps_Toggled" AutomationProperties.AutomationId="GameDirectoryAutoCleanCrashDumpsToggle" />

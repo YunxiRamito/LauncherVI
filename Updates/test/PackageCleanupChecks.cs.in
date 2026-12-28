@@ -20,7 +20,13 @@ internal static class PackageCleanupChecks
         }
 
         string work = Path.Combine(root, "package-cleanup");
-        string staging = Path.Combine(work, "Ramirinko", "LauncherVI", "Updates", "staging");
+        string product = UpdateTrustConfiguration.Compiled.StagingProductDirectory;
+        string sibling = product == "LauncherVI" ? "LauncherVI-Preview" : "LauncherVI";
+        string foreign = Directory.CreateDirectory(Path.Combine(work, "Ramirinko", sibling, "Updates", "staging")).FullName;
+        string untouched = Write(foreign, Download());
+        UpdatePackageCleanup.CleanupExpired(foreign, null);
+        Check(File.Exists(untouched), "cleanup must never claim another channel's staging directory");
+        string staging = Path.Combine(work, "Ramirinko", product, "Updates", "staging");
         UpdatePackageCleanup.CleanupExpired(staging, null);
         Check(!Directory.Exists(staging), "startup created a missing staging directory");
         Directory.CreateDirectory(staging);
@@ -62,6 +68,9 @@ internal static class PackageCleanupChecks
         Check(keep.All(File.Exists), "direct release accepted a nested or unowned file");
 
         Console.WriteLine("PASS: exact package release and bounded expiry cleanup");
+        // These tests never require symbolic-link privileges.
+        RunStaleSlotCleanupChecks(root);
+        RunBackgroundUpdateChecks(root);
         string link = Path.Combine(staging, Download());
         try
         {
@@ -80,8 +89,6 @@ internal static class PackageCleanupChecks
         }
         finally { File.Delete(link); }
         Console.WriteLine("PASS: package cleanup refuses symbolic links");
-        RunStaleSlotCleanupChecks(root);
-        RunBackgroundUpdateChecks(root);
     }
 
     private static void RunBackgroundUpdateChecks(string root)
@@ -107,6 +114,9 @@ internal static class PackageCleanupChecks
         string staging = Path.Combine(root, "staged-update-check", "staging");
         Directory.CreateDirectory(staging);
         string metaPath = StagedUpdateStore.GetMetadataPath(staging);
+        using (var oversized = File.Create(metaPath)) oversized.SetLength(262_145);
+        Check(!StagedUpdateStore.TryLoadValid(staging, "1.0.4.1", out _, out _, out string? tooLarge)
+            && tooLarge == "invalid-metadata-size" && !File.Exists(metaPath), "Oversized metadata cleanup");
         File.WriteAllText(metaPath, "{invalid-json");
         bool loadedBad = StagedUpdateStore.TryLoadValid(staging, "1.0.4.1", out _, out _, out string? badReason);
         Check(!loadedBad && badReason is not null, "Malformed staged metadata should be rejected");

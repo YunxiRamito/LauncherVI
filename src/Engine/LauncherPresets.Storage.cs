@@ -51,6 +51,10 @@ internal static partial class LauncherPresets
         internal void Undo()
         {
             CheckFile(Root, Path);
+            // Another program may have changed or removed the file after our commit.
+            // Never roll that edit back as if it were still this transaction's output.
+            if (ReadBytes(Path) is not { } current || !current.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Ini.Serialize())))
+                throw new IOException("Configuration changed during rollback.");
             if (Original is null) { File.Delete(Path); return; }
             LauncherPaths.WriteAllTextAtomic(Path, Encoding.UTF8.GetString(Original));
         }
@@ -208,15 +212,27 @@ internal static partial class LauncherPresets
                 file.Commit();
                 committed.Push(file);
             }
-            foreach (var key in original.Keys)
-                LauncherRuntime.Settings.SetPortProfileValue(state.Data.RepositoryId, key, pending[key]);
-            if (original.Count > 0 && !LauncherSettingsStore.Save(LauncherRuntime.Settings))
+            string repo = state.Data.RepositoryId;
+            // A slider or editor elsewhere may have uncommitted changes. Commit only this selection.
+            if (original.Count > 0 && !LauncherSettingsStore.TryCommit(draft =>
+            {
+                var disk = draft.PortProfileValuesFor(repo);
+                var live = LauncherRuntime.Settings.PortProfileValuesFor(repo);
+                if (original.Any(p => disk.GetValueOrDefault(p.Key) != p.Value ||
+                                      live.GetValueOrDefault(p.Key) != p.Value)) return false;
+                foreach (var key in original.Keys)
+                    draft.SetPortProfileValue(repo, key, pending[key]);
+                return draft.PortProfileValues.Count <= 64 && draft.PortProfileValuesFor(repo).Count <= 256;
+            }, (live, draft) =>
+            {
+                var saved = draft.PortProfileValuesFor(repo);
+                foreach (var key in original.Keys)
+                    live.SetPortProfileValue(repo, key, saved.GetValueOrDefault(key));
+            }))
                 throw new IOException("Could not persist launcher settings.");
         }
         catch
         {
-            foreach (var (key, value) in original)
-                LauncherRuntime.Settings.SetPortProfileValue(state.Data.RepositoryId, key, value);
             List<Exception> failures = [];
             foreach (var file in committed)
                 try { file.Undo(); }

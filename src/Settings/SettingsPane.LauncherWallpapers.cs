@@ -9,17 +9,23 @@ namespace LauncherVI;
 
 public sealed partial class SettingsPane
 {
-    private sealed record LauncherWallpaperTile(AppearanceMaterial Material, Button Button, TextBlock Label,
-        Grid Preview, Viewbox Desktop, Border Sample, Border Check);
+    private sealed record LauncherWallpaperTile(AppearanceMaterial? Material, Button Button, TextBlock Label,
+        Grid Preview, Viewbox Desktop, Border Sample, Border Check, RepositoryHorizon? City);
 
     private readonly List<LauncherWallpaperTile> _launcherWallpaperTiles = [];
+
+    private static readonly AppearanceMaterial?[] LauncherMaterials =
+        [null, AppearanceMaterial.Mica, AppearanceMaterial.MicaAlt, AppearanceMaterial.AcrylicThin,
+            AppearanceMaterial.AcrylicBase, AppearanceMaterial.Solid];
+
+    private string LauncherMaterialName(AppearanceMaterial? material) =>
+        _text(material is null ? "backgroundCity" : "appearance" + material);
 
     private void UpdateLauncherWallpaperTiles()
     {
         if (_launcherWallpaperTiles.Count == 0)
         {
-            foreach (var material in new[] { AppearanceMaterial.Mica, AppearanceMaterial.MicaAlt,
-                         AppearanceMaterial.AcrylicThin, AppearanceMaterial.AcrylicBase, AppearanceMaterial.Solid })
+            foreach (var material in LauncherMaterials)
             {
                 var tile = CreateLauncherWallpaperTile(material);
                 _launcherWallpaperTiles.Add(tile);
@@ -29,11 +35,12 @@ public sealed partial class SettingsPane
             ArrangeLauncherWallpaperTiles(LauncherWallpaperTiles.ActualWidth);
         }
 
-        bool rounded = _appearance.WindowStyle == AppearanceWindowStyle.Windows11;
+        bool rounded = LauncherDialogTheme.RoundedFromResources();
         bool speed = _appearance.MotionEffects == AppearanceMotionEffects.Speed;
         foreach (var tile in _launcherWallpaperTiles)
         {
-            bool selected = !_appearance.HasWallpaper && _appearance.EffectiveMaterial == tile.Material;
+            bool selected = !_appearance.HasWallpaper &&
+                (speed ? tile.Material == AppearanceMaterial.Solid : tile.Material == ActiveLauncherMaterial);
             tile.Button.IsEnabled = !speed || tile.Material == AppearanceMaterial.Solid;
             tile.Button.Background = (Brush)Resources["TransparentBrush"];
             tile.Button.BorderBrush = (Brush)Resources[selected ? "AccentBrush" : "LineBrush"];
@@ -42,7 +49,7 @@ public sealed partial class SettingsPane
             tile.Label.Foreground = (Brush)Resources[!tile.Button.IsEnabled ? "MutedBrush" :
                 "TextBrush"];
             tile.Preview.Opacity = tile.Button.IsEnabled || _highContrast ? 1 : 0.45;
-            tile.Label.Text = _text("appearance" + tile.Material);
+            tile.Label.Text = LauncherMaterialName(tile.Material);
             tile.Check.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
             AutomationProperties.SetName(tile.Button, tile.Label.Text);
             AutomationProperties.SetHelpText(tile.Button, _text("backgroundUseLauncher"));
@@ -55,10 +62,11 @@ public sealed partial class SettingsPane
         }
     }
 
+    private double ThreeColumnWallpaperWidth => 3 * 176 + 2 * LauncherWallpaperTiles.ColumnSpacing;
+
     private void ArrangeLauncherWallpaperTiles(double width)
     {
-        // Allow at least 176 DIP per preview plus the two 8 DIP gaps.
-        int columns = width >= 3 * 176 + 2 * 8 ? 3 : 2;
+        int columns = width >= ThreeColumnWallpaperWidth ? 3 : 2;
         if (LauncherWallpaperTiles.ColumnDefinitions.Count == columns)
             return;
         LauncherWallpaperTiles.ColumnDefinitions.Clear();
@@ -74,12 +82,26 @@ public sealed partial class SettingsPane
         }
     }
 
-    private LauncherWallpaperTile CreateLauncherWallpaperTile(AppearanceMaterial material)
+    private LauncherWallpaperTile CreateLauncherWallpaperTile(AppearanceMaterial? material)
     {
         // The 160 × 90 desktop sets the height from the available width.
         var preview = new Grid();
         var desktop = (Viewbox)((DataTemplate)Resources["MaterialDesktop"]).LoadContent();
         var sample = (Border)((DataTemplate)Resources["MaterialWindow"]).LoadContent();
+        RepositoryHorizon? city = null;
+        if (material is null && sample.Child is Grid miniWindow)
+        {
+            // Keep the horizon's own 1440 × 840 canvas out of the tile's desired size.
+            city = new RepositoryHorizon();
+            var scene = new Canvas { Children = { city } };
+            scene.SizeChanged += (_, args) =>
+            {
+                city.Width = args.NewSize.Width;
+                city.Height = args.NewSize.Height;
+            };
+            Grid.SetColumnSpan(scene, 2);
+            miniWindow.Children.Insert(0, scene);
+        }
         var check = new Border
         {
             HorizontalAlignment = HorizontalAlignment.Right,
@@ -108,24 +130,24 @@ public sealed partial class SettingsPane
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Top,
             BorderBrush = (Brush)Resources["LineBrush"], BorderThickness = new Thickness(1),
         };
-        AutomationProperties.SetAutomationId(button, "LauncherWallpaper_" + material);
+        AutomationProperties.SetAutomationId(button, "LauncherWallpaper_" + (material?.ToString() ?? "City"));
         button.Click += (_, _) =>
         {
             if (BackgroundDialogOpen && _backgroundSource == BackgroundSource.Launcher && button.IsEnabled &&
-                (_appearance.HasWallpaper || _appearance.Material != material))
+                (_appearance.HasWallpaper || ActiveLauncherMaterial != material))
                 ApplyLauncherWallpaper(material);
         };
         _focusFrost.Attach(button);
         if (!_reduceMotion)
             LauncherButtonMotion.AttachFade(button);
-        return new LauncherWallpaperTile(material, button, label, preview, desktop, sample, check);
+        return new LauncherWallpaperTile(material, button, label, preview, desktop, sample, check, city);
     }
 
     // Illustrative swatches only. Never create extra system backdrops or live acrylic brushes.
     private void UpdateLauncherMaterialSample(LauncherWallpaperTile tile)
     {
-        // Preserve the same aspect ratio in high contrast without drawing the scene.
         tile.Desktop.Opacity = _highContrast ? 0 : 1;
+        if (tile.City is not null) tile.City.Opacity = tile.Desktop.Opacity;
         tile.Preview.Background = (Brush)Resources["CardBrush"];
         if (_highContrast)
         {
@@ -134,6 +156,8 @@ public sealed partial class SettingsPane
             return;
         }
 
+        // PaintCity caches both the scene and the effective system palette.
+        tile.City?.PaintCity(_appearance.Theme, _backdropIsDark);
         var surface = LauncherPalette.WithAlpha(((SolidColorBrush)Resources["SurfaceBrush"]).Color, 255);
         var sky = Color.FromArgb(255, 116, 128, 208);
         var sunset = Color.FromArgb(255, 190, 128, 178);

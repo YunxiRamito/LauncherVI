@@ -148,7 +148,7 @@ internal sealed class DeploymentMods
                     _target.Repo,
                     isUpdate: false);
                 preQueued[item.Id] = handle;
-                handle.ReportStatus(_text.Get("updatesQueued"));
+                handle.ReportQueued(_text.Get("updatesQueued"));
             }
 
             while (remaining.Count > 0)
@@ -201,7 +201,7 @@ internal sealed class DeploymentMods
         {
             foreach (var leftover in preQueued.Values)
             {
-                leftover.Complete(false, _text.Get("consoleStateCancelled"));
+                leftover.Cancelled(_text.Get("consoleStateCancelled"));
                 leftover.Dispose();
             }
             preQueued.Clear();

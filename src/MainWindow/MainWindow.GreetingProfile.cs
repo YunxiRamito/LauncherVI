@@ -16,6 +16,7 @@ public sealed partial class MainWindow
     private readonly Guid _greetingTrafficPageId = Guid.NewGuid();
     private bool _greetingProfileHasIdentity;
     private bool _greetingPresenceInFlight;
+    private (int? Online, bool Loading) _lastGreetingPresence;
     private Storyboard? _greetingProfileTransition;
 
     private void AvatarSampling_Loaded(object sender, RoutedEventArgs args)
@@ -34,26 +35,32 @@ public sealed partial class MainWindow
     private void UpdateGreetingProfile(string? nickname, long? uid)
     {
         bool hasIdentity = nickname is not null && uid is > 0;
+        GreetingAvatar.VerticalAlignment = VerticalAlignment.Center;
         GreetingAvatar.ProfilePicture = hasIdentity ? _greetingAvatarSource : null;
         GreetingAvatar.DisplayName = hasIdentity ? nickname! : string.Empty;
         GreetingAvatar.Initials = hasIdentity ? StringInfo.GetNextTextElement(nickname!) : string.Empty;
-        GreetingUidText.Text = hasIdentity
-            ? string.Format(CultureInfo.CurrentCulture, _text.Get("greetingUid"), uid!.Value.ToString(CultureInfo.InvariantCulture))
-            : _text.Get("greetingSignedOut");
+        UpdateSkinPortrait();
+        GreetingSignedOutText.Text = _text.Get(_restoringAccount ? "greetingRestoring" : "greetingSignedOut");
+        GreetingSignedOutText.Visibility = hasIdentity ? Visibility.Collapsed : Visibility.Visible;
+        GreetingIdentity.Visibility = hasIdentity ? Visibility.Visible : Visibility.Collapsed;
+        UpdateAccountIdentityDescription(hasIdentity ? nickname : null);
 
         if (_greetingProfileHasIdentity == hasIdentity)
             return;
 
         _greetingProfileHasIdentity = hasIdentity;
+        if (GreetingProfileRow.IsLoaded && !OnLaunchPage)
+            UpdateLayoutWidth(ScaledContent.Width);
         if (_reduceMotion || !GreetingProfileRow.IsLoaded)
             return;
 
         // Fade in the replacement content without retaining the old account details or moving the online count.
         _greetingProfileTransition?.Stop();
-        GreetingAvatar.Opacity = 1;
-        GreetingUidText.Opacity = 1;
+        ProfilePortrait.Opacity = 1;
+        FrameworkElement status = hasIdentity ? GreetingIdentity : GreetingSignedOutText;
+        status.Opacity = 1;
         var storyboard = new Storyboard { FillBehavior = FillBehavior.Stop };
-        foreach (var target in new FrameworkElement[] { GreetingAvatar, GreetingUidText })
+        foreach (var target in new FrameworkElement[] { ProfilePortrait, status })
         {
             var fade = new DoubleAnimation
             {
@@ -69,8 +76,8 @@ public sealed partial class MainWindow
         {
             if (ReferenceEquals(_greetingProfileTransition, storyboard))
                 _greetingProfileTransition = null;
-            GreetingAvatar.Opacity = 1;
-            GreetingUidText.Opacity = 1;
+            ProfilePortrait.Opacity = 1;
+            status.Opacity = 1;
             storyboard.Stop();
         };
         _greetingProfileTransition = storyboard;
@@ -80,7 +87,7 @@ public sealed partial class MainWindow
     private Uri? _preferredTrafficOrigin;
 
 #if DEBUG
-    private static void PublishStatusFixture(bool recovered)
+    private void PublishStatusFixture(bool recovered)
     {
         bool limited = Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE") == "limited";
         var results = LauncherSiteRoutes.All.ToDictionary(route => route.Source, route =>
@@ -91,6 +98,7 @@ public sealed partial class MainWindow
         if (!limited && !recovered)
             LauncherConnectionRuntime.PublishSiteProbeResults(LauncherConnectionRuntime.Settings,
                 new Dictionary<LauncherSiteSource, LauncherProbeResult>(results));
+        ShowGreetingPresence(limited || recovered ? 539 : null);
     }
 #endif
 
@@ -198,15 +206,30 @@ public sealed partial class MainWindow
 
     private void ShowGreetingPresence(int? online, bool loading = false)
     {
+        if (LauncherOnlineStatus.Current.Mode == OnlineMode.Offline)
+        {
+            online = null;
+            loading = false;
+        }
+        _lastGreetingPresence = (online, loading);
         string? formatted = online?.ToString("N0", CultureInfo.CurrentCulture);
-        var label = formatted is null ? "—" : string.Format(CultureInfo.CurrentCulture, _text.Get("greetingOnlineCount"), formatted);
         var description = formatted is null ? _text.Get(loading ? "greetingOnlineLoading" : "greetingOnlineUnavailable")
             : string.Format(CultureInfo.CurrentCulture, _text.Get("greetingOnlineDescription"), formatted);
-        var brush = (Brush)Root.Resources[online.HasValue ? "GreetingOnlineBrush" : "MutedBrush"];
-        GreetingPresenceText.Text = label;
-        GreetingPresenceDot.Fill = brush;
+        GreetingPresenceText.Text = formatted ?? (loading ? "…" : _text.Get("greetingPresenceOffline"));
+        UpdatePresenceDot(LauncherOnlineStatus.Current.Mode);
+        GreetingPresenceText.Foreground = _profileInk ?? (Brush)Root.Resources[online.HasValue ? "GreetingOnlineBrush" : "MutedBrush"];
         AutomationProperties.SetName(GreetingPresenceText, description);
         ToolTipService.SetToolTip(GreetingPresenceRow, description);
+    }
+
+    private void UpdatePresenceDot(OnlineMode mode)
+    {
+        bool green = mode == OnlineMode.Normal && _lastGreetingPresence.Online.HasValue;
+        if (green == (PresenceGreen.Visibility == Visibility.Visible)) return;
+        PresenceGreen.Visibility = green ? Visibility.Visible : Visibility.Collapsed;
+        PresenceYellow.Visibility = green ? Visibility.Collapsed : Visibility.Visible;
+        if (PresenceDot.IsLoaded && !_reduceMotion && !_highContrast && _appearance.MotionEffects == AppearanceMotionEffects.Full)
+            AnimateEntrance(PresenceDot, TimeSpan.Zero, .45);
     }
 
     private sealed record LauncherTraffic(int? Online);

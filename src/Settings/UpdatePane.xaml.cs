@@ -28,6 +28,7 @@ public sealed partial class UpdatePane : UserControl
 
     private static IReadOnlyList<string> DefaultMirrorLabels => Engine.UpdateSettings.SourceLabels;
 
+    private readonly Windows.UI.ViewManagement.AccessibilitySettings _accessibility = new();
     private Storyboard? _entranceStoryboard;
     private Func<string, string> _loc = static key => key;
     private string _locale = "zh-CN";
@@ -38,11 +39,15 @@ public sealed partial class UpdatePane : UserControl
     private int _mirrorColumns = 4;
     private bool _syncingAutoProbe;
     private bool _syncingUpdateMode;
+    private static bool ManualPreview => LauncherBuildInfo.DisplayVersion.Contains('-');
+    private bool _openingReleases;
+    private const string PreviewReleasesUrl = "https://github.com/YunxiRamito/LauncherVI/releases";
 
     internal event EventHandler? CheckRequested;
     internal event EventHandler? InstallRequested;
     internal event EventHandler<(bool AutoProbe, string PreferredSource)>? SourcePreferenceChanged;
     internal event EventHandler<string>? UpdateModeChanged;
+    internal ComboBox ModeSelector => UpdateModeComboBox;
 
     public UpdatePane()
     {
@@ -65,7 +70,7 @@ public sealed partial class UpdatePane : UserControl
             return;
 
         // 标题与操作区各自保留可读宽度。可安装时多一个按钮，提前整行换行。
-        bool stacked = ActualWidth > 0 && ActualWidth < (InstallButton.Visibility == Visibility.Visible ? 640 : 460);
+        bool stacked = ActualWidth > 0 && ActualWidth < (ManualPreview || InstallButton.Visibility == Visibility.Visible ? 640 : 460);
         HeroHeaderGrid.RowSpacing = stacked ? 10 : 0;
         HeroCol1.Width = stacked ? new GridLength(0) : GridLength.Auto;
         Grid.SetRow(HeroActionPanel, stacked ? 1 : 0);
@@ -94,7 +99,7 @@ public sealed partial class UpdatePane : UserControl
         ArgumentNullException.ThrowIfNull(text);
         _loc = text.Get;
         _locale = text.Language;
-        VersionTitle.Text = "Launcher VI";
+        VersionTitle.Text = ManualPreview ? "Launcher VI Preview" : "Launcher VI";
         SourceLabel.Text = _loc("updateSource");
         RefreshOptionsLabel();
         string autoProbeLabel = TextOr("updateAutoProbeLabel", "自动测速");
@@ -104,9 +109,11 @@ public sealed partial class UpdatePane : UserControl
         ToolTipService.SetToolTip(AutoProbeToggle, autoProbeTip);
         AutomationProperties.SetName(AutoProbeToggle, autoProbeLabel);
         NotesTitle.Text = _loc("updateNotesHeading");
-        string checkLabel = LocaleTextOr("updateCheckLauncher", "检查启动器更新", "檢查啟動器更新", "Check launcher", "ランチャー更新確認");
+        string checkLabel = ManualPreview ? "GitHub Releases" :
+            LocaleTextOr("updateCheckLauncher", "检查启动器更新", "檢查啟動器更新", "Check launcher", "ランチャー更新確認");
         string installLabel = _loc("updateDialogInstall");
-        CheckButtonText.Text = _loc("updateCheck");
+        CheckButtonText.Text = ManualPreview ? checkLabel : _loc("updateCheck");
+        if (ManualPreview) CheckButtonIcon.Glyph = "\uE8A7";
         ToolTipService.SetToolTip(CheckButton, checkLabel);
         InstallButtonText.Text = installLabel;
         AutomationProperties.SetName(CheckButton, checkLabel);
@@ -115,7 +122,7 @@ public sealed partial class UpdatePane : UserControl
         IgnoredHint.Text = _loc("updateIgnoredHint");
         SafetyNote.Text = _loc("updateSafetyNote");
         UpdateModeLabel.Text = TextOr("updateModeLabel", "更新方式");
-        UpdateModeSilentItem.Content = TextOr("updateModeSilent", "静默下载并伴随启动器更新");
+        UpdateModeSilentItem.Content = TextOr("updateModeSilent", "后台下载，退出时安装");
         UpdateModePromptItem.Content = TextOr("updateModePrompt", "仅提示更新，手动安装");
         UpdateModeManualItem.Content = TextOr("updateModeManual", "仅手动检查");
         AutomationProperties.SetName(UpdateModeComboBox, UpdateModeLabel.Text);
@@ -147,8 +154,7 @@ public sealed partial class UpdatePane : UserControl
         SetPaneBrush("PaneAccentPressedBrush", LauncherPalette.Mix(accentColor, isDark ? Colors.Black : Colors.White, 0.16));
         SetPaneBrush("PaneOnAccentBrush", BestOnColor(accentColor));
         SetPaneBrush("PaneOnAccentSoftBrush", accentColor);
-        SetPaneBrush("PaneSoftHoverBrush", LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.18 : 0.14));
-        SetPaneBrush("PaneSoftPressedBrush", LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.30 : 0.24));
+        ApplyCommandPalette(surface);
         ApplyState();
     }
 
@@ -159,8 +165,6 @@ public sealed partial class UpdatePane : UserControl
         Color fillColor = ((SolidColorBrush)accentFill).Color;
         Color onAccentColor = ((SolidColorBrush)onAccent).Color;
         Color onSoftColor = ((SolidColorBrush)onAccentSoft).Color;
-        Color softColor = ((SolidColorBrush)Resources["PaneAccentSoftBrush"]).Color;
-        bool isDark = RelativeLuminance(surfaceColor) < 0.35;
 
         SetPaneBrush("PaneSurfaceBrush", surfaceColor);
         SetPaneBrush("PaneAccentFillBrush", fillColor);
@@ -168,9 +172,20 @@ public sealed partial class UpdatePane : UserControl
         SetPaneBrush("PaneAccentPressedBrush", LauncherPalette.Mix(fillColor, surfaceColor, 0.22));
         SetPaneBrush("PaneOnAccentBrush", onAccentColor);
         SetPaneBrush("PaneOnAccentSoftBrush", onSoftColor);
-        SetPaneBrush("PaneSoftHoverBrush", LauncherPalette.Mix(softColor, fillColor, isDark ? 0.18 : 0.14));
-        SetPaneBrush("PaneSoftPressedBrush", LauncherPalette.Mix(softColor, fillColor, isDark ? 0.30 : 0.24));
+        ApplyCommandPalette(surface);
         ApplyState();
+    }
+
+    private void ApplyCommandPalette(Brush surface)
+    {
+        bool highContrast = _accessibility.HighContrast;
+        bool dark = LauncherControlFill.IsDark(surface);
+        Color paper = ((SolidColorBrush)surface).Color;
+        SetPaneBrush("PaneCommandBrush", highContrast ? paper : LauncherControlFill.Rest(dark));
+        SetPaneBrush("PaneCommandStrokeBrush", highContrast
+            ? ((SolidColorBrush)Resources["PaneLineBrush"]).Color : LauncherControlFill.Stroke(dark));
+        SetPaneBrush("PaneSoftHoverBrush", highContrast ? paper : LauncherControlFill.Hover(dark));
+        SetPaneBrush("PaneSoftPressedBrush", highContrast ? paper : LauncherControlFill.Pressed(dark));
     }
 
     private void SetPaneBrush(string key, Color color)
@@ -183,13 +198,11 @@ public sealed partial class UpdatePane : UserControl
     internal void ApplyCornerRadius(CornerRadius radius)
     {
         _rounded = radius.TopLeft > 0;
-        var card = new CornerRadius(_rounded ? 10 : 0);
         var notice = new CornerRadius(_rounded ? 8 : 0);
         var inner = new CornerRadius(_rounded ? 7 : 0);
         var pill = new CornerRadius(_rounded ? 5 : 0);
 
-        HeroCard.CornerRadius = card;
-        NotesCard.CornerRadius = card;
+        HeroCard.CornerRadius = NotesCard.CornerRadius = new CornerRadius(0);
         IgnoredNotice.CornerRadius = notice;
         NotesInnerBox.CornerRadius = inner;
         NotesVersionPill.CornerRadius = pill;
@@ -281,10 +294,16 @@ public sealed partial class UpdatePane : UserControl
             ProgressBar.Value = percent;
 
         (StatusDetail.Text, StatusDetail.Visibility) = Detail(snapshot, version, progress);
+        OptionsButton.Visibility = ManualPreview ? Visibility.Collapsed : Visibility.Visible;
+        if (ManualPreview)
+        {
+            LauncherOptions.Visibility = Visibility.Collapsed;
+            ShowCheckHint(_loc("updateNotConfiguredHint"));
+        }
 
         // 动作层级：可安装时「立即安装」为主按钮，「检查更新」降为次按钮；平时「检查更新」为主按钮。
-        bool showInstall = snapshot.CanInstall && version is not null;
-        CheckButton.IsEnabled = !working;
+        bool showInstall = !ManualPreview && snapshot.CanInstall && version is not null;
+        CheckButton.IsEnabled = !working && !_openingReleases;
         CheckButton.Style = (Style)Resources[showInstall ? "PaneSecondaryButtonStyle" : "PanePrimaryButtonStyle"];
         InstallButton.Visibility = showInstall ? Visibility.Visible : Visibility.Collapsed;
         InstallButton.IsEnabled = showInstall && !working;
@@ -338,7 +357,7 @@ public sealed partial class UpdatePane : UserControl
 
     private void ApplyMirrorBar(UpdateUiSnapshot snapshot)
     {
-        if (MirrorPillsGrid is null)
+        if (MirrorPillsGrid is null || ManualPreview)
             return;
 
         bool autoProbe = snapshot.AutoProbeSource;
@@ -424,8 +443,8 @@ public sealed partial class UpdatePane : UserControl
         int count = DefaultMirrorLabels.Count;
         PrepareMirrorGrid(count);
 
-        Brush surface = (Brush)Resources["PaneSurfaceBrush"];
-        Brush line = (Brush)Resources["PaneLineBrush"];
+        Brush surface = (Brush)Resources["PaneCommandBrush"];
+        Brush line = (Brush)Resources["PaneCommandStrokeBrush"];
         Brush text = (Brush)Resources["PaneTextBrush"];
         Brush muted = (Brush)Resources["PaneMutedBrush"];
         Brush accent = (Brush)Resources["PaneAccentBrush"];
@@ -473,8 +492,8 @@ public sealed partial class UpdatePane : UserControl
         int count = DefaultMirrorLabels.Count;
         PrepareMirrorGrid(count);
 
-        Brush surface = (Brush)Resources["PaneSurfaceBrush"];
-        Brush line = (Brush)Resources["PaneLineBrush"];
+        Brush surface = (Brush)Resources["PaneCommandBrush"];
+        Brush line = (Brush)Resources["PaneCommandStrokeBrush"];
         Brush text = (Brush)Resources["PaneTextBrush"];
         Brush muted = (Brush)Resources["PaneMutedBrush"];
         var corner = new CornerRadius(_rounded ? 7 : 0);
@@ -504,8 +523,8 @@ public sealed partial class UpdatePane : UserControl
         int count = probes.Count;
         PrepareMirrorGrid(count);
 
-        Brush surface = (Brush)Resources["PaneSurfaceBrush"];
-        Brush line = (Brush)Resources["PaneLineBrush"];
+        Brush surface = (Brush)Resources["PaneCommandBrush"];
+        Brush line = (Brush)Resources["PaneCommandStrokeBrush"];
         Brush text = (Brush)Resources["PaneTextBrush"];
         Brush muted = (Brush)Resources["PaneMutedBrush"];
         Brush accent = (Brush)Resources["PaneAccentBrush"];
@@ -812,7 +831,7 @@ public sealed partial class UpdatePane : UserControl
 
     internal void ExpandOptions()
     {
-        if (LauncherOptions.Visibility == Visibility.Visible)
+        if (ManualPreview || LauncherOptions.Visibility == Visibility.Visible)
             return;
         LauncherOptions.Visibility = Visibility.Visible;
         RefreshOptionsLabel();
@@ -821,6 +840,7 @@ public sealed partial class UpdatePane : UserControl
 
     private void Options_Click(object sender, RoutedEventArgs args)
     {
+        if (ManualPreview) return;
         LauncherOptions.Visibility = LauncherOptions.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
         RefreshOptionsLabel();
         UpdateResponsiveLayout();
@@ -829,9 +849,9 @@ public sealed partial class UpdatePane : UserControl
     private void RefreshOptionsLabel()
     {
         bool expanded = LauncherOptions.Visibility == Visibility.Visible;
-        OptionsButton.Background = (Brush)Resources[expanded ? "PaneAccentSoftBrush" : "PaneSurfaceBrush"];
+        OptionsButton.Background = (Brush)Resources[expanded ? "PaneAccentSoftBrush" : "PaneCommandBrush"];
         OptionsButton.Foreground = (Brush)Resources[expanded ? "PaneOnAccentSoftBrush" : "PaneTextBrush"];
-        OptionsButton.BorderBrush = (Brush)Resources[expanded ? "PaneAccentBrush" : "PaneLineBrush"];
+        OptionsButton.BorderBrush = (Brush)Resources[expanded ? "PaneAccentBrush" : "PaneCommandStrokeBrush"];
         string hint = _loc(expanded ? "updatesHideSources" : "updatesShowSources");
         AutomationProperties.SetName(OptionsButton, hint);
         ToolTipService.SetToolTip(OptionsButton, hint);
@@ -843,7 +863,27 @@ public sealed partial class UpdatePane : UserControl
         StatusDetail.Visibility = Visibility.Visible;
     }
 
-    private void Check_Click(object sender, RoutedEventArgs args) => CheckRequested?.Invoke(this, EventArgs.Empty);
+    private async void Check_Click(object sender, RoutedEventArgs args)
+    {
+        if (!ManualPreview)
+        {
+            CheckRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+        if (_openingReleases) return;
+        _openingReleases = true;
+        CheckButton.IsEnabled = false;
+        bool opened = false;
+        try { opened = await Windows.System.Launcher.LaunchUriAsync(new Uri(PreviewReleasesUrl)); }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException
+            or UnauthorizedAccessException or InvalidOperationException) { }
+        finally
+        {
+            _openingReleases = false;
+            CheckButton.IsEnabled = _snapshot?.IsWorking != true;
+        }
+        ShowCheckHint(opened ? _loc("updateNotConfiguredHint") : _loc("accountOpenFailed") + " " + PreviewReleasesUrl);
+    }
 
     private void Install_Click(object sender, RoutedEventArgs args) => InstallRequested?.Invoke(this, EventArgs.Empty);
 

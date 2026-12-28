@@ -450,7 +450,7 @@ public sealed partial class UiNodeRenderer
             Padding = new Thickness(0),
             Background = new SolidColorBrush(Colors.Transparent),
             BorderThickness = new Thickness(0),
-            CornerRadius = Corner(string.Equals(node.Variant, UiBadgeVariants.Hotkey, StringComparison.OrdinalIgnoreCase) ? 6 : 10),
+            CornerRadius = Corner(HomeCorners.Badge),
             IsEnabled = enabled,
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -470,7 +470,6 @@ public sealed partial class UiNodeRenderer
         string key = (variant ?? string.Empty).Trim().ToLowerInvariant();
         bool hc = _options.HighContrast;
         bool isHotkey = key == UiBadgeVariants.Hotkey;
-        double cornerDesign = isHotkey ? 6 : 10;
 
         Brush background;
         Brush borderBrush;
@@ -632,7 +631,7 @@ public sealed partial class UiNodeRenderer
 
         var fallbackPill = new Border
         {
-            CornerRadius = Corner(cornerDesign),
+            CornerRadius = Corner(HomeCorners.Badge),
             Background = background,
             BorderBrush = borderBrush,
             BorderThickness = new Thickness(1),
@@ -802,28 +801,24 @@ public sealed partial class UiNodeRenderer
         Brush background;
         Brush foreground;
         Brush borderBrush;
-        Thickness borderThickness;
 
         if (isAccent && !_options.HighContrast)
         {
             background = _brush(ThemeBrushKeys.Accent);
             foreground = ContrastBrushFor(background, _brush(ThemeBrushKeys.Text));
-            borderBrush = background;
-            borderThickness = new Thickness(0);
+            borderBrush = _brush(ThemeBrushKeys.Line);
         }
         else if (isAccent && _options.HighContrast)
         {
             background = _brush(ThemeBrushKeys.Soft);
             foreground = _brush(ThemeBrushKeys.Text);
             borderBrush = _brush(ThemeBrushKeys.Accent);
-            borderThickness = new Thickness(1);
         }
         else
         {
             background = _brush(ThemeBrushKeys.Soft);
             foreground = _brush(ThemeBrushKeys.Accent);
             borderBrush = _brush(ThemeBrushKeys.Line);
-            borderThickness = new Thickness(1);
         }
 
         double fontSize = node.FontSize > 0 ? node.FontSize : 11.5;
@@ -870,8 +865,8 @@ public sealed partial class UiNodeRenderer
             FontWeight = isAccent ? FontWeights.SemiBold : FontWeights.Normal,
             MinHeight = 0,
             Padding = new Thickness(10, 4.5, 10, 4.5),
-            CornerRadius = Corner(6),
-            BorderThickness = borderThickness,
+            CornerRadius = Corner(HomeCorners.Control),
+            BorderThickness = new Thickness(1),
             BorderBrush = borderBrush,
             Background = background,
             Foreground = foreground,
@@ -931,7 +926,7 @@ public sealed partial class UiNodeRenderer
             VerticalContentAlignment = VerticalAlignment.Center,
             MinHeight = 0,
             Padding = new Thickness(9, 7, 9, 7),
-            CornerRadius = Corner(8),
+            CornerRadius = Corner(HomeCorners.Control),
             BorderThickness = new Thickness(1),
             BorderBrush = _brush(ThemeBrushKeys.Line),
             Background = _brush(ThemeBrushKeys.Soft),
@@ -1099,7 +1094,7 @@ public sealed partial class UiNodeRenderer
             VerticalContentAlignment = VerticalAlignment.Center,
             MinHeight = 0,
             Padding = new Thickness(9, 6, 9, 6),
-            CornerRadius = Corner(7),
+            CornerRadius = Corner(HomeCorners.Control),
             BorderThickness = new Thickness(1),
             BorderBrush = _brush(ThemeBrushKeys.Line),
             Background = _brush(ThemeBrushKeys.Soft),
@@ -1180,7 +1175,7 @@ public sealed partial class UiNodeRenderer
                 PlaceholderText = SearchPlaceholderText(_options.Language),
                 FontSize = 12,
                 MinHeight = 30,
-                CornerRadius = Corner(6),
+                CornerRadius = Corner(HomeCorners.Control),
             };
             AutomationProperties.SetAutomationId(searchBox, "PluginUi.Select.SearchBox");
             searchBox.TextChanged += (_, _) => Populate(searchBox.Text);
@@ -1346,7 +1341,7 @@ public sealed partial class UiNodeRenderer
             VerticalContentAlignment = VerticalAlignment.Center,
             MinHeight = 32,
             Padding = new Thickness(8, 5, 8, 5),
-            CornerRadius = Corner(6),
+            CornerRadius = Corner(HomeCorners.Control),
             BorderThickness = new Thickness(0),
             Background = new SolidColorBrush(Colors.Transparent),
             Foreground = _brush(ThemeBrushKeys.Text),
@@ -1382,7 +1377,7 @@ public sealed partial class UiNodeRenderer
                 MinWidth = 28,
                 MinHeight = 28,
                 Padding = new Thickness(6, 5, 6, 5),
-                CornerRadius = Corner(6),
+                CornerRadius = Corner(HomeCorners.Control),
                 BorderThickness = new Thickness(0),
                 Background = new SolidColorBrush(Colors.Transparent),
                 VerticalAlignment = VerticalAlignment.Center,

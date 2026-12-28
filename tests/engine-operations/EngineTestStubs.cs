@@ -40,6 +40,7 @@ internal sealed class LauncherAdapter
 internal sealed class LauncherSettings
 {
     private readonly Dictionary<string, Dictionary<string,string>> _options = new();
+    internal Dictionary<string, Dictionary<string,string>> PortProfileValues => _options;
     internal IReadOnlyDictionary<string,string> PortProfileValuesFor(string repo) =>
         _options.GetValueOrDefault(repo) ?? new Dictionary<string,string>();
     internal void SetPortProfileValue(string repo, string key, string? value)
@@ -48,7 +49,17 @@ internal sealed class LauncherSettings
         if (value is null) values.Remove(key);
         else values[key] = value;
     }
+    internal LauncherSettings CopyProfileOptions()
+    {
+        var copy = new LauncherSettings();
+        foreach (var (repo, options) in _options)
+            copy._options.Add(repo, new(options));
+        return copy;
+    }
     internal SaveSettings Saves { get; } = new();
+    // Workshop rollback now records the skipped version in the shared update
+    // settings. Keep the engine-only test host compatible with that contract.
+    internal UpdateSettings Updates { get; } = new();
     internal UiSettings Ui { get; } = new();
     internal Dictionary<string, InstalledPort> Installed { get; } = new(StringComparer.OrdinalIgnoreCase);
     internal InstalledPort? FindInstalled(string repo) => Installed.GetValueOrDefault(repo);
@@ -57,10 +68,28 @@ internal sealed class LauncherSettings
     internal string GameDir { get; set; } = string.Empty;
 }
 
+internal sealed class UpdateSettings
+{
+    internal Dictionary<string, string> SkippedModVersions { get; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
 internal static class LauncherSettingsStore
 {
     internal static bool FailSave { get; set; }
+    internal static Action? BeforeProfileSave { get; set; }
+    internal static LauncherSettings? SavedProfile { get; private set; }
     internal static bool Save(LauncherSettings settings) => !FailSave;
+    internal static bool TryCommit(Func<LauncherSettings, bool> edit, Action<LauncherSettings, LauncherSettings> publish)
+    {
+        var live = LauncherRuntime.Settings;
+        var draft = live.CopyProfileOptions();
+        if (!edit(draft)) return false;
+        BeforeProfileSave?.Invoke();
+        if (FailSave) return false;
+        SavedProfile = draft;
+        publish(live, draft);
+        return true;
+    }
     internal static LauncherSettings Current { get; } = new();
     internal static void SaveInstallation(InstalledPort port) => Current.Installed[port.Repo] = port;
 }
@@ -77,6 +106,7 @@ internal static class LauncherRuntime
     internal static RepositoryCatalog? RepositoryCatalog { get; set; }
     internal static LauncherPortOperation PortOperation { get; } = new();
     internal static LauncherSettings Settings { get; } = new();
+    internal static bool Save() => LauncherSettingsStore.Save(LauncherSettingsStore.Current);
     internal static LauncherAdapter? AdapterFor(string repo) => null;
     internal static InstalledPort RegisterInstalledPort(LauncherSettings settings, string repo,
         InstalledBuild build, LauncherAdapter? adapter)

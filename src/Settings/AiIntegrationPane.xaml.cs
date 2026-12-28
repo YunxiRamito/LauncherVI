@@ -130,6 +130,17 @@ public sealed partial class AiIntegrationPane : UserControl
         }
     }
 
+    internal FrameworkElement SearchTarget(FrameworkElement field)
+    {
+        // Explain the prerequisite without changing AI mode or saving any credentials.
+        for (var node = field; node is not null; node = node.Parent as FrameworkElement)
+        {
+            if (node == CustomPanel && node.Visibility == Visibility.Collapsed) return CustomModeRadio;
+            if (node == OfficialPanel && node.Visibility == Visibility.Collapsed) return OfficialModeRadio;
+        }
+        return field;
+    }
+
     internal void ApplyLocalization(LauncherText text)
     {
         _text = text.Get;
@@ -169,7 +180,7 @@ public sealed partial class AiIntegrationPane : UserControl
 
         GuardrailsCardTitle.Text = T("aiGuardrailsTitle", "助手开关与安全护栏");
         ShowQuickButtonLabel.Text = T("aiShowQuickButtonLabel", "在主界面显示 AI 助手");
-        ShowQuickButtonHint.Text = T("aiShowQuickButtonHint", "开启侧边栏时，入口在底部设置齿轮左侧。关闭侧边栏时，入口在顶栏运行日志左侧。");
+        ShowQuickButtonHint.Text = T("aiShowQuickButtonHint", "AI 入口位于顶栏日志按钮左侧。");
         AutomationProperties.SetName(ShowQuickButtonToggle, ShowQuickButtonLabel.Text);
         AutomationProperties.SetLabeledBy(ShowQuickButtonToggle, ShowQuickButtonLabel);
         AutomationProperties.SetHelpText(ShowQuickButtonToggle, ShowQuickButtonHint.Text);

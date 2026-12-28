@@ -214,11 +214,9 @@ internal static class LauncherUpdates
     /// 检查已安装仓库的新版本：统一走本站仓库目录（api.ramirinko.top / R2），
     /// 不再直连上游 GitHub / Gitea Releases，避免拉到未适配测试版或国内直连超时。
     /// </summary>
-    internal static async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellation, Action<string>? log = null,
-        bool includeSourceBuilds = true)
+    internal static async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellation, Action<string>? log = null)
     {
         var result = new UpdateCheckResult { CheckedAt = DateTime.UtcNow.ToString("o") };
-        _ = includeSourceBuilds;
 
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
         // An installed-only snapshot cannot tell us about new releases. Preserve the last successful check.
@@ -237,13 +235,10 @@ internal static class LauncherUpdates
                 installedByRepo[build.Repo] = list = [];
             list.Add(build);
         }
-        var registered = LauncherSettingsStore.WithCurrent(current => current.Installed.ToArray());
-        foreach (var (repo, entry) in registered)
+        foreach (var (repo, version) in LauncherSettingsStore.InstalledVersionsForUpdate())
         {
-            if (entry.IsAdopted || entry.IsBuilt || string.IsNullOrWhiteSpace(entry.Version))
-                continue;
             if (!installedByRepo.ContainsKey(repo))
-                installedByRepo[repo] = [new InstalledBuild { Repo = repo, Version = entry.Version }];
+                installedByRepo[repo] = [new InstalledBuild { Repo = repo, Version = version }];
         }
 
         var adapters = LauncherGpuInventory.Detect();
@@ -297,8 +292,32 @@ internal static class LauncherUpdates
             .OrderByDescending(update => ParseDate(update.PublishedAt))
             .ToList();
 
-        if (!LauncherSettingsStore.CommitUpdateCheck(result, cancellation))
-            throw new IOException("仓库更新检查已结束，但检查结果未能保存。请检查数据目录写入权限后重试。");
+        cancellation.ThrowIfCancellationRequested();
+        UpdateCheckResult? newer = null;
+        bool saved = LauncherSettingsStore.TryCommit(draft =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (draft.Updates.LastResult is { } previous && ParseDate(previous.CheckedAt) > ParseDate(result.CheckedAt))
+            {
+                newer = previous;
+                return false;
+            }
+            // Older settings may have the timestamp without a cached result.
+            if (ParseDate(draft.Updates.LastCheckAt) > ParseDate(result.CheckedAt))
+            {
+                newer = result;
+                return false;
+            }
+            draft.Updates.LastCheckAt = result.CheckedAt;
+            draft.Updates.LastResult = result;
+            return true;
+        }, (live, draft) =>
+        {
+            live.Updates.LastCheckAt = draft.Updates.LastCheckAt;
+            live.Updates.LastResult = draft.Updates.LastResult;
+        });
+        if (newer is not null) return newer;
+        if (!saved) throw new IOException("已检查仓库更新，但未能保存检查结果，请重新加载设置后重试");
         log?.Invoke($"仓库更新检查完成：已比对 {result.CheckedCount} 个，可更新 {result.Updates.Count} 个，跳过 {result.SkippedCount} 个");
         return result;
     }
@@ -414,24 +433,19 @@ internal static class LauncherUpdates
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
         RepositoryCatalog repoCatalog = await downloader.FetchCatalogAsync(cancellation, allowOffline: false).ConfigureAwait(true);
         cancellation.ThrowIfCancellationRequested();
-        var settings = LauncherSettingsStore.Current;
-
-        var adapter = LauncherRuntime.AdapterFor(repo);
         InstalledPort? installedPort = null;
         var install = await LauncherRepositoryInstall.InstallAsync(
             repoCatalog,
-            settings,
+            LauncherSettingsStore.Current,
             downloader,
             repo,
             versionName: targetVersion,
             accessToken: LauncherAccountClient.CurrentAccessToken,
             progress: progress,
             cancellation, trace, deferMods, acquireWriteLock,
-            currentSettings: () => LauncherSettingsStore.Current,
-            commitSettings: record => (installedPort = LauncherRuntime.CommitInstalledPort(record, adapter)) is not null)
-            .ConfigureAwait(true);
+            commitSettings: record => installedPort = LauncherRepositoryRegistration.Commit(record)).ConfigureAwait(true);
 
-        if (!install.Ok || install.Build is not { } build || installedPort is null)
+        if (!install.Ok || install.Build is not { } build)
         {
             string message = string.IsNullOrWhiteSpace(install.Message) ? "从本站仓库目录下载失败" : install.Message;
             job.Log(message, "warn");
@@ -439,7 +453,7 @@ internal static class LauncherUpdates
         }
 
         cancellation.ThrowIfCancellationRequested();
-        settings = LauncherSettingsStore.Current;
+        var settings = LauncherSettingsStore.Current;
         if (settings.Precompile.ClearOnVersionChange && settings.SeenVersions.TryGetValue(build.Repo, out var seen) &&
             seen.Length > 0 && !string.Equals(seen, build.Version, StringComparison.Ordinal))
         {

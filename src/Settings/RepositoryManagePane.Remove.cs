@@ -3,6 +3,7 @@ using System.IO;
 using LauncherVI.Engine;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
@@ -74,7 +75,7 @@ public sealed partial class RepositoryManagePane
             return;
         }
 
-        // 选择器没有「同时删除着色器缓存」勾选框，不沿用隐藏页面的勾选状态。
+        // 选择器只卸载指定版本，不提供清理着色器缓存的选项。
         await UninstallCoreAsync(repository, target, report, allowShaderDeletion: false);
     }
 
@@ -93,6 +94,20 @@ public sealed partial class RepositoryManagePane
 
     internal Func<bool>? PortInUse { get; set; }
 
+    private static RemovalProtection RemovalPaths(LauncherSettings settings, string repo, string? targetVersion)
+    {
+        var paths = new List<string>
+        {
+            settings.Saves.Dir, settings.Saves.BackupDir, settings.Ui.CustomRepositoryExecutable,
+        };
+        paths.AddRange(settings.Saves.PendingSlotSources.Values);
+        foreach (var (key, port) in settings.Installed)
+            if (!Same(key, repo) || Same(port.Source, "adopt") ||
+                (!string.IsNullOrWhiteSpace(targetVersion) && !Same(port.Version, targetVersion)))
+                paths.Add(port.PortDir);
+        return new RemovalProtection(settings.EffectivePortsDir, paths);
+    }
+
     private async Task<string> UninstallCoreAsync(LocalRepository repository, LocalVersion? targetVersion,
         Action<string>? report = null, bool allowShaderDeletion = true)
     {
@@ -110,46 +125,44 @@ public sealed partial class RepositoryManagePane
         bool perPort = settings.Precompile.CacheMode == "perPort";
         var snapshots = repository.Versions.Select(ToSnapshot).ToList();
 
-        // 默认不勾选清理着色器缓存，由用户在确认弹窗里显式勾选。
-        var previewPlan = LauncherRepositoryRemoval.PlanVersionRemoval(
+        VersionRemovalPlan Plan(bool deleteFiles, bool deleteShaders) => LauncherRepositoryRemoval.PlanVersionRemoval(
             repository.Repo,
             snapshots,
             targetVersion?.Version,
             repoExtraInstallDirs: [repository.PrimaryDirectory],
             repoLevelShaderDirs: repository.RepoLevelShaderDirectories,
             perVersionShaderIsolation: perPort,
-            deleteFiles: true,
-            deleteShaders: false,
+            deleteFiles: deleteFiles,
+            deleteShaders: deleteShaders,
             dataDir: LauncherPaths.DataDir,
-            gameDir: settings.GameDir);
+            gameDir: settings.GameDir,
+            protection: RemovalPaths(settings, repository.Repo, targetVersion?.Version));
 
-        // 也算一份“如果勾选删着色器会删哪些目录”的候选，供确认弹窗内勾选框与路径预览使用。
-        var shaderCandidatePlan = LauncherRepositoryRemoval.PlanVersionRemoval(
-            repository.Repo,
-            snapshots,
-            targetVersion?.Version,
-            repoExtraInstallDirs: [repository.PrimaryDirectory],
-            repoLevelShaderDirs: repository.RepoLevelShaderDirectories,
-            perVersionShaderIsolation: perPort,
-            deleteFiles: true,
-            deleteShaders: true,
-            dataDir: LauncherPaths.DataDir,
-            gameDir: settings.GameDir);
+        // 两份预览各自保留确认前的目录身份，勾选只切换本次弹窗的删除范围。
+        var previewPlan = Plan(deleteFiles: true, deleteShaders: false);
+        var shaderCandidatePlan = allowShaderDeletion && previewPlan.DiskPlan.BlockedReason is null
+            ? Plan(deleteFiles: true, deleteShaders: true)
+            : previewPlan;
 
         var theme = DialogTheme();
         string dialogTitle = targetVersion is not null
             ? _loc("repoManageConfirmVersionTitle")
             : _loc("repoManageConfirmTitle");
 
-        CheckBox? deleteShadersCheckBox = allowShaderDeletion && shaderCandidatePlan.PlannedShaderFolders.Count > 0
-            ? new CheckBox
+        CheckBox? deleteShadersCheckBox = null;
+        if (allowShaderDeletion && shaderCandidatePlan.DiskPlan.BlockedReason is null &&
+            shaderCandidatePlan.PlannedShaderFolders.Count > 0)
+        {
+            string label = _loc("repoManageDeleteShaders");
+            deleteShadersCheckBox = new CheckBox
             {
-                Content = _loc("repoManageDeleteShaders"),
+                Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap },
                 IsChecked = false,
-                MinHeight = 0,
-                FontSize = 12.5,
-            }
-            : null;
+                MinWidth = 0,
+            };
+            AutomationProperties.SetAutomationId(deleteShadersCheckBox, "RepositoryManageDeleteShaders");
+            AutomationProperties.SetName(deleteShadersCheckBox, label);
+        }
 
         var dialog = LauncherDialog.Create(
             XamlRoot,
@@ -163,6 +176,19 @@ public sealed partial class RepositoryManagePane
             secondaryButtonText: _loc("repoManageConfirmUnregister"),
             closeButtonText: _loc("cancel"),
             defaultButton: ContentDialogButton.Close);
+
+        VersionRemovalPlan SelectedPreview() => deleteShadersCheckBox?.IsChecked == true ? shaderCandidatePlan : previewPlan;
+        void UpdateDeleteButton()
+        {
+            var disk = SelectedPreview().DiskPlan;
+            dialog.IsPrimaryButtonEnabled = disk.BlockedReason is null && disk.Folders.Count != 0;
+        }
+        UpdateDeleteButton();
+        if (deleteShadersCheckBox is not null)
+        {
+            deleteShadersCheckBox.Checked += (_, _) => UpdateDeleteButton();
+            deleteShadersCheckBox.Unchecked += (_, _) => UpdateDeleteButton();
+        }
 
         ContentDialogResult answer;
         _uninstallDialogOpen = true;
@@ -182,20 +208,30 @@ public sealed partial class RepositoryManagePane
             return "unavailable";
         }
 
+        if (settings != LauncherRuntime.Settings)
+        {
+            report(_loc("repositoryRemoveFailed"));
+            return "failed";
+        }
+
         bool deleteFiles = answer == ContentDialogResult.Primary;
         bool deleteShaders = deleteFiles && allowShaderDeletion && deleteShadersCheckBox?.IsChecked == true;
-        var plan = LauncherRepositoryRemoval.PlanVersionRemoval(
-            repository.Repo,
-            snapshots,
-            targetVersion?.Version,
-            repoExtraInstallDirs: [repository.PrimaryDirectory],
-            repoLevelShaderDirs: repository.RepoLevelShaderDirectories,
-            perVersionShaderIsolation: perPort,
-            deleteFiles: deleteFiles,
-            deleteShaders: deleteShaders,
-            dataDir: LauncherPaths.DataDir,
-            gameDir: settings.GameDir);
+        var plan = Plan(deleteFiles, deleteShaders);
 
+        if (deleteFiles)
+        {
+            // Keep the identities from the actual dialog. Replanning after the response
+            // must never expand the confirmed set or accept a replacement directory.
+            var confirmed = SelectedPreview().DiskPlan;
+            if (plan.DiskPlan.BlockedReason is not null || confirmed.BlockedReason is not null ||
+                confirmed.Folders.Count == 0 ||
+                !confirmed.Folders.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(plan.DiskPlan.Folders))
+            {
+                report(_loc("repositoryRemoveFailed"));
+                return "failed";
+            }
+            plan = plan with { DiskPlan = plan.DiskPlan with { Identities = confirmed.Identities } };
+        }
         return await ExecuteRemovalPlanAsync(repository, targetVersion, plan, deleteFiles, report);
     }
 
@@ -216,7 +252,7 @@ public sealed partial class RepositoryManagePane
 
         var plan = LauncherRepositoryRemoval.PlanVersionRemoval(repo.Repo, repo.Versions.Select(ToSnapshot).ToList(),
             version.Version, [], [], settings.Precompile.CacheMode == "perPort", true, false,
-            LauncherPaths.DataDir, settings.GameDir);
+            LauncherPaths.DataDir, settings.GameDir, RemovalPaths(settings, repo.Repo, version.Version));
         if (plan.Scope != RepositoryRemovalScope.SingleVersionKeepCurrent || plan.DiskPlan.Refused.Count != 0 ||
             plan.DiskPlan.Folders.Count == 0 || plan.RemovesShaderCache ||
             !entry.Directories.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(plan.DiskPlan.Folders))
@@ -243,6 +279,12 @@ public sealed partial class RepositoryManagePane
 
             var outcome = await Task.Run(() =>
             {
+                if (deleteFiles)
+                {
+                    LauncherInstalledBuilds.ReadForRemoval();
+                    if (plan.PlannedInstallFolders.Any(LauncherInstalledBuilds.HasPendingInstall))
+                        throw new IOException("安装登记尚未完成，请先重试安装再卸载。");
+                }
                 var result = LauncherRepositoryRemoval.Execute(plan.DiskPlan, ReportProgress);
                 if (result.Ok && deleteFiles)
                 {
@@ -269,18 +311,7 @@ public sealed partial class RepositoryManagePane
                 return "failed";
             }
 
-            RepositoryRegistryOutcome registryOutcome;
-            try
-            {
-                registryOutcome = CommitRepositoryRemoval(repository, plan);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
-            {
-                LauncherLog.Write("repo", $"卸载登记失败 {targetLabel}：{error}");
-                Reload();
-                report(RegistrationFailure(filesRemoved: deleteFiles && outcome.Deleted.Count > 0));
-                return "failed";
-            }
+            var registryOutcome = CommitRepositoryRemoval(repository, plan);
             if (deleteFiles)
                 LauncherWorkshopStore.ForgetDeletedBuilds(plan.Repo, plan.TargetVersion, plan.PlannedInstallFolders);
             report(FormatRemovalDoneNotice(repository, targetVersion, plan, registryOutcome, deleteFiles));
@@ -306,39 +337,49 @@ public sealed partial class RepositoryManagePane
 
     private static RepositoryRegistryOutcome CommitRepositoryRemoval(LocalRepository repository, VersionRemovalPlan plan)
     {
-        var adapter = LauncherRuntime.AdapterFor(repository.Repo);
-        RepositoryRegistryOutcome Remove(LauncherSettings settings) => LauncherRepositoryRemoval.CommitRemoval(
-            plan,
-            currentInstalledVersion: repository.CurrentVersion,
-            selectedRepo: settings.Ui.SelectedRepo,
-            selectedVersion: settings.Ui.SelectedVersion,
-            setCurrentInstalledBuild: build => LauncherRuntime.RegisterInstalledPort(settings, repository.Repo, build, adapter),
-            clearRepositoryRegistration: () =>
-            {
-                settings.UnmarkInstalled(repository.Repo);
-                settings.ClearLaunchProfile(repository.Repo);
-            },
-            forgetShaderCompiled: () => settings.ForgetShaderCompiled(repository.Repo),
-            setSelectedVersion: nextVersion => settings.Ui.SelectedVersion = nextVersion);
-
-        return LauncherInstalledBuilds.CommitRemoval(() => LauncherSettingsStore.WithCurrent(settings =>
-            LauncherRepositoryRemoval.CommitRegistration(settings, Remove, LauncherSettingsStore.Save)));
-    }
-
-    private string RegistrationFailure(bool filesRemoved)
-    {
-        string retry = _loc("repoManageConfirmUnregister");
-        return (_launcherText?.Language, filesRemoved) switch
+        string repo = repository.Repo;
+        var adapter = LauncherRuntime.AdapterFor(repo);
+        RepositoryRegistryOutcome? result = null;
+        bool Change(LauncherSettings draft)
         {
-            ("zh-Hant", true) => $"磁碟已清理，解除安裝登記未完成。請檢查磁碟空間及寫入權限，再選擇「{retry}」。",
-            ("en", true) => $"Files were removed, but the list could not be updated. Check disk space and write access, then select “{retry}”.",
-            ("ja", true) => $"ファイルは削除されましたが、登録の解除に失敗しました。空き容量と書き込み権限を確認し、「{retry}」を選択してください。",
-            (_, true) => $"磁盘已清理，卸载登记未完成。请检查磁盘空间和写入权限，再选择「{retry}」。",
-            ("zh-Hant", false) => "未能更新安裝清單。請檢查磁碟空間及寫入權限後重試。",
-            ("en", false) => "Could not update the installation list. Check disk space and write access, then try again.",
-            ("ja", false) => "インストール一覧を更新できません。空き容量と書き込み権限を確認し、もう一度お試しください。",
-            _ => "未能更新安装列表。请检查磁盘空间和写入权限后重试。",
-        };
+            result = LauncherRepositoryRemoval.CommitRemoval(plan, repository.CurrentVersion,
+                draft.Ui.SelectedRepo, draft.Ui.SelectedVersion,
+                build => LauncherRuntime.RegisterInstalledPort(draft, repo, build, adapter),
+                () => { draft.UnmarkInstalled(repo); draft.ClearLaunchProfile(repo); },
+                () => draft.ForgetShaderCompiled(repo),
+                version => draft.Ui.SelectedVersion = version);
+            return true;
+        }
+
+        void Publish(LauncherSettings live, LauncherSettings draft)
+        {
+            if (result!.ClearedRepository)
+            {
+                live.UnmarkInstalled(repo);
+                live.ClearLaunchProfile(repo);
+            }
+            else if (result.PromotedBuild != null)
+                live.Installed[repo] = draft.Installed[repo];
+            if (result.ForgotShaderCompiled) live.ForgetShaderCompiled(repo);
+            if (result.UpdatedSelectedVersion && Same(live.Ui.SelectedRepo, repo))
+                live.Ui.SelectedVersion = draft.Ui.SelectedVersion;
+        }
+
+        try
+        {
+            // Build index first, then settings, as for adoption. A rejected settings
+            // write restores the old index without publishing a draft to the UI.
+            return LauncherInstalledBuilds.CommitRemoval(() =>
+            {
+                if (!LauncherSettingsStore.TryCommit(Change, Publish))
+                    throw new IOException("无法保存卸载后的设置。请检查写入权限或重新载入设置。");
+                return result!;
+            });
+        }
+        catch (Exception error) when (plan.DiskPlan.Folders.Count > 0 && error is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException($"文件清理已完成，但卸载登记未完成。请重试「仅移出列表」。{error.Message}", error);
+        }
     }
 
     private string FormatRemovalDoneNotice(
@@ -430,7 +471,7 @@ public sealed partial class RepositoryManagePane
     }
 
     /// <summary>把某个已装版本设为当前版本（不动文件，只改登记与首页选择）。</summary>
-    private void SwitchToVersion(LocalRepository repository, LocalVersion version)
+    private async void SwitchToVersion(LocalRepository repository, LocalVersion version)
     {
         var record = (LauncherRuntime.RepositoryCatalog ?? _catalog)?.Find(repository.Repo);
         if (RepositoryLaunchCheck.FindVersion(record, version.Version) is { IsLauncherCompatible: false } contract)
@@ -445,37 +486,27 @@ public sealed partial class RepositoryManagePane
             Notice(_loc("shaderCleanupBusy"));
             return;
         }
-        var build = LauncherInstalledBuilds.Load().FirstOrDefault(entry =>
-            Same(entry.Repo, repository.Repo) && Same(entry.Version, version.Version) &&
-            LauncherInstalledBuilds.Find(entry.Repo, entry.Version, entry.BuildId) is not null);
+        InstalledBuild? build;
+        try
+        {
+            using var write = await LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(
+                repository.Repo, CancellationToken.None);
+            build = await LauncherRepositoryInstall.FindVerifiedLocalAsync(LauncherRuntime.RepositoryCatalog ?? _catalog,
+                LauncherRuntime.Settings, repository.Repo, version.Version, CancellationToken.None);
+            if (build is not null)
+                LauncherRepositoryRegistration.Commit(build, select: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
+                                           or InvalidOperationException or ArgumentException)
+        {
+            Notice(string.Format(CultureInfo.CurrentCulture, _loc("repoManageFailed"), error.Message));
+            Reload();
+            return;
+        }
         if (build is null)
         {
             Notice(_loc("repoManageSwitchMissing"));
             Reload();
-            return;
-        }
-
-        bool saved;
-        try
-        {
-            var adapter = LauncherRuntime.AdapterFor(repository.Repo);
-            saved = LauncherRuntime.CommitInstalledPort(build, adapter, select: true, resetShaders: true) is not null;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            LauncherLog.Write("repo", $"切换版本登记失败 {repository.Repo}/{build.Version}：{error.Message}");
-            saved = false;
-        }
-        if (!saved)
-        {
-            Reload();
-            Notice(_launcherText?.Language switch
-            {
-                "zh-Hant" => "版本切換未儲存，已保留原選擇。請檢查磁碟空間及寫入權限後重試。",
-                "en" => "Version switch could not be saved. Your previous selection was kept. Check disk space and write access, then try again.",
-                "ja" => "バージョンの切り替えを保存できなかったため、元の選択を維持しました。空き容量と書き込み権限を確認し、もう一度お試しください。",
-                _ => "版本切换未保存，已保留原选择。请检查磁盘空间和写入权限后重试。",
-            });
             return;
         }
 
@@ -521,7 +552,7 @@ public sealed partial class RepositoryManagePane
                 CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
                 Padding = new Thickness(10, 8, 10, 8),
             };
-            box.Child = LauncherDialog.Text(string.Join(Environment.NewLine, paths), theme, monospace: true, fontSize: 11.5);
+            box.Child = LauncherDialog.Text(string.Join(Environment.NewLine, paths), theme, monospace: true, fontSize: 12);
             return box;
         }
 
@@ -531,6 +562,9 @@ public sealed partial class RepositoryManagePane
                 repository.Title, targetVersion.Title)
             : string.Format(CultureInfo.CurrentCulture, _loc("repoManageConfirmBody"), repository.Title);
         panel.Children.Add(LauncherDialog.Text(lead, theme, fontSize: 13.5));
+
+        if (previewPlan.DiskPlan.BlockedReason is { } refusal)
+            panel.Children.Add(LauncherDialog.Text(refusal, theme, fontSize: 12.5));
 
         // 2. 受影响版本与当前版本回退说明
         if (targetVersion is null && repository.Versions.Count > 0)
@@ -583,20 +617,15 @@ public sealed partial class RepositoryManagePane
         }
 
         // 5. 着色器缓存处理（弹窗内显式勾选，默认不勾选）
-        if (shaderCandidatePlan.PlannedShaderFolders.Count > 0)
+        if (deleteShadersCheckBox is not null)
         {
             var shaderSection = new StackPanel { Spacing = 6 };
             shaderSection.Children.Add(SectionHeader(_loc("repoManageConfirmShaders")));
             shaderSection.Children.Add(PathListBox(shaderCandidatePlan.PlannedShaderFolders));
-            var shaderHint = LauncherDialog.Text(
-                deleteShadersCheckBox?.IsChecked == true ? _loc("repoManageConfirmShadersDelete") : _loc("repoManageConfirmShadersKeep"),
-                theme, fontSize: 12);
-            if (deleteShadersCheckBox is not null)
-            {
-                deleteShadersCheckBox.Checked += (_, _) => shaderHint.Text = _loc("repoManageConfirmShadersDelete");
-                deleteShadersCheckBox.Unchecked += (_, _) => shaderHint.Text = _loc("repoManageConfirmShadersKeep");
-                shaderSection.Children.Add(deleteShadersCheckBox);
-            }
+            var shaderHint = LauncherDialog.Text(_loc("repoManageConfirmShadersKeep"), theme, fontSize: 12);
+            deleteShadersCheckBox.Checked += (_, _) => shaderHint.Text = _loc("repoManageConfirmShadersDelete");
+            deleteShadersCheckBox.Unchecked += (_, _) => shaderHint.Text = _loc("repoManageConfirmShadersKeep");
+            shaderSection.Children.Add(deleteShadersCheckBox);
             shaderSection.Children.Add(shaderHint);
             panel.Children.Add(shaderSection);
         }

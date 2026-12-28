@@ -82,15 +82,16 @@ public sealed partial class WorkshopPane
         _ => "",
     };
 
-    private bool IsCurrentPluginUpdate(WorkshopPluginUpdate update)
+    private WorkshopItem? CurrentPluginUpdate(WorkshopPluginUpdate update)
     {
         var expected = update.Item;
-        var latest = (_modUpdateCatalog ?? _items).FirstOrDefault(item => item.Kind == "plugin" &&
+        if (WorkshopOffline || _modUpdateCatalog is null) return null;
+        var latest = _modUpdateCatalog.FirstOrDefault(item => item.Kind == "plugin" &&
             item.Id.Equals(expected.Id, StringComparison.OrdinalIgnoreCase));
         return latest is not null && latest.Version == expected.Version &&
             latest.PackageSha256 == expected.PackageSha256 && latest.PackageUrl == expected.PackageUrl &&
             latest.Capabilities.SequenceEqual(expected.Capabilities) &&
-            PluginUpdateSource(latest, ReadUpdateInventory())?.Version == update.InstalledVersion;
+            PluginUpdateSource(latest, ReadUpdateInventory())?.Version == update.InstalledVersion ? latest : null;
     }
 
     internal async Task<(bool Ok, string Message)> ApplyPluginUpdateAsync(WorkshopPluginUpdate update, XamlRoot root,
@@ -100,7 +101,7 @@ public sealed partial class WorkshopPane
         string changed = T("workshopModUpdateChanged", "安装状态已改变，请重新检查更新。");
         try
         {
-            if (_lifetime.IsCancellationRequested || _text is null || !IsCurrentPluginUpdate(update))
+            if (_lifetime.IsCancellationRequested || _text is null || CurrentPluginUpdate(update) is null)
                 return (false, changed);
             var installed = PluginsPane.InstalledCapabilities(item.Id);
             var content = PluginsPane.VersionChangeContent(DialogTheme, _text.Get,
@@ -116,11 +117,11 @@ public sealed partial class WorkshopPane
                 return (false, T("consoleStateCancelled", "已取消"));
 
             // The selected install or catalog can change while another dialog is ahead of us.
-            if (!IsCurrentPluginUpdate(update) ||
+            if (CurrentPluginUpdate(update) is not { } current ||
                 !Enumerable.SequenceEqual(installed ?? [], PluginsPane.InstalledCapabilities(item.Id) ?? [],
                     StringComparer.OrdinalIgnoreCase))
                 return (false, changed);
-            return await InstallItemAsync(item, reportProgress);
+            return await InstallItemAsync(current, reportProgress);
         }
         catch (OperationCanceledException) { return (false, T("consoleStateCancelled", "已取消")); }
         catch (Exception error)

@@ -20,6 +20,7 @@ public sealed partial class SettingsPane
 
     private LauncherPluginHost? _pluginHost;
     private bool _widgetsSyncing;
+    private string? _widgetsLanguage;
     private readonly List<ToggleSwitch> _pluginWidgetToggles = [];
 
     private string WidgetText(string key, string fallback)
@@ -62,7 +63,12 @@ public sealed partial class SettingsPane
         AutomationProperties.SetName(WidgetFpsToggle, WidgetFpsLabel.Text);
         AutomationProperties.SetLabeledBy(WidgetGpuOverrideBox, WidgetGpuOverrideLabel);
 
-        RefreshWidgetsPage();
+        string language = _launcherText?.Language ?? string.Empty;
+        if (_widgetsLanguage != language)
+        {
+            _widgetsLanguage = language;
+            RefreshWidgetsPage();
+        }
     }
 
     internal void RefreshWidgetsPage()
@@ -78,7 +84,8 @@ public sealed partial class SettingsPane
             WidgetPlayabilityToggle.IsOn = settings.EnablePlayability;
             WidgetFpsToggle.IsOn = settings.EnableFps;
             string gpuOverride = settings.GpuOverride ?? string.Empty;
-            if (!string.Equals(WidgetGpuOverrideBox.Text, gpuOverride, StringComparison.Ordinal))
+            if (WidgetGpuOverrideBox.FocusState == FocusState.Unfocused &&
+                !string.Equals(WidgetGpuOverrideBox.Text, gpuOverride, StringComparison.Ordinal))
                 WidgetGpuOverrideBox.Text = gpuOverride;
         }
         finally
@@ -103,7 +110,11 @@ public sealed partial class SettingsPane
         var widgets = _pluginHost?.AllWidgets().Where(item => !item.Plugin.IsDanmakuWidget).ToList() ?? [];
         PluginWidgetsEmptyText.Visibility = widgets.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (widgets.Count == 0)
+        {
+            ApplyPluginWidgetSkin();
+            InvalidateSettingIndex();
             return;
+        }
 
         string language = _launcherText?.Language ?? string.Empty;
         var textBrush = (Brush)Resources["TextBrush"];
@@ -180,6 +191,8 @@ public sealed partial class SettingsPane
             LauncherCornerStyle.Sweep(rowCard);
             PluginWidgetsList.Children.Add(rowCard);
         }
+        ApplyPluginWidgetSkin();
+        InvalidateSettingIndex();
     }
 
     private Control[] WidgetsFocusStops()

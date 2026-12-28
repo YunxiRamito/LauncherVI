@@ -2,14 +2,31 @@
 # 用法：pwsh -NoProfile -File tools\build-installer.ps1 -Version <四段 FileVersion>
 param(
     [string]$Version = '',
-    [string]$Channel = 'alpha',
-    [string]$TrustFile = 'Updates\trust.alpha.json'
+    [string]$Channel = 'preview',
+    [string]$TrustFile = 'Updates\trust.preview.json',
+    # Optional local rehearsal only. This never changes the signed update payload.
+    [string]$FontBaseline = '',
+    [switch]$BuildFontPatch
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $root 'LauncherVI.csproj'
 $projectXml = [xml](Get-Content -Raw -Encoding UTF8 -LiteralPath $project)
+$label = $projectXml.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+$isPreview = $label.Contains('-')
+if ($BuildFontPatch -and ($isPreview -or !$FontBaseline)) {
+    throw '字体精简包仅适用于已有正式版字体基线的 2.x 后续版本。'
+}
+if ($isPreview) {
+    $trust = Get-Content -LiteralPath (Join-Path $root $TrustFile) -Raw | ConvertFrom-Json
+    if ($Channel -cne 'preview' -or $trust.channel -cne 'preview' -or
+        $trust.feedUris.Count -ne 0 -or $trust.manifestPublicKeyPem -cne '') {
+        throw '手动预览版须使用独立的空更新源配置。'
+    }
+} elseif ($Channel -ceq 'preview') {
+    throw '正式发行必须显式指定正式通道和更新源。'
+}
 $fileVersion = [string]($projectXml.SelectSingleNode('/Project/PropertyGroup/FileVersion').'#text')
 if (-not $Version) { $Version = $fileVersion }
 if ($Version -cne $fileVersion -or $Version -cnotmatch '\A(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){3}\z') {
@@ -69,7 +86,9 @@ $iscc = @(
     'C:\Program Files\Inno Setup 6\ISCC.exe'
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw '找不到 ISCC.exe，请先安装 Inno Setup 6（winget install JRSoftware.InnoSetup）' }
-& $iscc "/DAppVersion=$Version" "/DAppFiles=$appDir" "/DOutputDir=$setupDir" `
+$innoOptions = @()
+if ($isPreview) { $innoOptions += '/DLauncherPreview=1' }
+& $iscc @innoOptions "/DAppVersion=$Version" "/DAppFiles=$appDir" "/DOutputDir=$setupDir" `
     "/DPrereqExe=$prereqDir\LauncherVI.Prereq.exe" (Join-Path $root 'bootstrap\installer\installer.iss') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "安装包构建失败（退出码 $LASTEXITCODE）" }
 $setupInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $setupDir "LauncherVI-Setup-$Version.exe"))
@@ -85,6 +104,16 @@ Write-Host "== 4/5 自更新包（zip，只放启动器自己的东西）"
 # 覆盖式更新不会删它们。首次安装靠 setup exe，那份是完整自包含。
 $runtimeIdentity = Get-LauncherRuntimeIdentity -Root $appDir
 $payloadSplit = Split-LauncherPayload -Root $appDir
+$fontInventory = Get-LauncherFontInventory -Payload $payloadSplit -Version $Version -Channel $Channel
+$baselineInventory = $null
+$requiredFonts = @()
+if ($FontBaseline) {
+    try {
+        $baselineInventory = Read-LauncherFontBaseline -Path $FontBaseline
+        $requiredFonts = @(Get-LauncherUnchangedFonts -Current $fontInventory -Baseline $baselineInventory)
+    }
+    catch { Write-Warning '字体基线无法核实，保留完整字体。' }
+}
 Write-Host ("   运行时指纹：{0}" -f $runtimeIdentity)
 Write-Host ("   载荷分类：启动器自有 {0} 个 / 运行时与 SDK {1} 个（后者不进 zip）" -f
     $payloadSplit.App.Count, $payloadSplit.Runtime.Count)
@@ -105,6 +134,7 @@ $forbiddenInZip = @(
     'Microsoft.ui.xaml.dll', 'Microsoft.Windows.SDK.NET.dll', 'onnxruntime.dll', 'DirectML.dll'
 )
 $requiredInZip = @(
+    'LICENSE.md', 'Resources/Horizon/Avenue.png', 'Resources/fonts/Audiowide-Regular.ttf',
     $whaleSprite,
     'licenses/fluentui-system-icons.txt', 'licenses/webwallgl.txt',
     'LauncherVI.exe', 'LauncherVI.dll', 'LauncherVI.deps.json', 'LauncherVI.runtimeconfig.json',
@@ -136,6 +166,15 @@ foreach ($entry in $zipEntries) {
     }
 }
 
+Assert-LauncherZipFonts -Path $zip -Inventory $fontInventory
+if ($requiredFonts.Count -eq 6) {
+    $testZip = Write-LauncherOfflineFontTestZip -Payload $payloadSplit -Current $fontInventory -Baseline $baselineInventory
+    Write-Host ("   字体离线演练通过，压缩后减少 {0:N0} 字节。测试包不签名，不进入 feed。" -f
+        ((Get-Item -LiteralPath $zip).Length - (Get-Item -LiteralPath $testZip.Path).Length))
+} elseif ($FontBaseline) {
+    Write-Host '   字体清单不能复用，跳过精简演练。'
+}
+
 Write-Host "== 5/5 签名清单"
 $size = (Get-Item $zip).Length
 $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
@@ -157,18 +196,48 @@ $rsa = [System.Security.Cryptography.RSA]::Create()
 $rsa.ImportFromPem((Get-Content -Raw -Encoding UTF8 $keyPath))
 $signature = $rsa.SignData($payloadBytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
     [System.Security.Cryptography.RSASignaturePadding]::Pss)
-$rsa.Dispose()
+try {
+    # Keep the complete signed upgrade for the 1.2.1 bridge. The optional
+    # schema-2 patch belongs to a separate endpoint for later 2.x clients.
+    if ($BuildFontPatch -and $requiredFonts.Count -eq 6 -and
+        [version]$Version -gt [version]'2.0.0.0' -and
+        [version]$baselineInventory.version -ge [version]'2.0.0.0') {
+        $patchDir = Join-Path $publish "font-patch-$Version"
+        New-Item -ItemType Directory -Path $patchDir -ErrorAction Stop | Out-Null
+        $patchPath = Join-Path $patchDir "LauncherVI-$Version.zip"
+        Copy-Item -LiteralPath $testZip.Path -Destination $patchPath
+        Assert-LauncherZipFonts -Path $patchPath -Inventory $fontInventory -WithoutFonts
+        $patch = $payload | ConvertFrom-Json -AsHashtable -DateKind String
+        $patch.schema = 2
+        $patch.requiredFonts = $requiredFonts
+        $patch.sha256 = (Get-FileHash -LiteralPath $patchPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $patch.sizeBytes = (Get-Item -LiteralPath $patchPath).Length
+        $patchBytes = [Text.Encoding]::UTF8.GetBytes(($patch | ConvertTo-Json -Depth 5 -Compress))
+        $patchSignature = $rsa.SignData($patchBytes, [Security.Cryptography.HashAlgorithmName]::SHA256,
+            [Security.Cryptography.RSASignaturePadding]::Pss)
+        $patchEnvelope = [ordered]@{
+            payload = [Convert]::ToBase64String($patchBytes)
+            signature = [Convert]::ToBase64String($patchSignature)
+        } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText((Join-Path $patchDir 'manifest.json'), $patchEnvelope + "`n")
+    }
+} finally { $rsa.Dispose() }
 $envelope = [ordered]@{
     payload   = [Convert]::ToBase64String($payloadBytes)
     signature = [Convert]::ToBase64String($signature)
 } | ConvertTo-Json -Compress
 [IO.File]::WriteAllText((Join-Path $feedDir 'manifest.json'), $envelope + "`n")
 Copy-Item (Join-Path $feedDir 'manifest.json') (Join-Path $feedDir 'manifest-mirror.json') -Force
+Write-LauncherFontInventory -Inventory $fontInventory -Path (Join-Path $publish 'font-inventory.json')
 
 Write-Host ""
 $setupExe = Get-ChildItem $setupDir -Filter "LauncherVI-Setup-$Version.exe" | Select-Object -First 1
 if (-not $setupExe) { throw "安装包没生成：$setupDir 里没有 LauncherVI-Setup-$Version.exe" }
 Write-Host ("安装包  : " + $setupExe.FullName + "  ($([math]::Round($setupExe.Length/1MB,1)) MB)")
+if ($isPreview) {
+    Write-Host "预览版 $label 仅公开完整安装器。签名清单和增量包仅供离线检查。"
+    return
+}
 Write-Host ("更新包  : $zip  ($([math]::Round($size/1MB,1)) MB) [仅用于 R2 在线热更新，不含运行时；独立绿色版请用 tools\Build-Portable.ps1]")
 Write-Host ("清单    : " + (Join-Path $feedDir 'manifest.json'))
 Write-Host ""

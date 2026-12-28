@@ -47,6 +47,15 @@ internal sealed class LauncherThemePack
     public IReadOnlyList<string> GameLaunchLoopFrames { get; }
     public IReadOnlyList<LauncherThemeSound> ButtonSounds { get; }
     public string RootPath { get; }
+    public LauncherSkin? Skin { get; }
+    public int SchemaVersion => Skin is null ? 1 : 2;
+    public string MinLauncherVersion { get; }
+    public bool HasAnimations => LauncherIntroVideo != null || GameLaunchLoopVideo != null ||
+        LauncherIntroFrames.Count > 0 || GameLaunchIntroFrames.Count > 0 || GameLaunchLoopFrames.Count > 0 ||
+        Skin is { } skin && (skin.Animations.Values.Any(preset => preset != "none") || skin.Backgrounds.Values.Any(path =>
+            skin.AnimatedWebP.Contains(path) ||
+            Path.GetExtension(path).ToLowerInvariant() is ".gif" or ".mp4" or ".webm" or ".htm" or ".html"));
+    public bool HasSounds => ButtonSounds.Count > 0 || LauncherIntroAudio != null || GameLaunchAudioTracks.Count > 0;
     public bool SupportsViScaleformScenes => GameVariant == "vi" &&
         File.Exists(Path.Combine(RootPath, "media", "scenes-v2", "index.json"));
     public bool SupportsLayeredScenePlayback => GameVariant switch
@@ -74,7 +83,9 @@ internal sealed class LauncherThemePack
         IEnumerable<string> gameLaunchLoopFrames,
         IEnumerable<LauncherThemeSound> buttonSounds,
         string rootPath,
-        string? gameLaunchLoopVideo = null)
+        string? gameLaunchLoopVideo = null,
+        LauncherSkin? skin = null,
+        string minLauncherVersion = "")
     {
         Id = id;
         DisplayName = displayName;
@@ -92,7 +103,10 @@ internal sealed class LauncherThemePack
         GameLaunchIntroFrames = Array.AsReadOnly(gameLaunchIntroFrames.ToArray());
         GameLaunchLoopFrames = Array.AsReadOnly(gameLaunchLoopFrames.ToArray());
         var family = ClassicProfile(id);
-        ButtonSounds = Array.AsReadOnly(buttonSounds.Where(s => family == null || s.ProfileId == family).ToArray());
+        Skin = skin;
+        MinLauncherVersion = minLauncherVersion;
+        ButtonSounds = Array.AsReadOnly(buttonSounds.Where(s => family == null || s.ProfileId == family ||
+            (skin is not null && s.ProfileId == "skin")).ToArray());
         RootPath = rootPath;
     }
 }
@@ -102,6 +116,10 @@ internal sealed class LauncherThemeManifest
 {
     [JsonPropertyName("schemaVersion")]
     public int SchemaVersion { get; init; }
+    [JsonPropertyName("minLauncherVersion")]
+    public string? MinLauncherVersion { get; init; }
+    [JsonPropertyName("skin")]
+    public LauncherSkin? Skin { get; init; }
     [JsonPropertyName("id")]
     public string? Id { get; init; }
     [JsonPropertyName("displayName")]
@@ -113,7 +131,7 @@ internal sealed class LauncherThemeManifest
     [JsonPropertyName("danmakuAccent")]
     public string? DanmakuAccent { get; init; }
     [JsonPropertyName("frameDurationMilliseconds")]
-    public int FrameDurationMilliseconds { get; init; }
+    public int? FrameDurationMilliseconds { get; init; }
     [JsonPropertyName("loadingTextLayout")]
     public string? LoadingTextLayout { get; init; }
     [JsonPropertyName("launcherIntroVideo")]
@@ -170,6 +188,22 @@ internal sealed class LauncherThemePackValidationException : LauncherThemePackSt
     }
 }
 
+// Metadata only. A newer version's settings, markup and assets must never reach a renderer.
+internal sealed record LauncherThemePackIncompatibility(string Id, string DisplayName, string MinLauncherVersion);
+
+internal sealed class LauncherThemePackVersionException : LauncherThemePackStoreException
+{
+    internal LauncherThemePackVersionException(string id, string name, string minimum, string sourcePath)
+        : base(LauncherVersionRequirement.Label(minimum, "en"), sourcePath)
+    {
+        Requirement = new(id, name, minimum);
+    }
+
+    internal LauncherThemePackIncompatibility Requirement { get; }
+    internal string Id => Requirement.Id;
+    internal string MinLauncherVersion => Requirement.MinLauncherVersion;
+}
+
 internal sealed class LauncherThemePackAlreadyInstalledException : LauncherThemePackStoreException
 {
     internal LauncherThemePackAlreadyInstalledException(string id, string destinationPath)
@@ -217,8 +251,11 @@ internal sealed class LauncherThemePackStore
     private const int MaxButtonSounds = 128;
     private const int MaxManifestBytes = 1024 * 1024;
     private const long MaxArchiveBytes = LauncherThemeCatalog.MaxPackBytes;
-    private const long MaxSingleFileBytes = 64L * 1024 * 1024;
+    internal const long MaxSingleFileBytes = 64L * 1024 * 1024;
     internal const long MaxExpandedBytes = MaxArchiveBytes * 2;
+    // New archives (including legacy imports) always pass the smaller extraction limit first.
+    // A previously installed schema-1 directory may still contain up to the old 2 GiB budget.
+    private const long LegacyInstalledBytes = 2L * 1024 * 1024 * 1024;
     private const int MinFrameDurationMilliseconds = 16;
     private const int MaxFrameDurationMilliseconds = 10_000;
     private const string StagingPrefix = ".staging-";
@@ -246,26 +283,32 @@ internal sealed class LauncherThemePackStore
     };
 
     private readonly string _rootPath;
+    private readonly Version? _currentLauncherVersion;
     private SemaphoreSlim WriteGate => StoreGates.GetOrAdd(_rootPath, static _ => new SemaphoreSlim(1, 1));
     private object SyncRoot => StoreLocks.GetOrAdd(_rootPath, static _ => new object());
 
-    internal LauncherThemePackStore()
-    {
-        _rootPath = ResolveRootPath();
-    }
+    internal LauncherThemePackStore() => _rootPath = ResolveRootPath();
+
+    // Explicit target for the isolated author validator and version-transition tests.
+    internal LauncherThemePackStore(Version currentLauncherVersion) : this() =>
+        _currentLauncherVersion = currentLauncherVersion;
 
     // UI callers must distinguish an unreadable store from a genuinely empty one.
     // An incomplete snapshot must never drive an install, uninstall or record pruning.
-    internal bool TryLoadInstalled(out IReadOnlyList<LauncherThemePack> packs)
+    internal bool TryLoadInstalled(out IReadOnlyList<LauncherThemePack> packs) => TryLoadInstalled(out packs, out _);
+
+    internal bool TryLoadInstalled(out IReadOnlyList<LauncherThemePack> packs,
+        out IReadOnlyList<LauncherThemePackIncompatibility> incompatible)
     {
         try
         {
-            packs = LoadInstalled();
+            packs = LoadInstalled(out incompatible);
             return true;
         }
         catch (Exception error) when (IsStoreReadError(error))
         {
             packs = Array.Empty<LauncherThemePack>();
+            incompatible = [];
             return false;
         }
     }
@@ -275,16 +318,20 @@ internal sealed class LauncherThemePackStore
     /// A malformed child fails the call with LauncherThemePackValidationException; filesystem access errors
     /// propagate as I/O exceptions.
     /// </summary>
-    internal IReadOnlyList<LauncherThemePack> LoadInstalled()
+    internal IReadOnlyList<LauncherThemePack> LoadInstalled() => LoadInstalled(out _);
+
+    private IReadOnlyList<LauncherThemePack> LoadInstalled(out IReadOnlyList<LauncherThemePackIncompatibility> incompatible)
     {
         lock (SyncRoot)
         {
+            incompatible = [];
             if (!TryGetAttributes(_rootPath, out var rootAttributes))
                 return Array.Empty<LauncherThemePack>();
 
             EnsureOrdinaryDirectory(_rootPath, rootAttributes, "The theme store root must be a normal directory.");
             RecoverInterruptedOperations();
             var packs = new List<LauncherThemePack>();
+            var blocked = new List<LauncherThemePackIncompatibility>();
             foreach (var entryPath in Directory.EnumerateFileSystemEntries(_rootPath))
             {
                 var directoryName = Path.GetFileName(entryPath);
@@ -301,9 +348,18 @@ internal sealed class LauncherThemePackStore
 
                 if (IsStagingDirectoryName(directoryName))
                     continue;
-                packs.Add(LoadPackFromDirectory(entryPath, expectedDirectoryId: directoryName));
+                try
+                {
+                    packs.Add(LoadPackFromDirectory(entryPath, expectedDirectoryId: directoryName));
+                }
+                catch (LauncherThemePackVersionException error)
+                {
+                    blocked.Add(error.Requirement);
+                }
             }
 
+            blocked.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id));
+            incompatible = blocked.AsReadOnly();
             packs.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id));
             return Array.AsReadOnly(packs.ToArray());
         }
@@ -315,7 +371,7 @@ internal sealed class LauncherThemePackStore
     /// <exception cref="LauncherThemePackStoreException">The target is not a normal directory or contains a reparse point.</exception>
     /// <exception cref="IOException">A filesystem operation failed.</exception>
     /// <exception cref="UnauthorizedAccessException">The store or package cannot be accessed.</exception>
-    internal bool Uninstall(string id)
+    internal bool Uninstall(string id, LauncherThemePackIncompatibility? confirmedIncompatible = null)
     {
         if (!IsAsciiSlug(id, maxLength: 64))
             throw new ArgumentException("The theme ID must be a lowercase ASCII slug.", nameof(id));
@@ -343,10 +399,34 @@ internal sealed class LauncherThemePackStore
             if ((targetAttributes & FileAttributes.Directory) == 0)
                 throw new LauncherThemePackStoreException("The uninstall target is not a directory.", targetPath);
 
+            // A confirmation only applies to the exact incompatible theme shown in the dialog.
+            // Re-read under the store lock, including when the theme has since become compatible.
+            try
+            {
+                _ = ReadManifest(GetContainedPath(targetPath, ManifestFileName), id, expectedMinLauncherVersion: null);
+                if (confirmedIncompatible != null)
+                    throw new LauncherThemePackStoreException("The theme changed after uninstall confirmation.", targetPath);
+            }
+            catch (LauncherThemePackVersionException error) when (error.Requirement == confirmedIncompatible)
+            {
+                // Only a matching, explicit confirmation bypasses the version guard.
+            }
             EnsureNoReparsePointsRecursively(targetPath);
             RemoveVerifiedBackups(id);
-            DeleteDirectoryTreeRejectingReparsePoints(targetPath);
-            return true;
+            // Move the intact package out of the live namespace before deleting any file.
+            // Files still in use by a decoder can be reclaimed on the next inventory read.
+            var lease = CreateStagingLease();
+            string wrapper = Path.GetDirectoryName(lease.Name)!;
+            try
+            {
+                Directory.Move(targetPath, Path.Combine(wrapper, StagingPayload));
+                return true;
+            }
+            finally
+            {
+                lease.Dispose();
+                TryReclaimExtraction(wrapper);
+            }
         }
     }
 
@@ -364,7 +444,8 @@ internal sealed class LauncherThemePackStore
     internal async Task<LauncherThemePack> InstallArchiveAsync(
         string archivePath,
         CancellationToken cancellationToken = default)
-        => await RunExclusiveInstallAsync(archivePath, expectedId: null, replaceExisting: false, cancellationToken)
+        => await RunExclusiveInstallAsync(archivePath, expectedId: null, replaceExisting: false, cancellationToken,
+            expectedSchema: null, expectedTags: null, expectedMinLauncherVersion: null)
             .ConfigureAwait(false);
 
     /// <summary>
@@ -374,12 +455,16 @@ internal sealed class LauncherThemePackStore
     internal async Task<LauncherThemePack> InstallArchiveAsync(
         string archivePath,
         string expectedId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int? expectedSchema = null,
+        IReadOnlyCollection<string>? expectedTags = null,
+        string? expectedMinLauncherVersion = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedId);
         if (!IsAsciiSlug(expectedId, maxLength: 64))
             throw new ArgumentException("The theme ID must be a lowercase ASCII slug.", nameof(expectedId));
-        return await RunExclusiveInstallAsync(archivePath, expectedId, replaceExisting: false, cancellationToken)
+        return await RunExclusiveInstallAsync(archivePath, expectedId, replaceExisting: false, cancellationToken,
+            expectedSchema, expectedTags, expectedMinLauncherVersion)
             .ConfigureAwait(false);
     }
 
@@ -392,12 +477,16 @@ internal sealed class LauncherThemePackStore
     internal async Task<LauncherThemePack> UpgradeArchiveAsync(
         string archivePath,
         string expectedId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int? expectedSchema = null,
+        IReadOnlyCollection<string>? expectedTags = null,
+        string? expectedMinLauncherVersion = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedId);
         if (!IsAsciiSlug(expectedId, maxLength: 64))
             throw new ArgumentException("The theme ID must be a lowercase ASCII slug.", nameof(expectedId));
-        return await RunExclusiveInstallAsync(archivePath, expectedId, replaceExisting: true, cancellationToken)
+        return await RunExclusiveInstallAsync(archivePath, expectedId, replaceExisting: true, cancellationToken,
+            expectedSchema, expectedTags, expectedMinLauncherVersion)
             .ConfigureAwait(false);
     }
 
@@ -405,13 +494,17 @@ internal sealed class LauncherThemePackStore
         string archivePath,
         string? expectedId,
         bool replaceExisting,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? expectedSchema,
+        IReadOnlyCollection<string>? expectedTags,
+        string? expectedMinLauncherVersion)
     {
         var gate = WriteGate;
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            return await InstallArchiveCoreAsync(archivePath, expectedId, replaceExisting, cancellationToken)
+            return await InstallArchiveCoreAsync(archivePath, expectedId, replaceExisting, cancellationToken,
+                expectedSchema, expectedTags, expectedMinLauncherVersion)
                 .ConfigureAwait(false);
         }
         finally
@@ -424,7 +517,10 @@ internal sealed class LauncherThemePackStore
         string archivePath,
         string? expectedId,
         bool replaceExisting,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? expectedSchema,
+        IReadOnlyCollection<string>? expectedTags,
+        string? expectedMinLauncherVersion)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         cancellationToken.ThrowIfCancellationRequested();
@@ -440,9 +536,7 @@ internal sealed class LauncherThemePackStore
         if (!string.Equals(Path.GetExtension(fullArchivePath), ".vitheme", StringComparison.OrdinalIgnoreCase))
             throw Validation("Theme packages must use the .vitheme extension (ZIP format).", fullArchivePath);
 
-        var archiveInfo = new FileInfo(fullArchivePath);
-        if (archiveInfo.Length > MaxArchiveBytes)
-            throw Validation($"The archive exceeds the {MaxArchiveBytes} byte compressed-size limit.", fullArchivePath);
+        ValidateArchiveSize(new FileInfo(fullArchivePath).Length, fullArchivePath);
 
         lock (SyncRoot)
             RecoverInterruptedOperations();
@@ -451,8 +545,7 @@ internal sealed class LauncherThemePackStore
         {
             await using var archiveStream = new FileStream(
                 fullArchivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
-            if (archiveStream.Length > MaxArchiveBytes)
-                throw Validation($"The archive exceeds the {MaxArchiveBytes} byte compressed-size limit.", fullArchivePath);
+            ValidateArchiveSize(archiveStream.Length, fullArchivePath);
             using var archive = new ZipArchive(archiveStream, ZipArchiveMode.Read, leaveOpen: false);
             var entries = PreflightArchive(archive, fullArchivePath);
             cancellationToken.ThrowIfCancellationRequested();
@@ -464,7 +557,24 @@ internal sealed class LauncherThemePackStore
             EnsureOrdinaryDirectory(stagingPath, File.GetAttributes(stagingPath), "Expected a normal staging directory.");
             await ExtractArchiveAsync(entries, stagingPath, cancellationToken).ConfigureAwait(false);
 
-            var stagedPack = LoadPackFromDirectory(stagingPath, expectedDirectoryId: null);
+            var stagedPack = LoadPackFromDirectory(stagingPath, expectedDirectoryId: null, expectedMinLauncherVersion);
+            if (expectedSchema.HasValue && stagedPack.SchemaVersion != expectedSchema.Value)
+                throw Validation("The theme archive schema does not match its catalogue entry.", stagingPath);
+            if (expectedTags is not null)
+            {
+                foreach (var tag in expectedTags)
+                {
+                    bool supported = tag switch
+                    {
+                        "animation" => stagedPack.HasAnimations,
+                        "sound" => stagedPack.HasSounds,
+                        "dualMode" => stagedPack.Skin?.Appearance.SupportsDualMode == true,
+                        _ => true // Ignore unrelated catalogue metadata.
+                    };
+                    if (!supported)
+                        throw Validation($"The theme lacks the advertised '{tag}' feature.", stagingPath);
+                }
+            }
             if (expectedId is not null && !string.Equals(stagedPack.Id, expectedId, StringComparison.Ordinal))
             {
                 throw Validation(
@@ -479,7 +589,11 @@ internal sealed class LauncherThemePackStore
                 {
                     // The UI's installed list may predate the download. Never discard an unrelated
                     // directory or user files added since the theme was last loaded.
-                    _ = LoadPackFromDirectory(destinationPath, expectedDirectoryId: stagedPack.Id);
+                    var installed = LoadPackFromDirectory(destinationPath, expectedDirectoryId: stagedPack.Id);
+                    // A legacy feed can still serve this ID if the V2 feed goes offline or
+                    // a different download finishes first. Keep manual local restores available.
+                    if (expectedSchema.HasValue && stagedPack.SchemaVersion < installed.SchemaVersion)
+                        throw Validation("A catalogue update cannot downgrade the installed theme schema.", stagingPath);
                     var backupPath = CreateReservedStagingPath(backup: true);
                     ReplaceDirectoryWithStaging(stagingPath, destinationPath, backupPath, Directory.Move, cancellationToken);
                     // A failed restore must leave the backup available for recovery.
@@ -561,10 +675,14 @@ internal sealed class LauncherThemePackStore
             return NormalizeDirectoryPath(configuredRoot);
         }
 
+#if LAUNCHER_PREVIEW
+        return NormalizeDirectoryPath(Path.Combine(global::LauncherVI.Engine.LauncherPaths.DataDir, "Themes"));
+#else
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (string.IsNullOrWhiteSpace(localAppData) || !Path.IsPathFullyQualified(localAppData))
             throw new InvalidOperationException("The local application data directory is unavailable.");
         return NormalizeDirectoryPath(Path.Combine(localAppData, "Ramirinko", "LauncherVI", "Themes"));
+#endif
     }
 
     private static string NormalizeDirectoryPath(string path)
@@ -777,6 +895,12 @@ internal sealed class LauncherThemePackStore
         }
     }
 
+    internal static void ValidateArchiveSize(long length, string archivePath)
+    {
+        if (length <= 0 || length > MaxArchiveBytes)
+            throw Validation($"The archive must contain between 1 and {MaxArchiveBytes} bytes.", archivePath);
+    }
+
     private static IReadOnlyList<ValidatedArchiveEntry> PreflightArchive(ZipArchive archive, string archivePath)
     {
         if (archive.Entries.Count == 0 || archive.Entries.Count > MaxArchiveEntryCount)
@@ -843,6 +967,10 @@ internal sealed class LauncherThemePackStore
                 var parent = entry.RelativePath[..separator];
                 if (filePaths.Contains(parent))
                     throw Validation($"File path '{parent}' is also used as a directory.", archivePath);
+                // A ZIP can omit directory records. Count the parent folders extraction
+                // would create before writing any data, just as the installed inventory does.
+                if (seenPaths.Add(parent) && seenPaths.Count > MaxArchiveEntryCount)
+                    throw Validation($"The theme exceeds the {MaxArchiveEntryCount} filesystem-entry limit.", archivePath);
                 separator = entry.RelativePath.IndexOf('/', separator + 1);
             }
         }
@@ -917,7 +1045,7 @@ internal sealed class LauncherThemePackStore
 
                 fileBytes += read;
                 extractedBytes += read;
-                if (fileBytes > maxFileBytes || extractedBytes > MaxExpandedBytes)
+                if (fileBytes > item.Entry.Length || fileBytes > maxFileBytes || extractedBytes > MaxExpandedBytes)
                     throw Validation("The archive expanded beyond its declared size limits.", item.RelativePath);
                 await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
             }
@@ -927,38 +1055,118 @@ internal sealed class LauncherThemePackStore
         }
     }
 
-    private static LauncherThemePack LoadPackFromDirectory(string packageRoot, string? expectedDirectoryId)
+    private (string Minimum, bool Raised) ResolveMinimum(JsonElement root, string manifestPath, string? expectedDirectoryId,
+        string? expectedMinLauncherVersion)
+    {
+        string embedded = LauncherVersionRequirement.Read(root);
+        Version? embeddedVersion = LauncherVersionRequirement.Parse(embedded);
+        if (embedded.Length != 0 && embeddedVersion == null && expectedDirectoryId == null)
+            throw Validation("Invalid minLauncherVersion in theme.json.", manifestPath);
+
+        string catalogue = LauncherVersionRequirement.NormalizeMinimum(expectedMinLauncherVersion ?? "");
+        Version? advertised = LauncherVersionRequirement.Parse(catalogue);
+        if (catalogue.Length != 0 && (advertised == null || embeddedVersion != null && advertised < embeddedVersion))
+            throw Validation("Invalid catalogue minimum or lower than the package requirement.", manifestPath);
+
+        bool raised = advertised != null && (embeddedVersion == null || advertised > embeddedVersion);
+        string minimum = raised ? catalogue : embedded;
+        if (!LauncherVersionRequirement.Allows(minimum, _currentLauncherVersion))
+        {
+            // Check the header before deserialising any newer schema, XML, scripts or media. A
+            // downgraded launcher can still identify the unavailable package without loading it.
+            if (!root.TryGetProperty("id", out var property) || property.ValueKind != JsonValueKind.String ||
+                property.GetString() is not { } id || !IsAsciiSlug(id, 64) || IsReservedWindowsDeviceName(id) ||
+                expectedDirectoryId != null && expectedDirectoryId != id)
+                throw Validation("Invalid or mismatched theme ID.", manifestPath);
+            string name = root.TryGetProperty("displayName", out var display) && display.ValueKind == JsonValueKind.String &&
+                display.GetString() is { } label && IsDisplayText(label, 128) ? label : id;
+            throw new LauncherThemePackVersionException(id, name, embeddedVersion == null && embedded.Length > 0
+                ? "?" : minimum, manifestPath);
+        }
+
+        return (minimum, raised);
+    }
+
+    // A higher catalogue minimum must survive offline restarts, downgrades and re-export.
+    // Write only to the newly extracted staging copy, preserving the downloaded archive.
+    private static void PersistCatalogueMinimum(JsonElement root, string manifestPath, string minimum)
+    {
+        using var output = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(output))
+        {
+            writer.WriteStartObject();
+            foreach (var property in root.EnumerateObject())
+            {
+                if (property.NameEquals("minLauncherVersion")) continue;
+                writer.WritePropertyName(property.Name);
+                writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true);
+            }
+            writer.WriteString("minLauncherVersion", minimum);
+            writer.WriteEndObject();
+        }
+        if (output.Length > MaxManifestBytes)
+            throw Validation("The installed theme manifest would exceed the size limit.", manifestPath);
+        File.WriteAllBytes(manifestPath, output.ToArray());
+    }
+
+    private (LauncherThemeManifest Manifest, string Minimum) ReadManifest(string manifestPath,
+        string? expectedDirectoryId, string? expectedMinLauncherVersion)
+    {
+        if (!TryGetAttributes(manifestPath, out var attributes) ||
+            (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw Validation("The theme package needs a regular root theme.json file.", manifestPath);
+
+        try
+        {
+            byte[] manifestBytes;
+            using (var stream = File.OpenRead(manifestPath))
+            {
+                if (stream.Length <= 0 || stream.Length > MaxManifestBytes)
+                    throw Validation($"theme.json must be between 1 and {MaxManifestBytes} bytes.", manifestPath);
+                manifestBytes = new byte[checked((int)stream.Length)];
+                stream.ReadExactly(manifestBytes);
+            }
+            using var document = JsonDocument.Parse(manifestBytes, new JsonDocumentOptions { MaxDepth = 32 });
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                throw Validation("theme.json must contain a JSON object.", manifestPath);
+            ValidateObjectProperties(root, manifestPath);
+            var (minimum, raised) = ResolveMinimum(root, manifestPath, expectedDirectoryId, expectedMinLauncherVersion);
+            var manifest = root.Deserialize<LauncherThemeManifest>(ManifestJsonOptions)
+                ?? throw Validation("theme.json must contain a JSON object.", manifestPath);
+            if (expectedDirectoryId != null && manifest.Id != expectedDirectoryId)
+                throw Validation("The installed directory name must exactly match the manifest ID.", manifestPath);
+            if (raised)
+                PersistCatalogueMinimum(root, manifestPath, minimum);
+            return (manifest, minimum);
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
+        {
+            throw Validation("theme.json is not valid supported JSON.", manifestPath, error);
+        }
+    }
+
+    private LauncherThemePack LoadPackFromDirectory(string packageRoot, string? expectedDirectoryId,
+        string? expectedMinLauncherVersion = null)
     {
         var rootAttributes = File.GetAttributes(packageRoot);
         EnsureOrdinaryDirectory(packageRoot, rootAttributes, "A theme package root must be a normal directory.");
 
-        var inventory = ReadDirectoryInventory(packageRoot);
         var manifestPath = GetContainedPath(packageRoot, ManifestFileName);
+        var (manifest, minimum) = ReadManifest(manifestPath, expectedDirectoryId, expectedMinLauncherVersion);
+        var inventory = ReadDirectoryInventory(packageRoot);
         if (!inventory.Files.Contains(ManifestFileName))
             throw Validation("The theme package is missing its root theme.json file.", packageRoot);
-
-        var manifestInfo = new FileInfo(manifestPath);
-        if (manifestInfo.Length <= 0 || manifestInfo.Length > MaxManifestBytes)
-            throw Validation($"theme.json must be between 1 and {MaxManifestBytes} bytes.", manifestPath);
-
-        LauncherThemeManifest manifest;
-        try
-        {
-            var manifestBytes = File.ReadAllBytes(manifestPath);
-            ValidateNoDuplicateJsonProperties(manifestBytes, manifestPath);
-            manifest = JsonSerializer.Deserialize<LauncherThemeManifest>(manifestBytes, ManifestJsonOptions)
-                ?? throw Validation("theme.json must contain a JSON object.", manifestPath);
-        }
-        catch (JsonException error)
-        {
-            throw Validation("theme.json is not valid supported JSON.", manifestPath, error);
-        }
-
+        var sizeLimit = manifest.SchemaVersion == 1 ? LegacyInstalledBytes : MaxExpandedBytes;
+        if (inventory.Bytes > sizeLimit)
+            throw Validation($"The installed theme exceeds the {sizeLimit} byte total size limit.", packageRoot);
         var validated = ValidateManifest(manifest, packageRoot, manifestPath);
-        if (expectedDirectoryId is not null && !string.Equals(expectedDirectoryId, validated.Id, StringComparison.Ordinal))
-            throw Validation("The installed directory name must exactly match the manifest ID.", packageRoot);
 
-        var referencedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ManifestFileName };
+        var skin = manifest.SchemaVersion == 2 ? manifest.Skin ?? new LauncherSkin() : null;
+        var referencedFiles = new HashSet<string>(skin is null ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+        {
+            ManifestFileName
+        };
         foreach (var frame in validated.LauncherIntroFrames)
             referencedFiles.Add(frame);
         foreach (var frame in validated.GameLaunchIntroFrames)
@@ -984,6 +1192,14 @@ internal sealed class LauncherThemePackStore
                 throw Validation($"optionalFiles entry '{optionalFile}' is already referenced by a playback or sound field.", manifestPath);
         }
 
+        if (skin is not null)
+        {
+            // Existing intro and loading media can travel with a skin. Only skin.assets and
+            // declared background files are candidates for the isolated web resource host.
+            LauncherSkinValidation.Validate(skin, packageRoot, inventory.Files, referencedFiles,
+                validated.OptionalFiles, validated.HasLegacyContent);
+        }
+
         foreach (var referencedFile in referencedFiles)
         {
             if (!inventory.Files.Contains(referencedFile))
@@ -1005,8 +1221,18 @@ internal sealed class LauncherThemePackStore
         }
         foreach (var sound in validated.ButtonSounds)
         {
-            // 按钮音效允许 wav 与 mp3：播放器走 MediaPlayer，两种都能解码。
+            // Legacy buttonSounds remain limited to WAV and MP3. Skin event sounds have
+            // already been checked (including M4A) before merging the two profiles below.
             ValidateSoundFile(GetContainedPath(packageRoot, sound.RelativePath), sound.RelativePath);
+        }
+
+        IEnumerable<LauncherThemeSound> sounds = validated.ButtonSounds;
+        if (skin is not null && skin.Sounds.Count > 0)
+        {
+            if (validated.ButtonSounds.Any(sound => sound.ProfileId == "skin"))
+                throw Validation("buttonSounds must not override the skin sound profile.", manifestPath);
+            sounds = skin.Sounds.Select(pair => new LauncherThemeSound(
+                "skin", validated.DisplayName, pair.Key, pair.Key, pair.Value)).Concat(sounds);
         }
 
         return new LauncherThemePack(
@@ -1014,8 +1240,8 @@ internal sealed class LauncherThemePackStore
             validated.DanmakuAccent, validated.LoadingTextLayout, validated.FrameDurationMilliseconds,
             validated.LauncherIntroVideo, validated.LauncherIntroAudio, validated.GameLaunchAudioTracks,
             validated.LauncherIntroFrames, validated.OptionalFiles,
-            validated.GameLaunchIntroFrames, validated.GameLaunchLoopFrames, validated.ButtonSounds,
-            Path.GetFullPath(packageRoot), validated.GameLaunchLoopVideo);
+            validated.GameLaunchIntroFrames, validated.GameLaunchLoopFrames, sounds,
+            Path.GetFullPath(packageRoot), validated.GameLaunchLoopVideo, skin, minimum);
     }
 
     // Keep installed stock packs and their saved IDs usable without rewriting their manifests.
@@ -1036,19 +1262,24 @@ internal sealed class LauncherThemePackStore
         string packageRoot,
         string manifestPath)
     {
-        if (manifest.SchemaVersion != 1)
-            throw Validation("schemaVersion must be 1.", manifestPath);
-        if (!IsAsciiSlug(manifest.Id, maxLength: 64))
+        if (manifest.SchemaVersion is not (1 or 2))
+            throw Validation("schemaVersion must be 1 or 2.", manifestPath);
+        bool isSkin = manifest.SchemaVersion == 2;
+        if (!isSkin && manifest.Skin is not null)
+            throw Validation("skin requires schemaVersion 2.", manifestPath);
+        if (!IsAsciiSlug(manifest.Id, maxLength: 64) || IsReservedWindowsDeviceName(manifest.Id!))
             throw Validation("id must be a lowercase ASCII slug containing letters, digits, and single hyphens.", manifestPath);
         if (!IsDisplayText(manifest.DisplayName, maxLength: 128))
             throw Validation("displayName must be non-empty, at most 128 characters, and contain no control characters.", manifestPath);
-        if (manifest.GameVariant is null || !SupportedGameVariants.Contains(manifest.GameVariant))
-            throw Validation("gameVariant must be one of iv, v, v-legacy, v-new, ol, vi, or minecraft.", manifestPath);
+        var gameVariant = isSkin ? manifest.GameVariant ?? "custom" : manifest.GameVariant;
+        if (gameVariant is null || (!SupportedGameVariants.Contains(gameVariant) && !(isSkin && gameVariant == "custom")))
+            throw Validation("Unsupported gameVariant.", manifestPath);
         if (manifest.DanmakuColorId is not null && !IsAsciiSlug(manifest.DanmakuColorId, maxLength: 64))
             throw Validation("danmakuColorId, when present, must be a lowercase ASCII slug.", manifestPath);
-        if (manifest.DanmakuAccent is not null && !IsRgbHexColor(manifest.DanmakuAccent))
+        if (manifest.DanmakuAccent is not null && !LauncherSkinColors.IsRgbHexColor(manifest.DanmakuAccent))
             throw Validation("danmakuAccent, when present, must use the #RRGGBB format.", manifestPath);
-        if (manifest.FrameDurationMilliseconds is < MinFrameDurationMilliseconds or > MaxFrameDurationMilliseconds)
+        var frameDuration = manifest.FrameDurationMilliseconds ?? (isSkin ? 100 : 0);
+        if (frameDuration is < MinFrameDurationMilliseconds or > MaxFrameDurationMilliseconds)
             throw Validation($"frameDurationMilliseconds must be between {MinFrameDurationMilliseconds} and {MaxFrameDurationMilliseconds}.", manifestPath);
 
         var loadingTextLayout = manifest.LoadingTextLayout switch
@@ -1056,23 +1287,24 @@ internal sealed class LauncherThemePackStore
             "IV" => LauncherThemeLoadingTextLayout.Iv,
             "V" => LauncherThemeLoadingTextLayout.V,
             "VI" => LauncherThemeLoadingTextLayout.Vi,
+            null when isSkin => LauncherThemeLoadingTextLayout.Vi,
             _ => throw Validation("loadingTextLayout must be IV, V, or VI.", manifestPath)
         };
 
         var optionalFiles = ValidateOptionalFiles(manifest.OptionalFiles, packageRoot, manifestPath);
-        bool hasViScaleformScenes = manifest.GameVariant == "vi" &&
+        bool hasViScaleformScenes = gameVariant == "vi" &&
             File.Exists(Path.Combine(packageRoot, "media", "scenes-v2", "index.json"));
         string? sceneManifestPath = null;
         bool hasLayeredScenePlayback = hasViScaleformScenes;
-        if (!hasLayeredScenePlayback && TryGetLayeredSceneManifest(manifest.GameVariant, out sceneManifestPath))
+        if (!hasLayeredScenePlayback && TryGetLayeredSceneManifest(gameVariant, out sceneManifestPath))
             hasLayeredScenePlayback = File.Exists(Path.Combine(packageRoot, sceneManifestPath!.Replace('/', Path.DirectorySeparatorChar)));
         if (hasViScaleformScenes)
             ValidateViScaleformPackage(packageRoot, optionalFiles, manifestPath);
         else if (hasLayeredScenePlayback)
         {
             ValidateLayeredScenePackage(optionalFiles, sceneManifestPath!, manifestPath);
-            if (manifest.GameVariant is "iv" or "v" or "v-legacy")
-                ValidateLayeredSceneAssetDirectory(optionalFiles, manifest.GameVariant, manifestPath);
+            if (gameVariant is "iv" or "v" or "v-legacy")
+                ValidateLayeredSceneAssetDirectory(optionalFiles, gameVariant, manifestPath);
         }
 
         var launcherFrames = ValidateFrameList(manifest.LauncherIntroFrames ?? new List<string?>(), "launcherIntroFrames", packageRoot, allowEmpty: true);
@@ -1099,18 +1331,18 @@ internal sealed class LauncherThemePackStore
 
             if (launcherIntroVideo is null && launcherIntroAudio is null && launcherFrames.Count == 0)
             {
-                launcherIntroVideo = Promote(manifest.GameVariant switch
+                launcherIntroVideo = Promote(gameVariant switch
                 {
                     "v" or "v-legacy" or "v-new" or "ol" => "media/intro-rockstar.mp4",
                     "vi" => "media/intro-boot.mp4",
                     _ => null
                 });
-                if (manifest.GameVariant == "iv")
+                if (gameVariant == "iv")
                     launcherIntroAudio = Promote("media/audio/logos.mp3");
             }
             if (manifest.GameLaunchAudioTracks is null)
             {
-                string[] defaults = manifest.GameVariant switch
+                string[] defaults = gameVariant switch
                 {
                     "iv" => ["media/audio/loading.mp3"],
                     "vi" => ["media/bgm-a.opus", "media/bgm-b.opus", "media/bgm-c.opus", "media/bgm-d.opus"],
@@ -1122,20 +1354,22 @@ internal sealed class LauncherThemePackStore
                 optionalFiles = Array.AsReadOnly(optionalFiles.Where(path => !promotedFiles.Contains(path)).ToArray());
         }
 
-        if (launcherFrames.Count == 0 && launcherIntroVideo is null && gameLaunchLoopVideo is null && !hasLayeredScenePlayback)
+        if (!isSkin && launcherFrames.Count == 0 && launcherIntroVideo is null && gameLaunchLoopVideo is null && !hasLayeredScenePlayback)
             throw Validation("A launcher intro video, launcher intro frames, or a supported layered scene timeline must be provided.", manifestPath);
         var gameIntroFrames = ValidateFrameList(manifest.GameLaunchIntroFrames ?? new List<string?>(), "gameLaunchIntroFrames", packageRoot, allowEmpty: true);
         var gameLoopFrames = ValidateFrameList(manifest.GameLaunchLoopFrames ?? new List<string?>(), "gameLaunchLoopFrames", packageRoot,
-            allowEmpty: hasLayeredScenePlayback || gameLaunchLoopVideo is not null);
-        if (gameLoopFrames.Count == 0 && !hasLayeredScenePlayback && gameLaunchLoopVideo is null)
+            allowEmpty: isSkin || hasLayeredScenePlayback || gameLaunchLoopVideo is not null);
+        if (!isSkin && gameLoopFrames.Count == 0 && !hasLayeredScenePlayback && gameLaunchLoopVideo is null)
             throw Validation("gameLaunchLoopFrames must contain at least one frame unless the theme includes a loading video or supported layered scene timeline.", manifestPath);
-        var buttonSounds = ValidateSounds(manifest.ButtonSounds, packageRoot, manifestPath);
+        var buttonSounds = ValidateSounds(isSkin ? manifest.ButtonSounds ?? [] : manifest.ButtonSounds, packageRoot, manifestPath);
 
         return new ValidatedManifest(
-            manifest.Id!, manifest.DisplayName!, manifest.GameVariant, manifest.DanmakuColorId,
-            manifest.DanmakuAccent, loadingTextLayout, manifest.FrameDurationMilliseconds,
+            manifest.Id!, manifest.DisplayName!, gameVariant, manifest.DanmakuColorId,
+            manifest.DanmakuAccent, loadingTextLayout, frameDuration,
             launcherIntroVideo, launcherIntroAudio, gameLaunchAudioTracks, launcherFrames, optionalFiles,
-            gameIntroFrames, gameLoopFrames, buttonSounds, gameLaunchLoopVideo);
+            gameIntroFrames, gameLoopFrames, buttonSounds, gameLaunchLoopVideo,
+            hasLayeredScenePlayback || launcherIntroVideo != null || gameLaunchLoopVideo != null ||
+            launcherFrames.Count != 0 || gameLoopFrames.Count != 0 || gameIntroFrames.Count != 0 || buttonSounds.Count != 0);
     }
 
     private static bool TryGetLayeredSceneManifest(string gameVariant, out string? relativePath)
@@ -1221,10 +1455,10 @@ internal sealed class LauncherThemePackStore
                     throw Validation($"VI Scaleform scene ID '{id}' is unsupported or duplicated.", indexRelativePath);
                 }
 
-                if (!scene.TryGetProperty("count", out var count) || !count.TryGetInt32(out int frameCount) ||
-                    frameCount is < 1 or > 10_000 ||
-                    !scene.TryGetProperty("fps", out var fps) || !fps.TryGetDouble(out double frameRate) ||
-                    !double.IsFinite(frameRate) || frameRate is <= 0 or > 240)
+                if (!scene.TryGetProperty("count", out var count) || count.ValueKind != JsonValueKind.Number ||
+                    !count.TryGetInt32(out int frameCount) || frameCount is < 1 or > 10_000 ||
+                    !scene.TryGetProperty("fps", out var fps) || fps.ValueKind != JsonValueKind.Number ||
+                    !fps.TryGetDouble(out double frameRate) || !double.IsFinite(frameRate) || frameRate is <= 0 or > 240)
                 {
                     throw Validation($"VI Scaleform scene '{id}' has invalid frame timing.", indexRelativePath);
                 }
@@ -1258,7 +1492,8 @@ internal sealed class LauncherThemePackStore
             ValidateNoDuplicateJsonProperties(sceneBytes, sceneRelativePath);
             using var scene = JsonDocument.Parse(sceneBytes, new JsonDocumentOptions { MaxDepth = 64 });
             var root = scene.RootElement;
-            if (!root.TryGetProperty("refs", out var refs) || refs.ValueKind != JsonValueKind.Object ||
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("refs", out var refs) || refs.ValueKind != JsonValueKind.Object ||
                 !refs.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String || id.GetString() != expectedId ||
                 !root.TryGetProperty("objects", out var objects) || objects.ValueKind != JsonValueKind.Object)
             {
@@ -1427,6 +1662,8 @@ internal sealed class LauncherThemePackStore
                 }
 
                 files.Add(relativePath);
+                if (files.Count > MaxFileCount)
+                    throw Validation($"The installed theme exceeds the {MaxFileCount} file limit.", packageRoot);
                 var length = new FileInfo(entryPath).Length;
                 if (length <= 0)
                     throw Validation($"Theme file '{relativePath}' is empty.", entryPath);
@@ -1440,12 +1677,12 @@ internal sealed class LauncherThemePackStore
                 {
                     throw Validation("The installed theme's total size overflows the supported limit.", packageRoot, error);
                 }
-                if (totalFileBytes > MaxExpandedBytes)
-                    throw Validation($"The installed theme exceeds the {MaxExpandedBytes} byte total size limit.", packageRoot);
+                if (totalFileBytes > LegacyInstalledBytes)
+                    throw Validation("The installed theme exceeds the legacy total size limit.", packageRoot);
             }
         }
 
-        return new FileInventory(files);
+        return new FileInventory(files, totalFileBytes);
     }
 
     private static void ValidateNoDuplicateJsonProperties(byte[] utf8Json, string manifestPath)
@@ -1460,7 +1697,7 @@ internal sealed class LauncherThemePackStore
             });
             ValidateObjectProperties(document.RootElement, manifestPath);
         }
-        catch (JsonException error)
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
             throw Validation("theme.json is not valid supported JSON.", manifestPath, error);
         }
@@ -1482,6 +1719,11 @@ internal sealed class LauncherThemePackStore
         {
             foreach (var item in element.EnumerateArray())
                 ValidateObjectProperties(item, manifestPath);
+        }
+        else if (element.ValueKind == JsonValueKind.String)
+        {
+            // JsonDocument defers validation of escaped UTF-16 until strings are decoded.
+            _ = element.GetString();
         }
     }
 
@@ -1573,7 +1815,7 @@ internal sealed class LauncherThemePackStore
             throw Validation($"Button sound '{relativePath}' is not a RIFF/RF64 WAVE file.", fullPath);
     }
 
-    private static void ValidateRelativePath(string relativePath, string sourcePath)
+    internal static void ValidateRelativePath(string relativePath, string sourcePath)
     {
         if (string.IsNullOrWhiteSpace(relativePath) || relativePath.Length > MaxPathLength ||
             relativePath.Contains('\\') || relativePath.StartsWith("/", StringComparison.Ordinal) ||
@@ -1592,8 +1834,8 @@ internal sealed class LauncherThemePackStore
 
             foreach (var character in segment)
             {
-                if (char.IsControl(character) || Path.GetInvalidFileNameChars().Contains(character) ||
-                    character is '<' or '>' or '"' or '|' or '?' or '*')
+                // The full path check already handles ':', backslashes and rooted paths.
+                if (char.IsControl(character) || character is '<' or '>' or '"' or '|' or '?' or '*')
                 {
                     throw Validation($"Resource path '{relativePath}' contains an invalid filename character.", sourcePath);
                 }
@@ -1601,7 +1843,7 @@ internal sealed class LauncherThemePackStore
         }
     }
 
-    private static string GetContainedPath(string rootPath, string relativePath)
+    internal static string GetContainedPath(string rootPath, string relativePath)
     {
         var fullRoot = Path.GetFullPath(rootPath);
         var rootWithSeparator = Path.EndsInDirectorySeparator(fullRoot)
@@ -1618,7 +1860,8 @@ internal sealed class LauncherThemePackStore
 
     private static bool IsReservedWindowsDeviceName(string segment)
     {
-        var baseName = segment.Split('.', 2)[0];
+        int dot = segment.IndexOf('.');
+        var baseName = (dot < 0 ? segment : segment[..dot]).TrimEnd(' ');
         if (baseName.Equals("CON", StringComparison.OrdinalIgnoreCase) ||
             baseName.Equals("PRN", StringComparison.OrdinalIgnoreCase) ||
             baseName.Equals("AUX", StringComparison.OrdinalIgnoreCase) ||
@@ -1630,7 +1873,7 @@ internal sealed class LauncherThemePackStore
         return baseName.Length == 4 &&
                (baseName.StartsWith("COM", StringComparison.OrdinalIgnoreCase) ||
                 baseName.StartsWith("LPT", StringComparison.OrdinalIgnoreCase)) &&
-               baseName[3] is >= '1' and <= '9';
+               baseName[3] is >= '1' and <= '9' or '¹' or '²' or '³';
     }
 
     private static bool IsAsciiSlug(string? value, int maxLength)
@@ -1653,21 +1896,6 @@ internal sealed class LauncherThemePackStore
     private static bool IsDisplayText(string? value, int maxLength) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= maxLength && !value.Any(char.IsControl);
 
-    private static bool IsRgbHexColor(string value)
-    {
-        if (value.Length != 7 || value[0] != '#')
-            return false;
-
-        for (var index = 1; index < value.Length; index++)
-        {
-            var character = value[index];
-            var isHex = character is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F';
-            if (!isHex)
-                return false;
-        }
-        return true;
-    }
-
     private static LauncherThemePack CopyWithRootPath(LauncherThemePack pack, string rootPath) => new(
         pack.Id,
         pack.DisplayName,
@@ -1685,7 +1913,9 @@ internal sealed class LauncherThemePackStore
         pack.GameLaunchLoopFrames,
         pack.ButtonSounds,
         Path.GetFullPath(rootPath),
-        pack.GameLaunchLoopVideo);
+        pack.GameLaunchLoopVideo,
+        pack.Skin,
+        pack.MinLauncherVersion);
 
     private static bool TryGetAttributes(string path, out FileAttributes attributes)
     {
@@ -1912,7 +2142,7 @@ internal sealed class LauncherThemePackStore
         Exception? innerException = null) => new(message, sourcePath, innerException);
 
     private sealed record ValidatedArchiveEntry(ZipArchiveEntry Entry, string RelativePath, bool IsDirectory);
-    private sealed record FileInventory(HashSet<string> Files);
+    private sealed record FileInventory(HashSet<string> Files, long Bytes);
     private sealed record ValidatedManifest(
         string Id,
         string DisplayName,
@@ -1929,5 +2159,6 @@ internal sealed class LauncherThemePackStore
         IReadOnlyList<string> GameLaunchIntroFrames,
         IReadOnlyList<string> GameLaunchLoopFrames,
         IReadOnlyList<LauncherThemeSound> ButtonSounds,
-        string? GameLaunchLoopVideo);
+        string? GameLaunchLoopVideo,
+        bool HasLegacyContent);
 }

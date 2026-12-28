@@ -1,5 +1,25 @@
 # Launcher VI 更新客户端
 
+## 2.0 预览版
+
+首个预览版仅允许手动下载安装器。构建时使用 `-Channel preview -TrustFile Updates\trust.preview.json`，发布标签为 `v2.0.0-alpha.1`，内部数字版本为 `1.9.0.0`。预览配置不包含公钥或更新源，无法接收历史 `alpha` 正式通道的包。请从 [GitHub Releases](https://github.com/YunxiRamito/LauncherVI/releases) 选择预览版安装器。退出预览时卸载独立的 Preview，保留正式版与其数据。不要向正式版更新源推送预览包。
+
+使用锁定 SDK 和专用空目录运行 `dotnet run --project Updates/test/UpdateChecks.csproj -c Release -p:ManualPreviewChecks=true -- <目录> --preview-only`，核对自动、手动、公告触发的检查以及两个通道的缓存隔离。
+
+## 字体清单与离线演练
+
+安装器与默认应用更新包均保留六个 TTF、六份 OFL 和三份 FONTLOG。构建脚本从发布目录计算各文件的相对路径、长度和 SHA-256，再独立读回应用 ZIP 核对。请将 `publish/font-inventory.json` 与对应版本、通道的正式构建归档在一起。该文件位于 `feed` 之外，不是受签名保护的更新指令。仅使用已验收的发行记录作为基线。
+
+在受管临时任务中，给正常出包命令附加 `-FontBaseline <上一版本归档中的 font-inventory.json>` 可选做离线演练。同通道、版本严格递增、完整字体清单和所有文件摘要均一致时，才会在 `GTAVI_TMP` 单独生成 `offline-font-test-<版本>.zip`，仅省略六个 TTF，保留所有许可和变更记录。该测试包不签名，不写入更新源。基线缺失、格式异常或任何资源变化时保留完整应用包。当前构建缺少必需字体或许可时直接报错。
+
+首个预览版仅手动安装。1.2.1 升级至正式版的入口始终保留包含字体的完整应用包。2.0.0 之后的正式版可在 PowerShell 7.5 工作区任务内显式传入 `-BuildFontPatch -FontBaseline <已验收的同渠道 2.x 字体清单>`。仅当全部条目未变，才另行生成 `font-patch-<四段版本>` 下的精简包与签名清单，保留全部许可文本。该目录不得直接覆盖 1.x 或首次升级的下载路径。
+
+精简包采用 schema 2。签名覆盖六个字体的路径、长度和 SHA-256。客户端及助手在交接和应用前检查本机资源，失败时要求使用完整安装器。运行时指纹单独验证。旧客户端拒绝 schema 2。当前版本没有启用精简包在线分发。
+
+离线测试入口为 `tests/font-payload/Run-Checks.ps1`，用 PowerShell 7.5 或更高版本和专用 `GTAVI_TMP` 运行。它复制仓库字体到隔离目录，不启动应用，不签名，不联网。
+
+## 正式版
+
 独立项目：`LauncherVI.Updates.csproj`，命名空间 `LauncherVI.Updates`。宿主如选用 `ProjectReference`，须在主工程排除 `Updates/**/*.cs` 的默认编译项，避免重复编译或引用。客户端不带会话 Cookie，请求头固定 `Accept-Encoding: identity`。只有 GitHub 直连及 ghproxy.net、gh-proxy.com 两条 Release 代理路线允许最多 4 跳 HTTPS 重定向，目标须使用默认端口且无用户信息。允许的目标主机为 `github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`。代理路线也可跳转至原代理域名下的同仓库 Release 路径，不允许经重定向切换代理。节点地址与 RSA 公钥均编译进发行版信任配置（`Updates/trust.alpha.json`），不可来自网络或未受信任输入。
 
 1. 生产默认嵌入 **8 个受信任 HTTPS 更新源**（`Updates/trust.alpha.json`）：
@@ -12,8 +32,6 @@
    - gh-proxy：`https://gh-proxy.com/https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json`（包与清单同目录，和其他 GitHub 路线独立测速、独立回退）
    - GitHub Releases：`https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json`（包扁平位于同目录 `<file>`，由 `ResolvePackageUri` 自动适配）
 2. 清单、程序集 `FileVersion` 和版本比较统一使用严格四段数值版本 `major.minor.build.revision`；正式标签 `X.Y.Z` 映射到 `X.Y.Z.0`，历史预发布标签 `X.Y.Z-alpha.N` / `X.Y.Z-rc.N` 映射到 `X.Y.Z.N`。
-   - **1.2.1 过渡更新**　生产通道沿用历史名称 `alpha`。所有旧入口 `manifest.json` 始终保留 1.x 正式版（低于 `1.9.0.0`）和对应包，包括 GitHub latest。及时续签旧清单，避免超过 90 天有效期。不得向这些入口推送预览版或 2.x，旧客户端无法自行识别分流。
-   - 从 `1.2.1.0` 起，先按测速或首选顺序读取同目录 `manifest-v2.json`，最多两个源，每源上限 1.25 秒。独立验签，仅接受同通道且版本为四段数字、至少 `2.0.0.0` 的正式包。未上线或校验失败时仍检查旧清单。下载和助手沿用原受信任源，预览版单独分发。
    - **自动测速模式（默认，`autoProbe: true`）**：`CheckAsync` 先对所有受信任源并发 `HEAD` 测速（总上限 3.5 秒，首个响应后保留 600ms 宽限窗口比较延迟），按延迟升序记录 `LastProbeResults` 并依次拉取验签，下载时优先使用实际提供有效更新清单的源，失败后再按测速顺序回退。
    - **固定源模式（`autoProbe: false`）**：用户在设置页关闭「自动测速」后，跳过全部 `HEAD` 探测直接请求选定的首选源（失败时仍按序自动回退其余受信任源），并在首个有效签名响应确认已是最新时立即结束。
 3. `DownloadVerifiedAsync(release, stagingDirectory, ct)` 下载到受当前用户保护、与安装目录分离的工作目录；主包失败后自动按测速/偏好顺序回退其他受信任节点。下载与应用均核对签名绑定的文件长度和 SHA-256。

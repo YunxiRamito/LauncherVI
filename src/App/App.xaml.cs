@@ -130,8 +130,9 @@ public partial class App : Application
         return false;
     }
 
-    private static bool TryHandlePendingBootCrashLimit()
+    private static bool TryHandlePendingBootCrashLimit(out Updates.PendingUpdateRecord? attempt)
     {
+        attempt = null;
         try
         {
             string? installDir = Updates.UpdateWatchdog.TryGetCurrentInstallDirectory();
@@ -149,7 +150,10 @@ public partial class App : Application
                 $"启动观察期：版本 {pending.NewVersion} 第 {pending.BootAttempts}/{pending.MaxCrashBoots} 次启动");
 
             if (!exceededLimit)
+            {
+                attempt = pending;
                 return false;
+            }
 
             if (Interlocked.Exchange(ref _rollbackLaunched, 1) != 0)
                 return true;
@@ -213,7 +217,8 @@ public partial class App : Application
 
         // 启动观察期检查：跳过自更新首次 --launchervi-health-v1 探测本身，
         // 仅在后续正常启动发现前几次未达稳定观察期便退出/崩溃超限时立即触发自动回退。
-        if (!MainWindow.IsUpdateHealthProbeActive() && TryHandlePendingBootCrashLimit())
+        Updates.PendingUpdateRecord? attempt = null;
+        if (!MainWindow.IsUpdateHealthProbeActive() && TryHandlePendingBootCrashLimit(out attempt))
         {
             Exit();
             return;
@@ -224,6 +229,14 @@ public partial class App : Application
             App.RecoverWorkshop();
         var window = new MainWindow();
         _window = window;
+        if (attempt is { } boot && Updates.UpdateWatchdog.TryGetCurrentInstallDirectory() is { } install)
+        {
+            window.Closed += (_, _) =>
+            {
+                if (!HasUnhandledCrashOccurred && Updates.UpdateWatchdog.TryRecordCleanExit(install, boot))
+                    Engine.LauncherLog.Write("update", "观察期内正常关闭，本次启动不记为失败。");
+            };
+        }
         string icon = System.IO.Path.Combine(AppContext.BaseDirectory, "assets", "launcher-vi.ico");
         if (System.IO.File.Exists(icon))
             window.AppWindow.SetIcon(icon);

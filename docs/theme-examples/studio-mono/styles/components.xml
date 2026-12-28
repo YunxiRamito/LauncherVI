@@ -1,0 +1,7 @@
+<Styles>
+  <Style target="home.launch" foreground="#16181A" background="#FBC15A" borderColor="#FBC15A" borderThickness="1" />
+  <Style target="home.launch" state="hover" background="#FFD58B" />
+  <Style target="home.launch" state="pressed" background="#E3A33B" />
+  <Style target="settings.search" borderThickness="1" borderColor="#75818B" />
+  <Style target="workshop.search" borderThickness="1" borderColor="#75818B" />
+</Styles>

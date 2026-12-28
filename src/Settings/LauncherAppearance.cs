@@ -27,6 +27,22 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
     bool EnableSettingsRail, string[] PinnedSettingsPages, string? LauncherAccentId, bool RememberWindowBounds = true)
 {
     public string? SelectedKeySoundPackId { get; init; }
+    // Persist the user's choices independently of the active theme's recommendations.
+    public string SoundMode { get; init; } = "theme";
+    public string IntroMotion { get; init; } = "theme";
+    public string LoadingMotion { get; init; } = "theme";
+    public string PageMotion { get; init; } = "theme";
+    public string DialogMotion { get; init; } = "theme";
+    public string ControlMotion { get; init; } = "theme";
+
+    internal static string NormalizeMotionPreset(string? value) => value switch
+    {
+        "native" or "none" or "fade" or "slide" or "classic" or "layers" or "coast" or "blocks" => value,
+        _ => "theme",
+    };
+
+    internal static string NormalizeSoundMode(string? value) => value is "manual" or "off" ? value : "theme";
+
     public string AccentMode { get; init; } = "wallpaper";
     public string WallpaperMode { get; init; } = "none";
     public string? WallpaperSource { get; init; }
@@ -35,7 +51,7 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
     public int WallpaperDimPercent { get; init; } = 35;
     public int WallpaperFps { get; init; } = 30;
     public string WallpaperFit { get; init; } = "stretch";
-    internal bool HasWallpaper => !string.Equals(WallpaperMode, "none", StringComparison.OrdinalIgnoreCase) &&
+    internal bool HasWallpaper => WallpaperMode is ("we" or "custom") &&
         !string.IsNullOrWhiteSpace(WallpaperSource);
     internal bool CanCustomizeBackgroundAccent => WallpaperMode == "custom" && HasWallpaper;
     internal string? EffectiveLauncherAccentId => CanCustomizeBackgroundAccent && AccentMode == "custom"
@@ -57,7 +73,7 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
     [
         "general", "notifications", "account", "personalization", "widgets", "connection",
         "gameDirectory", "launchParams", "savesSection", "repositorySection", "precompile", "modsSection",
-        "updates", "workshopSection", "pluginsSection", "aiIntegration", "about",
+        "updates", "workshopSection", "pluginsSection", "themesSection", "aiIntegration", "about",
     ];
     internal static LauncherAppearanceSettings Defaults { get; } = new(AppearanceTheme.Dark,
         OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? AppearanceWindowStyle.Windows11 : AppearanceWindowStyle.Windows10,
@@ -75,11 +91,10 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
         Enum.IsDefined(effects) ? effects : AppearanceMotionEffects.Full;
 
     /// <summary>
-    /// 极速档临时把材质降级成纯色。只影响「生效值」，<see cref="Material"/> 仍是用户真正选的那一项，
-    /// 所以切回完整档时材质会原样恢复，绝不会把 Mica / 亚克力写成 Solid 存进配置。
+    /// 只有启动器壁纸的材质选项使用系统背景。切换来源或启用极速档时保留上次选择。
     /// </summary>
     internal AppearanceMaterial EffectiveMaterial =>
-        MotionEffects == AppearanceMotionEffects.Speed ? AppearanceMaterial.Solid : Material;
+        WallpaperMode == "material" && MotionEffects == AppearanceMotionEffects.Full ? Material : AppearanceMaterial.Solid;
 
     internal static string[] NormalizePinnedSettingsPages(string[]? pages)
     {
@@ -118,15 +133,21 @@ internal static class LauncherAppearanceFile
         Converters = { new JsonStringEnumConverter(namingPolicy: null, allowIntegerValues: false) }
     };
 
-    private sealed record StoredAppearance(AppearanceTheme? Theme, AppearanceWindowStyle? WindowStyle,
+    private sealed record StoredAppearance(string? Theme, AppearanceWindowStyle? WindowStyle,
         AppearanceMaterial? Material, string? MotionEffects, int? UiScale, AppearanceAspectRatio? WindowRatio,
         AppearanceScaleMode? ScaleMode, string? ActiveThemePackId, bool? UseLauncherIntro, bool? UseThemeColorOverride,
         bool? UseGameLoadingScreen, int? LoadingStatusBarScalePercent,
         bool? EnableSettingsRail, string[]? PinnedSettingsPages, JsonElement? LauncherAccentId, bool? RememberWindowBounds = null)
     {
-        // Absent uses the built-in set. An explicit null is how the Off option is persisted.
+        // Missing and explicit null both mean no UI sounds.
         public string? SelectedKeySoundProfileId { get; init; }
         public string? SelectedKeySoundPackId { get; init; }
+        public JsonElement? SoundMode { get; init; }
+        public JsonElement? IntroMotion { get; init; }
+        public JsonElement? LoadingMotion { get; init; }
+        public JsonElement? PageMotion { get; init; }
+        public JsonElement? DialogMotion { get; init; }
+        public JsonElement? ControlMotion { get; init; }
         public string? AccentMode { get; init; }
         public string? WallpaperMode { get; init; }
         public string? WallpaperSource { get; init; }
@@ -159,30 +180,58 @@ internal static class LauncherAppearanceFile
             var mode = stored.ScaleMode ?? (stored.UiScale.HasValue ? AppearanceScaleMode.Custom : defaults.ScaleMode);
             string? accent = stored.LauncherAccentId is { ValueKind: JsonValueKind.String } value
                 ? LauncherPalette.NormalizeLauncherAccentId(value.GetString()) : null;
-            return new LauncherAppearanceSettings(stored.Theme ?? defaults.Theme, stored.WindowStyle ?? defaults.WindowStyle,
-                stored.Material ?? defaults.Material, LauncherAppearanceSettings.NormalizeMotionEffects(stored.MotionEffects),
+            string? source = stored.WallpaperMode is ("we" or "custom") &&
+                stored.WallpaperSource is { Length: <= 1024 } pathValue && !string.IsNullOrWhiteSpace(pathValue)
+                ? pathValue : null;
+            string wallpaperMode = stored.WallpaperMode == "material" ? "material"
+                : source is not null ? stored.WallpaperMode! : "none";
+            // Earlier builds saved "Wallpaper" in the light/dark setting. Keep the user's
+            // wallpaper and follow its colors instead of activating an old account or preset.
+            bool legacy = string.Equals(stored.Theme, "Wallpaper", StringComparison.OrdinalIgnoreCase);
+            var theme = legacy ? AppearanceTheme.System :
+                Enum.TryParse<AppearanceTheme>(stored.Theme, true, out var parsed) && Enum.IsDefined(parsed) ? parsed : defaults.Theme;
+            bool customColor = !legacy && stored.AccentMode == "custom" && accent is not null;
+            static string? Choice(JsonElement? element) =>
+                element is { ValueKind: JsonValueKind.String } choice ? choice.GetString() : null;
+            string MediaPreset(JsonElement? element, bool? enabled) =>
+                element is null && enabled == false && !string.IsNullOrWhiteSpace(stored.ActiveThemePackId)
+                    ? "none" : LauncherAppearanceSettings.NormalizeMotionPreset(Choice(element));
+            int? loadedScale = mode == AppearanceScaleMode.Custom &&
                 stored.UiScale is >= LauncherAppearanceSettings.MinimumUiScale and <= LauncherAppearanceSettings.MaximumUiScale
-                    ? stored.UiScale : defaults.UiScale,
+                    ? stored.UiScale : null;
+            return new LauncherAppearanceSettings(theme, stored.WindowStyle ?? defaults.WindowStyle,
+                stored.Material ?? defaults.Material, LauncherAppearanceSettings.NormalizeMotionEffects(stored.MotionEffects),
+                loadedScale,
                 stored.WindowRatio ?? defaults.WindowRatio, mode,
                 stored.ActiveThemePackId is { Length: <= 64 } themeId ? themeId : defaults.ActiveThemePackId,
                 stored.UseLauncherIntro ?? defaults.UseLauncherIntro,
-                false, // Legacy theme packs describe danmaku colors only.
+                false, // Read legacy packs without adopting their color.
                 stored.UseGameLoadingScreen ?? defaults.UseGameLoadingScreen,
                 profile,
                 stored.LoadingStatusBarScalePercent is >= 75 and <= 140 ? stored.LoadingStatusBarScalePercent.Value : defaults.LoadingStatusBarScalePercent,
-                stored.EnableSettingsRail ?? defaults.EnableSettingsRail,
+                // The legacy rail is retired in the 2.0 shell. Keep the JSON field
+                // readable for downgrade compatibility, but never restore it into
+                // the running layout.
+                false,
                 LauncherAppearanceSettings.NormalizePinnedSettingsPages(stored.PinnedSettingsPages),
                 accent,
                 stored.RememberWindowBounds ?? defaults.RememberWindowBounds)
             {
                 SelectedKeySoundPackId = profile is null ? null : provider,
-                AccentMode = (stored.AccentMode == "custom" && accent is not null) ||
-                    (stored.AccentMode is null && LauncherPalette.IsValidAccentPreset(accent))
-                    ? "custom" : "wallpaper",
-                WallpaperMode = stored.WallpaperMode is "we" or "custom" ? stored.WallpaperMode : "none",
-                WallpaperSource = stored.WallpaperSource is { Length: > 0 and <= 1024 } wpSrc ? wpSrc : null,
-                WallpaperKind = stored.WallpaperKind is "image" or "video" or "scene" or "web" ? stored.WallpaperKind : null,
-                WallpaperTitle = stored.WallpaperTitle is { Length: > 0 and <= 200 } wpTitle ? wpTitle : null,
+                SoundMode = stored.SoundMode is null
+                    ? profile is not null ? "manual" : stored.ActiveThemePackId is { Length: > 0 } ? "off" : "theme"
+                    : LauncherAppearanceSettings.NormalizeSoundMode(Choice(stored.SoundMode)),
+                IntroMotion = MediaPreset(stored.IntroMotion, stored.UseLauncherIntro),
+                LoadingMotion = MediaPreset(stored.LoadingMotion, stored.UseGameLoadingScreen),
+                PageMotion = LauncherAppearanceSettings.NormalizeMotionPreset(Choice(stored.PageMotion)),
+                DialogMotion = LauncherAppearanceSettings.NormalizeMotionPreset(Choice(stored.DialogMotion)),
+                ControlMotion = LauncherAppearanceSettings.NormalizeMotionPreset(Choice(stored.ControlMotion)),
+                AccentMode = customColor ? "custom" : "wallpaper",
+                WallpaperMode = wallpaperMode,
+                WallpaperSource = source,
+                WallpaperKind = source is not null && stored.WallpaperKind is ("image" or "video" or "scene" or "web")
+                    ? stored.WallpaperKind : null,
+                WallpaperTitle = source is not null && stored.WallpaperTitle is { Length: > 0 and <= 200 } wpTitle ? wpTitle : null,
                 WallpaperDimPercent = stored.WallpaperDimPercent is >= 0 and <= 80 ? stored.WallpaperDimPercent.Value : defaults.WallpaperDimPercent,
                 WallpaperFps = stored.WallpaperFps is 15 or 30 or 60 ? stored.WallpaperFps.Value : defaults.WallpaperFps,
                 WallpaperFit = stored.WallpaperFit is "cover" or "stretch" or "contain" ? stored.WallpaperFit : defaults.WallpaperFit,
@@ -210,6 +259,12 @@ internal static class LauncherAppearanceFile
             settings = settings with
             {
                 LauncherAccentId = accent,
+                SoundMode = LauncherAppearanceSettings.NormalizeSoundMode(settings.SoundMode),
+                IntroMotion = LauncherAppearanceSettings.NormalizeMotionPreset(settings.IntroMotion),
+                LoadingMotion = LauncherAppearanceSettings.NormalizeMotionPreset(settings.LoadingMotion),
+                PageMotion = LauncherAppearanceSettings.NormalizeMotionPreset(settings.PageMotion),
+                DialogMotion = LauncherAppearanceSettings.NormalizeMotionPreset(settings.DialogMotion),
+                ControlMotion = LauncherAppearanceSettings.NormalizeMotionPreset(settings.ControlMotion),
                 AccentMode = settings.AccentMode == "custom" && accent is not null ? "custom" : "wallpaper"
             };
             using (var file = new FileStream(temporaryPath, FileMode.CreateNew))
@@ -251,7 +306,11 @@ internal static class LauncherAppearanceFile
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (string.IsNullOrWhiteSpace(localAppData) || !Path.IsPathFullyQualified(localAppData))
                 throw new IOException("Local application data is unavailable.");
+#if LAUNCHER_PREVIEW
+            root = global::LauncherVI.Engine.LauncherPaths.DataDir;
+#else
             root = Path.Combine(localAppData, "Ramirinko", "LauncherVI");
+#endif
         }
         return Path.Combine(root, "appearance.json");
     }
@@ -315,9 +374,14 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
         ["vice-city-pink"] = "#FF5C9D"
     };
 
-    internal static IReadOnlyList<string> AccentPresetIds { get; } = AccentPresets.Keys.ToArray();
+    internal const string RepositoryAccentId = "repository";
+    internal static IReadOnlyList<string> AccentPresetIds { get; } = [RepositoryAccentId, .. AccentPresets.Keys];
 
-    internal static bool IsValidAccentPreset(string? id) => id is not null && AccentPresets.ContainsKey(id);
+    internal static bool IsValidAccentPreset(string? id) =>
+        id is not null && (id == RepositoryAccentId || AccentPresets.ContainsKey(id));
+
+    // The settings CLI validates preset names without initializing WinUI.
+    internal static bool IsFixedAccent(string? id) => id is not null && AccentPresets.ContainsKey(id);
 
     // Custom backgrounds also accept an opaque RGB value. Keep preset-only callers strict.
     internal static bool IsValidLauncherAccent(string? id) =>
@@ -341,7 +405,9 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
     }
 
     internal static LauncherPalette Create(UISettings ui, bool dark, bool highContrast,
-        string? launcherAccentId, string? wallpaperAccentHex)
+        string? launcherAccentId = null,
+        string? accentMode = null, string? wallpaperAccentHex = null,
+        string? skinBackground = null, string? skinText = null)
     {
         if (highContrast)
         {
@@ -353,11 +419,10 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
                 highlight, onHighlight, content, highlight, onHighlight, Luminance(canvas) < 0.5);
         }
 
-        bool useCustomAccent = TryGetLauncherAccentColor(launcherAccentId, out var customAccent);
+        Color customAccent = default;
+        bool useCustomAccent = accentMode == "custom" && TryGetLauncherAccentColor(launcherAccentId, out customAccent);
         Color wallpaperAccent = default;
         bool useWallpaperPalette = !useCustomAccent && TryParseColor(wallpaperAccentHex, out wallpaperAccent);
-
-        // Keep the default pink undertone out of wallpaper-driven palettes.
         bool neutralBase = useWallpaperPalette || useCustomAccent;
         var background = neutralBase
             ? (dark ? Rgb(0x16181C) : Rgb(0xF6F7F9))
@@ -401,6 +466,29 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
         else
         {
             accent = defaultVicePink;
+        }
+
+        // Apply the author palette only for a native launcher skin. System contrast took priority above.
+        if (TryParseColor(skinBackground, out var canvasColor))
+        {
+            background = canvasColor;
+            var foreground = Contrast(Colors.White, background) > Contrast(Colors.Black, background)
+                ? Colors.White : Colors.Black;
+            surface = Mix(background, foreground, 0.045);
+            title = Mix(background, foreground, 0.022);
+            line = Mix(background, foreground, 0.19);
+        }
+        if (skinBackground is not null || skinText is not null)
+        {
+            if (TryParseColor(skinText, out var copy)) text = copy;
+            if (Contrast(text, surface) < 4.5 || Contrast(text, background) < 4.5)
+                text = Contrast(Colors.White, background) > Contrast(Colors.Black, background) ? Colors.White : Colors.Black;
+            // Near middle gray, even pure black or white can fail on the neighboring surface.
+            // Keep the authored canvas and collapse the tint only on surfaces that need it.
+            if (Contrast(text, surface) < 4.5) surface = background;
+            if (Contrast(text, title) < 4.5) title = background;
+            muted = ReadableAccent(Mix(text, surface, 0.28), surface, text);
+            if (Contrast(muted, background) < 4.5 || Contrast(muted, title) < 4.5) muted = text;
         }
 
         // Soften 1px card/button stroke alpha (matching Win11 Fluent CardStrokeColorDefault)
@@ -508,7 +596,7 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
         return ColorHelper.FromArgb(255, Channel(from.R, to.R), Channel(from.G, to.G), Channel(from.B, to.B));
     }
 
-    private static Color Rgb(uint rgb) => ColorHelper.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+    private static Color Rgb(uint rgb) => Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
 
     internal static double Contrast(Color a, Color b)
     {

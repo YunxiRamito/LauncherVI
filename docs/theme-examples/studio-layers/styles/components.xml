@@ -1,0 +1,6 @@
+<Styles>
+  <Style target="settings.personalization" state="hover" mode="light" background="#281C6F54" />
+  <Style target="settings.personalization" state="hover" mode="dark" background="#2898E2B8" />
+  <Style target="settings.search" mode="light" borderColor="#407F6A" borderThickness="1" />
+  <Style target="settings.search" mode="dark" borderColor="#65917E" borderThickness="1" />
+</Styles>

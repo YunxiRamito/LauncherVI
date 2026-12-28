@@ -30,6 +30,8 @@ public sealed partial class ModsPane : UserControl
     private readonly List<ModFolderOption> _folders = [];
     private bool _syncingCombo;
     private bool _hasOpenedOnce;
+    // Disk metadata is for presentation only. Never use it for updates or repairs.
+    private IReadOnlyDictionary<string, WorkshopItem>? _displayCatalog;
     private bool _userSelectedScope;
     private bool _userToggledLocalExpander;
     internal LauncherDialogTheme DialogTheme { get; set; }
@@ -53,6 +55,7 @@ public sealed partial class ModsPane : UserControl
         {
             GameSettingsSession.Changed -= ShowSessionMode;
             _refreshGeneration++;
+            InventoryProgress.Visibility = Visibility.Collapsed;
             _filesGeneration++;
         };
         LocalFilesExpander.Expanding += (_, _) => { if (!_syncingCombo) _userToggledLocalExpander = true; };
@@ -94,6 +97,16 @@ public sealed partial class ModsPane : UserControl
         OpenWorkshopButtonText.Text = T("modsOpenWorkshop", "前往创意工坊");
         AutomationProperties.SetName(FolderComboBox, T("modsScope", "管理范围"));
         OpenFolderButtonText.Text = T("modsOpenFolder", "打开 mods 文件夹");
+        ToolTipService.SetToolTip(OpenFolderButton, OpenFolderButtonText.Text);
+        ToolTipService.SetToolTip(RefreshButton, T("workshopRefresh", "刷新"));
+        AutomationProperties.SetName(ModSearch, T("modsSearchShort", "搜索名称或 ID"));
+        NoMatches.Text = T("modsNoMatches", "没有符合筛选条件的 Mod。");
+        var empty = T("modsWorkshopEmpty", "未发现已安装的 Mod。可导入本地 Mod 或前往创意工坊获取。");
+        int split = empty.IndexOfAny(['。', '.']);
+        EmptyHeading.Text = split > 0 ? empty[..split] : empty;
+        EmptyHint.Text = split > 0 ? empty[(split + 1)..].Trim() : string.Empty;
+        EmptyHint.Visibility = EmptyHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        LayoutScope();
         CheckScope.Content = T("aiCheckUpdate", "检查更新");
         RepairMissing.Content = T("modsBulkRepair", "修复");
         ExtrasSectionTitle.Text = T("modsExtrasTitle", "扩展组件");
@@ -103,13 +116,11 @@ public sealed partial class ModsPane : UserControl
         AutomationProperties.SetName(OpenWorkshopButton, OpenWorkshopButtonText.Text);
         AutomationProperties.SetName(OpenFolderButton, OpenFolderButtonText.Text);
         AutomationProperties.SetName(RefreshButton, T("workshopRefresh", "刷新"));
-        Refresh();
     }
 
     internal void ApplyPalette(Brush card, Brush line, Brush text, Brush muted, Brush accent, Brush accentSoft)
     {
         PaneAdaptivePalette.ApplyBase(Resources, "Mods", card, line, text, muted, accent, accentSoft);
-        Refresh();
     }
 
     internal void ApplyExtendedPalette(Brush surface, Brush onAccentSoft, bool highContrast = false)
@@ -125,24 +136,29 @@ public sealed partial class ModsPane : UserControl
             UpdateScope.ClearValue(BackgroundProperty);
             UpdateScope.ClearValue(ForegroundProperty);
         }
+        // The owner applies localization, base colors and extended colors together.
+        // Refresh the localized inventory once, after all three have arrived.
         Refresh();
     }
+
+    private void ApplyControlCorners(Control control) =>
+        LauncherCornerStyle.Apply(control, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
 
     internal void ApplyCornerRadius(CornerRadius radius)
     {
         _rounded = radius.TopLeft > 0;
         var cardDesign = new CornerRadius(8);
-        var controlDesign = new CornerRadius(6);
 
-        LauncherCornerStyle.Apply(HeaderCard, Border.CornerRadiusProperty, cardDesign, _rounded);
+        LauncherCornerStyle.Apply(HeaderCard, Border.CornerRadiusProperty, default, _rounded);
         LauncherCornerStyle.Apply(LocalFilesCard, Border.CornerRadiusProperty, cardDesign, _rounded);
         LauncherCornerStyle.Apply(ExtrasCard, Border.CornerRadiusProperty, cardDesign, _rounded);
-        foreach (var button in new[] { ImportLocalButton, OpenWorkshopButton, RefreshButton, OpenFolderButton, LocalFilesBatchButton })
-            LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
+        ApplyControlCorners(FolderComboBox);
+        foreach (var button in new[] { ImportLocalButton, OpenWorkshopButton, RefreshButton, OpenFolderButton, LocalFilesBatchButton, UpdateScope })
+            ApplyControlCorners(button);
         foreach (var button in _dynamicButtons)
-            LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
+            ApplyControlCorners(button);
         foreach (var button in _localModButtons)
-            LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
+            ApplyControlCorners(button);
         LauncherCornerStyle.Sweep(HeaderCard, _rounded);
         LauncherCornerStyle.Sweep(IssueSummary, _rounded);
         LauncherCornerStyle.Sweep(WorkshopModsHost, _rounded);
@@ -152,7 +168,7 @@ public sealed partial class ModsPane : UserControl
     {
         var stops = new List<Control>
         {
-            FolderComboBox, OpenFolderButton, ImportLocalButton, OpenWorkshopButton, RefreshButton,
+            FolderComboBox, OpenFolderButton, RefreshButton, ImportLocalButton, OpenWorkshopButton,
             ModSearch, CheckScope, UpdateScope, FilterAll, FilterEnabled, FilterUpdates, FilterIssues, FilterDependencies, RepairMissing,
             LocalFilesExpander, LocalFilesBatchButton,
         };
@@ -190,6 +206,7 @@ public sealed partial class ModsPane : UserControl
         QueueRefresh(resetScope: !_userSelectedScope);
     }
 
+    private bool IsModsPageActive => Visibility == Visibility.Visible && CanShowSync?.Invoke() != false;
     private int _refreshGeneration, _filesGeneration;
     private bool _refreshQueued, _resetScope;
     private (string Id, string Title, ModMenu Menu)[] _extras = [];
@@ -198,7 +215,7 @@ public sealed partial class ModsPane : UserControl
 
     private void QueueRefresh(bool resetScope)
     {
-        if (Visibility != Visibility.Visible) return;
+        if (!IsModsPageActive) return;
         _refreshGeneration++;
         _resetScope |= resetScope;
         if (_refreshQueued) return;
@@ -216,9 +233,12 @@ public sealed partial class ModsPane : UserControl
     private async Task ReadInventoryAsync(int generation, bool reset)
     {
         bool Current() => generation == _refreshGeneration && IsLoaded && Visibility == Visibility.Visible;
+        // Avoid flashing a progress strip on fast reads or when cached rows are already visible.
+        if (WorkshopModsHost.Children.Count == 0) _ = ShowPendingInventoryAsync(generation);
         try
         {
             string? gameDir = LauncherRuntime.Settings.GameDir;
+            bool needPreview = _catalog.Count == 0 && _displayCatalog is null;
             var data = await Task.Run(() =>
             {
                 var builds = LauncherInstalledBuilds.Load();
@@ -229,9 +249,15 @@ public sealed partial class ModsPane : UserControl
                 var extras = ModMenu.ExtraMenus(builds).ToArray();
                 var health = new Dictionary<WorkshopInstalledRecord, ModHealth>();
                 foreach (var mod in mods) health[mod] = LauncherWorkshopStore.GetModHealth(mod);
-                return (available, records, mods, menus, extras, health, game: Directory.Exists(gameDir) ? gameDir : null);
+                var preview = needPreview && mods.Any(m => m.SourceType == "workshop")
+                    ? LauncherWorkshopClient.ReadCachedCatalogPreview()?.Where(i => i.Kind == "mod")
+                        .DistinctBy(i => i.Id, StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(i => i.Id, StringComparer.OrdinalIgnoreCase)
+                    : null;
+                return (available, records, mods, menus, extras, health, preview, game: Directory.Exists(gameDir) ? gameDir : null);
             });
             if (!Current()) return;
+            _displayCatalog ??= data.preview;
             RebuildFolderOptions(reset, data.available, data.game);
             _inventory = data.mods;
             ReadInstalledPlugins(data.records);
@@ -248,6 +274,21 @@ public sealed partial class ModsPane : UserControl
             StatusText.Text = T("modsCheckFailed", "无法核对模组状态，请稍后重试。");
             LauncherLog.Write("mods", $"Inventory unavailable: {error.GetType().Name}");
         }
+        finally
+        {
+            if (generation == _refreshGeneration)
+            {
+                _refreshGeneration++;
+                InventoryProgress.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    private async Task ShowPendingInventoryAsync(int generation)
+    {
+        await Task.Delay(180);
+        if (IsLoaded && generation == _refreshGeneration && IsModsPageActive && WorkshopModsHost.Children.Count == 0)
+            InventoryProgress.Visibility = Visibility.Visible;
     }
 
     private void RenderScope()
@@ -422,44 +463,29 @@ public sealed partial class ModsPane : UserControl
         var mods = FilterInventory(allMods);
         if (mods.Count == 0)
         {
-            int otherBuildsCount = !_showAllBuilds && _scope.Length == 0 && string.IsNullOrWhiteSpace(ModSearch.Text)
-                ? allMods.Count : 0;
-            FrameworkElement emptyContent;
-            if (otherBuildsCount > 0)
+            if (!HasOtherBuilds) return;
+            int otherBuildsCount = allMods.Count;
+            var emptyStack = new StackPanel { Spacing = 8 };
+            emptyStack.Children.Add(new TextBlock
             {
-                var emptyStack = new StackPanel { Spacing = 8 };
-                emptyStack.Children.Add(new TextBlock
-                {
-                    Text = string.Format(CultureInfo.CurrentCulture,
-                        T("modsOtherBuildsEmptyFormat", "当前所选仓库暂无已装 Mod；其他仓库/版本另有 {0} 个已装 Mod。"),
-                        otherBuildsCount),
-                    FontSize = 12,
-                    Foreground = _mutedBrush,
-                    TextWrapping = TextWrapping.Wrap,
-                });
-                var switchAll = CreateActionButton(T("modsSwitchToAllBuilds", "切换到全部仓库"),
-                    "ModsSwitchToAllBuildsButton", accent: true);
-                switchAll.HorizontalAlignment = HorizontalAlignment.Left;
-                switchAll.Click += (_, _) =>
-                {
-                    int allIdx = _folders.FindIndex(f => f.Path.Length == 0);
-                    if (allIdx < 0) return;
-                    _userSelectedScope = true;
-                    FolderComboBox.SelectedIndex = allIdx;
-                };
-                emptyStack.Children.Add(switchAll);
-                emptyContent = emptyStack;
-            }
-            else
+                Text = string.Format(CultureInfo.CurrentCulture,
+                    T("modsOtherBuildsEmptyFormat", "当前所选仓库暂无已装 Mod；其他仓库/版本另有 {0} 个已装 Mod。"),
+                    otherBuildsCount),
+                FontSize = 12,
+                Foreground = _mutedBrush,
+                TextWrapping = TextWrapping.Wrap,
+            });
+            var switchAll = CreateActionButton(T("modsSwitchToAllBuilds", "切换到全部仓库"),
+                "ModsSwitchToAllBuildsButton", accent: true);
+            switchAll.HorizontalAlignment = HorizontalAlignment.Left;
+            switchAll.Click += (_, _) =>
             {
-                emptyContent = new TextBlock
-                {
-                    Text = (_scope.Length > 0 || !string.IsNullOrWhiteSpace(ModSearch.Text)) ? T("modsNoMatches", "没有符合筛选条件的 Mod。") : T("modsWorkshopEmpty", "未发现已安装的 Mod。可导入本地 Mod 或前往创意工坊获取。"),
-                    FontSize = 12,
-                    Foreground = _mutedBrush,
-                    TextWrapping = TextWrapping.Wrap,
-                };
-            }
+                int allIdx = _folders.FindIndex(f => f.Path.Length == 0);
+                if (allIdx < 0) return;
+                _userSelectedScope = true;
+                FolderComboBox.SelectedIndex = allIdx;
+            };
+            emptyStack.Children.Add(switchAll);
             var emptyCard = new Border
             {
                 Background = _cardBrush,
@@ -467,7 +493,7 @@ public sealed partial class ModsPane : UserControl
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(14, 12, 14, 12),
-                Child = emptyContent,
+                Child = emptyStack,
             };
             LauncherCornerStyle.Sweep(emptyCard, _rounded);
             WorkshopModsHost.Children.Add(emptyCard);
@@ -573,7 +599,32 @@ public sealed partial class ModsPane : UserControl
                 meta.Inlines.Add(new Run { Text = " · " + string.Join(" · ", fields),
                     Foreground = health == ModHealth.Ready ? _mutedBrush : _accentBrush });
         }
-        var head = new StackPanel { Spacing = 1, Children = { nameText, meta } };
+        var description = new TextBlock
+        {
+            FontSize = 12.5, Foreground = _mutedBrush, MaxLines = 2,
+            TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        var artwork = new Border { VerticalAlignment = VerticalAlignment.Center };
+        var head = new StackPanel { Spacing = 2, Children = { nameText, meta, description } };
+        WorkshopItem? displayed = null;
+        void RefreshPreview()
+        {
+            var item = mod.SourceType == "workshop"
+                ? _catalog.GetValueOrDefault(mod.Id) ?? _displayCatalog?.GetValueOrDefault(mod.Id)
+                : null;
+            description.Text = item?.LocalizedDescription(_language) ?? "";
+            description.Visibility = string.IsNullOrWhiteSpace(description.Text) ? Visibility.Collapsed : Visibility.Visible;
+            if (displayed?.PreviewImage == item?.PreviewImage && displayed?.Version == item?.Version) return;
+            displayed = item;
+            artwork.Child = null;
+            if (item?.PreviewImage is null || CompanionWorkshop is not { } workshop) return;
+            var cover = workshop.CreatePreview(item, ModsScrollViewer);
+            cover.Width = 144;
+            cover.Height = 81;
+            cover.Margin = new Thickness(0, 0, 12, 0);
+            LauncherCornerStyle.Sweep(cover, _rounded);
+            artwork.Child = cover;
+        }
         string source = isLocal ? T("modsSourceLocal", "本地导入") : T("modsSourceWorkshop", "创意工坊");
         string files = string.Format(CultureInfo.CurrentCulture, T("modsFileCountFormat", "{0} 个文件"), mod.Files.Count);
         ToolTipService.SetToolTip(head, $"{source} · {files}\n{mod.InstalledPath}");
@@ -617,6 +668,7 @@ public sealed partial class ModsPane : UserControl
             string title = ModTitle(mod);
             nameText.Text = title;
             RefreshMetadata();
+            RefreshPreview();
             AutomationProperties.SetName(pick, title);
             AutomationProperties.SetName(toggle, $"{title} ({mod.TargetRepo} {mod.TargetVersion})");
             AutomationProperties.SetName(more, $"{title} · {T("more", "更多")}");
@@ -628,8 +680,8 @@ public sealed partial class ModsPane : UserControl
         var card = new Border
         {
             Background = _cardBrush, BorderBrush = _lineBrush, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8), Padding = new Thickness(9, 4, 9, 4),
-            Child = CompactRow(head, actions, pick, toggle),
+            CornerRadius = new CornerRadius(8), Padding = new Thickness(9, 7, 9, 7),
+            Child = CompactRow(head, actions, pick, toggle, artwork),
         };
         LauncherCornerStyle.Sweep(card, _rounded);
         return card;
@@ -653,7 +705,10 @@ public sealed partial class ModsPane : UserControl
         LocalFilesBatchButton.Visibility = Visibility.Collapsed;
         var folder = SelectedFolder();
         if (folder is null)
+        {
+            ShowInventoryState();
             return;
+        }
 
         ToolTipService.SetToolTip(FolderComboBox, folder.Path);
         try
@@ -692,6 +747,10 @@ public sealed partial class ModsPane : UserControl
                 Foreground = _mutedBrush,
                 TextWrapping = TextWrapping.Wrap,
             });
+        }
+        finally
+        {
+            if (Current()) ShowInventoryState();
         }
     }
 
@@ -934,7 +993,7 @@ public sealed partial class ModsPane : UserControl
 
         var cancelButton = CreateActionButton(T("cancel", "取消"), $"ModsLocalCancel_{safeKey}", local: true);
         cancelButton.MinHeight = 26;
-        cancelButton.Padding = new Thickness(8, 2, 8, 2);
+        LauncherFocusFrost.SetContentPadding(cancelButton, new Thickness(8, 2, 8, 2));
 
         var confirmBox = new Border
         {
@@ -1023,7 +1082,7 @@ public sealed partial class ModsPane : UserControl
         var expandButton = new Button
         {
             Content = expandIcon,
-            Style = Resources["ModsSecondaryButtonStyle"] as Style,
+            Style = Resources["ModsIconButtonStyle"] as Style,
             MinWidth = 28,
             MinHeight = 28,
             Padding = new Thickness(4),
@@ -1056,6 +1115,7 @@ public sealed partial class ModsPane : UserControl
                 SetConfirmVisible(false);
             SoundRequested?.Invoke(this, "select");
         };
+        ApplyControlCorners(expandButton);
         _localModButtons.Add(expandButton);
         FocusButtonCreated?.Invoke(expandButton);
         actions.Children.Add(expandButton);
@@ -1162,7 +1222,7 @@ public sealed partial class ModsPane : UserControl
             Padding = padding ?? new Thickness(10, 3, 10, 3),
             FontSize = 12,
         };
-        LauncherCornerStyle.Apply(btn, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
+        ApplyControlCorners(btn);
         AutomationProperties.SetAutomationId(btn, automationId);
         AutomationProperties.SetName(btn, label);
         if (local)
@@ -1209,7 +1269,7 @@ public sealed partial class ModsPane : UserControl
         };
         AutomationProperties.SetAutomationId(button, automationId);
         AutomationProperties.SetName(button, label);
-        LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
+        ApplyControlCorners(button);
         _localModButtons.Add(button);
         FocusButtonCreated?.Invoke(button);
         return button;
@@ -1420,29 +1480,10 @@ public sealed partial class ModsPane : UserControl
         {
             var targets = picker.InstallTargets;
             string language = _language;
-            ModBatchOperationResult result;
-            using (var operation = LauncherRuntime.PortOperation.TryEnterUpdate())
-            {
-                if (operation is null)
-                {
-                    StatusText.Text = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
-                    return;
-                }
-                using (var repoWriteScope = await LauncherWorkshopStore.AcquireOrderedRepoWriteLocksAsync(
-                           targets.Select(t => t.Repo)).ConfigureAwait(true))
-                {
-                    var currentBuilds = LauncherWorkshopStore.LoadDeployedBuilds();
-                    if (targets.Any(t => !currentBuilds.Contains(t)))
-                    {
-                        StatusText.Text = T("modsActionFailed", "无法完成操作，请检查模组文件后重试。");
-                        return;
-                    }
-                    result = await Task.Run(() => LauncherWorkshopStore.ImportLocalModToRepos(
-                        filePath,
-                        targets,
-                        language: language)).ConfigureAwait(true);
-                }
-            }
+            var result = await Task.Run(() => LauncherWorkshopStore.ImportLocalModToRepos(
+                filePath,
+                targets,
+                language: language)).ConfigureAwait(true);
             StatusText.Text = result.Summary;
             if (result.InstalledCount > 0)
             {

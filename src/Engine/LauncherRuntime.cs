@@ -21,23 +21,7 @@ internal static class LauncherRuntime
     internal static InstalledPort RegisterInstalledPort(LauncherSettings settings, string repo,
         InstalledBuild build, LauncherAdapter? adapter)
     {
-        var port = BuildPort(settings, repo, build, adapter);
-        settings.MarkInstalled(port);
-        return port;
-    }
-
-    internal static InstalledPort? CommitInstalledPort(InstalledBuild build, LauncherAdapter? adapter,
-        bool select = false, bool resetShaders = true) =>
-        LauncherSettingsStore.WithCurrent(settings =>
-        {
-            var port = BuildPort(settings, build.Repo, build, adapter);
-            return LauncherSettingsStore.CommitPort(port, select, resetShaders) ? port : null;
-        });
-
-    private static InstalledPort BuildPort(LauncherSettings settings, string repo,
-        InstalledBuild build, LauncherAdapter? adapter)
-    {
-        return new InstalledPort
+        var port = new InstalledPort
         {
             Repo = repo,
             PortDir = build.Directory,
@@ -52,6 +36,8 @@ internal static class LauncherRuntime
             Launch = adapter?.Launch,
             Preload = adapter?.Preload,
         };
+        settings.Installed[repo] = port;
+        return port;
     }
 
     private static LauncherAdapterRegistry? _adapters;
@@ -65,7 +51,7 @@ internal static class LauncherRuntime
 
     internal static LauncherSettings Settings => LauncherSettingsStore.Current;
 
-    internal static bool Save() => LauncherSettingsStore.WithCurrent(LauncherSettingsStore.Save);
+    internal static bool Save() => LauncherSettingsStore.Save(LauncherSettingsStore.Current);
 
     internal static LauncherAdapterRegistry Adapters
     {

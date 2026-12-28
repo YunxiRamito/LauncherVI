@@ -46,9 +46,8 @@ public sealed partial class LauncherRepositoryPane
     private bool _refreshSlotsAgain;
     private bool _canBackup;
     private LauncherSettings? _displayedSaveContext;
-    private int _saveViewGeneration;
-    private bool SavePageVisible => IsLoaded && _showSaves && Visibility == Visibility.Visible;
-    private bool SaveRowsCurrent => _displayedSaveContext is { } snapshot && SameSaveContext(snapshot);
+    // Restore checks this generation on a worker. Never access XAML from that callback.
+    private volatile int _saveViewGeneration;
     private bool _hasSaveRoots;
     private bool _currentSavesDirExists;
     private string _currentSavesDir = string.Empty;
@@ -66,13 +65,8 @@ public sealed partial class LauncherRepositoryPane
         SavesImportButton.Click += (_, _) => _ = ImportSavesAsync();
         SavesImportFolderButton.Click += (_, _) => _ = RunSaveFolderAsync(import: true);
         SavesRepairButton.Click += (_, _) => _ = RunSaveFolderAsync(import: false, _currentSavesDir);
-        Unloaded += (_, _) =>
-        {
-            ++_saveViewGeneration;
-            _displayedSaveContext = null;
-            _saveFolderHint?.Cancel();
-        };
-        RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => ++_saveViewGeneration);
+        Unloaded += (_, _) => InvalidateSaveView();
+        RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => InvalidateSaveView());
         SavesExportButton.Click += (_, _) => _ = ExportUnifiedSavesAsync();
         SavesRestoreButton.Click += (_, _) => _ = RestoreSavesAsync();
         SavesBackupButton.Click += SavesBackup_Click;
@@ -86,6 +80,17 @@ public sealed partial class LauncherRepositoryPane
             if (SavePageVisible && !_savesBusy && !_readingSlots && SaveRowsCurrent && _selectedSaveDir.Length > 0)
                 ShareSaveRequested?.Invoke(_selectedSaveRoot, _selectedSaveDir);
         };
+    }
+
+    private bool SavePageVisible => IsLoaded && _showSaves && Visibility == Visibility.Visible;
+    private bool SaveRowsCurrent => _displayedSaveContext is { } snapshot && SameSaveContext(snapshot);
+    private bool IsCurrentSaveView(int generation) => generation == _saveViewGeneration && SavePageVisible;
+
+    private void InvalidateSaveView()
+    {
+        ++_saveViewGeneration;
+        _displayedSaveContext = null;
+        _saveFolderHint?.Cancel();
     }
 
     private string ProfileLabel(int id) => LauncherSaves.ProfileName(
@@ -125,7 +130,8 @@ public sealed partial class LauncherRepositoryPane
 
     private async void EditProfileClicked(object sender, RoutedEventArgs args)
     {
-        if (_savesBusy || _readingSlots) return;
+        if (!SavePageVisible || _savesBusy || _readingSlots) return;
+        int generation = _saveViewGeneration;
         bool create = ReferenceEquals(sender, NewSaveButton);
         int current = LauncherRuntime.Settings.Saves.Profile;
         string parent = LauncherSaves.ProfilesDir;
@@ -147,7 +153,8 @@ public sealed partial class LauncherRepositoryPane
         Validate();
         ApplySaveDialogPalette(dialog);
         if (await LauncherDialog.ShowSerializedAsync(dialog, "saves") != ContentDialogResult.Primary ||
-            _savesBusy || current != LauncherRuntime.Settings.Saves.Profile) return;
+            !IsCurrentSaveView(generation) || _savesBusy || _readingSlots ||
+            current != LauncherRuntime.Settings.Saves.Profile) return;
         try
         {
             string home = LauncherSaves.ProfileHome(parent, id);
@@ -175,7 +182,8 @@ public sealed partial class LauncherRepositoryPane
     {
         var settings = LauncherRuntime.Settings;
         int id = settings.Saves.Profile;
-        if (_savesBusy || _readingSlots || id <= 0) return;
+        if (!SavePageVisible || _savesBusy || _readingSlots || id <= 0) return;
+        int generation = _saveViewGeneration;
         var theme = DialogTheme();
         var dialog = LauncherDialog.Create(XamlRoot, theme, Get("savesDeleteAction"),
             LauncherDialog.Text(string.Format(Get("savesRemoveProfile"), ProfileLabel(id)), theme),
@@ -183,7 +191,8 @@ public sealed partial class LauncherRepositoryPane
             defaultButton: ContentDialogButton.Close);
         ApplySaveDialogPalette(dialog);
         if (await LauncherDialog.ShowSerializedAsync(dialog, "saves") != ContentDialogResult.Primary ||
-            _savesBusy || settings.Saves.Profile != id) return;
+            !IsCurrentSaveView(generation) || _savesBusy || _readingSlots ||
+            !ReferenceEquals(settings, LauncherRuntime.Settings) || settings.Saves.Profile != id) return;
         var result = LauncherSaves.RemoveProfile(settings, LauncherSaves.ProfilesDir,
             () => LauncherSettingsStore.Save(settings));
         if (!result.Ok)
@@ -233,6 +242,7 @@ public sealed partial class LauncherRepositoryPane
 
     private void SaveRevealActionButton_Click(object sender, RoutedEventArgs args)
     {
+        if (!SavePageVisible || _savesBusy || _readingSlots || !SaveRowsCurrent) return;
         string target = ResolveRevealDir();
         if (target.Length == 0)
         {
@@ -300,8 +310,8 @@ public sealed partial class LauncherRepositoryPane
     private void ApplyCardVisualState(SaveSlotCardView view, bool selected)
     {
         bool highContrastSelected = selected && IsHighContrastPalette();
-        view.Card.Background = selected ? _accentSoftBrush : _cardBrush;
-        view.Card.BorderBrush = selected ? _accentBrush : _lineBrush;
+        view.Card.Background = selected ? _accentSoftBrush : (Brush)Resources["RepositoryControlBrush"];
+        view.Card.BorderBrush = selected ? _accentBrush : (Brush)Resources["RepositoryControlStrokeBrush"];
         view.SelectionIndicator.Background = highContrastSelected ? _onAccentSoftBrush : _accentBrush;
         view.SelectionIndicator.Opacity = selected ? 1 : 0;
         view.IconFrame.Background = selected ? _cardBrush : _accentSoftBrush;
@@ -341,9 +351,8 @@ public sealed partial class LauncherRepositoryPane
             : Loc("savesCurrentDirEmpty", "未检测到存档目录");
         SavesDirPathText.Text = displayPath;
         ToolTipService.SetToolTip(SavesDirPathText, displayPath);
-        SavesBrowseButton.Style = (Style)Resources[_hasSaveRoots ? "SavesGhostButtonStyle" : "SavesAccentButtonStyle"];
+        SavesBrowseButton.Style = (Style)Resources[_hasSaveRoots ? "SavesSecondaryButtonStyle" : "SavesAccentButtonStyle"];
         UpdateSaveWorkButtons();
-        SaveRevealActionButton.IsEnabled = ResolveRevealDir().Length > 0 || _currentSavesDirExists;
     }
 
     private void UpdateSaveSelectionActions()
@@ -374,8 +383,6 @@ public sealed partial class LauncherRepositoryPane
             ? string.Format(CultureInfo.CurrentCulture, Loc("savesExportSelectedTooltip", "将当前所选存档「{0}」导出为 ZIP 压缩包"), _selectedSaveTitle)
             : Loc("savesExportAllTooltip", "将当前目录的全部存档导出为 ZIP 压缩包");
         ToolTipService.SetToolTip(SavesExportButton, exportTooltip);
-
-        SaveRevealActionButton.IsEnabled = ResolveRevealDir().Length > 0;
 
         AutomationProperties.SetName(SaveRevealActionButton, SaveRevealActionText.Text);
         AutomationProperties.SetName(SavesExportButton, $"{SavesExportText.Text} · {exportTooltip}");
@@ -409,6 +416,7 @@ public sealed partial class LauncherRepositoryPane
         bool idle = !_savesBusy && !_readingSlots;
         // Keep Refresh and Browse usable on failure, but never act on rows from an old scan.
         bool ready = idle && SaveRowsCurrent;
+        SaveRevealActionButton.IsEnabled = ready && ResolveRevealDir().Length > 0;
         foreach (var card in _saveRowStops) card.IsEnabled = ready;
         bool selected = ready && _selectedSaveId.Length > 0;
         SaveSetActiveActionButton.IsEnabled = SaveShareActionButton.IsEnabled = SaveDeleteActionButton.IsEnabled = selected;
@@ -481,6 +489,25 @@ public sealed partial class LauncherRepositoryPane
 
     private Task ImportSavesAsync() => RunSaveFolderAsync(import: true, fromArchive: true);
 
+    // Begin tracking only after the picker and confirmation. The task history is
+    // visible in other pages, so keep paths, profile names and errors on this page.
+    private async Task<SaveOperationResult> TrackSaveAsync(string title, Func<Task<SaveOperationResult>> run)
+    {
+        using var job = LauncherRuntime.UpdateCoordinator.Track("save", Get(title), Get("savesHeading"),
+            isUpdate: false, canCancel: false);
+        try
+        {
+            var result = await run();
+            job.Complete(result.Ok, Get(result.Ok ? "consoleStateDone" : "consoleStateFailed"));
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            job.Cancelled(Get("consoleStateCancelled"));
+            throw;
+        }
+    }
+
     private async Task WriteSaveArchiveAsync(bool backup)
     {
         if (!BeginSaveWork()) return;
@@ -509,7 +536,7 @@ public sealed partial class LauncherRepositoryPane
                 if (App.MainWindowHandle() is { } handle && handle != IntPtr.Zero)
                     WinRT.Interop.InitializeWithWindow.Initialize(picker, handle);
                 var file = await picker.PickSaveFileAsync();
-                if (file is null || !SavePageVisible || generation != _saveViewGeneration) return;
+                if (file is null || !IsCurrentSaveView(generation)) return;
                 if (!SameSaveContext(snapshot))
                 {
                     ShowSavesNotice("savesFolderChanged");
@@ -524,14 +551,16 @@ public sealed partial class LauncherRepositoryPane
                 ShowSavesNotice("shaderCleanupBusy");
                 return;
             }
-            var result = await LauncherSaves.RunArchiveAsync(() =>
+            SaveOperationResult WriteArchive()
             {
                 if (id.Length > 0)
                     return LauncherSaves.Export(snapshot, source, destination!, [id], directory);
                 string root = LauncherSaves.ResolveSavesDirFor(snapshot, snapshot.Ui.SelectedRepo);
                 return backup ? LauncherSaves.Backup(snapshot, root) : LauncherSaves.Export(snapshot, root, destination!);
-            });
-            if (!IsLoaded) return;
+            }
+            var result = await TrackSaveAsync(backup ? "savesBackupAction" : "savesExportAction",
+                () => LauncherSaves.RunArchiveAsync(WriteArchive));
+            if (!IsCurrentSaveView(generation)) return;
             if (!SameSaveContext(snapshot))
             {
                 ShowSavesNotice("savesFolderChanged");
@@ -550,11 +579,11 @@ public sealed partial class LauncherRepositoryPane
         }
         catch (OperationCanceledException)
         {
-            if (SavePageVisible) ShowSavesNotice("savesFolderCanceled");
+            if (IsCurrentSaveView(generation)) ShowSavesNotice("savesFolderCanceled");
         }
         catch (Exception error) when (IsFolderError(error))
         {
-            if (IsLoaded) ShowSavesNoticeText(error.Message);
+            if (IsCurrentSaveView(generation)) ShowSavesNoticeText(error.Message);
         }
         finally { EndSaveWork(); }
     }
@@ -562,20 +591,21 @@ public sealed partial class LauncherRepositoryPane
     private async Task RestoreSavesAsync()
     {
         if (!BeginSaveWork()) return;
+        int generation = _saveViewGeneration;
         try
         {
             var settings = LauncherRuntime.Settings;
-            string repo = settings.Ui.SelectedRepo;
+            var snapshot = SaveSnapshot(settings);
             string target = SavesDirNow();
-            bool StillCurrent() => ReferenceEquals(settings, LauncherRuntime.Settings) &&
-                repo == settings.Ui.SelectedRepo && string.Equals(target, SavesDirNow(), StringComparison.OrdinalIgnoreCase);
+            bool StillCurrent() => generation == _saveViewGeneration && ReferenceEquals(settings, LauncherRuntime.Settings)
+                && SameSaveContext(snapshot) && string.Equals(target, SavesDirNow(), StringComparison.OrdinalIgnoreCase);
             if (PortInUse?.Invoke() == true)
             {
                 ShowSavesNotice("shaderCleanupBusy");
                 return;
             }
             string? archive = await PickOpenFileAsync([".zip"], LauncherSaves.BackupDirOf(settings));
-            if (archive is null)
+            if (archive is null || !IsCurrentSaveView(generation))
                 return;
 
             if (!StillCurrent())
@@ -592,6 +622,7 @@ public sealed partial class LauncherRepositoryPane
                 return;
 
             var backupInfo = await Task.Run(() => LauncherSaves.InspectBackup(archive)).ConfigureAwait(true);
+            if (!IsCurrentSaveView(generation)) return;
             if (!StillCurrent())
             {
                 ShowSavesNotice("savesFolderChanged");
@@ -652,6 +683,7 @@ public sealed partial class LauncherRepositoryPane
 
             if (await LauncherDialog.ShowSerializedAsync(confirmDialog, "saves") != ContentDialogResult.Primary)
                 return;
+            if (!IsCurrentSaveView(generation)) return;
             if (!StillCurrent())
             {
                 ShowSavesNotice("savesFolderChanged");
@@ -664,8 +696,9 @@ public sealed partial class LauncherRepositoryPane
             }
 
             ShowSavesNotice("savesRestoreWorking");
-            var result = await LauncherSaves.RestoreBackupAsync(settings, archive, target, null, CancellationToken.None,
-                StillCurrent).ConfigureAwait(true);
+            var result = await TrackSaveAsync("savesRestoreAction", () => LauncherSaves.RestoreBackupAsync(
+                settings, archive, target, null, CancellationToken.None, StillCurrent));
+            if (!IsCurrentSaveView(generation)) return;
             ShowSavesNoticeText(result.Ok
                 ? string.Format(Get("savesRestoreDone"), result.Imported)
                 : result.FailureOperation switch
@@ -678,15 +711,15 @@ public sealed partial class LauncherRepositoryPane
                 });
             RefreshSaves();
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
-                                          or System.Runtime.InteropServices.COMException or InvalidDataException)
+        catch (OperationCanceledException)
         {
-            ShowSavesNoticeText(error.Message);
+            if (IsCurrentSaveView(generation)) ShowSavesNotice("savesFolderCanceled");
         }
-        finally
+        catch (Exception error) when (IsFolderError(error))
         {
-            EndSaveWork();
+            if (IsCurrentSaveView(generation)) ShowSavesNoticeText(error.Message);
         }
+        finally { EndSaveWork(); }
     }
 
     /// <summary>Queue the selected source for the next launch, when the port's actual save root is known.</summary>
@@ -708,6 +741,7 @@ public sealed partial class LauncherRepositoryPane
 
     private async Task DeleteSlotAsync(string sourceSavesDir, string slotId)
     {
+        int generation = _saveViewGeneration;
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
         string currentRoot = SavesDirNow();
@@ -746,6 +780,7 @@ public sealed partial class LauncherRepositoryPane
                 };
             }
             var answer = await LauncherDialog.TryShowSerializedAsync(dialog, "saves");
+            if (!IsCurrentSaveView(generation)) return;
             if (answer is null)
             {
                 ShowSavesNotice("savesDeleteFailed");
@@ -753,7 +788,7 @@ public sealed partial class LauncherRepositoryPane
             }
             if (answer != ContentDialogResult.Primary) return;
 
-            if (!ReferenceEquals(settings, LauncherRuntime.Settings) ||
+            if (!SaveRowsCurrent || !ReferenceEquals(settings, LauncherRuntime.Settings) ||
                 !string.Equals(repo, settings.Ui.SelectedRepo, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(currentRoot, SavesDirNow(), StringComparison.OrdinalIgnoreCase) ||
                 _selectedSaveId != slotId || _selectedSaveRoot != sourceSavesDir)

@@ -1,0 +1,4 @@
+html, body, canvas { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+body { background: linear-gradient(#181630, #482a50 62%, #181630); }
+:root[data-light] body { background: linear-gradient(#fff2dc, #ecd1c1 62%, #ffefe1); }
+canvas { display: block; }

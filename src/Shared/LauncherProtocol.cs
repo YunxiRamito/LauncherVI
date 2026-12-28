@@ -44,6 +44,10 @@ internal static partial class LauncherProtocol
     /// </summary>
     internal static void EnsureCurrentUserRegistration()
     {
+#if LAUNCHER_PREVIEW
+        // Browser links belong to the stable installation, even if Preview starts last.
+        return;
+#else
         if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LAUNCHER_VI_DATA")) ||
             !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LAUNCHER_SKIP_PROTOCOL_REG")))
             return;
@@ -88,6 +92,7 @@ internal static partial class LauncherProtocol
         {
             Engine.LauncherLog.Write("protocol", $"Skipped {Scheme}:// auto-registration: {error.Message}");
         }
+#endif
     }
 
     private static readonly Regex s_segmentPattern = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$", RegexOptions.Compiled);
@@ -104,6 +109,7 @@ internal static partial class LauncherProtocol
         ["saves"] = "saves",
         ["workshop"] = "workshop",
         ["plugins"] = "plugins",
+        ["themes"] = "themes",
         ["diagnostics"] = "diagnostics",
         ["console"] = "diagnostics",
         ["account"] = "settings/account",
@@ -129,6 +135,7 @@ internal static partial class LauncherProtocol
         ["settings/updates"] = "settings/updates",
         ["settings/workshop"] = "settings/workshop",
         ["settings/plugins"] = "settings/plugins",
+        ["settings/themes"] = "settings/themes",
         ["settings/ai"] = "settings/ai",
         ["settings/about"] = "settings/about",
     };

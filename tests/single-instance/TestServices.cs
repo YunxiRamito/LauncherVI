@@ -7,18 +7,20 @@ namespace LauncherVI.Updates
             Environment.GetCommandLineArgs().Contains("--launchervi-health-v1")
                 ? throw new Exception("The health probe must not wait on its parent's installation lock")
                 : "test";
-        internal static bool WaitForInstallLockRelease(string path, TimeSpan timeout)
+        internal static bool WaitForInstallLockRelease(string path, TimeSpan timeout, out bool waited)
         {
-            if (!Environment.GetCommandLineArgs().Contains("--wait-for-update")) return true;
+            waited = Environment.GetCommandLineArgs().Contains("--wait-for-update");
+            if (!waited) return true;
             Console.WriteLine("WAIT");
             return Console.ReadLine() == "release";
         }
-        internal sealed record Pending(bool RecoveryRequired);
+        internal sealed record Pending(bool RecoveryRequired, string NewVersion);
         internal static Pending? TryReadPendingUpdate(string path) =>
-            Environment.GetCommandLineArgs().Contains("--interrupted") ? new(true) : null;
+            Environment.GetCommandLineArgs().Contains("--interrupted") ? new(true, "2.0.0.0") :
+            Environment.GetCommandLineArgs().Contains("--committed") ? new(false, "2.0.0.0") : null;
         internal static void CleanupReplacedArtifacts(string path)
         {
-            if (TryReadPendingUpdate(path) is not null)
+            if (TryReadPendingUpdate(path)?.RecoveryRequired == true)
                 throw new Exception("Never clean up before recovery");
         }
     }

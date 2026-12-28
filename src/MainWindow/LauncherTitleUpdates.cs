@@ -1,662 +1,473 @@
-using Windows.ApplicationModel.DataTransfer;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
 
 namespace LauncherVI;
 
-internal enum TitleUpdateKind { Launcher, Repositories, Mods, Plugins }
+internal enum TitleUpdateKind { Launcher, Repositories, Mods, Plugins, Settings }
 
 /// <summary>
-/// Unified title-bar update center:
-/// - Single compact pill showing active task progress/speed, or pending update count when idle.
-/// - Expandable Flyout listing active/completed tasks (with per-item cancel and cached ProgressBars
-///   so bars never flicker or snap backwards) and all available updates (launcher, repos, plugins, mods).
+/// Home and Settings share this task flyout. Only immutable snapshots cross into the
+/// presentation layer. No operation is owned by the flyout or stopped on light dismiss.
 /// </summary>
 internal sealed class LauncherTitleUpdates
 {
-    private sealed record AvailableEntry(TitleUpdateKind Kind, string Id, string Glyph, Button Button, TextBlock Label, TextBlock Tip);
-    private sealed class ActivityRow
-    {
-        public required Border Card { get; init; }
-        public required TextBlock Title { get; init; }
-        public required TextBlock Subtitle { get; init; }
-        public required TextBlock Status { get; init; }
-        public required Button StatusButton { get; init; }
-        public required ProgressBar Bar { get; init; }
-        public required TextBlock Detail { get; init; }
-        public required Button CancelButton { get; init; }
-        public string FullErrorText { get; set; } = string.Empty;
-        public bool IsError { get; set; }
-        public long CopiedUntilTick { get; set; }
-    }
+    private sealed record UpdateLink(TitleUpdateKind Kind, Button Button, TextBlock Label, TextBlock Tip);
+    private sealed record Section(StackPanel Root, TextBlock Header, StackPanel List);
+    private sealed record TaskRow(Section Owner, Border Card, TextBlock Title, TextBlock Status, TextBlock Detail,
+        ProgressBar Bar, Button Cancel, Button Pause, Button Retry);
 
-    private readonly AvailableEntry[] _availableEntries;
-    private readonly Button _activityButton;
-    private readonly Border _activityGlowBorder;
-    private readonly TextBlock _activityLabel;
-    private readonly Border _activityProgressTrack;
-    private readonly ScaleTransform _activityProgressScale = new() { ScaleX = 0 };
-    private readonly Flyout _activityFlyout = new();
-    private readonly StackPanel _activeSection = new() { Spacing = 8, Visibility = Visibility.Collapsed };
-    private readonly StackPanel _activeList = new() { Spacing = 8 };
-    private readonly TextBlock _activeHeader = new() { FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
-    private readonly Button _clearButton = new() { FontSize = 11, Padding = new Thickness(8, 3, 8, 3), MinHeight = 24 };
-    private readonly Border _sectionDivider = new() { Height = 1, Visibility = Visibility.Collapsed };
-    private readonly StackPanel _availableSection = new() { Spacing = 6, Visibility = Visibility.Collapsed };
-    private readonly TextBlock _availableHeader = new() { FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
-    private readonly StackPanel _availableList = new() { Spacing = 4 };
-    private readonly Dictionary<string, ActivityRow> _rows = new(StringComparer.Ordinal);
-    private readonly Brush _progressBrush;
-    private readonly Brush _cardBorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(40, 128, 128, 128));
-    private readonly Brush _cardBgBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(16, 128, 128, 128));
-    private readonly Brush _errorBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 220, 68, 55));
-    private readonly ScaleTransform _activityScale = new() { ScaleX = 1, ScaleY = 1 };
+    private readonly Grid _host;
+    private readonly Button _button;
+    private readonly TextBlock _count;
+    private readonly Border _track;
+    private readonly ScaleTransform _progress = new() { ScaleX = 0 };
     private readonly bool _reduceMotion;
-    private Storyboard? _pulseStoryboard;
-
-    private double _width;
+    private readonly Flyout _flyout = new();
+    private readonly ScrollViewer _scroll = new()
+    {
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        HorizontalScrollMode = ScrollMode.Disabled,
+    };
+    private readonly StackPanel _panel = new() { Spacing = 12, Padding = new Thickness(0, 0, 10, 0) };
+    private readonly TextBlock _title = Heading(18);
+    private readonly TextBlock _empty = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly Button _clear = ActionButton("TaskCenterClear");
+    private readonly Button _settings = ActionButton("TaskCenterUpdates");
+    private readonly Button _limit = ActionButton("TaskCenterLimit");
+    private readonly MenuFlyout _speeds = new();
+    private readonly Section _running, _queued, _recent, _updates;
+    private readonly UpdateLink[] _links;
+    private readonly Dictionary<string, TaskRow> _rows = new(StringComparer.Ordinal);
+    private readonly SolidColorBrush _accent = new(), _muted = new(), _stroke = new(), _fill = new(), _error = new();
+    private LauncherDialogTheme _theme;
+    private bool _highContrast;
     private int _pendingCount;
-    private int _activeTaskCount;
-    private int _totalTaskCount;
-    private double _averagePercent;
-    private double _totalSpeedBps;
-    private int _failedTaskCount;
-    private bool _hasActiveDownload;
-    private bool _hasActiveUpdate;
-    private LauncherText? _lastText;
+    private int _speedLimit;
+    private IReadOnlyList<UpdateTaskSnapshot> _tasks = [];
+    private IReadOnlyDictionary<string, bool> _pausable = new Dictionary<string, bool>();
+    private LauncherText? _text;
+    private bool _homeAnchor;
+    private readonly HashSet<string> _seenErrors = new(StringComparer.Ordinal);
 
     internal Button[] Buttons { get; }
-    internal bool IsActivityFlyoutOpen => _activityFlyout.IsOpen;
+    internal bool IsActivityFlyoutOpen => _flyout.IsOpen;
     internal event Action<TitleUpdateKind>? Requested;
     internal event Action? ClearCompletedRequested;
     internal event Action<string>? CancelTaskRequested;
+    internal event Action<string, bool>? PauseTaskRequested;
+    internal event Action<int>? SpeedLimitRequested;
+    internal event Action<UpdateTaskSnapshot>? RetryRequested;
+    internal event Action<FrameworkElement>? OpenRequested;
 
-    internal LauncherTitleUpdates(StackPanel host, Style style, Brush progressBrush, bool reduceMotion)
+    internal LauncherTitleUpdates(Grid host, Style style, Brush iconBrush, bool reduceMotion)
     {
-        _progressBrush = progressBrush;
+        _host = host;
         _reduceMotion = reduceMotion;
-        if (!reduceMotion)
-            host.ChildrenTransitions = new TransitionCollection { new RepositionThemeTransition() };
+        var icon = Icon("\uE896", 17);
+        _count = new TextBlock
+        {
+            FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+            Foreground = iconBrush, Margin = new Thickness(0, -2, 0, 0),
+        };
+        _track = new Border
+        {
+            Height = 2, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(3, 0, 3, 0),
+            Background = iconBrush, RenderTransformOrigin = new(0, .5), RenderTransform = _progress,
+        };
+        var content = new Grid { Children = { icon, _count, _track } };
+        AutomationProperties.SetAccessibilityView(content, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        _button = new Button
+        {
+            Style = style, Height = double.NaN, Padding = new Thickness(0, 2, 0, 2),
+            VerticalAlignment = VerticalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = content,
+        };
+        AutomationProperties.SetAutomationId(_button, "UpdateActivityChip");
+        AutomationProperties.SetAcceleratorKey(_button, "Ctrl+J");
+        _button.Click += (_, _) => OpenRequested?.Invoke(_button);
+        host.Children.Add(_button);
+        Buttons = [_button];
+        if (!reduceMotion) LauncherButtonMotion.AttachFade(host, milliseconds: 180);
 
-        _sectionDivider.Background = _cardBorderBrush;
+        AutomationProperties.SetAutomationId(_scroll, "TaskCenterPanel");
+        _scroll.Content = _panel;
+        _scroll.IsTabStop = false;
+        _flyout.Content = _scroll;
+        _flyout.Opening += (_, _) =>
+        {
+            ApplyTheme();
+            RenderRows();
+            _scroll.ChangeView(null, 0, null, true);
+        };
+        _flyout.Closed += (_, _) =>
+        {
+            _homeAnchor = false;
+            // Avoid holding live progress animations while the flyout is closed.
+            foreach (var row in _rows.Values) row.Bar.IsIndeterminate = false;
+            RefreshButton();
+        };
 
-        _availableEntries =
+        _panel.Children.Add(Header(_title, _settings));
+        _empty.Foreground = _muted;
+        _panel.Children.Add(_empty);
+        _running = AddSection();
+        _queued = AddSection();
+        _updates = AddSection();
+        _recent = AddSection(_clear);
+        _settings.Click += (_, _) => Request(TitleUpdateKind.Settings);
+        _clear.Click += (_, _) => ClearCompletedRequested?.Invoke();
+        _links =
         [
-            CreateAvailable(TitleUpdateKind.Launcher, "LauncherUpdateChip", "\uE895"),
-            CreateAvailable(TitleUpdateKind.Repositories, "UpdateChip", "\uE8B7"),
-            CreateAvailable(TitleUpdateKind.Plugins, "PluginUpdateChip", "\uEA86"),
-            CreateAvailable(TitleUpdateKind.Mods, "ModUpdateChip", "\uE7FC"),
+            AddUpdate(TitleUpdateKind.Launcher, "LauncherUpdateChip", "\uE895"),
+            AddUpdate(TitleUpdateKind.Repositories, "UpdateChip", "\uE8B7"),
+            AddUpdate(TitleUpdateKind.Plugins, "PluginUpdateChip", "\uEA86"),
+            AddUpdate(TitleUpdateKind.Mods, "ModUpdateChip", "\uE7FC"),
         ];
-
-        var activityFill = new Border
+        _limit.HorizontalAlignment = HorizontalAlignment.Left;
+        _limit.Flyout = _speeds;
+        _speeds.Opening += (_, _) =>
         {
-            Height = 2,
-            Background = progressBrush,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            RenderTransformOrigin = new(0, 0.5),
-            RenderTransform = _activityProgressScale,
-        };
-        _activityProgressTrack = new Border
-        {
-            Height = 2,
-            Margin = new Thickness(0, 1, 0, -2),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Visibility = Visibility.Collapsed,
-            Child = activityFill,
-        };
-        AutomationProperties.SetAccessibilityView(_activityProgressTrack, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-
-        _activityLabel = new TextBlock
-        {
-            FontSize = 10,
-            FontWeight = Microsoft.UI.Text.FontWeights.Medium,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var row = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 5,
-            Children = { Icon("\uE895", 10), _activityLabel },
-        };
-        _activityGlowBorder = new Border
-        {
-            CornerRadius = new CornerRadius(5),
-            BorderThickness = new Thickness(1.5),
-            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 110, 198, 255)),
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(56, 110, 198, 255)),
-            Margin = new Thickness(-4, -3, -4, -3),
-            Opacity = 0,
-            IsHitTestVisible = false,
-        };
-        AutomationProperties.SetAccessibilityView(_activityGlowBorder, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-
-        _activityButton = new Button
-        {
-            Style = style,
-            Visibility = Visibility.Collapsed,
-            RenderTransformOrigin = new(0.5, 0.5),
-            RenderTransform = _activityScale,
-            Content = new Grid { Children = { _activityGlowBorder, row, _activityProgressTrack } },
-        };
-        AutomationProperties.SetAutomationId(_activityButton, "UpdateActivityChip");
-        host.Children.Add(_activityButton);
-        if (!reduceMotion) LauncherButtonMotion.AttachFade(_activityButton);
-
-        var activeHeaderGrid = new Grid { ColumnSpacing = 8 };
-        activeHeaderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        activeHeaderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _activeHeader.VerticalAlignment = VerticalAlignment.Center;
-        _clearButton.Click += (_, _) => ClearCompletedRequested?.Invoke();
-        Grid.SetColumn(_clearButton, 1);
-        activeHeaderGrid.Children.Add(_activeHeader);
-        activeHeaderGrid.Children.Add(_clearButton);
-        _activeSection.Children.Add(activeHeaderGrid);
-        _activeSection.Children.Add(_activeList);
-
-        _availableSection.Children.Add(_availableHeader);
-        _availableSection.Children.Add(_availableList);
-
-        var flyoutBody = new StackPanel
-        {
-            Width = 350,
-            Spacing = 10,
-            Children = { _activeSection, _sectionDivider, _availableSection },
-        };
-        _activityFlyout.Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft;
-        _activityFlyout.Content = new ScrollViewer
-        {
-            MaxHeight = 380,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollMode = ScrollMode.Disabled,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = flyoutBody,
-        };
-        _activityButton.Flyout = _activityFlyout;
-
-        Buttons = [_activityButton];
-
-        AvailableEntry CreateAvailable(TitleUpdateKind kind, string id, string glyph)
-        {
-            var label = new TextBlock
+            if (_text is null) return;
+            _speeds.Items.Clear();
+            foreach (int mb in new[] { 0, 1, 2, 5, 10, 20, 50 })
             {
-                FontSize = 12.5,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
-            var tip = new TextBlock
-            {
-                FontSize = 11,
-                Opacity = 0.7,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
-            var textStack = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center, Children = { label, tip } };
-            var grid = new Grid { ColumnSpacing = 10 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var icon = Icon(glyph, 14);
-            icon.VerticalAlignment = VerticalAlignment.Center;
-            var chevron = Icon("\uE76C", 10);
-            chevron.Opacity = 0.6;
-            chevron.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(textStack, 1);
-            Grid.SetColumn(chevron, 2);
-            grid.Children.Add(icon);
-            grid.Children.Add(textStack);
-            grid.Children.Add(chevron);
+                var choice = new ToggleMenuFlyoutItem { Text = SpeedLabel(_text, mb), IsChecked = _speedLimit == mb };
+                choice.Click += (_, _) => SpeedLimitRequested?.Invoke(mb);
+                _speeds.Items.Add(choice);
+            }
+            if (!_highContrast) LauncherDialog.ApplyFlyoutPalette(_speeds, _theme);
+        };
+        _panel.Children.Add(_limit);
+    }
 
-            var button = new Button
-            {
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(10, 8, 10, 8),
-                CornerRadius = new CornerRadius(6),
-                BorderThickness = new Thickness(1),
-                BorderBrush = _cardBorderBrush,
-                Background = _cardBgBrush,
-                Content = grid,
-                Visibility = Visibility.Collapsed,
-            };
-            AutomationProperties.SetAutomationId(button, id);
-            button.Click += (_, _) =>
-            {
-                if (_activityFlyout.IsOpen) _activityFlyout.Hide();
-                Requested?.Invoke(kind);
-            };
-            _availableList.Children.Add(button);
-            return new AvailableEntry(kind, id, glyph, button, label, tip);
+    private void Request(TitleUpdateKind kind)
+    {
+        _flyout.Hide();
+        Requested?.Invoke(kind);
+    }
+
+    private Section AddSection(Button? trailing = null)
+    {
+        var title = Heading(14);
+        var list = new StackPanel { Spacing = 5 };
+        var root = new StackPanel { Spacing = 6, Visibility = Visibility.Collapsed };
+        root.Children.Add(trailing is null ? title : Header(title, trailing));
+        root.Children.Add(list);
+        // An outgoing card must not be retained by a removal transition during a section change.
+        if (!_reduceMotion) LauncherButtonMotion.AttachFade(root);
+        _panel.Children.Add(root);
+        return new Section(root, title, list);
+    }
+
+    private static Grid Header(FrameworkElement title, FrameworkElement trailing)
+    {
+        var header = new Grid { ColumnSpacing = 8 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(trailing, 1);
+        header.Children.Add(title);
+        header.Children.Add(trailing);
+        return header;
+    }
+
+    private UpdateLink AddUpdate(TitleUpdateKind kind, string id, string glyph)
+    {
+        var label = Heading(14);
+        var tip = new TextBlock { FontSize = 12, Foreground = _muted, TextWrapping = TextWrapping.Wrap };
+        var words = new StackPanel { Spacing = 2, Children = { label, tip } };
+        var line = Header(words, Icon("\uE76C", 11));
+        line.ColumnDefinitions.Insert(0, new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(words, 1);
+        Grid.SetColumn((FrameworkElement)line.Children[1], 2);
+        line.Children.Add(Icon(glyph, 16));
+        var button = ActionButton(id);
+        button.HorizontalAlignment = button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        button.Padding = new Thickness(12, 9, 12, 9);
+        button.Content = line;
+        button.Click += (_, _) => Request(kind);
+        button.Visibility = Visibility.Collapsed;
+        _updates.List.Children.Add(button);
+        return new UpdateLink(kind, button, label, tip);
+    }
+
+    internal void Show(FrameworkElement anchor, bool home)
+    {
+        if (_flyout.IsOpen) { _flyout.Hide(); return; }
+        if (anchor.XamlRoot is not { } root || !anchor.IsLoaded) return;
+        _homeAnchor = home;
+        _scroll.Width = Math.Clamp(root.Size.Width - 80, 240, 360);
+        _scroll.MaxHeight = Math.Clamp(root.Size.Height - 112, 130, 460);
+        _flyout.Placement = home ? FlyoutPlacementMode.TopEdgeAlignedLeft : FlyoutPlacementMode.Bottom;
+        _flyout.ShowAt(anchor);
+    }
+
+    internal void ApplyAppearance(LauncherPalette palette, bool highContrast, bool rounded)
+    {
+        _theme = LauncherDialogTheme.FromPalette(palette, rounded);
+        _highContrast = highContrast;
+        _fill.Color = highContrast ? _theme.Surface : LauncherControlFill.Rest(_theme.IsDark);
+        _stroke.Color = highContrast ? _theme.Line : LauncherControlFill.Stroke(_theme.IsDark);
+        _muted.Color = _theme.Muted;
+        _accent.Color = _theme.Accent;
+        var critical = Application.Current.Resources.TryGetValue("SystemFillColorCriticalBrush", out var value)
+            && value is SolidColorBrush brush ? brush.Color : palette.NewBadge;
+        _error.Color = highContrast ? _theme.Text : LauncherPalette.ReadableAccent(critical, _theme.Surface, _theme.Text);
+        if (_flyout.IsOpen) ApplyTheme();
+    }
+
+    private void ApplyTheme()
+    {
+        if (_highContrast)
+        {
+            _flyout.ClearValue(Flyout.FlyoutPresenterStyleProperty);
+            _scroll.Resources.Clear();
+            _scroll.RequestedTheme = ElementTheme.Default;
         }
+        else LauncherDialog.ApplyFlyoutPalette(_flyout, _theme);
+        LauncherCornerStyle.Sweep(_panel, _theme.Rounded);
     }
 
     internal void Refresh(LauncherText text, string? version, int repos, int mods,
-        double? launcherProgress = null, bool launcherReady = false, int plugins = 0)
+        bool launcherReady = false, int plugins = 0)
     {
-        _lastText = text;
-        bool downloading = version != null && launcherProgress.HasValue && !launcherReady;
-        int count = 0;
-
-        foreach (var entry in _availableEntries)
+        _text = text;
+        _pendingCount = (version != null ? 1 : 0) + repos + plugins + mods;
+        _title.Text = text.Get("taskCenterTitle");
+        _empty.Text = text.Get("taskCenterEmpty");
+        _settings.Content = text.Get("taskCenterUpdates");
+        _clear.Content = text.Get("taskCenterClear");
+        _updates.Header.Text = text.Get("updatesAvailableSection");
+        _updates.Root.Visibility = Visible(_pendingCount > 0);
+        foreach (var link in _links)
         {
-            string? label = entry.Kind switch
+            string? label = link.Kind switch
             {
-                TitleUpdateKind.Launcher when version != null && downloading =>
-                    string.Format(text.Get("launcherUpdateChipDownloading"), (int)Math.Clamp(launcherProgress!.Value, 0, 100)),
-                TitleUpdateKind.Launcher when version != null && launcherReady =>
-                    text.Get("launcherUpdateChipReady"),
+                TitleUpdateKind.Launcher when version != null && launcherReady => text.Get("launcherUpdateChipReady"),
                 TitleUpdateKind.Launcher when version != null => text.Get("launcherUpdateChip"),
                 TitleUpdateKind.Repositories when repos > 0 => string.Format(text.Get("portUpdateChip"), repos),
                 TitleUpdateKind.Plugins when plugins > 0 => string.Format(text.Get("pluginUpdateChip"), plugins),
                 TitleUpdateKind.Mods when mods > 0 => string.Format(text.Get("modUpdateChip"), mods),
                 _ => null,
             };
-            entry.Button.Visibility = label is null ? Visibility.Collapsed : Visibility.Visible;
+            link.Button.Visibility = Visible(label is not null);
             if (label is null) continue;
-            count++;
-            string tip = entry.Kind switch
+            link.Label.Text = label;
+            link.Tip.Text = link.Kind switch
             {
-                TitleUpdateKind.Launcher when downloading =>
-                    string.Format(text.Get("launcherUpdateChipDownloadingTip"), version, (int)Math.Clamp(launcherProgress!.Value, 0, 100)),
-                TitleUpdateKind.Launcher when launcherReady =>
-                    string.Format(text.Get("launcherUpdateChipReadyTip"), version),
-                TitleUpdateKind.Launcher => version ?? string.Empty,
+                TitleUpdateKind.Launcher when launcherReady => string.Format(text.Get("launcherUpdateChipReadyTip"), version),
+                TitleUpdateKind.Launcher => version ?? "",
                 TitleUpdateKind.Repositories => text.Get("portUpdateChipTooltip"),
                 TitleUpdateKind.Plugins => text.Get("workshopPluginUpdateTitle"),
                 _ => text.Get("workshopModUpdateTitle"),
             };
-            entry.Label.Text = label;
-            entry.Tip.Text = tip;
-            entry.Tip.Visibility = string.IsNullOrWhiteSpace(tip) ? Visibility.Collapsed : Visibility.Visible;
-            AutomationProperties.SetName(entry.Button, label);
+            AutomationProperties.SetName(link.Button, label);
         }
-
-        _pendingCount = (version != null ? 1 : 0) + repos + plugins + mods;
-        _availableHeader.Text = text.Get("updatesAvailableSection");
-        _availableSection.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        UpdateUnifiedBar(text);
+        RefreshButton();
+        if (_flyout.IsOpen) RenderRows();
     }
 
     internal void RefreshActivity(LauncherText text, IReadOnlyList<UpdateTaskSnapshot> tasks,
-        int activeCount, double averagePercent, double totalSpeedBps)
+        IReadOnlyDictionary<string, bool> pausable, int speedLimit)
     {
-        _lastText = text;
-        _activeTaskCount = activeCount;
-        _totalTaskCount = tasks.Count;
-        _averagePercent = averagePercent;
-        _totalSpeedBps = totalSpeedBps;
-        _failedTaskCount = tasks.Count(t => !t.IsActive && t.IsError);
-        _hasActiveDownload = tasks.Any(t => t.IsActive && !t.IsUpdate);
-        _hasActiveUpdate = tasks.Any(t => t.IsActive && t.IsUpdate);
-
-        string headerKey = (_hasActiveDownload, _hasActiveUpdate) switch
-        {
-            (true, false) => "updatesActivityTitleDownload",
-            (true, true) => "updatesActivityTitleMixed",
-            _ => "updatesActivityTitle",
-        };
-        _activeHeader.Text = text.Get(headerKey);
-        _clearButton.Content = text.Get("updatesClearCompleted");
-        bool hasCompleted = tasks.Any(t => !t.IsActive);
-        _clearButton.Visibility = hasCompleted ? Visibility.Visible : Visibility.Collapsed;
-        _activeSection.Visibility = tasks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-        // Reuse existing row controls by task id so ProgressBar animations never reset/flicker.
-        var aliveIds = new HashSet<string>(tasks.Select(t => t.Id), StringComparer.Ordinal);
-        foreach (var staleId in _rows.Keys.Where(id => !aliveIds.Contains(id)).ToList())
-        {
-            _activeList.Children.Remove(_rows[staleId].Card);
-            _rows.Remove(staleId);
-        }
-
-        for (int i = 0; i < tasks.Count; i++)
-        {
-            var task = tasks[i];
-            if (!_rows.TryGetValue(task.Id, out var row))
-            {
-                row = CreateActivityRow(task, text);
-                _rows[task.Id] = row;
-                _activeList.Children.Insert(Math.Min(i, _activeList.Children.Count), row.Card);
-            }
-            UpdateActivityRow(row, task, text);
-        }
-
-        UpdateUnifiedBar(text);
+        _text = text;
+        _tasks = tasks;
+        _pausable = pausable;
+        _speedLimit = speedLimit;
+        RefreshButton();
+        if (_flyout.IsOpen) RenderRows();
     }
 
-    private ActivityRow CreateActivityRow(UpdateTaskSnapshot task, LauncherText text)
+    private void RefreshButton()
     {
+        if (_text is not { } text) return;
+        int active = _tasks.Count(t => t.IsActive);
+        int failed = _tasks.Count(t => t.IsError && !_seenErrors.Contains(t.Id));
+        int count = active > 0 ? active : _pendingCount;
+        bool visible = count > 0 || failed > 0 || _homeAnchor;
+        _host.Visibility = _button.Visibility = Visible(visible);
+        _empty.Visibility = Visible(_tasks.Count == 0 && _pendingCount == 0);
+        if (!visible) return;
+
+        _count.Text = count switch { 0 when failed > 0 => "!", 0 => "", > 9 => "9+", _ => count.ToString() };
+        _track.Visibility = Visible(active > 0);
+        _progress.ScaleX = active == 0 ? 0 : Math.Clamp(_tasks.Where(t => t.IsActive).Average(t => t.Percent) / 100, 0, 1);
+        string summary = active > 0 ? string.Format(text.Get("taskCenterRunning"), active)
+            : _pendingCount > 0 ? string.Format(text.Get("updatesAvailableSummary"), _pendingCount)
+            : failed > 0 ? string.Format(text.Get("taskCenterFailed"), failed) : "";
+        string label = text.Get("taskCenterTitle") + " (Ctrl+J)\n" + summary;
+        if (AutomationProperties.GetName(_button) == label) return;
+        AutomationProperties.SetName(_button, label);
+        ToolTipService.SetToolTip(_button, label);
+    }
+
+    private void RenderRows()
+    {
+        if (_text is not { } text) return;
+        _limit.Content = string.Format(text.Get("taskCenterLimit"), SpeedLabel(text, _speedLimit));
+        ToolTipService.SetToolTip(_limit, text.Get("taskCenterLimitHint"));
+        var ids = _tasks.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+        _seenErrors.IntersectWith(ids);
+        foreach (var failed in _tasks.Where(t => t.IsError)) _seenErrors.Add(failed.Id);
+        foreach (string id in _rows.Keys.Where(id => !ids.Contains(id)).ToArray())
+        {
+            var stale = _rows[id];
+            stale.Owner.List.Children.Remove(stale.Card);
+            _rows.Remove(id);
+        }
+
+        int running = 0, queued = 0, finished = 0;
+        foreach (var task in _tasks)
+        {
+            var (section, index) = !task.IsActive ? (_recent, finished++)
+                : task.IsQueued ? (_queued, queued++) : (_running, running++);
+            var target = section.List.Children;
+            // A closed Flyout detaches its visual tree. Parent can be null even while
+            // the list still owns the card. Never insert an already-owned UIElement.
+            if (!_rows.TryGetValue(task.Id, out var row) || row.Owner != section || target.IndexOf(row.Card) != index)
+            {
+                if (row is not null) row.Owner.List.Children.Remove(row.Card);
+                row = CreateRow(task, section);
+                target.Insert(index, row.Card);
+                _rows[task.Id] = row;
+            }
+            UpdateRow(row, task, text);
+        }
+        _running.Root.Visibility = Visible(running > 0);
+        _queued.Root.Visibility = Visible(queued > 0);
+        _recent.Root.Visibility = Visible(finished > 0);
+        _running.Header.Text = string.Format(text.Get("taskCenterRunning"), running);
+        _queued.Header.Text = string.Format(text.Get("taskCenterQueued"), queued);
+        _recent.Header.Text = text.Get("taskCenterRecent");
+    }
+
+    private TaskRow CreateRow(UpdateTaskSnapshot task, Section owner)
+    {
+        var title = Heading(14);
+        var subtitle = new TextBlock { FontSize = 12, Foreground = _muted, TextWrapping = TextWrapping.Wrap };
+        var status = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        var cancel = ActionButton("TaskCancel_" + task.Id);
+        cancel.Click += (_, _) => CancelTaskRequested?.Invoke(task.Id);
+        var pause = ActionButton("TaskPause_" + task.Id);
+        pause.Click += (_, _) =>
+        {
+            if (_pausable.TryGetValue(task.Id, out bool paused)) PauseTaskRequested?.Invoke(task.Id, !paused);
+        };
+        var retry = ActionButton("TaskRetry_" + task.Id);
+        retry.Click += (_, _) =>
+        {
+            if (_tasks.FirstOrDefault(t => t.Id == task.Id && t.IsError) is not { } current) return;
+            _flyout.Hide();
+            RetryRequested?.Invoke(current);
+        };
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center,
+            Children = { pause, cancel, retry },
+        };
+        var bar = new ProgressBar { Minimum = 0, Maximum = 100, Height = 4, MinHeight = 4, Foreground = _accent };
+        var labels = new StackPanel { Spacing = 2, Children = { title, subtitle } };
+        var body = new StackPanel { Spacing = 6, Children = { Header(labels, actions), bar, status } };
         var card = new Border
         {
-            Padding = new Thickness(10, 8, 10, 8),
-            CornerRadius = new CornerRadius(6),
-            BorderThickness = new Thickness(1),
-            BorderBrush = _cardBorderBrush,
-            Background = _cardBgBrush,
+            Padding = new Thickness(12, 10, 12, 10), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
+            Background = _fill, BorderBrush = _stroke, Child = body,
         };
+        AutomationProperties.SetAutomationId(card, "TaskRow_" + task.Id);
+        AutomationProperties.SetName(card, task.Title);
+        AutomationProperties.SetAccessibilityView(card, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Content);
+        LauncherCornerStyle.Sweep(card, _theme.Rounded);
+        return new TaskRow(owner, card, title, status, subtitle, bar, cancel, pause, retry);
+    }
 
-        var stack = new StackPanel { Spacing = 4 };
-        var header = new Grid { ColumnSpacing = 8 };
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+    private void UpdateRow(TaskRow row, UpdateTaskSnapshot task, LauncherText text)
+    {
+        bool pausable = _pausable.TryGetValue(task.Id, out bool paused);
+        row.Title.Text = task.Title;
+        row.Cancel.Content = text.Get("updatesCancelTask");
+        row.Cancel.Visibility = Visible(task.CanCancel);
+        row.Cancel.IsEnabled = !task.IsCancelling;
+        row.Pause.Content = text.Get(paused ? "taskCenterResume" : "taskCenterPause");
+        row.Pause.Visibility = Visible(pausable && task.IsActive && !task.IsCancelling);
+        row.Retry.Content = text.Get(task.IsUpdate && task.Kind == "repo" ? "taskCenterRetry" : "taskCenterReview");
+        row.Retry.Visibility = Visible(task.IsError && task.IsUpdate && task.Kind is "repo" or "launcher" or "mod" or "plugin");
+        foreach (var action in new[] { row.Cancel, row.Pause, row.Retry })
+            if (action.Visibility == Visibility.Visible)
+                AutomationProperties.SetName(action, $"{action.Content} {task.Title}");
 
-        var icon = Icon(task.Kind == "repo" ? "\uE8B7" : "\uE7FC", 13);
-        icon.VerticalAlignment = VerticalAlignment.Center;
-        icon.Opacity = 0.85;
-        header.Children.Add(icon);
-
-        var title = new TextBlock
+        bool showProgress = task.IsActive && !task.IsQueued && !task.IsCancelling;
+        row.Bar.Visibility = Visible(showProgress);
+        row.Bar.IsIndeterminate = showProgress && !paused && task.TotalBytes <= 0 && task.Percent <= 0;
+        row.Bar.Value = task.Percent;
+        row.Bar.ShowPaused = paused;
+        string detail = task.Subtitle;
+        if (task.FinishedAt is { } finished)
+            detail = $"{finished.ToLocalTime():HH:mm}   {detail}".TrimEnd();
+        row.Detail.Text = detail;
+        row.Detail.Visibility = Visible(detail.Length > 0);
+        row.Status.Foreground = task.IsError ? _error : task.IsCancelled ? _muted : _accent;
+        row.Status.Text = task switch
         {
-            Text = task.Title,
-            FontSize = 12.5,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            TextTrimming = TextTrimming.CharacterEllipsis,
+            { IsCancelled: true } => text.Get("consoleStateCancelled"),
+            { IsCancelling: true } => text.Get("savesFolderCanceling"),
+            { IsQueued: true } => text.Get("updatesQueued"),
+            { IsActive: false } => string.IsNullOrWhiteSpace(task.Status)
+                ? text.Get(task.IsError ? "updatesActionFailed" : "updatesDone") : task.Status,
+            _ when paused => text.Get("taskCenterPaused"),
+            _ => ProgressLabel(task, text),
         };
-        var subtitle = new TextBlock
-        {
-            Text = task.Subtitle,
-            FontSize = 10.5,
-            Opacity = 0.65,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            Visibility = string.IsNullOrWhiteSpace(task.Subtitle) ? Visibility.Collapsed : Visibility.Visible,
-        };
-        var titleStack = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center, Children = { title, subtitle } };
-        Grid.SetColumn(titleStack, 1);
-        header.Children.Add(titleStack);
+    }
 
-        var status = new TextBlock
+    private static string ProgressLabel(UpdateTaskSnapshot task, LauncherText text)
+    {
+        var parts = new List<string>(4);
+        if (task.Percent > 0 || task.TotalBytes > 0) parts.Add($"{task.Percent:0}%");
+        if (task.TotalBytes > 0 && task.BytesReceived < task.TotalBytes)
         {
-            FontSize = 11,
+            parts.Add($"{LauncherPaths.FormatBytes(task.BytesReceived)} / {LauncherPaths.FormatBytes(task.TotalBytes)}");
+            if (task.SpeedBytesPerSecond > 0)
+            {
+                parts.Add(LauncherPaths.FormatBytes((long)task.SpeedBytesPerSecond) + "/s");
+                double seconds = Math.Ceiling((task.TotalBytes - task.BytesReceived) / task.SpeedBytesPerSecond);
+                if (seconds is > 0 and < 86400)
+                    parts.Add(string.Format(text.Get("taskCenterEta"), TimeSpan.FromSeconds(seconds).ToString(@"hh\:mm\:ss")));
+            }
+        }
+        else if (task.Status.Length > 0)
+            parts.Add(task.Status);
+        return parts.Count == 0 ? text.Get("taskCenterWorking") : string.Join("   ", parts);
+    }
+
+    private static Visibility Visible(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
+    private static string SpeedLabel(LauncherText text, int mb) =>
+        mb == 0 ? text.Get("taskCenterUnlimited") : $"{mb} MiB/s";
+
+    private static TextBlock Heading(double size) => new()
+    {
+        FontSize = size, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    private static Button ActionButton(string id)
+    {
+        var button = new Button
+        {
+            FontSize = 13, Padding = new Thickness(9, 4, 9, 4), MinHeight = 32,
             VerticalAlignment = VerticalAlignment.Center,
-            TextAlignment = TextAlignment.Right,
-            MaxWidth = 115,
-            TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        var statusButton = new Button
-        {
-            Padding = new Thickness(4, 2, 4, 2),
-            MinHeight = 0,
-            MinWidth = 0,
-            BorderThickness = new Thickness(0),
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            VerticalAlignment = VerticalAlignment.Center,
-            Content = status,
-            IsHitTestVisible = false,
-        };
-        Grid.SetColumn(statusButton, 2);
-        header.Children.Add(statusButton);
-
-        string taskId = task.Id;
-        var cancelButton = new Button
-        {
-            Content = text.Get("updatesCancelTask"),
-            FontSize = 10.5,
-            MinHeight = 22,
-            Padding = new Thickness(7, 2, 7, 2),
-            CornerRadius = new CornerRadius(4),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        AutomationProperties.SetName(cancelButton, $"{text.Get("updatesCancelTask")} · {task.Title}");
-        cancelButton.Click += (_, _) => CancelTaskRequested?.Invoke(taskId);
-        Grid.SetColumn(cancelButton, 3);
-        header.Children.Add(cancelButton);
-
-        var bar = new ProgressBar
-        {
-            Minimum = 0,
-            Maximum = 100,
-            MinHeight = 3,
-            Height = 3,
-            Foreground = _progressBrush,
-        };
-        var detail = new TextBlock
-        {
-            FontSize = 10,
-            Opacity = 0.65,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-
-        stack.Children.Add(header);
-        stack.Children.Add(bar);
-        stack.Children.Add(detail);
-        card.Child = stack;
-        var row = new ActivityRow
-        {
-            Card = card,
-            Title = title,
-            Subtitle = subtitle,
-            Status = status,
-            StatusButton = statusButton,
-            Bar = bar,
-            Detail = detail,
-            CancelButton = cancelButton,
-        };
-        statusButton.Click += (_, _) =>
-        {
-            if (!row.IsError || string.IsNullOrWhiteSpace(row.FullErrorText))
-                return;
-            try
-            {
-                var pkg = new DataPackage();
-                pkg.SetText(row.FullErrorText);
-                Clipboard.SetContent(pkg);
-                row.CopiedUntilTick = Environment.TickCount64 + 1500;
-                row.Status.Text = "已复制";
-            }
-            catch (Exception)
-            {
-                // Ignore clipboard lock errors from other apps.
-            }
-        };
-        return row;
-    }
-
-    private static string? ExtractSizeRatio(string? status)
-    {
-        if (string.IsNullOrWhiteSpace(status)) return null;
-        var match = System.Text.RegularExpressions.Regex.Match(
-            status,
-            @"\d+(?:\.\d+)?\s*(?:B|KB|MB|GB)\s*/\s*\d+(?:\.\d+)?\s*(?:B|KB|MB|GB)",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        return match.Success ? match.Value : null;
-    }
-
-    private void UpdateActivityRow(ActivityRow row, UpdateTaskSnapshot task, LauncherText text)
-    {
-        if (row.Title.Text != task.Title) row.Title.Text = task.Title;
-
-        string rightText;
-        if (task.IsActive)
-        {
-            if (task.IsCancelling)
-                rightText = text.Get("savesFolderCanceling");
-            else
-            {
-                bool hasProgress = task.TotalBytes > 0 || task.Percent > 0;
-                string pct = hasProgress ? $"{(int)Math.Clamp(Math.Round(task.Percent), 0, 100)}%" : string.Empty;
-                string spd = task.SpeedBytesPerSecond > 0 ? FormatSpeed(task.SpeedBytesPerSecond) : string.Empty;
-                if (hasProgress || spd.Length > 0)
-                    rightText = string.Join(" · ", new[] { pct, spd }.Where(s => !string.IsNullOrWhiteSpace(s)));
-                else
-                    rightText = text.Get("updatesQueued");
-            }
-
-            // Show "downloaded / total" directly in the subtitle slot instead of repeating the repo/filename.
-            string sub = task.TotalBytes > 0
-                ? $"{LauncherPaths.FormatBytes(task.BytesReceived)} / {LauncherPaths.FormatBytes(task.TotalBytes)}"
-                : ExtractSizeRatio(task.Status) ?? task.Subtitle;
-            if (row.Subtitle.Text != sub) row.Subtitle.Text = sub;
-            row.Subtitle.Visibility = string.IsNullOrWhiteSpace(sub) ? Visibility.Collapsed : Visibility.Visible;
-
-            row.IsError = false;
-            row.FullErrorText = string.Empty;
-            row.StatusButton.IsHitTestVisible = false;
-            ToolTipService.SetToolTip(row.StatusButton, null);
-            row.Status.Foreground = _progressBrush;
-            row.Status.Opacity = 0.9;
-            row.CancelButton.Visibility = Visibility.Visible;
-            row.CancelButton.IsEnabled = !task.IsCancelling;
-            row.Bar.Visibility = Visibility.Visible;
-            bool indeterminate = task.Percent <= 0 && task.TotalBytes <= 0;
-            if (row.Bar.IsIndeterminate != indeterminate)
-                row.Bar.IsIndeterminate = indeterminate;
-            if (!indeterminate)
-            {
-                double nextVal = Math.Clamp(task.Percent, 0, 100);
-                if (Math.Abs(row.Bar.Value - nextVal) > 0.1)
-                    row.Bar.Value = nextVal;
-            }
-            row.Detail.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            if (row.Subtitle.Text != task.Subtitle) row.Subtitle.Text = task.Subtitle;
-            row.Subtitle.Visibility = string.IsNullOrWhiteSpace(task.Subtitle) ? Visibility.Collapsed : Visibility.Visible;
-            rightText = string.IsNullOrWhiteSpace(task.Status)
-                ? text.Get(task.IsError ? "updatesActionFailed" : "updatesDone")
-                : task.Status;
-            row.IsError = task.IsError;
-            if (task.IsError)
-            {
-                row.FullErrorText = $"{task.Title}\n{task.Subtitle}\n{rightText}";
-                row.StatusButton.IsHitTestVisible = true;
-                ToolTipService.SetToolTip(row.StatusButton, $"点击复制报错：\n{rightText}");
-                if (Environment.TickCount64 < row.CopiedUntilTick)
-                    rightText = "已复制";
-            }
-            else
-            {
-                row.FullErrorText = string.Empty;
-                row.StatusButton.IsHitTestVisible = false;
-                ToolTipService.SetToolTip(row.StatusButton, null);
-            }
-            row.Status.Foreground = task.IsError ? _errorBrush : _progressBrush;
-            row.Status.Opacity = 1;
-            row.CancelButton.Visibility = Visibility.Collapsed;
-            row.Bar.Visibility = Visibility.Collapsed;
-            row.Detail.Visibility = Visibility.Collapsed;
-        }
-
-        if (row.Status.Text != rightText) row.Status.Text = rightText;
-    }
-
-    private void UpdateUnifiedBar(LauncherText text)
-    {
-        bool showActive = _totalTaskCount > 0;
-        bool showAvailable = _availableSection.Visibility == Visibility.Visible;
-        _sectionDivider.Visibility = showActive && showAvailable ? Visibility.Visible : Visibility.Collapsed;
-
-        if (!showActive && !showAvailable)
-        {
-            _activityButton.Visibility = Visibility.Collapsed;
-            _activityProgressTrack.Visibility = Visibility.Collapsed;
-            _activityProgressScale.ScaleX = 0;
-            if (_activityFlyout.IsOpen) _activityFlyout.Hide();
-            return;
-        }
-
-        _activityButton.Visibility = Visibility.Visible;
-        string summary;
-        if (_activeTaskCount > 0)
-        {
-            string speed = _totalSpeedBps > 0 ? " · " + FormatSpeed(_totalSpeedBps) : string.Empty;
-            string summaryKey = (_hasActiveDownload, _hasActiveUpdate) switch
-            {
-                (true, false) => "updatesActivitySummaryDownload",
-                (true, true) => "updatesActivitySummaryMixed",
-                _ => "updatesActivitySummary",
-            };
-            summary = string.Format(text.Get(summaryKey), _activeTaskCount, (int)Math.Clamp(Math.Round(_averagePercent), 0, 100)) + speed;
-            _activityProgressTrack.Visibility = Visibility.Visible;
-            _activityProgressScale.ScaleX = Math.Clamp(_averagePercent / 100d, 0, 1);
-        }
-        else if (_pendingCount > 0)
-        {
-            summary = string.Format(text.Get("updatesAvailableSummary"), _pendingCount);
-            _activityProgressTrack.Visibility = Visibility.Collapsed;
-            _activityProgressScale.ScaleX = 0;
-        }
-        else
-        {
-            summary = _failedTaskCount > 0
-                ? string.Format(text.Get("updatesActivityCompletedWithErrors"), _totalTaskCount - _failedTaskCount, _failedTaskCount)
-                : string.Format(text.Get("updatesActivityCompleted"), _totalTaskCount);
-            _activityProgressTrack.Visibility = Visibility.Collapsed;
-            _activityProgressScale.ScaleX = 0;
-        }
-
-        if (_activityLabel.Text != summary) _activityLabel.Text = summary;
-        AutomationProperties.SetName(_activityButton, summary);
-        ToolTipService.SetToolTip(_activityButton, text.Get("updatesActivityTooltip"));
-        Layout(_width);
-    }
-
-    internal void PulseAttention()
-    {
-        if (_reduceMotion || _activityButton.Visibility != Visibility.Visible)
-            return;
-        _pulseStoryboard?.Stop();
-        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
-        var sb = new Storyboard();
-
-        foreach (string prop in new[] { "ScaleX", "ScaleY" })
-        {
-            var anim = new DoubleAnimationUsingKeyFrames();
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(0), Value = 1.0 });
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(200), Value = 1.18, EasingFunction = ease });
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(420), Value = 1.0, EasingFunction = ease });
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(680), Value = 1.14, EasingFunction = ease });
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(920), Value = 1.0, EasingFunction = ease });
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(1200), Value = 1.10, EasingFunction = ease });
-            anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(1500), Value = 1.0, EasingFunction = ease });
-            Storyboard.SetTarget(anim, _activityScale);
-            Storyboard.SetTargetProperty(anim, prop);
-            sb.Children.Add(anim);
-        }
-
-        var glow = new DoubleAnimationUsingKeyFrames();
-        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(0), Value = 0.0 });
-        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(200), Value = 0.95, EasingFunction = ease });
-        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(450), Value = 0.15, EasingFunction = ease });
-        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(720), Value = 0.95, EasingFunction = ease });
-        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(980), Value = 0.15, EasingFunction = ease });
-        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(1240), Value = 0.85, EasingFunction = ease });
-        glow.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(1750), Value = 0.0, EasingFunction = ease });
-        Storyboard.SetTarget(glow, _activityGlowBorder);
-        Storyboard.SetTargetProperty(glow, "Opacity");
-        sb.Children.Add(glow);
-
-        _pulseStoryboard = sb;
-        sb.Begin();
-    }
-
-    private static string FormatSpeed(double bytesPerSecond)
-    {
-        if (bytesPerSecond >= 1024 * 1024)
-            return $"{bytesPerSecond / (1024 * 1024):0.0} MB/s";
-        if (bytesPerSecond >= 1024)
-            return $"{bytesPerSecond / 1024:0} KB/s";
-        return $"{bytesPerSecond:0} B/s";
+        AutomationProperties.SetAutomationId(button, id);
+        return button;
     }
 
     private static FontIcon Icon(string glyph, double size) => new()
     {
-        Glyph = glyph,
-        FontSize = size,
+        Glyph = glyph, FontSize = size, IsHitTestVisible = false,
         FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
     };
-
-    internal void Layout(double width)
-    {
-        _width = width;
-        _activityLabel.Visibility = width < 140 ? Visibility.Collapsed : Visibility.Visible;
-        if (_lastText != null)
-            _activityButton.MaxWidth = Math.Max(48, width);
-    }
 }

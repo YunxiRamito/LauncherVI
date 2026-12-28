@@ -75,13 +75,17 @@ internal static class PaneAdaptivePalette
         bool isDark,
         bool highContrast)
     {
-        Color hoverFill = highContrast ? accentSoftColor : LauncherPalette.Mix(surfaceColor, accentColor, isDark ? 0.14 : 0.10);
-        Color pressedFill = highContrast ? accentSoftColor : LauncherPalette.Mix(surfaceColor, accentColor, isDark ? 0.24 : 0.18);
-        Color borderHover = highContrast ? accentColor : LauncherPalette.Mix(lineColor, accentColor, 0.45);
+        Color hoverFill = highContrast ? accentSoftColor : LauncherControlFill.Hover(isDark);
+        Color pressedFill = highContrast ? accentSoftColor : LauncherControlFill.Pressed(isDark);
+        Color borderHover = highContrast ? accentColor : LauncherControlFill.Stroke(isDark);
         Color hoverForeground = highContrast ? onSoftColor : textColor;
         Color accentHover = highContrast ? accentSoftColor : LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.18 : 0.14);
         Color accentPressed = highContrast ? accentSoftColor : LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.30 : 0.24);
 
+        if (resources.ContainsKey($"{prefix}CommandBrush"))
+            SetBrush(resources, $"{prefix}CommandBrush", highContrast ? surfaceColor : LauncherControlFill.Rest(isDark));
+        if (resources.ContainsKey($"{prefix}CommandStrokeBrush"))
+            SetBrush(resources, $"{prefix}CommandStrokeBrush", highContrast ? lineColor : LauncherControlFill.Stroke(isDark));
         SetBrush(resources, $"{prefix}ControlHoverBrush", hoverFill);
         SetBrush(resources, $"{prefix}ControlPressedBrush", pressedFill);
         SetBrush(resources, $"{prefix}BorderHoverBrush", borderHover);

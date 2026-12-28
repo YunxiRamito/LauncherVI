@@ -1,0 +1,8 @@
+<Styles>
+  <Style target="home.launch" mode="light" foreground="#FFF9F4" background="#91372C" cornerRadius="16" />
+  <Style target="home.launch" mode="light" state="hover" background="#7B2B26" />
+  <Style target="home.launch" mode="dark" foreground="#271D31" background="#FFCF8D" cornerRadius="16" />
+  <Style target="home.launch" mode="dark" state="hover" background="#FFE1AF" />
+  <Style target="settings.search" cornerRadius="18" />
+  <Style target="workshop.search" cornerRadius="18" />
+</Styles>

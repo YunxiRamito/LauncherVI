@@ -31,13 +31,15 @@ public sealed partial class LauncherDashboardCard : UserControl
     public LauncherDashboardCard()
     {
         InitializeComponent();
+        LauncherCornerStyle.Apply(CardSurface, Border.CornerRadiusProperty, new CornerRadius(HomeCorners.Card));
+        LauncherCornerStyle.Apply(StaleBadge, Border.CornerRadiusProperty, new CornerRadius(HomeCorners.Badge));
         RenderTransform = _translation;
     }
 
     internal void ApplyPalette(Brush surface, Brush line, Brush text, Brush muted, Brush accent, Brush accentSoft)
     {
         CardSurface.Background = surface;
-        CardSurface.BorderBrush = line;
+        CardSurface.BorderBrush = PreviousButton.BorderBrush = NextButton.BorderBrush = line;
         CardPrimary.Foreground = text;
         CardTitle.Foreground = muted;
         CardDetail.Foreground = muted;

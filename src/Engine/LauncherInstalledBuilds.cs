@@ -51,19 +51,38 @@ internal static class LauncherInstalledBuilds
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     internal static string StoreFile => Path.Combine(LauncherPaths.DataDir, "launcher-builds.json");
+    internal const string PendingInstall = ".launchervi-install.pending";
+
+    internal static bool HasPendingInstall(string directory)
+    {
+        try
+        {
+            _ = File.GetAttributes(Path.Combine(directory, PendingInstall));
+            return true;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }
+    }
 
     internal static IReadOnlyList<InstalledBuild> Load() => Load(forUpdate: false);
 
-    // Fail before deleting files if the index is already unreadable or incomplete.
-    internal static void ValidateRemovalIndex() => Load(forUpdate: true, requireComplete: true);
+    // A partial inventory is never enough to prove ownership of a directory.
+    internal static IReadOnlyList<InstalledBuild> ReadForRemoval()
+    {
+        var records = Load(forUpdate: true, requireComplete: true);
+        if (records.Any(entry => !Path.IsPathFullyQualified(entry.Directory)))
+            throw new IOException("存在无法确定归属的安装目录，已保留原登记。");
+        return records;
+    }
 
-    // Take the build gate before the settings gate, as TryAdopt does. The callback
-    // must throw if its settings commit fails. File deletion is never retried here.
+    // Keep both writes under the same gate as adoption. A failed settings save must
+    // leave registration available for retry, even when the files are already gone.
     internal static T CommitRemoval<T>(Func<T> commit)
     {
         lock (Gate)
         {
-            // Preserve unknown fields from newer launchers instead of reserializing a snapshot.
+            // Keep the exact original JSON, including fields added by newer launchers.
+            // Relative paths prevent disk deletion, but users must still be able to unlist them.
             Load(forUpdate: true, requireComplete: true, out string? previous);
             try
             {
@@ -73,15 +92,13 @@ internal static class LauncherInstalledBuilds
             {
                 try
                 {
-                    // Unregistration cannot create an absent index. Skip rewriting an
-                    // unchanged index, especially when a write lock blocked the first move.
-                    if (previous is not null && (!File.Exists(StoreFile) || File.ReadAllText(StoreFile) != previous))
+                    if (previous != null && (!File.Exists(StoreFile) || previous != File.ReadAllText(StoreFile)))
                         LauncherPaths.WriteAllTextAtomic(StoreFile, previous);
                 }
                 catch (Exception rollbackError) when (rollbackError is IOException or UnauthorizedAccessException)
                 {
-                    LauncherLog.Write("repository", $"恢复构建登记失败：{rollbackError.Message}");
-                    throw new IOException("无法恢复构建登记。", new AggregateException(commitError, rollbackError));
+                    throw new IOException("无法恢复构建登记，请保留当前文件并检查数据目录。",
+                        new AggregateException(commitError, rollbackError));
                 }
                 throw;
             }
@@ -130,7 +147,7 @@ internal static class LauncherInstalledBuilds
             string.Equals(item.Repo, repo, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(item.Version, version, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(item.BuildId, buildId, StringComparison.OrdinalIgnoreCase));
-        return entry is not null && IsPresent(entry) ? entry : null;
+        return entry is not null && IsPresent(entry) && !HasPendingInstall(entry.Directory) ? entry : null;
     }
 
     private static bool IsPresent(InstalledBuild entry)

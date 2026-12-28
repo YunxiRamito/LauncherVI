@@ -26,7 +26,8 @@ public static class UpdatePackageCleanup
         {
             if (!Path.IsPathFullyQualified(stagingDirectory)) return;
             string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingDirectory));
-            string suffix = Path.DirectorySeparatorChar + Path.Combine("Ramirinko", "LauncherVI", "Updates", "staging");
+            string suffix = Path.DirectorySeparatorChar + Path.Combine("Ramirinko",
+                UpdateTrustConfiguration.Compiled.StagingProductDirectory, "Updates", "staging");
             if (!root.EndsWith(suffix, StringComparison.Ordinal) || !Directory.Exists(root)) return;
             UpdateInstallTransaction.EnsureNoReparsePoints(root);
             DateTime cutoff = DateTime.UtcNow.AddDays(-1);

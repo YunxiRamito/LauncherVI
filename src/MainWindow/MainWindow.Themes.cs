@@ -14,8 +14,11 @@ public sealed partial class MainWindow
 {
     private LauncherThemePackStore? _themePackStore;
     private IReadOnlyList<LauncherThemePack> _installedThemePacks = Array.Empty<LauncherThemePack>();
+    private IReadOnlyList<LauncherThemePackIncompatibility> _incompatibleThemes = [];
     private LauncherThemePack? _activeThemePack;
-    private readonly LauncherThemeSoundPlayer _themeSoundPlayer = new();
+    private LauncherThemeSoundPlayer _themeSoundPlayer = new();
+    private (LauncherThemePack? Pack, string? Profile) _preloadedThemeSound;
+    private bool _themeSoundPreloadEnabled;
     private CancellationTokenSource? _themePreviewCancellation;
     private bool _launchLoadingScreenOpen;
     private bool _returningFromLaunchLoading;
@@ -39,37 +42,35 @@ public sealed partial class MainWindow
     private bool _launcherRendererSyncPending;
     private bool _launcherRendererDeferred;
 
-    private void InitializeThemeSystem()
+    private sealed record ThemeInventory(bool Available, IReadOnlyList<LauncherThemePack> Packs,
+        IReadOnlyList<LauncherThemePackIncompatibility> Incompatible);
+    private Task _initialThemeLoad = Task.CompletedTask;
+    private int _themeScanVersion;
+
+    private Task<ThemeInventory> BeginThemeScan()
     {
         try
         {
-            _themePackStore = new LauncherThemePackStore();
-            _themeStoreUnavailable = !_themePackStore.TryLoadInstalled(out _installedThemePacks);
+            var store = _themePackStore ??= new LauncherThemePackStore();
+            return Task.Run(() =>
+            {
+                bool available = store.TryLoadInstalled(out var packs, out var incompatible);
+                return new ThemeInventory(available, packs, incompatible);
+            });
         }
         catch (Exception error) when (IsThemeStoreError(error))
         {
-            _themeStoreUnavailable = true;
-            _themePackStore = null;
-            _installedThemePacks = Array.Empty<LauncherThemePack>();
+            return Task.FromResult(new ThemeInventory(false, [], []));
         }
+    }
 
-        EnforceThemeSupport();
-        _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
-        // 启动那次 launcher 场景就是按这个包起的，先记下来：否则开机后任何一次外观变更
-        // （换配色、动缩放）都会被当成「包变了」而把开场重播一遍。
-        _launcherRendererPackSignature = LauncherRendererSignature(_activeThemePack);
-        Engine.LauncherLog.Write("theme",
-            $"主题包已装={_installedThemePacks.Count}[{string.Join(", ", _installedThemePacks.Select(pack => pack.Id))}] " +
-            $"activeId={_appearance.ActiveThemePackId ?? "(空)"} 生效={_activeThemePack?.Id ?? "(无)"} " +
-            $"storeUnavailable={_themeStoreUnavailable} WebView2={LauncherThemeSupport.RuntimeVersion ?? "unavailable"} " +
-            $"supported={LauncherThemeSupport.IsSupported}");
-        PreferencesPane.SetThemePacks(_installedThemePacks);
-        if (_themeStoreUnavailable)
-            PreferencesPane.SetThemePackStatus(_text.Get("themePackInvalidInstalled"), error: true);
+    private void InitializeThemeSystem(Task<ThemeInventory> initialScan)
+    {
         PreferencesPane.ThemePackInstallRequested += ThemePackInstallRequested;
         PreferencesPane.WallpaperImportRequested += WallpaperImportRequested;
         PreferencesPane.ThemePreviewRequested += ThemePreviewRequested;
         PreferencesPane.ThemePackUninstallRequested += ThemePackUninstallRequested;
+        PreferencesPane.RemoveThemesAsync = RemoveThemesAsync;
         PreferencesPane.ThemePackStoreInstalled += ThemePackStoreInstalled;
         PreferencesPane.InitializeThemeStore(_themePackStore, _lifetime.Token);
         // 换包（下拉框「设为当前」/在线列表）最终都落成 AppearanceChanged。
@@ -107,9 +108,8 @@ public sealed partial class MainWindow
         };
         Root.PreviewKeyDown += InlineLaunch_PreviewKeyDown;
         InitializeThemeSounds();
-        ThemePlayback.SetPalette(_palette, _highContrast);
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
-        ApplyAppearance();
+        _initialThemeLoad = StartupStepAsync("initial-themes", UpdateThemeInventoryAsync(initialScan, initial: true));
         // 第一次按方向键之前就把当前档位的播放器建好，别让那次按键替我们付开文件的钱。
         // 自更新健康探针期间延后到握手完成再预热，避免旧版 UpdateHelper 读取 child.MainModule 时
         // 与 MediaPlayer 加载 Media Foundation DLL 撞车（PEB 模块链变更引发 ERROR_PARTIAL_COPY）。
@@ -128,23 +128,11 @@ public sealed partial class MainWindow
             UseGameLoadingScreen = false
         };
 
-    private void EnforceThemeSupport()
-    {
-        if (LauncherThemeSupport.IsSupported) return;
-        var defaults = WithoutThemePack(_appearance);
-        if (defaults == _appearance) return;
-
-        // Legacy sound preferences only identified a profile. Resolve its provider before detaching the pack.
-        var active = _installedThemePacks.FirstOrDefault(pack => pack.Id == _appearance.ActiveThemePackId);
-        if (!_themeStoreUnavailable && active is not null)
-            defaults = defaults.WithKeySound(_appearance.KeySound.Pin(_installedThemePacks, active));
-        _appearance = defaults;
-        PreferencesPane.SetAppearanceSaveFailed(!LauncherAppearanceFile.Save(_appearance));
-    }
-
     private async void ThemePackInstallRequested(object? sender, EventArgs args)
     {
-        if (_closed || _themeImportPending || !LauncherThemeSupport.IsSupported)
+        // The runtime is only needed when playing web media. Native XML themes
+        // can be imported and used on a machine without WebView2.
+        if (_closed || _themeImportPending)
             return;
         if (_themePackStore is not { } store)
         {
@@ -164,10 +152,12 @@ public sealed partial class MainWindow
             picking = false;
             PreferencesPane.SetThemePackStatus(_text.Get("themePackInstalling"));
             LauncherThemePack installed = await store.InstallArchiveAsync(selectedPath, _lifetime.Token);
+            PreferencesPane.ForgetThemeInstall(installed.Id);
             if (_closed)
                 return;
 
-            ApplyThemePackStoreChange();
+            if (!await UpdateThemeInventoryAsync(BeginThemeScan())) return;
+            PlayThemeSound(_themeStoreUnavailable ? "error" : "success");
             if (!_themeStoreUnavailable)
                 PreferencesPane.SetThemePackStatus(string.Format(_text.Get("themePackInstalledFormat"), installed.DisplayName));
         }
@@ -177,6 +167,12 @@ public sealed partial class MainWindow
         {
             if (_closed)
                 return;
+            if (error is LauncherThemePackVersionException version)
+            {
+                PreferencesPane.SetThemePackStatus(LauncherVersionRequirement.Label(version.MinLauncherVersion, _text.Language), error: true);
+                PlayThemeSound("error");
+                return;
+            }
             string key = picking ? "themePackPickerFailed" : error switch
             {
                 LauncherThemePackAlreadyInstalledException => "themePackInstallConflict",
@@ -193,17 +189,21 @@ public sealed partial class MainWindow
             if (picking || key is "themePackInstallFailed" or "themePackInstallAccessDenied" or "themePackInstallStorageError")
                 message += $" (0x{error.HResult:X8})";
             PreferencesPane.SetThemePackStatus(message, error: true);
+            PlayThemeSound("error");
         }
         finally
         {
             _themeImportPending = false;
         }
     }
+    private bool _wallpaperImportPending;
 
     private async void WallpaperImportRequested(object? sender, EventArgs args)
     {
-        if (_closed)
+        if (_closed || _wallpaperImportPending)
             return;
+        _wallpaperImportPending = true;
+        int generation = PreferencesPane.WallpaperImportGeneration;
         try
         {
             string? selectedPath = LauncherWallpaperStore.PickMediaFile(
@@ -217,20 +217,28 @@ public sealed partial class MainWindow
 
             PreferencesPane.SetWallpaperStatus(_text.Get("wallpaperImporting"));
             ImportedWallpaperResult imported = await Task.Run(() => LauncherWallpaperStore.ImportCustomFile(selectedPath));
-            if (_closed)
+            if (_closed || generation != PreferencesPane.WallpaperImportGeneration)
+            {
+                LauncherWallpaperStore.RemoveImportedCopy(imported.StoredFileName);
                 return;
+            }
             PreferencesPane.ApplyImportedWallpaper(imported);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException or InvalidDataException
             or System.Runtime.InteropServices.COMException or System.ComponentModel.Win32Exception)
         {
-            if (!_closed)
+            if (!_closed && generation == PreferencesPane.WallpaperImportGeneration)
                 PreferencesPane.SetWallpaperStatus(string.Format(_text.Get("wallpaperImportFailedFormat"), error.Message), error: true);
         }
+        finally
+        {
+            _wallpaperImportPending = false;
+        }
     }
+
     private async void ThemePreviewRequested(LauncherThemePreviewKind kind)
     {
-        if (_closed || _launchLoadingScreenOpen || _inlineLaunchLoading || _activeThemePack is null)
+        if (_closed || _launchLoadingScreenOpen || _inlineLaunchLoading || _activeThemePack is not { } pack)
             return;
         if (_highContrast)
         {
@@ -238,27 +246,13 @@ public sealed partial class MainWindow
             return;
         }
 
+        if (kind == LauncherThemePreviewKind.LauncherIntro ? !UseSkinIntroMedia : !UseSkinLoadingMedia)
+            return;
         if (PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync())
             return;
-        if (MainInteractionBlocked || _inlineLaunchLoading || _activeThemePack is null)
+        if (_closed || !SkinMotionAllowed || MainInteractionBlocked || _inlineLaunchLoading || _launchInFlight || ActiveSkinPack?.Id != pack.Id)
             return;
 
-        // Only previews cover the title row. Ordinary launches keep their existing layout.
-        Grid.SetRow(ThemePlayback, 0);
-        Grid.SetRowSpan(ThemePlayback, 2);
-        try
-        {
-            await PlayThemePreviewAsync(kind, _activeThemePack);
-        }
-        finally
-        {
-            Grid.SetRow(ThemePlayback, 1);
-            Grid.SetRowSpan(ThemePlayback, 1);
-        }
-    }
-
-    private async Task PlayThemePreviewAsync(LauncherThemePreviewKind kind, LauncherThemePack pack)
-    {
         if (kind == LauncherThemePreviewKind.LauncherIntro)
         {
             if (pack.LauncherIntroFrames.Count == 0 && pack.LauncherIntroVideo is null && !pack.SupportsLayeredScenePlayback)
@@ -266,7 +260,7 @@ public sealed partial class MainWindow
             SetMainInteractive(false);
             try
             {
-                await ThemePlayback.PlayLauncherIntroAsync(pack, _text.Get, reduceMotion: false);
+                await ThemePlayback.PlayLauncherIntroAsync(pack, _text.Get, reduceMotion: false, isPreview: true);
             }
             finally
             {
@@ -301,8 +295,7 @@ public sealed partial class MainWindow
         if (_launchLoadingScreenOpen || _inlineLaunchLoading || _closed)
             return;
 
-        if (_activeThemePack is not { } theme || !_appearance.UseGameLoadingScreen ||
-            _reduceMotion || _highContrast)
+        if (ActiveSkinPack is not { } theme || !UseSkinLoadingMedia)
         {
             _inlineLaunchLoading = true;
             SetLaunchButtonState(starting: true, installAction);
@@ -310,14 +303,17 @@ public sealed partial class MainWindow
         }
 
         _launchLoadingScreenOpen = true;
-        ApplySettingsRail();
+        UpdateFocusTargets();
         SetLaunchButtonState(starting: true, installAction);
         if (!await ThemePlayback.ShowGameLaunchAsync(theme, _text.Get, _reduceMotion,
                 _appearance.LoadingStatusBarScalePercent))
         {
-            if (_closed) return;
+            // Esc during the fade-in also returns false. Let the dismissal finish
+            // without starting a second, inline loading session.
+            if (_closed || _returningFromLaunchLoading || !_launchLoadingScreenOpen) return;
             // No playback layer could be attached. Keep the inline launch state cancellable.
             _launchLoadingScreenOpen = false;
+            UpdateSkinPlaybackState();
             _inlineLaunchLoading = true;
             BeginInlineLaunchProgress();
         }
@@ -327,7 +323,11 @@ public sealed partial class MainWindow
     {
         if (starting && LaunchButton.FocusState != FocusState.Unfocused)
             RepositoryPicker.FocusTargetButton.Focus(FocusState.Programmatic);
+        bool fadeLabel = starting ? installAction is not null : _buttonInstallAction is not null;
+        _buttonInstallAction = starting ? installAction : null;
+        _buttonDownloadId = null;
         LaunchButton.IsEnabled = !starting;
+        SetLaunchSymbol(starting ? installAction is null ? "\uE895" : DownloadGlyph : null);
         LaunchLabel.Text = _text.Get(starting ? installAction ?? "themeLoadingInlineLabel" : "launch");
         AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
         LaunchProgressBar.IsIndeterminate = false;
@@ -335,6 +335,7 @@ public sealed partial class MainWindow
         LaunchProgressBar.Visibility = Visibility.Collapsed;
         if (starting)
         {
+            RefreshContinueSaveCard();
             SetLaunchHint(null);
             if (_inlineLaunchLoading && !_launchLoadingScreenOpen)
                 BeginInlineLaunchProgress();
@@ -346,17 +347,26 @@ public sealed partial class MainWindow
             // 取消 / 失败 / 正常结束都按真实状态重算文案，避免停在「启动游戏」。
             UpdateLaunchAvailability();
         }
-        RefreshContinueSaveCard();
+        if (fadeLabel && !_reduceMotion)
+        {
+            var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(LaunchLabel);
+            var fade = visual.Compositor.CreateScalarKeyFrameAnimation();
+            fade.InsertKeyFrame(0, .45f);
+            fade.InsertKeyFrame(1, 1f);
+            fade.Duration = TimeSpan.FromMilliseconds(150);
+            visual.StartAnimation("Opacity", fade);
+        }
         UpdateForceStopButton();
     }
 
     private async Task ShowGameLoadingPreviewAsync()
     {
-        if (_closed || _launchLoadingScreenOpen || _inlineLaunchLoading || _activeThemePack is not { } theme)
+        if (_closed || _launchLoadingScreenOpen || _inlineLaunchLoading || !UseSkinLoadingMedia ||
+            ActiveSkinPack is not { } theme)
             return;
 
         _launchLoadingScreenOpen = true;
-        ApplySettingsRail();
+        UpdateFocusTargets();
         LaunchButton.IsEnabled = false;
         _themePreviewCancellation?.Cancel();
         _themePreviewCancellation?.Dispose();
@@ -385,7 +395,7 @@ public sealed partial class MainWindow
     {
         if (_closed)
             return;
-        ApplyThemePackStoreChange();
+        _ = StartupStepAsync("workshop-themes", UpdateThemeInventoryAsync(BeginThemeScan()));
     }
 
     /// <summary>
@@ -393,31 +403,85 @@ public sealed partial class MainWindow
     /// Updates keep the active theme and its preferences; if the active theme is no longer
     /// installed, clear only the active selection and its dependent switches.
     /// </summary>
-    private void ApplyThemePackStoreChange()
+    private async Task<bool> UpdateThemeInventoryAsync(Task<ThemeInventory> scan, bool initial = false)
     {
-        PreserveKeySoundSource();
+        int version = ++_themeScanVersion;
+        var snapshot = await scan;
+        if (_closed || version != _themeScanVersion) return false;
+        if (!initial) PreserveKeySoundSource();
         string? activeId = _appearance.ActiveThemePackId;
-        RefreshInstalledThemePacks();
+        _themeStoreUnavailable = !snapshot.Available;
+        _installedThemePacks = snapshot.Packs;
+        _incompatibleThemes = snapshot.Incompatible;
+        _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == activeId);
+        if (_themeStoreUnavailable)
+            PreferencesPane.SetThemePackStatus(_text.Get("themePackInvalidInstalled"), error: true);
+        if (initial)
+        {
+            // Startup owns the first intro. Refreshes must not play it a second time.
+            _launcherRendererPackSignature = LauncherRendererSignature(UseSkinIntroMedia ? ActiveSkinPack : null);
+            Engine.LauncherLog.Write("theme", $"Installed={_installedThemePacks.Count} active={_activeThemePack?.Id ?? "none"} " +
+                $"available={snapshot.Available} recovery={_skinRecovery}");
+        }
         // A failed enumeration does not mean that an active theme was uninstalled.
-        if (!_themeStoreUnavailable && _themePackStore is not null && !string.IsNullOrEmpty(activeId) &&
+        if (!initial && !_themeStoreUnavailable && _themePackStore is not null && !string.IsNullOrEmpty(activeId) &&
+            !_incompatibleThemes.Any(pack => pack.Id == activeId) &&
             !_installedThemePacks.Any(pack => string.Equals(pack.Id, activeId, StringComparison.Ordinal)))
         {
             _appearance = WithoutThemePack(_appearance);
             _ = LauncherAppearanceFile.Save(_appearance);
-            PreferencesPane.SetThemePacks(_installedThemePacks);
         }
+        PreferencesPane.SetThemePacks(_installedThemePacks, _incompatibleThemes, _themeStoreUnavailable);
         ApplyAppearance();
-        RequestLauncherThemeRendererSync("主题包存储变更");
+        if (!initial) RequestLauncherThemeRendererSync("主题包存储变更");
+        return true;
     }
 
-    private void ThemePackUninstallRequested(string id)
+    private async Task RemoveThemesAsync(string[] ids)
     {
-        if (_closed || _themePackStore is not { } store || !_installedThemePacks.Any(pack => pack.Id == id))
+        if (_closed || _themePackStore is not { } store) return;
+        int removed = 0;
+        var inventory = _installedThemePacks;
+        var incompatible = _incompatibleThemes;
+        foreach (var id in ids)
+        {
+            if (_closed) return;
+            if (!ReferenceEquals(inventory, _installedThemePacks) || !ReferenceEquals(incompatible, _incompatibleThemes)) break;
+            var confirmed = incompatible.FirstOrDefault(p => p.Id == id);
+            if (PreferencesPane.IsThemeBusy(id) || (confirmed is null && !inventory.Any(p => p.Id == id))) continue;
+            try
+            {
+                if (!await Task.Run(() => store.Uninstall(id, confirmed))) continue;
+                removed++;
+                PreferencesPane.ForgetThemeInstall(id);
+            }
+            catch (Exception error) when (IsThemeStoreError(error) || error is InvalidDataException)
+            {
+                LauncherLog.Write("theme", $"Batch uninstall failed: {error.GetType().Name}");
+            }
+        }
+        if (_closed || !await UpdateThemeInventoryAsync(BeginThemeScan()) || _themeStoreUnavailable) return;
+        PreferencesPane.SetThemePackStatus(string.Format(_text.Get("themeBatchResult"), removed, ids.Length - removed),
+            error: removed != ids.Length);
+    }
+
+    private async void ThemePackUninstallRequested(string id)
+    {
+        if (_closed || _themePackStore is not { } store ||
+            !(_installedThemePacks.Any(pack => pack.Id == id) || _incompatibleThemes.Any(pack => pack.Id == id)))
             return;
+        if (PreferencesPane.IsThemeBusy(id))
+        {
+            PreferencesPane.SetThemePackStatus(_text.Get("skinPackageBusy"), error: true);
+            return;
+        }
         try
         {
-            bool removed = store.Uninstall(id);
-            ApplyThemePackStoreChange();
+            var confirmed = _incompatibleThemes.FirstOrDefault(pack => pack.Id == id);
+            bool removed = await Task.Run(() => store.Uninstall(id, confirmed));
+            if (_closed) return;
+            if (removed) PreferencesPane.ForgetThemeInstall(id);
+            if (!await UpdateThemeInventoryAsync(BeginThemeScan()) || _themeStoreUnavailable) return;
             PreferencesPane.SetThemePackStatus(_text.Get(removed ? "themePackRemoved" : "themePackRemoveFailed"), error: !removed);
         }
         catch (Exception error) when (IsThemeStoreError(error) || error is InvalidDataException)
@@ -427,37 +491,33 @@ public sealed partial class MainWindow
         }
     }
 
-    private void RefreshInstalledThemePacks()
-    {
-        var store = _themePackStore;
-        if (store is null)
-        {
-            _installedThemePacks = Array.Empty<LauncherThemePack>();
-            _activeThemePack = null;
-            PreferencesPane.SetThemePacks(_installedThemePacks);
-            ThemePlayback.SetPalette(_palette, _highContrast);
-            return;
-        }
-
-        _themeStoreUnavailable = !store.TryLoadInstalled(out _installedThemePacks);
-        if (_themeStoreUnavailable)
-            PreferencesPane.SetThemePackStatus(_text.Get("themePackInvalidInstalled"), error: true);
-        _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
-        PreferencesPane.SetThemePacks(_installedThemePacks);
-        ThemePlayback.SetPalette(_palette, _highContrast);
-        PreloadThemeSoundPlayers();
-    }
-
     /// <summary>
     /// 把当前音效档位的播放器提前建好（不发声）。「建 MediaPlayer + 开音频文件」是一次性重活，
     /// 留在第一次按键上会变成一次 ~130ms 的卡顿尖峰；放后台线程做掉，键盘路径就只剩 Seek+Play。
     /// </summary>
     private void PreloadThemeSoundPlayers()
     {
-        string? profileId = _appearance.SelectedKeySoundProfileId;
-        if (string.IsNullOrEmpty(profileId) || FindThemeSoundPack(profileId) is not { } pack)
+        _themeSoundPreloadEnabled = true;
+        SyncThemeSoundProvider();
+    }
+
+    private void SyncThemeSoundProvider()
+    {
+        // Startup enables this after the update health handshake. Replacing an installed
+        // bundle may reuse its paths, so retire the old decoders even for an unchanged ID.
+        if (!_themeSoundPreloadEnabled || _closed) return;
+        var current = EffectiveThemeSound;
+        if (ReferenceEquals(_preloadedThemeSound.Pack, current.Pack) && _preloadedThemeSound.Profile == current.Profile)
             return;
-        _ = Task.Run(() => _themeSoundPlayer.Preload(pack, profileId));
+        _preloadedThemeSound = current;
+        var previous = _themeSoundPlayer;
+        var next = _themeSoundPlayer = new LauncherThemeSoundPlayer();
+        _ = Task.Run(() =>
+        {
+            previous.Dispose();
+            if (current.Pack is not null && current.Profile is not null)
+                next.Preload(current.Pack, current.Profile);
+        });
     }
     private void InlineLaunch_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
@@ -483,7 +543,7 @@ public sealed partial class MainWindow
             return;
         }
         PlayThemeSound("back");
-        if (_portUpdateRunning) _portUpdateAction?.Cancel();
+        if (_themePreviewCancellation is null && _portUpdateRunning) _portUpdateAction?.Cancel();
         _ = ReturnFromLaunchLoadingAsync();
     }
 
@@ -534,8 +594,13 @@ public sealed partial class MainWindow
         PreferencesPane.EnterLevelSoundRequested += (_, _) => PlayThemeSound("selected");
         PreferencesPane.SliderProgressSoundRequested += (_, _) => PlayThemeSound("progress");
         PreferencesPane.PluginsSoundRequested += (_, id) => PlayThemeSound(id);
+        InitializeJobSounds();
         AttachThemeSoundKeyScope(Root);
-        Root.Loaded += (_, _) => AttachThemeSoundHandlers();
+        Root.Loaded += (_, _) =>
+        {
+            AttachThemeSoundHandlers();
+            SkinMotionEffects.BindDialogs(Root, () => DialogPreset, AttachThemeSoundKeyScope);
+        };
     }
 
     private void AttachThemeSoundKeyScope(UIElement scope)
@@ -549,8 +614,13 @@ public sealed partial class MainWindow
         // 保持一来一回各一声。改成 handledEventsToo 反而会让焦点快照取到「已经挪过去」的那个，
         // 判定必然 moved=False，照样没声音（0.2.1-alpha.5 之后的排查记录）。
         scope.PreviewKeyDown += ThemeNavigation_PreviewKeyDown;
+        scope.AddHandler(UIElement.KeyUpEvent, new KeyEventHandler(ThemeScope_KeyUp), handledEventsToo: true);
         scope.AddHandler(UIElement.PointerPressedEvent,
-            new PointerEventHandler((_, _) => _pendingThemeKeySound = null), handledEventsToo: true);
+            new PointerEventHandler(ThemeScope_PointerPressed), handledEventsToo: true);
+        scope.AddHandler(UIElement.PointerCanceledEvent,
+            new PointerEventHandler((_, _) => _draggingThemeSlider = null), handledEventsToo: true);
+        scope.AddHandler(UIElement.PointerReleasedEvent,
+            new PointerEventHandler((_, _) => _draggingThemeSlider = null), handledEventsToo: true);
     }
 
     private void ThemeNavigation_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
@@ -563,6 +633,15 @@ public sealed partial class MainWindow
         _pendingThemeKeySound = null;
         var previousFocus = FocusManager.GetFocusedElement(xamlRoot) as DependencyObject;
         var source = args.OriginalSource as DependencyObject ?? previousFocus;
+        if (!args.KeyStatus.WasKeyDown && args.Key is VirtualKey.Enter or VirtualKey.Space)
+            PrepareSkinInteraction(source);
+        if (IsSliderKey(args.Key) && FindVisualAncestor<Slider>(source) is { IsEnabled: true } slider)
+        {
+            if (!ReferenceEquals(slider, _keyboardThemeSlider)) _keyboardSliderMoved = false;
+            _keyboardThemeSlider = slider;
+            AttachThemeSoundHandler(slider);
+            return;
+        }
         var selector = FindThemeSoundSelector(source) ?? FindThemeSoundSelector(previousFocus);
         var combo = selector as ComboBox;
         var key = args.Key;
@@ -572,6 +651,7 @@ public sealed partial class MainWindow
         if (key == VirtualKey.Down && isAlt && combo is { IsEnabled: true, IsDropDownOpen: false })
         {
             args.Handled = true;
+            AttachThemeSoundHandler(combo);
             combo.IsDropDownOpen = true;
             return;
         }
@@ -593,8 +673,7 @@ public sealed partial class MainWindow
             }
         }
 
-        if (isAlt || key is not (VirtualKey.Tab or VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down) ||
-            (key is VirtualKey.Left or VirtualKey.Right && FindVisualAncestor<Slider>(source) is not null))
+        if (isAlt || key is not (VirtualKey.Tab or VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down))
             return;
 
         int? previousIndex = selector?.SelectedIndex;
@@ -653,15 +732,16 @@ public sealed partial class MainWindow
             AppearanceChanged(this, _appearance.WithKeySound(pinned));
     }
 
-    private LauncherThemePack? FindThemeSoundPack(string profileId) =>
-        LauncherThemeDefaults.ResolveSoundPack(_installedThemePacks, _activeThemePack, profileId,
-            _appearance.SelectedKeySoundPackId);
+    private (LauncherThemePack? Pack, string? Profile) EffectiveThemeSound =>
+        _skinRecovery ? default : LauncherThemeDefaults.EffectiveSound(
+            _installedThemePacks, ActiveSkinPack, _appearance.SoundMode, _appearance.KeySound);
 
     private void QueueThemeKeySound(string actionId, Func<bool> didNavigate)
     {
-        if (_appearance.SelectedKeySoundProfileId is not { } profileId || FindThemeSoundPack(profileId) is null)
+        var (pack, profileId) = EffectiveThemeSound;
+        if (pack is null || profileId is null)
         {
-            ThemeKeySoundDiag($"跳过 {actionId}：档位={_appearance.SelectedKeySoundProfileId ?? "无"}");
+            ThemeKeySoundDiag($"跳过 {actionId}：档位={profileId ?? "无"}");
             return;
         }
 
@@ -673,8 +753,9 @@ public sealed partial class MainWindow
             if (_closed || !ReferenceEquals(_pendingThemeKeySound, request))
                 return;
             _pendingThemeKeySound = null;
-            if (_appearance.SelectedKeySoundProfileId == profileId && didNavigate())
-                _themeSoundPlayer.Play(FindThemeSoundPack(profileId), profileId, actionId);
+            var current = EffectiveThemeSound;
+            if (ReferenceEquals(pack, current.Pack) && profileId == current.Profile && didNavigate())
+                _themeSoundPlayer.Play(pack, profileId, actionId);
         }))
             _pendingThemeKeySound = null;
     }
@@ -698,10 +779,17 @@ public sealed partial class MainWindow
         }
     }
 
-    private void ThemeSound_Click(object sender, RoutedEventArgs args)
+    private static string? ThemeToggleAction(object? source) => source switch
     {
-        PlayThemeSound("selected");
-    }
+        RadioButton => "select",
+        ToggleSwitch toggle => toggle.IsOn ? "toggleOn" : "toggleOff",
+        ToggleButton { Name: "ExpanderHeader" } header => header.IsChecked == true ? "expand" : "collapse",
+        ToggleButton { IsChecked: bool value } => value ? "toggleOn" : "toggleOff",
+        _ => null
+    };
+
+    private void ThemeSound_Click(object sender, RoutedEventArgs args) =>
+        PlayThemeSound(ThemeToggleAction(sender) ?? "click");
 
     private void SuppressNextRepositoryPickerOpenSound() =>
         _suppressNextRepositoryPickerOpenSound = true;
@@ -713,7 +801,7 @@ public sealed partial class MainWindow
         var point = args.GetCurrentPoint(slider);
         if (point.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse ||
             point.Properties.PointerUpdateKind == Microsoft.UI.Input.PointerUpdateKind.LeftButtonReleased)
-            PlayThemeSound("progress");
+            PlayThemeSound("sliderRelease");
     }
 
     private void ThemeSound_PointerEntered(object sender, PointerRoutedEventArgs args)
@@ -739,36 +827,47 @@ public sealed partial class MainWindow
     private void AttachThemeSoundHandlers()
     {
         foreach (var control in FindThemeSoundTargets(Root))
+            AttachThemeSoundHandler(control);
+    }
+
+    private readonly ConditionalWeakTable<Control, object> _themeSoundTargets = new();
+
+    private void AttachThemeSoundHandler(Control control)
+    {
+        if (control is not (ButtonBase or ComboBox or Slider or ToggleSwitch) ||
+            _themeSoundTargets.TryGetValue(control, out _))
+            return;
+        _themeSoundTargets.Add(control, new object());
+        switch (control)
         {
-            switch (control)
-            {
-                case ButtonBase button:
-                    string automationId = AutomationProperties.GetAutomationId(button);
-                    button.Click -= ThemeSound_Click;
-                    if (!ReferenceEquals(button, LaunchButton) &&
-                        !ReferenceEquals(button, ForceStopButton) &&
-                        automationId != "SettingsBackButton" && automationId != "ParamsCloseButton" &&
-                        button.Name != "BackButton")
-                    {
-                        button.Click += ThemeSound_Click;
-                    }
-                    break;
-                case ComboBox combo:
-                    combo.DropDownOpened -= ThemeCombo_DropDownOpened;
-                    combo.DropDownOpened += ThemeCombo_DropDownOpened;
-                    break;
-                case Slider slider:
-                    // The thumb/track can mark release handled before the slider sees it.
-                    var release = _themeSliderReleaseHandler ??= ThemeSlider_PointerReleased;
-                    slider.RemoveHandler(UIElement.PointerReleasedEvent, release);
-                    slider.AddHandler(UIElement.PointerReleasedEvent, release, handledEventsToo: true);
-                    break;
-                case ToggleSwitch toggle:
-                    toggle.Toggled -= ThemeToggle_Toggled;
-                    toggle.Toggled += ThemeToggle_Toggled;
-                    TrackThemeSoundPointer(toggle);
-                    break;
-            }
+            case ButtonBase button:
+                string automationId = AutomationProperties.GetAutomationId(button);
+                if (!ReferenceEquals(button, LaunchButton) && !ReferenceEquals(button, ForceStopButton) &&
+                    automationId is not ("SettingsBackButton" or "SettingsDetailSearchButton" or "ParamsCloseButton") &&
+                    button.Name is not ("BackButton" or "CloseButton") &&
+                    FindVisualAncestor<Slider>(button) is null && FindVisualAncestor<ComboBox>(button) is null)
+                    button.Click += ThemeSound_Click;
+                break;
+            case ComboBox combo:
+                combo.DropDownOpened += ThemeCombo_DropDownOpened;
+                combo.SelectionChanged += ThemeCombo_SelectionChanged;
+                break;
+            case Slider slider:
+                // The thumb/track can mark release handled before the slider sees it.
+                var release = _themeSliderReleaseHandler ??= ThemeSlider_PointerReleased;
+                slider.AddHandler(UIElement.PointerReleasedEvent, release, handledEventsToo: true);
+                slider.ValueChanged += ThemeSlider_ValueChanged;
+                slider.Unloaded += (_, _) =>
+                {
+                    if (ReferenceEquals(slider, _keyboardThemeSlider)) _keyboardThemeSlider = null;
+                    if (ReferenceEquals(slider, _draggingThemeSlider)) _draggingThemeSlider = null;
+                };
+                break;
+            case ToggleSwitch toggle:
+                toggle.Toggled += ThemeToggle_Toggled;
+                TrackThemeSoundPointer(toggle);
+                toggle.Unloaded += (_, _) => _themePointerTargets.Remove(toggle);
+                break;
         }
     }
 
@@ -798,20 +897,27 @@ public sealed partial class MainWindow
     {
         if (sender is ToggleSwitch { IsEnabled: true } toggle &&
             (toggle.FocusState != FocusState.Unfocused || _themePointerTargets.Contains(toggle)))
-            PlayThemeSound("toggle");
+            PlayThemeSound(toggle.IsOn ? "toggleOn" : "toggleOff");
     }
 
     private void PlayThemeSound(string actionId)
     {
         _pendingThemeKeySound = null;
-        if (_closed || _appearance.SelectedKeySoundProfileId is not { } profileId)
+        if (_closed || !_sliderSoundGate.Allow(actionId, Environment.TickCount64))
+            return;
+        var (pack, profileId) = EffectiveThemeSound;
+        if (pack is null || profileId is null)
             return;
 
-        bool played = _themeSoundPlayer.Play(FindThemeSoundPack(profileId), profileId, actionId);
+        // Older settings pages emit just "toggle". Resolve the direction only
+        // when focus identifies a native switch, never guess from the prior event.
+        if (actionId == "toggle" && profileId == "skin" && Root.XamlRoot is { } root)
+            actionId = ThemeToggleAction(FocusManager.GetFocusedElement(root)) ?? actionId;
+        bool played = _themeSoundPlayer.Play(pack, profileId, actionId);
         // 「这个手势怎么没声音」先看这一行：请求到底发出来没有、包与音档找没找到。
         // 音效档位为「无」时上面已经返回，所以这里没有档位特判。
         // 进度音是滑块方向的 50ms 自动重复，打进来会把日志刷满，只跳过它自己。
-        if (actionId != "progress")
+        if (!SkinMotionPolicy.IsSlider(actionId))
             Engine.LauncherLog.Write("sound", $"音效请求 action={actionId} profile={profileId} played={played}");
     }
 
@@ -893,10 +999,11 @@ public sealed partial class MainWindow
             _returningFromLaunchLoading = false;
             _returningFromLaunchLoadingTask = null;
             completion.TrySetResult(true);
+            UpdateSkinPlaybackState();
         }
         if (_closed)
             return;
-        ApplySettingsRail();
+        UpdateFocusTargets();
         SetLaunchButtonState(starting: false);
         RefreshMainInteractive();
         if (!MainInteractionBlocked)
@@ -958,12 +1065,12 @@ public sealed partial class MainWindow
 
     private async Task ApplyLauncherThemeRendererAsync(string reason)
     {
-        string? desired = LauncherRendererSignature(_activeThemePack);
+        string? desired = LauncherRendererSignature(UseSkinIntroMedia ? ActiveSkinPack : null);
         if (string.Equals(desired, _launcherRendererPackSignature, StringComparison.Ordinal))
             return;
 
         string previous = _launcherRendererPackSignature ?? "(无)";
-        string next = _activeThemePack?.Id ?? "(无)";
+        string next = ActiveSkinPack?.Id ?? "(无)";
 
         if (_closed)
             return;
@@ -1018,13 +1125,12 @@ public sealed partial class MainWindow
 
     private async Task PlayStartupThemeIntroAsync()
     {
-        if (_closed || _hasProtocolActivation || PreferencesPane.IsOpen || !_appearance.UseLauncherIntro ||
-            _activeThemePack is not { } theme ||
-            (theme.LauncherIntroFrames.Count == 0 && theme.LauncherIntroVideo is null && !theme.SupportsLayeredScenePlayback))
+        if (_closed || _hasProtocolActivation || PreferencesPane.IsOpen || !UseSkinIntroMedia ||
+            ActiveSkinPack is not { } theme)
         {
             Engine.LauncherLog.Write("theme",
                 $"跳过开场动画：closed={_closed} protocol={_hasProtocolActivation} paneOpen={PreferencesPane.IsOpen} " +
-                $"useIntro={_appearance.UseLauncherIntro} pack={_activeThemePack?.Id ?? "(无)"} " +
+                $"intro={IntroPreset} pack={ActiveSkinPack?.Id ?? "(无)"} " +
                 $"frames={_activeThemePack?.LauncherIntroFrames.Count} video={(_activeThemePack?.LauncherIntroVideo is not null)} " +
                 $"layered={_activeThemePack?.SupportsLayeredScenePlayback}");
             return;

@@ -104,8 +104,8 @@ public sealed partial class ModsPane
             valueText.Text = recording ? T("keybindsCaptureWaiting", "请按键…") :
                 value.Length == 0 ? T("keybindsUnbound", "未绑定") : value;
             valueText.Foreground = recording || modified ? _onAccentSoftBrush : value.Length == 0 ? _mutedBrush : _textBrush;
-            pick.Background = recording || modified ? _accentSoftBrush : (Brush)Resources["ModsSurfaceBrush"];
-            pick.BorderBrush = recording || modified ? _accentBrush : _lineBrush;
+            pick.Background = recording || modified ? _accentSoftBrush : (Brush)Resources["ModsCommandBrush"];
+            pick.BorderBrush = recording || modified ? _accentBrush : (Brush)Resources["ModsCommandStrokeBrush"];
             clear.Visibility = value.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             if (restore != null) restore.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
             AutomationProperties.SetName(pick, $"{label} · {caption} · {valueText.Text}");
@@ -213,7 +213,7 @@ public sealed partial class ModsPane
             pick.Content = valueText;
             pick.MinHeight = 30;
             pick.MinWidth = 68;
-            pick.Padding = new Thickness(10, 4, 10, 4);
+            LauncherFocusFrost.SetContentPadding(pick, new Thickness(10, 4, 10, 4));
             ToolTipService.SetToolTip(pick, caption);
             restore = MakeButton(T("modsMenuResetOne", "恢复此项默认值"), "_Reset");
             AutomationProperties.SetAutomationId(restore, "ModReset_" + field.Key);
@@ -221,7 +221,8 @@ public sealed partial class ModsPane
             foreach (var small in new[] { clear, restore })
             {
                 small.Height = small.MinHeight = 28;
-                small.Padding = new Thickness(6, 2, 6, 2);
+                LauncherFocusFrost.SetContentPadding(small, new Thickness(6, 2, 6, 2));
+                small.Style = (Style)Resources["ModsIconButtonStyle"];
                 small.Content = new FontIcon { Glyph = small == clear ? "\uE711" : "\uE7A7", FontSize = 11 };
                 ToolTipService.SetToolTip(small, AutomationProperties.GetName(small));
                 LauncherCornerStyle.Apply(small, Control.CornerRadiusProperty, new CornerRadius(5), _rounded);

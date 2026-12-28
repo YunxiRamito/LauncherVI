@@ -18,6 +18,42 @@ internal sealed record PortGraphicsAdvice(double Fps, int Target, IReadOnlyDicti
             !target.TryGetInt32(out int goal) || goal is not (30 or 45 or 60)) return null;
         string Field(string name) => rec.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String
             ? field.GetString() ?? "" : "";
+        return Map(profile, average, goal, Field("resolution"), Field("consoleProfile"), Field("rayTracing"), Field("upscaler"));
+    }
+
+    // Build the preview and the final write set through the same path. Trial
+    // policy is supplied by the caller so this model doesn't depend on a UI
+    // or on the launch service. Only accepted changes affect dependent fields.
+    internal IReadOnlyList<(PortProfileOption Option, string Before, string Proposed)> Changes(
+        PortLaunchProfile profile, IReadOnlyDictionary<string, string> stored, PortIniDocument? ini,
+        Func<PortProfileOption, string, bool> allowed)
+    {
+        var draft = profile.AllOptions().DistinctBy(o => o.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(o => o.Key, o => LauncherPortProfiles.ResolveEffectiveValue(profile, o, stored, ini),
+                StringComparer.OrdinalIgnoreCase);
+        var diff = new List<(PortProfileOption, string, string)>();
+        foreach (var (key, proposed) in Values.OrderBy(kv => kv.Key == "upscaler_mode" ? 1 : 0))
+        {
+            var option = profile.FindOption(key);
+            if (option is null || option.Target is not ("env" or "cli" or "ini" or "sidecar-ini") ||
+                GameSettingPins.PinnedValue(profile, option, stored) is not null || !allowed(option, proposed) ||
+                !LauncherPortProfiles.EvaluateCondition(option.DependsOn, k => draft.GetValueOrDefault(k, ""))) continue;
+            if (key == "upscaler_mode" && Values.TryGetValue("upscaler", out var required) &&
+                !string.Equals(draft.GetValueOrDefault("upscaler"), required, StringComparison.OrdinalIgnoreCase)) continue;
+            string before = draft[key];
+            if (LauncherPortProfiles.IsBooleanKind(option.Kind)
+                ? LauncherPortProfiles.IsTruthy(before) == LauncherPortProfiles.IsTruthy(proposed)
+                : string.Equals(before, proposed, StringComparison.OrdinalIgnoreCase)) continue;
+            diff.Add((option, before, proposed));
+            draft[key] = proposed;
+        }
+        return diff;
+    }
+
+    internal static PortGraphicsAdvice? Map(PortLaunchProfile profile, double average, int goal,
+        string resolution, string console, string rayTracing, string up)
+    {
+        if (average is not (> 0 and <= 240) || goal is not (30 or 45 or 60)) return null;
         var options = profile.AllOptions().DistinctBy(o => o.Key).ToDictionary(o => o.Key);
         Dictionary<string, string> values = new();
         bool Select(string key, string value)
@@ -37,14 +73,13 @@ internal sealed record PortGraphicsAdvice(double Fps, int Target, IReadOnlyDicti
                     _ => on ? "true" : "false"
                 };
         }
-        Select("resolution", Field("resolution") switch
+        Select("resolution", resolution switch
         {
             "720p" => "1280x720", "1080p" => "1920x1080", "1440p" => "2560x1440",
             "2160p" or "4k" => "3840x2160", _ => ""
         });
-        if (Field("consoleProfile") is "series-s" or "series-x") Select("console", Field("consoleProfile"));
-        if (Field("rayTracing") is "on" or "off") Toggle("rayTracing", Field("rayTracing") == "on");
-        string up = Field("upscaler");
+        if (console is "series-s" or "series-x") Select("console", console);
+        if (rayTracing is "on" or "off") Toggle("rayTracing", rayTracing == "on");
         if (up == "off")
         {
             Select("upscaler", "off");

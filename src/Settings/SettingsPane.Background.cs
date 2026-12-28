@@ -11,14 +11,17 @@ namespace LauncherVI;
 public sealed partial class SettingsPane
 {
     private enum BackgroundSource { Launcher, Engine, Custom }
-    private LauncherDialogTheme _appearanceDialogTheme;
-    private ContentDialog? _appearanceDialog;
+    private LauncherDialogTheme _personalizationTheme;
+    private ContentDialog? _personalizationDialog;
     private Action? _afterAppearanceDialog;
-    private bool BackgroundDialogOpen => _appearanceDialog is not null && WallpaperContent.Parent != AppearanceDialogParts;
+    private bool BackgroundDialogOpen => _personalizationDialog is not null && WallpaperContent.Parent != AppearanceDialogParts;
     private bool _syncingSources;
     private BackgroundSource _backgroundSource;
     private string? _previewKey;
     private int _previewVersion;
+
+    private AppearanceMaterial? ActiveLauncherMaterial =>
+        _appearance.WallpaperMode == "material" ? _appearance.Material : null;
 
     private BackgroundSource ActiveBackgroundSource => _appearance.HasWallpaper
         ? _appearance.WallpaperMode switch
@@ -41,39 +44,63 @@ public sealed partial class SettingsPane
             themes["HighContrast"] = new ResourceDictionary { ["SelectorBarItemPillFill"] = Resources["AccentBrush"] };
         }
 
-        LauncherSource.Text = _text("backgroundSourceLauncher");
-        EngineSource.Text = _text("backgroundSourceEngine");
+        LauncherSource.Text = _text("skinSourceLauncher");
+        EngineSource.Text = _text("skinSourceEngine");
         CustomSource.Text = _text("backgroundSourceCustom");
-        SetItemText(CompactBackgroundSources, ["backgroundSourceLauncher", "backgroundSourceEngine", "backgroundSourceCustom"]);
-        AutomationProperties.SetName(BackgroundSources, _text("backgroundSourceLabel"));
-        AutomationProperties.SetName(CompactBackgroundSources, _text("backgroundSourceLabel"));
+        SetItemText(CompactBackgroundSources, ["skinSourceLauncher", "skinSourceEngine", "backgroundSourceCustom"]);
+        AutomationProperties.SetName(BackgroundSources, _text("skinSourceLabel"));
+        AutomationProperties.SetName(CompactBackgroundSources, _text("skinSourceLabel"));
     }
 
-    private async void BackgroundEntry_Click(object sender, RoutedEventArgs args) =>
-        await ShowAppearanceDialogAsync(BackgroundEntry, WallpaperContent, WallpaperHeading.Text);
+    private async void BackgroundSummaryButton_Click(object sender, RoutedEventArgs args) =>
+        await ShowAppearanceDialogAsync(BackgroundSummaryButton, WallpaperContent, BackgroundSummaryLabel.Text);
 
-    private async void ThemePacksEntry_Click(object sender, RoutedEventArgs args) =>
-        await ShowAppearanceDialogAsync(ThemePacksEntry, ThemePacksContent, ThemePacksHeading.Text);
+    private async void AnimationSummaryButton_Click(object sender, RoutedEventArgs args) =>
+        await ShowAppearanceDialogAsync(AnimationSummaryButton, AnimationContent, AnimationSummaryLabel.Text);
 
-    private async Task ShowAppearanceDialogAsync(Button entry, StackPanel panel, string title)
+    private async Task ShowAppearanceDialogAsync(Button entry, StackPanel panel, string title,
+        BackgroundSource? source = null, FrameworkElement? target = null, string? tileKey = null)
     {
-        if (_appearanceDialog is not null || _isClosing || !_isOpen || XamlRoot is not { } root) return;
+        if (_personalizationDialog is not null || _isClosing || !_isOpen || XamlRoot is not { } root) return;
         bool background = panel == WallpaperContent;
         var host = new Border();
-        var dialog = LauncherDialog.Create(root, _appearanceDialogTheme, title, host,
+        host.Background = (Brush)Resources["TransparentBrush"];
+        var dialog = LauncherDialog.Create(root, _personalizationTheme, title, host,
             closeButtonText: _text("close"), defaultButton: ContentDialogButton.None, useNativeTitle: true);
         // Fit the whole dialog, including its title and footer. Keep native text and pointer targets
         // at the user's scale and let the ContentDialog scroll its body as the available height changes.
         const double aspect = 16d / 10;
         double maxWidth = background ? 880 : 760;
+        double maxGridWidth = LauncherWallpaperTiles.MaxWidth;
         dialog.Resources["ContentDialogMaxWidth"] = maxWidth;
         FrameworkElement? frame = null;
+        ScrollViewer? bodyScroll = null;
+
+        bool ScrollBody(int delta)
+        {
+            if (bodyScroll is not { ScrollableHeight: > 0 } scroll || delta == 0) return false;
+            double offset = Math.Clamp(scroll.VerticalOffset - delta * (48d / 120),
+                0, scroll.ScrollableHeight);
+            return offset != scroll.VerticalOffset && scroll.ChangeView(null, offset, null, disableAnimation: true);
+        }
+
+        void ScrollBackground(object sender, PointerRoutedEventArgs args)
+        {
+            // Handle the wheel before the native dialog scroller, including gaps between tiles.
+            // Leave keyboard, touch and horizontal scrolling to WinUI.
+            var pointer = args.GetCurrentPoint(host).Properties;
+            if (!pointer.IsHorizontalMouseWheel && ScrollBody(pointer.MouseWheelDelta))
+                args.Handled = true;
+        }
 
         void SizeForm(XamlRoot sender, XamlRootChangedEventArgs? _)
         {
             var size = sender.Size;
             if (size.Width <= 0 || size.Height <= 0) return;
-            double width = Math.Clamp(Math.Min(size.Width - 48, (size.Height - 48) * aspect), 320, maxWidth);
+            bool thumbnail = background && InstalledThemePreview.Visibility == Visibility.Visible;
+            double width = thumbnail
+                ? Math.Clamp(Math.Min(size.Width - 48, Math.Max(416, (size.Height - 316) * 16 / 9 + 52)), 320, 600)
+                : Math.Clamp(Math.Min(size.Width - 48, (size.Height - 48) * aspect), 320, maxWidth);
             if (frame is null)
             {
                 // Width-only fallback for a different native template.
@@ -81,8 +108,16 @@ public sealed partial class SettingsPane
                 return;
             }
             if (frame.Width != width) frame.Width = width;
-            double height = width / aspect;
-            if (frame.Height != height) frame.Height = height;
+            double height = thumbnail ? double.NaN : width / aspect;
+            if (!frame.Height.Equals(height)) frame.Height = height;
+            if (background && !thumbnail)
+            {
+                // Split lost height across two rows of 16:9 previews. At the three-column
+                // minimum let the native dialog scroll instead of shrinking text or controls.
+                double lostPerRow = (maxWidth / aspect - height) / 2;
+                LauncherWallpaperTiles.MaxWidth = Math.Max(ThreeColumnWallpaperWidth,
+                    maxGridWidth - 3 * lostPerRow * 16 / 9);
+            }
         }
 
         void AttachFrame(object sender, RoutedEventArgs args)
@@ -91,8 +126,9 @@ public sealed partial class SettingsPane
             for (var node = VisualTreeHelper.GetParent(host); node is not null; node = VisualTreeHelper.GetParent(node))
             {
                 // WinUI leaves this presenter disabled when the fixed frame is below its normal max height.
-                if (node is ScrollViewer { Name: "ContentScrollViewer" } scroll)
+                if (node is ScrollViewer scroll && bodyScroll is null)
                 {
+                    bodyScroll = scroll;
                     scroll.VerticalScrollMode = ScrollMode.Enabled;
                     scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
                 }
@@ -106,9 +142,11 @@ public sealed partial class SettingsPane
 
         SizeForm(root, null);
         host.Loaded += AttachFrame;
+        host.PointerWheelChanged += ScrollBackground;
         root.Changed += SizeForm;
-        AutomationProperties.SetAutomationId(dialog, background ? "BackgroundDialog" : "ThemePacksDialog");
-        _appearanceDialog = dialog;
+        if (background) _resizeThemeDialog = () => SizeForm(root, null);
+        AutomationProperties.SetAutomationId(dialog, background ? "BackgroundDialog" : "AnimationDialog");
+        _personalizationDialog = dialog;
         Action? next = null;
         try
         {
@@ -117,16 +155,27 @@ public sealed partial class SettingsPane
             host.Child = panel;
             if (background)
             {
-                ShowBackgroundSource(ActiveBackgroundSource);
-                // SelectorBar keeps an internal selection when the panel is detached.
-                // Reconcile it after layout without restarting the gallery scan.
-                dialog.Opened += (_, _) =>
-                {
-                    panel.UpdateLayout();
-                    SyncBackgroundSourceSelection(_backgroundSource, reattached: true);
-                };
+                ShowBackgroundSource(source ?? ActiveBackgroundSource);
+                if (target is not null && SettingElements(ActiveWallpaperRow).Contains(target))
+                    ActiveWallpaperRow.IsExpanded = true;
             }
             else UpdateThemePackControls();
+            dialog.Opened += (_, _) =>
+            {
+                panel.UpdateLayout();
+                // The recycled SelectorBar can retain its previous ItemsView selection while
+                // detached. Reapply it once after attachment, without reloading the gallery.
+                if (background) SyncBackgroundSourceSelection(_backgroundSource, reattached: true);
+                if (tileKey is not null)
+                    target = _launcherWallpaperTiles.FirstOrDefault(t => (t.Material?.ToString() ?? "City") == tileKey)?.Button;
+                if (target is Control { IsEnabled: true, IsTabStop: true } field && IsAppearanceStop(field) &&
+                    IsWithin(field, panel))
+                    FocusControl(field);
+                else if (background)
+                    FocusBackgroundSource();
+                else if (IntroMotionComboBox.IsEnabled)
+                    FocusControl(IntroMotionComboBox);
+            };
             if (await LauncherDialog.TryShowSerializedAsync(dialog, "settings") is not null)
                 next = _afterAppearanceDialog;
         }
@@ -135,10 +184,15 @@ public sealed partial class SettingsPane
             root.Changed -= SizeForm;
             host.Loaded -= AttachFrame;
             if (background) _closeAccentEditor();
-            _appearanceDialog = null;
+            host.PointerWheelChanged -= ScrollBackground;
+            _personalizationDialog = null;
             _afterAppearanceDialog = null;
             if (background)
             {
+                _resizeThemeDialog = null;
+                ShowInstalledThemePreview(null);
+                LauncherWallpaperTiles.MaxWidth = maxGridWidth;
+                WallpaperImportGeneration++;
                 _previewKey = null;
                 ++_previewVersion;
                 CurrentWallpaperPreview.Source = null;
@@ -151,16 +205,16 @@ public sealed partial class SettingsPane
         }
         if (!_isOpen || _isClosing || PersonalizationScrollViewer.Visibility != Visibility.Visible) return;
         if (next is not null) next();
-        else entry.Focus(FocusState.Programmatic);
+        else FocusControl(entry);
     }
 
     // Release the shared dialog gate before a full-window preview or navigation.
-    private void AfterAppearanceDialog(Action action)
+    private void AfterPersonalizationDialog(Action action)
     {
-        if (_appearanceDialog is null) { action(); return; }
+        if (_personalizationDialog is null) { action(); return; }
         if (_afterAppearanceDialog is not null) return;
         _afterAppearanceDialog = action;
-        _appearanceDialog.Hide();
+        _personalizationDialog.Hide();
     }
 
     private void FocusBackgroundSource()
@@ -173,7 +227,7 @@ public sealed partial class SettingsPane
 
     private void WallpaperContent_SizeChanged(object sender, SizeChangedEventArgs args)
     {
-        bool compact = args.NewSize.Width < 430;
+        bool compact = args.NewSize.Width < 456;
         var focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
         bool moveFocus = compact ? IsWithin(focused, BackgroundSources) : ReferenceEquals(focused, CompactBackgroundSources);
         BackgroundSources.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
@@ -216,6 +270,7 @@ public sealed partial class SettingsPane
     // Browsing a source never changes the active wallpaper or removes an import.
     private void ShowBackgroundSource(BackgroundSource source)
     {
+        if (_backgroundSource != source) WallpaperImportGeneration++;
         _backgroundSource = source;
         ActiveWallpaperRow.IsExpanded = source == BackgroundSource.Custom;
         SyncBackgroundSourceSelection(source);
@@ -231,26 +286,24 @@ public sealed partial class SettingsPane
 
     private void UpdateBackgroundSection()
     {
-        string material = _text(_appearance.EffectiveMaterial switch
-        {
-            AppearanceMaterial.Mica => "appearanceMica",
-            AppearanceMaterial.MicaAlt => "appearanceMicaAlt",
-            AppearanceMaterial.AcrylicThin => "appearanceAcrylicThin",
-            AppearanceMaterial.AcrylicBase => "appearanceAcrylicBase",
-            _ => "appearanceSolid"
-        });
+        string material = LauncherMaterialName(_appearance.MotionEffects == AppearanceMotionEffects.Speed
+            ? AppearanceMaterial.Solid : ActiveLauncherMaterial);
         var active = ActiveBackgroundSource;
-        string label = active == BackgroundSource.Launcher ? material
+        string label = active == BackgroundSource.Launcher ? SelectedThemePack?.DisplayName ?? material
             : !string.IsNullOrWhiteSpace(_appearance.WallpaperTitle) ? _appearance.WallpaperTitle
             : System.IO.Path.GetFileName(_appearance.WallpaperSource) ?? string.Empty;
         string summary = string.Format(_text(active switch
         {
-            BackgroundSource.Engine => "backgroundEngineSummary",
+            BackgroundSource.Engine => "skinEngineSummary",
             BackgroundSource.Custom => "backgroundCustomSummary",
-            _ => "backgroundLauncherSummary"
+            _ => "skinLauncherSummary"
         }), label);
-        BackgroundSummary.Text = summary;
-        AutomationProperties.SetName(BackgroundEntry, $"{_text("wallpaperHeading")}\n{summary}");
+        if (active == BackgroundSource.Launcher &&
+            _incompatibleThemes.FirstOrDefault(pack => pack.Id == _appearance.ActiveThemePackId) is { } blocked)
+            summary = string.Format(_text("skinIncompatibleInstalled"), blocked.DisplayName, blocked.MinLauncherVersion);
+        BackgroundSummaryText.Text = summary;
+        AutomationProperties.SetItemStatus(BackgroundSummaryButton, string.Empty);
+        AutomationProperties.SetName(BackgroundSummaryButton, $"{_text("skinTheme")}\n{summary}");
         if (!BackgroundDialogOpen) return;
         string? key = _appearance.HasWallpaper && active == BackgroundSource.Custom && active == _backgroundSource ? $"{_appearance.WallpaperMode}|{_appearance.WallpaperSource}" : null;
         if (_previewKey != key)
@@ -264,10 +317,13 @@ public sealed partial class SettingsPane
         bool launcher = _backgroundSource == BackgroundSource.Launcher;
         WallpaperDescription.Visibility = _backgroundSource == BackgroundSource.Custom ? Visibility.Visible : Visibility.Collapsed;
         WallpaperDescription.Text = _text("backgroundCustomDescription");
-        LauncherWallpaperTiles.Visibility = launcher ? Visibility.Visible : Visibility.Collapsed;
+        LauncherThemeOptions.Visibility = launcher ? Visibility.Visible : Visibility.Collapsed;
+        ShowInstalledThemePreview(launcher ? RememberedTheme : null);
+        LauncherWallpaperTiles.Visibility = launcher && InstalledThemePreview.Visibility != Visibility.Visible
+            ? Visibility.Visible : Visibility.Collapsed;
         WallpaperImportButton.Visibility = _backgroundSource == BackgroundSource.Custom ? Visibility.Visible : Visibility.Collapsed;
         WallpaperSearchRow.Visibility = IsWallpaperGalleryOpen ? Visibility.Visible : Visibility.Collapsed;
-        if (_backgroundSource == BackgroundSource.Launcher) UpdateLauncherWallpaperTiles();
+        if (LauncherWallpaperTiles.Visibility == Visibility.Visible) UpdateLauncherWallpaperTiles();
     }
 
     // Only decode the selected project's static thumbnail. Never start a second wallpaper player.
@@ -292,17 +348,15 @@ public sealed partial class SettingsPane
         }
     }
 
-    private void ApplyLauncherWallpaper(AppearanceMaterial material)
+    private void ApplyLauncherWallpaper(AppearanceMaterial? material)
     {
+        WallpaperImportGeneration++;
         Commit(_appearance with
         {
-            Material = material, WallpaperMode = "none", WallpaperSource = null,
+            Material = material ?? _appearance.Material, WallpaperMode = material is null ? "none" : "material",
+            WallpaperSource = null,
             WallpaperKind = null, WallpaperTitle = null
         });
         UpdateWallpaperControls();
     }
-
-    private Control[] AppearancePageFocusStops() => _appearanceFields
-        .Where(field => field.IsEnabled && field.Visibility == Visibility.Visible && IsWithin(field, PersonalizationContent))
-        .ToArray();
 }

@@ -15,7 +15,8 @@
 - 目录与契约字段：[catalog-schema.md](catalog-schema.md)
 - 发布一个构建：[publishing.md](publishing.md)
 - 下载端点行为：[endpoint-contract.md](endpoint-contract.md)
-- 主题包上云与在线下载：[themes.md](themes.md)
+- [2.0 主题制作、导入和投稿](../theme-v2.md)
+- [1.x 媒体包分发与兼容目录](themes.md)
 - [工坊 VISE 脚本包](vise-scripts.md)
 - [运维手册（脱敏版）](operations.md)
 

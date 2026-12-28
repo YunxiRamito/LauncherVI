@@ -14,19 +14,16 @@ internal static class LauncherWorkshopClient
     private static readonly TimeSpan PerOriginReportTimeout = TimeSpan.FromSeconds(5);
 
     private static string ExtensionsCacheFile => Path.Combine(LauncherPaths.CacheDir, "workshop-extensions.json");
+    private static string ThemePreviewFile => Path.Combine(LauncherPaths.CacheDir, "workshop-themes.json");
+    private static string SkinPreviewFile => Path.Combine(LauncherPaths.CacheDir, "workshop-themes-v2.json");
 
-    internal static bool TryReadCachedExtensions(out IReadOnlyList<WorkshopItem> items, out string updatedAt)
+    internal static IReadOnlyList<WorkshopItem>? ReadCachedCatalogPreview()
     {
-        if (LauncherWorkshopCatalogTransport.TryReadExtensionsCache(ExtensionsCacheFile, out var cachedItems, out _, out var cachedUpdatedAt)
-            && cachedItems.Count > 0)
-        {
-            items = cachedItems;
-            updatedAt = cachedUpdatedAt;
-            return true;
-        }
-        items = [];
-        updatedAt = string.Empty;
-        return false;
+        LauncherWorkshopCatalogTransport.TryReadExtensionsCache(ExtensionsCacheFile, out var items, out var downloads, out _);
+        var themes = LauncherWorkshopCatalogTransport.ReadThemePreview(ThemePreviewFile);
+        var skins = LauncherWorkshopCatalogTransport.ReadThemePreview(SkinPreviewFile, skins: true);
+        var preview = LauncherWorkshopCatalogParser.MergeWithThemes(items, downloads, themes, skins);
+        return preview.Count == 0 ? null : preview;
     }
 
     private static HttpClient CreateWebsiteClient(TimeSpan timeout)
@@ -67,27 +64,40 @@ internal static class LauncherWorkshopClient
         return result;
     }
 
-    internal static async Task<WorkshopCatalogSnapshot> FetchCatalogAsync(CancellationToken cancellation)
+    internal static async Task<WorkshopCatalogSnapshot> FetchCatalogAsync(CancellationToken cancellation, bool allowPreview = false, bool themesOnly = false)
     {
         IReadOnlyList<WorkshopItem> extensions = [];
         IReadOnlyDictionary<string, int> themeDownloads = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         string updatedAt = string.Empty;
         string? extError = null;
-        string? themeError = null;
         bool extensionsFromCache = false;
-        LauncherThemeCatalog? themeCatalog = null;
 
-        var extTask = Task.Run(() => FetchExtensionsAsync(cancellation), cancellation);
+        var extTask = themesOnly ? null : Task.Run(() => FetchExtensionsAsync(cancellation), cancellation);
 
-        var themeTask = Task.Run(async () =>
+        string source = LauncherThemeCatalog.ResolveUrl();
+        bool official = source == LauncherThemeCatalog.DefaultUrl;
+        var themeTask = ReadThemesAsync(source, ThemePreviewFile);
+        var skinTask = official ? ReadThemesAsync(LauncherCatalogRoutes.ThemeV2Url, SkinPreviewFile) : null;
+
+        async Task<LauncherThemeCatalog?> ReadThemesAsync(string url, string file)
         {
-            var themeClient = new LauncherThemeCatalogClient(LauncherHttpAccess.Client);
-            return await themeClient.FetchAsync(cancellation).ConfigureAwait(false);
-        }, cancellation);
+            try
+            {
+                var client = new LauncherThemeCatalogClient(LauncherHttpAccess.Client, url);
+                return await client.FetchAsync(cancellation, official
+                    ? text => LauncherWorkshopCatalogTransport.TryWriteCatalogCache(file, text) : null).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                LauncherLog.Write("workshop", $"Theme directory {Path.GetFileName(file)} failed: {LauncherWorkshopCatalogTransport.DescribeFailure(ex)}");
+                return null;
+            }
+        }
 
         try
         {
-            (extensions, themeDownloads, updatedAt) = await extTask.ConfigureAwait(false);
+            if (extTask is not null) (extensions, themeDownloads, updatedAt) = await extTask.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -97,7 +107,7 @@ internal static class LauncherWorkshopClient
         {
             extError = ex.Message;
             LauncherLog.Write("workshop", $"Extensions catalog fetch failed: {LauncherWorkshopCatalogTransport.DescribeFailure(ex)}");
-            if (LauncherWorkshopCatalogTransport.TryReadExtensionsCache(ExtensionsCacheFile, out var cachedItems, out var cachedDownloads, out var cachedUpdatedAt))
+            if (allowPreview && LauncherWorkshopCatalogTransport.TryReadExtensionsCache(ExtensionsCacheFile, out var cachedItems, out var cachedDownloads, out var cachedUpdatedAt))
             {
                 extensions = cachedItems;
                 themeDownloads = cachedDownloads;
@@ -107,22 +117,20 @@ internal static class LauncherWorkshopClient
             }
         }
 
-        try
+        var themes = await themeTask.ConfigureAwait(false);
+        var skins = skinTask is null ? null : await skinTask.ConfigureAwait(false);
+        cancellation.ThrowIfCancellationRequested();
+        bool unavailable = themes is null && skins is null;
+        // Never merge cached entries into a live, installable snapshot. A missing legacy
+        // directory must not block downloads from the independent 2.0 directory or vice versa.
+        if (unavailable && allowPreview && official)
         {
-            themeCatalog = await themeTask.ConfigureAwait(false);
+            themes = LauncherWorkshopCatalogTransport.ReadThemePreview(ThemePreviewFile);
+            skins = LauncherWorkshopCatalogTransport.ReadThemePreview(SkinPreviewFile, skins: true);
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            themeError = ex.Message;
-            LauncherLog.Write("workshop", $"Themes catalog fetch failed: {LauncherWorkshopCatalogTransport.DescribeFailure(ex)}");
-        }
-
-        var merged = LauncherWorkshopCatalogParser.MergeWithThemes(extensions, themeDownloads, themeCatalog);
-        return new WorkshopCatalogSnapshot(merged, updatedAt, extError, themeError, extensionsFromCache);
+        var merged = LauncherWorkshopCatalogParser.MergeWithThemes(extensions, themeDownloads, themes, skins);
+        return new WorkshopCatalogSnapshot(merged, updatedAt, extError, unavailable ? "themes-unavailable" : null,
+            extensionsFromCache, !unavailable && official && (themes is null || skins is null));
     }
 
     internal static async Task ReportDownloadAsync(string id, string kind, CancellationToken cancellation = default)

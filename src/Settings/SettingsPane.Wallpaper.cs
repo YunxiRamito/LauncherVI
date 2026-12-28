@@ -31,13 +31,15 @@ public sealed partial class SettingsPane
     private string _weSearchQuery = string.Empty;
 
     internal event EventHandler? WallpaperImportRequested;
+    internal int WallpaperImportGeneration { get; private set; }
+
 
     private void ApplyWallpaperLabels()
     {
-        if (WallpaperHeading is null)
+        if (BackgroundSummaryLabel is null)
             return;
 
-        WallpaperHeading.Text = _text("wallpaperHeading");
+        BackgroundSummaryLabel.Text = _text("skinTheme");
         ApplyBackgroundLabels();
         WallpaperAccentLabel.Text = _text("accentPickerLabel");
         WallpaperAccentAction.Text = _text("accentPickerPalette");
@@ -81,7 +83,7 @@ public sealed partial class SettingsPane
 
     private void UpdateWallpaperControls()
     {
-        if (WallpaperHeading is null)
+        if (BackgroundSummaryLabel is null)
             return;
 
         UpdateBackgroundSection();
@@ -353,8 +355,8 @@ public sealed partial class SettingsPane
 
     private void WallpaperClearButton_Click(object sender, RoutedEventArgs args)
     {
-        if (_appearance.WallpaperMode == "custom")
-            LauncherWallpaperStore.ClearCustomFiles();
+        // The host removes the old copy only after the new settings have been saved.
+        WallpaperImportGeneration++;
         Commit(_appearance with
         {
             WallpaperMode = "none",

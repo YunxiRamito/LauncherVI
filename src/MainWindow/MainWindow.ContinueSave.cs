@@ -16,6 +16,9 @@ public sealed partial class MainWindow
     private readonly List<ContinueSaveOption> _continueSaveOptions = [];
     private ContinueSaveOption? _featuredContinueSave;
     private int _continueSaveScanVersion;
+    private string? _continueSaveRepo;
+    private double ContinueSaveHeight => ContinueSaveCard.Visibility == Visibility.Visible
+        ? ContinueSaveCard.ActualHeight + ContinueSaveCard.Margin.Bottom : 0;
 
     private void ApplyContinueSaveLocalization()
     {
@@ -32,22 +35,18 @@ public sealed partial class MainWindow
         if (_closed || ContinueSaveCard is null)
             return;
 
-        if (!CanShowContinueSaveNow())
-        {
-            ContinueSaveCard.Visibility = Visibility.Collapsed;
-            _spatialCentersValid = false;
-            return;
-        }
-
-        string? repo = SelectedRepository;
-        if (string.IsNullOrWhiteSpace(repo) || repo == CustomRepositoryId)
-        {
-            ContinueSaveCard.Visibility = Visibility.Collapsed;
-            _spatialCentersValid = false;
-            return;
-        }
-
         int scanVersion = ++_continueSaveScanVersion;
+        string? repo = SelectedRepository;
+        bool ready = CanShowContinueSaveNow();
+        if (!ready || !string.Equals(repo, _continueSaveRepo, StringComparison.OrdinalIgnoreCase))
+        {
+            _continueSaveOptions.Clear();
+            _featuredContinueSave = null;
+            ContinueSaveCard.Visibility = Visibility.Collapsed;
+            _spatialCentersValid = false;
+        }
+        if (!ready || string.IsNullOrWhiteSpace(repo)) return;
+        _continueSaveRepo = repo;
         var settings = LauncherRuntime.Settings;
         string activeSlotId = LauncherSaves.ActiveSlotFor(settings, repo);
         string configuredDir = settings.Saves.Dir;
@@ -81,7 +80,7 @@ public sealed partial class MainWindow
             return false;
         var installed = LauncherRuntime.InstalledFor(repo);
         string wanted = RepositoryPickerPanel.SelectedVersion;
-        return RepositoryInstallAction(installed, wanted) is null;
+        return BlockedLaunchVersion(repo, wanted) is null && RepositoryInstallAction(installed, wanted) is null;
     }
 
     private static List<ContinueSaveOption> ScanContinueSaveSlots(
@@ -285,7 +284,8 @@ public sealed partial class MainWindow
     private void LaunchWithSaveSlot(ContinueSaveOption option)
     {
         string? repo = SelectedRepository;
-        if (string.IsNullOrWhiteSpace(repo) || repo == CustomRepositoryId)
+        if (_closed || MainInteractionBlocked || !CanShowContinueSaveNow() || string.IsNullOrWhiteSpace(repo) ||
+            !string.Equals(repo, _continueSaveRepo, StringComparison.OrdinalIgnoreCase) || !_continueSaveOptions.Contains(option))
             return;
 
         var settings = LauncherRuntime.Settings;
@@ -293,14 +293,15 @@ public sealed partial class MainWindow
         {
             bool marked = LauncherSaves.TryMarkActiveSlot(
                 settings, repo, option.RootDir, option.Slot.Id, () => LauncherRuntime.Save());
-            if (marked)
+            if (!marked)
             {
-                _featuredContinueSave = option with { IsActive = true };
-                UpdateContinueSaveVisuals();
+                RefreshContinueSaveCard();
+                return;
             }
+            _featuredContinueSave = option with { IsActive = true };
+            UpdateContinueSaveVisuals();
         }
 
-        PlayThemeSound("selected");
         LaunchButton_Click(ContinueSaveButton, new RoutedEventArgs());
     }
 }

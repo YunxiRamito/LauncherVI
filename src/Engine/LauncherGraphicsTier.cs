@@ -49,7 +49,7 @@ internal sealed record GraphicsTierPlan(
     bool ClassicMode);
 
 /// <summary>
-/// Five-tier Performance <-> Quality preset engine with hardware-aware option mapping
+/// Five-tier Performance to Quality preset engine with hardware-aware option mapping
 /// and real-time FPS / VRAM pressure estimation (anchored on local Star Scout cache
 /// when available, falling back cleanly to local GPU baseline estimation).
 /// </summary>
@@ -352,65 +352,82 @@ internal static class LauncherGraphicsTier
         if (plan.ProfileValues.Count == 0)
             return (0, null);
 
-        PortIniDocument? settingsIni = null;
-        bool iniDirty = false;
-        bool settingsDirty = false;
+        // Stage file edits separately. Never mutate the live profile before the settings
+        // transaction succeeds, and never treat an unreadable INI as an empty document.
+        var changes = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var stored = settings.PortProfileValuesFor(repo);
         bool sidecarDirty = false;
         int savedCount = 0;
-
-        var stored = settings.PortProfileValuesFor(repo);
-        foreach (var (key, newValue) in plan.ProfileValues)
+        string? path = null, original = null;
+        PortIniDocument? candidate = null;
+        try
         {
-            PortProfileOption? option = profile.FindOption(key);
-            if (option is null || GameSettingPins.PinnedValue(profile, option, stored) is not null)
-                continue;
-
-            string target = option.Target.ToLowerInvariant();
-            string targetKey = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
-            if (target == "ini")
+            foreach (var (key, newValue) in plan.ProfileValues)
             {
-                settingsIni ??= LauncherPortIniStore.LoadSettings(profile, installDir: installDir);
-                PortIniStorageSpec? spec = profile.Storage.SettingsIni;
-                bool elide = spec?.ElideDefault ?? true;
-                string defaultKeyword = spec?.DefaultKeyword is { Length: > 0 } kw ? kw : option.DefaultValue;
-                if (elide && (newValue.Length == 0 ||
-                    string.Equals(newValue, option.DefaultValue, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(newValue, defaultKeyword, StringComparison.OrdinalIgnoreCase)))
+                var option = profile.FindOption(key);
+                if (option is null || GameSettingPins.PinnedValue(profile, option, stored) is not null)
+                    continue;
+
+                string target = option.Target.ToLowerInvariant();
+                if (target == "controls-ini") continue;
+                if (target == "ini")
                 {
-                    settingsIni.Remove(option.Section, targetKey);
+                    var spec = profile.Storage.SettingsIni;
+                    if (candidate is null)
+                    {
+                        path = LauncherPortIniStore.ResolveSettingsIniPath(profile, installDir: installDir);
+                        try { original = File.ReadAllText(path); }
+                        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
+                        candidate = PortIniDocument.Parse(original ?? "", spec?.Delimiter is { Length: > 0 } d ? d : " = ");
+                    }
+                    string targetKey = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
+                    string keyword = spec?.DefaultKeyword is { Length: > 0 } kw ? kw : option.DefaultValue;
+                    if ((spec?.ElideDefault ?? true) && (newValue.Length == 0 ||
+                        string.Equals(newValue, option.DefaultValue, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(newValue, keyword, StringComparison.OrdinalIgnoreCase)))
+                        candidate.Remove(option.Section, targetKey);
+                    else
+                        candidate.Set(option.Section, targetKey, newValue);
                 }
                 else
                 {
-                    settingsIni.Set(option.Section, targetKey, newValue);
+                    bool isDefault = LauncherPortProfiles.IsBooleanKind(option.Kind)
+                        ? LauncherPortProfiles.IsTruthy(newValue) == LauncherPortProfiles.IsTruthy(option.DefaultValue)
+                        : string.Equals(newValue, option.DefaultValue, StringComparison.OrdinalIgnoreCase)
+                          || (option.Nullable && string.IsNullOrWhiteSpace(newValue));
+                    changes[option.Key] = isDefault ? null : newValue;
+                    if (target == "sidecar-ini") sidecarDirty = true;
                 }
-                iniDirty = true;
                 savedCount++;
             }
-            else if (target != "controls-ini")
+
+            if (candidate is not null && !candidate.TrySaveAtomic(path!, out string error))
+                return (0, error);
+
+            if (changes.Count > 0 && !LauncherSettingsChanges.EditProfile(repo, draft =>
             {
-                bool isDefault = LauncherPortProfiles.IsBooleanKind(option.Kind)
-                    ? LauncherPortProfiles.IsTruthy(newValue) == LauncherPortProfiles.IsTruthy(option.DefaultValue)
-                    : string.Equals(newValue, option.DefaultValue, StringComparison.OrdinalIgnoreCase);
-                settings.SetPortProfileValue(repo, option.Key, isDefault ? null : newValue);
-                settingsDirty = true;
-                if (target == "sidecar-ini") sidecarDirty = true;
-                savedCount++;
+                foreach (var (key, value) in changes) draft.SetPortProfileValue(repo, key, value);
+            }))
+            {
+                // Same compensation rule as VodkaConsolePreset: do not undo a subsequent edit.
+                if (candidate is not null && File.ReadAllText(path!) == candidate.Serialize())
+                {
+                    if (original is null) File.Delete(path!);
+                    else LauncherPaths.WriteAllTextAtomic(path!, original);
+                }
+                return (0, Path.GetFileName(LauncherPaths.SettingsFile));
             }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return (0, ex.Message);
         }
 
-        if (iniDirty && settingsIni is not null)
+        if (sidecarDirty && !string.IsNullOrWhiteSpace(installDir))
         {
-            if (!LauncherPortIniStore.SaveSettings(profile, settingsIni, out string iniErr, installDir: installDir))
-                return (0, iniErr);
-        }
-        if (settingsDirty && !LauncherSettingsStore.Save(settings))
-            return (0, Path.GetFileName(LauncherPaths.SettingsFile));
-        if (sidecarDirty)
-        {
-            var installed = LauncherRuntime.InstalledFor(repo);
-            if (installed is not null)
-                LauncherPortProfiles.SyncSidecars(profile, settings.PortProfileValuesFor(repo),
-                    installed.PortDir, LauncherPaths.DataDir, settings.GameDir);
+            var current = LauncherRuntime.Settings;
+            LauncherPortProfiles.SyncSidecars(profile, current.PortProfileValuesFor(repo),
+                installDir, LauncherPaths.DataDir, current.GameDir);
         }
         return (savedCount, null);
     }
@@ -425,7 +442,8 @@ internal static class LauncherGraphicsTier
         if (!string.Equals(current.Dlss, next.Dlss, StringComparison.OrdinalIgnoreCase)) changed++;
         if (!string.Equals(current.RayTracing, next.RayTracing, StringComparison.OrdinalIgnoreCase)) changed++;
         if (!string.Equals(current.TextureQuality, next.TextureQuality, StringComparison.OrdinalIgnoreCase)) changed++;
-        if (current.Framegen != next.Framegen) changed++;
+        if (!string.Equals(current.FgType, next.FgType, StringComparison.OrdinalIgnoreCase)) changed++;
+        if (current.Framegen != next.Framegen || current.FramegenReady != (next.Framegen > 0)) changed++;
         if (current.SeriesS != next.SeriesS) changed++;
 
         var chips = new List<string>
@@ -442,20 +460,22 @@ internal static class LauncherGraphicsTier
         return new GraphicsTierPlan(tier, new Dictionary<string, string>(), chips, changed, 0, ClassicMode: true);
     }
 
-    internal static bool ApplyClassicPlan(LauncherSettings settings, string repo, int tier, PrimaryGpuInfo gpu)
+    internal static bool ApplyClassicPlan(LaunchParameterTarget target, int tier, PrimaryGpuInfo gpu)
     {
         var next = ClassicValuesForTier(tier, gpu);
-        var p = settings.EffectiveParamsFor(repo);
-        p.OverrideGameSettings = true;
-        p.Res = next.Res;
-        p.Dlss = next.Dlss;
-        p.RayTracing = next.RayTracing;
-        p.TextureQuality = next.TextureQuality;
-        p.FgType = next.FgType;
-        p.Framegen = next.Framegen;
-        p.SeriesS = next.SeriesS;
-        settings.Normalize();
-        return LauncherRuntime.Save();
+        return LauncherSettingsChanges.EditParameters(target, p =>
+        {
+            p.OverrideGameSettings = true;
+            p.Res = next.Res;
+            p.Dlss = next.Dlss;
+            p.RayTracing = next.RayTracing;
+            p.TextureQuality = next.TextureQuality;
+            p.FgType = next.FgType;
+            p.Framegen = next.Framegen;
+            p.FramegenReady = next.Framegen > 0;
+            p.SeriesS = next.SeriesS;
+            return true;
+        });
     }
 
     internal static bool PlanUsesFrameGen(GraphicsTierPlan plan, int tier, PrimaryGpuInfo gpu)
@@ -499,8 +519,8 @@ internal static class LauncherGraphicsTier
                 return val;
             if (LauncherPortProfiles.IsBooleanKind(opt.Kind))
                 return LauncherPortProfiles.IsTruthy(val)
-                    ? (locale == "en" ? "On" : locale == "ja" ? "オン" : "开")
-                    : (locale == "en" ? "Off" : locale == "ja" ? "オフ" : "关");
+                    ? (locale == "en" ? "On" : locale == "ja" ? "オン" : locale == "zh-Hant" ? "開" : "开")
+                    : (locale == "en" ? "Off" : locale == "ja" ? "オフ" : locale == "zh-Hant" ? "關" : "关");
             return opt.Choices.FirstOrDefault(c => string.Equals(c.Value, val, StringComparison.OrdinalIgnoreCase))?.Label(locale) ?? val;
         }
 
@@ -617,7 +637,7 @@ internal static class LauncherGraphicsTier
                 if (map.Count > 0)
                     break;
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { }
         }
         return map;
     }

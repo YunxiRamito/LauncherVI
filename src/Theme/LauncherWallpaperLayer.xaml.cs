@@ -67,20 +67,30 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
     private WebView2? _webView;
     private CoreWebView2? _core;
+    private TypedEventHandler<CoreWebView2, CoreWebView2WebResourceRequestedEventArgs>? _resourceRequest;
     private bool _webReady;
     private bool _webFailed;
     private bool _paused;
+    private bool _reduceMotion;
     private bool _frosted;
     private bool _surfaceCollapsed;
+    private bool _coveredBySettings;
     private bool _disposed;
     private int _loadGeneration;
     private readonly SemaphoreSlim _resourceSlots = new(4);
     private Uri? _rendererUri;
+    private ulong? _navigationId;
+    private ActiveWallpaper? _navigatingWallpaper;
 
     internal bool HasActiveWallpaper => _active is not null && Visibility == Visibility.Visible;
-    internal bool HasWebWallpaper => HasActiveWallpaper && !_webFailed &&
+    internal bool HasWebWallpaper => HasActiveWallpaper && !_webFailed && !_reduceMotion && LauncherThemeSupport.IsSupported &&
         _active is { Kind: WallpaperMediaKind.Scene or WallpaperMediaKind.Web or WallpaperMediaKind.Video };
+    // A poster is provisional while the web renderer is still starting.
+    internal bool HasStartupFrame => !HasActiveWallpaper || (HasWebWallpaper ? _webReady : _fallbackBitmap is not null || _webFailed);
     internal event Action<string>? WallpaperColorExtracted;
+    private bool _followWallpaper;
+    private int _sampledGeneration = -1;
+    internal event Action<ActiveWallpaper>? CustomWallpaperFailed;
 
     public LauncherWallpaperLayer()
     {
@@ -106,6 +116,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
     private void ClearFallback()
     {
+        if (_fallbackBitmap is { IsAnimatedBitmap: true } image) image.Stop();
         _fallbackBitmap = null;
         FallbackHost.Background = null;
         FallbackHost.Visibility = Visibility.Collapsed;
@@ -115,13 +126,11 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     {
         if (_fallbackBitmap is null || _active is null)
             return;
-        // Workshop thumbnails can be square even when the live scene fills a wide screen.
-        // Stretch only the user's actual image, never a temporary preview.
-        Stretch stretch = _active.Fit switch
+        Stretch stretch = _active.FallbackFit switch
         {
+            "cover" => Stretch.UniformToFill,
             "contain" => Stretch.Uniform,
-            "stretch" when _active.Kind == WallpaperMediaKind.Image => Stretch.Fill,
-            _ => Stretch.UniformToFill,
+            _ => Stretch.Fill,
         };
         FallbackHost.Background = new ImageBrush
         {
@@ -132,7 +141,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         };
     }
 
-    internal void ApplyWallpaper(ActiveWallpaper? wallpaper, bool isDark, bool highContrast, bool reduceMotion)
+    internal void ApplyWallpaper(ActiveWallpaper? wallpaper, bool isDark, bool highContrast, bool reduceMotion, bool followWallpaper)
     {
         if (_disposed)
             return;
@@ -143,17 +152,18 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             return;
         }
 
+        _followWallpaper = followWallpaper;
         SetDimColor(isDark, wallpaper.DimPercent);
-        string signature = $"{wallpaper.Mode}|{wallpaper.Kind}|{wallpaper.MainPath}|{wallpaper.ProjectDir}";
+        string signature = $"{wallpaper.Mode}|{wallpaper.Kind}|{wallpaper.MainPath}|{wallpaper.ProjectDir}|{wallpaper.CustomWriteTimeUtc.Ticks}";
         bool sameSource = string.Equals(_activeSignature, signature, StringComparison.OrdinalIgnoreCase);
 
-        if (sameSource && _active is not null)
+        if (sameSource && _active is not null && _reduceMotion == reduceMotion)
         {
             bool fpsChanged = _active.Fps != wallpaper.Fps;
             bool fitChanged = !string.Equals(_active.Fit, wallpaper.Fit, StringComparison.OrdinalIgnoreCase);
             _active = wallpaper;
-            if (fitChanged)
-                ApplyFallbackFit();
+            SampleRenderedWallpaper();
+            if (fitChanged) ApplyFallbackFit();
             Visibility = Visibility.Visible;
             if (fpsChanged && _core is not null && _webReady)
                 _ = ExecuteScriptSafeAsync($"window.__scene?.setFps?.({wallpaper.Fps});");
@@ -165,14 +175,18 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             return;
         }
 
+        // A pending navigation or decode must not publish a frame for the next source.
+        int generation = ++_loadGeneration;
+        _rendererUri = null;
+        _navigationId = null;
+        _navigatingWallpaper = null;
         ClearFallback();
+        _reduceMotion = reduceMotion;
         _active = wallpaper;
         _activeSignature = signature;
-        _rendererUri = null;
         _webReady = false;
         _webFailed = false;
         Visibility = Visibility.Visible;
-        int generation = ++_loadGeneration;
 
         bool wantsWeb = wallpaper.Kind is WallpaperMediaKind.Video or WallpaperMediaKind.Scene or WallpaperMediaKind.Web
             && !reduceMotion && LauncherThemeSupport.IsSupported;
@@ -198,10 +212,12 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     {
         _loadGeneration++;
         _active = null;
-        _rendererUri = null;
         _activeSignature = string.Empty;
         _webReady = false;
         _webFailed = false;
+        _rendererUri = null;
+        _navigationId = null;
+        _navigatingWallpaper = null;
         ClearFallback();
         TeardownWebView();
         Visibility = Visibility.Collapsed;
@@ -209,20 +225,30 @@ public sealed partial class LauncherWallpaperLayer : UserControl
 
     /// <summary>
     /// Pauses/resumes animation (e.g. while a game is running or window is minimized).
-    /// Setting <paramref name="collapseSurface"/> removes WebView2 from DWM composition while minimized.
-    /// IMPORTANT: Never collapse WebHost merely because !_webReady — WebView2 must remain Visible
-    /// (at Opacity=0) while loading so Chromium runs requestAnimationFrame and renders the first WebGL frame!
+    /// Settings hides the entire layer, including fallback images. Keep a loading WebView
+    /// arranged until its first frame so a wallpaper selected in Settings can initialize.
     /// </summary>
-    internal void SetPaused(bool paused, bool collapseSurface = false)
+    internal void SetPaused(bool paused, bool collapseSurface = false, bool covered = false)
     {
         if (_disposed)
             return;
+        if (_paused != paused && !_reduceMotion && _fallbackBitmap is { IsAnimatedBitmap: true } image)
+        {
+            if (paused) image.Stop();
+            else image.Play();
+        }
         _paused = paused;
         _surfaceCollapsed = collapseSurface;
+        _coveredBySettings = covered;
+        Opacity = covered ? 0 : 1;
+        if (!collapseSurface) SampleRenderedWallpaper();
 
         if (_webView is not null)
         {
-            WebHost.Visibility = collapseSurface || _webFailed
+            if (_fallbackBitmap is not null)
+                FallbackHost.Visibility = collapseSurface || _webFailed || !_webReady
+                    ? Visibility.Visible : Visibility.Collapsed;
+            WebHost.Visibility = collapseSurface || _webFailed || (_coveredBySettings && _webReady)
                 ? Visibility.Collapsed
                 : Visibility.Visible;
             if (_core is not null && _webReady)
@@ -272,11 +298,11 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                     return Array.Empty<byte>();
                 return File.ReadAllBytes(path);
             });
-            if (_disposed || generation != _loadGeneration || bytes.Length == 0)
-                return;
+            if (_disposed || generation != _loadGeneration) return;
+            if (bytes.Length == 0) throw new InvalidDataException("Wallpaper image is empty or too large.");
 
             using var stream = new MemoryStream(bytes, writable: false).AsRandomAccessStream();
-            var bitmap = new BitmapImage();
+            var bitmap = new BitmapImage { AutoPlay = false };
             // Do not clamp DecodePixelWidth for animated GIFs so animation stays intact.
             if (!path.EndsWith(".gif", StringComparison.OrdinalIgnoreCase))
                 bitmap.DecodePixelWidth = 1920;
@@ -285,13 +311,18 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                 return;
 
             _fallbackBitmap = bitmap;
+            if (!_reduceMotion && !_paused && bitmap.IsAnimatedBitmap) bitmap.Play();
             ApplyFallbackFit();
             // Only keep fallback visible if web renderer hasn't already completed its first frame.
-            FallbackHost.Visibility = _webReady && !_webFailed ? Visibility.Collapsed : Visibility.Visible;
+            FallbackHost.Visibility = !_surfaceCollapsed && _webReady && !_webFailed ? Visibility.Collapsed : Visibility.Visible;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or ArgumentException)
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or COMException or ArgumentException or InvalidOperationException or NotSupportedException)
         {
+            if (_disposed || generation != _loadGeneration) return;
             LauncherLog.Write("wallpaper", $"预览图加载失败：{error.Message}");
+            if (_active is { Mode: "custom", Kind: WallpaperMediaKind.Image } image)
+                CustomWallpaperFailed?.Invoke(image);
         }
     }
 
@@ -299,9 +330,10 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     {
         try
         {
-            if (wallpaper.Mode == "we" && _weAssetsDir.Length == 0)
+            if (wallpaper.Mode == "we" && wallpaper.Kind is (WallpaperMediaKind.Scene or WallpaperMediaKind.Web)
+                && _weAssetsDir.Length == 0)
             {
-                string assetsDir = await Task.Run(() => LauncherWallpaperEngine.Detect().AssetsDir);
+                string assetsDir = await Task.Run(LauncherWallpaperEngine.FindAssetsDirectory);
                 if (_disposed || generation != _loadGeneration)
                     return;
                 _weAssetsDir = assetsDir;
@@ -309,7 +341,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             if (_disposed || generation != _loadGeneration)
                 return;
 
-            // A previous source may still be awaiting initialization and will abandon its generation.
+            // Only a fully initialized renderer can be reused across sources.
             if (_webView is not null && _core is null)
                 TeardownWebView();
             WebHost.Visibility = _surfaceCollapsed ? Visibility.Collapsed : Visibility.Visible;
@@ -339,7 +371,13 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                 core.Settings.AreDefaultScriptDialogsEnabled = false;
                 core.Settings.AreDevToolsEnabled = false;
                 core.IsMuted = true;
-                core.WebResourceRequested += Core_WebResourceRequested;
+                core.NewWindowRequested += (_, e) => e.Handled = true;
+                core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
+                core.DownloadStarting += (_, e) => e.Cancel = true;
+                // The WinRT event sender can be a different managed wrapper for the same browser.
+                // Capture the instance used by the lifetime checks across asynchronous file reads.
+                _resourceRequest = (_, args) => Core_WebResourceRequested(core, args);
+                core.WebResourceRequested += _resourceRequest;
                 view.WebMessageReceived += WebView_WebMessageReceived;
                 view.NavigationStarting += WebView_NavigationStarting;
                 view.NavigationCompleted += WebView_NavigationCompleted;
@@ -351,7 +389,8 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             if (_disposed || generation != _loadGeneration || _core is null)
                 return;
 
-            string targetUrl = BuildRendererUrl(_active ?? wallpaper);
+            _navigatingWallpaper = _active ?? wallpaper;
+            string targetUrl = BuildRendererUrl(_navigatingWallpaper);
             _rendererUri = new Uri(targetUrl);
             LauncherLog.Write("wallpaper", $"启动动态壁纸渲染：kind={wallpaper.Kind} fit={wallpaper.Fit} size={WallpaperRoot.ActualWidth:0}x{WallpaperRoot.ActualHeight:0} title={wallpaper.Title}");
             _core.Navigate(targetUrl);
@@ -361,10 +400,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             LauncherLog.Write("wallpaper", $"动态壁纸初始化失败，回退静态预览：{error.Message}");
             if (!_disposed && generation == _loadGeneration)
             {
-                _webFailed = true;
-                WebHost.Visibility = Visibility.Collapsed;
-                if (_fallbackBitmap is not null)
-                    FallbackHost.Visibility = Visibility.Visible;
+                ShowWebFallback();
             }
         }
     }
@@ -404,22 +440,21 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(uri.Host, "launcher-wallpaper.local", StringComparison.OrdinalIgnoreCase))
         {
-            LauncherLog.Write("wallpaper", $"已拦截外部导航：{args.Uri}");
+            LauncherLog.Write("wallpaper", "已拦截壁纸外部导航");
             args.Cancel = true;
         }
+        else if (ReferenceEquals(sender, _webView) && uri.Equals(_rendererUri))
+            _navigationId = args.NavigationId;
     }
 
     private void WebView_NavigationCompleted(WebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
     {
-        if (_disposed || !ReferenceEquals(sender, _webView))
+        if (_disposed || !ReferenceEquals(sender, _webView) || _navigationId != args.NavigationId)
             return;
         LauncherLog.Write("wallpaper", $"动态壁纸导航完成：ok={args.IsSuccess} status={args.WebErrorStatus}");
         if (!args.IsSuccess && args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
         {
-            _webFailed = true;
-            WebHost.Visibility = Visibility.Collapsed;
-            if (_fallbackBitmap is not null)
-                FallbackHost.Visibility = Visibility.Visible;
+            ShowWebFallback();
         }
     }
 
@@ -428,10 +463,18 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         if (_disposed || !ReferenceEquals(sender, _webView))
             return;
         LauncherLog.Write("wallpaper", $"动态壁纸渲染进程异常：{args.ProcessFailedKind}");
-        _webFailed = true;
         TeardownWebView();
+        ShowWebFallback();
+    }
+
+    private void ShowWebFallback()
+    {
+        _webFailed = true;
+        WebHost.Visibility = Visibility.Collapsed;
         if (_fallbackBitmap is not null)
             FallbackHost.Visibility = Visibility.Visible;
+        else if (_active is { Mode: "custom" } custom)
+            CustomWallpaperFailed?.Invoke(custom);
     }
 
     private void WebView_WebMessageReceived(WebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
@@ -455,12 +498,19 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             if (msgType == "wallpaper-ready")
             {
                 _webReady = true;
+                if (_navigatingWallpaper is { } initial && _active is { } current &&
+                    (initial.Fit != current.Fit || initial.Fps != current.Fps))
+                {
+                    string fit = JsonSerializer.Serialize(current.Fit);
+                    _ = ExecuteScriptSafeAsync($"window.__scene?.setFps?.({current.Fps}); window.__scene?.setFit?.({fit}); window.__video?.setFit?.({fit});");
+                }
+                _navigatingWallpaper = null;
                 _webFailed = false;
                 WebHost.Opacity = 1;
-                WebHost.Visibility = _surfaceCollapsed ? Visibility.Collapsed : Visibility.Visible;
-                // Hide low-res preview GIF/JPG above WebHost once live WebView2 canvas is active.
-                FallbackHost.Visibility = Visibility.Collapsed;
+                WebHost.Visibility = _surfaceCollapsed || _coveredBySettings ? Visibility.Collapsed : Visibility.Visible;
+                if (!_surfaceCollapsed) FallbackHost.Visibility = Visibility.Collapsed;
                 LauncherLog.Write("wallpaper", $"动态壁纸首帧就绪：title={_active?.Title ?? ""}");
+                SampleRenderedWallpaper();
                 if (_paused)
                     _ = ExecuteScriptSafeAsync("window.__scene?.pause?.(); window.__video?.pause?.();");
                 if (_frosted)
@@ -471,21 +521,14 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                 string message = doc.RootElement.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
                     ? m.GetString() ?? string.Empty : "unknown";
                 LauncherLog.Write("wallpaper", $"动态壁纸渲染回退预览：{message}");
-                _webFailed = true;
-                WebHost.Visibility = Visibility.Collapsed;
-                if (_fallbackBitmap is not null)
-                    FallbackHost.Visibility = Visibility.Visible;
+                ShowWebFallback();
             }
             else if (msgType == "wallpaper-color")
             {
                 string hex = doc.RootElement.TryGetProperty("hex", out var h) && h.ValueKind == JsonValueKind.String
                     ? h.GetString() ?? string.Empty : string.Empty;
-                if (LauncherPalette.TryParseColor(hex, out _))
-                {
-                    var current = _active;
-                    _ = Task.Run(() => LauncherWallpaperColorExtractor.RememberColor(current, hex));
-                    WallpaperColorExtracted?.Invoke(hex);
-                }
+                if (_active?.Kind == WallpaperMediaKind.Video && LauncherPalette.TryParseColor(hex, out _))
+                    PublishWallpaperColor(hex);
             }
             else if (msgType == "wallpaper-diag")
             {
@@ -498,13 +541,54 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         catch (Exception error) when (error is JsonException or InvalidOperationException) { }
     }
 
+    private void PublishWallpaperColor(string hex)
+    {
+        var current = _active;
+        _ = Task.Run(() => LauncherWallpaperColorExtractor.RememberColor(current, hex));
+        WallpaperColorExtracted?.Invoke(hex);
+    }
+
+    private void SampleRenderedWallpaper()
+    {
+        // Scene and web previews can differ from the rendered wallpaper. Sample the
+        // wallpaper's own WebView once, never the window, title, dimmer or panels.
+        if (!_followWallpaper || _disposed || !_webReady || _webFailed || _surfaceCollapsed ||
+            _active?.Kind is not (WallpaperMediaKind.Scene or WallpaperMediaKind.Web) ||
+            _core is null || _sampledGeneration == _loadGeneration) return;
+        _sampledGeneration = _loadGeneration;
+        _ = SampleRenderedWallpaperAsync(_core, _loadGeneration);
+    }
+
+    private async Task SampleRenderedWallpaperAsync(CoreWebView2 core, int generation)
+    {
+        bool Current() => !_disposed && _followWallpaper && _webReady && !_webFailed &&
+            generation == _loadGeneration && ReferenceEquals(_core, core);
+        try
+        {
+            await Task.Delay(450);
+            if (!Current()) return;
+            using var frame = new InMemoryRandomAccessStream();
+            await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Jpeg, frame);
+            if (!Current()) return;
+            frame.Seek(0);
+            var hex = await LauncherWallpaperColorExtractor.ExtractFrameAsync(frame);
+            if (Current() && hex is not null) PublishWallpaperColor(hex);
+        }
+        catch (Exception error) when (error is IOException or COMException or InvalidOperationException or ArgumentException or OperationCanceledException)
+        {
+            if (Current()) LauncherLog.Write("wallpaper", $"动态画面取色失败，保留预览配色：{error.Message}");
+        }
+    }
+
     private void Core_WebResourceRequested(CoreWebView2 sender, CoreWebView2WebResourceRequestedEventArgs args)
     {
-        if (_disposed || !Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out Uri? uri))
-            return;
-        if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ||
+        if (_disposed || !Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out Uri? uri) ||
+            !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) || !uri.IsDefaultPort ||
             !string.Equals(uri.Host, "launcher-wallpaper.local", StringComparison.OrdinalIgnoreCase))
+        {
+            args.Response = CreateTextResponse(sender, 403, "Forbidden", "text/plain", "Local wallpaper only");
             return;
+        }
 
         string path = Uri.UnescapeDataString(uri.AbsolutePath);
         if (path is "/" or "/scene.html" or "/video.html" or "/scene.js")
@@ -568,12 +652,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             return;
         }
         string full = Path.Combine(_staticRoot, relative.Replace('/', Path.DirectorySeparatorChar));
-        if (!LauncherWallpaperEngine.IsInsideDirectory(_staticRoot, full))
-        {
-            args.Response = CreateTextResponse(core, 404, "Not Found", "text/plain; charset=utf-8", "Not found");
-            return;
-        }
-        ServeLocalFile(core, args, full);
+        ServeLocalFile(core, args, full, _staticRoot);
     }
 
     private void ServeWeLocalAsset(CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs args, string rest)
@@ -609,12 +688,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             return;
         }
         string full = Path.Combine(_weAssetsDir, tail.Replace('/', Path.DirectorySeparatorChar));
-        if (!LauncherWallpaperEngine.IsInsideDirectory(_weAssetsDir, full))
-        {
-            args.Response = CreateTextResponse(core, 404, "Not Found", "text/plain; charset=utf-8", "Not found");
-            return;
-        }
-        ServeLocalFile(core, args, full);
+        ServeLocalFile(core, args, full, _weAssetsDir);
     }
 
     private void ServeProjectFile(CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs args, string rest)
@@ -633,17 +707,12 @@ public sealed partial class LauncherWallpaperLayer : UserControl
             return;
         }
         string full = Path.Combine(active.ProjectDir, rel.Replace('/', Path.DirectorySeparatorChar));
-        if (!LauncherWallpaperEngine.IsInsideDirectory(active.ProjectDir, full))
-        {
-            args.Response = CreateTextResponse(core, 404, "Not Found", "text/plain; charset=utf-8", "Not found");
-            return;
-        }
-        ServeLocalFile(core, args, full);
+        ServeLocalFile(core, args, full, active.ProjectDir);
     }
 
     private sealed record ResourceData(byte[] Bytes, string Mime, string? Range = null);
 
-    private void ServeLocalFile(CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs args, string filePath)
+    private void ServeLocalFile(CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs args, string filePath, string? root = null)
     {
         string? rangeHeader = null;
         try
@@ -653,12 +722,12 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         }
         catch (COMException) { }
 
-        _ = ServeResourceAsync(core, args, () => ReadLocalResource(filePath, rangeHeader));
+        _ = ServeResourceAsync(core, args, () => ReadLocalResource(filePath, rangeHeader, root));
     }
 
-    private static ResourceData? ReadLocalResource(string filePath, string? rangeHeader)
+    private static ResourceData? ReadLocalResource(string filePath, string? rangeHeader, string? root)
     {
-        if (!File.Exists(filePath))
+        if ((root is not null && !LauncherWallpaperEngine.IsInsideDirectory(root, filePath)) || !File.Exists(filePath))
             return null;
         using var file = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         long total = file.Length;
@@ -770,13 +839,13 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     {
         try
         {
-            core.AddWebResourceRequestedFilter(Origin + "/*", CoreWebView2WebResourceContext.All,
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All,
                 CoreWebView2WebResourceRequestSourceKinds.All);
         }
         catch (Exception error) when (error is InvalidCastException or NotImplementedException or COMException)
         {
 #pragma warning disable CS0618
-            core.AddWebResourceRequestedFilter(Origin + "/*", CoreWebView2WebResourceContext.All);
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
 #pragma warning restore CS0618
         }
     }
@@ -798,9 +867,11 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         {
             try
             {
-                _core.WebResourceRequested -= Core_WebResourceRequested;
+                if (_resourceRequest is not null)
+                    _core.WebResourceRequested -= _resourceRequest;
             }
             catch (Exception error) when (error is COMException or ObjectDisposedException) { }
+            _resourceRequest = null;
             _core = null;
         }
         if (_webView is not null)

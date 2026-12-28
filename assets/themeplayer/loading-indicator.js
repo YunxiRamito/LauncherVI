@@ -82,6 +82,7 @@ export function createLoadingIndicator(variant, themeBase) {
   let stopped = false;
   let visible = false;
   let suspended = document.hidden;
+  const reducedMotion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
   let frame = 0;
   // 转圈自己画了多少帧。宿主把它和画布的帧数分开看，才能分辨「整个画面没在动」
   // 和「画布在动、只有转圈停住」这两种完全不同的故障。
@@ -93,7 +94,8 @@ export function createLoadingIndicator(variant, themeBase) {
 
   function updateFrame(now) {
     frame = 0;
-    if (suspended || stopped || !visible || !drawCue) return;    if (lastTime !== null) {
+    if (suspended || stopped || reducedMotion?.matches || !visible || !drawCue) return;
+    if (lastTime !== null) {
       const delta = now - lastTime;
       if (delta > 0 && delta <= 250) elapsed += delta / 1000;
     }
@@ -104,8 +106,21 @@ export function createLoadingIndicator(variant, themeBase) {
   }
 
   function schedule() {
-    if (!frame && !stopped && !suspended && visible && drawCue) frame = requestAnimationFrame(updateFrame);
+    if (frame || stopped || suspended || !visible || !drawCue) return;
+    if (reducedMotion?.matches) drawCue(elapsed);
+    else frame = requestAnimationFrame(updateFrame);
   }
+
+  function syncMotion() {
+    if (stopped) return;
+    root.dataset.suspended = String(suspended || reducedMotion?.matches === true);
+    lastTime = null;
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    schedule();
+  }
+  reducedMotion?.addEventListener?.("change", syncMotion);
+  syncMotion();
 
   function setCue(children, draw) {
     if (stopped) return;
@@ -210,17 +225,13 @@ export function createLoadingIndicator(variant, themeBase) {
       });
     },
     setSuspended(value) {
+      if (stopped || suspended === value) return;
       suspended = value;
-      root.dataset.suspended = String(value);
-      lastTime = null;
-      if (value && frame) {
-        cancelAnimationFrame(frame);
-        frame = 0;
-      }
-      schedule();
+      syncMotion();
     },
     stop() {
       stopped = true;
+      reducedMotion?.removeEventListener?.("change", syncMotion);
       root.dataset.stopped = "true";
       if (frame) cancelAnimationFrame(frame);
       frame = 0;
@@ -228,7 +239,10 @@ export function createLoadingIndicator(variant, themeBase) {
     },
     // 只给心跳用的自述状态；不参与任何渲染决策。
     debugState() {
-      return { cueFrames, suspended, visible, hasCue: Boolean(drawCue), pending: Boolean(frame) };
+      return {
+        cueFrames, suspended: suspended || stopped || reducedMotion?.matches === true,
+        visible, hasCue: Boolean(drawCue), pending: Boolean(frame),
+      };
     },
   };
 }

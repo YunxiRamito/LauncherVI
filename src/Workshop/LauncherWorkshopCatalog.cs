@@ -40,6 +40,7 @@ internal sealed record WorkshopItem(
 {
     internal IReadOnlyList<string> EffectiveProxyFiles => ProxyFiles ?? [];
     internal string PackageHosting { get; init; } = "";
+    internal IReadOnlyList<Uri> PreviewImages { get; init; } = [];
     internal IReadOnlyList<WorkshopCompanionPlugin> CompanionPlugins { get; init; } = [];
 
     internal bool TryPackage(out Uri? uri) =>
@@ -58,7 +59,12 @@ internal sealed record WorkshopItem(
             : Dependencies ?? [];
 
     internal bool IsThemeBlocked(bool themePlaybackSupported) =>
-        !themePlaybackSupported && string.Equals(Kind, "theme", StringComparison.OrdinalIgnoreCase);
+        !themePlaybackSupported && string.Equals(Kind, "theme", StringComparison.OrdinalIgnoreCase) &&
+        ThemeEntry?.ThemeSchema != 2;
+
+    internal bool MatchesThemeTags(bool animation, bool sound, bool dualMode) =>
+        (!animation || Tags.Contains("animation")) && (!sound || Tags.Contains("sound")) &&
+        (!dualMode || Tags.Contains("dualMode"));
 
     internal string DisplayAuthor =>
         !string.IsNullOrWhiteSpace(SubmittedBy) &&
@@ -159,7 +165,8 @@ internal sealed record WorkshopCatalogSnapshot(
     string UpdatedAt,
     string? ExtensionsError = null,
     string? ThemesError = null,
-    bool ExtensionsFromCache = false);
+    bool ExtensionsFromCache = false,
+    bool ThemesPartial = false);
 
 /// <summary>
 /// Pure parsing, URL allowlisting, and merging logic for the unified Workshop catalog
@@ -221,12 +228,16 @@ internal static class LauncherWorkshopCatalogParser
             ? new Uri(raw, UriKind.Absolute) : null;
     }
 
+    internal static bool ValidPackageMetadata(long bytes, string? hash) =>
+        bytes is > 0 and <= LauncherWorkshopStore.MaxPackageBytes && HostedDownloads.Digest(hash);
+
+    // A listing may be browsed without a digest. Resolving a download always requires both pins.
     internal static bool TryPackage(string? raw, string hosting, long bytes, string? hash, out Uri? uri)
     {
         uri = null;
-        if (bytes is <= 0 or > LauncherWorkshopStore.MaxPackageBytes || !HostedDownloads.Digest(hash))
-            return false;
-        return hosting.Length == 0 ? IsAllowedPackageUrl(raw, out uri)
+        if (!ValidPackageMetadata(bytes, hash)) return false;
+        return hosting.Length == 0
+            ? IsAllowedPackageUrl(raw, out uri)
             : HostedDownloads.ValidUrl(raw, hosting, out uri);
     }
 
@@ -714,7 +725,7 @@ internal static class LauncherWorkshopCatalogParser
                 if (item.TryGetProperty(vise ? "visePackage" : "package", out var pkg) && pkg.ValueKind == JsonValueKind.Object)
                 {
                     string rawSha = ReadString(pkg, "sha256");
-                    if (rawSha.Length == 64)
+                    if (HostedDownloads.Digest(rawSha))
                         pkgSha = rawSha.ToLowerInvariant();
                     if (pkg.TryGetProperty("sizeBytes", out var sizeEl) && sizeEl.ValueKind == JsonValueKind.Number)
                         sizeEl.TryGetInt64(out sizeBytes);
@@ -731,7 +742,8 @@ internal static class LauncherWorkshopCatalogParser
                         pkgUrl = validUri!.AbsoluteUri;
                 }
 
-                if (vise && (pkgSha is null || !pkgSha.All(Uri.IsHexDigit) || sizeBytes <= 0))
+                if (kind == "theme" && sizeBytes > LauncherThemeCatalog.MaxPackBytes) continue;
+                if (vise && !ValidPackageMetadata(sizeBytes, pkgSha))
                     pkgUrl = null;
 
                 // Early v8 catalogues used the pre-VISE layout. Only reinterpret the
@@ -809,21 +821,24 @@ internal static class LauncherWorkshopCatalogParser
     internal static IReadOnlyList<WorkshopItem> MergeWithThemes(
         IReadOnlyList<WorkshopItem> extensions,
         IReadOnlyDictionary<string, int> themeDownloads,
-        LauncherThemeCatalog? themeCatalog)
+        LauncherThemeCatalog? themeCatalog,
+        LauncherThemeCatalog? skinCatalog = null)
     {
-        var merged = new List<WorkshopItem>(extensions.Count + (themeCatalog?.Packs.Count ?? 0));
+        var merged = new List<WorkshopItem>(extensions.Count + (themeCatalog?.Packs.Count ?? 0) + (skinCatalog?.Packs.Count ?? 0));
         var seenThemeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // The extensions feed can include a display-only copy for the website. Only
+        // entries validated by a theme catalog carry the archive metadata for installs.
         foreach (var item in extensions)
-        {
-            merged.Add(item);
-            if (string.Equals(item.Kind, "theme", StringComparison.OrdinalIgnoreCase))
-                seenThemeIds.Add(item.Id);
-        }
+            if (!string.Equals(item.Kind, "theme", StringComparison.OrdinalIgnoreCase))
+                merged.Add(item);
 
-        if (themeCatalog is not null)
+        // As on the site, existing classic IDs are reserved. An accidental duplicate must not
+        // redirect a saved link or an installed classic pack to a different publisher.
+        foreach (var catalog in new[] { themeCatalog, skinCatalog })
         {
-            foreach (var pack in themeCatalog.Packs)
+            if (catalog is null) continue;
+            foreach (var pack in catalog.Packs)
             {
                 if (!seenThemeIds.Add(pack.Id))
                     continue;
@@ -849,17 +864,21 @@ internal static class LauncherWorkshopCatalogParser
                     Categories: ["graphics"],
                     TargetRepos: [],
                     Capabilities: [],
-                    Tags: [pack.GameVariant],
+                    Tags: pack.GameVariant == "custom" ? pack.Tags : [pack.GameVariant, .. pack.Tags],
                     SourceUrl: null,
                     PackageUrl: pack.Url.AbsoluteUri,
                     PackageSha256: pack.Sha256,
                     SizeBytes: pack.SizeBytes,
                     Downloads: downloads,
-                    Featured: false,
-                    PublishedAt: string.Empty,
+                    Featured: pack.Featured,
+                    PublishedAt: pack.PublishedAt,
                     Changelog: string.Empty,
                     ThemeEntry: pack,
-                    PreviewImage: PreviewUri(pack.PreviewImage, theme: true)));
+                    PreviewImage: PreviewUri(pack.PreviewImage, theme: true))
+                {
+                    PreviewImages = pack.PreviewImages.Select(image => PreviewUri(image, theme: true))
+                        .OfType<Uri>().Distinct().Take(LauncherThemeCatalog.MaxScreenshots).ToArray(),
+                });
             }
         }
 
@@ -1142,7 +1161,8 @@ internal static class LauncherWorkshopCatalogTransport
                 response.EnsureSuccessStatusCode();
                 string json = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
                 var parsed = LauncherWorkshopCatalogParser.ParseExtensionsJson(json);
-                TryWriteExtensionsCache(cacheFilePath, json);
+                cancellation.ThrowIfCancellationRequested();
+                TryWriteCatalogCache(cacheFilePath, json);
                 return parsed;
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -1160,6 +1180,17 @@ internal static class LauncherWorkshopCatalogTransport
         throw new HttpRequestException(summary, lastError);
     }
 
+    private static string? ReadCatalogCache(string path, int maxBytes)
+    {
+        using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        long length = input.Length;
+        if (length <= 0 || length > maxBytes) return null;
+        byte[] bytes = new byte[(int)length];
+        input.ReadExactly(bytes);
+        // Earlier builds emitted the UTF-8 preamble for extension catalogues.
+        return Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
+    }
+
     internal static bool TryReadExtensionsCache(
         string? cacheFilePath,
         out IReadOnlyList<WorkshopItem> items,
@@ -1173,7 +1204,8 @@ internal static class LauncherWorkshopCatalogTransport
             return false;
         try
         {
-            string json = File.ReadAllText(cacheFilePath, Encoding.UTF8);
+            string? json = ReadCatalogCache(cacheFilePath, 8 * 1024 * 1024);
+            if (json is null) return false;
             (items, themeDownloads, updatedAt) = LauncherWorkshopCatalogParser.ParseExtensionsJson(json);
             return items.Count > 0;
         }
@@ -1183,22 +1215,39 @@ internal static class LauncherWorkshopCatalogTransport
         }
     }
 
-    internal static void TryWriteExtensionsCache(string? cacheFilePath, string json)
+    internal static LauncherThemeCatalog? ReadThemePreview(string cacheFilePath, bool skins = false)
+    {
+        if (LauncherThemeCatalog.ResolveUrl() != LauncherThemeCatalog.DefaultUrl) return null;
+        try
+        {
+            var json = ReadCatalogCache(cacheFilePath, LauncherThemeCatalog.MaxDocumentBytes);
+            var origin = new Uri(skins ? LauncherCatalogRoutes.ThemeV2Url : LauncherThemeCatalog.DefaultUrl);
+            return json is null ? null : LauncherThemeCatalog.Parse(json, origin);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    internal static void TryWriteCatalogCache(string? cacheFilePath, string json)
     {
         if (string.IsNullOrWhiteSpace(cacheFilePath))
             return;
+        string temp = $"{cacheFilePath}.{Guid.NewGuid():N}.tmp";
         try
         {
             string? dir = Path.GetDirectoryName(cacheFilePath);
             if (!string.IsNullOrWhiteSpace(dir))
                 Directory.CreateDirectory(dir);
-            string temp = cacheFilePath + ".tmp";
-            File.WriteAllText(temp, json, Encoding.UTF8);
+            File.WriteAllText(temp, json);
             File.Move(temp, cacheFilePath, overwrite: true);
         }
-        catch
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             // Cache persistence is best effort.
+            try { File.Delete(temp); }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
         }
     }
 }

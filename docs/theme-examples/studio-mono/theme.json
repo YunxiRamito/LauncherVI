@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 2,
+  "id": "studio-mono",
+  "displayName": "Night Signal",
+  "skin": {
+    "appearance": {
+      "mode": "dark",
+      "windowStyle": "windows10",
+      "dark": {
+        "accent": "#FBC15A",
+        "background": "#141618",
+        "text": "#F2F2EE"
+      }
+    },
+    "styles": [
+      "styles/components.xml"
+    ],
+    "animations": {
+      "intro": "classic",
+      "loading": "classic",
+      "page": "classic",
+      "dialog": "fade",
+      "control": "classic"
+    }
+  }
+}

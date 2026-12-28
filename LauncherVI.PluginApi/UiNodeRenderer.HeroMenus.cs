@@ -141,7 +141,7 @@ public sealed partial class UiNodeRenderer
             MinWidth = more ? 34 : 0,
             Padding = more ? new Thickness(0) : profile ? new Thickness(5, 3, 7, 3) : new Thickness(13, 6, 13, 6),
             Margin = profile ? new Thickness(-5, -3, 0, -3) : new Thickness(0),
-            CornerRadius = Corner(more ? 16 : profile ? 22 : 10),
+            CornerRadius = Corner(HomeCorners.Control),
             BorderThickness = new Thickness(profile ? 0 : 1),
             BorderBrush = _brush(ThemeBrushKeys.Line),
             Background = profile ? new SolidColorBrush(Colors.Transparent) : _brush(ThemeBrushKeys.Soft),

@@ -196,7 +196,7 @@ internal sealed class KeybindEditor
         }
         var reset = Command($"{label} · {_text("portProfileResetItem")}", $"KeybindReset_{action.Key}",
             () => Save(changes => changes.Reset(action)));
-        reset.Padding = new Thickness(3);
+        LauncherFocusFrost.SetContentPadding(reset, new Thickness(3));
         reset.Content = new FontIcon { Glyph = "\uE7A7", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12 };
         ToolTipService.SetToolTip(reset, _text("portProfileResetItem"));
         Add(grid, reset, _dual ? 3 : 2);
@@ -344,7 +344,7 @@ internal sealed class KeybindEditor
         foreach (var button in buttons)
         {
             actions.ColumnDefinitions.Add(new());
-            button.Padding = new Thickness(2, 4, 2, 4);
+            LauncherFocusFrost.SetContentPadding(button, new Thickness(2, 4, 2, 4));
             button.Content = CenteredButtonText((string)button.Content);
             Add(actions, button, actions.ColumnDefinitions.Count - 1);
         }

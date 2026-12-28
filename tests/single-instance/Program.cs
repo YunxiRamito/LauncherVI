@@ -6,7 +6,22 @@ if (Environment.GetEnvironmentVariable("VI_CHECK_ID") is not null)
 {
     // A failed assertion in the parent must not strand a blocked reader.
     using var timeout = new Timer(_ => Environment.Exit(124), null, 30000, Timeout.Infinite);
-    if (LauncherWindowStartup.Prepare(args, out bool probe) is int code)
+    string? ReadVersion(string path)
+    {
+        if (args.Contains("--interrupted") || (!args.Contains("--wait-for-update") && !args.Contains("--committed")))
+            throw new Exception("Cold startup and interrupted recovery should not probe binaries");
+        if (args.Contains("--mixed") && path.EndsWith(".dll")) return LauncherBuildInfo.Version;
+        return args.Contains("--changed") ? "2.0.0.0" : LauncherBuildInfo.Version;
+    }
+    bool Relaunch(ProcessStartInfo start)
+    {
+        if (start.WorkingDirectory != "test" || start.FileName != Path.Combine("test", "LauncherVI.exe") ||
+            start.UseShellExecute || !start.ArgumentList.SequenceEqual(args))
+            throw new Exception("Restart changed the command line or installation path");
+        Console.WriteLine("RESTART");
+        return !args.Contains("--restart-failed");
+    }
+    if (LauncherWindowStartup.Prepare(args, out bool probe, ReadVersion, Relaunch) is int code)
         return code;
 
     if (args.Contains("--no-listener"))
@@ -62,6 +77,26 @@ using var failed = Start("--interrupted", "--helper-failed");
 Expect(failed, "RECOVER");
 Exited(failed, 1);
 Console.WriteLine("PASS: interrupted update hands off before UI or cleanup, and helper failure stops startup");
+
+using var changed = Start("--wait-for-update", "--changed", "ramirinkovi://account", "a b");
+Expect(changed, "WAIT");
+changed.StandardInput.WriteLine("release");
+Expect(changed, "RESTART");
+Exited(changed, 0);
+using var committed = Start("--committed", "--changed", "--restart-failed");
+Expect(committed, "RESTART");
+Exited(committed, 1);
+using var mixed = Start("--wait-for-update", "--changed", "--mixed");
+Expect(mixed, "WAIT");
+mixed.StandardInput.WriteLine("release");
+Exited(mixed, 1);
+using var rolledBack = Start("--wait-for-update", "--no-listener");
+Expect(rolledBack, "WAIT");
+rolledBack.StandardInput.WriteLine("release");
+Expect(rolledBack, "OWNER");
+rolledBack.StandardInput.WriteLine("close");
+Exited(rolledBack, 0);
+Console.WriteLine("PASS: changed builds re-enter before UI, mixed binaries stop, rollback to the same build starts normally");
 
 // A double click during installation must wait without reserving the window mutex.
 using var click = Start("--wait-for-update");

@@ -101,10 +101,10 @@ public sealed partial class MainWindow
         sounds.Checked += (_, _) => _welcomeUseThemeSounds = true;
         sounds.Unchecked += (_, _) => _welcomeUseThemeSounds = false;
         sounds.Click += (_, _) => PlayThemeSound("toggle");
+        var hint = LauncherDialog.Text(_text.Get("welcomeThemePickerHint"), theme with { Text = theme.Muted }, fontSize: 14);
         var body = new StackPanel { Spacing = 12, Children =
         {
-            LauncherDialog.Text(_text.Get("welcomeThemePickerHint"), theme with { Text = theme.Muted }, fontSize: 14),
-            actions, total, current, sounds, status, list,
+            hint, status, actions, total, current, sounds, list,
         } };
         AutomationProperties.SetAutomationId(body, "WelcomeThemePicker");
 
@@ -118,7 +118,7 @@ public sealed partial class MainWindow
                     row.Download.IsChecked = _welcomeThemeSelected.Contains(id);
                     row.Apply.IsChecked = _welcomeApplyThemeId == id;
                     row.Card.BorderBrush = new SolidColorBrush(_welcomeApplyThemeId == id ? theme.Accent : theme.Line);
-                    row.Card.Background = new SolidColorBrush(!_highContrast && (_welcomeThemeSelected.Contains(id) || _welcomeApplyThemeId == id) ? _palette.AccentSoft : theme.Surface);
+                    row.Card.Background = new SolidColorBrush(!_highContrast && (_welcomeThemeSelected.Contains(id) || _welcomeApplyThemeId == id) ? _shellPalette.AccentSoft : theme.Surface);
                 }
                 var downloads = WelcomeThemeDownloads;
                 total.Text = string.Format(CultureInfo.CurrentCulture, _text.Get("welcomeThemeSelectionFormat"), downloads.Count,
@@ -126,9 +126,21 @@ public sealed partial class MainWindow
                 current.Text = _welcomeApplyThemeId is { } selected && _welcomeThemeChoices.TryGetValue(selected, out var entry)
                     ? string.Format(CultureInfo.CurrentCulture, _text.Get("welcomeThemeCurrentFormat"), entry.DisplayName)
                     : _text.Get("welcomeThemeNoCurrent");
+                // The offline and loading states have no selection to manage yet.
+                // Installed themes remain usable even if refreshing the catalog fails.
+                bool downloadable = _themePackStore is not null &&
+                    _welcomeThemeChoices.Values.Any(entry => !Installed(entry.Id) && Compatible(entry));
+                bool selectedAny = _welcomeThemeSelected.Count != 0 || _welcomeApplyThemeId is not null;
+                hint.Visibility = total.Visibility = all.Visibility = downloadable ? Visibility.Visible : Visibility.Collapsed;
+                all.IsEnabled = downloadable;
+                clear.IsEnabled = selectedAny;
+                clear.Visibility = downloadable || selectedAny ? Visibility.Visible : Visibility.Collapsed;
+                actions.Visibility = retry.Visibility == Visibility.Visible || clear.Visibility == Visibility.Visible
+                    ? Visibility.Visible : Visibility.Collapsed;
+                current.Visibility = sounds.Visibility = downloadable || _welcomeApplyThemeId is not null
+                    ? Visibility.Visible : Visibility.Collapsed;
+                list.Visibility = controls.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
                 sounds.IsEnabled = _welcomeApplyThemeId is not null;
-                all.IsEnabled = _welcomeThemeChoices.Values.Any(entry => !Installed(entry.Id) && Compatible(entry)) && _themePackStore is not null;
-                clear.IsEnabled = _welcomeThemeSelected.Count != 0 || _welcomeApplyThemeId is not null;
             }
             finally { updating = false; }
         }
@@ -149,6 +161,7 @@ public sealed partial class MainWindow
             AutomationProperties.SetAutomationId(apply, "WelcomeThemeApply-" + entry.Id);
             AutomationProperties.SetName(download, entry.DisplayName + " · " + _text.Get("welcomeThemeDownload"));
             AutomationProperties.SetName(apply, entry.DisplayName + " · " + _text.Get("welcomeThemeApply"));
+            if (installed) download.Visibility = Visibility.Collapsed;
             var options = new StackPanel { Spacing = 2, Orientation = Orientation.Horizontal, Children = { download, apply } };
             options.SizeChanged += (_, args) => options.Orientation = args.NewSize.Width < 275 || _text.Language is "en" or "ja"
                 ? Orientation.Vertical : Orientation.Horizontal;
@@ -163,6 +176,9 @@ public sealed partial class MainWindow
             var image = new Image { Stretch = Stretch.UniformToFill, Opacity = 0 };
             var preview = new Grid { Height = 108, Children = { placeholder, image } };
             preview.SizeChanged += (_, args) => preview.Clip = new RectangleGeometry { Rect = new Rect(0, 0, args.NewSize.Width, args.NewSize.Height) };
+            // An installed pack without a cover needs only its name and Apply action.
+            if (installed && entry.PreviewImage is null && entry.Version == "installed")
+                preview.Visibility = Visibility.Collapsed;
             var content = new StackPanel { Spacing = 8, Children = { preview, details } };
             preview.SizeChanged += (_, args) =>
             {
@@ -206,7 +222,8 @@ public sealed partial class MainWindow
                 if (_welcomeApplyThemeId is not null && !installed) _welcomeThemeSelected.Add(entry.Id);
                 PlayThemeSound("toggle"); UpdateSelection(); WelcomeThemeFade(card);
             };
-            _ = WelcomeThemePreviewAsync(entry, image, placeholder, cancellation, Current);
+            if (preview.Visibility == Visibility.Visible)
+                _ = WelcomeThemePreviewAsync(entry, image, placeholder, cancellation, Current);
         }
 
         all.Click += (_, _) =>
@@ -249,7 +266,7 @@ public sealed partial class MainWindow
             catch (Exception error) when (error is LauncherThemeCatalogException or HttpRequestException or IOException or ArgumentException or InvalidOperationException)
             {
                 if (!Current()) return;
-                status.Text = _text.Get("welcomeThemeOffline");
+                status.Text = _text.Get(controls.Count == 0 ? "welcomeThemeOffline" : "welcomeThemeLocalOnly");
                 retry.Visibility = Visibility.Visible;
             }
             finally { loading = false; if (Current()) { retry.IsEnabled = true; UpdateSelection(); LauncherCornerStyle.Sweep(body); } }

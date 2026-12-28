@@ -16,21 +16,32 @@ namespace LauncherVI;
 
 // Quick 2.4 expands one WebView2 for both the card and its menu. Its browser clip
 // can be replaced during resize, so constrain the parent independently while open.
-internal sealed class BetterRadioMenuClip(FrameworkElement card, WebView2 web) : IDisposable
+internal sealed class BetterRadioMenuClip(FrameworkElement card, WebView2 web, Border edge) : IDisposable
 {
     private CompositionGeometricClip? _owned;
     private Rect? _menu;
     private Vector2 _radius;
     private bool _queued;
 
-    internal static BetterRadioMenuClip? Attach(IWidgetView view, FrameworkElement root)
+    // Rounding the parent would clip both the web menu and its hit-test region.
+    internal static Grid CreateFrame(FrameworkElement root, Brush surface, Brush stroke,
+        Action<Border> applyCorners, out Border outline)
+    {
+        var fill = new Border { Background = surface, IsHitTestVisible = false };
+        outline = new Border { BorderThickness = new Thickness(1), BorderBrush = stroke, IsHitTestVisible = false };
+        applyCorners(fill);
+        applyCorners(outline);
+        return new Grid { Children = { fill, root, outline } };
+    }
+
+    internal static BetterRadioMenuClip? Attach(IWidgetView view, FrameworkElement root, Border outline)
     {
         var version = view.GetType().Assembly.GetName().Version;
         if (version is not { Major: 2, Minor: 4 } || FindBrowser(root) is not { } browser ||
             browser.DefaultBackgroundColor.A != 0)
             return null;
 
-        var guard = new BetterRadioMenuClip(root, browser);
+        var guard = new BetterRadioMenuClip(root, browser, outline);
         browser.WebMessageReceived += guard.OnMessage;
         browser.SizeChanged += guard.OnSizeChanged;
         browser.Unloaded += guard.OnUnloaded;
@@ -69,6 +80,8 @@ internal sealed class BetterRadioMenuClip(FrameworkElement card, WebView2 web) :
             int x = data.GetProperty("x").GetInt32(), y = data.GetProperty("y").GetInt32();
             int w = data.GetProperty("w").GetInt32(), h = data.GetProperty("h").GetInt32();
             if (x < 0 || y < 0 || w <= 0 || h <= 0) return;
+            // Never draw the card's bottom edge across the expanded menu.
+            edge.Visibility = Visibility.Collapsed;
             _menu = new Rect(x, y, w, h);
             Schedule();
         }
@@ -122,6 +135,7 @@ internal sealed class BetterRadioMenuClip(FrameworkElement card, WebView2 web) :
     {
         if (_queued) CompositionTarget.Rendering -= OnRendering;
         _queued = false;
+        edge.Visibility = Visibility.Visible;
         _menu = null;
         if (_owned == null) return;
         var visual = ElementCompositionPreview.GetElementVisual(card);

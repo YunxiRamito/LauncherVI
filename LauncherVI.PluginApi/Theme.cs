@@ -82,6 +82,12 @@ public sealed class ThemeSnapshot
     /// <summary>Window style as the player sees it: <c>Windows10</c> or <c>Windows11</c>.</summary>
     public string WindowStyle { get; set; } = "Windows11";
 
+    /// <summary>Active widget treatment. An unknown value should use the standard controls.</summary>
+    public string WidgetStyle { get; set; } = "native";
+
+    /// <summary>Custom theme radius in effective pixels, or null to use the launcher window style.</summary>
+    public double? CornerRadius { get; set; }
+
     /// <summary>Backdrop material: <c>Solid</c>, <c>Mica</c>, <c>MicaAlt</c>, <c>AcrylicThin</c> or <c>AcrylicBase</c>.</summary>
     public string Material { get; set; } = "Mica";
 

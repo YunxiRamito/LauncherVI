@@ -80,9 +80,9 @@ public sealed partial class MainWindow
         if (request.Activation == LauncherProtocolActivation.Open)
             return;
 
-        if (WelcomeHost.Visibility == Visibility.Visible)
+        if (_preparingHome || WelcomeHost.Visibility == Visibility.Visible)
         {
-            // Keep the latest deep link until the first-run choices are committed.
+            // Route the latest deep link once the shell can accept navigation.
             _pendingProtocolRequest = request;
             return;
         }
@@ -145,6 +145,12 @@ public sealed partial class MainWindow
 
             if (_closed || generation != _protocolGeneration || token.IsCancellationRequested)
                 return;
+
+            if (RequiredUpdateBlocking)
+            {
+                if (_lastUiAction is not null) RecordUiAction(request, generation, "failed");
+                return;
+            }
 
             switch (request.Activation)
             {
@@ -433,6 +439,10 @@ public sealed partial class MainWindow
             case "settings/workshop":
                 OpenSettingsCategory(PreferencesPane.SelectWorkshopCategory, initialCategory: "workshopSection");
                 return;
+            case "themes":
+            case "settings/themes":
+                OpenSettingsCategory(PreferencesPane.SelectThemesCategory, initialCategory: "themesSection");
+                return;
             case "plugins":
             case "settings/plugins":
                 OpenSettingsCategory(PreferencesPane.SelectPluginsCategory, initialCategory: "pluginsSection");
@@ -476,7 +486,6 @@ public sealed partial class MainWindow
             var loadedAppearance = LauncherAppearanceFile.Load();
             bool ratioChanged = loadedAppearance.WindowRatio != _appearance.WindowRatio;
             _appearance = loadedAppearance;
-            EnforceThemeSupport();
             if (ratioChanged)
                 ApplyWindowRatio();
 
@@ -504,9 +513,26 @@ public sealed partial class MainWindow
 
     private async Task OpenRepositoryPickerForAsync(string? repoId, string? version = null)
     {
-        if (PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync())
-            return;
-        if (_closed || _launchLoadingScreenOpen)
+        // PickerButton owns focus both on entry and after dismissal. Its Stage
+        // can still be collapsed under Settings or Workshop opened from Database.
+        if (_closed || _launchLoadingScreenOpen || PreferencesPane.HasOpenTransientPopup) return;
+        if (_visiblePage != ShellPage.Home || PreferencesPane.IsOpen || Stage.Visibility != Visibility.Visible)
+        {
+            var origin = _visiblePage;
+            var path = _pagePath.Where(page => page != ShellPage.Home && page != origin).ToArray();
+            var navigation = NavigateToAsync(ShellPage.Home);
+            int ticket = _navigationGeneration;
+            await navigation;
+            if (ticket != _navigationGeneration || _visiblePage != ShellPage.Home || MainInteractionBlocked)
+                return;
+            if (origin != ShellPage.Home)
+            {
+                _pagePath.Clear();
+                _pagePath.AddRange(path);
+                _pagePath.Add(origin);
+            }
+        }
+        if (_closed || _launchLoadingScreenOpen || Stage.Visibility != Visibility.Visible)
             return;
 
         RepositoryPicker.FocusTargetButton.Focus(FocusState.Keyboard);
@@ -529,7 +555,11 @@ public sealed partial class MainWindow
         if (!PreferencesPane.IsOpenAndActive)
         {
             SetMainInteractive(false);
-            PreferencesPane.Open(returnFocus ?? SettingsButton, _reduceMotion, _text.Get, initialCategory);
+            PreferencesPane.Open(returnFocus ?? (initialCategory switch
+            {
+                "workshopSection" or "pluginsSection" or "modsSection" or "themesSection" => NavWorkshop,
+                _ => NavSettings
+            }), SuppressPageMotion, _text.Get, initialCategory);
         }
         selectCategory();
     }

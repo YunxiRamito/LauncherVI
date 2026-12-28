@@ -46,7 +46,7 @@ internal sealed class PortWatchClient : IDisposable
 
     private void LoadDiskCache()
     {
-        var cached = new PortWatchSnapshot { FromCache = true };
+        var cached = new PortWatchSnapshot { FromCache = true, SiteStatsFromCache = true, LabSamplesFromCache = true };
         bool any = false;
 
         if (TryReadCache(CommunityFile, out string comm) && comm.Length > 2)
@@ -132,13 +132,22 @@ internal sealed class PortWatchClient : IDisposable
             if (fetchData && commTask is not null && smpTask is not null)
             {
                 int okCount = 0;
+                next.SiteStatsFromCache = next.SiteStats is not null;
+                next.LabSamplesFromCache = next.LabSamples is not null;
                 if (commTask.Result is { Length: > 2 } comm)
                 {
                     try { PortWatchParser.ParseCommunity(comm, next); SaveCache(CommunityFile, comm); okCount++; } catch { }
                 }
                 if (smpTask.Result is { Length: > 2 } smp)
                 {
-                    try { PortWatchParser.ParseSamples(smp, next); SaveCache(SamplesFile, smp); okCount++; } catch { }
+                    try
+                    {
+                        PortWatchParser.ParseSamples(smp, next);
+                        next.LabSamplesFromCache = false;
+                        SaveCache(SamplesFile, smp);
+                        okCount++;
+                    }
+                    catch { }
                 }
                 if (siteStatsTask?.Result is { Length: > 2 } siteStatsJson)
                 {
@@ -148,6 +157,7 @@ internal sealed class PortWatchClient : IDisposable
                         if (parsed is not null)
                         {
                             next.SiteStats = parsed;
+                            next.SiteStatsFromCache = false;
                             SaveCache(SiteStatsFile, siteStatsJson);
                             okCount++;
                         }
@@ -262,6 +272,8 @@ internal sealed class PortWatchClient : IDisposable
         SiteStats = src.SiteStats,
         LastError = src.LastError,
         FromCache = src.FromCache,
+        SiteStatsFromCache = src.SiteStatsFromCache,
+        LabSamplesFromCache = src.LabSamplesFromCache,
     };
 
     public void Dispose()

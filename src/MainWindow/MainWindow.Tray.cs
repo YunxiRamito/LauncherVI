@@ -21,8 +21,7 @@ public sealed partial class MainWindow
     private string? _trayMenuLanguage;
     private DispatcherQueueTimer? _trayMemoryTimer;
     private bool _exitRequested;
-    private bool _waitingForGameExit;
-    private bool _handledExitGame;
+    private readonly GameSettingsSession.DeferredExit _deferredExit = new();
     private bool _trayHintShown;
     private bool _closePromptOpen;
     private bool _uiMemoryReleased;
@@ -40,38 +39,39 @@ public sealed partial class MainWindow
         try
         {
             _tray = new LauncherTrayIcon(icon, "Launcher VI", ShowFromTray, HideToTray, ExitFromTray, ShowTrayMenu);
+            if (_windowIcon is { } custom) _tray.SetThemeIcon(custom.Large);
         }
         catch (Exception error)
         {
             // 托盘建不起来（注册窗口类失败等）不能让启动器跟着起不来：
-            // 没有托盘就不接管关闭，点 X 照旧退出。
-            Engine.LauncherLog.Write("tray", $"托盘图标创建失败，本次不接管关闭：{error.Message}");
-            return;
+            Engine.LauncherLog.Write("tray", $"托盘图标创建失败，游戏运行期间将最小化到任务栏：{error.Message}");
         }
 
-        Engine.LauncherLog.Write("tray", $"托盘图标已创建（attached={_tray.IsAttached} icon={icon}）");
+        if (_tray is not null)
+        {
+            if (_windowIcon is not null) _tray.SetThemeIcon(_windowIcon.Large);
+            Engine.LauncherLog.Write("tray", $"通知区图标 attached={_tray.IsAttached} error={_tray.LastAddError}");
+        }
         AppWindow.Closing += Window_Closing;
+        Activated += Window_TrayActivated;
         Closed += Window_TrayClosed;
     }
 
     private void Window_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        if (_waitingForGameExit && !_closingForExplicitUpdate && !Environment.HasShutdownStarted)
+        // 关机/注销时不能把关闭拦成“收进托盘”，也不应在此时交接更新。
+        if (_exitRequested || Environment.HasShutdownStarted)
+            return;
+        if (_tray is null && !GameSettingsSession.IsRunning && !HasPendingTasks)
         {
-            args.Cancel = true;
+            _exitRequested = true;
             return;
         }
-        if (_exitRequested || _tray is null)
-            return;
-
-        // 关机/注销时不能把关闭拦成“收进托盘”，否则系统会被这个进程拖住。
-        if (Environment.HasShutdownStarted)
-            return;
 
         args.Cancel = true;
 
         // 已经弹着确认框时再点 X 直接忽略，避免叠出好几个对话框。
-        if (_closePromptOpen)
+        if (_closePromptOpen || _taskExitPromptOpen)
             return;
 
         _ = PromptCloseAsync();
@@ -84,7 +84,7 @@ public sealed partial class MainWindow
 
         if (_tray is null || !_tray.IsAttached)
         {
-            // 托盘没挂上（explorer 重启中等），此时“收进托盘”等于把窗口弄丢，直接退。
+            // 托盘不可用时，正在进行的游戏仍需保留日志管道。
             ExitFromTray();
             return;
         }
@@ -120,7 +120,12 @@ public sealed partial class MainWindow
             });
             body.Children.Add(new TextBlock
             {
-                Text = _text.Get("trayCloseHint"),
+                Text = GameSettingsSession.IsRunning
+                    ? GameText("选择退出后，游戏会继续运行。游戏结束时启动器将自动退出。",
+                        "選擇結束後，遊戲會繼續執行。遊戲結束時啟動器將自動結束。",
+                        "Quitting keeps your game running. The launcher will exit when the game ends.",
+                        "ゲームはそのまま続行できます。ゲーム終了時にランチャーも終了します。")
+                    : _text.Get("trayCloseHint"),
                 TextWrapping = TextWrapping.Wrap,
                 LineHeight = 20,
                 Opacity = 0.72,
@@ -134,6 +139,9 @@ public sealed partial class MainWindow
                 Opacity = 0.56,
                 FontSize = 12,
             });
+            bool warnedAboutTasks = HasPendingTasks;
+            if (warnedAboutTasks)
+                body.Children.Add(new TextBlock { Text = _text.Get("taskExitWarning"), TextWrapping = TextWrapping.Wrap });
             body.Children.Add(remember);
 
             // 走 LauncherDialog 工厂，背景/边框/圆角/按钮强调色才跟主题一致；
@@ -144,7 +152,9 @@ public sealed partial class MainWindow
                 _text.Get("trayCloseTitle"),
                 LauncherDialog.Scroll(body, 220),
                 _text.Get("trayCloseMinimize"),
-                _text.Get("trayCloseExit"),
+                GameSettingsSession.IsRunning
+                    ? GameText("游戏后退出", "遊戲後結束", "Quit after game", "ゲーム後に終了")
+                    : _text.Get("trayCloseExit"),
                 _text.Get("trayCloseCancel"));
 
             var result = await LauncherDialog.ShowSerializedAsync(dialog, "tray");
@@ -164,7 +174,7 @@ public sealed partial class MainWindow
                     HideToTray();
                     break;
                 case ContentDialogResult.Secondary:
-                    ExitFromTray();
+                    RequestExit(warnedAboutTasks);
                     break;
             }
         }
@@ -181,9 +191,25 @@ public sealed partial class MainWindow
         }
     }
 
+    private void Window_TrayActivated(object sender, WindowActivatedEventArgs args)
+    {
+        // A taskbar restore when Explorer had no tray should undo the deferred
+        // quit just like an explicit ShowFromTray.
+        if (args.WindowActivationState == WindowActivationState.Deactivated) return;
+        // Access denied at low integrity is stable. Do not block every window activation
+        // retrying an operation Explorer will reject in that session.
+        if (_tray is { IsAttached: false, LastAddError: not 5 } tray && !_exitRequested)
+        {
+            tray.EnsureAttached();
+            if (tray.IsAttached) Engine.LauncherLog.Write("tray", "通知区图标已恢复");
+        }
+        if (!_hiddenInTray && !IsWindowMinimized()) _deferredExit.Cancel();
+    }
+
     private void Window_TrayClosed(object sender, WindowEventArgs args)
     {
         AppWindow.Closing -= Window_Closing;
+        Activated -= Window_TrayActivated;
         Closed -= Window_TrayClosed;
         StopTrayMemoryTimer();
         _trayMenu?.Dispose();
@@ -216,6 +242,7 @@ public sealed partial class MainWindow
         if (_closed)
             return;
 
+        _deferredExit.Cancel();
         StopTrayMemoryTimer();
 
         _hiddenInTray = false;
@@ -263,10 +290,74 @@ public sealed partial class MainWindow
         }
     }
 
-    internal void ExitFromTray()
+    private string ExitAfterGameLabel => GameText("游戏结束后退出启动器", "遊戲結束後退出啟動器",
+        "Exit launcher after game", "ゲーム終了後にランチャーを終了");
+
+    private static bool HasPendingTasks => Engine.LauncherRuntime.UpdateCoordinator.GetSummary().ActiveCount > 0;
+    private bool _taskExitPromptOpen;
+
+    internal void ExitFromTray() => RequestExit(warnedAboutTasks: false);
+
+    private async Task ConfirmTaskExitAsync()
     {
-        if (_exitRequested)
+        if (_closed) return;
+        if (_taskExitPromptOpen)
+        {
+            ShowFromTray();
             return;
+        }
+        _taskExitPromptOpen = true;
+        try
+        {
+            if (_hiddenInTray || !AppWindow.IsVisible || IsWindowMinimized()) ShowFromTray();
+            else BringWindowToForeground();
+            var dialog = LauncherDialog.Create(Content.XamlRoot,
+                LauncherDialogTheme.FromPalette(_palette, LauncherDialogTheme.RoundedFromResources()),
+                _text.Get("taskCenterTitle"), new TextBlock
+                {
+                    Text = _text.Get("taskExitWarning"),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                _text.Get("trayCloseExit"), closeButtonText: _text.Get("trayCloseCancel"),
+                defaultButton: ContentDialogButton.Close);
+            if (await LauncherDialog.ShowSerializedAsync(dialog, "tray") == ContentDialogResult.Primary)
+                RequestExit(warnedAboutTasks: true);
+        }
+        catch (Exception error)
+        {
+            Engine.LauncherLog.Write("tray", $"Task confirmation failed: {error.GetType().Name}");
+        }
+        finally { _taskExitPromptOpen = false; }
+    }
+
+    private void RequestExit(bool warnedAboutTasks)
+    {
+        if (_exitRequested || _closed) return;
+        if (!warnedAboutTasks && !Environment.HasShutdownStarted && !GameSettingsSession.IsRunning && HasPendingTasks)
+        {
+            _ = ConfirmTaskExitAsync();
+            return;
+        }
+
+        // A tracked game can be writing a save or its redirected stdout. Keep the
+        // watcher and pipe readers alive until every run exits on its own.
+        if (!Environment.HasShutdownStarted && _deferredExit.Request())
+        {
+            if (CancellingDeployment)
+                CancelLaunchPreparation();
+            if (_tray?.IsAttached == true)
+            {
+                _trayHintShown = true;
+                HideToTray();
+                _tray?.Notify("Launcher VI", ExitAfterGameLabel);
+            }
+            else
+            {
+                // With no tray, keep the launcher reachable from the taskbar.
+                MinimizeToTaskbarForGame();
+            }
+            return;
+        }
 
         _exitRequested = true;
         StopTrayMemoryTimer();
@@ -275,45 +366,6 @@ public sealed partial class MainWindow
         _tray?.Dispose();
         _tray = null;
 
-        _ = FinishTrayExitAsync(_gameProcess);
-    }
-
-    private async Task FinishTrayExitAsync(Process? target)
-    {
-        // Keep the watcher alive during the grace period. Cancelling its lifetime first
-        // could dispose the tracked handle before we can finish an unresponsive game.
-        if (target is not null && Engine.LauncherProcess.IsRunningNoPump(target) && !Environment.HasShutdownStarted)
-        {
-            _waitingForGameExit = true;
-            try
-            {
-                if (CancellingDeployment) CancelPendingLaunch(null);
-                if (!_closeRequests.Requested(target))
-                    _closeRequests.Record(target, TryRequestGameClose(target), Environment.TickCount64);
-                if (ReferenceEquals(_gameProcess, target) && !_closed && !_closingForExplicitUpdate)
-                {
-                    SetLaunchHint(WaitingForGameExit);
-                    UpdateForceStopButton();
-                }
-                // Use the existing close deadline if Stop was already clicked.
-                while (!_closed && !_closingForExplicitUpdate && ReferenceEquals(_gameProcess, target)
-                    && Engine.LauncherProcess.IsRunningNoPump(target))
-                {
-                    int remaining = _closeRequests.RemainingGraceMs(target, Environment.TickCount64);
-                    if (remaining == 0) break;
-                    await Task.Delay(Math.Min(40, remaining));
-                }
-            }
-            catch (Exception error) when (error is InvalidOperationException or COMException or AggregateException)
-            {
-                Engine.LauncherLog.Write("tray", $"请求游戏退出失败，继续关闭启动器：{error.GetType().Name}");
-            }
-            finally { _waitingForGameExit = false; }
-        }
-        if (_closed || _closingForExplicitUpdate) return;
-        if (target is not null && ReferenceEquals(_gameProcess, target))
-            KillTrackedPortProcesses(target, "退出启动器");
-        _handledExitGame = true;
         try { _lifetime.Cancel(); } catch { }
 
         // Defer Close/Exit onto the next dispatcher turn so an active ContentDialog
@@ -378,7 +430,8 @@ public sealed partial class MainWindow
     }
 
     // 欢迎页和开场会暂时接管首页输入，但不改变按钮自身的 IsEnabled。
-    private bool TrayHomeReady => !_closed && Root.IsLoaded && !_startupHomePending && !_themePlaybackHidesCaption;
+    private bool TrayHomeReady => !_closed && Root.IsLoaded && !_startupHomePending && !_themePlaybackHidesCaption
+        && !RequiredUpdateBlocking && !SkinEditorOpen && !_waitingForNoticePolicy;
 
     /// <summary>托盘菜单「启动 / 停止」：按当前状态二选一，和主按钮走同一套流程。</summary>
     private void ToggleLaunchFromTray()
@@ -409,7 +462,7 @@ public sealed partial class MainWindow
         ShowFromTray();
         if (!TrayHomeReady)
             return;
-        SettingsButton_Click(SettingsButton, new RoutedEventArgs());
+        OpenShellSection(NavSettings, "general");
     }
     /// <summary>自更新流程用：先卸托盘再关窗，免得窗口被收进托盘而文件仍被占用。</summary>
     internal void CloseForUpdate()

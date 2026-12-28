@@ -1,4 +1,5 @@
 using LauncherVI.Updates;
+using System.Diagnostics;
 using System.Net;
 
 // Compile the production coordinator with headless view and I/O boundaries.
@@ -12,21 +13,27 @@ namespace LauncherVI
         private readonly object _updateFeed = new();
         private readonly Func<UpdateFeedClient> _create;
         private CancellationTokenSource? _updateAction;
-        private bool _closed, _closingForExplicitUpdate, _backgroundDownloadActive;
-        private bool _updateBlockedByRollback, _availableUpdateNotesFailed;
-        private UpdateRelease? _availableUpdate;
+        private bool _closed, _exitRequested, _loadingStagedUpdate, _backgroundDownloadActive, _updateHandoffInProgress;
+        private bool _updateBlockedByRollback, _availableUpdateNotesFailed, _resumeSilentUpdate;
+        private bool GameOrLaunchActive { get; set; }
+        private UpdateRelease? _availableUpdate, _lastVerifiedManifest;
+        private string? _requiredDialogId => null;
+        private Func<string, bool>? RequiredReleaseFilter { get; set; }
+        private bool RequiredUpdateBlocking => ReferenceEquals(_availableUpdate, _lastVerifiedManifest) &&
+            _availableUpdate is not null && RequiredReleaseFilter?.Invoke(_availableUpdate.Version) == true;
         private VerifiedUpdatePackage? _verifiedUpdatePackage;
+        private object? _preparingUpdate, _preparedUpdate;
         private string? _availableUpdateNotes, _activeUpdateSourceLabel;
         private IReadOnlyList<UpdateFeedProbeResult> _lastUpdateProbeResults = [];
         private UpdateUiSnapshot _lastUpdateSnapshot = new(UpdateUiActivity.Idle);
-        private readonly TaskCompletionSource _restoreGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private int _downloads, _dialogs, _handoffs;
-        private bool _holdHandoff;
+        private readonly TaskCompletionSource<UpdateNotesResult> _notes = new();
+        private int _downloads, _preparations;
 
         private MainWindow(Func<UpdateFeedClient> create)
         {
             _create = create;
-            _closed = _closingForExplicitUpdate = _backgroundDownloadActive = false;
+            _closed = _exitRequested = _loadingStagedUpdate = _backgroundDownloadActive = _updateHandoffInProgress = false;
+            _preparingUpdate = _preparedUpdate = null;
         }
 
         private sealed class OnlineOperation : IDisposable
@@ -52,7 +59,7 @@ namespace LauncherVI
         private UpdateFeedClient CreateUpdateOperationClient() => _create();
         private static void LogUpdateProbeRanking(IReadOnlyList<UpdateFeedProbeResult> results, Uri? uri) { }
         private record UpdateNotesResult(string? Notes, bool Failed);
-        private Task<UpdateNotesResult> FetchUpdateNotesAsync(string version, Uri feed, CancellationToken ct) => Task.FromResult(new UpdateNotesResult(null, false));
+        private Task<UpdateNotesResult> FetchUpdateNotesAsync(string version, Uri feed, CancellationToken ct) => _notes.Task;
         private static void ShowLauncherNotice(string id, string category, string message) { }
         private sealed class Text { public string Get(string key) => key; }
         private readonly Text _text = new();
@@ -62,27 +69,30 @@ namespace LauncherVI
             internal void ShowLauncherCheckHint(string hint) => Hint = hint;
         }
         private readonly PreferencesStub PreferencesPane = new();
-        private void PublishUpdateState(UpdateUiSnapshot snapshot) => _lastUpdateSnapshot = WithExitReadiness(snapshot);
+        internal static async Task CheckManualPreviewAsync()
+        {
+            var window = new MainWindow(() => throw new Exception("Preview must not create an update client."));
+            await window.CheckForUpdatesAsync(interactive: false);
+            await window.CheckForUpdatesAsync(interactive: false, verifyRequiredUpdate: true);
+            Check(window.PreferencesPane.Hint is null, "silent checks must not show prompts");
+            await window.CheckForUpdatesAsync(interactive: true);
+            Check(window.PreferencesPane.Hint == "updateNotConfiguredHint"
+                && window._lastUpdateSnapshot.Activity == UpdateUiActivity.NotConfigured
+                && !window._lastUpdateSnapshot.CanInstall && window._downloads == 0 && window._preparations == 0,
+                "manual preview checks must show download guidance without staging a package");
+        }
+
+        private void PublishUpdateState(UpdateUiSnapshot snapshot) => _lastUpdateSnapshot = snapshot;
         private void ClearStagedUpdate() => _verifiedUpdatePackage = null;
-        private void CancelBackgroundDownload() => _backgroundDownloadActive = false;
+        private TaskCompletionSource? _restoreGate;
         private async Task<bool> LoadStagedUpdateOnStartupAsync()
         {
-            await _restoreGate.Task;
+            Check(_loadingStagedUpdate, "restoration must own the startup gate");
+            if (_restoreGate is not null) await _restoreGate.Task;
             if (_verifiedUpdatePackage is not { } existing) return false;
             _availableUpdate = existing.Release;
+            PublishUpdateState(new(UpdateUiActivity.Available, existing.Release.Version, CanInstall: true));
             return true;
-        }
-        private async Task TryApplyRestoredUpdateAsync(VerifiedUpdatePackage package, CancellationToken token)
-        {
-            _handoffs++;
-            if (!_holdHandoff) return;
-            try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        }
-        private Task ShowUpdateDialogAsync(string version, CancellationTokenSource action, string? notes, bool failed)
-        {
-            _dialogs++;
-            return Task.CompletedTask;
         }
         private Task StartBackgroundDownloadAsync(UpdateRelease release)
         {
@@ -90,12 +100,19 @@ namespace LauncherVI
             _downloads++;
             return Task.CompletedTask;
         }
+        private Task PrepareSilentUpdateAsync(VerifiedUpdatePackage package)
+        {
+            Check(_updateAction is null && package.Matches(_availableUpdate!), "prepared a mismatched package");
+            _preparations++;
+            return Task.CompletedTask;
+        }
         private static void Check(bool condition, string message)
         {
             if (!condition) throw new InvalidOperationException("Update coordinator: " + message);
         }
 
-        private static async Task CheckRestoreModesAsync(VerifiedUpdatePackage staged, string key, Uri[] feeds, byte[] manifest)
+        private static async Task CheckStartupRefreshAsync(VerifiedUpdatePackage staged, string key, Uri[] feeds,
+            byte[] newer)
         {
             int calls = 0;
             bool fail = false;
@@ -108,68 +125,123 @@ namespace LauncherVI
                     {
                         calls++;
                         if (fail) throw new HttpRequestException("fixture offline");
-                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifest) };
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(newer) };
                     }
                 }, key, "stable", feeds)) { _verifiedUpdatePackage = staged };
                 window.LauncherRuntime.Settings.Updates.Mode = mode;
                 return window;
             }
 
-            foreach (var mode in new[] { "manual", "prompt" })
+            var offline = Start("manual");
+            LauncherOnlineStatus.ManualOffline = true;
+            try
             {
-                var switched = Start("silent");
-                var startup = switched.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
-                switched.LauncherRuntime.Settings.Updates.Mode = mode;
-                switched.RefreshUpdateMode();
-                switched._restoreGate.SetResult();
-                await startup.WaitAsync(TimeSpan.FromSeconds(3));
-                Check(calls == 0 && switched._handoffs == 0 && switched._verifiedUpdatePackage == staged
-                    && switched._lastUpdateSnapshot is { Activity: UpdateUiActivity.Available, CanInstall: true },
-                    "old silent mode survived changed preference during verification");
-                switched.LauncherRuntime.Settings.Updates.Mode = "silent";
-                switched.RefreshUpdateMode();
-                Check(switched._lastUpdateSnapshot.Activity == UpdateUiActivity.ReadyToInstall && switched._downloads == 0,
-                    "switching back to silent did not reuse the verified package");
-                switched.LauncherRuntime.Settings.Updates.Mode = mode;
-                switched.RefreshUpdateMode();
-                Check(switched._lastUpdateSnapshot.Activity == UpdateUiActivity.Available, "stale exit promise");
+                await offline.CheckForUpdatesAsync(true);
+                Check(calls == 0 && offline.PreferencesPane.Hint == "updateCheckOfflineHint" && offline._updateAction is null,
+                    "manual offline check must show a hint without opening a feed");
+            }
+            finally { LauncherOnlineStatus.ManualOffline = false; }
+
+            var emergency = Start("manual");
+            emergency.RequiredReleaseFilter = v => v == "1.2.0.0";
+            await emergency.CheckForUpdatesAsync(false, verifyRequiredUpdate: true);
+            Check(emergency.RequiredUpdateBlocking && emergency._downloads == 0 && emergency._preparations == 0,
+                "emergency verification must discover a signed release without silent handoff");
+            emergency.RequiredReleaseFilter = _ => false;
+            await emergency.CheckForUpdatesAsync(false, verifyRequiredUpdate: true);
+            Check(!emergency.RequiredUpdateBlocking && emergency._downloads == 0,
+                "a new required version must not reuse a now-outdated signed release");
+            var prompt = Start("prompt");
+            await prompt.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            Check(calls == 1 && prompt._availableUpdate?.Version == "1.2.0.0" && prompt._downloads == 0,
+                "a staged package pinned prompt mode to an old version");
+            var manual = Start("manual");
+            await manual.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            Check(calls == 0 && manual._availableUpdate == staged.Release && manual._preparations == 0,
+                "manual startup must restore the cache offline without arming it");
+            var deferred = Start("manual");
+            deferred._restoreGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var startup = deferred.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            await deferred.CheckForUpdatesAsync(true);
+            await deferred.CheckForUpdatesAsync(true);
+            Check(calls == 0 && !startup.IsCompleted, "manual check raced staged verification");
+            deferred._restoreGate.SetResult();
+            await startup.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(calls == 1 && deferred._availableUpdate?.Version == "1.2.0.0"
+                && deferred._downloads == 0 && !deferred._manualCheckPending,
+                "manual check during startup was lost or duplicated");
+            var switched = Start("silent");
+            switched._restoreGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var switching = switched.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            switched.LauncherRuntime.Settings.Updates.Mode = "manual";
+            switched._restoreGate.SetResult();
+            await switching.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(calls == 0 && switched._preparations == 0 && switched._verifiedUpdatePackage == staged,
+                "old silent mode survived changed preference during verification");
+            switched.LauncherRuntime.Settings.Updates.Mode = "silent";
+            switched.ResumeSilentUpdate();
+            Check(switched._preparations == 1 && switched._downloads == 0, "restored package was not reused");
+
+            var queuedOffline = Start("silent");
+            queuedOffline._restoreGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var verifying = queuedOffline.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            await queuedOffline.CheckForUpdatesAsync(true);
+            LauncherOnlineStatus.ManualOffline = true;
+            try
+            {
+                queuedOffline._restoreGate.SetResult();
+                await verifying.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(calls == 0 && queuedOffline._preparations == 1 && queuedOffline.PreferencesPane.Hint == "updateCheckOfflineHint",
+                    "manual offline check lost the hint or disarmed the verified fallback");
+            }
+            finally { LauncherOnlineStatus.ManualOffline = false; }
+
+            var paused = Start("prompt");
+            paused.GameOrLaunchActive = true;
+            var resume = paused.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            Check(calls == 0 && !resume.IsCompleted && paused._resumeSilentUpdate, "game did not defer the startup check");
+            paused.GameOrLaunchActive = false;
+            paused.ResumeSilentUpdate();
+            await resume.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(calls == 1 && paused._downloads == 0 && !paused._resumeSilentUpdate, "idle check did not resume once");
+
+            foreach (bool success in new[] { true, false })
+            {
+                var busy = Start("silent");
+                busy._preparingUpdate = new object();
+                var waiting = busy.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+                Check(calls == 0 && !waiting.IsCompleted, "feed raced the staged handoff");
+                busy._preparingUpdate = null;
+                if (success) busy._preparedUpdate = new object();
+                busy._startupCheckIdle!.TrySetResult();
+                await waiting.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(success ? calls == 0 && busy.ReadyForExit(staged.Release)
+                    : calls == 1 && busy._availableUpdate?.Version == "1.2.0.0" && busy._downloads == 1,
+                    "preserve an armed package, but supersede one that could not be prepared");
             }
 
-            foreach (bool manualOffline in new[] { true, false })
-            {
-                var queued = Start("silent");
-                var pending = queued.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
-                await queued.CheckForUpdatesAsync(true);
-                await queued.CheckForUpdatesAsync(true);
-                LauncherOnlineStatus.ManualOffline = manualOffline;
-                fail = true;
-                try
-                {
-                    queued._restoreGate.SetResult();
-                    await pending.WaitAsync(TimeSpan.FromSeconds(3));
-                    Check(queued._handoffs == 0 && queued._verifiedUpdatePackage == staged && queued._lastUpdateSnapshot.CanInstall
-                        && (manualOffline ? calls == 0 && queued.PreferencesPane.Hint == "updateCheckOfflineHint" : calls > 0),
-                        "deferred manual check must take priority and keep the verified fallback");
-                }
-                finally { LauncherOnlineStatus.ManualOffline = false; fail = false; }
-            }
+            fail = true;
+            var disconnected = Start("silent");
+            disconnected._restoreGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var interrupted = disconnected.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            await disconnected.CheckForUpdatesAsync(true);
+            disconnected._restoreGate.SetResult();
+            await interrupted.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(calls > 0 && disconnected._verifiedUpdatePackage == staged && disconnected._preparations == 1,
+                "failed queued check disarmed the restored silent package");
 
-            var active = Start("silent");
-            active._holdHandoff = true;
-            active._restoreGate.SetResult();
-            var waiting = active.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
-            Check(active._handoffs == 1 && !waiting.IsCompleted, "normal startup did not attempt the silent handoff");
-            active.LauncherRuntime.Settings.Updates.Mode = "manual";
-            active.RefreshUpdateMode();
-            await waiting.WaitAsync(TimeSpan.FromSeconds(3));
-            Check(active._startupHandoff is null && active._lastUpdateSnapshot.Activity == UpdateUiActivity.Available,
-                "manual mode did not cancel an in-progress startup handoff");
-
-            File.WriteAllBytes(staged.FilePath, [42]);
-            active.LauncherRuntime.Settings.Updates.Mode = "silent";
-            active.RefreshUpdateMode();
-            Check(active._verifiedUpdatePackage is null && active._downloads == 1, "truncated package blocked replacement");
-            Console.WriteLine("PASS: staged startup mode changes, offline queue, handoff cancellation and truncated package");
+            var failed = Start("prompt");
+            await failed.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            Check(calls > 0 && failed._verifiedUpdatePackage == staged && failed._availableUpdate == staged.Release
+                && failed._lastUpdateSnapshot is { Activity: UpdateUiActivity.Available, CanInstall: true },
+                "network failure removed the cached fallback");
+            var cancelled = Start("silent");
+            cancelled.GameOrLaunchActive = true;
+            var pending = cancelled.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            cancelled._lifetime.Cancel();
+            await pending.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(calls == 0 && cancelled._startupCheckIdle is null, "shutdown leaked the pending check");
+            Console.WriteLine("PASS: staged startup refresh, manual, deferred game, handoff priority, offline fallback and shutdown");
         }
 
         internal static async Task CheckSilentUpdateAsync(string root, string publicKey, Uri[] feeds,
@@ -178,55 +250,80 @@ namespace LauncherVI
             byte[] contents = [10, 20, 30];
             const string version = "1.1.0.0";
             byte[] manifest = sign(contents, version, "stable");
-            int calls = 0;
-            bool offline = false;
             MainWindow window = new(() => new UpdateFeedClient(new FakeHandler
             {
-                Reply = _ =>
-                {
-                    calls++;
-                    if (offline) throw new HttpRequestException("fixture offline");
-                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifest) };
-                }
+                Reply = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifest) }
             }, publicKey, "stable", feeds));
             var settings = window.LauncherRuntime.Settings.Updates;
-            await window.CheckForUpdatesAsync(false);
-            Check(window._downloads == 1, "silent check missed its first download");
-
+            await window.CheckForUpdatesAsync(false).WaitAsync(TimeSpan.FromSeconds(5));
+            Check(window._downloads == 1 && !window._notes.Task.IsCompleted, "first check blocked on notes or missed download");
+            var first = window._availableUpdate!;
             string source = Path.Combine(root, "coordinator-source.zip");
             File.WriteAllBytes(source, contents);
-            var staged = window._verifiedUpdatePackage = new(window._availableUpdate!, source);
+            await CheckStartupRefreshAsync(new(first, source), publicKey, feeds, sign([5, 8, 2], "1.2.0.0", "stable"));
+            window._verifiedUpdatePackage = new(first, source);
             await window.CheckForUpdatesAsync(false);
-            Check(window._lastUpdateSnapshot.Activity == UpdateUiActivity.ReadyToInstall && window._downloads == 1,
-                "verified package must be reused");
-            offline = true;
-            await window.CheckForUpdatesAsync(true);
-            Check(window._verifiedUpdatePackage == staged && staged.Matches(window._availableUpdate!)
-                && window._lastUpdateSnapshot.CanInstall, "network failure removed the cached fallback");
-            offline = false;
+            Check(window._lastUpdateSnapshot.Activity == UpdateUiActivity.ReadyToInstall && window._preparations == 1
+                && window._downloads == 1, "checked package must be reused");
             manifest = sign([9, 8, 7], version, "stable");
             await window.CheckForUpdatesAsync(false);
-            Check(window._verifiedUpdatePackage is null && window._downloads == 2, "changed digest reused old path");
+            Check(window._verifiedUpdatePackage is null && window._downloads == 2, "same version with new digest reused old path");
             settings.SkippedTag = version;
             await window.CheckForUpdatesAsync(false);
             settings.SkippedTag = "";
             settings.Mode = "prompt";
             await window.CheckForUpdatesAsync(false);
-            Check(window._downloads == 2, "skipped or prompt update started a download");
-
             settings.Mode = "manual";
-            calls = 0;
-            var startup = window.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
+            window._preparedUpdate = new object();
+            window._verifiedUpdatePackage = new(first, source);
+            Check(!window.ReadyForExit(first), "manual mode must not arm an already prepared package");
+            var beforeManual = window._availableUpdate;
+            await window.CheckForUpdatesAsync(false);
+            Check(ReferenceEquals(beforeManual, window._availableUpdate), "manual mode allowed a background feed check");
+            window._preparedUpdate = null;
             await window.CheckForUpdatesAsync(true);
-            await window.CheckForUpdatesAsync(true);
-            Check(calls == 0 && !startup.IsCompleted, "check raced an incomplete restore");
-            window._restoreGate.SetResult();
-            await startup.WaitAsync(TimeSpan.FromSeconds(3));
-            Check(calls == 1 && window._downloads == 2 && window._dialogs == 1 && !window._manualCheckPending,
-                "deferred manual check was lost, duplicated or did not open a dialog");
-            await CheckRestoreModesAsync(staged, publicKey, feeds, manifest);
+            Check(window._downloads == 2, "skipped, prompt or manual checks started a download");
+            settings.Mode = "silent";
+            window.GameOrLaunchActive = true;
+            await window.CheckForUpdatesAsync(false);
+            Check(window._downloads == 2 && window._resumeSilentUpdate, "game did not defer download");
+            window.GameOrLaunchActive = false;
+            window.ResumeSilentUpdate();
+            Check(window._downloads == 3 && !window._resumeSilentUpdate, "deferred download did not resume");
+            manifest = sign(contents, "1.0.8.1", "stable");
+            await window.CheckForUpdatesAsync(false);
+            window._notes.SetResult(new("stale notes", false));
+            Check(window._lastUpdateSnapshot.Activity == UpdateUiActivity.UpToDate && window._availableUpdateNotes is null
+                && !window._availableUpdateNotesFailed, "stale notes replaced current state");
             window._lifetime.Dispose();
-            Console.WriteLine("PASS: silent discovery, staged identity, offline fallback, skip and deferred manual dialog");
+            Console.WriteLine("PASS: verified discovery, asynchronous notes, package identity, modes, skip and game deferral");
+
+            string copied = Path.Combine(root, "coordinator-copy.zip");
+            await UpdateHelperLauncher.CopyFileAsync(source, copied, first, default);
+            Check(File.ReadAllBytes(copied).SequenceEqual(contents), "copied package differs");
+            File.WriteAllBytes(source, [5, 6, 7]);
+            try
+            {
+                await UpdateHelperLauncher.CopyFileAsync(source, Path.Combine(root, "changed.zip"), first, default);
+                throw new InvalidOperationException("changed same-length package accepted");
+            }
+            catch (UpdatePackageChangedException) { }
+
+            string runtime = UpdateHelperStaging.GetRuntimeRoot(Path.Combine(root, "inert-handoff", "app"));
+            string helper = UpdateHelperStaging.CreateUniqueDirectory(Path.Combine(runtime, "staging"), "helper-");
+            string transaction = UpdateHelperStaging.CreateUniqueDirectory(Path.Combine(runtime, "transactions"), "tx-");
+            var start = new ProcessStartInfo(Path.Combine(helper, "not-a-process.exe")) { WorkingDirectory = helper };
+            using var inert = new UpdateHelperLauncher.PreparedUpdate(start, transaction,
+                UpdateHelperStaging.CreateActiveLockFile(helper), UpdateHelperStaging.CreateActiveLockFile(transaction));
+            inert.Dispose();
+            inert.Dispose();
+            bool prevented = false;
+            try { using var unused = inert.Start(); }
+            catch (InvalidOperationException) { prevented = true; }
+            Check(prevented, "disposed handoff may not start the helper");
+            Check(SpinWait.SpinUntil(() => !Directory.Exists(helper) && !Directory.Exists(transaction), 5000),
+                "abandoned helper and transaction were not reclaimed");
+            Console.WriteLine("PASS: copy-time digest rejection and single-use cancelled handoff");
         }
     }
 }

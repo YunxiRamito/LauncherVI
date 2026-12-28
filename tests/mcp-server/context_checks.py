@@ -82,12 +82,17 @@ def check(exe, root):
 
 
 def check_update_modes(exe, parent):
-    for configured, auto_check, expected in (
-        (None, False, "manual"), ("silent", True, "silent"),
-        ("prompt", True, "prompt"), ("manual", True, "manual"),
+    for configured, auto_check, independent, expected in (
+        (None, False, False, "manual"), ("silent", True, False, "silent"),
+        ("silent", False, False, "manual"), ("silent", False, True, "silent"),
+        ("prompt", True, False, "prompt"), ("manual", True, True, "manual"),
+        (" SILENT ", False, False, "manual"), ("unknown", False, False, "manual"),
+        ("off", True, False, "manual"), ("prompt", False, True, "prompt"),
     ):
         with TemporaryDirectory(dir=parent) as folder:
             updates = {"autoCheck": auto_check, "autoApply": expected != "silent"}
+            if independent:
+                updates["independentMode"] = True
             if configured is not None:
                 updates["mode"] = configured
             settings = Path(folder) / "settings.json"
@@ -95,7 +100,19 @@ def check_update_modes(exe, parent):
             response = call_tools(exe, Path(folder), [("get_all_settings", {})])[2]
             assert not response.get("isError")
             actual = json.loads(response["content"][0]["text"])["updates"]
-            assert actual["effectiveMode"] == expected and actual["autoApply"] == updates["autoApply"]
+            case = (configured, auto_check, independent, expected)
+            assert actual["effectiveMode"] == expected, (case, actual["effectiveMode"])
+            assert actual["autoApply"] == updates["autoApply"] and actual["autoCheck"] == auto_check, case
+            # Repository choices must no longer change launcher self-update behavior.
+            again = call_tools(exe, Path(folder), [
+                ("update_settings", {"updates": {"autoCheck": not auto_check}}),
+                ("get_all_settings", {}),
+            ])
+            assert not again[2].get("isError") and not again[3].get("isError")
+            changed = json.loads(again[3]["content"][0]["text"])["updates"]
+            assert changed["effectiveMode"] == expected and changed["autoCheck"] != auto_check, case
+            saved = json.loads(settings.read_text(encoding="utf-8-sig"))["updates"]
+            assert saved["independentMode"] and saved["mode"] == expected, case
     print("Launcher update modes, legacy opt-out and separate repository preference passed.")
 
 
@@ -119,6 +136,7 @@ def check_wallpaper_accent(exe, parent):
             assert appearance.get("launcherAccentId") == expected_id, appearance
             assert appearance["accentMode"] == ("custom" if expected_id else "wallpaper")
             assert appearance["canCustomizeBackgroundAccent"] is customizable
+            assert appearance["canCustomizeLauncherAccent"] is customizable
             assert "useThemeColorOverride" not in appearance
             label = zh["styleSky" if expected_id else "themeColorFollowWallpaper"]
             if expected_id and expected_id.startswith("#"):
