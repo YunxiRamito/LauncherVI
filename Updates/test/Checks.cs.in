@@ -26,11 +26,34 @@ if (args is [var isolated, "--interrupt-test"])
 bool watchdogOnly = args is [_, "--watchdog-only"] or [_, "--watchdog-only", _];
 bool helperPathOnly = args is [_, "--helper-path-only"];
 bool coordinatorOnly = args is [_, "--coordinator-only"];
+bool previewOnly = args is [_, "--preview-only"];
 // The staged helper's executable path must fit CreateProcess even under a long workspace path.
-string root = Path.Combine(Path.GetFullPath(watchdogOnly || helperPathOnly || coordinatorOnly ? args[0] : args.Single()), Path.GetRandomFileName());
+string root = Path.Combine(Path.GetFullPath(watchdogOnly || helperPathOnly || coordinatorOnly || previewOnly ? args[0] : args.Single()), Path.GetRandomFileName());
 Directory.CreateDirectory(root);
 try
 {
+    if (previewOnly)
+    {
+        var profile = UpdateTrustConfiguration.Compiled;
+        Assert(profile.Channel == "preview" && !profile.IsConfigured && profile.FeedUris.Count == 0
+            && profile.ManifestPublicKeyPem.Length == 0, "preview must ship without automated update trust");
+        Assert(profile.StagingProductDirectory == "LauncherVI-Preview", "preview staging must be isolated");
+        await LauncherVI.MainWindow.CheckManualPreviewAsync();
+        PackageCleanupChecks.Run(root);
+        using var previewClient = new UpdateFeedClient();
+        foreach (bool probe in new[] { true, false })
+        {
+            try
+            {
+                await previewClient.CheckAsync("1.9.0.0", autoProbe: probe);
+                throw new Exception("Preview accepted an automatic update check.");
+            }
+            catch (InvalidOperationException error) when (error.Message.StartsWith("Self-update is disabled", StringComparison.Ordinal)) { }
+        }
+        Console.WriteLine("PASS: manual Preview trust, disabled feed checks, notice checks and user guidance");
+        return;
+    }
+
     if (!watchdogOnly && !coordinatorOnly && OperatingSystem.IsWindows())
     {
         const string helper = UpdateHelperStaging.HelperExecutableFileName;

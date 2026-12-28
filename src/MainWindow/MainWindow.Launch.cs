@@ -1674,7 +1674,6 @@ public sealed partial class MainWindow
         }
         RepositoryPickerPanel.Dismiss();
         SetMainInteractive(false);
-        SetSettingsRailVisible(false, animate: false);
         try
         {
             PreferencesPane.Open(LaunchButton, SuppressPageMotion, _text.Get, "launchParams");
@@ -1684,7 +1683,7 @@ public sealed partial class MainWindow
         {
             LauncherLog.Write("ui", $"打开专项启动参数设置页失败：{error.Message}");
             RefreshMainInteractive();
-            ApplySettingsRail(reconcileDismissFocus: false);
+            UpdateFocusTargets();
         }
     }
 

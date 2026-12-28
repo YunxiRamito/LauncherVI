@@ -9,6 +9,10 @@ if (-not (Test-Path -LiteralPath $resolvedExecutable -PathType Leaf)) {
     throw "Launcher executable not found: $resolvedExecutable"
 }
 
+if ([Diagnostics.FileVersionInfo]::GetVersionInfo($resolvedExecutable).ProductVersion -match '-(alpha|beta|rc)\.') {
+    throw 'Launcher VI Preview cannot take over the stable ramirinkovi:// protocol.'
+}
+
 $schemeKey = 'HKCU:\Software\Classes\ramirinkovi'
 $commandKey = Join-Path $schemeKey 'shell\open\command'
 $openCommand = '"{0}" "%1"' -f $resolvedExecutable

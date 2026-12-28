@@ -47,7 +47,6 @@ public sealed partial class SettingsPane
         else
         {
             Row(LanguageCard, LanguageSelector, LanguageLabel, LanguageDescription);
-            Row(SettingsRailCard, SettingsRailToggle, SettingsRailLabel, SettingsRailDescription);
             Row(WindowRatioCard, WindowRatioComboBox, WindowRatioLabel);
             Row(RememberWindowBoundsCard, RememberWindowBoundsToggle, RememberWindowBoundsLabel, RememberWindowBoundsDescription);
             Row(ScaleCard, UiScaleModeComboBox, ScaleLabel, ScaleUnitLabel);
@@ -55,9 +54,6 @@ public sealed partial class SettingsPane
             Row(MemoryCleanupCard, MemoryCleanupToggle, MemoryCleanupLabel, MemoryCleanupDescription);
             Row(OneClickLaunchCard, OneClickLaunchToggle, OneClickLaunchLabel, OneClickLaunchDescription);
             FocusColors(UiScaleNumberBox);
-            FocusColors(SettingsRailEditButton);
-            scope.Set(SettingsRailPagesHeading, TextBlock.ForegroundProperty, colors.Text);
-            scope.Set(SettingsRailEditChevron, IconElement.ForegroundProperty, colors.Accent);
         }
 
         void Row(Border row, Control field, TextBlock label, TextBlock? description = null)

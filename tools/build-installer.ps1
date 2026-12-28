@@ -2,14 +2,25 @@
 # 用法：pwsh -NoProfile -File tools\build-installer.ps1 -Version <四段 FileVersion>
 param(
     [string]$Version = '',
-    [string]$Channel = 'alpha',
-    [string]$TrustFile = 'Updates\trust.alpha.json'
+    [string]$Channel = 'preview',
+    [string]$TrustFile = 'Updates\trust.preview.json'
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $root 'LauncherVI.csproj'
 $projectXml = [xml](Get-Content -Raw -Encoding UTF8 -LiteralPath $project)
+$label = $projectXml.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+$isPreview = $label.Contains('-')
+if ($isPreview) {
+    $trust = Get-Content -LiteralPath (Join-Path $root $TrustFile) -Raw | ConvertFrom-Json
+    if ($Channel -cne 'preview' -or $trust.channel -cne 'preview' -or
+        $trust.feedUris.Count -ne 0 -or $trust.manifestPublicKeyPem -cne '') {
+        throw '手动预览版须使用独立的空更新源配置。'
+    }
+} elseif ($Channel -ceq 'preview') {
+    throw '正式发行必须显式指定正式通道和更新源。'
+}
 $fileVersion = [string]($projectXml.SelectSingleNode('/Project/PropertyGroup/FileVersion').'#text')
 if (-not $Version) { $Version = $fileVersion }
 if ($Version -cne $fileVersion -or $Version -cnotmatch '\A(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){3}\z') {
@@ -69,7 +80,9 @@ $iscc = @(
     'C:\Program Files\Inno Setup 6\ISCC.exe'
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw '找不到 ISCC.exe，请先安装 Inno Setup 6（winget install JRSoftware.InnoSetup）' }
-& $iscc "/DAppVersion=$Version" "/DAppFiles=$appDir" "/DOutputDir=$setupDir" `
+$innoOptions = @()
+if ($isPreview) { $innoOptions += '/DLauncherPreview=1' }
+& $iscc @innoOptions "/DAppVersion=$Version" "/DAppFiles=$appDir" "/DOutputDir=$setupDir" `
     "/DPrereqExe=$prereqDir\LauncherVI.Prereq.exe" (Join-Path $root 'bootstrap\installer\installer.iss') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "安装包构建失败（退出码 $LASTEXITCODE）" }
 $setupInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $setupDir "LauncherVI-Setup-$Version.exe"))
@@ -105,6 +118,7 @@ $forbiddenInZip = @(
     'Microsoft.ui.xaml.dll', 'Microsoft.Windows.SDK.NET.dll', 'onnxruntime.dll', 'DirectML.dll'
 )
 $requiredInZip = @(
+    'LICENSE.md', 'Resources/Horizon/Avenue.png', 'Resources/fonts/Audiowide-Regular.ttf',
     $whaleSprite,
     'licenses/fluentui-system-icons.txt', 'licenses/webwallgl.txt',
     'LauncherVI.exe', 'LauncherVI.dll', 'LauncherVI.deps.json', 'LauncherVI.runtimeconfig.json',
@@ -169,6 +183,10 @@ Write-Host ""
 $setupExe = Get-ChildItem $setupDir -Filter "LauncherVI-Setup-$Version.exe" | Select-Object -First 1
 if (-not $setupExe) { throw "安装包没生成：$setupDir 里没有 LauncherVI-Setup-$Version.exe" }
 Write-Host ("安装包  : " + $setupExe.FullName + "  ($([math]::Round($setupExe.Length/1MB,1)) MB)")
+if ($isPreview) {
+    Write-Host "预览版 $label 仅公开完整安装器。签名清单和增量包仅供离线检查。"
+    return
+}
 Write-Host ("更新包  : $zip  ($([math]::Round($size/1MB,1)) MB) [仅用于 R2 在线热更新，不含运行时；独立绿色版请用 tools\Build-Portable.ps1]")
 Write-Host ("清单    : " + (Join-Path $feedDir 'manifest.json'))
 Write-Host ""

@@ -467,7 +467,7 @@
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                             Foreground="{StaticResource BadgeLabelBrush}"
                             AutomationProperties.AutomationId="AiTitleButton" RenderTransformOrigin="0.5,0.5"
-                            Click="AiAssistantButton_Click" ToolTipService.ToolTip="AI 助手">
+                            Click="AiTitleButton_Click" ToolTipService.ToolTip="AI 助手">
                         <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
                         <local:AiActivityStar x:Name="TitleStar" Width="17" Height="17" />
                     </Button>
@@ -594,11 +594,11 @@
                     <StackPanel x:Name="HomeMenu" Visibility="Collapsed" Orientation="Horizontal" Spacing="7" Margin="6,0,0,16"
                                 HorizontalAlignment="Left" XYFocusKeyboardNavigation="Enabled">
                         <Button x:Name="HomeGraphics" Tag="launchParams" Style="{StaticResource ShellCommand}"
-                                AutomationProperties.AutomationId="HomeGraphics" Click="SettingsRailPage_Click" />
+                                AutomationProperties.AutomationId="HomeGraphics" Click="SettingsPageShortcut_Click" />
                         <Button x:Name="HomeRepository" Tag="repositorySection" Style="{StaticResource ShellCommand}"
-                                AutomationProperties.AutomationId="HomeRepository" Click="SettingsRailPage_Click" />
+                                AutomationProperties.AutomationId="HomeRepository" Click="SettingsPageShortcut_Click" />
                         <Button x:Name="HomeSaves" Tag="savesSection" Style="{StaticResource ShellCommand}"
-                                AutomationProperties.AutomationId="HomeSaves" Click="SettingsRailPage_Click" />
+                                AutomationProperties.AutomationId="HomeSaves" Click="SettingsPageShortcut_Click" />
                     </StackPanel>
                     <StackPanel x:Name="LaunchBuilds" Spacing="6" Visibility="Collapsed" Margin="0,6,0,0">
                         <TextBlock x:Name="BuildsTitle" TextTrimming="CharacterEllipsis" Text="选择版本" Foreground="{StaticResource TextBrush}" FontSize="15" FontWeight="SemiBold"/>
@@ -707,13 +707,12 @@
                         <RowDefinition x:Name="ActionsRow" Height="74" />
                     </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="48" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="48" />
                     </Grid.ColumnDefinitions>
 
                     <!-- 无主题内联启动进度卡片：与上方仓库卡片左右齐平，独立充足宽度承载可换行副文案、真进度条与独立计时，待机时完全收起零占位。 -->
-                    <Border x:Name="LaunchProgressCard" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3"
+                    <Border x:Name="LaunchProgressCard" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2"
                             Margin="0,0,0,8" Padding="12,10"
                             Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
                             Visibility="Collapsed" AutomationProperties.AutomationId="LaunchProgressCard">
@@ -754,7 +753,7 @@
                     </Border>
 
                     <!-- 主页「继续上次存档」直达卡片：有可用存档且端口就绪时显示，一点续玩，右侧下拉可切最近槽位。 -->
-                    <Grid x:Name="ContinueSaveCard" Grid.Row="1" Grid.ColumnSpan="3"
+                    <Grid x:Name="ContinueSaveCard" Grid.Row="1" Grid.ColumnSpan="2"
                           Margin="0,0,0,6" Visibility="Collapsed" ColumnSpacing="4"
                           AutomationProperties.AutomationId="ContinueSaveCard">
                         <Grid.ColumnDefinitions>
@@ -802,7 +801,7 @@
                         </Button>
                     </Grid>
 
-                    <Grid x:Name="RepositoryStatusRow" Grid.Row="2" Grid.ColumnSpan="3" Margin="0,0,0,6">
+                    <Grid x:Name="RepositoryStatusRow" Grid.Row="2" Grid.ColumnSpan="2" Margin="0,0,0,6">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
@@ -901,21 +900,8 @@
                               Visibility="Collapsed" VerticalAlignment="Stretch" />
                     </Grid>
 
-                    <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Center">
-                        <Button x:Name="AiAssistantButton" Width="42" Height="42" Padding="0" Template="{StaticResource RailButtonTemplate}" Background="{StaticResource BadgeBrush}"
-                                VerticalAlignment="Center" Visibility="Collapsed"
-                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                BorderThickness="1" BorderBrush="{StaticResource SurfaceHoverBorderBrush}" Foreground="{StaticResource BadgeLabelBrush}" CornerRadius="{ThemeResource ControlCornerRadius}"
-                                FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
-                                AutomationProperties.AutomationId="AiAssistantButton" RenderTransformOrigin="0.5,0.5"
-                                Click="AiAssistantButton_Click" ToolTipService.ToolTip="AI 助手">
-                            <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                            <local:AiActivityStar x:Name="DockStar" Width="19" Height="19" />
-                        </Button>
-                    </StackPanel>
-
                     <!-- 当前端口的参数入口，静止时仅显示图标。 -->
-                    <Button x:Name="ParamsButton" Grid.Row="3" Grid.Column="2" Padding="0" Height="44" Style="{StaticResource ShellCommand}"
+                    <Button x:Name="ParamsButton" Grid.Row="3" Grid.Column="1" Padding="0" Height="44" Style="{StaticResource ShellCommand}"
                             HorizontalAlignment="Stretch" VerticalAlignment="Center"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                             RenderTransformOrigin="0.5,0.5"
@@ -926,7 +912,7 @@
                         <FontIcon x:Name="ParamsGlyph" Glyph="&#xE9E9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" />
                     </Button>
 
-                    <Grid x:Name="LaunchActionHost" Grid.Row="3" Grid.Column="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                    <Grid x:Name="LaunchActionHost" Grid.Row="3" Grid.Column="0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
@@ -1047,7 +1033,16 @@
                           </Grid>
                           <ScrollViewer x:Name="DatabaseScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto"
                                         HorizontalScrollBarVisibility="Disabled" IsTabStop="False" Padding="0,2,12,0">
-                              <StackPanel x:Name="DatabaseBody" Spacing="14" Margin="0,0,0,22"/>
+                              <StackPanel Spacing="14" Margin="0,0,0,22">
+                                  <StackPanel x:Name="DatabaseNotice" Spacing="10" Visibility="Collapsed">
+                                      <TextBlock x:Name="DatabaseNoticeText" FontSize="15" TextWrapping="Wrap"
+                                                 Foreground="{StaticResource TextBrush}" AutomationProperties.LiveSetting="Polite"/>
+                                      <Button x:Name="DatabaseRetry" Visibility="Collapsed" HorizontalAlignment="Left"
+                                              Style="{StaticResource HomeCommand}" Click="DatabaseRefresh_Click"
+                                              AutomationProperties.AutomationId="DatabaseRetry"/>
+                                  </StackPanel>
+                                  <StackPanel x:Name="DatabaseBody" Spacing="14"/>
+                              </StackPanel>
                           </ScrollViewer>
                           <ProgressBar x:Name="DatabaseBusy" VerticalAlignment="Bottom" IsIndeterminate="True"
                                        Margin="0,0,0,-6" Foreground="{StaticResource GreetingAccentBrush}"
@@ -1073,43 +1068,6 @@
                   AutomationProperties.AutomationId="PluginOverlayHost" />
           </Grid>
         </Grid>
-        <!-- Optional fixed rail overlays the shell; BottomDock reserves its 80px gutter when enabled. -->
-        <Grid x:Name="SettingsRail" Width="80" HorizontalAlignment="Left" VerticalAlignment="Stretch"
-              Canvas.ZIndex="10" Visibility="Collapsed" Opacity="0" IsHitTestVisible="False">
-            <Grid.RenderTransform><TranslateTransform x:Name="SettingsRailTranslation" X="-14" /></Grid.RenderTransform>
-            <!-- Separate non-interactive surface layer behind the rail controls so pointer hover states
-                 on rail buttons never invalidate a backdrop brush attached to their ancestor Grid. -->
-            <Border x:Name="SettingsRailSurface" IsHitTestVisible="False" />
-            <Border x:Name="SettingsRailBorder" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0">
-                <Grid>
-                    <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                    <!-- Scrollable rail list keeps all pinned shortcuts reachable (even all 12)
-                         while sharing one centered 62px column axis with the group dividers and footer button. -->
-                    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                                  HorizontalScrollMode="Disabled" IsTabStop="False" Padding="0,12,0,4">
-                        <StackPanel x:Name="SettingsRailItems" Margin="6,0" Spacing="5"
-                                    HorizontalAlignment="Center" XYFocusKeyboardNavigation="Enabled" />
-                    </ScrollViewer>
-                    <StackPanel Grid.Row="1" Margin="6,4,6,12" Spacing="6" HorizontalAlignment="Center">
-                        <Border Height="1" Width="32" HorizontalAlignment="Center" Background="{StaticResource LineBrush}"
-                                Margin="0,0,0,2" />
-                        <Button x:Name="SettingsRailButton" Width="62" Height="48" Padding="0" Background="Transparent" BorderThickness="0"
-                                Foreground="{StaticResource MutedBrush}" CornerRadius="{ThemeResource ControlCornerRadius}"
-                                Template="{StaticResource RailButtonTemplate}"
-                                UseSystemFocusVisuals="False"
-                                FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
-                                AutomationProperties.AutomationId="SettingsRailButton"
-                                Click="SettingsRailButton_Click">
-                            <StackPanel Spacing="2" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <FontIcon Glyph="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" HorizontalAlignment="Center" />
-                                <TextBlock x:Name="SettingsRailButtonLabel" Text="设置" FontSize="10" FontWeight="SemiBold"
-                                           HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxLines="1" />
-                            </StackPanel>
-                        </Button>
-                    </StackPanel>
-                </Grid>
-            </Border>
-          </Grid>
           <Grid x:Name="BottomNavigationHost" Grid.Row="1" Grid.ColumnSpan="2" Visibility="Collapsed"
                 Background="{StaticResource SurfaceBrush}" Padding="18,0">
               <Grid.ColumnDefinitions>

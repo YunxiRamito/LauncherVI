@@ -1,5 +1,13 @@
 # Launcher VI 更新客户端
 
+## 2.0 预览版
+
+首个预览版仅允许手动下载安装器。构建时使用 `-Channel preview -TrustFile Updates\trust.preview.json`，发布标签为 `v2.0.0-alpha.1`，内部数字版本为 `1.9.0.0`。预览配置不包含公钥或更新源，无法接收历史 `alpha` 正式通道的包。请从 [GitHub Releases](https://github.com/YunxiRamito/LauncherVI/releases) 选择预览版安装器。退出预览时卸载独立的 Preview，保留正式版与其数据。不要向正式版更新源推送预览包。
+
+使用锁定 SDK 和专用空目录运行 `dotnet run --project Updates/test/UpdateChecks.csproj -c Release -p:ManualPreviewChecks=true -- <目录> --preview-only`，核对自动、手动、公告触发的检查以及两个通道的缓存隔离。
+
+## 正式版
+
 独立项目：`LauncherVI.Updates.csproj`，命名空间 `LauncherVI.Updates`。宿主如选用 `ProjectReference`，须在主工程排除 `Updates/**/*.cs` 的默认编译项，避免重复编译或引用。客户端不带会话 Cookie，请求头固定 `Accept-Encoding: identity`。只有 GitHub 直连及 ghproxy.net、gh-proxy.com 两条 Release 代理路线允许最多 4 跳 HTTPS 重定向，目标须使用默认端口且无用户信息。允许的目标主机为 `github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`。代理路线也可跳转至原代理域名下的同仓库 Release 路径，不允许经重定向切换代理。节点地址与 RSA 公钥均编译进发行版信任配置（`Updates/trust.alpha.json`），不可来自网络或未受信任输入。
 
 1. 生产默认嵌入 **8 个受信任 HTTPS 更新源**（`Updates/trust.alpha.json`）：

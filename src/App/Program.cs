@@ -189,8 +189,7 @@ public static class Program
     private static int ReportMissingRuntime(string state)
     {
         const uint okCancel = 0x00000001 | 0x00000040;
-        string logPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LauncherVI", "prereq.log");
+        string logPath = Path.Combine(LauncherPaths.DefaultDataDir, "prereq.log");
         int answer = ShowMessage(
             $"无法加载 Windows App Runtime 1.8（x64）。\n\n" +
             $"Windows App SDK 诊断：{state}\n\n" +

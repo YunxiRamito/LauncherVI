@@ -31,6 +31,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $projectXml = [xml](Get-Content -Raw -LiteralPath (Join-Path $root 'LauncherVI.csproj'))
+if ($Channel -eq 'preview' -or $projectXml.SelectSingleNode('/Project/PropertyGroup/Version').InnerText.Contains('-')) {
+    throw '预览版禁止写入正式更新源。请单独发布预发布安装器。'
+}
 $projFileVer = [string]($projectXml.SelectSingleNode('/Project/PropertyGroup/FileVersion').'#text')
 if (-not $Version) {
     $Version = $projFileVer

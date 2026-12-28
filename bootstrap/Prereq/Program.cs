@@ -107,15 +107,19 @@ internal static class Program
         Log.AppendLine($"{DateTime.Now:HH:mm:ss} {line}");
     }
 
-    /// <summary>把结果写到 %LOCALAPPDATA%\LauncherVI\prereq.log —— 装机失败时才有据可查。</summary>
+    /// <summary>诊断日志跟随安装器的发行通道。</summary>
     private static void Flush(bool quiet)
     {
         if (!quiet)
             Console.WriteLine(Log.ToString());
         try
         {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "LauncherVI");
+#if LAUNCHER_PREVIEW
+            const string productFolder = "LauncherVI-Preview";
+#else
+            const string productFolder = "LauncherVI";
+#endif
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), productFolder);
             Directory.CreateDirectory(dir);
             File.AppendAllText(Path.Combine(dir, "prereq.log"), Log.ToString() + Environment.NewLine);
         }
