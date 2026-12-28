@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
@@ -518,6 +519,10 @@ public sealed partial class MainWindow
         // 移出 DispatcherQueueTimer.Tick 所在的 UI 线程执行。
         BackdropImage.Source = null;
         BackdropLayer.Visibility = Visibility.Collapsed;
+        PreferencesPane.ReleaseTransientImageCaches();
+        WallpaperLayer.ReleaseWebRendererForIdle();
+        ReleaseSkinMemoryForTray();
+        ReleaseSpareHorizon();
 
         _ = Task.Run(() =>
         {
@@ -526,12 +531,13 @@ public sealed partial class MainWindow
 
             try
             {
-                GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
                 GC.WaitForPendingFinalizers();
-                GC.Collect(2, GCCollectionMode.Forced, blocking: true);
 
-                // GC 放掉的是托管堆，进程工作集里还留着已释放的页；通知系统回收。
-                _ = EmptyWorkingSet(process.Handle);
+                // GC 放掉的是托管堆，进程工作集里还留着已释放的页；如果窗口仍隐藏在托盘，再通知系统回收。
+                if (!_closed && _uiMemoryReleased)
+                    _ = EmptyWorkingSet(process.Handle);
             }
             catch (Exception error)
             {

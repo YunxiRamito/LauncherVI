@@ -149,6 +149,7 @@ public sealed partial class MainWindow
         int generation = ++_restoreGeneration;
         _waitingForShellPaint = !suspended && WallpaperLayer.HasWebWallpaper;
         UpdateWallpaperPlaybackState();
+        SyncBackgroundTimers();
         if (_waitingForShellPaint) _ = ResumeWallpaperAfterPaintAsync(generation);
         // 插件浮层要的「窗口有没有最小化」就取这一个判定：这里已经是全启动器唯一的权威
         // 来源（Presenter.State + IsIconic 兜底），插件再自己 P/Invoke 一遍只会得出不一样的答案。
@@ -167,5 +168,47 @@ public sealed partial class MainWindow
     {
         if (_closed || IsWindowMinimized()) return;
         SetThemeSurfaceSuspended(false, reason);
+    }
+
+    private void SyncBackgroundTimers()
+    {
+        if (_closed) return;
+        bool lowPower = _hiddenInTray || _themeSurfaceSuspended || GameSettingsSession.IsRunning;
+        bool leavingLowPower = _timersLowPower && !lowPower;
+        _timersLowPower = lowPower;
+
+        TimeSpan desiredOnlineInterval = lowPower
+            ? TimeSpan.FromSeconds(15)
+            : OnlineStatusFlyout.IsOpen
+                ? TimeSpan.FromSeconds(1)
+                : TimeSpan.FromSeconds(5);
+        if (_onlineStatusTimer.Interval != desiredOnlineInterval)
+            _onlineStatusTimer.Interval = desiredOnlineInterval;
+
+        if (_greetingTimerEnabled)
+        {
+            if (lowPower)
+            {
+                if (_greetingTimer.IsRunning) _greetingTimer.Stop();
+            }
+            else if (!_greetingTimer.IsRunning)
+            {
+                _greetingTimer.Start();
+            }
+        }
+
+        if (leavingLowPower)
+        {
+            LauncherOnlineStatus.Tick();
+            ProcessNotices();
+            if (_greetingTimerEnabled &&
+                LauncherOnlineStatus.Current.Mode == OnlineMode.Normal &&
+                DateTimeOffset.UtcNow - _lastGreetingTickUtc >= TimeSpan.FromSeconds(30))
+            {
+                _lastGreetingTickUtc = DateTimeOffset.UtcNow;
+                _ = RefreshGreetingPresenceAsync();
+                RefreshAccountPreferences(force: false);
+            }
+        }
     }
 }

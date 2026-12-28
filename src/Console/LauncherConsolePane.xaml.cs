@@ -455,10 +455,21 @@ public sealed partial class LauncherConsolePane : UserControl
         _isClosing = false;
         _activeStoryboard = null;
         Visibility = Visibility.Collapsed;
-        // 关闭只是停止观察：计时器要退掉，避免后台空转。
+        // 关闭只是停止观察：计时器要退掉，并释放已渲染的日志行控件，避免后台长期占用内存。
         StopPump();
+        ReleaseRenderedContent();
         Dismissed?.Invoke(this, EventArgs.Empty);
         _returnFocus?.Focus(FocusState.Programmatic);
+    }
+
+    private void ReleaseRenderedContent()
+    {
+        PreviousBody.Children.Clear();
+        CurrentBody.Children.Clear();
+        _currentBlocks.Clear();
+        _currentLines.Clear();
+        _previousLines.Clear();
+        _loaded = false;
     }
 
     /// <summary>

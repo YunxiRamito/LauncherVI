@@ -53,8 +53,10 @@ public sealed partial class LauncherThemePlayback : UserControl
     // 所以 loading 层卡住时它同样会被覆盖到。
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _frameWatchdog;
 
+    private const int MaxCachedFrameBitmaps = 8;
     private readonly LauncherThemeRenderClock _renderClock = new();
     private readonly Dictionary<string, BitmapImage> _frameBitmaps = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LinkedList<string> _frameBitmapOrder = new();
     private Grid? _windowRoot;
     private PlaybackRun? _run;
     private Storyboard? _surfaceStoryboard;
@@ -795,7 +797,18 @@ public sealed partial class LauncherThemePlayback : UserControl
         core.Settings.AreHostObjectsAllowed = false;
         core.Settings.AreDefaultContextMenusEnabled = false;
         core.Settings.AreDefaultScriptDialogsEnabled = false;
+        core.Settings.AreBrowserAcceleratorKeysEnabled = false;
         core.Settings.AreDevToolsEnabled = false;
+        core.Settings.IsBuiltInErrorPageEnabled = false;
+        core.Settings.IsPasswordAutosaveEnabled = false;
+        core.Settings.IsGeneralAutofillEnabled = false;
+        core.Settings.IsZoomControlEnabled = false;
+        core.Settings.IsPinchZoomEnabled = false;
+        core.Settings.IsSwipeNavigationEnabled = false;
+        core.Settings.IsStatusBarEnabled = false;
+        core.NewWindowRequested += ThemeRenderer_NewWindowRequested;
+        core.PermissionRequested += ThemeRenderer_PermissionRequested;
+        core.DownloadStarting += ThemeRenderer_DownloadStarting;
         core.SetVirtualHostNameToFolderMapping(ThemeAssetHost, theme.RootPath, CoreWebView2HostResourceAccessKind.Allow);
         // The app origin is event-served, not folder-mapped: a folder mapping
         // bypasses WebResourceRequested. The image/data origin stays mapped.
@@ -986,6 +999,15 @@ public sealed partial class LauncherThemePlayback : UserControl
         });
     }
 
+    private static void ThemeRenderer_NewWindowRequested(CoreWebView2 sender, CoreWebView2NewWindowRequestedEventArgs args) =>
+        args.Handled = true;
+
+    private static void ThemeRenderer_PermissionRequested(CoreWebView2 sender, CoreWebView2PermissionRequestedEventArgs args) =>
+        args.State = CoreWebView2PermissionState.Deny;
+
+    private static void ThemeRenderer_DownloadStarting(CoreWebView2 sender, CoreWebView2DownloadStartingEventArgs args) =>
+        args.Cancel = true;
+
     private void ReleaseWebRenderer(PlaybackRun run)
     {
         if (run.Renderer is not { } renderer)
@@ -995,6 +1017,9 @@ public sealed partial class LauncherThemePlayback : UserControl
         {
             if (run.Core is { } core)
             {
+                core.NewWindowRequested -= ThemeRenderer_NewWindowRequested;
+                core.PermissionRequested -= ThemeRenderer_PermissionRequested;
+                core.DownloadStarting -= ThemeRenderer_DownloadStarting;
                 renderer.NavigationStarting -= ThemeRenderer_NavigationStarting;
                 renderer.NavigationCompleted -= ThemeRenderer_NavigationCompleted;
                 renderer.CoreProcessFailed -= ThemeRenderer_ProcessFailed;
@@ -1312,6 +1337,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         first.ImageOpened += (_, _) => MarkFirstFrame(run);
         first.ImageFailed += (_, args) => ReportFrameFailure(run, args.ErrorMessage);
         _frameBitmaps.Add(frames[0], first);
+        _frameBitmapOrder.AddLast(frames[0]);
         RenderFrameBlend(0, 0, 0);
         first.UriSource = new Uri(frames[0], UriKind.Absolute);
         return true;
@@ -1322,6 +1348,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         _renderClock.Stop();
         _frames = Array.Empty<string>();
         _frameBitmaps.Clear();
+        _frameBitmapOrder.Clear();
         _displayedFrontPath = _displayedBackPath = null;
         SceneFront.Source = SceneBack.Source = null;
         SceneFront.Visibility = SceneBack.Visibility = Visibility.Collapsed;
@@ -1418,11 +1445,52 @@ public sealed partial class LauncherThemePlayback : UserControl
     private BitmapImage GetFrameBitmap(string path)
     {
         if (_frameBitmaps.TryGetValue(path, out var bitmap))
+        {
+            // Touch for simple LRU ordering so active loop frames stay warm.
+            if (_frameBitmapOrder.Last is null || !string.Equals(_frameBitmapOrder.Last.Value, path, StringComparison.OrdinalIgnoreCase))
+            {
+                var node = _frameBitmapOrder.First;
+                while (node is not null)
+                {
+                    if (string.Equals(node.Value, path, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _frameBitmapOrder.Remove(node);
+                        _frameBitmapOrder.AddLast(node);
+                        break;
+                    }
+                    node = node.Next;
+                }
+            }
             return bitmap;
+        }
 
         bitmap = new BitmapImage(new Uri(path, UriKind.Absolute));
         _frameBitmaps[path] = bitmap;
+        _frameBitmapOrder.AddLast(path);
+        TrimFrameBitmapCache();
         return bitmap;
+    }
+
+    private void TrimFrameBitmapCache()
+    {
+        if (_frameBitmaps.Count <= MaxCachedFrameBitmaps)
+            return;
+
+        string? protectedFirst = _frames.Length > 0 && _run is { FirstFrame.Task.IsCompleted: false } ? _frames[0] : null;
+        var node = _frameBitmapOrder.First;
+        while (node is not null && _frameBitmaps.Count > MaxCachedFrameBitmaps)
+        {
+            var next = node.Next;
+            string candidate = node.Value;
+            if (!string.Equals(candidate, _displayedFrontPath, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(candidate, _displayedBackPath, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(candidate, protectedFirst, StringComparison.OrdinalIgnoreCase))
+            {
+                _frameBitmapOrder.Remove(node);
+                _frameBitmaps.Remove(candidate);
+            }
+            node = next;
+        }
     }
 
     private Task AnimateSurfaceAsync(bool opening, bool reduceMotion)

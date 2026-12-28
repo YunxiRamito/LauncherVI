@@ -16,6 +16,16 @@ public sealed partial class SettingsPane
     private readonly List<WallpaperEngineItem> _weLibrary = [];
     private const int WallpaperThumbnailLimit = 32;
     private readonly Dictionary<string, WriteableBitmap> _weThumbCache = new(StringComparer.OrdinalIgnoreCase);
+
+    internal void ReleaseTransientImageCaches()
+    {
+        WorkshopControl.ClearPreviewCache();
+        if (!IsWallpaperGalleryOpen)
+        {
+            _weThumbCache.Clear();
+            _weThumbOrder.Clear();
+        }
+    }
     private readonly Queue<string> _weThumbOrder = new();
     private readonly SemaphoreSlim _weThumbnailSlots = new(3);
     private readonly Dictionary<Button, CancellationTokenSource> _weRealized = [];
