@@ -289,6 +289,22 @@ end;
 
 #endif
 #endif
+// The bootstrapper owns a short-lived temp folder. Don't pass it to the installed app.
+function SetProcessEnv(Name, Value: String): Boolean;
+  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+
+procedure RestoreSetupEnvironment();
+begin
+  if GetEnv('LVI_SETUP_SCRATCH') <> '' then
+  begin
+    SetProcessEnv('TMP', GetEnv('LVI_SETUP_OLD_TMP'));
+    SetProcessEnv('TEMP', GetEnv('LVI_SETUP_OLD_TEMP'));
+    SetProcessEnv('LVI_SETUP_SCRATCH', '');
+    SetProcessEnv('LVI_SETUP_OLD_TMP', '');
+    SetProcessEnv('LVI_SETUP_OLD_TEMP', '');
+  end;
+end;
+
 // 补运行库并复核：两点是以前没有的
 //   1) 用 --check 复跑一遍体检，确认补真的生效了；
 //   2) 补不上就明确弹一句，而不是让用户装完再被 WinAppSDK 的弹窗拦一次。
@@ -307,9 +323,11 @@ begin
           SW_HIDE, ewWaitUntilTerminated, resultCode) and (resultCode = 0) then
   begin
     RuntimeReady := True;
+    RestoreSetupEnvironment();
     Exit;
   end;
 
+  RestoreSetupEnvironment();
   if not WizardSilent then
     if MsgBox('运行环境未补齐。请手动安装缺少的组件，再从开始菜单启动 {#ProductName}。' + #13#10#13#10 +
            'Visual C++ 运行库 (x64)' + #13#10 +

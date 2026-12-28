@@ -98,9 +98,11 @@ if ($LegacyUpgrade) {
     $innoOptions += '/DLauncherLegacyUpgrade=1'
     $setupName = "LauncherVI-Upgrade-$Version.exe"
 } elseif ($isPreview) { $innoOptions += '/DLauncherPreview=1' }
-& $iscc @innoOptions "/DAppVersion=$Version" "/DAppFiles=$appDir" "/DOutputDir=$setupDir" `
+$innerDir = Join-Path $publish 'inno'
+& $iscc @innoOptions "/DAppVersion=$Version" "/DAppFiles=$appDir" "/DOutputDir=$innerDir" `
     "/DPrereqExe=$prereqDir\LauncherVI.Prereq.exe" (Join-Path $root 'bootstrap\installer\installer.iss') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "安装包构建失败（退出码 $LASTEXITCODE）" }
+& (Join-Path $root 'bootstrap/installer/Build-SetupBootstrap.ps1') -InputFile (Join-Path $innerDir $setupName) -OutputFile (Join-Path $setupDir $setupName)
 $setupInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $setupDir $setupName))
 # Inno Setup 为版本字符串预留定长空间，读取时忽略末尾填充空格。
 if ($setupInfo.FileVersion.TrimEnd() -cne $Version -or $setupInfo.ProductVersion.TrimEnd() -cne $Version) {
