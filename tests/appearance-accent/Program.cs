@@ -42,6 +42,22 @@ try
         return LauncherAppearanceFile.Load();
     }
 
+    File.WriteAllText(path, """{"material":"MicaAlt"}""");
+    Check(LauncherAppearanceFile.Load().EffectiveMaterial == AppearanceMaterial.MicaAlt, "pre-wallpaper 1.x selection");
+    File.WriteAllText(path, """{"wallpaperMode":"none","material":"AcrylicThin","motionEffects":"Full"}""");
+    var oldMaterial = LauncherAppearanceFile.Load();
+    Check(oldMaterial is { WallpaperMode: "material", EffectiveMaterial: AppearanceMaterial.AcrylicThin },
+        "1.x selected material persists");
+    File.WriteAllText(path, """{"wallpaperMode":"none","material":"Mica"}""");
+    Check(LauncherAppearanceFile.Load().WallpaperMode == "none", "indistinguishable old default keeps city");
+    var city = RoundTrip(oldMaterial.WithLauncherBackground(null));
+    Check(city is { WallpaperMode: "none", Material: AppearanceMaterial.AcrylicThin }, "explicit 2.0 city survives reload");
+    Check(RoundTrip(city.WithLauncherBackground(AppearanceMaterial.AcrylicBase)).EffectiveMaterial ==
+        AppearanceMaterial.AcrylicBase, "switching from city enables the material");
+    var legacyBackup = System.Text.Json.Nodes.JsonNode.Parse("""{"wallpaperMode":"none","material":"Solid"}""")!.AsObject();
+    LauncherAppearanceFile.NormalizeBackupBackground(legacyBackup);
+    Check(legacyBackup["wallpaperMode"]?.GetValue<string>() == "material", "old backup maps to explicit solid background");
+
     Check(RoundTrip(custom).EffectiveLauncherAccentId == "#05ABCD" && File.ReadAllText(path).Contains("#05ABCD"), "RGB round trip");
     Check(RoundTrip(custom with { LauncherAccentId = "mint" }).EffectiveLauncherAccentId == "mint", "legacy preset");
     foreach (var mode in new[] { "none", "we", "material" })
@@ -142,10 +158,22 @@ try
     skin.Backgrounds["default"] = "scene.html";
     Check(LauncherSkinPolicy.FindBackground(skin, "workshop", false) == "scene.html", "poster does not replace active HTML");
     Console.WriteLine("PASS theme locks, custom radius, native restoration and page backgrounds");
+
+    // With a dedicated data root, exercise real backup rotation and capture cleanup requests.
+    LauncherVI.Engine.LauncherPaths.DataDir = directory.FullName;
+    Environment.SetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR", null);
+    Check(LauncherAppearanceFile.Save(custom) && LauncherAppearanceFile.Save(city), "replace imported wallpaper");
+    Check(LauncherWallpaperStore.Released.Count == 0, "backup retains imported image");
+    Check(LauncherAppearanceFile.Save(custom) && LauncherWallpaperStore.Released.Count == 0,
+        "resurrected live selection remains available");
+    Check(LauncherAppearanceFile.Save(city) && LauncherAppearanceFile.Save(city) &&
+        LauncherWallpaperStore.Released.SequenceEqual(["sample.png"]), "retire copy only after backup rotates");
+    Console.WriteLine("PASS 1.x material migration, city selection and retained wallpaper copies");
 }
 finally
 {
     File.Delete(path);
+    File.Delete(path + ".bak");
     directory.Delete();
 }
 
@@ -162,11 +190,16 @@ namespace Microsoft.UI
 namespace Microsoft.UI.Xaml.Media { record AcrylicBrush(Color TintColor, double TintOpacity); }
 namespace LauncherVI.Engine
 {
-    static class LauncherPaths { public static string DataDir => throw new InvalidOperationException("unexpected data access"); }
+    static class LauncherPaths { public static string DataDir { get; set; } = null!; }
     static class LauncherLog { public static void Write(string area, string message) => throw new InvalidOperationException(message); }
 }
 namespace LauncherVI
 {
+    static class LauncherWallpaperStore
+    {
+        internal static List<string?> Released { get; } = [];
+        internal static void RemoveImportedCopy(string? source) => Released.Add(source);
+    }
     record ThemeSoundSelection(string? ProfileId, string? PackId) { public const string BuiltInPackId = "@builtin"; }
     static class LauncherThemeDefaults { public const string SoundProfileId = "builtin"; }
 }

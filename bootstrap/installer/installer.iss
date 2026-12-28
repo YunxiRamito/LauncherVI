@@ -24,8 +24,9 @@
   #endif
 #endif
 #define StableGuid "8E4A1D2C-5F3B-4C7E-9A16-2B0D7C41E5A9"
+#define PreviewGuid "96350D70-841F-41AE-95D7-020230C7BCA5"
 #ifdef LauncherPreview
-  #define ProductGuid "96350D70-841F-41AE-95D7-020230C7BCA5"
+  #define ProductGuid PreviewGuid
   #define ProductName "Launcher VI Preview"
   #define ProductFolder "LauncherVI-Preview"
 #else
@@ -83,10 +84,14 @@ VersionInfoDescription={#ProductName} 安装程序
 Name: "zhcn"; MessagesFile: "{#SourcePath}\ChineseSimplified.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
-#ifdef LauncherLegacyUpgrade
 [CustomMessages]
-zhcn.UpgradeMissing=未找到可覆盖的 Launcher VI 0.x 或 1.x 安装。请使用原安装账户和相同的安装权限，或改用独立预览版安装器。
-en.UpgradeMissing=No eligible Launcher VI 0.x or 1.x installation was found. Use the original account and install mode, or use the separate Preview installer.
+zhcn.FolderConflict=正式版和独立预览版必须分别安装，两个目录不能相同或互相包含。请检查安装位置和安装范围，确认目标目录没有其他版本或更高版本。
+en.FolderConflict=Launcher VI and Launcher VI Preview need separate folders. Neither folder can contain the other. Check the installation scope and make sure the folder does not contain another edition or a newer version.
+zhcn.OverwriteConfirm=已检测到 %1。%n%2%n%n要继续安装吗？请先备份存档、Mod 和设置。
+en.OverwriteConfirm=Found an installation of %1.%n%2%n%nContinue with setup? Back up your saves, mods and settings first.
+#ifdef LauncherLegacyUpgrade
+zhcn.UpgradeMissing=未找到可升级的 Launcher VI 0.x、1.x 或更早的覆盖预览版。请使用原安装账户和相同的安装权限。独立预览版请使用对应的独立安装器。
+en.UpgradeMissing=No eligible Launcher VI 0.x, 1.x or earlier in-place preview was found. Use the original account and install mode. For a separate Preview installation, use its own installer.
 zhcn.UpgradeConfirm=将 Launcher VI %1 原地升级到 2.0 预览版？%n%n%2%n%n程序文件会被替换，继续使用原有数据和设置。请先备份存档、Mod 和配置。预览版需手动更新。要退回旧版，需重新安装旧版并按需还原备份。
 en.UpgradeConfirm=Replace Launcher VI %1 with the 2.0 preview in this folder?%n%n%2%n%nThe preview will use your existing data and settings. Back up saves, mods and settings first. Updates are manual. To go back, reinstall the old version and restore your backup if needed.
 zhcn.UpgradeChanged=旧版目录或版本已变化。请退出安装程序并重新检查原安装位置。
@@ -96,12 +101,9 @@ en.UpgradeChanged=The installation folder or version has changed. Exit Setup and
 [Tasks]
 Name: "desktopicon"; Description: "在桌面创建快捷方式"; GroupDescription: "附加图标"
 
+; Use Inno's uninstall log only. No data-root cleanup or recursive directory deletion.
 #ifndef LauncherLegacyUpgrade
 [InstallDelete]
-; 0.2.1.x 及以前的布局把 InfoHost 的整套运行时放在 info-host\（210 MB）。新版本不再发布这个
-; 目录（InfoHost 与启动器同目录、共享同一份运行时），而 Inno 不会自动删掉旧版本装进去的文件。
-; 不收拾的话，覆盖安装完会在磁盘上留一份 210 MB 的孤儿。
-Type: filesandordirs; Name: "{app}\info-host"
 ; 镜像控制台（日志模式）的回显程序从 0.2.1.3 起由启动器自己兼任（同一份自包含运行时），
 ; 不再发布 LauncherVI.ConsoleHost.*。旧版本装进去的那几个文件是框架依赖的，一跑就弹
 ; 「You must install or update .NET」（0x80008096）；虽然没人再启动它，留着只会误导排查。
@@ -126,13 +128,18 @@ zhcn.FinishedLabel=[name] 已安装。请从开始菜单或桌面快捷方式启
 en.FinishedLabel=[name] is installed. Start it from the Start menu or desktop shortcut.
 
 [Code]
-#ifdef LauncherLegacyUpgrade
+// Shared by the interactive wizard, /DIR overrides and silent installations.
+function UninstallKey(Preview: Boolean): String;
 var
-  ConfirmedFolder, ConfirmedVersion: String;
-
-function LegacyDirectory(Param: String): String;
+  Id: String;
 begin
-  Result := ConfirmedFolder;
+  if Preview then Id := '{#PreviewGuid}' else Id := '{#StableGuid}';
+  Result := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + Id + '}_is1';
+end;
+
+function SameFolder(const First, Second: String): Boolean;
+begin
+  Result := CompareText(AddBackslash(ExpandFileName(First)), AddBackslash(ExpandFileName(Second))) = 0;
 end;
 
 function SharesFolder(const First, Second: String): Boolean;
@@ -144,33 +151,82 @@ begin
   Result := (Pos(A, B) = 1) or (Pos(B, A) = 1);
 end;
 
-// This installer owns the original AppId. Only an existing install under that same hive may be updated.
-function LegacyTarget(var Folder, DisplayVersion: String): Boolean;
+function SeparateFolder(const Target: String; Preview: Boolean): Boolean;
 var
-  Key, PreviewKey, Other, Root, Dll: String;
-  MajorMinor, BuildRevision: Cardinal;
+  OtherRoot, OtherKey, Other: String;
 begin
   Result := False;
-  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + '{#StableGuid}' + '}_is1';
-  PreviewKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{96350D70-841F-41AE-95D7-020230C7BCA5}_is1';
-  if not RegQueryStringValue(HKA, Key, 'InstallLocation', Folder) then Exit;
-  if (Length(Folder) < 4) or (Copy(Folder, 2, 2) <> ':\') then Exit;
-  Folder := RemoveBackslashUnlessRoot(ExpandFileName(Folder));
-  if (Length(Folder) < 4) or not DirExists(Folder) then Exit;
-  Root := AddBackslash(Folder);
-  if SharesFolder(Root, ExpandConstant('{localappdata}\LauncherVI-Preview')) then Exit;
-  if RegQueryStringValue(HKCU, PreviewKey, 'InstallLocation', Other) then
-    if (Other <> '') and SharesFolder(Root, Other) then Exit;
-  if RegQueryStringValue(HKLM, PreviewKey, 'InstallLocation', Other) then
-    if (Other <> '') and SharesFolder(Root, Other) then Exit;
+  if Preview then OtherRoot := ExpandConstant('{localappdata}\LauncherVI')
+  else OtherRoot := ExpandConstant('{localappdata}\LauncherVI-Preview');
+  if SharesFolder(Target, OtherRoot) then Exit;
+  OtherKey := UninstallKey(not Preview);
+  if RegQueryStringValue(HKCU, OtherKey, 'InstallLocation', Other) then
+    if (Other <> '') and SharesFolder(Target, Other) then Exit;
+  if RegQueryStringValue(HKLM, OtherKey, 'InstallLocation', Other) then
+    if (Other <> '') and SharesFolder(Target, Other) then Exit;
+  Result := True;
+end;
+
+// Alpha 1 used the same file version for both installers. Even if an obsolete
+// uninstall entry points here, the published standalone DLL belongs only to Preview.
+function MatchingInstallation(const Target: String; Preview, Upgrade: Boolean; var DisplayVersion: String): Boolean;
+var
+  Registered, Root, Dll: String;
+  Existing, Incoming: Int64;
+  Standalone: Boolean;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKA, UninstallKey(Preview), 'InstallLocation', Registered) then Exit;
+  if (Registered = '') or not SameFolder(Registered, Target) then Exit;
+  Root := AddBackslash(Target);
   Dll := Root + 'LauncherVI.dll';
   if not FileExists(Root + 'LauncherVI.exe') or
      not FileExists(Root + 'LauncherVI.deps.json') or
      not FileExists(Root + 'LauncherVI.runtimeconfig.json') then Exit;
-  if not GetVersionNumbers(Dll, MajorMinor, BuildRevision) then Exit;
-  // 1.9 is the preview range. Never let a preview overwrite 2.x or a newer preview.
-  if ((MajorMinor = 0) and (BuildRevision = 0)) or (MajorMinor >= $00010009) then Exit;
-  Result := GetVersionNumbersString(Dll, DisplayVersion);
+  if not GetPackedVersion(Dll, Existing) or (Existing <= 0) then Exit;
+  if not StrToVersion('{#AppVersion}', Incoming) then Exit;
+  if ComparePackedVersion(Existing, Incoming) > 0 then Exit;
+  if Upgrade and ((Existing = Incoming) or (Existing >= PackVersionComponents(2, 0, 0, 0))) then Exit;
+  if Preview and (Existing < PackVersionComponents(1, 9, 0, 0)) then Exit;
+  if Existing = PackVersionComponents(1, 9, 0, 0) then
+  begin
+    Standalone := CompareText(GetSHA256OfFile(Dll),
+      'db03494c7dbc48fdc8f298bfa8cffe99a6d75d92ad92b96f78c597aac610a33f') = 0;
+    if Standalone <> Preview then Exit;
+  end;
+  DisplayVersion := VersionToStr(Existing);
+  Result := True;
+end;
+
+function CanInstall(const Target: String; Preview: Boolean): Boolean;
+var
+  DisplayVersion, Root: String;
+begin
+  Result := SeparateFolder(Target, Preview);
+  if not Result then Exit;
+  Root := AddBackslash(Target);
+  if FileExists(Root + 'LauncherVI.exe') or FileExists(Root + 'LauncherVI.dll') then
+    Result := MatchingInstallation(Target, Preview, False, DisplayVersion);
+end;
+
+#ifdef LauncherLegacyUpgrade
+var
+  ConfirmedFolder, ConfirmedVersion: String;
+
+function LegacyDirectory(Param: String): String;
+begin
+  Result := ConfirmedFolder;
+end;
+
+function LegacyTarget(var Folder, DisplayVersion: String): Boolean;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKA, UninstallKey(False), 'InstallLocation', Folder) then Exit;
+  if (Length(Folder) < 4) or (Copy(Folder, 2, 2) <> ':\') then Exit;
+  Folder := RemoveBackslashUnlessRoot(ExpandFileName(Folder));
+  if (Length(Folder) < 4) or not DirExists(Folder) then Exit;
+  if not SeparateFolder(Folder, False) then Exit;
+  Result := MatchingInstallation(Folder, False, True, DisplayVersion);
 end;
 
 function InitializeSetup(): Boolean;
@@ -204,83 +260,27 @@ begin
   Result := '';
 end;
 #else
-// 已有安装时说明覆盖语义；静默安装不能弹框。
 function InitializeSetup(): Boolean;
 var
-  existing: String;
-  key: String;
+  Existing: String;
 begin
   Result := True;
-  key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + '{#ProductGuid}' + '}_is1';
-  if WizardSilent then
-    Exit;
-
-  if RegQueryStringValue(HKCU, key, 'InstallLocation', existing) then
-  begin
-    if MsgBox('检测到已安装的 {#ProductName}：' + #13#10 + existing + #13#10#13#10 +
-              '继续会覆盖安装（配置与缓存保留）。要继续吗？', mbConfirmation, MB_YESNO) = IDNO then
-      Result := False;
-  end;
-end;
-
-#endif
-
-#ifdef LauncherPreview
-// Also validate /DIR= and silent installs before [InstallDelete] can touch an existing installation.
-function Overlaps(const First, Second: String): Boolean;
-var
-  A, B: String;
-begin
-  A := Uppercase(AddBackslash(ExpandFileName(First)));
-  B := Uppercase(AddBackslash(ExpandFileName(Second)));
-  Result := (Pos(A, B) = 1) or (Pos(B, A) = 1);
+  if WizardSilent then Exit;
+  if RegQueryStringValue(HKA, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + '{#ProductGuid}' + '}_is1',
+                         'InstallLocation', Existing) then
+    Result := MsgBox(FmtMessage(CustomMessage('OverwriteConfirm'), ['{#ProductName}', Existing]),
+                     mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  Target, StableKey, PreviewKey, Existing: String;
 begin
-  Target := WizardDirValue;
-  StableKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + '{#StableGuid}' + '}_is1';
-  Result := 'Launcher VI Preview requires its own installation folder. 请选择独立的预览版安装目录。';
-  if Overlaps(Target, ExpandConstant('{localappdata}\LauncherVI')) then Exit;
-  if RegQueryStringValue(HKCU, StableKey, 'InstallLocation', Existing) then
-    if (Existing <> '') and Overlaps(Target, Existing) then Exit;
-  if RegQueryStringValue(HKLM, StableKey, 'InstallLocation', Existing) then
-    if (Existing <> '') and Overlaps(Target, Existing) then Exit;
-  if FileExists(AddBackslash(Target) + 'LauncherVI.exe') then
-  begin
-    PreviewKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + '{#ProductGuid}' + '}_is1';
-    if not RegQueryStringValue(HKA, PreviewKey, 'InstallLocation', Existing) then Exit;
-    if CompareText(AddBackslash(Existing), AddBackslash(Target)) <> 0 then Exit;
-  end;
-  Result := '';
-end;
+  Result := CustomMessage('FolderConflict');
+#ifdef LauncherPreview
+  if CanInstall(WizardDirValue, True) then Result := '';
+#else
+  if CanInstall(WizardDirValue, False) then Result := '';
 #endif
-
-#ifndef LauncherLegacyUpgrade
-#ifndef LauncherPreview
-// Keep preview saves and configuration when leaving the test. Never recursively delete a preview root.
-// 卸载后单独问一句要不要连数据一起删；默认不删，静默卸载不弹框。
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var
-  dataDir: String;
-begin
-  if CurUninstallStep <> usPostUninstall then
-    Exit;
-  if UninstallSilent then
-    Exit;
-
-  dataDir := ExpandConstant('{localappdata}\{#ProductFolder}');
-  if not DirExists(dataDir) then
-    Exit;
-
-  if MsgBox('要把启动器的配置、缓存和着色器索引一起删掉吗？' + #13#10 + dataDir,
-            mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
-    DelTree(dataDir, True, True, True);
 end;
-
-#endif
 #endif
 // The bootstrapper owns a short-lived temp folder. Don't pass it to the installed app.
 function SetProcessEnv(Name, Value: String): Boolean;

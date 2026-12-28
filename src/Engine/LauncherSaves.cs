@@ -441,6 +441,55 @@ internal static partial class LauncherSaves
 
     internal static string ProfilesDir => Path.Combine(LauncherPaths.SaveRootDir, "profiles");
 
+    // A slot belongs to a root, provider and player. Equal titles, timestamps or byte
+    // counts say nothing about whether two files contain the same progress.
+    internal sealed record SlotChoice(string RootDir, string Label, SaveSlot Slot, bool IsActive, bool Ambiguous);
+    internal sealed record SlotList(string Current, bool Exists, bool CanBackup, List<SlotChoice> Slots);
+
+    internal static bool IsCurrentChoice(SlotChoice choice)
+    {
+        if (choice.Ambiguous) return false;
+        var matching = ListSlots(choice.RootDir).Where(s => SavePathComparer.Equals(s.Id, choice.Slot.Id)).Take(2).ToList();
+        return matching.Count == 1 && SavePathComparer.Equals(matching[0].Dir, choice.Slot.Dir) &&
+            matching[0].Version == choice.Slot.Version && matching[0].Size == choice.Slot.Size &&
+            matching[0].Modified == choice.Slot.Modified;
+    }
+
+    internal static SlotList ReadSlotChoices(LauncherSettings settings, string repo, string currentLabel,
+        string activeId, string pendingSource, bool recover = false, Func<List<SaveRoot>>? discover = null)
+    {
+        string current = ResolveSavesDirFor(settings, repo);
+        string primary = CanonicalPath(current);
+        string selectedRoot = pendingSource.Length > 0 ? CanonicalPath(pendingSource) : primary;
+        var seen = new HashSet<string>(SavePathComparer);
+        var result = new List<SlotChoice>();
+        void Add(string directory, string label)
+        {
+            string root = CanonicalPath(directory);
+            if (root.Length == 0 || !seen.Add(root)) return;
+            var slots = ListSlots(directory, recover);
+            // The on-disk activation format stores root + ID. Never guess between
+            // players sharing an ID in one root. Both remain available for export.
+            var collisions = slots.GroupBy(s => s.Id, SavePathComparer)
+                .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(SavePathComparer);
+            foreach (var slot in slots)
+            {
+                bool ambiguous = collisions.Contains(slot.Id);
+                bool active = !ambiguous && SavePathComparer.Equals(root, selectedRoot) &&
+                    SavePathComparer.Equals(slot.Id, activeId);
+                result.Add(new(directory, label, slot, active, ambiguous));
+            }
+        }
+        Add(current, currentLabel);
+        bool canBackup = result.Count > 0;
+        if (settings.Saves.Profile == 0 && settings.Saves.Dir.Length == 0)
+        {
+            foreach (var root in discover?.Invoke() ?? DiscoverRoots(settings))
+                Add(root.SavesDir, root.Label);
+        }
+        return new(current, Directory.Exists(current), canBackup, result);
+    }
+
     internal static string ProfileHome(string parent, int id) =>
         id > 0 ? Path.Combine(parent, id.ToString(CultureInfo.InvariantCulture)) : LauncherPaths.SaveRootDir;
 
@@ -652,6 +701,7 @@ internal static partial class LauncherSaves
             int files = 0;
             long bytes = 0;
             var versions = new Dictionary<string, (int Version, bool HasData)>(StringComparer.OrdinalIgnoreCase);
+            var roots = new HashSet<string>(SavePathComparer);
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in zip.Entries)
             {
@@ -670,13 +720,15 @@ internal static partial class LauncherSaves
                     !IsSafeSlotId(parts[^3]) || VersionPattern.Match(parts[^2]) is not { Success: true } match ||
                     !int.TryParse(match.Groups[1].Value, out int version)) continue;
                 string slot = string.Join('/', parts, 0, parts.Length - 2);
+                roots.Add(string.Join('/', parts, 0, parts.Length - 5));
                 bool progress = parts[^1] == "0" && entry.Length > 0;
                 if (!versions.TryGetValue(slot, out var previous) || version > previous.Version ||
                     (version == previous.Version && progress))
                     versions[slot] = (version, progress);
             }
             int slots = versions.Values.Count(v => v.HasData);
-            return new(files, slots, bytes, bytes == 0 ? "empty" : slots == 0 ? "no_save_slots" : "ok");
+            return new(files, slots, bytes, bytes == 0 ? "empty" : slots == 0 ? "no_save_slots" :
+                roots.Count > 1 ? "multiple_roots" : "ok");
         }
         catch (Exception error) when (error is InvalidDataException or OverflowException or NotSupportedException)
         {
@@ -791,7 +843,7 @@ internal static partial class LauncherSaves
                 ZipFile.CreateFromDirectory(sourceDir, output, CompressionLevel.Optimal, includeBaseDirectory: false);
             }
             var info = InspectBackup(staging);
-            if (info.SlotCount == 0)
+            if (info.Status != "ok")
                 return SaveOperationResult.Fail(info.SuspiciouslyEmpty ? "没有找到包含游戏进度的存档槽，未生成备份。" : "无法验证存档压缩包，未保存。");
             if (automatic)
             {
@@ -1397,6 +1449,9 @@ internal static partial class LauncherSaves
             string from = CanonicalPath(source);
             string to = CanonicalPath(targetSavesDir);
             bool same = string.Equals(from, to, StringComparison.OrdinalIgnoreCase);
+            // An older build could queue a slot from the original group while a
+            // custom profile was active. Never replay such a request on upgrade.
+            if (saves.Profile > 0 && !same) return Conflict("cross-profile-source");
             if (Path.GetDirectoryName(from) is null || Path.GetDirectoryName(to) is null)
                 return Conflict("volume-root");
             if (!same && (LauncherPaths.IsInside(from, to) || LauncherPaths.IsInside(to, from)))
@@ -1731,9 +1786,55 @@ internal static partial class LauncherSaves
         return entries;
     }
 
+    // Capture before confirmation, not just before extraction. A newly selected
+    // source must never be silently consumed by an older restore dialog.
+    internal static Func<bool> WatchSelection(LauncherSettings settings)
+    {
+        var saves = settings.Saves;
+        int profile = saves.Profile;
+        string active = saves.ActiveSlot;
+        var slots = saves.ActiveSlots.ToArray();
+        var sources = saves.PendingSlotSources.ToArray();
+        var intents = saves.PendingSlotActivations.ToArray();
+        static bool Unchanged(Dictionary<string, string> current, KeyValuePair<string, string>[] expected) =>
+            current.Count == expected.Length && expected.All(p => current.TryGetValue(p.Key, out var value) && value == p.Value);
+        return () => settings.Saves.Profile == profile && settings.Saves.ActiveSlot == active &&
+            Unchanged(settings.Saves.ActiveSlots, slots) && Unchanged(settings.Saves.PendingSlotSources, sources) &&
+            Unchanged(settings.Saves.PendingSlotActivations, intents);
+    }
+
+    private static bool RetireRestoredSelections(LauncherSettings settings, string repo, Func<bool>? persist)
+    {
+        var saves = settings.Saves;
+        string prefix = SlotKey(saves, string.Empty);
+        bool AffectsTarget(string key)
+        {
+            if (saves.Profile > 0) return key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+            if (key.StartsWith("profile:", StringComparison.OrdinalIgnoreCase)) return false;
+            // Original-group ports share one of two layouts, or an explicit directory.
+            return key.Length == 0 || repo.Length == 0 || saves.Dir.Length > 0 ||
+                UsesDirectDataDir(key) == UsesDirectDataDir(repo);
+        }
+        var keys = saves.ActiveSlots.Keys.Concat(saves.PendingSlotSources.Keys)
+            .Concat(saves.PendingSlotActivations.Keys).Where(AffectsTarget).Distinct(SavePathComparer).ToArray();
+        if (keys.Length == 0 && (saves.Profile > 0 || saves.ActiveSlot.Length == 0)) return true;
+        if (persist is null) return false;
+        return TryChangeSelection(settings, persist, updated =>
+        {
+            if (updated.Profile == 0) updated.ActiveSlot = string.Empty;
+            foreach (string key in keys)
+            {
+                updated.ActiveSlots.Remove(key);
+                updated.PendingSlotSources.Remove(key);
+                updated.PendingSlotActivations.Remove(key);
+            }
+        });
+    }
+
     /// <summary>Restore a backup zip over the current saves, backing the current ones up first.</summary>
     internal static async Task<SaveOperationResult> RestoreBackupAsync(LauncherSettings settings, string archive,
-        string? savesDir, Action<string>? onProgress, CancellationToken cancellation, Func<bool>? stillCurrent = null)
+        string? savesDir, Action<string>? onProgress, CancellationToken cancellation, Func<bool>? stillCurrent = null,
+        Func<bool>? persistSelection = null, BackupInfo? confirmed = null)
     {
         using var lease = LauncherRuntime.PortOperation.TryEnter();
         if (lease is null || Mcp.McpToolHelpers.DetectRunningGameProcesses(settings).Running) return FolderBusy();
@@ -1742,12 +1843,17 @@ internal static partial class LauncherSaves
 
         string configured = settings.Saves.Dir;
         string repo = settings.Ui.SelectedRepo;
+        var sameSelection = WatchSelection(settings);
         string backupDir = BackupDirOf(settings);
         if (!TryLocalSavePath(savesDir ?? ResolveSavesDir(settings), out string target, allowMissing: true) ||
             InsideSaveContainer(target) || LauncherPaths.IsInside(target, archive))
             return SaveOperationResult.Fail("存档目录不可用，或备份文件位于待替换的存档目录内。", "SaveInvalid");
 
         var info = InspectBackup(archive);
+        if (info.Status == "multiple_roots")
+            return SaveOperationResult.Fail("备份包含多个存档目录，请使用导入存档。", "SaveMultipleRoots");
+        if (confirmed is not null && confirmed != info)
+            return SaveOperationResult.Fail("备份已变化，请重新确认。", "SaveChanged");
         if (info.Status != "ok")
             return SaveOperationResult.Fail(info.SuspiciouslyEmpty
                 ? "这份备份没有游戏进度，无法还原。" : "备份文件损坏或无法读取。");
@@ -1773,12 +1879,14 @@ internal static partial class LauncherSaves
             var slots = ListSlots(source);
             if (slots.Count == 0)
                 return SaveOperationResult.Fail("备份里没有可识别的存档槽");
+            if (slots.Count != info.SlotCount || InspectBackup(archive) != info)
+                return SaveOperationResult.Fail("备份内容与预览不符，请重新确认。", "SaveChanged");
 
             SaveOperationResult? CheckTarget()
             {
                 cancellation.ThrowIfCancellationRequested();
                 if (!initial.SequenceEqual(SnapshotRestoreTarget(target, cancellation)) ||
-                    settings.Saves.Dir != configured || settings.Ui.SelectedRepo != repo ||
+                    !sameSelection() || settings.Saves.Dir != configured || settings.Ui.SelectedRepo != repo ||
                     BackupDirOf(settings) != backupDir || stillCurrent?.Invoke() == false ||
                     (savesDir is null && !SavePathComparer.Equals(target, ResolveSavesDir(settings))))
                     return SaveOperationResult.Fail("目录或存档已变化，请重新确认。", "SaveChanged");
@@ -1804,6 +1912,10 @@ internal static partial class LauncherSaves
                     if (CheckTarget() is { } changed) return changed;
                 }
                 cancellation.ThrowIfCancellationRequested();
+                // Persist invalidation before replacing progress. If the process dies
+                // between these commits, a stale launch cannot overwrite a restored slot.
+                if (!RetireRestoredSelections(settings, repo, persistSelection))
+                    return SaveOperationResult.Fail("未能取消旧存档选择，已停止还原。", "SavePersist");
                 if (initial.Count == 0) Directory.Move(source, target);
                 else LauncherPaths.ReplaceDirectory(source, target);
                 return new SaveOperationResult

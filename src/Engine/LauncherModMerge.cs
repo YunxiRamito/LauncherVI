@@ -9,9 +9,8 @@ namespace LauncherVI.Engine;
 /// <para>Split out of <c>LauncherPluginHost</c> so it can be tested without WinUI: the host is
 /// bound to the window types, this file only needs <see cref="LaunchPlan"/> and the contract.</para>
 ///
-/// <para>Precedence, for the record: a plugin's arguments are appended when the exact string is
-/// not already present, its environment variables overwrite an existing key, and everything else
-/// (files, notes) is left to the caller.</para>
+/// <para>Keep options with their values and respect the launcher's "--" boundary.
+/// Environment variables overwrite an existing key. The caller handles files and notes.</para>
 /// </summary>
 internal static class LauncherModMerge
 {
@@ -108,16 +107,40 @@ internal static class LauncherModMerge
     internal static void Merge(LaunchPlan plan, ModContribution contribution, string pluginId,
         Dictionary<string, (string Argument, string PluginId)> switches, List<string> notes)
     {
-        foreach (string argument in contribution.Arguments)
+        var args = contribution.Arguments;
+        int boundary = plan.Args.IndexOf("--");
+        int insert = boundary < 0 ? plan.Args.Count : boundary;
+        int existing = insert;
+        for (int i = 0; i < args.Count;)
         {
-            if (argument.Length == 0)
-                continue;
-            if (plan.Args.Contains(argument, StringComparer.Ordinal))
+            string argument = args[i];
+            if (argument == "--")
+            {
+                // The plugin explicitly supplied a game-side tail. Keep a single
+                // separator and do not interpret any of its remaining arguments.
+                if (boundary < 0) plan.Args.Add("--");
+                var tail = args.GetRange(i + 1, args.Count - i - 1);
+                if (!ContainsSequence(plan.Args, insert + 1, plan.Args.Count, tail))
+                    plan.Args.AddRange(tail);
+                break;
+            }
+
+            // Never deduplicate an individual value or the switch of a different
+            // assignment. A repeated contribution on retry can be skipped as a unit.
+            int start = i++;
+            string? name = SwitchNameOf(argument);
+            if (name is not null && !argument.Contains('='))
+            {
+                while (i < args.Count && args[i] != "--" &&
+                    (SwitchNameOf(args[i]) is null || char.IsDigit(args[i][1])))
+                    i++;
+            }
+            var group = args.GetRange(start, i - start);
+            if (name is not null && ContainsSequence(plan.Args, 0, existing, group))
                 continue;
 
             // 同一个开关被两个 Mod 设了不同的值：argv 顺序不动（端口怎么解析我们不知道），
             // 但要让玩家看见"以最后一个为准"，而不是默默丢掉前一个。
-            string? name = SwitchNameOf(argument);
             if (name is not null
                 && switches.TryGetValue(name, out var previous)
                 && !string.Equals(previous.Argument, argument, StringComparison.Ordinal))
@@ -127,7 +150,8 @@ internal static class LauncherModMerge
             if (name is not null)
                 switches[name] = (argument, pluginId);
 
-            plan.Args.Add(argument);
+            plan.Args.InsertRange(insert, group);
+            insert += group.Count;
         }
 
         foreach (var (name, value) in contribution.Environment)
@@ -135,6 +159,17 @@ internal static class LauncherModMerge
             if (name.Length > 0)
                 plan.Env[name] = value;
         }
+    }
+
+    private static bool ContainsSequence(List<string> args, int start, int end, List<string> group)
+    {
+        for (int position = start; position <= end - group.Count; position++)
+        {
+            int i = 0;
+            while (i < group.Count && args[position + i] == group[i]) i++;
+            if (i == group.Count) return true;
+        }
+        return false;
     }
 
     /// <summary>

@@ -59,6 +59,7 @@
     <Compile Include="../../LauncherVI.PluginApi/ModBridge.cs" Link="ModBridge.cs" />
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.Dependencies.cs" Link="LauncherWorkshopStore.Dependencies.cs" />
     <Compile Include="WorkshopDependencyChecks.cs" />
+    <Compile Include="WorkshopAlphaReadinessChecks.cs" />
     <Compile Include="InventoryChecks.cs" />
     <Compile Include="ModSyncChecks.cs" />
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.Sync.cs" Link="LauncherWorkshopStore.Sync.cs" />

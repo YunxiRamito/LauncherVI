@@ -45,9 +45,24 @@ internal sealed class AiSettingsBackup
                 Compare("vSync", LauncherOptionSets.VSyncValues);
                 break;
             case "appearance":
+                // Older 1.x files did not carry a background mode. Treat them as
+                // the built-in city so material transitions remain restorable.
+                live["wallpaperMode"] ??= "none";
+                backup["wallpaperMode"] ??= "none";
                 Compare("theme", "Light", "Dark", "System");
                 Compare("windowStyle", "Windows10", "Windows11");
-                Compare("material", "Solid", "Mica", "MicaAlt", "AcrylicThin", "AcrylicBase");
+                // Only the two built-in background modes can be restored. Never clear
+                // an external wallpaper or accept media paths from a backup.
+                if (live["wallpaperMode"] is JsonValue mode && mode.TryGetValue<string>(out var currentMode) &&
+                    currentMode is "none" or "material" &&
+                    backup["wallpaperMode"] is JsonValue old && old.TryGetValue<string>(out var priorMode) &&
+                    priorMode is "none" or "material" &&
+                    backup["material"] is JsonValue material && material.TryGetValue<string>(out var priorMaterial) &&
+                    priorMaterial is "Solid" or "Mica" or "MicaAlt" or "AcrylicThin" or "AcrylicBase")
+                {
+                    Compare("material", "Solid", "Mica", "MicaAlt", "AcrylicThin", "AcrylicBase");
+                    Compare("wallpaperMode", "none", "material");
+                }
                 Compare("motionEffects", "Full", "Speed");
                 break;
             case "connection":
@@ -73,6 +88,6 @@ internal sealed class AiSettingsBackup
         "res" => "launchParamsResolution", "dlss" => "launchParamsDlss", "fps" => "launchParamsFpsLimit",
         "rayTracing" => "launchParamsRayTracing", "textureQuality" => "launchParamsTextureQuality", "vSync" => "launchParamsVSync",
         "theme" => "appearanceTheme", "windowStyle" => "appearanceWindowStyle", "material" => "appearanceMaterial",
-        "motionEffects" => "appearanceMotionEffects", _ => key
+        "wallpaperMode" => "skinSourceLauncher", "motionEffects" => "appearanceMotionEffects", _ => key
     };
 }

@@ -82,7 +82,6 @@ public sealed partial class PrecompilePane : UserControl
     private string _locale = "zh-CN";
     private bool _loading = true;
     private LauncherJob? _job;
-    private CancellationTokenSource? _cancellation;
     private RepositoryCatalog? _catalog;
     private bool _fetchingCatalog;
     private CancellationTokenSource? _nvidiaProbeCts;
@@ -125,7 +124,6 @@ public sealed partial class PrecompilePane : UserControl
         AutomationProperties.SetLabeledBy(JobsBox, JobsLabel);
         RunTitle.Text = _loc("precompileRunTitle");
         RunHint.Text = _loc("precompileRunHint");
-        RunButton.Content = _loc("precompileRun");
         ClearShadersButton.Content = _loc("precompileClearCache");
         OpenCacheDirButton.Content = PrecompileTextOr("precompileOpenCacheDir", "打开缓存目录", "開啟快取目錄", "Open cache folder", "キャッシュを開く");
         ManageCacheDirButton.Content = PrecompileTextOr("precompileManageCacheDir", "前往目录与存储", "前往目錄與儲存", "Storage & paths", "ストレージとパス");
@@ -305,6 +303,13 @@ public sealed partial class PrecompilePane : UserControl
     private void UpdateSupport()
     {
         SupportStatus.Style = (Style)Resources["PaneHintStyle"];
+        RunButton.Content = _loc(_job is null ? "precompileRun" : "cancel");
+        if (_job is { } running)
+        {
+            SupportStatus.Text = $"{running.Repo} · {_loc("precompileRunning")}";
+            RunButton.IsEnabled = running.IsRunning;
+            return;
+        }
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
         if (string.IsNullOrWhiteSpace(repo))
@@ -415,13 +420,28 @@ public sealed partial class PrecompilePane : UserControl
 
     private async void Run_Click(object sender, RoutedEventArgs args)
     {
-        if (_job is not null || CleaningShaders)
+        if (_job is { } running)
+        {
+            RunButton.IsEnabled = false;
+            running.Cancel();
+            return;
+        }
+        if (CleaningShaders)
             return;
 
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
         if (string.IsNullOrWhiteSpace(repo) || repo == LauncherLocalRepository.Id)
             return;
+
+        // Manual compilation survives settings navigation. Keep the same exclusive
+        // lease as a launch until the process and all cache bookkeeping have settled.
+        using var operation = LauncherRuntime.PortOperation.TryEnter();
+        if (operation is null || GameSettingsSession.IsRunning)
+        {
+            RunStatus.Text = _loc("shaderCleanupBusy");
+            return;
+        }
 
         var adapter = LauncherRuntime.AdapterFor(repo);
         var installed = ResolveInstalled(settings, repo, adapter);
@@ -449,33 +469,37 @@ public sealed partial class PrecompilePane : UserControl
             return;
         }
 
-        _cancellation = new CancellationTokenSource();
-        _job = LauncherRuntime.Jobs.Start("precompile", repo);
+        string targetCacheDir = contractPlan is { CacheDir.Length: > 0 }
+            ? contractPlan.CacheDir
+            : LauncherPrecompile.PortCacheDir(settings, repo);
+        var job = _job = LauncherRuntime.Jobs.Start("precompile", repo, repo);
+        using var task = LauncherRuntime.UpdateCoordinator.Track("shader", _loc("precompileRunning"),
+            $"{repo} {installed.Version}", repo, isUpdate: false, parent: job.Token);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(job.Token, task.Token);
+        var token = cancellation.Token;
         ClearShadersButton.IsEnabled = false;
         CleanupStatus.Visibility = Visibility.Collapsed;
         CacheOpenStatus.Visibility = Visibility.Collapsed;
-        RunButton.IsEnabled = false;
+        UpdateSupport();
         RunProgress.Visibility = Visibility.Visible;
         RunProgress.Value = 0;
         RunStatus.Text = _loc("precompileRunning");
 
-        var job = _job;
-        job.Changed += changed => DispatcherQueue.TryEnqueue(() =>
+        void OnProgress(LauncherJob changed) => DispatcherQueue.TryEnqueue(() =>
         {
-            if (!ReferenceEquals(_job, changed))
+            if (!ReferenceEquals(_job, changed) || token.IsCancellationRequested)
                 return;
             var progress = changed.Snapshot().Progress;
             RunProgress.Value = Math.Clamp(progress.Percent, 0, 100);
             string detail = progress.Detail.Length > 0 ? progress.Detail : progress.Phase;
             RunStatus.Text = detail.Length > 0 ? $"{progress.Percent}% · {detail}" : _loc("precompileRunning");
+            task.ReportStatus(RunStatus.Text, progress.Percent);
         });
+        job.Changed += OnProgress;
 
-        var token = _cancellation.Token;
         var stageStartedAt = DateTime.UtcNow;
-        string targetCacheDir = contractPlan is { CacheDir.Length: > 0 }
-            ? contractPlan.CacheDir
-            : LauncherPrecompile.PortCacheDir(settings, repo);
         bool completed = false;
+        bool cancelled = false;
         bool reported = false;
         try
         {
@@ -502,6 +526,7 @@ public sealed partial class PrecompilePane : UserControl
                 : await LauncherPrecompile.RunAsync(job, adapter!, settings, installed,
                     LauncherRuntime.GameExePath(), token,
                     progress: null, showConsole: settings.Ui.LogMode).ConfigureAwait(true);
+            token.ThrowIfCancellationRequested();
             bool ok = precompileResult.Ok;
             string error = precompileResult.Error;
             string cacheDir = precompileResult.CacheDir;
@@ -518,7 +543,6 @@ public sealed partial class PrecompilePane : UserControl
                     operation: "Manual",
                     elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
             }
-            completed = ok;
             if (ReferenceEquals(_job, job))
             {
                 RunStatus.Text = ok ? string.Format(_loc("precompileDone"), cacheDir) : error;
@@ -530,12 +554,12 @@ public sealed partial class PrecompilePane : UserControl
                     cacheDir.Length > 0 ? cacheDir : targetCacheDir, stageStartedAt,
                     (line, level) => job.Log(line, level), contractPlan);
                 LauncherRuntime.Save();
+                completed = true;
             }
         }
         catch (OperationCanceledException)
         {
-            if (ReferenceEquals(_job, job))
-                RunStatus.Text = _loc("precompileCancelled");
+            cancelled = true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
                                           or ArgumentException or System.ComponentModel.Win32Exception or InvalidDataException)
@@ -548,26 +572,29 @@ public sealed partial class PrecompilePane : UserControl
         }
         finally
         {
+            job.Changed -= OnProgress;
+            if (cancelled || token.IsCancellationRequested)
+            {
+                job.Finish(LauncherJobState.Cancelled);
+                RunStatus.Text = _loc("precompileCancelled");
+                task.Cancelled(RunStatus.Text);
+            }
+            else
+            {
+                job.Finish(completed ? LauncherJobState.Done : LauncherJobState.Failed);
+                task.Complete(completed, RunStatus.Text);
+            }
             if (ReferenceEquals(_job, job))
             {
-                // 取消路径下 Cancel() 已把状态置为 Cancelled，Finish() 会静默返回；
-                // 这里按真实结果收尾，避免任务状态与界面提示不一致。
-                job.Finish(completed ? LauncherJobState.Done : LauncherJobState.Failed);
                 _job = null;
                 ClearShadersButton.IsEnabled = !CleaningShaders;
-                _cancellation?.Dispose();
-                _cancellation = null;
                 RunProgress.Visibility = Visibility.Collapsed;
                 UpdateSupport();
             }
         }
     }
 
-    internal void CancelPendingRun()
-    {
-        _cancellation?.Cancel();
-        _nvidiaProbeCts?.Cancel();
-    }
+    internal void CancelNvidiaProbe() => _nvidiaProbeCts?.Cancel();
 
     private void SetNvidiaStatus(string message, string style = "PaneHintStyle", bool needsApply = false)
     {

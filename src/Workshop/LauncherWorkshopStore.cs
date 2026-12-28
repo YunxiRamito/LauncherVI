@@ -1229,6 +1229,7 @@ internal static partial class LauncherWorkshopStore
 
         // VISE identity follows the ASI or Luau entry points across archive renames.
         string layout = LauncherWorkshopCatalogParser.LayoutModsDir;
+        IReadOnlyList<string> dependencies = [];
         List<string> detectedProxyFiles = [];
         if (string.Equals(ext, ".zip", StringComparison.OrdinalIgnoreCase))
         {
@@ -1239,6 +1240,9 @@ internal static partial class LauncherWorkshopStore
                 if (plugins.Length > 0)
                 {
                     layout = LauncherWorkshopCatalogParser.LayoutVisePlugins;
+                    // ViseEntries returns only top-level ASIs when present, otherwise script roots.
+                    if (IsViseScript(plugins[0]))
+                        dependencies = [LauncherWorkshopCatalogParser.ViseRuntimeId, ViseLuauId];
                     var identity = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", plugins)));
                     id = "local.vise-" + Convert.ToHexString(identity)[..24].ToLowerInvariant();
                 }
@@ -1319,6 +1323,7 @@ internal static partial class LauncherWorkshopStore
                     runningProcessChecker: runningProcessChecker,
                     language: language,
                     migration: migration,
+                    dependencies: dependencies,
                     repoWriteHeld: leases.Count != 0).GetAwaiter().GetResult();
                 if (res.Ok)
                     installedCount++;

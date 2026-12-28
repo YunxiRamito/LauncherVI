@@ -559,7 +559,7 @@ static async Task CheckBridgeAsync(string root, string publicKey, Func<byte[], s
             Interlocked.Increment(ref v2Reads);
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         }
-    }, publicKey, "alpha", UpdateTrustConfiguration.Compiled.FeedUris);
+    }, publicKey, "alpha", [r2, vi, vix]);
     Assert(await automatic.CheckAsync("1.2.1.0") is null && v2Reads == 2, "automatic checks cap v2 requests at two");
     using var cancel = new CancellationTokenSource();
     handler.ReplyAsync = (_, ct) => { cancel.Cancel(); return Task.FromCanceled<HttpResponseMessage>(ct); };

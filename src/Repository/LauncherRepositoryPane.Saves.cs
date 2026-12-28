@@ -20,6 +20,7 @@ public sealed partial class LauncherRepositoryPane
 {
     private sealed class SaveSlotCardView
     {
+        public required LauncherSaves.SlotChoice Choice { get; init; }
         public required string RootDir { get; init; }
         public required string SlotId { get; init; }
         public required string SlotDir { get; init; }
@@ -261,7 +262,16 @@ public sealed partial class LauncherRepositoryPane
         if (_selectedSaveId.Length == 0)
             return;
         if (!BeginSaveWork()) return;
-        try { MarkActiveSlot(_selectedSaveRoot, _selectedSaveId); }
+        try
+        {
+            if (_selectedSaveView is not { } view || !LauncherSaves.IsCurrentChoice(view.Choice))
+            {
+                ShowSavesNotice("savesFolderChanged");
+                RefreshSaves();
+                return;
+            }
+            MarkActiveSlot(_selectedSaveRoot, _selectedSaveId);
+        }
         finally { EndSaveWork(); }
     }
 
@@ -419,7 +429,9 @@ public sealed partial class LauncherRepositoryPane
         SaveRevealActionButton.IsEnabled = ready && ResolveRevealDir().Length > 0;
         foreach (var card in _saveRowStops) card.IsEnabled = ready;
         bool selected = ready && _selectedSaveId.Length > 0;
-        SaveSetActiveActionButton.IsEnabled = SaveShareActionButton.IsEnabled = SaveDeleteActionButton.IsEnabled = selected;
+        SaveShareActionButton.IsEnabled = selected;
+        SaveSetActiveActionButton.IsEnabled = SaveDeleteActionButton.IsEnabled =
+            selected && _selectedSaveView?.Choice.Ambiguous == false;
         SavesExportButton.IsEnabled = selected || (ready && _canBackup);
         SavesBackupButton.IsEnabled = ready && _canBackup;
         SavesImportButton.IsEnabled = SavesImportFolderButton.IsEnabled = SavesRestoreButton.IsEnabled = ready;
@@ -597,8 +609,9 @@ public sealed partial class LauncherRepositoryPane
             var settings = LauncherRuntime.Settings;
             var snapshot = SaveSnapshot(settings);
             string target = SavesDirNow();
+            var sameSelection = LauncherSaves.WatchSelection(settings);
             bool StillCurrent() => generation == _saveViewGeneration && ReferenceEquals(settings, LauncherRuntime.Settings)
-                && SameSaveContext(snapshot) && string.Equals(target, SavesDirNow(), StringComparison.OrdinalIgnoreCase);
+                && sameSelection() && SameSaveContext(snapshot) && string.Equals(target, SavesDirNow(), StringComparison.OrdinalIgnoreCase);
             if (PortInUse?.Invoke() == true)
             {
                 ShowSavesNotice("shaderCleanupBusy");
@@ -631,6 +644,11 @@ public sealed partial class LauncherRepositoryPane
             if (PortInUse?.Invoke() == true)
             {
                 ShowSavesNotice("shaderCleanupBusy");
+                return;
+            }
+            if (backupInfo.Status == "multiple_roots")
+            {
+                ShowSavesNotice("savesRestoreMultiRoot");
                 return;
             }
             if (backupInfo.Status is "invalid_zip" or "unreadable")
@@ -669,6 +687,8 @@ public sealed partial class LauncherRepositoryPane
             confirmBody.Children.Add(LauncherDialog.Text(
                 Loc("savesRestoreConfirmBackupNote", "还原前启动器会自动备份当前目录中的现有存档，确定要继续吗？"),
                 theme with { Text = theme.Muted }, fontSize: 12));
+            confirmBody.Children.Add(LauncherDialog.Text(Get("savesRestoreSelectionNote"),
+                theme with { Text = theme.Muted }, fontSize: 12));
 
             var confirmDialog = LauncherDialog.Create(
                 XamlRoot,
@@ -697,7 +717,8 @@ public sealed partial class LauncherRepositoryPane
 
             ShowSavesNotice("savesRestoreWorking");
             var result = await TrackSaveAsync("savesRestoreAction", () => LauncherSaves.RestoreBackupAsync(
-                settings, archive, target, null, CancellationToken.None, StillCurrent));
+                settings, archive, target, null, CancellationToken.None, StillCurrent,
+                persistSelection: () => LauncherSettingsStore.Save(settings), confirmed: backupInfo));
             if (!IsCurrentSaveView(generation)) return;
             ShowSavesNoticeText(result.Ok
                 ? string.Format(Get("savesRestoreDone"), result.Imported)
@@ -706,6 +727,8 @@ public sealed partial class LauncherRepositoryPane
                     "SaveBusy" => Get("shaderCleanupBusy"),
                     "SaveChanged" => Get("savesFolderChanged"),
                     "SaveInvalid" => Get("savesRestoreInvalidTarget"),
+                    "SaveMultipleRoots" => Get("savesRestoreMultiRoot"),
+                    "SavePersist" => Get("savesSelectionSaveFailed"),
                     "SaveBackup" => Get("savesRestoreBackupFailed"),
                     _ => result.Error,
                 });

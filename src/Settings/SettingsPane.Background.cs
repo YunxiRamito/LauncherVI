@@ -351,12 +351,7 @@ public sealed partial class SettingsPane
     private void ApplyLauncherWallpaper(AppearanceMaterial? material)
     {
         WallpaperImportGeneration++;
-        Commit(_appearance with
-        {
-            Material = material ?? _appearance.Material, WallpaperMode = material is null ? "none" : "material",
-            WallpaperSource = null,
-            WallpaperKind = null, WallpaperTitle = null
-        });
+        Commit(_appearance.WithLauncherBackground(material));
         UpdateWallpaperControls();
     }
 }

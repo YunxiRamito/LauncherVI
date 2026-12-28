@@ -53,8 +53,44 @@ internal static class LauncherProcess
     /// </summary>
     internal static Task WaitForExitOffThreadAsync(Process process, CancellationToken cancellation = default) =>
         Thread.CurrentThread.GetApartmentState() == ApartmentState.STA
-            ? Task.Run(() => process.WaitForExitAsync(cancellation), cancellation)
-            : process.WaitForExitAsync(cancellation);
+            ? Task.Run(() => WaitAndDrainAsync(process, cancellation), cancellation)
+            : WaitAndDrainAsync(process, cancellation);
+
+    // WaitForExitAsync also waits for EOF on redirected pipes. A script can leave a
+    // helper holding either write handle long after the actual process has exited.
+    // Bound only that final drain, never the lifetime of a running game or compiler.
+    private static async Task WaitAndDrainAsync(Process process, CancellationToken cancellation)
+    {
+        using var drain = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        void OnExit(object? sender, EventArgs args)
+        {
+            try { drain.CancelAfter(TimeSpan.FromSeconds(1)); }
+            catch (ObjectDisposedException) { } // A queued Exited callback can outlive the wait.
+        }
+
+        process.Exited += OnExit;
+        try
+        {
+            process.EnableRaisingEvents = true;
+            if (process.HasExited) OnExit(null, EventArgs.Empty);
+            await process.WaitForExitAsync(drain.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && process.HasExited)
+        {
+            // Suppress late output before the owner takes its final snapshot and disposes
+            // the process. Neither pipe need be redirected (e.g. a native game window).
+            try { process.CancelOutputRead(); } catch (Exception error) when
+                (error is InvalidOperationException or ObjectDisposedException) { }
+            try { process.CancelErrorRead(); } catch (Exception error) when
+                (error is InvalidOperationException or ObjectDisposedException) { }
+        }
+        finally
+        {
+            process.Exited -= OnExit;
+        }
+        cancellation.ThrowIfCancellationRequested();
+    }
+
     /// <param name="redirect">
     /// When false the child inherits the parent's handles and no stream encoding is set.
     /// Process.Start throws "StandardOutputEncoding is only supported when standard output
@@ -147,11 +183,12 @@ internal static class LauncherProcess
             catch (OperationCanceledException)
             {
                 LauncherJob.KillTree(process);
-                return new ProcessResult(-1, output.ToString(), error.ToString() + "（进程超时或已取消）");
+                lock (gate)
+                    return new ProcessResult(-1, output.ToString(), error.ToString() + "（进程超时或已取消）");
             }
 
-            process.WaitForExit();
-            return new ProcessResult(process.ExitCode, output.ToString(), error.ToString());
+            lock (gate)
+                return new ProcessResult(process.ExitCode, output.ToString(), error.ToString());
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException
                                               or PlatformNotSupportedException)

@@ -216,7 +216,7 @@ public sealed partial class MainWindow
                 return;
 
             PreferencesPane.SetWallpaperStatus(_text.Get("wallpaperImporting"));
-            ImportedWallpaperResult imported = await Task.Run(() => LauncherWallpaperStore.ImportCustomFile(selectedPath));
+            ImportedWallpaperResult imported = await Task.Run(() => LauncherWallpaperStore.ImportCustomFileAsync(selectedPath));
             if (_closed || generation != PreferencesPane.WallpaperImportGeneration)
             {
                 LauncherWallpaperStore.RemoveImportedCopy(imported.StoredFileName);

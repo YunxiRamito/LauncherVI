@@ -26,7 +26,7 @@ public sealed partial class MainWindow
     private void EndPluginSessionIfOpen() => Sessions.EndObservation();
 
     private async Task<LaunchSessions.Attempt> BeginPluginLaunchAsync(LaunchPlan plan, string repositoryId,
-        string repositoryVersion, Action<string>? log = null, bool recovery = false)
+        string repositoryVersion, Action<string>? log = null, bool recovery = false, GpuAdapter? recoveryGpu = null)
     {
         Sessions.ClosePlugin();
         var host = _pluginHost;
@@ -39,6 +39,9 @@ public sealed partial class MainWindow
             }
             catch (Exception error) { LauncherLog.Write("plugins", $"应用插件配置失败：{error.Message}"); }
         }
+
+        if (recovery)
+            LauncherLarpLaunch.ApplyRecoveryLimits(plan, recoveryGpu);
 
         var attempt = Sessions.Begin(new LaunchSessionInfo
         {

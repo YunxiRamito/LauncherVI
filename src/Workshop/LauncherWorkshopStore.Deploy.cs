@@ -1300,6 +1300,13 @@ internal static partial class LauncherWorkshopStore
             return RepairChanged(language);
         records.Remove(target);
 
+        WorkshopOperationResult EntryConflict(string file) => new(false, Loc(language,
+            $"入口文件已更改或移动，已保留安装记录。请检查后重试：{file}",
+            $"入口檔案已變更或移動，已保留安裝記錄。請檢查後再試：{file}",
+            $"The entry file changed or moved. The installation record was kept. Check the file and retry: {file}",
+            $"起動ファイルが変更または移動されたため、インストール記録を保持しました。ファイルを確認して再試行してください：{file}"),
+            target.InstalledPath, target);
+
         // Ownership is by physical path, including old ledgers whose root is the mods folder.
         var retained = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var other in records.Where(r => r.Kind == "mod" &&
@@ -1312,29 +1319,55 @@ internal static partial class LauncherWorkshopStore
         foreach (string raw in target.Files)
         {
             string rel = raw.Replace('\\', '/');
+            bool entry = IsToggleablePlugin(rel);
             if (!LocalModMigration.SafeRelative(rel) ||
-                !LauncherPaths.TryResolveInside(target.InstalledPath, rel, out var slot) || retained.Contains(slot))
+                !LauncherPaths.TryResolveInside(target.InstalledPath, rel, out var slot))
+            {
+                if (entry) return EntryConflict(rel);
                 continue;
-            string actual = target.DisabledFiles.Contains(rel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)
-                ? rel + DisabledSuffix : rel;
+            }
+            if (retained.Contains(slot)) continue;
+            bool disabled = target.DisabledFiles.Contains(rel + DisabledSuffix, StringComparer.OrdinalIgnoreCase);
+            string actual = disabled ? rel + DisabledSuffix : rel;
+            // An external toggle must not orphan a still-loadable plugin. Missing
+            // entry files are treated as possible renames and keep the inventory.
+            if (entry && (LauncherPaths.HasReparsePoint(target.InstalledPath, Path.GetDirectoryName(slot)!) ||
+                Occupied(disabled ? slot : slot + DisabledSuffix)))
+                return EntryConflict(disabled ? rel : rel + DisabledSuffix);
             if (LauncherPaths.TryResolveFileInside(target.InstalledPath, actual, out string path))
                 candidates[path] = rel;
+            else if (entry)
+                // A missing entry may have been renamed or removed outside the launcher.
+                // Keep the ledger so the user can repair or explicitly forget it.
+                return EntryConflict(actual);
         }
         if (FindLockedFile(candidates.Select(p => (p.Key, p.Value))) is { } locked)
             return new(false, FormatFileLocked(language, target.TargetRepo, locked), target.InstalledPath, target, ProcessLocked: true);
 
         var keepConfigs = ModMenu.ModifiedConfigs(target);
+        // Validate every entry before staging any file. Preserve edited configs and
+        // resources as before, but never report a live replacement as uninstalled.
+        var removable = new List<string>();
+        foreach (var (path, rel) in candidates)
+        {
+            bool entry = IsToggleablePlugin(rel);
+            if (!entry && keepConfigs.Contains(rel)) continue;
+            target.FileHashes.TryGetValue(rel, out var hash);
+            if (((ProtectedViseRecord(target) || hash != null) && !ViseFileMatches(target, rel, path)) ||
+                (IsProxyRelativePath(rel, target.ProxyFiles) && !IsOwnedProxyFile(path, target.ProxyMarker, hash)))
+            {
+                if (entry) return EntryConflict(rel);
+                continue;
+            }
+            removable.Add(path);
+        }
         string stage = Path.Combine(LauncherPaths.CacheDir, "workshop-staging", $"remove-{Guid.NewGuid():N}");
         var moved = new List<(string From, string To)>();
         Directory.CreateDirectory(stage);
         try
         {
-            foreach (var (path, rel) in candidates)
+            foreach (string path in removable)
             {
-                if (keepConfigs.Contains(rel)) continue;
-                target.FileHashes.TryGetValue(rel, out var hash);
-                if ((ProtectedViseRecord(target) || hash != null) && !ViseFileMatches(target, rel, path)) continue;
-                if (IsProxyRelativePath(rel, target.ProxyFiles) && !IsOwnedProxyFile(path, target.ProxyMarker, hash)) continue;
                 string backup = Path.Combine(stage, $"prior-{moved.Count}");
                 File.Move(path, backup);
                 moved.Add((path, backup));

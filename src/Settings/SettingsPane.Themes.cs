@@ -240,7 +240,8 @@ public sealed partial class SettingsPane
             options.AddRange(_themePacks.Where(CanApplyTheme).Select(theme => new ThemePackOption(theme.Id, theme.DisplayName)));
             var remembered = selectedTheme ?? RememberedTheme;
             SyncComboBoxOptions(ActiveThemePackComboBox, options, remembered?.Id ?? string.Empty);
-            ThemePackRemoveButton.IsEnabled = remembered is not null || _themePacks.Any(pack => !CanApplyTheme(pack));
+            ThemePackRemoveButton.IsEnabled = remembered is not null || _incompatibleThemes.Count > 0 ||
+                _themePacks.Any(pack => !CanApplyTheme(pack));
             bool offerLayout = _appearance.HasWallpaper || selectedTheme is not null;
             ThemeLayoutButton.Visibility = offerLayout ? Visibility.Visible : Visibility.Collapsed;
             Grid.SetColumnSpan(ThemePackOpenWorkshopButton, offerLayout ? 1 : 2);
@@ -364,23 +365,26 @@ public sealed partial class SettingsPane
         // A legacy media pack can be removed even if it cannot run on this machine.
         var menu = new MenuFlyout { AreOpenCloseAnimationsEnabled = !_reduceMotion };
         var selected = RememberedTheme;
-        foreach (var pack in _themePacks)
+        void AddRemoval(string id, string displayName)
         {
-            if (pack != selected && CanApplyTheme(pack)) continue;
             var item = new MenuFlyoutItem
             {
-                Text = string.Format(_text("skinNamedOption"), _text("workshopUninstall"), pack.DisplayName),
+                Text = string.Format(_text("skinNamedOption"), _text("workshopUninstall"), displayName),
                 RequestedTheme = ActualTheme
             };
-            AutomationProperties.SetAutomationId(item, "ThemePackRemove_" + pack.Id);
+            AutomationProperties.SetAutomationId(item, "ThemePackRemove_" + id);
             item.Click += (_, _) =>
             {
                 menu.Hide();
                 if (BackgroundDialogOpen && _backgroundSource == BackgroundSource.Launcher)
-                    RequestThemeRemoval(pack.Id);
+                    RequestThemeRemoval(id);
             };
             menu.Items.Add(item);
         }
+        foreach (var pack in _themePacks)
+            if (pack == selected || !CanApplyTheme(pack)) AddRemoval(pack.Id, pack.DisplayName);
+        foreach (var blocked in _incompatibleThemes)
+            AddRemoval(blocked.Id, string.Format(_text("skinIncompatibleInstalled"), blocked.DisplayName, blocked.MinLauncherVersion));
         if (menu.Items.Count == 0) return;
         menu.Opened += (_, _) =>
         {

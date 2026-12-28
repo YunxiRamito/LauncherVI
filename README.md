@@ -20,7 +20,7 @@
 
 [开发总规范](docs/development/README.md) · [贡献指南](CONTRIBUTING.md) · [使用与开发文档](docs/README.md) · [版本记录](CHANGELOG.md) · [历史归档](docs/archive/README.md)
 
-> `main` 已转入 2.0 开发，1.x 在 [1.2.1](https://github.com/YunxiRamito/LauncherVI/releases/tag/v1.2.1) 后停止维护。当前 [2.0 预览版](https://github.com/YunxiRamito/LauncherVI/releases/tag/v2.0.0-alpha.1) 需手动安装，使用独立目录和设置。
+> `main` 已转入 2.0 开发，1.x 在 [1.2.1](https://github.com/YunxiRamito/LauncherVI/releases/tag/v1.2.1) 后停止维护。当前 [2.0 预览版](https://github.com/YunxiRamito/LauncherVI/releases/tag/v2.0.0-alpha.2) 需手动安装，使用独立目录和设置。
 
 ## 项目介绍
 

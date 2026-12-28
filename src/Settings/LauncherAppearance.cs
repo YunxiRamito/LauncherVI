@@ -96,6 +96,15 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
     internal AppearanceMaterial EffectiveMaterial =>
         WallpaperMode == "material" && MotionEffects == AppearanceMotionEffects.Full ? Material : AppearanceMaterial.Solid;
 
+    internal LauncherAppearanceSettings WithLauncherBackground(AppearanceMaterial? material) => this with
+    {
+        Material = material ?? Material,
+        WallpaperMode = material is null ? "none" : "material",
+        WallpaperSource = null,
+        WallpaperKind = null,
+        WallpaperTitle = null
+    };
+
     internal static string[] NormalizePinnedSettingsPages(string[]? pages)
     {
         if (pages is null)
@@ -158,6 +167,20 @@ internal static class LauncherAppearanceFile
         public string? WallpaperFit { get; init; }
     }
 
+    // 1.x wrote "none" (or no wallpaper field) for every system material. Alpha 1
+    // writes all six preferences even when selecting the city with a remembered material.
+    private static bool LegacyMaterial(StoredAppearance stored) =>
+        stored.WallpaperMode is null or "none" && string.IsNullOrWhiteSpace(stored.WallpaperSource) &&
+        stored.Material is { } material && material != LauncherAppearanceSettings.Defaults.Material &&
+        stored.SoundMode is null && stored.IntroMotion is null && stored.LoadingMotion is null &&
+        stored.PageMotion is null && stored.DialogMotion is null && stored.ControlMotion is null;
+
+    internal static void NormalizeBackupBackground(System.Text.Json.Nodes.JsonObject backup)
+    {
+        if (backup.Deserialize<StoredAppearance>(Json) is { } stored && LegacyMaterial(stored))
+            backup["wallpaperMode"] = "material";
+    }
+
     internal static LauncherAppearanceSettings Load()
     {
         var defaults = LauncherAppearanceSettings.Defaults;
@@ -183,7 +206,7 @@ internal static class LauncherAppearanceFile
             string? source = stored.WallpaperMode is ("we" or "custom") &&
                 stored.WallpaperSource is { Length: <= 1024 } pathValue && !string.IsNullOrWhiteSpace(pathValue)
                 ? pathValue : null;
-            string wallpaperMode = stored.WallpaperMode == "material" ? "material"
+            string wallpaperMode = stored.WallpaperMode == "material" || LegacyMaterial(stored) ? "material"
                 : source is not null ? stored.WallpaperMode! : "none";
             // Earlier builds saved "Wallpaper" in the light/dark setting. Keep the user's
             // wallpaper and follow its colors instead of activating an old account or preset.
@@ -251,8 +274,13 @@ internal static class LauncherAppearanceFile
         string? temporaryPath = null;
         try
         {
-            string path = LauncherSettingsPaths.ForWrite("appearance.json",
-                Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR"), FilePath, CanRead);
+            string? directory = Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR");
+            // The previous live file becomes the rolling backup. Only retire a copy
+            // when it leaves that backup as well. A failed roll must retain its media.
+            string? backup = string.IsNullOrEmpty(directory) ? LauncherSettingsPaths.Backup("appearance.json") : null;
+            string? retire = null;
+            if (backup is not null) TryReadCustomSource(backup, out retire);
+            string path = LauncherSettingsPaths.ForWrite("appearance.json", directory, FilePath, CanRead);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
             string? accent = LauncherPalette.NormalizeLauncherAccentId(settings.LauncherAccentId);
@@ -271,6 +299,9 @@ internal static class LauncherAppearanceFile
                 JsonSerializer.Serialize(file, settings, Json);
             File.Move(temporaryPath, path, overwrite: true);
             temporaryPath = null;
+            if (backup is not null && retire is not null && !SameWallpaper(retire, settings.WallpaperSource) &&
+                TryReadCustomSource(backup, out var retained) && !SameWallpaper(retire, retained))
+                LauncherWallpaperStore.RemoveImportedCopy(retire);
             return true;
         }
         catch (Exception error) when (IsPathError(error))
@@ -285,6 +316,24 @@ internal static class LauncherAppearanceFile
                 catch (Exception error) when (IsPathError(error)) { }
             }
         }
+    }
+
+    private static bool SameWallpaper(string name, string? source) =>
+        string.Equals(name, Path.GetFileName(source), StringComparison.OrdinalIgnoreCase);
+
+    private static bool TryReadCustomSource(string path, out string? source)
+    {
+        source = null;
+        try
+        {
+            if (!File.Exists(path)) return true;
+            using var file = File.OpenRead(path);
+            if (file.Length > 16384 || JsonSerializer.Deserialize<StoredAppearance>(file, Json) is not { } stored)
+                return false;
+            if (stored.WallpaperMode == "custom") source = stored.WallpaperSource;
+            return true;
+        }
+        catch (Exception error) when (IsPathError(error) || error is JsonException) { return false; }
     }
 
     private static bool CanRead(string path)

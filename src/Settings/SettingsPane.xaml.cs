@@ -2283,7 +2283,7 @@ public sealed partial class SettingsPane : UserControl
         if (!connection)
             ConnectionSettingsControl.CancelPendingProbe();
         if (!precompile)
-            PrecompileControl.CancelPendingRun();
+            PrecompileControl.CancelNvidiaProbe();
 
         // Keep Stage 2 content settled horizontally so it glides cleanly with the single
         // Composition transition without conflicting vertical card bounce.

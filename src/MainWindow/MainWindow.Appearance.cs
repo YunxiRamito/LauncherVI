@@ -162,10 +162,6 @@ public sealed partial class MainWindow
         ApplyAppearance();
         bool saved = LauncherAppearanceFile.Save(settings);
         PreferencesPane.SetAppearanceSaveFailed(!saved);
-        // A failed save still points at the prior file on disk.
-        if (saved && previous.WallpaperMode == "custom" &&
-            !string.Equals(previous.WallpaperSource, settings.WallpaperSource, StringComparison.OrdinalIgnoreCase))
-            LauncherWallpaperStore.RemoveImportedCopy(previous.WallpaperSource);
     }
 
     private void SystemColorsChanged(UISettings sender, object args) => QueueSystemAppearance();

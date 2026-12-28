@@ -961,14 +961,14 @@ public sealed partial class LauncherRepositoryPane : UserControl
             string pending = LauncherSaves.PendingSlotSourceFor(live, repo);
             RefreshProfiles(snapshot.Saves.Profile);
             string profileLabel = ProfileLabel(snapshot.Saves.Profile);
-            var rows = await Task.Run(() => ReadSaveRows(snapshot, profileLabel, active, pending, recover));
+            var rows = await Task.Run(() => LauncherSaves.ReadSlotChoices(snapshot, repo, profileLabel, active, pending, recover));
             if (!SavePageVisible) return;
             if (generation != _saveViewGeneration) _refreshSlotsAgain = true;
             if (!SameSaveContext(snapshot) || active != ActiveSlotForCurrentRepo()
                 || pending != LauncherSaves.PendingSlotSourceFor(LauncherRuntime.Settings, repo))
                 _refreshSlotsAgain = true;
             if (_refreshSlotsAgain) return;
-            ApplySaveRows(snapshot, rows, active);
+            ApplySaveRows(snapshot, rows);
             _displayedSaveContext = snapshot;
         }
         catch (Exception error) when (IsFolderError(error))
@@ -992,73 +992,9 @@ public sealed partial class LauncherRepositoryPane : UserControl
             UpdateSaveWorkButtons();
     }
 
-    private sealed record SaveRows(bool HasRoots, bool CanBackup, string Current, bool Exists, string ActiveRoot,
-        string PendingSource, bool ContainsActive, List<(SaveRoot Root, SaveSlot Slot)> Slots,
-        Dictionary<SaveRoot, string> RootPaths);
-
-    private static SaveRows ReadSaveRows(LauncherSettings settings, string profileLabel, string activeSlotId, string pendingSource, bool recover)
+    private void ApplySaveRows(LauncherSettings settings, LauncherSaves.SlotList rows)
     {
-        // Navigation (including AI page requests) and automatic refreshes must stay read-only.
-        // Only an explicit local refresh may recover a displaced slot before discovery.
-        string currentSavesDir = LauncherSaves.ResolveSavesDirFor(settings, settings.Ui.SelectedRepo);
-        bool discover = settings.Saves.Profile == 0 && settings.Saves.Dir.Length == 0;
-        if (recover && !discover)
-            LauncherSaves.EnsureReplacementsRecovered(currentSavesDir);
-        var roots = new List<SaveRoot> { new() { SavesDir = currentSavesDir, Label = profileLabel } };
-        if (discover)
-            roots.AddRange(LauncherSaves.DiscoverRoots(settings));
-        var slots = new List<(SaveRoot Root, SaveSlot Slot)>();
-        string activeSavesDir = LauncherSaves.CanonicalPath(currentSavesDir);
-        var activeRoot = roots.FirstOrDefault(r =>
-            string.Equals(LauncherSaves.CanonicalPath(r.SavesDir), activeSavesDir, StringComparison.OrdinalIgnoreCase));
-
-        // 优先展示当前仓库实际生效的 saves 目录；未手动锁定存档目录时，再补充其它根中不同槽位或不同进度的存档
-        // （按 SlotId + Title + Size 去重，既避免导入/同步后出现两份完全相同的副本，也能及时看到游戏内新建或跨仓库的存档）。
-        var activeSlots = activeRoot is not null ? LauncherSaves.ListSlots(activeRoot.SavesDir, recover: recover && discover) : [];
-        var seenSignatures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (activeRoot is not null)
-        {
-            foreach (var slot in activeSlots)
-            {
-                seenSignatures.Add($"{slot.Id}|{slot.Title}|{slot.Size}");
-                slots.Add((activeRoot, slot));
-            }
-        }
-        if (discover)
-        {
-            foreach (var root in roots)
-            {
-                if (activeRoot is not null && string.Equals(
-                        LauncherSaves.CanonicalPath(root.SavesDir), activeSavesDir, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                try
-                {
-                    foreach (var slot in LauncherSaves.ListSlots(root.SavesDir, recover: recover))
-                    {
-                        if (seenSignatures.Add($"{slot.Id}|{slot.Title}|{slot.Size}"))
-                            slots.Add((root, slot));
-                    }
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    continue;
-                }
-            }
-        }
-
-        string pendingSourceDir = LauncherSaves.CanonicalPath(pendingSource);
-        bool activeRootHasActiveSlot = activeSlotId.Length > 0 && activeSlots.Any(s =>
-            string.Equals(s.Id, activeSlotId, StringComparison.OrdinalIgnoreCase));
-
-        return new SaveRows(roots.Count > 0, activeSlots.Count > 0, currentSavesDir, Directory.Exists(currentSavesDir),
-            activeSavesDir, pendingSourceDir, activeRootHasActiveSlot, slots,
-            roots.ToDictionary(root => root, root => LauncherSaves.CanonicalPath(root.SavesDir)));
-    }
-
-    private void ApplySaveRows(LauncherSettings settings, SaveRows rows, string activeSlotId)
-    {
-        string previousRoot = LauncherSaves.CanonicalPath(_selectedSaveRoot);
-        string previousId = _selectedSaveId;
+        string previousDirectory = _selectedSaveDir;
         SavesSlotsPanel.Children.Clear();
         _saveRowStops.Clear();
         _saveCards.Clear();
@@ -1066,10 +1002,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         var slots = rows.Slots;
         string currentSavesDir = _currentSavesDir = rows.Current;
         _currentSavesDirExists = rows.Exists;
-        string activeSavesDir = rows.ActiveRoot;
-        string pendingSourceDir = rows.PendingSource;
-        bool activeRootHasActiveSlot = rows.ContainsActive;
-        bool hasRoots = rows.HasRoots;
+        bool hasRoots = currentSavesDir.Length > 0 || slots.Count > 0;
         _hasSaveRoots = hasRoots;
         _canBackup = rows.CanBackup;
         bool hasSlots = slots.Count > 0;
@@ -1092,17 +1025,19 @@ public sealed partial class LauncherRepositoryPane : UserControl
         SaveSlotCardView? matchActive = null;
         SaveSlotCardView? firstView = null;
 
-        foreach (var (root, slot) in slots.Take(30))
+        foreach (var choice in slots.Take(30))
         {
+            var slot = choice.Slot;
             var (displayTitle, slotBadge) = SaveSlotLabels(slot);
+            string label = choice.Label;
+            if (choice.Ambiguous || slots.Any(other => !ReferenceEquals(choice, other) &&
+                    other.Slot.Id.Equals(slot.Id, StringComparison.OrdinalIgnoreCase)))
+                label += $" · {slot.Provider}/{slot.User}";
             string metaText = slot.IsAutosave
-                ? $"{root.Label} · {Get("savesSlotAutosaveHint")} · {slot.ModifiedLabel} · {slot.SizeLabel}"
-                : $"{root.Label} · {slot.ModifiedLabel} · {slot.SizeLabel}";
-            string rootCanonical = rows.RootPaths[root];
-            bool idMatches = activeSlotId.Length > 0 && string.Equals(activeSlotId, slot.Id, StringComparison.OrdinalIgnoreCase);
-            bool isActive = idMatches && (pendingSourceDir.Length > 0
-                ? string.Equals(rootCanonical, pendingSourceDir, StringComparison.OrdinalIgnoreCase)
-                : !activeRootHasActiveSlot || string.Equals(rootCanonical, activeSavesDir, StringComparison.OrdinalIgnoreCase));
+                ? $"{label} · {Get("savesSlotAutosaveHint")} · {slot.ModifiedLabel} · {slot.SizeLabel}"
+                : $"{label} · {slot.ModifiedLabel} · {slot.SizeLabel}";
+            if (choice.Ambiguous) metaText += $" · {Get("savesAmbiguousSlot")}";
+            bool isActive = choice.IsActive;
 
             var card = new Button
             {
@@ -1247,7 +1182,8 @@ public sealed partial class LauncherRepositoryPane : UserControl
             card.Content = grid;
             var view = new SaveSlotCardView
             {
-                RootDir = root.SavesDir,
+                Choice = choice,
+                RootDir = choice.RootDir,
                 SlotId = slot.Id,
                 SlotDir = slot.Dir,
                 DisplayTitle = displayTitle,
@@ -1287,9 +1223,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             firstView ??= view;
             if (isActive && matchActive is null)
                 matchActive = view;
-            if (previousId.Length > 0
-                && string.Equals(previousId, slot.Id, StringComparison.OrdinalIgnoreCase)
-                && (previousRoot.Length == 0 || string.Equals(previousRoot, rootCanonical, StringComparison.OrdinalIgnoreCase)))
+            if (string.Equals(previousDirectory, slot.Dir, StringComparison.OrdinalIgnoreCase))
             {
                 matchPrevious = view;
             }

@@ -2,6 +2,9 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security;
 using LauncherVI.Engine;
+using Windows.Graphics.Imaging;
+using Windows.Media.Editing;
+using StorageFile = Windows.Storage.StorageFile;
 
 namespace LauncherVI;
 
@@ -57,7 +60,7 @@ internal static class LauncherWallpaperStore
 
     internal static string WallpapersDir => Path.Combine(LauncherPaths.DataDir, "wallpapers");
 
-    internal static ImportedWallpaperResult ImportCustomFile(string sourcePath)
+    internal static async Task<ImportedWallpaperResult> ImportCustomFileAsync(string sourcePath)
     {
         if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
             throw new FileNotFoundException("Selected wallpaper file does not exist.", sourcePath);
@@ -79,7 +82,24 @@ internal static class LauncherWallpaperStore
             throw new IOException("Wallpaper storage must be a local directory.");
         string storedName = $"custom-{Guid.NewGuid():N}{ext}";
         string dest = Path.Combine(dir, storedName);
-        File.Copy(sourcePath, dest, overwrite: false);
+        // Validate the exact bytes that the player will use, off the UI thread.
+        // The previous selection and its backup are untouched until this succeeds.
+        try
+        {
+            using (var source = File.OpenRead(sourcePath))
+            using (var target = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                if (source.Length <= 0 || source.Length > limit)
+                    throw new InvalidDataException("Wallpaper file size changed.");
+                source.CopyTo(target);
+            }
+            await ValidateMediaAsync(dest, isVideo).ConfigureAwait(false);
+        }
+        catch
+        {
+            RemoveImportedCopy(storedName);
+            throw;
+        }
 
         string title = Path.GetFileNameWithoutExtension(sourcePath);
         if (string.IsNullOrWhiteSpace(title))
@@ -87,6 +107,39 @@ internal static class LauncherWallpaperStore
 
         LauncherLog.Write("wallpaper", $"已导入自定义壁纸：{storedName} ({info.Length} bytes, kind={(isVideo ? "video" : "image")})");
         return new ImportedWallpaperResult(storedName, isVideo ? WallpaperMediaKind.Video : WallpaperMediaKind.Image, title);
+    }
+
+    private static async Task ValidateMediaAsync(string path, bool video)
+    {
+        try
+        {
+            if (video)
+            {
+                var clip = await MediaClip.CreateFromFileAsync(await StorageFile.GetFileFromPathAsync(path));
+                var composition = new MediaComposition();
+                composition.Clips.Add(clip);
+                using var frame = await composition.GetThumbnailAsync(TimeSpan.Zero, 64, 64, VideoFramePrecision.NearestKeyFrame);
+                if (frame.Size == 0) throw new InvalidDataException("Empty video frame.");
+                return;
+            }
+
+            using var file = File.OpenRead(path);
+            using var stream = file.AsRandomAccessStream();
+            var decoder = await BitmapDecoder.CreateAsync(stream);
+            var transform = new BitmapTransform
+            {
+                ScaledWidth = Math.Min(decoder.PixelWidth, 1920u),
+                ScaledHeight = Math.Min(decoder.PixelHeight, 1920u)
+            };
+            var pixels = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+                transform, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+            if (pixels.DetachPixelData().Length == 0) throw new InvalidDataException("Empty image.");
+        }
+        catch (Exception error) when (error is COMException or ArgumentException or InvalidOperationException or
+            NotSupportedException or IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidDataException(error.Message, error);
+        }
     }
 
     internal static void RemoveImportedCopy(string? storedName)

@@ -40,9 +40,10 @@ public sealed partial class AiChatDrawerPane
                 _ => throw new InvalidDataException()
             };
             if (McpToolHelpers.ExistingBackup(file, variable) is not { } path) return null;
-            return new AiSettingsBackup(scope,
-                ReadManagedJson(LauncherSettingsPaths.Current(file), scope == "settings"),
-                ReadManagedJson(path, scope == "settings"));
+            var live = ReadManagedJson(LauncherSettingsPaths.Current(file), scope == "settings");
+            var backup = ReadManagedJson(path, scope == "settings");
+            if (scope == "appearance") LauncherAppearanceFile.NormalizeBackupBackground(backup);
+            return new AiSettingsBackup(scope, live, backup);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException
             or InvalidDataException or ArgumentException or InvalidOperationException) { return null; }
@@ -74,6 +75,12 @@ public sealed partial class AiChatDrawerPane
             JsonSerializer.SerializeToNode(current, options))) return false;
         TEnum Read<TEnum>(string key, TEnum fallback) where TEnum : struct, Enum =>
             patch[key] is { } node ? Enum.Parse<TEnum>(node.GetValue<string>()) : fallback;
+        if (patch["wallpaperMode"] is { } mode)
+        {
+            if (current.HasWallpaper) return false;
+            current = current.WithLauncherBackground(mode.GetValue<string>() == "material"
+                ? Read("material", current.Material) : null);
+        }
         return McpToolHelpers.SaveAppearanceVerified(current with
         {
             Theme = Read("theme", current.Theme), WindowStyle = Read("windowStyle", current.WindowStyle),

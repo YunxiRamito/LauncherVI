@@ -2,7 +2,7 @@
 
 ## 2.0 预览版
 
-首个预览版仅允许手动下载安装器。构建时使用 `-Channel preview -TrustFile Updates\trust.preview.json`，发布标签为 `v2.0.0-alpha.1`，内部数字版本为 `1.9.0.0`。预览配置不包含公钥或更新源，无法接收历史 `alpha` 正式通道的包。请从 [GitHub Releases](https://github.com/YunxiRamito/LauncherVI/releases) 选择预览版安装器。退出预览时卸载独立的 Preview，保留正式版与其数据。不要向正式版更新源推送预览包。
+当前预览版仅允许手动下载安装器。构建时使用 `-Channel preview -TrustFile Updates\trust.preview.json`，发布标签为 `v2.0.0-alpha.2`，内部数字版本为 `1.9.0.1`。预览配置不包含公钥或更新源，无法接收历史 `alpha` 正式通道的包。请从 [GitHub Releases](https://github.com/YunxiRamito/LauncherVI/releases) 选择预览版安装器。退出预览时卸载独立的 Preview，保留正式版与其数据。不要向正式版更新源推送预览包。
 
 使用锁定 SDK 和专用空目录运行 `dotnet run --project Updates/test/UpdateChecks.csproj -c Release -p:ManualPreviewChecks=true -- <目录> --preview-only`，核对自动、手动、公告触发的检查以及两个通道的缓存隔离。
 

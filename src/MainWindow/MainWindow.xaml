@@ -752,13 +752,12 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- 主页「继续上次存档」直达卡片：有可用存档且端口就绪时显示，一点续玩，右侧下拉可切最近槽位。 -->
+                    <!-- 主页「继续上次存档」直达卡片：有可用存档且端口就绪时显示，一点续玩。 -->
                     <Grid x:Name="ContinueSaveCard" Grid.Row="1" Grid.ColumnSpan="2"
                           Margin="0,0,0,6" Visibility="Collapsed" ColumnSpacing="4"
                           AutomationProperties.AutomationId="ContinueSaveCard">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="36" />
                         </Grid.ColumnDefinitions>
                         <Button x:Name="ContinueSaveButton" Grid.Column="0" MinHeight="42" Padding="11,6"
                                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
@@ -785,19 +784,6 @@
                                                Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" MaxLines="1" />
                                 </StackPanel>
                             </Grid>
-                        </Button>
-                        <Button x:Name="ContinueSaveMenuButton" Grid.Column="1" MinHeight="42" Padding="0"
-                                HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                Background="{StaticResource HomeSurfaceBrush}" BorderBrush="{StaticResource CommandEdgeBrush}" BorderThickness="1"
-                                Foreground="{StaticResource MutedBrush}" RenderTransformOrigin="0.5,0.5"
-                                Template="{StaticResource SolidSurfaceButtonTemplate}"
-                                FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
-                                AutomationProperties.AutomationId="ContinueSaveMenuButton"
-                                Click="ContinueSaveMenuButton_Click" KeyDown="ContinueSaveMenuButton_KeyDown">
-                            <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                            <FontIcon Glyph="&#xE70D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11"
-                                      AutomationProperties.AccessibilityView="Raw" />
                         </Button>
                     </Grid>
 

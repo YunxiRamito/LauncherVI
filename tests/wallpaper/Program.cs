@@ -14,8 +14,9 @@ string root = LauncherPaths.DataDir;
 try
 {
     string outside = Path.Combine(root, "input.png");
-    File.WriteAllBytes(outside, [1, 2, 3]);
-    var first = Store.ImportCustomFile(outside);
+    File.WriteAllBytes(outside, Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAABAAAAAQBPJcTWAAAAEElEQVR4nGNgGAWjYBTAAAADEAABPywr7AAAAABJRU5ErkJggg=="));
+    var first = await Store.ImportCustomFileAsync(outside);
     var prefs = new LauncherAppearanceSettings("custom", first.StoredFileName, 98, 50, "unknown");
     var active = await Store.ResolveActiveAsync(prefs, CancellationToken.None)
         ?? throw new InvalidOperationException("custom image could not be resolved");
@@ -41,21 +42,20 @@ try
     File.WriteAllBytes(unrelated, [7]);
     string video = Path.Combine(root, "sample.mp4");
     File.WriteAllBytes(video, []);
-    try { Store.ImportCustomFile(video); throw new Exception("empty import accepted"); }
+    try { await Store.ImportCustomFileAsync(video); throw new Exception("empty import accepted"); }
     catch (InvalidDataException) { }
     Check(Store.ResolveActive(prefs) != null, "invalid replacement preserves previous selection");
-    File.WriteAllBytes(video, [4, 5, 6]);
-    var second = Store.ImportCustomFile(video);
-    Check(File.Exists(active.MainPath), "prior wallpaper survives until settings are committed");
-    Store.RemoveImportedCopy(first.StoredFileName);
-    Check(Store.ResolveActive(prefs with { WallpaperSource = second.StoredFileName })?.Kind == WallpaperMediaKind.Video,
-        "custom video selected");
-    Check(await Store.ResolveActiveAsync(prefs, CancellationToken.None) is null, "removed source falls back");
-    Check(!File.Exists(active.MainPath) && File.Exists(outside), "only old imported copy removed");
-    Store.RemoveImportedCopy("custom-family.jpg");
-    Store.RemoveImportedCopy(second.StoredFileName);
-    Check(File.Exists(unrelated) && !File.Exists(Path.Combine(Store.WallpapersDir, second.StoredFileName)),
-        "restore default preserves unrelated files");
+    foreach (string name in new[] { "broken.png", "broken.mp4" })
+    {
+        string broken = Path.Combine(root, name);
+        File.WriteAllBytes(broken, [1, 2, 3]);
+        try { await Store.ImportCustomFileAsync(broken); throw new Exception("undecodable import accepted"); }
+        catch (InvalidDataException) { }
+        Check(Store.ResolveActive(prefs) != null && File.Exists(broken) && Directory.GetFiles(Store.WallpapersDir).Length == 2,
+            "decode failure preserves previous selection and cleans only the new copy " + name);
+    }
+    // Video decoding is platform-owned and covered by app smoke validation.
+    Check(Store.ResolveActive(prefs) != null, "image remains selected after decode checks");
     string dir = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
     string project = Path.Combine(dir, "project.json");
     File.WriteAllText(project, """{"type":"image","file":"../input.png"}""");

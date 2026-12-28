@@ -284,6 +284,7 @@ try
     {
         Check("VISE legacy extra ownership transfer", () => LegacyExtraChecks.Run(testRoot));
         Check("VISE dependency protection, approvals and rollback", () => WorkshopDependencyChecks.Run(testRoot));
+        Check("VISE entry conflicts, local Luau and legacy dependencies", () => WorkshopAlphaReadinessChecks.Run(testRoot));
         if (args is ["--dependencies"]) return failed == 0 ? 0 : 1;
     }
     if (args.Length == 0 || args is ["--mod-menu"])
@@ -2031,7 +2032,7 @@ try
         Assert(!toggleBlocked.Ok && toggleBlocked.ProxyConflict, "disabling third-party winmm.dll must abort with ProxyConflict");
 
         var uninstallRes = LauncherWorkshopStore.UninstallModRecord(installedRec, registry: reg, runningProcessChecker: _ => null);
-        Assert(uninstallRes.Ok, "uninstall should succeed cleanly while skipping third-party proxy");
+        Assert(!uninstallRes.Ok && reg.Load().Single().Id == installedRec.Id, "uninstall forgot the replaced proxy");
         Assert(File.Exists(winmmPath) && File.ReadAllBytes(winmmPath).SequenceEqual(mfgUnlockerBytes),
             "uninstall MUST NEVER delete third-party winmm.dll");
     });
@@ -2307,8 +2308,13 @@ try
             if (runtimeRecord is not null)
             {
                 File.WriteAllText(Path.Combine(loader, "ViceHook.dll"), "replacement");
-                Assert(LauncherWorkshopStore.UninstallModRecord(runtimeRecord, reg, _ => null).Ok &&
+                Assert(!LauncherWorkshopStore.UninstallModRecord(runtimeRecord, reg, _ => null).Ok &&
                     File.ReadAllText(Path.Combine(loader, "ViceHook.dll")) == "replacement" &&
+                    File.Exists(Path.Combine(loader, bundleName)) && File.Exists(Path.Combine(loader, "xinput1_4.dll")),
+                    "runtime uninstall ignored an entry conflict");
+                File.WriteAllText(Path.Combine(loader, "ViceHook.dll"), "compat");
+                Assert(LauncherWorkshopStore.UninstallModRecord(runtimeRecord, reg, _ => null).Ok &&
+                    !File.Exists(Path.Combine(loader, "ViceHook.dll")) &&
                     !File.Exists(Path.Combine(loader, bundleName)) &&
                     !File.Exists(Path.Combine(loader, "xinput1_4.dll")), "incorrect runtime ownership");
             }
@@ -2362,6 +2368,7 @@ try
         string root = Path.Combine(testRoot, "vise-size");
         Directory.CreateDirectory(root);
         File.WriteAllText(Path.Combine(root, "vise_core.dll"), "VISE");
+        WorkshopAlphaReadinessChecks.AddManualLuau(root);
         var registry = new LauncherWorkshopRegistry(Path.Combine(testRoot, "vise-size.json"));
         var target = new ModTargetBuild("demo/size", "v1", "default", root, "game.exe");
         string zip = Path.Combine(testRoot, "size.zip");
@@ -2449,6 +2456,7 @@ try
         }
         Assert(!Import("v1") && !File.Exists(main), "script-only import without VISE");
         File.WriteAllText(Path.Combine(root, "vise_core.dll"), "VISE");
+        WorkshopAlphaReadinessChecks.AddManualLuau(root);
         File.WriteAllText(main + ".disabled", "foreign");
         Assert(!Import("v1") && !File.Exists(main), "unowned disabled script overwritten");
         File.Delete(main + ".disabled");
@@ -2464,7 +2472,7 @@ try
             LauncherWorkshopStore.SetModEnabled(updated, true, reg, _ => null).Ok, "unstable identity or disabled state");
         File.WriteAllText(main, "edited");
         Assert(!Import("v3") && !LauncherWorkshopStore.SetModEnabled(reg.Load().Single(), false, reg, _ => null).Ok &&
-            LauncherWorkshopStore.UninstallModRecord(reg.Load().Single(), reg, _ => null).Ok &&
+            !LauncherWorkshopStore.UninstallModRecord(reg.Load().Single(), reg, _ => null).Ok && reg.Load().Count == 1 &&
             File.ReadAllText(main) == "edited", "user script must survive update, toggle and uninstall");
     });
 
@@ -2472,6 +2480,7 @@ try
     {
         var root = Directory.CreateDirectory(Path.Combine(testRoot, "vise-wrapped")).FullName;
         File.WriteAllText(Path.Combine(root, "vise_core.dll"), "fixture");
+        WorkshopAlphaReadinessChecks.AddManualLuau(root);
         var reg = new LauncherWorkshopRegistry(Path.Combine(testRoot, "vise-wrapped.json"));
         var target = new ModTargetBuild("demo/wrapped", "v1", "default", root, "game.exe");
         string zip = Path.Combine(testRoot, "wrapped.zip");
@@ -2485,7 +2494,7 @@ try
             Assert(!Import(invalid) && reg.Load().Count == 0, "mixed or unsafe wrapper accepted");
         Assert(Import("README.md") && LauncherWorkshopStore.IsLocalViseZip(zip) &&
             reg.Load().Single().Files.SequenceEqual(new[] { "scripts/demo.luau", "scripts/img/photo.png" }) &&
-            Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length == 3, "installer or source tree was deployed");
+            Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length == 4, "installer or source tree was deployed");
     });
 
     Check("VISE catalog package installs only plugins beside the loader at the build root or in bin", () =>
@@ -2608,8 +2617,9 @@ try
         File.WriteAllText(plugin, "replacement");
         Assert(!LauncherWorkshopStore.SetModEnabled(record, false, reg, _ => null).Ok,
             "toggle must not rename a replacement file");
-        Assert(LauncherWorkshopStore.UninstallModRecord(reg.Load().Single(r => r.InstalledPath == newDir), reg, _ => null).Ok &&
-            File.ReadAllText(plugin) == "replacement", "uninstall removed an unowned replacement");
+        Assert(!LauncherWorkshopStore.UninstallModRecord(reg.Load().Single(r => r.InstalledPath == newDir), reg, _ => null).Ok &&
+            reg.Load().Any(r => r.InstalledPath == newDir) && File.ReadAllText(plugin) == "replacement",
+            "uninstall lost the record or removed an unowned replacement");
     });
 
     Check("VISE rejects unsafe ZIP paths and restores an old version when an update fails midway", () =>

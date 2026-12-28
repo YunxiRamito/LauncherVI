@@ -289,30 +289,49 @@ internal static class LauncherLarpLaunch
         if (failures == Failure.None)
             return null;
 
-        var args = new List<string>(plan.Args);
-        int budgetIndex = args.FindIndex(argument => argument == "--stream-budget"
-            || argument.StartsWith("--stream-budget=", StringComparison.Ordinal));
-        int targetBudget = gpu is { DedicatedMemoryMiB: > 0 and <= 6 * 1024 } ? 1600 : 2000;
-        if (budgetIndex < 0)
-            args.AddRange(["--stream-budget", targetBudget.ToString(CultureInfo.InvariantCulture)]);
-        else if (args[budgetIndex] is "--stream-budget" && budgetIndex + 1 < args.Count)
-            args[budgetIndex + 1] = LowerBudget(args[budgetIndex + 1], targetBudget);
-        else if (args[budgetIndex].StartsWith("--stream-budget=", StringComparison.Ordinal))
-        {
-            const string prefix = "--stream-budget=";
-            args[budgetIndex] = prefix + LowerBudget(args[budgetIndex][prefix.Length..], targetBudget);
-        }
-
         var env = CopyEnvironment(plan);
-        env["LARP_FRAME_GENERATION"] = "off";
         AddDefault(env, "LARP_D3D12_DRED", "1");
-        return CopyPlan(plan, args, env, plan.Notes);
+        var recovery = CopyPlan(plan, [.. plan.Args], env, plan.Notes);
+        ApplyRecoveryLimits(recovery, gpu);
+        return recovery;
     }
 
-    private static string LowerBudget(string current, int target) =>
-        int.TryParse(current, NumberStyles.None, CultureInfo.InvariantCulture, out int existing) && existing > 0
-            ? Math.Min(existing, target).ToString(CultureInfo.InvariantCulture)
-            : current;
+    // Called again after plugin contributions. Keep exactly one bounded option in
+    // the launcher section and never rewrite the game's passthrough arguments.
+    internal static void ApplyRecoveryLimits(LaunchPlan recovery, GpuAdapter? gpu)
+    {
+        const string option = "--stream-budget";
+        const string prefix = option + "=";
+        int limit = gpu is { DedicatedMemoryMiB: > 0 and <= 6 * 1024 } ? 1600 : 2000;
+        var args = recovery.Args;
+        int first = -1;
+        bool joined = false;
+        int i = 0;
+        while (i < args.Count && args[i] != "--")
+        {
+            bool inline = args[i].StartsWith(prefix, StringComparison.Ordinal);
+            if (!inline && args[i] != option)
+            {
+                i++;
+                continue;
+            }
+            if (first < 0)
+            {
+                first = i;
+                joined = inline;
+            }
+            bool separate = !inline && i + 1 < args.Count && !args[i + 1].StartsWith('-');
+            string value = inline ? args[i][prefix.Length..] : separate ? args[i + 1] : string.Empty;
+            if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int current) && current > 0)
+                limit = Math.Min(limit, current);
+            args.RemoveRange(i, separate ? 2 : 1);
+        }
+        int position = first < 0 ? i : first;
+        string budget = limit.ToString(CultureInfo.InvariantCulture);
+        if (joined) args.Insert(position, prefix + budget);
+        else args.InsertRange(position, [option, budget]);
+        recovery.Env["LARP_FRAME_GENERATION"] = "off";
+    }
 
     private static bool HasOption(IEnumerable<string> args, string name) =>
         args.Any(arg => arg == name || arg.StartsWith(name + "=", StringComparison.Ordinal));

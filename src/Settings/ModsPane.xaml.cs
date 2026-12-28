@@ -555,10 +555,7 @@ public sealed partial class ModsPane : UserControl
     }
 
     private static int DependentCount(WorkshopInstalledRecord mod, IReadOnlyList<WorkshopInstalledRecord> allMods) =>
-        allMods.Count(child => child != mod &&
-            LauncherWorkshopStore.Requires(child).Contains(mod.Id, StringComparer.OrdinalIgnoreCase) &&
-            LauncherWorkshopStore.MatchesTargetBuild(mod,
-                new ModTargetBuild(child.TargetRepo, child.TargetVersion, child.TargetBuildId, child.InstalledPath)));
+        allMods.Count(child => child != mod && LauncherWorkshopStore.DependsOn(child, mod));
 
     private static bool IsSharedDependency(WorkshopInstalledRecord mod, IReadOnlyList<WorkshopInstalledRecord> allMods) =>
         mod.Id.Equals(LauncherWorkshopCatalogParser.ViseRuntimeId, StringComparison.OrdinalIgnoreCase) ||

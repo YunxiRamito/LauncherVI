@@ -1122,7 +1122,7 @@ public sealed partial class MainWindow : Window
         _spatialControls.AddRange(new Control[]
         {
             HomeGraphics, HomeRepository, HomeSaves, LauncherAnnouncementDetails,
-            GreetingAvatarButton, ContinueSaveButton, ContinueSaveMenuButton,
+            GreetingAvatarButton, ContinueSaveButton,
             RepositoryPicker.FocusTargetButton, InstallWarningButton, LaunchButton, ForceStopButton,
             ParamsButton, AiTitleButton, ConsoleButton
         });
@@ -1133,7 +1133,6 @@ public sealed partial class MainWindow : Window
         _mainFocusFrost.Attach(LauncherAnnouncementDetails);
         LauncherAnnouncementDetails.Loaded += (_, _) => UpdateFocusTargets();
         _mainFocusFrost.Attach(ContinueSaveButton);
-        _mainFocusFrost.Attach(ContinueSaveMenuButton);
         ContinueSaveCard.SizeChanged += (_, _) => UpdateLayoutWidth(ScaledContent.Width);
         ContinueSaveCard.RegisterPropertyChangedCallback(UIElement.VisibilityProperty,
             (_, _) => UpdateLayoutWidth(ScaledContent.Width));
@@ -1260,7 +1259,7 @@ public sealed partial class MainWindow : Window
     private Button? HomeActionTarget => AvailableButton(LaunchButton) ?? AvailableButton(ForceStopButton)
         ?? AvailableButton(ParamsButton);
 
-    private Button? FirstDockButton => AvailableButton(ContinueSaveButton) ?? AvailableButton(ContinueSaveMenuButton)
+    private Button? FirstDockButton => AvailableButton(ContinueSaveButton)
         ?? AvailableButton(RepositoryPicker.FocusTargetButton) ?? HomeActionTarget;
 
     private Control? FindSpatialNeighbor(Control source, FocusNavigationDirection direction)
@@ -1301,15 +1300,11 @@ public sealed partial class MainWindow : Window
             if (source == InstallWarningButton && direction == FocusNavigationDirection.Down)
                 return AvailableButton(ParamsButton) ?? HomeActionTarget ?? bottom;
         }
-        if (source == ContinueSaveButton && direction == FocusNavigationDirection.Right)
-            return AvailableButton(ContinueSaveMenuButton);
-        if (source == ContinueSaveMenuButton && direction == FocusNavigationDirection.Left)
-            return AvailableButton(ContinueSaveButton);
-        if ((source == ContinueSaveButton || source == ContinueSaveMenuButton) && direction == FocusNavigationDirection.Down)
+        if (source == ContinueSaveButton && direction == FocusNavigationDirection.Down)
             return AvailableButton(picker) ?? HomeActionTarget ?? bottom;
         if (source == picker && direction == FocusNavigationDirection.Up && FirstDockButton is { } save && save != picker)
             return save;
-        if ((source == FirstDockButton || source == ContinueSaveMenuButton) && direction == FocusNavigationDirection.Up)
+        if (source == FirstDockButton && direction == FocusNavigationDirection.Up)
             return ReachableBuildButton() ?? HomeMenuTarget ?? AvailableButton(LauncherAnnouncementDetails) ?? top;
         if (source == picker && direction == FocusNavigationDirection.Left && ReachableShelfButton() is { } shelf)
             return shelf;

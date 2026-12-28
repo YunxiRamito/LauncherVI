@@ -28,6 +28,15 @@ internal static class AiManagedActionChecks
             Json("""{"theme":"Light","material":"not valid","activeThemePackId":"other"}"""));
         check(appearance.Changes.Count == 1 && appearance.Changes["theme"]!.GetValue<string>() == "Light",
             "Appearance rollback leaves custom resources and invalid enums alone");
+        var city = Json("""{"wallpaperMode":"none","material":"MicaAlt"}""");
+        var material = Json("""{"wallpaperMode":"material","material":"MicaAlt"}""");
+        var photo = Json("""{"wallpaperMode":"custom","material":"AcrylicThin","wallpaperSource":"private.png"}""");
+        check(new AiSettingsBackup("appearance", city, material).Changes["wallpaperMode"]?.GetValue<string>() == "material" &&
+              new AiSettingsBackup("appearance", material, city).Changes["wallpaperMode"]?.GetValue<string>() == "none",
+            "Rollback includes city/material transitions even if the remembered material did not change");
+        check(new AiSettingsBackup("appearance", photo, material).Changes.Count == 0 &&
+              new AiSettingsBackup("appearance", city, photo).Changes.Count == 0,
+            "Rollback never clears an external wallpaper or restores a media path");
         check(!McpToolDefinitions.IsKnownTool(restore) && !McpToolDefinitions.IsKnownTool(mod),
             "No save restore or mod mutation entrypoint on stdio");
         check(new[] { @"C:\save.zip", "../save.zip", @"..\save.zip", "test.zip:alt", "save", "" }

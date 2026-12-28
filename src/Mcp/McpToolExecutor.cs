@@ -783,7 +783,9 @@ internal static partial class McpToolExecutor
             {
                 if (!Enum.TryParse<AppearanceMaterial>(matStr, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
                     return McpToolResult.Fail("invalid_material", $"Invalid material '{matStr}'. Allowed: Solid, Mica, MicaAlt, AcrylicThin, AcrylicBase.");
-                appearance = appearance with { Material = parsed };
+                if (appearance.HasWallpaper)
+                    return McpToolResult.Fail("unsupported_setting", "Switch to a launcher background before changing the material.");
+                appearance = appearance.WithLauncherBackground(parsed);
                 appearanceChanged = true;
                 updatedFields.Add("appearance.material");
             }

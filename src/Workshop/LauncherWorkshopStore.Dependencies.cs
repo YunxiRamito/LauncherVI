@@ -36,6 +36,22 @@ internal sealed partial class LauncherWorkshopRegistry
 
 internal static partial class LauncherWorkshopStore
 {
+    private const string ViseLuauId = "community.vise-luau";
+    private const string ViseLuauPlugin = "plugins/vise-luau.asi";
+
+    private static string ViseRelative(string file) => WithoutVisePrefix(file.Replace('\\', '/'));
+
+    private static bool LocalLuauLoader(WorkshopInstalledRecord record) =>
+        record.SourceType == "local" && record.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
+        record.Files.Any(f => ViseRelative(f).Equals(ViseLuauPlugin, StringComparison.OrdinalIgnoreCase));
+
+    // Local ZIPs with their own ASI entry can host scripts themselves. Library files
+    // below scripts/lib are not entry points. Older imports stored an empty edge list.
+    private static bool LocalScriptOnly(WorkshopInstalledRecord record) =>
+        record.SourceType == "local" && record.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
+        record.Files.Any(f => IsViseEntry(ViseRelative(f), "scripts/", ".luau")) &&
+        !record.Files.Any(f => IsViseEntry(ViseRelative(f), "plugins/", ".asi"));
+
     // Plugins and themes have separate, global lifecycles. Only Mod dependencies are per build.
     internal static List<string> ModDependencies(WorkshopItem item, IReadOnlyList<WorkshopItem>? catalog = null) =>
         item.EffectiveDependencies.Where(id => catalog is null || !catalog.Any(i =>
@@ -51,19 +67,24 @@ internal static partial class LauncherWorkshopStore
         // Old ledgers contain no edges. Never infer Luau from an arbitrary scripts/ asset.
         if (record.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins && !IsViseRuntime(record.Id))
             yield return LauncherWorkshopCatalogParser.ViseRuntimeId;
-        if (record.Dependencies is null && record.SourceType == "workshop" &&
-            record.Id.ToLowerInvariant() is "community.no-honor" or "community.ober-driver" or "community.palmshift" or "community.vi-emotes")
+        if (record.Dependencies is not { Count: > 0 } && LocalScriptOnly(record))
+            yield return ViseLuauId;
+        if (record.Dependencies is not { Count: > 0 } && record.SourceType == "workshop" &&
+            record.Id.ToLowerInvariant() is "community.no-honor" or "community.ober-driver" or "community.palmshift"
+                or "community.vi-emotes" or "community.leonida-patrol")
         {
             yield return LauncherWorkshopCatalogParser.ViseRuntimeId;
-            yield return "community.vise-luau";
+            yield return ViseLuauId;
         }
     }
 
     private static ModTargetBuild BuildOf(WorkshopInstalledRecord record) =>
         new(record.TargetRepo, record.TargetVersion, record.TargetBuildId, record.InstalledPath);
 
-    private static bool DependsOn(WorkshopInstalledRecord child, WorkshopInstalledRecord parent) =>
-        Requires(child).Contains(parent.Id, StringComparer.OrdinalIgnoreCase) && MatchesTargetBuild(parent, BuildOf(child));
+    internal static bool DependsOn(WorkshopInstalledRecord child, WorkshopInstalledRecord parent) =>
+        Requires(child).Any(id => id.Equals(parent.Id, StringComparison.OrdinalIgnoreCase) ||
+            (id.Equals(ViseLuauId, StringComparison.OrdinalIgnoreCase) && LocalLuauLoader(parent))) &&
+        MatchesTargetBuild(parent, BuildOf(child));
 
     private static bool SameInstall(WorkshopInstalledRecord a, WorkshopInstalledRecord b) =>
         a.Kind == "mod" && b.Kind == "mod" && a.Id.Equals(b.Id, StringComparison.OrdinalIgnoreCase) &&
@@ -81,7 +102,7 @@ internal static partial class LauncherWorkshopStore
     private static bool DependencyActive(WorkshopInstalledRecord record, bool requireComplete)
     {
         if (!record.Enabled || record.Files.Count == 0 || !IsRecordPresentOnDisk(record)) return false;
-        if ((requireComplete || IsViseRuntime(record.Id) || record.Id.Equals("community.vise-luau", StringComparison.OrdinalIgnoreCase)) &&
+        if ((requireComplete || IsViseRuntime(record.Id) || record.Id.Equals(ViseLuauId, StringComparison.OrdinalIgnoreCase)) &&
             GetModHealth(record) != ModHealth.Ready) return false;
         return record.Files.Where(IsToggleablePlugin).All(path =>
             LauncherPaths.TryResolveFileInside(record.InstalledPath, path, out _) &&
@@ -100,10 +121,20 @@ internal static partial class LauncherWorkshopStore
             if (!visiting.Add(id) || visiting.Count > 128) return id;
             var found = records.FirstOrDefault(r => r.Id.Equals(id, StringComparison.OrdinalIgnoreCase) && MatchesTargetBuild(r, target));
             if (IsViseRuntime(id) && VisePrefix(target.Directory) is null) return id;
+            bool luau = id.Equals(ViseLuauId, StringComparison.OrdinalIgnoreCase);
+            if (luau)
+            {
+                found ??= records.FirstOrDefault(r => LocalLuauLoader(r) && MatchesTargetBuild(r, target));
+                // A manual loader must be active beside the unique VISE core. A stale
+                // disabled twin or a loader in a different prefix cannot satisfy the edge.
+                if (VisePrefix(target.Directory) is not { } prefix ||
+                    !LauncherPaths.TryResolveFileInside(target.Directory, prefix + ViseLuauPlugin, out var plugin) ||
+                    Occupied(plugin + DisabledSuffix))
+                    return found?.EffectiveDisplayName ?? "VISE Luau";
+            }
             if (found is null)
             {
-                // A unique manually installed VISE core is supported without a workshop ledger.
-                if (!IsViseRuntime(id)) return id;
+                if (!IsViseRuntime(id) && !luau) return id;
             }
             else
             {
@@ -137,7 +168,7 @@ internal static partial class LauncherWorkshopStore
     internal static string? BlockingExtra(IEnumerable<WorkshopInstalledRecord> targets, string language)
     {
         var loaders = targets.Where(r => IsViseRuntime(r.Id) ||
-            r.Id.Equals("community.vise-luau", StringComparison.OrdinalIgnoreCase)).ToArray();
+            r.Id.Equals(ViseLuauId, StringComparison.OrdinalIgnoreCase) || LocalLuauLoader(r)).ToArray();
         if (loaders.Length == 0) return null;
         foreach (var build in LauncherInstalledBuilds.Load())
         {

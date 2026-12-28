@@ -39,6 +39,11 @@ public sealed class UpdateRelease
     public long SizeBytes { get; }
     internal byte[] Envelope { get; }
     public byte[] ExportSignedManifest() => (byte[])Envelope.Clone();
+
+    // Current update envelopes describe complete application packages. Font
+    // patch metadata is intentionally absent until a separately signed patch
+    // schema is published, so a complete package is always safe to apply.
+    public bool HasRequiredFonts(string installDirectory) => true;
 }
 
 public sealed class UpdateFeedClient : IDisposable
@@ -157,7 +162,8 @@ public sealed class UpdateFeedClient : IDisposable
         CheckAsync(installedVersion, autoProbe: true, preferredSourceLabel: null, cancellationToken);
 
     public async Task<UpdateRelease?> CheckAsync(string installedVersion, bool autoProbe,
-        string? preferredSourceLabel = null, CancellationToken cancellationToken = default)
+        string? preferredSourceLabel = null, CancellationToken cancellationToken = default,
+        Func<string, bool>? acceptedRelease = null)
     {
         EnsureConfigured();
         if (!UpdateVersion.IsValid(installedVersion)) throw new ArgumentException("Invalid installed version.", nameof(installedVersion));
@@ -201,6 +207,8 @@ public sealed class UpdateFeedClient : IDisposable
                     continue;
                 trustedResponse = true;
                 LastActiveFeedUri ??= feedUri;
+                if (acceptedRelease is not null && !acceptedRelease(release.Version))
+                    continue;
                 if (!v2 && production && UpdateVersion.Compare(release.ComparableVersion, PreviewFloor) >= 0)
                     continue;
                 if (UpdateVersion.Compare(release.ComparableVersion, installedVersion) > 0)
@@ -560,8 +568,12 @@ internal static class UpdateInstallTransaction
     /// 若同目录的 <see cref="LockFileName"/> 正被 UpdateHelper 独占（覆盖或回滚进行中），
     /// 轮询等待直到锁释放或超时，防止用户在更新写盘中途双击启动读到混合版本文件。
     /// </summary>
-    internal static bool WaitForInstallLockRelease(string installDirectory, TimeSpan timeout)
+    internal static bool WaitForInstallLockRelease(string installDirectory, TimeSpan timeout) =>
+        WaitForInstallLockRelease(installDirectory, timeout, out _);
+
+    internal static bool WaitForInstallLockRelease(string installDirectory, TimeSpan timeout, out bool waited)
     {
+        waited = false;
         string install = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
         string? parent = Directory.GetParent(install)?.FullName;
         if (string.IsNullOrEmpty(parent))
@@ -587,6 +599,7 @@ internal static class UpdateInstallTransaction
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
+                waited = true;
                 if (sw.Elapsed >= timeout)
                     return false;
                 Thread.Sleep(150);
@@ -630,7 +643,7 @@ internal static class UpdateInstallTransaction
     /// </summary>
     private static readonly string[] LegacyRemovedDirectories = ["info-host"];
 
-    internal static async Task<string> ApplyZipAsync(UpdateRelease release, string packagePath, string installDirectory, Func<string, CancellationToken, Task<bool>> confirmNewVersionStartedAsync, CancellationToken cancellationToken, IReadOnlyDictionary<string, byte[]>? preservedFiles = null, Action<string>? log = null, string? previousVersion = null, FileStream? activeInstallLock = null)
+    internal static async Task<string> ApplyZipAsync(UpdateRelease release, string packagePath, string installDirectory, Func<string, CancellationToken, Task<bool>> confirmNewVersionStartedAsync, CancellationToken cancellationToken, IReadOnlyDictionary<string, byte[]>? preservedFiles = null, Action<string>? log = null, string? previousVersion = null, FileStream? activeInstallLock = null, Func<string, bool>? installationInUse = null)
     {
         ArgumentNullException.ThrowIfNull(confirmNewVersionStartedAsync);
         string install = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
@@ -650,6 +663,8 @@ internal static class UpdateInstallTransaction
         EnsureNoReparsePoints(lockPath);
         if (activeInstallLock is not null)
             ValidateActiveInstallLock(activeInstallLock, lockPath);
+        if (installationInUse?.Invoke(executable) == true)
+            throw new IOException("Launcher VI is still running; update was not applied.");
         using FileStream? ownedInstallLock = activeInstallLock is null
             ? new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
             : null;
