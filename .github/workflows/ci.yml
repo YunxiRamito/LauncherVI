@@ -156,6 +156,37 @@ jobs:
           $tmp = Join-Path $env:RUNNER_TEMP "vi-engine-ops"
           dotnet run --project tests/engine-operations/EngineOperationsChecks.csproj -c Debug -- $tmp
 
+      - name: Run additional headless regression checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $projects = @(
+            'crash-context/CrashContextChecks.csproj'
+            'mod-config-files/ModConfigFileChecks.csproj'
+            'notice-dismiss/NoticeDismissChecks.csproj'
+            'update-notes/UpdateNotesChecks.csproj'
+            'version-fps/VersionFpsChecks.csproj'
+            'wallpaper/WallpaperChecks.csproj'
+            'widget-skin/WidgetSkinChecks.csproj'
+            'scout-telemetry/ScoutTelemetryChecks.csproj'
+          )
+          foreach ($project in $projects) {
+            dotnet run --project "tests/$project" -c Debug
+          }
+          $healthTmp = Join-Path $PWD ".tmp-test/ci-launcher-health-$([Guid]::NewGuid().ToString('N'))"
+          New-Item -ItemType Directory -Path $healthTmp -Force | Out-Null
+          try {
+            dotnet run --project tests/launcher-health/LauncherHealthChecks.csproj -c Debug -- $healthTmp
+          } finally {
+            Remove-Item -LiteralPath $healthTmp -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          $env:GTAVI_TMP = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "vi-shader-cleanup-$([Guid]::NewGuid().ToString('N'))") -Force).FullName
+          dotnet run --project tests/shader-cleanup/ShaderCleanupChecks.csproj -c Debug
+          $env:GTAVI_TMP = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "vi-settings-commit-$([Guid]::NewGuid().ToString('N'))") -Force).FullName
+          $env:LAUNCHER_VI_DATA = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "vi-settings-commit-data-$([Guid]::NewGuid().ToString('N'))") -Force).FullName
+          dotnet run --project tests/settings-commit/SettingsCommitChecks.csproj -c Debug
+
       - name: Verify staged deployment and registration rollback
         shell: pwsh
         run: dotnet run --project tests/engine-operations/deploy/DeployChecks.csproj -c Debug -- $env:RUNNER_TEMP
