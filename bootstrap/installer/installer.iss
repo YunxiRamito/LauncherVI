@@ -18,6 +18,11 @@
   #define PrereqExe "..\..\.preview\publish\prereq\LauncherVI.Prereq.exe"
 #endif
 #define AppIcon "..\..\assets\launcher-vi.ico"
+#ifdef LauncherLegacyUpgrade
+  #ifdef LauncherPreview
+    #error Legacy upgrade and side-by-side preview are mutually exclusive
+  #endif
+#endif
 #define StableGuid "8E4A1D2C-5F3B-4C7E-9A16-2B0D7C41E5A9"
 #ifdef LauncherPreview
   #define ProductGuid "96350D70-841F-41AE-95D7-020230C7BCA5"
@@ -38,14 +43,24 @@ AppVerName={#ProductName} {#AppVersion}
 AppPublisher=ramirinko
 AppPublisherURL=https://vi.ramirinko.top
 AppSupportURL=https://vi.ramirinko.top
+#ifdef LauncherLegacyUpgrade
+DefaultDirName={code:LegacyDirectory}
+#else
 DefaultDirName={localappdata}\{#ProductFolder}\app
+#endif
 DefaultGroupName={#ProductName}
 DisableProgramGroupPage=yes
 ; 每用户安装，不需要管理员；目录可改
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir={#OutputDir}
+#ifdef LauncherLegacyUpgrade
+OutputBaseFilename=LauncherVI-Upgrade-{#AppVersion}
+UsePreviousAppDir=no
+DisableDirPage=yes
+#else
 OutputBaseFilename=LauncherVI-Setup-{#AppVersion}
+#endif
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -67,9 +82,20 @@ VersionInfoDescription={#ProductName} 安装程序
 Name: "zhcn"; MessagesFile: "{#SourcePath}\ChineseSimplified.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
+#ifdef LauncherLegacyUpgrade
+[CustomMessages]
+zhcn.UpgradeMissing=未找到可覆盖的 Launcher VI 0.x 或 1.x 安装。请使用原安装账户和相同的安装权限，或改用独立预览版安装器。
+en.UpgradeMissing=No eligible Launcher VI 0.x or 1.x installation was found. Use the original account and install mode, or use the separate Preview installer.
+zhcn.UpgradeConfirm=将 Launcher VI %1 原地升级到 2.0 预览版？%n%n%2%n%n程序文件会被替换，继续使用原有数据和设置。请先备份存档、Mod 和配置。预览版需手动更新。要退回旧版，需重新安装旧版并按需还原备份。
+en.UpgradeConfirm=Replace Launcher VI %1 with the 2.0 preview in this folder?%n%n%2%n%nThe preview will use your existing data and settings. Back up saves, mods and settings first. Updates are manual. To go back, reinstall the old version and restore your backup if needed.
+zhcn.UpgradeChanged=旧版目录或版本已变化。请退出安装程序并重新检查原安装位置。
+en.UpgradeChanged=The installation folder or version has changed. Exit Setup and check the original installation.
+#endif
+
 [Tasks]
 Name: "desktopicon"; Description: "在桌面创建快捷方式"; GroupDescription: "附加图标"
 
+#ifndef LauncherLegacyUpgrade
 [InstallDelete]
 ; 0.2.1.x 及以前的布局把 InfoHost 的整套运行时放在 info-host\（210 MB）。新版本不再发布这个
 ; 目录（InfoHost 与启动器同目录、共享同一份运行时），而 Inno 不会自动删掉旧版本装进去的文件。
@@ -82,6 +108,8 @@ Type: files; Name: "{app}\LauncherVI.ConsoleHost.exe"
 Type: files; Name: "{app}\LauncherVI.ConsoleHost.dll"
 Type: files; Name: "{app}\LauncherVI.ConsoleHost.deps.json"
 Type: files; Name: "{app}\LauncherVI.ConsoleHost.runtimeconfig.json"
+
+#endif
 
 [Files]
 Source: "{#AppFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -99,12 +127,90 @@ Filename: "{app}\LauncherVI.exe"; Description: "启动 {#ProductName}"; Flags: n
 [Code]
 var
   RuntimeReady: Boolean;
+#ifdef LauncherLegacyUpgrade
+  ConfirmedFolder, ConfirmedVersion: String;
+#endif
 
 function PrerequisitesReady(): Boolean;
 begin
   Result := RuntimeReady;
 end;
 
+#ifdef LauncherLegacyUpgrade
+function LegacyDirectory(Param: String): String;
+begin
+  Result := ConfirmedFolder;
+end;
+
+function SharesFolder(const First, Second: String): Boolean;
+var
+  A, B: String;
+begin
+  A := Uppercase(AddBackslash(ExpandFileName(First)));
+  B := Uppercase(AddBackslash(ExpandFileName(Second)));
+  Result := (Pos(A, B) = 1) or (Pos(B, A) = 1);
+end;
+
+// This installer owns the original AppId. Only an existing install under that same hive may be updated.
+function LegacyTarget(var Folder, DisplayVersion: String): Boolean;
+var
+  Key, PreviewKey, Other, Root, Dll: String;
+  MajorMinor, BuildRevision: Cardinal;
+begin
+  Result := False;
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + '{#StableGuid}' + '}_is1';
+  PreviewKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{96350D70-841F-41AE-95D7-020230C7BCA5}_is1';
+  if not RegQueryStringValue(HKA, Key, 'InstallLocation', Folder) then Exit;
+  if (Length(Folder) < 4) or (Copy(Folder, 2, 2) <> ':\') then Exit;
+  Folder := RemoveBackslashUnlessRoot(ExpandFileName(Folder));
+  if (Length(Folder) < 4) or not DirExists(Folder) then Exit;
+  Root := AddBackslash(Folder);
+  if SharesFolder(Root, ExpandConstant('{localappdata}\LauncherVI-Preview')) then Exit;
+  if RegQueryStringValue(HKCU, PreviewKey, 'InstallLocation', Other) then
+    if (Other <> '') and SharesFolder(Root, Other) then Exit;
+  if RegQueryStringValue(HKLM, PreviewKey, 'InstallLocation', Other) then
+    if (Other <> '') and SharesFolder(Root, Other) then Exit;
+  Dll := Root + 'LauncherVI.dll';
+  if not FileExists(Root + 'LauncherVI.exe') or
+     not FileExists(Root + 'LauncherVI.deps.json') or
+     not FileExists(Root + 'LauncherVI.runtimeconfig.json') then Exit;
+  if not GetVersionNumbers(Dll, MajorMinor, BuildRevision) then Exit;
+  // 1.9 is the preview range. Never let a preview overwrite 2.x or a newer preview.
+  if ((MajorMinor = 0) and (BuildRevision = 0)) or (MajorMinor >= $00010009) then Exit;
+  Result := GetVersionNumbersString(Dll, DisplayVersion);
+end;
+
+function InitializeSetup(): Boolean;
+var
+  Folder, OldVersion: String;
+begin
+  Result := False;
+  if WizardSilent then Exit;
+  if not LegacyTarget(Folder, OldVersion) then
+  begin
+    MsgBox(CustomMessage('UpgradeMissing'), mbError, MB_OK);
+    Exit;
+  end;
+  Result := MsgBox(FmtMessage(CustomMessage('UpgradeConfirm'), [OldVersion, Folder]),
+                   mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+  if Result then
+  begin
+    ConfirmedFolder := Folder;
+    ConfirmedVersion := OldVersion;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Folder, OldVersion: String;
+begin
+  Result := CustomMessage('UpgradeChanged');
+  if not LegacyTarget(Folder, OldVersion) then Exit;
+  if (CompareText(ConfirmedFolder, Folder) <> 0) or (ConfirmedVersion <> OldVersion) then Exit;
+  if CompareText(AddBackslash(Folder), AddBackslash(ExpandFileName(WizardDirValue))) <> 0 then Exit;
+  Result := '';
+end;
+#else
 // 已有安装时说明覆盖语义；静默安装不能弹框。
 function InitializeSetup(): Boolean;
 var
@@ -123,6 +229,8 @@ begin
       Result := False;
   end;
 end;
+
+#endif
 
 #ifdef LauncherPreview
 // Also validate /DIR= and silent installs before [InstallDelete] can touch an existing installation.
@@ -157,6 +265,7 @@ begin
 end;
 #endif
 
+#ifndef LauncherLegacyUpgrade
 #ifndef LauncherPreview
 // Keep preview saves and configuration when leaving the test. Never recursively delete a preview root.
 // 卸载后单独问一句要不要连数据一起删；默认不删，静默卸载不弹框。
@@ -178,6 +287,7 @@ begin
     DelTree(dataDir, True, True, True);
 end;
 
+#endif
 #endif
 // 补运行库并复核：两点是以前没有的
 //   1) 用 --check 复跑一遍体检，确认补真的生效了；
