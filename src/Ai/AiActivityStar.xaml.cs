@@ -10,12 +10,16 @@ public sealed partial class AiActivityStar : UserControl
 {
     private Storyboard? _cycle;
     private bool _busy, _animate;
+    private bool _motionVisible;
 
     public AiActivityStar()
     {
         InitializeComponent();
-        Loaded += (_, _) => RefreshCycle();
-        Unloaded += (_, _) => StopCycle();
+        MainWindow.TrackLoopingMotion(this, visible =>
+        {
+            _motionVisible = visible;
+            RefreshCycle();
+        });
     }
 
     internal void ShowState(SolidColorBrush ink, bool busy, bool animate, bool succeeded)
@@ -26,7 +30,7 @@ public sealed partial class AiActivityStar : UserControl
         clear.A = 0;
         TrailClear.Color = LeadClear.Color = clear;
         if (_busy == busy && _animate == animate) return;
-        bool finishing = _busy && !busy && _animate && animate && IsLoaded;
+        bool finishing = _busy && !busy && _animate && animate && _motionVisible;
         _busy = busy;
         _animate = animate;
         if (finishing) FinishCycle(succeeded);
@@ -115,7 +119,7 @@ public sealed partial class AiActivityStar : UserControl
     private void RefreshCycle(bool afterTurn = false)
     {
         StopCycle();
-        if (!IsLoaded || !_animate) return;
+        if (!_motionVisible || !_animate) return;
         Core.Opacity = 1;
         _cycle = new Storyboard
         {
