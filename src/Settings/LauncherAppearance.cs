@@ -306,7 +306,11 @@ internal static class LauncherAppearanceFile
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (string.IsNullOrWhiteSpace(localAppData) || !Path.IsPathFullyQualified(localAppData))
                 throw new IOException("Local application data is unavailable.");
+#if LAUNCHER_PREVIEW
+            root = global::LauncherVI.Engine.LauncherPaths.DataDir;
+#else
             root = Path.Combine(localAppData, "Ramirinko", "LauncherVI");
+#endif
         }
         return Path.Combine(root, "appearance.json");
     }

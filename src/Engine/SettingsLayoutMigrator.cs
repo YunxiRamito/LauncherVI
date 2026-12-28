@@ -68,10 +68,15 @@ internal static class SettingsLayoutMigrator
     /// <summary>The previous location of the UI settings files.</summary>
     internal static string LegacyRoot()
     {
+#if LAUNCHER_PREVIEW
+        // Preview has no legacy settings. Never move or rename the stable installation's files.
+        return string.Empty;
+#else
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return string.IsNullOrWhiteSpace(local) || !Path.IsPathFullyQualified(local)
             ? string.Empty
             : Path.Combine(local, "Ramirinko", "LauncherVI");
+#endif
     }
 
     /// <summary>Runs the migration against explicit roots (tests pass temporary directories).</summary>

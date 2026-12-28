@@ -59,8 +59,12 @@ internal static class LauncherAiMachineId
     {
         try
         {
+#if LAUNCHER_PREVIEW
+            string baseDir = global::LauncherVI.Engine.LauncherPaths.DataDir;
+#else
             string baseDir = Environment.GetEnvironmentVariable("LAUNCHER_VI_DATA")
                 ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LauncherVI");
+#endif
             Directory.CreateDirectory(baseDir);
             string path = Path.Combine(baseDir, "ai-machine-seed.dat");
             if (File.Exists(path))

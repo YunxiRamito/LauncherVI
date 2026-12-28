@@ -32,7 +32,7 @@ internal static class LauncherSingleInstance
     private const int DefaultDeliveryBudgetMilliseconds = 6000;
     private const int RetryIntervalMilliseconds = 80;
 
-    // 固定名：同一会话只允许一个启动器，不区分安装目录 / 调试副本。
+    // 同一会话的同一发行通道共用一个窗口，预览版不能激活正式版。
     // Isolated UI checks must not activate the user's installed launcher or receive its deep links.
     internal static readonly bool NotificationProbe =
         Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE") == "notifications" &&
@@ -43,7 +43,12 @@ internal static class LauncherSingleInstance
         "LauncherVI.Checks." + Guid.Parse(Environment.GetEnvironmentVariable("VI_CHECK_ID")!).ToString("N");
 #else
     private static readonly string PipeNameValue = NotificationProbe
-        ? $"LauncherVI.NotificationProbe.{Environment.ProcessId}" : "LauncherVI.Activation.Singleton";
+        ? $"LauncherVI.NotificationProbe.{Environment.ProcessId}"
+#if LAUNCHER_PREVIEW
+        : "LauncherVI.Preview.Activation.Singleton";
+#else
+        : "LauncherVI.Activation.Singleton";
+#endif
 #endif
 
     private static Mutex? s_owner;
