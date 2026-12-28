@@ -47,6 +47,20 @@ public sealed partial class AiChatDrawerPane
                 Text = T("aiIssueNotice", "发布后内容将公开。请核对 AI 草稿并移除隐私信息，选择渠道后在网页上确认提交。"),
                 TextWrapping = TextWrapping.Wrap
             });
+            var includeEvidence = new CheckBox
+            {
+                Content = T("aiIssueIncludeEvidence", "附加已确认的启动器诊断摘要"),
+                IsChecked = false
+            };
+            AutomationProperties.SetAutomationId(includeEvidence, "AiIssueIncludeEvidence");
+            var redraftWithEvidence = new Button
+            {
+                Content = T("aiIssueRedraftWithEvidence", "使用诊断摘要重新起草"),
+                Visibility = Visibility.Collapsed
+            };
+            AutomationProperties.SetAutomationId(redraftWithEvidence, "AiIssueRedraftWithEvidence");
+            content.Children.Add(includeEvidence);
+            content.Children.Add(redraftWithEvidence);
             AutomationProperties.SetAutomationId(title, "AiIssueTitle");
             AutomationProperties.SetAutomationId(body, "AiIssueBody");
             void AddSelector()
@@ -108,6 +122,8 @@ public sealed partial class AiChatDrawerPane
                 string trimmedTitle = title.Text.Trim();
                 string trimmedBody = body.Text.Trim();
                 title.IsReadOnly = body.IsReadOnly = generating;
+                includeEvidence.IsEnabled = !generating;
+                redraftWithEvidence.IsEnabled = !generating && includeEvidence.IsChecked == true;
                 bool ready = !generating && export.IsEnabled && trimmedTitle.Length >= 3 && !string.IsNullOrWhiteSpace(body.Text) &&
                     trimmedBody != version;
                 dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = ready;
@@ -154,7 +170,7 @@ public sealed partial class AiChatDrawerPane
             dialog.Closing += (_, _) => cancellation.Cancel();
             bool Current() => !lifetime.IsCancellationRequested && _isOpen && !_isClosing &&
                 generation == _conversationGeneration && !ConversationScopeChanged(_settings);
-            async Task GenerateAsync()
+            async Task GenerateAsync(bool withEvidence = false)
             {
                 generating = true;
                 failed = false;
@@ -171,6 +187,7 @@ public sealed partial class AiChatDrawerPane
                         !ConversationScopeChanged(settings) && _conversationMode == settings.Mode)
                     {
                         var dispatcher = DispatcherQueue;
+                        string evidence = withEvidence ? await AiIssueEvidence.CollectAsync(timeout.Token) : "";
                         reports = await AiIssueDraftRequest.GenerateAsync(settings, userText, cleaned, version, _activityLanguage,
                             quota => dispatcher.TryEnqueue(() =>
                             {
@@ -180,7 +197,7 @@ public sealed partial class AiChatDrawerPane
                                 UpdateHeaderBadges();
                             }),
                             mod => dispatcher.TryEnqueue(() => { if (Current()) ApplyModeration(mod); }),
-                            timeout.Token);
+                            timeout.Token, evidence);
                     }
                 }
                 catch (Exception) { /* No partial drafts, provider errors or chat text in the form. */ }
@@ -209,6 +226,21 @@ public sealed partial class AiChatDrawerPane
             }
             dialog.Opened += async (_, _) => await GenerateAsync();
             retry.Click += async (_, _) => { if (!generating && failed) await GenerateAsync(); };
+            includeEvidence.Checked += (_, _) =>
+            {
+                redraftWithEvidence.Visibility = Visibility.Visible;
+                Validate();
+            };
+            includeEvidence.Unchecked += (_, _) =>
+            {
+                redraftWithEvidence.Visibility = Visibility.Collapsed;
+                Validate();
+            };
+            redraftWithEvidence.Click += async (_, _) =>
+            {
+                if (!generating && includeEvidence.IsChecked == true)
+                    await GenerateAsync(withEvidence: true);
+            };
             export.Click += async (_, _) =>
             {
                 if (!_settings.AllowLauncherTools || generation != _conversationGeneration) return;
@@ -254,19 +286,6 @@ public sealed partial class AiChatDrawerPane
     }
 
     // No credentials, raw settings, custom arguments, user identifiers or memory dumps.
-    private static async Task<string> BuildDiagnosticReportAsync(CancellationToken token)
-    {
-        var session = new McpFileSession(McpFileAccessMode.ReadOnly);
-        async Task<JsonNode> Read(string tool, JsonObject args)
-        {
-            var result = await McpToolExecutor.ExecuteAsync(tool, args, session, token);
-            token.ThrowIfCancellationRequested();
-            if (result.IsError) throw new InvalidOperationException();
-            return result.Payload;
-        }
-        var hardware = await Read("get_local_hardware", new());
-        var diagnostics = await Read("get_diagnostics", new() { ["logLines"] = 40 });
-        var settings = await Read("get_all_settings", new());
-        return AiDiagnosticReport.Compose(hardware, diagnostics, settings, LauncherBuildInfo.DisplayVersion);
-    }
+    private static Task<string> BuildDiagnosticReportAsync(CancellationToken token) =>
+        AiIssueEvidence.CollectAsync(token);
 }

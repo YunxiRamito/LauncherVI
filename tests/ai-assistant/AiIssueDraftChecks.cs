@@ -75,6 +75,18 @@ internal static class AiIssueDraftChecks
         check(AiIssueDraft.Context("", "```\nlog\n```", null) == "" &&
             AiIssueDraft.Context(new string('a', 3000), new string('b', 3000), null).Length < 2500,
             "Context is bounded and can be empty when no safe evidence remains");
+        string evidenceContext = AiIssueDraft.Context("Refresh fails", "It stopped.", null,
+            "{\"launcher\":\"Launcher VI TEST\",\"gpu\":{\"model\":\"Test GPU\"},\"launcherLog\":[]}");
+        check(evidenceContext.Contains("verifiedEvidence") && evidenceContext.Contains("Test GPU") &&
+            !evidenceContext.Contains("launcher-actions"),
+            "Optional evidence is explicitly labelled and remains sanitized");
+        string projected = AiIssueEvidence.Project(
+            new System.Text.Json.Nodes.JsonObject { ["primaryGpu"] = new System.Text.Json.Nodes.JsonObject { ["model"] = "Test GPU", ["dedicatedMemoryGiB"] = 8 } },
+            new System.Text.Json.Nodes.JsonObject { ["launcherLogTail"] = new System.Text.Json.Nodes.JsonArray("path=C:\\private", "exit 0xC0000005") },
+            new System.Text.Json.Nodes.JsonObject { ["precompile"] = new System.Text.Json.Nodes.JsonObject { ["cacheMode"] = "auto" } },
+            "Launcher VI TEST");
+        check(projected.Contains("Test GPU") && !projected.Contains("C:\\private") && projected.Length <= AiIssueEvidence.MaxChars,
+            "Evidence projection keeps only the bounded redacted diagnostic report");
         CheckRequests(check);
     }
 
