@@ -16,7 +16,7 @@ internal sealed class AiToolRouting
     private static bool DiagnosticRead(string name) => name.StartsWith("site_", StringComparison.Ordinal) ||
         name is "get_launcher_status" or "get_active_context" or "get_diagnostics" or "get_all_settings" or
             "get_local_hardware" or "get_storage_summary" or "list_repositories" or "list_saves_and_mods" or
-            "get_key_bindings" or "check_updates" or "read_local_skill" or "list_local_skills";
+            "get_key_bindings" or "check_updates" or "inspect_workshop_installation" or "read_local_skill" or "list_local_skills";
     private readonly List<string> _visible = [];
 
     internal static bool IsGreeting(string text) =>
@@ -129,9 +129,9 @@ internal sealed class AiToolRouting
                 "restore_save_backup", "file_list", "get_all_settings", "update_settings", "list_settings_backups",
                 "restore_settings_backup");
         if (focusedMigration && modSubject)
-            Include("list_saves_and_mods", "scan_local_mods", "import_local_mods");
+            Include("list_saves_and_mods", "inspect_workshop_installation", "scan_local_mods", "import_local_mods");
         else if (!focusedMigration && (modSubject || unspecifiedMigration))
-            Include("list_saves_and_mods", "scan_local_mods", "import_local_mods", "set_mod_enabled",
+            Include("list_saves_and_mods", "inspect_workshop_installation", "scan_local_mods", "import_local_mods", "set_mod_enabled",
                 "site_search_workshop", "file_list", "list_repositories");
         if (Has("游戏目录", "遊戲目錄", "游戏文件", "遊戲檔案", "归档", "歸檔", ".rpf", ".dll",
             "game folder", "game directory", "game files", "ゲームフォルダ", "ゲームファイル"))

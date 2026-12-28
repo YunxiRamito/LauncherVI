@@ -13,6 +13,7 @@ internal static class McpToolDefinitions
         "list_repositories",
         "get_diagnostics",
         "list_saves_and_mods",
+        "inspect_workshop_installation",
         "scan_saves_directory", "import_saves_from_directory",
         "check_updates",
         "update_settings",
@@ -32,7 +33,7 @@ internal static class McpToolDefinitions
     internal static bool IsReadOnlyCall(string name, JsonObject? args = null) => name switch
     {
         "get_launcher_status" or "get_active_context" or "get_local_hardware" or "get_all_settings" or "list_repositories"
-            or "get_diagnostics" or "list_saves_and_mods" or "check_updates" or "open_launcher_page"
+            or "get_diagnostics" or "list_saves_and_mods" or "inspect_workshop_installation" or "check_updates" or "open_launcher_page"
             or "scan_saves_directory" or "file_list" or "file_read" => true,
         "manage_shader_cache" => args is null || IsShaderCachePreview(args),
         _ => false
@@ -142,6 +143,16 @@ internal static class McpToolDefinitions
                 "list_saves_and_mods",
                 "List Workshop items, active saves, backups, detected roots and the unique suggested candidateSavesDir if the configured path looks wrong. Suggestions do not change settings.",
                 Obj(), readOnly: true),
+
+            Tool(
+                "inspect_workshop_installation",
+                "Read-only health check for a managed Workshop mod or plugin. Pass modId and optionally targetRepo/targetVersion. Reports registration, enabled state, deployment completeness, dependency state, matching installed build, and bounded VISE log evidence. A registered or deployed item is not proof that the game loaded or that its in-game feature worked. Never returns local paths or log text.",
+                Obj(new JsonObject
+                {
+                    ["modId"] = new JsonObject { ["type"] = "string", ["maxLength"] = 160 },
+                    ["targetRepo"] = new JsonObject { ["type"] = "string", ["maxLength"] = 160 },
+                    ["targetVersion"] = new JsonObject { ["type"] = "string", ["maxLength"] = 160 }
+                }), readOnly: true),
 
             Tool("scan_saves_directory",
                 "Read only. Scan a user-specified local save folder, its parent or a nested slot. Use the exact root and slot IDs for import. Show the player slotNumber and title (game progress), never treat the ID as a title.",

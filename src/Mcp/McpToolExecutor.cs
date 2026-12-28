@@ -51,6 +51,7 @@ internal static partial class McpToolExecutor
             "list_repositories" => await ListRepositoriesAsync(args, cancellation).ConfigureAwait(false),
             "get_diagnostics" => GetDiagnostics(args, cancellation),
             "list_saves_and_mods" => ListSavesAndMods(cancellation),
+            "inspect_workshop_installation" => McpWorkshopDiagnostics.Inspect(args, cancellation),
             "scan_saves_directory" => McpSaveTools.Scan(args, cancellation),
             "import_saves_from_directory" => await McpSaveTools.ImportAsync(args, fileSession, cancellation).ConfigureAwait(false),
             "check_updates" => await CheckUpdatesAsync(args, cancellation).ConfigureAwait(false),
