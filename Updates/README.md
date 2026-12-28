@@ -12,6 +12,8 @@
    - gh-proxy：`https://gh-proxy.com/https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json`（包与清单同目录，和其他 GitHub 路线独立测速、独立回退）
    - GitHub Releases：`https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json`（包扁平位于同目录 `<file>`，由 `ResolvePackageUri` 自动适配）
 2. 清单、程序集 `FileVersion` 和版本比较统一使用严格四段数值版本 `major.minor.build.revision`；正式标签 `X.Y.Z` 映射到 `X.Y.Z.0`，历史预发布标签 `X.Y.Z-alpha.N` / `X.Y.Z-rc.N` 映射到 `X.Y.Z.N`。
+   - **1.2.1 过渡更新**　生产通道沿用历史名称 `alpha`。所有旧入口 `manifest.json` 始终保留 1.x 正式版（低于 `1.9.0.0`）和对应包，包括 GitHub latest。及时续签旧清单，避免超过 90 天有效期。不得向这些入口推送预览版或 2.x，旧客户端无法自行识别分流。
+   - 从 `1.2.1.0` 起，先按测速或首选顺序读取同目录 `manifest-v2.json`，最多两个源，每源上限 1.25 秒。独立验签，仅接受同通道且版本为四段数字、至少 `2.0.0.0` 的正式包。未上线或校验失败时仍检查旧清单。下载和助手沿用原受信任源，预览版单独分发。
    - **自动测速模式（默认，`autoProbe: true`）**：`CheckAsync` 先对所有受信任源并发 `HEAD` 测速（总上限 3.5 秒，首个响应后保留 600ms 宽限窗口比较延迟），按延迟升序记录 `LastProbeResults` 并依次拉取验签，下载时优先使用实际提供有效更新清单的源，失败后再按测速顺序回退。
    - **固定源模式（`autoProbe: false`）**：用户在设置页关闭「自动测速」后，跳过全部 `HEAD` 探测直接请求选定的首选源（失败时仍按序自动回退其余受信任源），并在首个有效签名响应确认已是最新时立即结束。
 3. `DownloadVerifiedAsync(release, stagingDirectory, ct)` 下载到受当前用户保护、与安装目录分离的工作目录；主包失败后自动按测速/偏好顺序回退其他受信任节点。下载与应用均核对签名绑定的文件长度和 SHA-256。
