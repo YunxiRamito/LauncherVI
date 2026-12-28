@@ -54,7 +54,7 @@ public sealed partial class MainWindow : IPluginHostBridge
             WindowStyle = _appearance.WindowStyle.ToString(),
             Material = _appearance.EffectiveMaterial.ToString(),
             MotionEffects = _appearance.MotionEffects.ToString(),
-            UiScale = (_appearance.UiScale ?? 100) / 100.0,
+            UiScale = EffectiveUiScaleFactor(),
             Palette = palette,
             AccentHex = $"{_palette.Accent.R:X2}{_palette.Accent.G:X2}{_palette.Accent.B:X2}",
         };

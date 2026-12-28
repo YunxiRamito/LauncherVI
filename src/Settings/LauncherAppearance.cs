@@ -169,10 +169,12 @@ internal static class LauncherAppearanceFile
             var theme = legacy ? AppearanceTheme.System :
                 Enum.TryParse<AppearanceTheme>(stored.Theme, true, out var parsed) && Enum.IsDefined(parsed) ? parsed : defaults.Theme;
             bool customColor = !legacy && stored.AccentMode == "custom" && accent is not null;
+            int? loadedScale = mode == AppearanceScaleMode.Custom &&
+                stored.UiScale is >= LauncherAppearanceSettings.MinimumUiScale and <= LauncherAppearanceSettings.MaximumUiScale
+                    ? stored.UiScale : null;
             return new LauncherAppearanceSettings(theme, stored.WindowStyle ?? defaults.WindowStyle,
                 stored.Material ?? defaults.Material, LauncherAppearanceSettings.NormalizeMotionEffects(stored.MotionEffects),
-                stored.UiScale is >= LauncherAppearanceSettings.MinimumUiScale and <= LauncherAppearanceSettings.MaximumUiScale
-                    ? stored.UiScale : defaults.UiScale,
+                loadedScale,
                 stored.WindowRatio ?? defaults.WindowRatio, mode,
                 stored.ActiveThemePackId is { Length: <= 64 } themeId ? themeId : defaults.ActiveThemePackId,
                 stored.UseLauncherIntro ?? defaults.UseLauncherIntro,

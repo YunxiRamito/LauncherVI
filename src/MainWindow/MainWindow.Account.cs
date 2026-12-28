@@ -282,7 +282,7 @@ public sealed partial class MainWindow
     private (int Greeting, int Details) GetAccountAvatarSampleSize()
     {
         // The Viewbox applies UiScale after layout. Convert those DIPs to the monitor's physical pixels.
-        double pixelsPerDip = (_appearance.UiScale ?? 100) / 100d * (Root.XamlRoot?.RasterizationScale ?? 1);
+        double pixelsPerDip = EffectiveUiScaleFactor() * (Root.XamlRoot?.RasterizationScale ?? 1);
         int SampleSize(double diameter) => Math.Clamp((int)Math.Round(diameter * pixelsPerDip,
             MidpointRounding.AwayFromZero), 1, AccountAvatarSourcePixels);
         return (SampleSize(GreetingAvatar.Width),

@@ -807,7 +807,11 @@ internal static partial class McpToolExecutor
             {
                 if (!Enum.TryParse<AppearanceScaleMode>(scaleModeStr, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
                     return McpToolResult.Fail("invalid_scale_mode", $"Invalid scaleMode '{scaleModeStr}'. Allowed: System, Adaptive, Custom.");
-                appearance = appearance with { ScaleMode = parsed };
+                appearance = appearance with
+                {
+                    ScaleMode = parsed,
+                    UiScale = parsed == AppearanceScaleMode.Custom ? appearance.UiScale ?? 100 : null,
+                };
                 appearanceChanged = true;
                 updatedFields.Add("appearance.scaleMode");
             }

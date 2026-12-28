@@ -317,6 +317,8 @@ public sealed partial class MainWindow
         Stage.Opacity = page == ShellPage.Home ? 1 : 0;
         // Repository and save settings share the database tab but own the entire content area.
         DatabaseHost.Opacity = page == ShellPage.Launch && !PreferencesPane.IsOpen ? 1 : 0;
+        DatabaseHost.IsHitTestVisible = page == ShellPage.Launch &&
+            !PreferencesPane.IsOpen && !MainInteractionBlocked;
         SyncServerPolling();
         SyncShellTitleSurface();
         HideFramePreview();

@@ -536,7 +536,7 @@ public sealed partial class MainWindow : Window
         // before WinUI scales it, so scrolling and directional focus still fit.
         // WinUI already follows the monitor DPI. An explicit percentage replaces
         // that factor rather than multiplying it (125% on a 150% monitor is 125%).
-        double scale = _appearance.UiScale is int percent ? percent / 100d : 1d;
+        double scale = EffectiveUiScaleFactor(width, height);
         // Render 1:1 with native window DIPs when following system DPI so Viewbox never
         // introduces subpixel stretching or jagged rounded corners.
         var targetStretch = Math.Abs(scale - 1d) < 0.001
@@ -547,7 +547,7 @@ public sealed partial class MainWindow : Window
 
         ScaledContent.Width = Math.Round(width / scale);
         ScaledContent.Height = Math.Round(height / scale);
-        UpdateLayoutWidth(ScaledContent.Width);
+        UpdateLayoutWidth(ScaledContent.Width, scale);
         QueueSyncOverlayGeometry();
     }
 
@@ -614,12 +614,12 @@ public sealed partial class MainWindow : Window
         GreetingRankSlot.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void UpdateLayoutWidth(double width)
+    private void UpdateLayoutWidth(double width, double? uiScaleOverride = null)
     {
         if (width <= 0 || _closed) return;
-        double uiScale = _appearance.UiScale is int scalePercent && scalePercent > 0 ? scalePercent / 100d : 1d;
-        double available = Math.Max(0, width);
         double height = ScaledContent.Height;
+        double uiScale = uiScaleOverride ?? EffectiveUiScaleFactor();
+        double available = Math.Max(0, width);
         bool compact = available < 700;
         bool narrow = available < 820;
         bool slim = OnLaunchPage && (narrow || height < 480);
@@ -1061,7 +1061,8 @@ public sealed partial class MainWindow : Window
         if (_closed) return;
         enabled = enabled && !MainInteractionBlocked;
         Stage.IsHitTestVisible = enabled;
-        DatabaseHost.IsHitTestVisible = enabled;
+        DatabaseHost.IsHitTestVisible = enabled && OnLaunchPage &&
+            DatabaseHost.Visibility == Visibility.Visible;
         ShelfBrowse.IsTabStop = enabled;
         foreach (Button button in ShelfItems.Children.OfType<Button>()) button.IsTabStop = enabled;
         foreach (Button button in BuildChoices.Children.OfType<Button>()) button.IsTabStop = enabled;
