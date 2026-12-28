@@ -1,0 +1,215 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using LauncherVI.Engine;
+
+namespace LauncherVI.Ai;
+
+/// <summary>
+/// Keeps a bounded, local watch list for issues the user opened from an AI draft.
+/// The launcher never submits an issue and never sends a comment. It only checks
+/// public GitHub comment metadata after the user has opened the prefilled form.
+/// </summary>
+internal static class AiIssueFollowUpStore
+{
+    private const int FormatVersion = 1;
+    private const int MaxWatches = 12;
+    private const int MaxPreviewChars = 1200;
+    private static readonly string FilePath = Path.Combine(LauncherPaths.DataDir, "ai-issue-followups.json");
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Skip
+    };
+
+    internal sealed record Watch(
+        Guid Id,
+        AiServiceMode Mode,
+        string ConversationScope,
+        Guid ConversationId,
+        string Repo,
+        string Title,
+        string BodyFingerprint,
+        DateTimeOffset SubmittedAt,
+        int? IssueNumber,
+        string? IssueUrl,
+        long LastCommentId,
+        DateTimeOffset? LastCommentAt,
+        string? LatestPreview,
+        bool FollowUpEnabled,
+        bool Unread,
+        DateTimeOffset LastChecked);
+
+    internal sealed record Reply(
+        Guid WatchId,
+        Guid ConversationId,
+        string ConversationScope,
+        int IssueNumber,
+        string Title,
+        string Preview,
+        DateTimeOffset CreatedAt);
+
+    private sealed record State(int FormatVersion, Watch[] Watches);
+
+    internal static IReadOnlyList<Watch> List()
+    {
+        try
+        {
+            if (!File.Exists(FilePath)) return [];
+            var state = JsonSerializer.Deserialize<State>(File.ReadAllText(FilePath), Json);
+            return state?.FormatVersion == FormatVersion && state.Watches is { Length: > 0 }
+                ? state.Watches.Where(IsValid).OrderByDescending(x => x.SubmittedAt).Take(MaxWatches).ToArray()
+                : [];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return [];
+        }
+    }
+
+    internal static Watch TrackGitHub(AiServiceMode mode, string conversationScope, Guid conversationId, string title, string body)
+    {
+        if (string.IsNullOrWhiteSpace(conversationScope)) throw new ArgumentException("Conversation scope is required.", nameof(conversationScope));
+        title = AiReplyPresentation.Limit(AiReplyPresentation.Draft(title).ReplaceLineEndings(" ").Trim(), AiReplyPresentation.TitleLimit);
+        body = AiReplyPresentation.Limit(AiReplyPresentation.Draft(body), AiReplyPresentation.BodyLimit);
+        if (title.Length < 3) throw new ArgumentException("Issue title is too short.", nameof(title));
+        var watches = List().Where(x => !(x.ConversationId == conversationId &&
+            x.Title.Equals(title, StringComparison.OrdinalIgnoreCase))).ToList();
+        var watch = new Watch(Guid.NewGuid(), mode,
+            AiReplyPresentation.Limit(conversationScope, 160), conversationId, "YunxiRamito/LauncherVI", title,
+            Fingerprint(title + "\n" + body), DateTimeOffset.UtcNow, null, null, 0, null, null, false, false, DateTimeOffset.MinValue);
+        watches.Insert(0, watch);
+        Save(watches);
+        return watch;
+    }
+
+    internal static bool SetFollowUp(Guid id, bool enabled, bool markRead = true)
+    {
+        var watches = List().ToList();
+        int index = watches.FindIndex(x => x.Id == id);
+        if (index < 0) return false;
+        var current = watches[index];
+        watches[index] = current with { FollowUpEnabled = enabled, Unread = markRead ? false : current.Unread };
+        Save(watches);
+        return true;
+    }
+
+    internal static bool MarkRead(Guid id)
+    {
+        var watches = List().ToList();
+        int index = watches.FindIndex(x => x.Id == id);
+        if (index < 0 || !watches[index].Unread) return index >= 0;
+        watches[index] = watches[index] with { Unread = false };
+        Save(watches);
+        return true;
+    }
+
+    internal static async Task<IReadOnlyList<Reply>> CheckAsync(CancellationToken cancellation)
+    {
+        var watches = List().ToList();
+        if (watches.Count == 0) return [];
+        var replies = new List<Reply>();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        for (int i = 0; i < watches.Count; i++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var watch = watches[i];
+            if (!watch.Repo.Equals("YunxiRamito/LauncherVI", StringComparison.OrdinalIgnoreCase) ||
+                !watch.FollowUpEnabled || now - watch.LastChecked < TimeSpan.FromMinutes(20)) continue;
+            try
+            {
+                var found = watch.IssueNumber is > 0
+                    ? (watch.IssueNumber.Value, watch.IssueUrl)
+                    : await FindIssueAsync(watch, cancellation).ConfigureAwait(false);
+                int issueNumber = found.Item1;
+                if (issueNumber <= 0)
+                {
+                    watches[i] = watch with { LastChecked = now };
+                    continue;
+                }
+                JsonNode? comments = await GithubApi.GetAsync(
+                    $"/repos/{watch.Repo}/issues/{issueNumber}/comments?per_page=100", "", cancellation).ConfigureAwait(false);
+                var latest = ReadNewComments(comments, watch).OrderBy(x => x.CreatedAt).LastOrDefault();
+                var updated = watch with { IssueNumber = issueNumber, IssueUrl = found.Item2, LastChecked = now };
+                if (latest is not null)
+                {
+                    updated = updated with
+                    {
+                        LastCommentId = latest.Id,
+                        LastCommentAt = latest.CreatedAt,
+                        LatestPreview = latest.Preview,
+                        Unread = true
+                    };
+                    replies.Add(new Reply(watch.Id, watch.ConversationId, watch.ConversationScope, issueNumber,
+                        watch.Title, latest.Preview, latest.CreatedAt));
+                }
+                watches[i] = updated;
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or JsonException)
+            {
+                watches[i] = watch with { LastChecked = now };
+            }
+        }
+        Save(watches);
+        return replies;
+    }
+
+    internal static string Fingerprint(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..24].ToLowerInvariant();
+
+    internal static IReadOnlyList<(long Id, DateTimeOffset CreatedAt, string Preview)> ReadNewComments(JsonNode? comments, Watch watch)
+    {
+        if (comments is not JsonArray rows) return [];
+        var result = new List<(long, DateTimeOffset, string)>();
+        foreach (JsonNode? row in rows)
+        {
+            if (row is not JsonObject item || item["id"]?.GetValue<long>() is not long id || id <= watch.LastCommentId) continue;
+            if (!DateTimeOffset.TryParse(item["created_at"]?.GetValue<string>(), CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind, out DateTimeOffset created) || created <= watch.SubmittedAt) continue;
+            string preview = AiReplyPresentation.NotificationPreview(item["body"]?.GetValue<string>() ?? string.Empty);
+            if (preview.Length == 0) continue;
+            result.Add((id, created, preview[..Math.Min(preview.Length, MaxPreviewChars)]));
+        }
+        return result;
+    }
+
+    private static async Task<(int Number, string? Url)> FindIssueAsync(Watch watch, CancellationToken cancellation)
+    {
+        string query = $"repo:{watch.Repo} in:title \"{watch.Title.Replace(\"\\\", \" ").Replace(\"\"\", \" ")}\"";
+        JsonNode? result = await GithubApi.GetAsync($"/search/issues?q={Uri.EscapeDataString(query)}&per_page=10&sort=created&order=desc", "", cancellation).ConfigureAwait(false);
+        if (result?["items"] is not JsonArray items) return (0, null);
+        foreach (JsonNode? node in items)
+        {
+            if (node is not JsonObject item || item["number"]?.GetValue<int>() is not int number || number <= 0) continue;
+            if (item["pull_request"] is not null) continue;
+            if (!string.Equals(item["title"]?.GetValue<string>(), watch.Title, StringComparison.Ordinal)) continue;
+            if (!DateTimeOffset.TryParse(item["created_at"]?.GetValue<string>(), CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind, out DateTimeOffset created) || created < watch.SubmittedAt.AddMinutes(-10)) continue;
+            string? url = item["html_url"]?.GetValue<string>();
+            if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out Uri? parsed) ||
+                !parsed.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
+                parsed.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries) is not ["YunxiRamito", "LauncherVI", "issues", var issue]) continue;
+            return (number, $"https://github.com/YunxiRamito/LauncherVI/issues/{issue}");
+        }
+        return (0, null);
+    }
+
+    private static bool IsValid(Watch watch) => watch.Id != Guid.Empty && watch.ConversationId != Guid.Empty &&
+        watch.ConversationScope.Length is > 0 and <= 160 && watch.Repo == "YunxiRamito/LauncherVI" &&
+        watch.Title.Length is >= 3 and <= AiReplyPresentation.TitleLimit && watch.SubmittedAt > DateTimeOffset.UnixEpoch;
+
+    private static void Save(IEnumerable<Watch> watches)
+    {
+        try
+        {
+            var state = new State(FormatVersion, watches.Where(IsValid).OrderByDescending(x => x.SubmittedAt).Take(MaxWatches).ToArray());
+            LauncherPaths.WriteAllTextAtomic(FilePath, JsonSerializer.Serialize(state, Json));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            LauncherLog.Write("ai-issue-followup", error.GetType().Name);
+        }
+    }
+}

@@ -275,8 +275,20 @@ public sealed partial class AiChatDrawerPane
             ContentDialogResult result = await ShowAiDialogAsync(dialog);
             if (result == ContentDialogResult.None || generating || ConversationScopeChanged(LauncherAiSettingsStore.Load()) || !_isOpen || _isClosing || generation != _conversationGeneration) return;
             // The two destinations only prefill a form. Submission happens in the browser.
-            var uri = AiReplyPresentation.IssueUri(result == ContentDialogResult.Primary, Sanitize(title.Text), Sanitize(body.Text));
-            if (await Windows.System.Launcher.LaunchUriAsync(uri)) return;
+            bool github = result == ContentDialogResult.Primary;
+            string safeTitle = Sanitize(title.Text);
+            string safeBody = Sanitize(body.Text);
+            var uri = AiReplyPresentation.IssueUri(github, safeTitle, safeBody);
+            if (await Windows.System.Launcher.LaunchUriAsync(uri))
+            {
+                // The browser still owns the final submit confirmation. Keep a bounded
+                // GitHub watch candidate so a later startup can discover the created
+                // issue by exact title and read public replies. Website QA remains a
+                // prefilled form until its account API exposes a stable issue id.
+                if (github)
+                    AiIssueFollowUpStore.TrackGitHub(_conversationMode, _activeConversationScope, _activeLocalConversationId, safeTitle, safeBody);
+                return;
+            }
         }
         catch (OperationCanceledException) { return; }
         catch (Exception) { /* Never log draft text or the pre-filled URI. */ }
