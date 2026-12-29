@@ -199,7 +199,7 @@ internal static partial class LauncherWorkshopStore
         WorkshopPackTarget? ursaProfile = ursa ? UrsaTargetProfile(pack, target, root) : null;
         if (ursa && ursaProfile is null) return RepairChanged(language);
         if (ursa && ursaProfile!.RuntimeProxy &&
-            Version.TryParse(target.Version.TrimStart('v', 'V').Split('-', 2)[0], out var version) &&
+            LauncherVersionRequirement.Parse(target.Version.TrimStart('v', 'V').Split('-', 2)[0]) is { } version &&
             version >= (LauncherVersionRequirement.Parse(ursaProfile.RuntimeProxyMinVersion) ?? new Version(0, 0)) &&
             Directory.Exists(Path.Combine(root, "runtime")) &&
             staged.SingleOrDefault(f => comparer.Equals(f.Path, "winmm.dll")) is { } proxy)
