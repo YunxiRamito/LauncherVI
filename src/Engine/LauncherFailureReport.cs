@@ -64,7 +64,7 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
         // Never copy arbitrary installed names or a custom repository's version.
         string version = repo is not ("custom" or "unknown") && installedVersion is { Length: <= 40 }
             && Regex.IsMatch(installedVersion,
-                @"\A(?:[0-9]{8}_[0-9]+|v[0-9]{4}-r[0-9]+|(?:v|amd-)?[0-9]+(?:[.-][0-9]+){1,5}(?:-rc\.[0-9]+|-hotfix[0-9]+)?)\z")
+                @"\A(?:[0-9]{8}_[0-9]+|v[0-9]{4}-r[0-9]+|(?:v|amd-)?[0-9]+(?:[.-][0-9]+){1,5}(?:-rc\.[0-9]+|-hotfix[0-9]+|-deluxe)?)\z")
             ? installedVersion : "unknown";
         int? http = (int?)(error as HttpRequestException)?.StatusCode;
         // The outer HTTP error knows the failed phase. GetBaseException can

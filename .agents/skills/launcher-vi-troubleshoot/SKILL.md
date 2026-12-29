@@ -14,10 +14,10 @@ description: Diagnose Launcher VI crashes, deployment, shaders, settings, saves,
 - `inspect_mod_environment` 分查工坊登记、候选文件、当次加载标记。登记不证明加载，加载不证明冲突。无依据不猜 Mod、不建议停用。
 - `compare_game_runs` 对照同版正常退出记录，`get_recent_changes` 查近期变更。社区案例和时间先后仅作线索。
 - 内置鲸鲸用 `inspect_effective_settings` 读配置。修改须确认，`verify_setting_effect` 复核读回与同版运行。保存或正常退出不能证明修复。
-- 区分首窗前早退、运行中退出、主动停止。0xC0000005 查版本、运行时长、操作和脱敏模块偏移。同码未必同因。记下已试项，一次只做一项可逆验证。
+- 区分首窗前早退、运行中退出、主动停止。0xC0000005 查版本、运行时长、操作和脱敏模块偏移。仅相同退出码或偏移不能认定同一根因。社区聚类不能替代本机堆栈，缺少 GPU 或显存采样不代表零负载。记下已试项，一次只做一项可逆验证。
 - 启动器缺 `themeresources.xaml` 时用官网完整包覆盖原目录并保留数据和存档。后台异常未必导致退出。
 - 未拉起时查预检。旧客户端可单用 `get_diagnostics({"gameAssetsOnly":true})` 查当前目录。核对游戏程序和目录层级，可选预编译失败后看游戏是否启动。
-- Ober Driver 无图标时查启动器直启后的 vise.log、VISE 和 VISE Luau 1.2.0、Ober Driver 0.7.0、PEO 1.55，区分未加载、手机应用注册冲突和已注册未显示，核对 AUTOVICE 或 larp_phone_web.dll。
+- Ober Driver 手机图标缺失时，先只读核对当前构建中该 Mod 和依赖的启用状态，查看本次 VISE 日志。先确认从 Launcher VI 直接启动并生成 vise.log，再确认 VISE 1.2.0、VISE Luau 1.2.0、Ober Driver 0.7.0 和 PEO 1.55 的版本与部署结构。若仍不显示，排查 AUTOVICE 或残留 larp_phone_web.dll 与 VISE 手机钩子冲突。区分未加载、手机应用注册冲突和注册成功后未显示。缺少日志或复测结果时不宣称已修复。
 
 ## V2 功能速查（真实工具与权限边界）
 

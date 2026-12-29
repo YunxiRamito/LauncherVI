@@ -73,6 +73,7 @@ internal sealed class RepositoryVersion
     internal RepositoryLaunchRequirement Requirement { get; init; } = RepositoryLaunchRequirement.Legacy;
     internal string MinLauncherVersion => Requirement.Minimum;
     internal bool IsLauncherCompatible => Requirement.Allowed;
+    internal bool AllowsAdapterPrecompile => ShaderCache.Supported && Requirement.AllowsLegacyFallback;
     internal string LauncherRequirementLabel(string language) => Requirement.Label(language);
 
     /// <summary>
@@ -479,7 +480,7 @@ internal sealed class RepositoryCatalog
                         // 缺字段一律当"不支持"，坏条目不影响其它版本。
                         Settings = ParseSettings(versionObject["settings"]),
                         Launch = ParseLaunch(versionObject["launch"]),
-                        ShaderCache = ParseShaderCache(versionObject["shaderCache"]),
+                        ShaderCache = ParseShaderCache(versionObject["shaderCache"], repo, Text(versionObject["name"])),
                         Extras = extras,
                         InvalidRequiredExtras = invalidRequired,
                         Executable = versionObject["executable"] is JsonObject versionExecutable
@@ -879,7 +880,7 @@ internal sealed class RepositoryCatalog
     }
 
     /// <summary>shaderCache 契约：supported 为假或缺失时整块当不支持。</summary>
-    private static RepositoryShaderCache ParseShaderCache(JsonNode? node)
+    private static RepositoryShaderCache ParseShaderCache(JsonNode? node, string repo, string version)
     {
         if (node is not JsonObject cache)
             return new RepositoryShaderCache();
@@ -894,13 +895,23 @@ internal sealed class RepositoryCatalog
             }
             : null;
 
+        // Offline snapshots can still advertise the removed standalone command.
+        // Keep the cache mapping for normal runs and respect any revised contract.
+        bool obsoletePreload = precompile is { RequireBeforeLaunch: false } && precompile.Arguments switch
+        {
+            ["preload", "{gameDir}", "--all"] => repo.Equals("TrustNo1/Darner", StringComparison.OrdinalIgnoreCase)
+                && version is "20261225_1" or "20261226_1" or "20261227_1",
+            ["prepare"] => repo.Equals("ByBogdy/victory-bogdy", StringComparison.OrdinalIgnoreCase)
+                && version == "3.2.0-deluxe",
+            _ => false
+        };
         return new RepositoryShaderCache
         {
-            Supported = cache["supported"] is JsonValue flag && flag.TryGetValue(out bool supported) && supported,
+            Supported = !obsoletePreload && cache["supported"] is JsonValue flag && flag.TryGetValue(out bool supported) && supported,
             SettingKey = Text(cache["settingKey"]),
             EnvironmentVariable = Text(cache["environmentVariable"]),
             DefaultPath = Text(cache["defaultPath"]),
-            Precompile = precompile,
+            Precompile = obsoletePreload ? null : precompile,
         };
     }
 
