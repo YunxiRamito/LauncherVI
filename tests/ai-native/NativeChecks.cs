@@ -140,10 +140,14 @@ public partial class App : Application
             _host = new Window();
             var pane = new AiChatDrawerPane();
             var entry = new Button();
-            _host.Content = new Grid { Children = { entry, pane } };
+            var root = new Grid { Children = { entry, pane } };
+            var state = new HostWindowState();
+            LoopingMotion.Register(root, state);
+            _host.Content = root;
             _host.AppWindow.IsShownInSwitchers = false;
             _host.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(-30000, -30000, 1040, 760));
             _host.AppWindow.Show(false);
+            await AiChatDrawerPane.CheckLoopingMotionAsync(root, state);
             await pane.CheckNativeAsync(entry);
             Program.Record("PASS native UI");
             _host.Close();
@@ -163,6 +167,33 @@ public sealed partial class AiChatDrawerPane
         }
         throw new TimeoutException(name);
     }
+    internal static async Task CheckLoopingMotionAsync(Grid root, HostWindowState state)
+    {
+        var probe = new Border { IsHitTestVisible = false };
+        var events = new List<bool>();
+        LoopingMotion.Track(probe, events.Add);
+        state.SetMinimized(true);
+        root.Children.Add(probe);
+        await Until(() => events.Count > 0, "motion observer attached");
+        state.SetMinimized(false);
+        state.SetMinimized(true);
+        state.SetMinimized(false);
+        if (!events.SequenceEqual(new[] { false, true, false, true }))
+            throw new Exception("Motion did not follow initial and changed visibility");
+        root.Children.Remove(probe);
+        await Until(() => events.Count == 5 && !events[^1], "motion stopped on unload");
+        state.SetMinimized(true);
+        state.SetMinimized(false);
+        if (events.Count != 5) throw new Exception("Detached element retained its motion subscription");
+        root.Children.Add(probe);
+        await Until(() => events.Count == 6 && events[^1], "motion resumed on reload");
+        state.SetMinimized(true);
+        state.SetMinimized(false);
+        if (events.Count != 8 || !events[^1]) throw new Exception("Duplicate motion subscription");
+        root.Children.Remove(probe);
+        await Until(() => events.Count == 9 && !events[^1], "motion subscription released");
+    }
+
     private static void Press(Button button)
     {
         var peer = FrameworkElementAutomationPeer.CreatePeerForElement(button) ?? new ButtonAutomationPeer(button);

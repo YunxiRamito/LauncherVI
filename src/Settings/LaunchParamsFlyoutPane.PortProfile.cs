@@ -63,10 +63,7 @@ public sealed partial class LaunchParamsFlyoutPane
     private double _categoryWidth;
     private bool FlyoutMotion => !_reduceMotion && new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
 
-    private string FlyoutLocale() =>
-        string.IsNullOrWhiteSpace(LauncherRuntime.Settings.Ui.Language)
-            ? "zh-CN"
-            : LauncherRuntime.Settings.Ui.Language;
+    private string FlyoutLocale() => _text?.Language ?? "zh-CN";
 
     private PortLaunchProfile? ResolveFlyoutProfile(string repo)
     {
@@ -609,10 +606,13 @@ public sealed partial class LaunchParamsFlyoutPane
         return isOn ? "true" : "false";
     }
 
+    private bool MatchesFlyoutSelection() =>
+        string.Equals(_activeFlyoutRepo, LauncherRuntime.Settings.Ui.SelectedRepo, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(_activeFlyoutVersion, LauncherRuntime.Settings.Ui.SelectedVersion, StringComparison.OrdinalIgnoreCase);
+
     private bool IsCurrentFlyoutProfile(PortLaunchProfile profile) =>
         _isOpen && !_isClosing && !_flyoutProfileLoading && ReferenceEquals(profile, _activeFlyoutProfile)
-        && string.Equals(_activeFlyoutRepo, LauncherRuntime.Settings.Ui.SelectedRepo, StringComparison.OrdinalIgnoreCase)
-        && string.Equals(_activeFlyoutVersion, LauncherRuntime.Settings.Ui.SelectedVersion, StringComparison.OrdinalIgnoreCase)
+        && MatchesFlyoutSelection()
         && string.Equals(_activeFlyoutInstallDir, FlyoutInstallDir(_activeFlyoutRepo), StringComparison.OrdinalIgnoreCase);
 
     private void CommitFlyoutOptionValue(PortLaunchProfile profile, FlyoutOptionEntry entry, string newValue)

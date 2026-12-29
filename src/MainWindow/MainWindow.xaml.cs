@@ -63,6 +63,7 @@ public sealed partial class MainWindow : Window
         LauncherCrashContext.StartWindow();
         var initialThemeScan = BeginThemeScan();
         InitializeComponent();
+        LoopingMotion.Register(Root, _hostWindowState);
         _infoWindowClient.Attach(DispatcherQueue, _text, NoticeStyle, () => _account?.Uid ?? 0);
         Root.GotFocus += (_, e) => LauncherCrashContext.Record(LauncherCrashContext.Action.Focus, e.OriginalSource?.GetType().Name);
         Root.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, e) =>
@@ -280,6 +281,7 @@ public sealed partial class MainWindow : Window
         {
             LauncherCrashContext.Record(LauncherCrashContext.Action.Closed);
             _closed = true;
+            _windowEcoQoS.SetEnabled(false);
             _greetingTimerEnabled = false;
             StopLaunchProgressAnimation();
             _onlineStatusTimer.Stop();

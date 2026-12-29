@@ -947,11 +947,15 @@ public sealed partial class MainWindow
     {
         token.ThrowIfCancellationRequested();
         bool enabled = LauncherRuntime.Settings.Launch.CleanMemoryBeforeGame;
-        if (enabled && (_inlineLaunchLoading || _launchLoadingScreenOpen))
-            StartStage(_text.Get("memoryCleanupStage"));
-        var result = await LauncherMemoryCleanup.BeforeGameAsync(enabled, token);
+        bool started = false;
+        var result = await LauncherMemoryCleanup.BeforeGameAsync(enabled, token, onStarting: () =>
+        {
+            started = true;
+            if (_inlineLaunchLoading || _launchLoadingScreenOpen)
+                StartStage(_text.Get("memoryCleanupStage"));
+        });
         token.ThrowIfCancellationRequested();
-        if (!enabled) return;
+        if (!started) return;
         LauncherLog.Write("launch", $"System memory cleanup (working sets + standby list): {result}");
         if (_inlineLaunchLoading || _launchLoadingScreenOpen)
             StartStage(nextStageText ?? _text.Get("launchStarting"));
@@ -1170,6 +1174,7 @@ public sealed partial class MainWindow
 
             // 先确保 extras 就绪再跑预编译：larp 需要 shader-replace/、D3D12/、vcrun 以及社区预置的
             // drawn-pipelines.txt 种子，Darner 也需要 mingw-runtime，缺文件时预编译会直接失败或空转。
+            var checkedVersion = VersionFor(repo, installed.Version);
             if (!await EnsureExtrasAsync(job, installed, repo, requiredExtras, token).ConfigureAwait(true))
             {
                 job.Finish(LauncherJobState.Cancelled);
@@ -1228,8 +1233,10 @@ public sealed partial class MainWindow
             PortLaunchProfile? portProfile = LauncherPortProfiles.ResolveForRepo(
                 repo, contractVersion, repoRecord, installed.PortDir);
 
+            bool recheckExtras = needsCompile;
             if (trial is null && portProfile is not null && !settings.HasPortProfilePrompted(repo))
             {
+                recheckExtras = true;
                 PortProfileFirstLaunchAction firstLaunchAction =
                     await PromptPortProfileFirstLaunchAsync(job, repo, portProfile, installed.PortDir, installed.Version, token)
                         .ConfigureAwait(true);
@@ -1243,8 +1250,9 @@ public sealed partial class MainWindow
                 }
             }
 
-            // 可选组件幂等兜底。
-            if (!await EnsureExtrasAsync(job, installed, repo, requiredExtras, token).ConfigureAwait(true))
+            // 只在预编译、首次配置或目录刷新后复查。普通启动无需连续读取同一批运行库两次。
+            if ((recheckExtras || !ReferenceEquals(checkedVersion, VersionFor(repo, installed.Version))) &&
+                !await EnsureExtrasAsync(job, installed, repo, requiredExtras, token).ConfigureAwait(true))
             {
                 job.Finish(LauncherJobState.Cancelled);
                 SetLaunchHint(null);
@@ -1444,7 +1452,7 @@ public sealed partial class MainWindow
                         scoutDispatcher.TryEnqueue(() => ConfirmGameSafeMode(settingsRun));
                     larpOutput?.Observe(line);
                     if (CanSampleRun()) benchmarkFpsObserver.ObserveText(line);
-                    gameJob.Log(line);
+                    gameJob.LogGameOutput(line);
                     // 游戏自己在启动阶段也会打进度（着色器缓存、管线预热），一起塞进加载动画。
                     ApplyGameStartupLine(line, gameGeneration);
                 }, showConsole);
@@ -1563,6 +1571,7 @@ public sealed partial class MainWindow
         {
             EnsureStartupWatcher(attempt);
             _launchInFlight = false;
+            ResumeDeferredContentCheck();
             if (_resumeSilentUpdate) ResumeSilentUpdate();
             _forceStoppedByUser = false;
             _launchJob = null;

@@ -12,23 +12,29 @@ public sealed partial class AiActivityStar : UserControl
     private Storyboard? _attentionCycle;
     private bool _busy, _animate;
     private bool _attention;
+    private bool _motionVisible;
 
     public AiActivityStar()
     {
         InitializeComponent();
-        Loaded += (_, _) => RefreshCycle();
-        Unloaded += (_, _) =>
+        LoopingMotion.Track(this, visible =>
         {
-            StopCycle();
-            StopAttention();
-        };
+            _motionVisible = visible;
+            RefreshCycle();
+            RefreshAttention();
+        });
     }
 
     /// <summary>Pulse the emblem for a new assistant message without showing a busy state.</summary>
     internal void SetAttention(bool enabled, bool animate)
     {
-        _attention = enabled;
-        if (!enabled || !animate || !IsLoaded)
+        _attention = enabled && animate;
+        RefreshAttention();
+    }
+
+    private void RefreshAttention()
+    {
+        if (!_attention || !_motionVisible || !IsLoaded)
         {
             StopAttention();
             return;
@@ -47,7 +53,6 @@ public sealed partial class AiActivityStar : UserControl
     private void StartAttention()
     {
         StopAttention();
-        if (!_attention || !IsLoaded) return;
         var pulse = new Storyboard
         {
             Duration = TimeSpan.FromMilliseconds(1800),
@@ -83,7 +88,7 @@ public sealed partial class AiActivityStar : UserControl
         clear.A = 0;
         TrailClear.Color = LeadClear.Color = clear;
         if (_busy == busy && _animate == animate) return;
-        bool finishing = _busy && !busy && _animate && animate && IsLoaded;
+        bool finishing = _busy && !busy && _animate && animate && _motionVisible;
         _busy = busy;
         _animate = animate;
         if (finishing) FinishCycle(succeeded);
@@ -172,7 +177,7 @@ public sealed partial class AiActivityStar : UserControl
     private void RefreshCycle(bool afterTurn = false)
     {
         StopCycle();
-        if (!IsLoaded || !_animate) return;
+        if (!_motionVisible || !_animate) return;
         Core.Opacity = 1;
         _cycle = new Storyboard
         {

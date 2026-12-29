@@ -42,7 +42,9 @@ internal static class LauncherLarpLaunch
 
         internal void Observe(string line)
         {
-            Interlocked.Or(ref _failures, (int)Classify(line));
+            var failure = Classify(line);
+            if (failure != Failure.None)
+                Interlocked.Or(ref _failures, (int)failure);
             if (ExtractPipelineHash(line) is { Length: > 0 } hash)
                 Volatile.Write(ref _lastPipelineHash, hash);
         }
@@ -50,7 +52,7 @@ internal static class LauncherLarpLaunch
 
     internal static string? ExtractPipelineHash(string line)
     {
-        if (string.IsNullOrEmpty(line))
+        if (string.IsNullOrEmpty(line) || !line.Contains("[vertex", StringComparison.Ordinal))
             return null;
         Match match = PipelineHashPattern.Match(line);
         return match.Success ? match.Value : null;
@@ -245,7 +247,7 @@ internal static class LauncherLarpLaunch
 
     internal static Failure Classify(string line)
     {
-        if (line.TrimStart().StartsWith("[advisor]", StringComparison.OrdinalIgnoreCase))
+        if (line.AsSpan().TrimStart().StartsWith("[advisor]", StringComparison.OrdinalIgnoreCase))
             return Failure.None;
         if (Contains(line, "enhanced barriers") && (Contains(line, "require") || Contains(line, "not support")))
             return Failure.DriverCapability;

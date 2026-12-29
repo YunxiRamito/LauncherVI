@@ -244,10 +244,11 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     /// Settings hides the entire layer, including fallback images. Keep a loading WebView
     /// arranged until its first frame so a wallpaper selected in Settings can initialize.
     /// </summary>
-    internal void SetPaused(bool paused, bool collapseSurface = false, bool covered = false, bool suspendRenderer = false)
+    internal void SetPlaybackState(bool visible, bool collapseSurface, bool covered, bool suspendRenderer)
     {
         if (_disposed)
             return;
+        bool paused = !visible || suspendRenderer;
         if (_paused != paused && !_reduceMotion && _fallbackBitmap is { IsAnimatedBitmap: true } image)
         {
             if (paused) image.Stop();
@@ -257,6 +258,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         _surfaceCollapsed = collapseSurface;
         _coveredBySettings = covered;
         _suspendRenderer = suspendRenderer;
+        bool needsRenderer = HiddenVisualPolicy.NeedsRenderer(visible, suspendRenderer, _fallbackBitmap is not null);
         Opacity = covered ? 0 : 1;
         if (!collapseSurface) SampleRenderedWallpaper();
 
@@ -272,9 +274,11 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                 : Visibility.Visible;
             if (_core is not null && _webReady)
             {
+                // The shell can return after TrySuspendAsync and before the idle trim.
+                // Restore the surface for a posterless video, keeping playback paused.
+                if (needsRenderer) ResumeWebRendererIfSuspended();
                 if (!paused)
                 {
-                    ResumeWebRendererIfSuspended();
                     _ = ExecuteScriptSafeAsync("window.__scene?.resume?.(); window.__video?.resume?.();");
                     if (_frosted)
                         ApplyFrostScript();
@@ -287,14 +291,14 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                         ScheduleWebSuspend(_core, _loadGeneration);
                 }
             }
-            else if (!paused && _core is not null && !_webReady)
+            else if (needsRenderer && _core is not null && !_webReady)
             {
                 ResumeWebRendererIfSuspended();
                 if (_rendererUri is null && _active is not null && !_webFailed && WantsWebWallpaper(_active))
                     _ = StartWebWallpaperAsync(_active, ++_loadGeneration);
             }
         }
-        else if (!paused && _active is not null && !_webFailed && WantsWebWallpaper(_active))
+        else if (needsRenderer && _active is not null && !_webFailed && WantsWebWallpaper(_active))
         {
             if (_projectToken.Length == 0 && _active.ProjectDir.Length > 0)
                 _projectToken = ComputeToken(_active.ProjectDir);
@@ -310,6 +314,9 @@ public sealed partial class LauncherWallpaperLayer : UserControl
     {
         if (_disposed || _webView is null || !_paused)
             return;
+        // A late EnsureCoreWebView2Async failure from the closing view must not mark
+        // the wallpaper as broken or prevent a fresh renderer on restore.
+        ++_loadGeneration;
         CancelPendingSuspend();
         _webSuspended = false;
         _webReady = false;
@@ -461,7 +468,7 @@ public sealed partial class LauncherWallpaperLayer : UserControl
                     return;
                 _weAssetsDir = assetsDir;
             }
-            if (_disposed || generation != _loadGeneration)
+            if (_disposed || generation != _loadGeneration || _surfaceCollapsed)
                 return;
 
             // Only a fully initialized renderer can be reused across sources.
@@ -536,11 +543,9 @@ public sealed partial class LauncherWallpaperLayer : UserControl
         }
         catch (Exception error) when (error is COMException or InvalidOperationException or IOException or NotSupportedException)
         {
+            if (_disposed || generation != _loadGeneration) return;
             LauncherLog.Write("wallpaper", $"动态壁纸初始化失败，回退静态预览：{error.Message}");
-            if (!_disposed && generation == _loadGeneration)
-            {
-                ShowWebFallback();
-            }
+            ShowWebFallback();
         }
     }
 

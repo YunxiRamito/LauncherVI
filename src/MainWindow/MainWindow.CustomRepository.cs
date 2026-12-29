@@ -454,7 +454,7 @@ public sealed partial class MainWindow
                 process = LauncherExe.StartTracked(localPlan.Exe, localPlan.Args, localPlan.Workdir, localPlan.Env,
                     line =>
                     {
-                        LauncherLog.Write("repo", line);
+                        LauncherLog.WriteGameOutput("repo", line);
                         if (autoLmb) ApplyGameStartupLine(line, generation);
                         // stdout and stderr may deliver simultaneous callbacks.
                         lock (tail)
@@ -503,7 +503,7 @@ public sealed partial class MainWindow
                             dispatcher.TryEnqueue(() => ConfirmGameSafeMode(settingsRun));
                         output.Observe(line);
                         ApplyGameStartupLine(line, generation);
-                        LauncherLog.Write("larp", line);
+                        LauncherLog.WriteGameOutput("larp", line);
                     }, settings.Ui.LogMode);
                 attempt.AttachGame(process, process.Id);
             }
@@ -534,6 +534,7 @@ public sealed partial class MainWindow
         {
             EnsureStartupWatcher(attempt);
             _launchInFlight = false;
+            ResumeDeferredContentCheck();
             if (_resumeSilentUpdate) ResumeSilentUpdate();
             _launchFlowStartedAt = null;
             _launchCancellation?.Dispose();
