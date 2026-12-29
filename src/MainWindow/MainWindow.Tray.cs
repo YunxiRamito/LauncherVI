@@ -227,6 +227,7 @@ public sealed partial class MainWindow
 
         _trayMenu?.Hide();
         _hiddenInTray = true;
+        SkipWordmark();
         AppWindow.Hide();
         ApplyThemeSurfaceState("收进托盘");
 

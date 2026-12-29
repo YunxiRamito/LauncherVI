@@ -45,6 +45,13 @@ public sealed partial class MainWindow
 
     private void ShellShortcutKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (!args.Handled && _wordmarkSkip is not null && !_closePromptOpen && !_taskExitPromptOpen &&
+            args.Key is VirtualKey.Escape or VirtualKey.Tab)
+        {
+            args.Handled = true;
+            if (args.Key == VirtualKey.Escape) SkipWordmark();
+            return;
+        }
         if (args.Handled || args.KeyStatus.WasKeyDown) return;
         if (!args.KeyStatus.IsMenuKeyDown && Down(VirtualKey.Control) && Down(VirtualKey.Shift))
         {

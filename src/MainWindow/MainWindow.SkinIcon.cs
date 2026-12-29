@@ -10,6 +10,7 @@ public sealed partial class MainWindow
     private LauncherThemePack? _iconPack;
     private SkinWindowIcon? _windowIcon;
     private int _iconRequest;
+    private Task _skinIconLoad = Task.CompletedTask;
 
     private void UpdateSkinIcon(LauncherThemePack? pack)
     {
@@ -24,8 +25,8 @@ public sealed partial class MainWindow
         SkinBrandIcon.Visibility = Visibility.Collapsed;
         SkinBrandIcon.Source = null;
         ResizeShellBar(Root.ActualWidth);
-        if (pack?.Skin?.LauncherIcon is { } path)
-            _ = LoadSkinIconAsync(pack, path, request);
+        _skinIconLoad = pack?.Skin?.LauncherIcon is { } path
+            ? LoadSkinIconAsync(pack, path, request) : Task.CompletedTask;
     }
 
     private async Task LoadSkinIconAsync(LauncherThemePack pack, string path, int request)

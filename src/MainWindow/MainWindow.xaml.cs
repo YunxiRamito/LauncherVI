@@ -282,6 +282,8 @@ public sealed partial class MainWindow : Window
             LauncherCrashContext.Record(LauncherCrashContext.Action.Closed);
             _closed = true;
             _windowEcoQoS.SetEnabled(false);
+            SkipWordmark();
+            ReleaseWordmark();
             _greetingTimerEnabled = false;
             StopLaunchProgressAnimation();
             _onlineStatusTimer.Stop();

@@ -450,9 +450,9 @@ public sealed partial class MainWindow
         SyncTitleBarScrimVisibility();
     }
 
-    private void SetCaptionColors()
+    private void SetCaptionColors(bool prepareWordmark = false)
     {
-        if (!ExtendsContentIntoTitleBar || !AppWindowTitleBar.IsCustomizationSupported())
+        if ((!prepareWordmark && !ExtendsContentIntoTitleBar) || !AppWindowTitleBar.IsCustomizationSupported())
             return;
 
         var colors = _shellPalette == default ? _palette : _shellPalette;

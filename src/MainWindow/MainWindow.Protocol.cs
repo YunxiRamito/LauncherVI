@@ -77,6 +77,7 @@ public sealed partial class MainWindow
 
         LauncherLog.Write("protocol", $"收到协议激活：{request.Activation} target={request.Target ?? "(none)"}");
         _hasProtocolActivation = true;
+        SkipWordmark();
         if (request.Activation == LauncherProtocolActivation.Open)
             return;
 

@@ -27,14 +27,17 @@ internal static class SkinMotionEffects
     }
 
     internal static void Tween(Storyboard story, DependencyObject target, string property,
-        double from, double to, int milliseconds, SkinMotionSpec spec)
+        double from, double to, int milliseconds, SkinMotionSpec spec, int delay = 0)
     {
         if (from == to) return;
         var animation = new DoubleAnimationUsingKeyFrames();
         animation.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = from });
+        // Hold the hidden pose throughout a stagger. BeginTime would expose the resting layout.
+        if (delay > 0)
+            animation.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(delay), Value = from });
         animation.KeyFrames.Add(new SplineDoubleKeyFrame
         {
-            KeyTime = TimeSpan.FromMilliseconds(milliseconds), Value = to,
+            KeyTime = TimeSpan.FromMilliseconds(delay + milliseconds), Value = to,
             KeySpline = new KeySpline
             {
                 ControlPoint1 = new Point(spec.X1, spec.Y1),
