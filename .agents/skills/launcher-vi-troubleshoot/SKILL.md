@@ -1,20 +1,23 @@
 ---
 name: launcher-vi-troubleshoot
-description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader precompilation, version isolation, self-updates, port deployments, saves, and Star-Scout telemetry. Includes complete directory/file index, architecture & core principles, public website/mirror/R2 API index (vi.ramirinko.top / vix.ramirinko.top / dl.ramirinko.top), common error codes & symptoms, and read-only diagnostic SOP.
+description: Diagnose Launcher VI crashes, deployment, shaders, settings, saves, updates and telemetry using read-only evidence.
 ---
 
-# Launcher VI 排障、原理与 API / 目录全量索引
-
-本技能随 `LauncherVI.exe` 一并安装在启动器目录的 `.agents/skills/` 下，供 AI Agent 在排查 Launcher VI 启动器、GTA VI 社区 PC 移植端口（VODKA / LARP / MiniXS / Darner / Victory / VIda 等）、着色器预编译、热更新或官网数据接口问题时直接查阅。
+# Launcher VI 排障指南
 
 ## 闪退、黑屏或复测未解决
 
-先用 `get_active_context` 确认仓库、实际构建和本次发生时间。用 `get_diagnostics` 对照最近一次操作。缺日志、日志读失败、没有标准退出码都应注明未知。不要拿上一次游戏的错误解释本次弹窗。
+核对事发仓库、构建、退出时间。仅用已授权工具，区分已确认、未发现、未检查、未授权、检查失败和证据不足。
 
-- 启动器窗口退出时看 XAML 或进程异常。若提示缺少 `themeresources.xaml`，从官网启动器页取得完整安装包，覆盖安装到原目录。保留数据和存档。仅有后台任务异常不能断言启动器已退出。
-- 游戏没有拉起时先看预检。工具列表支持时，单独调用 `get_diagnostics({"gameAssetsOnly":true})` 只读检查当前游戏目录，不传路径或日志参数。检查只判断文件是否存在，不保证内容完好，不会自动切换目录。目录无效、归档为空或不全时，对照设置中的游戏程序及同层缺失文件，检查是否多套了一层目录。可选预编译失败后要继续看游戏是否启动。
-- 进程已创建时区分窗口出现前早退、运行中退出和主动停止。官网 `get_star_scout_stats` 的 `section=crashes` 是社区端口退出聚类，不可代替本机堆栈。没有 GPU 或显存信号不能解释成零负载。
-- 复测未解决时记录已试步骤和实际结果。只补查能区分下一个原因的证据，同一轮不重复调用无新增信息的工具。通用弹窗先核对触发动作和脱敏报错，不预设退出码。
+- 用 `get_crash_evidence` 查本次故障模块。手贴日志可用 `get_game_run_diagnostics` 请玩家确认对应记录。当前选择或最近运行未必是本次故障。
+- `inspect_game_directory` 查必要文件是否存在，`verify_game_files` 仅按可信摘要校验端口程序，不能证明归档完好。
+- `inspect_mod_environment` 分查工坊登记、候选文件、当次加载标记。登记不证明加载，加载不证明冲突。无依据不猜 Mod、不建议停用。
+- `compare_game_runs` 对照同版正常退出记录，`get_recent_changes` 查近期变更。社区案例和时间先后仅作线索。
+- 内置鲸鲸用 `inspect_effective_settings` 读配置。修改须确认，`verify_setting_effect` 复核读回与同版运行。保存或正常退出不能证明修复。
+- 区分首窗前早退、运行中退出、主动停止。0xC0000005 查版本、运行时长、操作和脱敏模块偏移。同码未必同因。记下已试项，一次只做一项可逆验证。
+- 启动器缺 `themeresources.xaml` 时用官网完整包覆盖原目录并保留数据和存档。后台异常未必导致退出。
+- 未拉起时查预检。旧客户端可单用 `get_diagnostics({"gameAssetsOnly":true})` 查当前目录。核对游戏程序和目录层级，可选预编译失败后看游戏是否启动。
+- Ober Driver 无图标时查启动器直启后的 vise.log、VISE 和 VISE Luau 1.2.0、Ober Driver 0.7.0、PEO 1.55，区分未加载、手机应用注册冲突和已注册未显示，核对 AUTOVICE 或 larp_phone_web.dll。
 
 ## V2 功能速查（真实工具与权限边界）
 
@@ -293,10 +296,13 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
 | `0x887A0005` (`-2005270523`) | `DXGI_ERROR_DEVICE_REMOVED`（显卡设备丢失 / TDR） | NVIDIA 驱动着色器堆默认偏小、驱动超时、8 GB 显存溢出、AMD RDNA 4 跑 MiniXS 兼容问题 | ① N 卡使用启动器 NVIDIA Profile 调优（`nvprofile` / `nv-profile --mb N` 扩大着色器堆）；② 清理旧着色器后重译；③ 降分辨率/关光追/切 Series S 档；④ 更新显卡驱动 |
 | `0x887A0006` (`-2005270522`) | `DXGI_ERROR_DEVICE_HUNG`（GPU 挂起） | 同上，着色器/管线卡死或超频不稳 | 关闭显卡超频/降压，扩大 NVIDIA 着色器堆，清缓存重试 |
 | `0x887A0007` (`-2005270521`) | `DXGI_ERROR_DEVICE_RESET`（显卡设备重置） | 驱动崩溃重置或显存耗尽 | 更新显卡驱动，排查后台录屏/叠加层冲突，检查 `peakVramGb` |
-| `0x0000004E` (`78`) | 端口拒绝启动：显卡不支持 Mesh Shaders | GTX 10 系（Pascal）及更早不支持 DirectX 12 Ultimate Mesh Shaders 的显卡 | 改用社区无 Mesh 补丁仓库（如 `cgz12345/larp-nomesh-patch`），勿强跑要求 Mesh 的原版端口 |
+| `0x00000001` (`1`) | 通用失败码 | 无法单凭此码判断缺少依赖 | 确认实际构建、退出进程和画面是否出现，查本次退出前首条明确错误 |
+| `0x00000002` (`2`) | 进程返回 2 | 可能来自预编译或游戏本体 | 对照本次首条错误和后续启动记录，区分必需步骤阻断和可选预编译失败后继续启动 |
+| `0x0000004E` (`78`) | 含义取决于端口 | 不能单凭此码判定显卡不支持 Mesh Shader | 对照本次特性检测日志、实际构建要求和所用显卡 |
+| `0x887A0004` (`-2005270524`) | `DXGI_ERROR_UNSUPPORTED` | 请求的图形功能不受支持 | 查初始化日志，核对实际构建要求、加载的 Agility SDK 组件和所用显卡支持的功能，不推断硬件损坏或缺 DLL |
 | `0x887A0020` (`-2005270496`) | `DXGI_ERROR_DRIVER_INTERNAL_ERROR` | 显卡驱动内部异常（AMD RDNA 4 / MiniXS 高发） | 更新至最新稳定显卡驱动，清空当前端口着色器缓存，或切换 VODKA / LARP 端口 |
 | `0x80000003` (`-2147483645`) | `STATUS_BREAKPOINT`（调试断点 / 主动断言中止） | ① **AMD RDNA 4（RX 9070 等）跑 VODKA/LARP 1.4.0+ 超分初始化崩溃**；② 端口断言触发或缺失必需 DLL | ① RDNA 4 立即设置环境变量 `LARP_UPSCALER=off`（或在启动器开启禁用超分选项）；② 检查 `crashes.log` 与 `temp/game_*.crash.log` 确认缺失文件或断言内容 |
-| `0xC0000005` (`-1073741819`) | `STATUS_ACCESS_VIOLATION`（内存访问冲突） | 端口自身 Bug、第三方 Mod 冲突、损坏的游戏资源或损坏缓存 | 先禁用所有 Mod 与插件复现；核对是否安装了与当前端口版本不匹配的 Mod；检查游戏本体文件完整性 |
+| `0xC0000005` (`-1073741819`) | `STATUS_ACCESS_VIOLATION`（内存访问冲突） | 退出码不能单独定因 | 核对本次故障模块、偏移、构建及退出前首条异常。没有当次加载和关联证据时，不归因于 Mod，不建议停用插件。 |
 | `0xC00000FD` (`-1073741571`) | `STATUS_STACK_OVERFLOW`（栈溢出） | 端口特定构建着色器翻译/运行时递归溢出 | 清空该端口着色器缓存，尝试切换上一稳定构建版本 |
 | `0xC0000409` (`-1073740791`) | `STATUS_STACK_BUFFER_OVERRUN` / Rust `abort` | 高发伴随 `os error 1455`（页面文件太小无法完成操作）或着色器编译期内存耗尽 | ① 调大 Windows 虚拟内存/页面文件（建议系统盘或高速 SSD 设为 32 GB+）；② 限制预编译并行线程数 `Precompile.Jobs` |
 | `0xC0000094` (`-1073741676`) | `STATUS_INTEGER_DIVIDE_BY_ZERO`（除零异常） | 分辨率/帧率参数被设为 `0` 或窗口尺寸初始化异常 | 检查自定义 `ExtraArgs` / `ExtraSets` 与端口配置文件，恢复正常分辨率 |

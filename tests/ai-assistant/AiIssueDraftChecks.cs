@@ -80,13 +80,23 @@ internal static class AiIssueDraftChecks
         check(evidenceContext.Contains("verifiedEvidence") && evidenceContext.Contains("Test GPU") &&
             !evidenceContext.Contains("launcher-actions"),
             "Optional evidence is explicitly labelled and remains sanitized");
-        string projected = AiIssueEvidence.Project(
-            new System.Text.Json.Nodes.JsonObject { ["primaryGpu"] = new System.Text.Json.Nodes.JsonObject { ["model"] = "Test GPU", ["dedicatedMemoryGiB"] = 8 } },
-            new System.Text.Json.Nodes.JsonObject { ["launcherLogTail"] = new System.Text.Json.Nodes.JsonArray("path=C:\\private", "exit 0xC0000005") },
-            new System.Text.Json.Nodes.JsonObject { ["precompile"] = new System.Text.Json.Nodes.JsonObject { ["cacheMode"] = "auto" } },
-            "Launcher VI TEST");
-        check(projected.Contains("Test GPU") && !projected.Contains("C:\\private") && projected.Length <= AiIssueEvidence.MaxChars,
-            "Evidence projection keeps only the bounded redacted diagnostic report");
+        var hardware = new System.Text.Json.Nodes.JsonObject
+        {
+            ["primaryGpu"] = new System.Text.Json.Nodes.JsonObject { ["model"] = "Test GPU", ["dedicatedMemoryGiB"] = 8 },
+            ["launcherLogTail"] = new System.Text.Json.Nodes.JsonArray("path=C:\\private", "PRIVATE-LOG"),
+            ["activeRepoLaunchParams"] = new System.Text.Json.Nodes.JsonObject { ["res"] = "WRONG-BUILD" }
+        };
+        var incident = new AiInvestigationState("demo/port", "0.9.2-deluxe", Code: -1073741819, Report: true,
+            FaultLocation: "ntdll.dll+0x45");
+        string projected = AiIssueEvidence.Project(hardware, "Launcher VI TEST", incident);
+        check(projected.Contains("Test GPU") && !projected.Contains("private") && !projected.Contains("PRIVATE-LOG") &&
+            !projected.Contains("WRONG-BUILD") && projected.Length <= AiIssueEvidence.MaxChars,
+            "Draft evidence omits log tails and current selection");
+        check(projected.Contains("demo/port 0.9.2-deluxe") && projected.Contains("0xC0000005") && projected.Contains("ntdll.dll"),
+            "Optional evidence identifies the build and exit from the originating reply");
+        check(!AiIssueEvidence.Project(hardware, "TEST").Contains("affectedBuild") &&
+            !AiIssueEvidence.Project(hardware, "TEST", incident with { Repo = "../private" }).Contains("affectedBuild"),
+            "A missing or unsafe identity is never inferred from another turn");
         CheckRequests(check);
     }
 

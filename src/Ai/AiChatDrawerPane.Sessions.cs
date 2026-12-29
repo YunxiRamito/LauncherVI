@@ -182,6 +182,7 @@ public sealed partial class AiChatDrawerPane
             session = null;
         _activeLocalConversationMode = mode;
         _activeConversationScope = scope;
+        if (enteringScope) CleanSettingReceipts(scope);
         _lastOperation = null;
         _recoverySaveFailed = false;
         if (mode == AiServiceMode.Official && _officialConversationUid is > 0 && (enteringScope || session is not null))
@@ -536,6 +537,12 @@ public sealed partial class AiChatDrawerPane
         if (result != ContentDialogResult.Primary || !CanUseConversationSessions(mode) || scope != _activeConversationScope)
             return;
         bool current = id == _activeLocalConversationId;
+        if (!CleanSettingReceipts(scope, id))
+        {
+            SetConversationStorageNotice(T("aiSessionsDeleteFailed", "无法删除这条本地记录。"));
+            ShowSessions();
+            return;
+        }
         if (mode == AiServiceMode.Official)
         {
             var recovery = current ? _activeTurnRecovery ?? RecoveryStore : RecoveryStore;

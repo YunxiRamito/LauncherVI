@@ -120,7 +120,7 @@ public sealed partial class MainWindow
         bool decoys = true, NvidiaProfileCrashFix? nvidiaProfileFix = null,
         Rdna4UpscalerCrashFix? rdna4UpscalerFix = null,
         string? runRepo = null, string? runVersion = null, double? runtimeSeconds = null,
-        DateTimeOffset? occurredAt = null)
+        DateTimeOffset? occurredAt = null, AiDialogEvidence? dialogEvidence = null)
     {
         if (_closed || _errorDialogOpen || Root.XamlRoot is not { } xamlRoot)
             return;
@@ -391,12 +391,13 @@ public sealed partial class MainWindow
                 Summary: reason,
                 ExitCode: exitCode,
                 Stage: "game_crash",
-                RepoId: runRepo ?? SelectedRepository,
+                RepoId: runRepo,
                 LogExcerpt: diagnosticReport)
             {
                 Version = runVersion,
                 RuntimeSeconds = runtimeSeconds,
                 OccurredAt = occurredAt,
+                DialogEvidence = dialogEvidence,
             };
             dialog.Hide();
         };

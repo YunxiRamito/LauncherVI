@@ -1212,7 +1212,12 @@ public sealed partial class AiChatDrawerPane : UserControl
             ShowErrorInfoBar("context_too_large", T("aiContextTooLarge", "本轮对话内容过长，请缩短输入或减少工具返回的数据。"), null);
             return;
         }
-        _settings = LauncherAiSettingsStore.Load();
+        if (!LauncherAiSettingsStore.TryLoad(out var current) || resume is not null && !resume.SourcesAllowed(current))
+        {
+            ShowErrorInfoBar("permissions_unavailable", T("aiEvidencePermissions", "无法确认本轮所需的权限，已停止发送。请检查 AI 接入设置，或重新发起排查。"), null);
+            return;
+        }
+        _settings = current;
         SynchronizeOfficialDisclosure();
         if (NeedsAcknowledgement) return;
         UpdateAttachmentButton();
@@ -1284,7 +1289,8 @@ public sealed partial class AiChatDrawerPane : UserControl
                 if (!_isStreaming) SendOrStopButton.IsEnabled = InputBox.IsEnabled;
             }
             if (preparationGeneration != _conversationGeneration || preparationScope != _activeConversationScope ||
-                preparationMode != _settings.Mode || ConversationScopeChanged(LauncherAiSettingsStore.Load()))
+                preparationMode != _settings.Mode || !LauncherAiSettingsStore.TryLoad(out var afterPreparation) ||
+                ConversationScopeChanged(afterPreparation) || _settings != afterPreparation)
                 return;
         }
 
@@ -1316,7 +1322,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         var turnSettings = _settings;
         var operation = turnMode == AiServiceMode.Official && !localSettings && !localShaders
             ? resume is null
-                ? AiTurnRecovery.New(_activeConversationScope, _activeLocalConversationId, _orchestrator.SessionId, text, _lastOperation)
+                ? AiTurnRecovery.New(_activeConversationScope, _activeLocalConversationId, _orchestrator.SessionId, text,
+                    _lastOperation?.SourcesAllowed(turnSettings) == true ? _lastOperation : null)
                 : resume with { AttemptIndex = resume.AttemptIndex + 1, Updated = DateTimeOffset.UtcNow }
             : null;
         var store = RecoveryStore;
@@ -1439,6 +1446,9 @@ public sealed partial class AiChatDrawerPane : UserControl
             var callbacks = new AiTurnCallbacks
             {
                 Operation = operation,
+                Translate = T,
+                PermissionsCurrent = () => LauncherAiSettingsStore.TryLoad(out var live) && turnSettings == live &&
+                    (resume is null || resume.SourcesAllowed(live)),
                 Diagnostic = diagnostic,
                 Checkpoint = state =>
                 {
@@ -1509,7 +1519,8 @@ public sealed partial class AiChatDrawerPane : UserControl
             var reply = memes.ParseAssistantReply(turnMode, finalText);
             if (!string.IsNullOrWhiteSpace(finalText) || imports.HasResults)
             {
-                RenderAnswer(assistantBubbleText, CleanAssistantTextAndRenderActions(reply.Text, actionStack, text, imports));
+                RenderAnswer(assistantBubbleText, CleanAssistantTextAndRenderActions(reply.Text, actionStack, text, imports,
+                    localSettings || localShaders ? null : _orchestrator.CompletedInvestigation));
                 await RenderOfficialMemesAsync(reply.Memes, actionStack, turnGeneration, ct);
             }
             AttachLocalUndoIfAvailable(actionStack);
@@ -1642,7 +1653,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                 {
                     if (_stopRequested) endStatus = "cancelled";
                     bool offered = endStatus == "completed" && operation.Answer is { Length: > 0 } &&
-                        (operation.Diagnostic || operation.LastResult is not null ||
+                        (operation.Diagnostic || operation.Investigation != null || operation.LastResult is not null ||
                          operation.Evidence.Contains("diagnos", StringComparison.Ordinal));
                     bool keep = offered || (endStatus is "interrupted" or "empty") &&
                         (operation.CanResume || operation.Unconfirmed is not null);

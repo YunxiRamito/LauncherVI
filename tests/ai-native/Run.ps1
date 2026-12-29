@@ -1,5 +1,5 @@
 # Run only via the managed workspace runner. Never instrument the shipping executable.
-param([switch]$IssueOnly)
+param([switch]$IssueOnly, [switch]$EvidenceOnly)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
 if (!$env:GTAVI_TMP -or !$env:GTAVI_ROOT) { throw 'Use the workspace runner.' }
@@ -11,6 +11,7 @@ $data = Join-Path $tmp 'fixture'
 New-Item -ItemType Directory -Path $test,$data | Out-Null
 $env:LAUNCHER_VI_DATA = $data
 $env:LAUNCHER_APPEARANCE_DIR = $data
+$env:LAUNCHER_CONNECTION_DIR = $data
 $env:MSBUILDDISABLENODEREUSE = '1'
 $env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $tmp 'webview'
@@ -41,8 +42,9 @@ if (!$exe.StartsWith($test + '\')) { throw 'Expected isolated test host.' }
 # apphost cannot reach the normal save approval flow.
 $runtime = Join-Path $env:ProgramFiles 'dotnet/dotnet.exe'
 $assembly = [IO.Path]::ChangeExtension($exe, '.dll')
-if ($IssueOnly) {
+if ($IssueOnly -or $EvidenceOnly) {
     $env:LAUNCHER_VI_TEST_ISSUE_ONLY = '1'
+    if ($EvidenceOnly) { $env:LAUNCHER_VI_TEST_EVIDENCE_ONLY = '1' }
 } else {
     & $runtime exec $assembly --save-tools
     if ($LASTEXITCODE) {

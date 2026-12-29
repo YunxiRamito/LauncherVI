@@ -47,7 +47,11 @@ internal static partial class McpToolExecutor
             "get_launcher_status" => await GetLauncherStatusAsync(cancellation).ConfigureAwait(false),
             "get_active_context" => await ActiveContextAsync(args, cancellation).ConfigureAwait(false),
             "get_local_hardware" => McpToolResult.Ok(await GetLocalHardwareAsync(cancellation).ConfigureAwait(false)),
-            "get_game_run_diagnostics" => GetGameRunDiagnostics(),
+            "get_game_run_diagnostics" => GetGameRunDiagnostics(cancellation),
+            "get_crash_evidence" or "compare_game_runs" or "get_recent_changes" =>
+                EvidenceResult(McpRunEvidence.Inspect(toolName, args, cancellation)),
+            "inspect_game_directory" or "inspect_mod_environment" or "verify_game_files" =>
+                EvidenceResult(McpEnvironmentDiagnostics.Inspect(toolName, args, cancellation)),
             "get_all_settings" => GetAllSettings(),
             "list_repositories" => await ListRepositoriesAsync(args, cancellation).ConfigureAwait(false),
             "get_diagnostics" => GetDiagnostics(args, cancellation),
@@ -82,19 +86,14 @@ internal static partial class McpToolExecutor
         return hardware;
     }
 
-    private static McpToolResult GetGameRunDiagnostics()
+    private static McpToolResult EvidenceResult(JsonObject result) =>
+        new(result, result["ok"]?.GetValue<bool>() == false);
+
+    private static McpToolResult GetGameRunDiagnostics(CancellationToken cancellation)
     {
         try
         {
-            string file = Path.Combine(LauncherPaths.DataDir, "run-history.json");
-            PersonalRunHistory history = PersonalRunHistory.ReadOrUpdate(file, null);
-            LauncherPortLog.Evidence? evidence = null;
-            if (history.Runs.OrderByDescending(run => run.Ended).FirstOrDefault() is { } latest)
-            {
-                DateTimeOffset start = latest.Ended.AddSeconds(-(latest.Seconds ?? 0));
-                evidence = LauncherPortLog.Scan(start.UtcDateTime);
-            }
-            return McpToolResult.Ok(McpGameRunDiagnostics.Build(history, evidence?.Report, DateTimeOffset.UtcNow));
+            return EvidenceResult(McpRunEvidence.Recent(cancellation));
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
         {

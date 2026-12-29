@@ -210,6 +210,11 @@ public sealed partial class AiChatDrawerPane
         await ClickDialogAsync(dialog, false);
         await draft;
         await Until(() => !_issueDialogOpen && _visibleAiDialog is null, "issue cancelled");
+        if (Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_EVIDENCE_ONLY") == "1")
+        {
+            await CheckEvidenceAsync();
+            return;
+        }
         if (issueOnly) return;
         await CheckConsentAsync();
     }
@@ -331,6 +336,41 @@ public sealed partial class AiChatDrawerPane
         _turnCts = null;
     }
 
+    private async Task CheckEvidenceAsync()
+    {
+        using var turn = new CancellationTokenSource();
+        _turnCts = turn;
+        _turnDrawerGeneration = _animationGeneration;
+        await CheckProfileAsync(turn.Token);
+        var inspected = await RequestSettingVerificationAsync("inspect_effective_settings", new(), turn.Token);
+        var options = JsonNode.Parse(inspected.Item2)?["data"]?["options"] as JsonArray;
+        if (!inspected.Item1 || options?.Any(x => (string?)x?["key"] == "perfOverlay" &&
+            (string?)x?["readBack"] == "true") != true) throw new Exception("Current profile value missing");
+        var retest = await RequestSettingVerificationAsync("verify_setting_effect", new(), turn.Token);
+        var data = JsonNode.Parse(retest.Item2)?["data"];
+        if (!retest.Item1 || (bool?)data?["matchesSavedValue"] != true ||
+            (string?)data["runtimeEffect"] != "unconfirmed" || (bool?)data["fixConfirmed"] != false ||
+            data["retest"] != null) throw new Exception("Unverified retest presented as a confirmed result");
+        Program.Record("PASS confirmed value read from disk without a gameplay claim");
+        var wrong = await RequestSettingVerificationAsync("verify_setting_effect", new() { ["version"] = "2" }, turn.Token);
+        if (wrong.Item1 || !wrong.Item2.Contains("target_mismatch")) throw new Exception("Wrong build accepted");
+        Program.Record("PASS other build excluded");
+        _turnCts = null;
+        LauncherAiSettingsStore.Save(_settings with { AllowLauncherTools = false });
+        await Until(() => !_settings.AllowLauncherTools, "tool permission revoked");
+        var request = ShowIssueDraftAsync("Offline evidence test");
+        await Until(() => _visibleAiDialog is { IsLoaded: true }, "issue dialog after revocation");
+        var dialog = _visibleAiDialog!;
+        var controls = ((StackPanel)((ScrollViewer)dialog.Content).Content).Children;
+        await Until(() => controls.OfType<TextBox>().All(t => !t.IsReadOnly), "manual draft after revocation");
+        if (controls.OfType<CheckBox>().Single().IsEnabled ||
+            controls.OfType<Button>().Any(b => AutomationProperties.GetAutomationId(b) == "AiIssueRedraftWithEvidence" && b.IsEnabled))
+            throw new Exception("Disabled local evidence can still be requested");
+        await ClickDialogAsync(dialog, false);
+        await request;
+        Program.Record("PASS no local evidence option after revocation");
+    }
+
     private async Task CheckProfileAsync(CancellationToken ct)
     {
         const string repo = "skuza-oss/vodka";
@@ -355,6 +395,13 @@ public sealed partial class AiChatDrawerPane
             await ClickDialogAsync(dialog, allow);
             var (ok, payload, _) = await result;
             if (ok != allow || !payload.Contains(allow ? "saved" : "cancelled")) throw new Exception("Profile " + payload);
+            if (allow)
+            {
+                var data = JsonNode.Parse(payload)?["data"];
+                if ((string?)data?["readBack"] != "true" || (bool?)data["receiptSaved"] != true ||
+                    (string?)data["storageScope"] != "repository" || (bool?)data["fixConfirmed"] != false)
+                    throw new Exception("Saved change requires a verified readback and a separate retest");
+            }
             if (!allow && !initial.SequenceEqual(File.ReadAllBytes(LauncherPaths.SettingsFile)))
                 throw new Exception("Cancelled profile change modified settings");
             if (allow && (!initial.SequenceEqual(File.ReadAllBytes(LauncherSettingsPaths.Backup("settings.json"))) ||
