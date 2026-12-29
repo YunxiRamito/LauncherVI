@@ -11,6 +11,12 @@ public sealed partial class WorkshopPane
 
     private string MissingModPackage => T("workshopModPackageUnavailable", "暂无可用的下载包，请刷新工坊后重试。");
 
+    private string InstalledModVersionNotice(string minimum) =>
+        LauncherVersionRequirement.Parse(minimum) is null
+            ? LauncherVersionRequirement.Label(minimum, _language)
+            : PackText($"下载和更新需启动器 {minimum} 以上", $"下載與更新需啟動器 {minimum} 以上",
+                $"Downloads and updates require Launcher VI {minimum}+", $"追加・更新には Launcher VI {minimum} 以上が必要です");
+
     // Only transfers need a live, compatible catalogue. Settings belong to the
     // selected installation and must remain reachable after a minimum-version bump.
     private Button? AddModCardActions(WorkshopItem item, WorkshopModInstallSummary summary,

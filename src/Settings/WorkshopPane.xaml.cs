@@ -1428,7 +1428,7 @@ public sealed partial class WorkshopPane : UserControl
         }
         bool themeBlocked = item.IsThemeBlocked(LauncherThemeSupport.IsSupported) ||
             (item.Kind == "theme" && !_installedThemes.ContainsKey(item.Id));
-        string? block = InstallationBlock(item);
+        string? block = InstallationBlock(item, installedMod: modSummary is { InstalledRepoCount: > 0 });
         bool compatible = block is null;
         // One shared status line is enough for an offline catalogue.
         if (block is not null && block != CatalogReadOnlyMessage)
@@ -1771,7 +1771,8 @@ public sealed partial class WorkshopPane : UserControl
         var modSummary = LauncherWorkshopStore.InspectModInstalls(item, _installedRecords);
         deployedBuilds = deployedBuilds.Where(b => LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, b) ||
             modSummary.ActiveRecords.Any(r => LauncherWorkshopStore.MatchesTargetBuild(r, b))).ToArray();
-        string? block = InstallationBlock(item) ?? (item.TryPackage(out _) ? null : MissingModPackage);
+        string? block = InstallationBlock(item, installedMod: modSummary.InstalledRepoCount > 0)
+            ?? (item.TryPackage(out _) ? null : MissingModPackage);
         bool compatible = manageOnly is null && block is null;
         if ((configureOnly || !compatible) && modSummary.InstalledRepoCount == 0) return;
         if (manageOnly is not null)
@@ -2422,12 +2423,13 @@ public sealed partial class WorkshopPane : UserControl
         return result;
     }
 
-    private string? InstallationBlock(WorkshopItem item)
+    private string? InstallationBlock(WorkshopItem item, bool installedMod = false)
     {
         if (!CanInstallCatalogItem(item)) return CatalogReadOnlyMessage;
         if (item.IsThemeBlocked(LauncherThemeSupport.IsSupported)) return ThemeUnavailableMessage;
         if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
-            return LauncherVersionRequirement.Label(item.MinLauncherVersion, _language);
+            return installedMod ? InstalledModVersionNotice(item.MinLauncherVersion)
+                : LauncherVersionRequirement.Label(item.MinLauncherVersion, _language);
         return LauncherWorkshopStore.IsCompatibleWorkshopPackage(item)
             ? null : LauncherWorkshopStore.CompatibilityNotice(_language);
     }

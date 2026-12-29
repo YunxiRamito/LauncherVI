@@ -103,11 +103,9 @@ public sealed partial class WorkshopPane
                 block = PackText("请先在模组管理中启用此模组包。", "請先在模組管理中啟用此模組包。",
                     "Enable this pack in Mods before editing it.", "変更するには先に Mod 管理でパックを有効にしてください。");
             if (localOnly)
-                block = LauncherVersionRequirement.Label(item.MinLauncherVersion, _language) + " " +
-                    PackText("可配置已安装的组件。新增和更新需先升级启动器。",
-                        "可設定已安裝的元件。新增及更新前請先升級啟動器。",
-                        "You can configure installed components. Upgrade the launcher to download or update.",
-                        "導入済みの構成は設定できます。追加や更新にはランチャーの更新が必要です。");
+                block = PackText("可配置已安装的组件。", "可設定已安裝的元件。",
+                    "You can configure installed components. ", "導入済みの構成は設定できます。") +
+                    InstalledModVersionNotice(item.MinLauncherVersion);
             if (action == PackManageAction.Activate)
             {
                 if (previous is not { Enabled: true } || !CanShowPackActivation(item) || block is not null)
