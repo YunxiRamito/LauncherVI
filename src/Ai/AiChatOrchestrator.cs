@@ -1665,6 +1665,10 @@ internal static class AiHarnessReplyContract
         Prefer one or two buttons. Use page with a Launcher VI page slug (e.g. launch-params, settings/shaders),
         folder with data, logs, cache, downloads, save-backups or ports, or command with check-launcher-update, refresh-repositories or report-issue.
         When asked to report an issue, briefly summarize the confirmed symptoms and offer report-issue.
+        If the user explicitly selected a public website Issue comment, the report-issue action may include
+        a quote object with title, url (a public /qa/#issue-<number> permalink), bodyPreview and optional
+        authorNickname and commentId copied from that selection.
+        Never invent or copy a quote unless that selection is present.
         Clicking it starts a separate drafting request. Omit identifying details and unknowns.
         The user must click, edit and choose GitHub or the official QA site, then submit there. Never claim a button has run.
         """;
