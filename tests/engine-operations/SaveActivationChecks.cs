@@ -212,6 +212,10 @@ internal static class SaveActivationChecks
         Select(a, first, Slot);
         saves.PendingSlotActivations[a] = "intent";
         Select(b, second, other);
+        saves.BackupDir = Path.Combine(first, "nested-backup");
+        check(Delete(first, () => true).FailureOperation == "SaveBackup" && File.Exists(original) &&
+            saves.PendingSlotActivations[a] == "intent", "deletion stops before detaching a save if backup overlaps the group");
+        saves.BackupDir = Path.Combine(work, "delete-history");
         bool Fail()
         {
             saves.ActiveSlots = new(saves.ActiveSlots, StringComparer.OrdinalIgnoreCase);
@@ -251,6 +255,8 @@ internal static class SaveActivationChecks
             LauncherSaves.ActiveSlotFor(settings, a) == "" && LauncherSaves.ActiveSlotFor(settings, b) == other &&
             saves.ActiveSlot == other && saves.PendingSlotSources[b] == second,
             "deleting A/X preserves B/Y and prevents A from inheriting Y");
+        check(Directory.EnumerateFiles(saves.BackupDir, "*-before-delete.zip")
+            .Any(file => LauncherSaves.InspectBackup(file).SlotCount == 1), "deleting a slot retains a readable group checkpoint");
         fixture(first, Slot, "new");
         Select(a, first, Slot);
         Select(b, second, Slot);

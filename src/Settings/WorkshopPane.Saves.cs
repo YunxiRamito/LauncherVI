@@ -140,6 +140,7 @@ public sealed partial class WorkshopPane
     private string SaveError(Exception error) => error switch
     {
         WorkshopSaveProfileException => S("Profile"),
+        WorkshopSaveChangedException => T("savesFolderChanged", ""),
         HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } => S("Login"),
         HttpRequestException { StatusCode: HttpStatusCode.Conflict } => S("Conflict"),
         HttpRequestException { StatusCode: HttpStatusCode.RequestEntityTooLarge } => S("Large"),

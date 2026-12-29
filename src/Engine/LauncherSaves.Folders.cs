@@ -345,6 +345,17 @@ internal static partial class LauncherSaves
         return true;
     }
 
+    // Even malformed, tombstoned and interrupted containers reserve their number.
+    private static int? ContainerNumber(string name)
+    {
+        if (!name.StartsWith("SARC", StringComparison.OrdinalIgnoreCase)) return null;
+        var digits = name.AsSpan(4);
+        int count = 0;
+        while (count < digits.Length && char.IsAsciiDigit(digits[count])) count++;
+        return int.TryParse(digits[..count], NumberStyles.None, CultureInfo.InvariantCulture, out int number) &&
+            number is >= 0 and <= ManualSlotCount ? number : null;
+    }
+
     // A single probe feeds all 15 choices. Read only metadata and manifests here;
     // hashing the chosen destination is intentionally deferred to confirmation.
     internal static List<SaveFolderMapping> MapSaveFolderSlots(string target, SaveSlot source,
@@ -383,12 +394,7 @@ internal static partial class LauncherSaves
             {
                 foreach (var item in new FolderBudget(ct).Read(new DirectoryInfo(profile)))
                 {
-                    if (!item.Name.StartsWith("SARC", StringComparison.OrdinalIgnoreCase)) continue;
-                    var digits = item.Name.AsSpan(4);
-                    int count = 0;
-                    while (count < digits.Length && char.IsAsciiDigit(digits[count])) count++;
-                    if (!int.TryParse(digits[..count], NumberStyles.None, CultureInfo.InvariantCulture, out int n) ||
-                        n is < 0 or >= ManualSlotCount) continue;
+                    if (ContainerNumber(item.Name) is not int n || n >= ManualSlotCount) continue;
                     if (!SavePathComparer.Equals(item.Name, SaveFolderSlotId(n)) || prior[n] is null ||
                         !SafeSaveEntry(item) || item is not DirectoryInfo) blocked[n] = true;
                 }
@@ -623,7 +629,11 @@ internal static partial class LauncherSaves
         if (selected.Count is < 1 or > MaxFolderSelections)
             return Task.FromResult(SaveOperationResult.Fail("请选择 1 至 128 个存档槽。", "SaveInvalid"));
         var snapshot = selected.ToArray();
-        return Task.Run(() =>
+        return RunFolderMutationAsync(() => ImportFolderBatch(settings, target, snapshot, ct, preserveArchive), ct);
+    }
+
+    private static Task<SaveOperationResult> RunFolderMutationAsync(Func<SaveOperationResult> operation, CancellationToken ct) =>
+        Task.Run(() =>
         {
             // A named mutex is thread-affine. Keep the whole transaction on this
             // worker thread, including rollback, for both the desktop and MCP.
@@ -633,7 +643,7 @@ internal static partial class LauncherSaves
             {
                 using var mutex = new Mutex(false, SaveMutationMutex);
                 if (!TryAcquireSaveMutex(mutex)) return FolderBusy();
-                try { return ImportFolderBatch(settings, target, snapshot, ct, preserveArchive); }
+                try { return operation(); }
                 finally { mutex.ReleaseMutex(); }
             }
             catch (Exception ex) when (SaveIoError(ex) || ex is InvalidDataException)
@@ -641,6 +651,12 @@ internal static partial class LauncherSaves
                 return SaveOperationResult.Fail($"存档导入失败：{ex.Message}", "SaveCopy");
             }
         }, ct);
+
+    private static void RemapStagedSlot(string stage, SaveSlot source, int number, CancellationToken ct)
+    {
+        string name = SaveFolderSlotId(number)[..8];
+        CheckVersionManifests(stage, source.Id[..8], name, ct);
+        CheckVersionManifests(stage, name, null, ct);
     }
 
     private const string SaveMutationMutex = @"Local\LauncherVI.SaveFolderImport";
@@ -804,11 +820,7 @@ internal static partial class LauncherSaves
                 if (selection.ConfirmedSourceHash is { } expected && expected != actual)
                     return SaveOperationResult.Fail("来源槽位已更改，请重新扫描。", "SaveChanged");
                 if (selection.TargetSlot is { } number)
-                {
-                    string name = SaveFolderSlotId(number)[..8];
-                    CheckVersionManifests(write.Stage, selection.Slot.Id[..8], name, ct);
-                    CheckVersionManifests(write.Stage, name, null, ct);
-                }
+                    RemapStagedSlot(write.Stage, selection.Slot, number, ct);
             }
             if (McpToolHelpers.DetectRunningGameProcesses(settings).Running) return FolderBusy();
 

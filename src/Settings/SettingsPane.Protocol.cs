@@ -95,7 +95,7 @@ public sealed partial class SettingsPane
         if (_selectedIndex == index)
         {
             if (categoryButton == SavesButton)
-                EnsureSavesPane().ShowSection(true, _reduceMotion);
+                EnsureSavesPane().ShowSection(true, SuppressSettingsMotion);
             else if (categoryButton == ModsButton)
                 RefreshModsCategory();
             return;

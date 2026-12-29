@@ -84,7 +84,13 @@ public sealed partial class SettingsPane : UserControl
     private Func<string, string> _text = static key => key;
     private LauncherText? _launcherText;
     private bool _reduceMotion;
-    internal void SetPageMotionSuppressed(bool suppressed) => _reduceMotion = suppressed;
+    private bool SuppressSettingsMotion => _reduceMotion || _highContrast || _appearance.MotionEffects == AppearanceMotionEffects.Speed;
+    internal void SetPageMotionSuppressed(bool suppressed)
+    {
+        _reduceMotion = suppressed;
+        if (SuppressSettingsMotion) FinishPageTransition();
+        _savesPane?.SetMotionSuppressed(SuppressSettingsMotion);
+    }
     private bool _isOpen;
     private bool _isClosing;
     private int _pageTransitionGeneration;
@@ -1398,10 +1404,13 @@ public sealed partial class SettingsPane : UserControl
         ModsControl.ApplyExtendedPalette((Brush)Resources["SurfaceBrush"], (Brush)Resources["OnAccentSoftBrush"], highContrast);
     }
 
-    private void ApplySavesPalette(LauncherRepositoryPane pane) =>
+    private void ApplySavesPalette(LauncherRepositoryPane pane)
+    {
+        pane.SetMotionSuppressed(SuppressSettingsMotion);
         pane.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TitleBrush"], (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"], (Brush)Resources["OnAccentSoftBrush"]);
+    }
 
     private void ApplyRepositoryPalette(RepositoryManagePane pane) =>
         pane.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
@@ -2093,6 +2102,8 @@ public sealed partial class SettingsPane : UserControl
 
     private void NavigateBackOrDismiss(bool keyboard = true)
     {
+        if (_selectedIndex >= 0 && _categories[_selectedIndex] == SavesButton &&
+            _savesPane?.TryCloseSlotDetails() == true) return;
         BackNavigationRequested?.Invoke(this, EventArgs.Empty);
         if (_selectedIndex >= 0)
             ReturnToNavigationWithoutSound(keyboard);
@@ -2166,7 +2177,8 @@ public sealed partial class SettingsPane : UserControl
         int generation = _pageTransitionGeneration;
         bool entering = IsSettingsOverview;
         RenderTargetBitmap? frame = null;
-        if (drill && !_reduceMotion && !_highContrast && _appearance.MotionEffects != AppearanceMotionEffects.Speed)
+        bool animate = drill && !SuppressSettingsMotion;
+        if (animate)
         {
             string query = NavSearchBox.Text;
             frame = await _settingsCapture.CaptureAsync(SettingsPages);
@@ -2177,23 +2189,42 @@ public sealed partial class SettingsPane : UserControl
 
         change();
         LauncherCrashContext.Record(LauncherCrashContext.Action.Ready);
-        if (frame is null || generation != _pageTransitionGeneration) return;
+        if (!animate || SuppressSettingsMotion || generation != _pageTransitionGeneration || !_isOpen || _isClosing) return;
         try
         {
-            PreviousSettingsPage.Background = new ImageBrush { ImageSource = frame, Stretch = Stretch.Fill };
-            PreviousSettingsPage.Visibility = Visibility.Visible;
-            // The snapshot's base opacity is one. Hold the exit at zero until
-            // the UI thread removes it, even if Completed arrives a frame late.
+            // The 36 ms capture budget only affects the outgoing layer. Even if a
+            // preceding capture is still pending, the live page always animates.
             var story = _pageStoryboard = new Storyboard { FillBehavior = FillBehavior.HoldEnd };
-            if (entering)
-                story.Children.Add(new DrillInThemeAnimation { ExitTarget = PreviousSettingsPage, EntranceTarget = SettingsPages });
-            else
-                story.Children.Add(new DrillOutThemeAnimation { ExitTarget = PreviousSettingsPage, EntranceTarget = SettingsPages });
+            double start = entering ? .955 : 1.045;
+            Add(SettingsPageScale, "ScaleX", start, 1, 250);
+            Add(SettingsPageScale, "ScaleY", start, 1, 250);
+            Add(SettingsPages, "Opacity", 0, 1, 180);
+            if (frame is not null)
+            {
+                PreviousSettingsPage.Background = new ImageBrush { ImageSource = frame, Stretch = Stretch.Fill };
+                PreviousSettingsPage.Visibility = Visibility.Visible;
+                double end = entering ? 1.025 : .975;
+                Add(PreviousPageScale, "ScaleX", 1, end, 155);
+                Add(PreviousPageScale, "ScaleY", 1, end, 155);
+                Add(PreviousSettingsPage, "Opacity", 1, 0, 145);
+            }
             story.Completed += (_, _) =>
             {
                 if (ReferenceEquals(story, _pageStoryboard)) FinishPageTransition();
             };
             story.Begin();
+
+            void Add(DependencyObject target, string property, double from, double to, int ms)
+            {
+                var motion = new DoubleAnimation
+                {
+                    From = from, To = to, Duration = TimeSpan.FromMilliseconds(ms),
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                };
+                Storyboard.SetTarget(motion, target);
+                Storyboard.SetTargetProperty(motion, property);
+                story.Children.Add(motion);
+            }
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
@@ -2309,7 +2340,7 @@ public sealed partial class SettingsPane : UserControl
 
         // 「存档」显示存档段；「仓库」显示本地仓库管理（重扫占用 + 播进场动画）。
         if (saves)
-            EnsureSavesPane().ShowSection(true, childReduceMotion);
+            EnsureSavesPane().ShowSection(true, SuppressSettingsMotion, suppressChildEntrance);
         else if (repository)
             EnsureRepositoryManagePane().Activate(childReduceMotion);
         else if (mods)
@@ -2902,9 +2933,14 @@ public sealed partial class SettingsPane : UserControl
             {
                 args.Handled = true;
                 int direction = key == VirtualKey.Down ? 1 : -1;
+                if (savesPage)
+                {
+                    FocusControl(_savesPane?.FindSlotNeighbor(previewField, previewStops, vertical: true, direction)
+                        ?? SectionFocusTarget);
+                    return;
+                }
                 int target = Array.IndexOf(previewStops, previewField) + direction;
-                var sameRow = savesPage ? _savesPane?.FindHorizontalStop(previewField, direction)
-                    : generalPage ? FindGeneralHorizontalStop(previewField, direction)
+                var sameRow = generalPage ? FindGeneralHorizontalStop(previewField, direction)
                     : updatesPage ? FindUpdateHorizontalStop(previewField, direction)
                     : launchParamsPage ? LaunchParamsControl.FindHorizontalStop(previewField, direction)
                     : aboutPage ? FindAboutHorizontalStop(previewField, direction)
