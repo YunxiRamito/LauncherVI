@@ -902,7 +902,7 @@ internal static class LauncherLaunch
     {
         [0x887A0005] = ("DXGI_ERROR_DEVICE_REMOVED", "图形设备已失效。是否为显存不足需要结合本次运行日志判断。"),
         [0x887A0006] = ("DXGI_ERROR_DEVICE_HUNG", "图形设备在执行命令时停止响应。"),
-        [78] = ("显卡硬件不支持（代码 78 / 0x4E）", "当前显卡不支持端口所需的 DX12 特性（例如 larp 需要 SM 6.6 的 Mesh Shaders 与 SV_Barycentrics；GTX 10 系、RX 5000 / Vega 与多数核显不受支持）"),
+        [0x887A0004] = ("DXGI_ERROR_UNSUPPORTED", string.Empty),
         [0x887A0007] = ("DXGI_ERROR_DEVICE_RESET", "图形设备被重置。"),
         [0x887A0020] = ("DXGI_ERROR_DRIVER_INTERNAL_ERROR", "显卡驱动报告内部状态异常并要求终止应用，通常与端口着色器/管线翻译或特定驱动版本兼容性有关。"),
         [0x80000003] = ("EXCEPTION_BREAKPOINT（0x80000003）", "游戏或运行时主动触发断点：常见于游戏调用了运行时未实现的接口（例如 larp 的 --unimplemented trap），或内存申请失败后自行中断；若在系统初始化（System Init）阶段立刻崩，且端口日志里是「0 title, N missing」，则是随附标题 DLL 没有和游戏程序放在一起"),

@@ -131,7 +131,8 @@ public sealed partial class ModsPane
 
     private void AddBatchTools(PackageSelection<WorkshopInstalledRecord> batch)
     {
-        batch.Action(CreateActionButton(T("modsSyncToBuilds", "同步到其他仓库"), batch.Id + "Sync"), SyncModsAsync);
+        var sync = CreateActionButton(T("modsSyncToBuilds", "同步到其他仓库"), batch.Id + "Sync");
+        batch.Action(sync, SyncModsAsync);
         void Add(string action, string key, string label) =>
             batch.Action(CreateActionButton(T(key, label), batch.Id + action), selected => ApplySelectionAsync(selected, action));
         Add("enable", "modsBulkEnable", "启用");
@@ -140,8 +141,13 @@ public sealed partial class ModsPane
         batch.Action(update, selected => ApplySelectionAsync(selected.Where(HasUpdate).ToArray(), "update"));
         void RefreshBatchUpdate()
         {
-            int count = batch.Selected.Count(HasUpdate);
-            string label = string.Format(T("workshopModUpdateSelected", "更新所选（{0}）"), count);
+            var selected = batch.Selected;
+            // Component sets are scoped to an installation. Do not offer bulk cloning.
+            sync.Visibility = selected.Any(IsPack) ? Visibility.Collapsed : Visibility.Visible;
+            var updates = selected.Where(HasUpdate).ToArray();
+            int count = updates.Length;
+            string label = updates.Any(IsPack) ? ReviewPackUpdates(count)
+                : string.Format(T("workshopModUpdateSelected", "更新所选（{0}）"), count);
             update.Content = label;
             AutomationProperties.SetName(update, label);
             update.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -176,12 +182,28 @@ public sealed partial class ModsPane
             }
             if (action is "verify" or "repair")
             {
-                var titles = selection.ToDictionary(item => item, ModTitle);
+                if (action == "repair" && selection.Length == 1 && IsPack(selection[0]))
+                {
+                    await OpenPackAsync(selection[0], PackManageAction.Repair);
+                    return;
+                }
+                // Inspect all selected records on verify. Only the component planner can
+                // restore a pack, and each installation needs its own review.
+                var targets = action == "repair" ? selection.Where(item => !IsPack(item)).ToArray() : selection;
+                int skippedPacks = selection.Length - targets.Length;
+                string packNote = PackText("请从各模组包的更多菜单中选择「修复组件」。", "請從各模組包的更多選單選取「修復元件」。",
+                    "Choose Repair components from each pack’s More menu.", "各パックのメニューから「構成を修復」を選んでください。");
+                if (skippedPacks > 0 && targets.Length == 0)
+                {
+                    await Report(packNote);
+                    return;
+                }
+                var titles = targets.ToDictionary(item => item, ModTitle);
                 var results = await Task.Run(() =>
                 {
                     var failures = new List<string>();
-                    int skipped = 0;
-                    foreach (var item in LauncherWorkshopStore.OrderForRepair(selection))
+                    int skipped = skippedPacks;
+                    foreach (var item in LauncherWorkshopStore.OrderForRepair(targets))
                     {
                         var health = LauncherWorkshopStore.GetModHealth(item, true);
                         if (health == ModHealth.Ready) { if (action == "repair") skipped++; continue; }
@@ -197,26 +219,34 @@ public sealed partial class ModsPane
                     return (failures, skipped);
                 });
                 if (action == "repair") { Refresh(); ModsChanged?.Invoke(this, EventArgs.Empty); }
-                if (results.failures.Count == 0)
+                if (results.failures.Count == 0 && skippedPacks == 0)
                 {
                     StatusText.Text = string.Format(T("modsBulkSummary", ""), selection.Length - results.skipped, results.skipped, 0);
                     return;
                 }
                 await Report(string.Format(T("modsBulkSummary", "已完成 {0} 项，跳过 {1} 项，失败 {2} 项。"),
                     selection.Length - results.failures.Count - results.skipped, results.skipped, results.failures.Count)
+                    + (skippedPacks > 0 ? "\n" + packNote : "")
                     + (results.failures.Count == 0 ? "" : "\n" + string.Join("\n", results.failures)));
                 return;
             }
             bool? enable = action == "remove" ? null : action == "enable";
             var records = selection.Where(r => enable is null || r.Enabled != enable).ToList();
             if (records.Count == 0) return;
+            if (enable.HasValue && records.FirstOrDefault(item => IsPack(item) &&
+                (PackFolder(item) is null || HealthOf(item) != ModHealth.Ready)) is { } blocked)
+            {
+                await Report($"{ModTitle(blocked)} · " + (PackBlock(blocked, HealthOf(blocked)) ?? T("modsFileMissing", "文件缺失")));
+                return;
+            }
             IReadOnlyList<WorkshopInstalledRecord>? approved = enable == true ? [] : await ConfirmImpactAsync(records, enable is null);
             if (approved is null) return;
             if (enable is null && approved.Count == 0)
             {
                 var dialog = LauncherDialog.Create(root, theme, string.Format(T("modsBulkRemove", "卸载选中的 {0} 个 Mod？"), records.Count),
                     LauncherDialog.Scroll(LauncherDialog.Text(string.Join("\n", records.Select(r =>
-                        $"{ModTitle(r)} · {r.TargetRepo} {r.TargetVersion}")), theme)),
+                        $"{ModTitle(r)} · {r.TargetRepo} {r.TargetVersion}" +
+                        (IsPack(r) ? $"\n{r.InstalledPath}\n{PackRemovalSummary(r)}" : ""))), theme)),
                     primaryButtonText: T("workshopUninstall", "卸载"), closeButtonText: T("cancel", "取消"),
                     defaultButton: ContentDialogButton.Close);
                 if (await LauncherDialog.ShowSerializedAsync(dialog, "mods") != ContentDialogResult.Primary) return;

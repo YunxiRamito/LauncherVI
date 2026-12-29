@@ -10,12 +10,18 @@
   <ItemGroup>
     <Compile Include="../../src/Ai/AiReplyPresentation.cs" Link="AiReplyPresentation.cs" />
     <Compile Include="../../src/Ai/AiIssueDraft.cs" Link="AiIssueDraft.cs" />
+    <Compile Include="../../src/Ai/AiIssueDraftRequest.cs" Link="AiIssueDraftRequest.cs" />
     <Compile Include="AiIssueDraftChecks.cs" />
     <Compile Include="../../src/Ai/AiConversationStore.cs" Link="AiConversationStore.cs" />
     <Compile Include="../../src/Ai/AiTurnRecovery.cs" Link="AiTurnRecovery.cs" />
     <Compile Include="../../src/Ai/AiDiagnosticEvidence.cs" Link="AiDiagnosticEvidence.cs" />
+    <Compile Include="../../src/Ai/AiInvestigation.cs" Link="AiInvestigation.cs" />
+    <Compile Include="../../src/Ai/AiSettingVerification.cs" Link="AiSettingVerification.cs" />
+    <Compile Include="AiInvestigationChecks.cs" />
+    <Compile Include="AiSettingVerificationChecks.cs" />
     <Compile Include="AiReplyPresentationChecks.cs" />
     <Compile Include="../../src/Ai/AiDiagnosticReport.cs" Link="AiDiagnosticReport.cs" />
+    <Compile Include="../../src/Ai/AiIssueEvidence.cs" Link="AiIssueEvidence.cs" />
     <Compile Include="../../src/Ai/AiReasoningPolicy.cs" Link="AiReasoningPolicy.cs" />
     <Compile Include="../../src/Ai/AiReasoningCapabilities.cs" Link="AiReasoningCapabilities.cs" />
     <Compile Include="AiReasoningCapabilitiesChecks.cs" />

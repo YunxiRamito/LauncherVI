@@ -68,9 +68,16 @@ public sealed partial class WorkshopPane
                     var image = await PreviewBitmapAsync(item, attempt.Token);
                     if (image is null || attempt.IsCancellationRequested || !frame.IsLoaded) return;
                     frame.Child = null;
-                    frame.Background = new ImageBrush { ImageSource = image, Stretch = Stretch.UniformToFill };
+                    // Keep the original ImageBrush for the details dialog. Show logos and portrait
+                    // screenshots in full on the card surface, without decoding a second background.
+                    double aspect = (double)image.PixelWidth / image.PixelHeight;
+                    frame.Background = new ImageBrush
+                    {
+                        ImageSource = image,
+                        Stretch = aspect is < 1.5 or > 2.1 ? Stretch.Uniform : Stretch.UniformToFill
+                    };
                     frame.Opacity = 1;
-                    if (!_animateDetails) return;
+                    if (!CardMotionEnabled) return;
                     motion = new Storyboard();
                     var fade = new DoubleAnimation
                     {

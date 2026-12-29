@@ -10,6 +10,8 @@ internal static class LauncherHttpAccess
 
 internal static class LauncherLog
 {
+    internal static void WriteGameOutput(string area, string line) => Write(area, line);
+    internal static void FlushGameOutput() { }
     internal static void Write(string category, string message) => Console.WriteLine($"[{category}] {message}");
 }
 

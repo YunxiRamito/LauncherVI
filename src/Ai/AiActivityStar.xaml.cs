@@ -9,13 +9,75 @@ namespace LauncherVI;
 public sealed partial class AiActivityStar : UserControl
 {
     private Storyboard? _cycle;
+    private Storyboard? _attentionCycle;
     private bool _busy, _animate;
+    private bool _attention;
+    private bool _motionVisible;
 
     public AiActivityStar()
     {
         InitializeComponent();
-        Loaded += (_, _) => RefreshCycle();
-        Unloaded += (_, _) => StopCycle();
+        LoopingMotion.Track(this, visible =>
+        {
+            _motionVisible = visible;
+            RefreshCycle();
+            RefreshAttention();
+        });
+    }
+
+    /// <summary>Pulse the emblem for a new assistant message without showing a busy state.</summary>
+    internal void SetAttention(bool enabled, bool animate)
+    {
+        _attention = enabled && animate;
+        RefreshAttention();
+    }
+
+    private void RefreshAttention()
+    {
+        if (!_attention || !_motionVisible || !IsLoaded)
+        {
+            StopAttention();
+            return;
+        }
+        if (_attentionCycle is null)
+            StartAttention();
+    }
+
+    private void StopAttention()
+    {
+        _attentionCycle?.Stop();
+        _attentionCycle = null;
+        AttentionScale.ScaleX = AttentionScale.ScaleY = 1;
+    }
+
+    private void StartAttention()
+    {
+        StopAttention();
+        var pulse = new Storyboard
+        {
+            Duration = TimeSpan.FromMilliseconds(1800),
+            RepeatBehavior = RepeatBehavior.Forever
+        };
+        foreach (var property in new[] { "ScaleX", "ScaleY" })
+        {
+            var scale = new DoubleAnimationUsingKeyFrames();
+            scale.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = 1 });
+            scale.KeyFrames.Add(new SplineDoubleKeyFrame
+            {
+                KeyTime = TimeSpan.FromMilliseconds(220), Value = 1.18,
+                KeySpline = new KeySpline { ControlPoint1 = new Point(.18, .82), ControlPoint2 = new Point(.24, 1) }
+            });
+            scale.KeyFrames.Add(new SplineDoubleKeyFrame
+            {
+                KeyTime = TimeSpan.FromMilliseconds(520), Value = 1,
+                KeySpline = new KeySpline { ControlPoint1 = new Point(.4, 0), ControlPoint2 = new Point(.78, .3) }
+            });
+            Storyboard.SetTarget(scale, AttentionScale);
+            Storyboard.SetTargetProperty(scale, property);
+            pulse.Children.Add(scale);
+        }
+        _attentionCycle = pulse;
+        pulse.Begin();
     }
 
     internal void ShowState(SolidColorBrush ink, bool busy, bool animate, bool succeeded)
@@ -26,7 +88,7 @@ public sealed partial class AiActivityStar : UserControl
         clear.A = 0;
         TrailClear.Color = LeadClear.Color = clear;
         if (_busy == busy && _animate == animate) return;
-        bool finishing = _busy && !busy && _animate && animate && IsLoaded;
+        bool finishing = _busy && !busy && _animate && animate && _motionVisible;
         _busy = busy;
         _animate = animate;
         if (finishing) FinishCycle(succeeded);
@@ -115,7 +177,7 @@ public sealed partial class AiActivityStar : UserControl
     private void RefreshCycle(bool afterTurn = false)
     {
         StopCycle();
-        if (!IsLoaded || !_animate) return;
+        if (!_motionVisible || !_animate) return;
         Core.Opacity = 1;
         _cycle = new Storyboard
         {

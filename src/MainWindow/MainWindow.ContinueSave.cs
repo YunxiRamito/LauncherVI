@@ -96,8 +96,10 @@ public sealed partial class MainWindow
                 GameDir = context.GameDir, Ui = { SelectedRepo = context.Repo },
                 Saves = { Profile = context.Profile, Dir = context.Configured },
             };
-            return LauncherSaves.ReadSlotChoices(snapshot, context.Repo, label, context.Active, context.Pending)
-                .Slots.Where(s => !s.Ambiguous)
+            // Other locations are recovery sources on the saves page. Never nominate one for Continue.
+            return LauncherSaves.ReadSlotChoices(snapshot, context.Repo, label, context.Active, context.Pending,
+                    discover: static () => [])
+                .Slots.Where(s => !s.Ambiguous && s.Slot.SlotNumber is >= 0 and <= LauncherSaves.ManualSlotCount)
                 .OrderByDescending(s => s.IsActive).ThenByDescending(s => s.Slot.Modified).ToList();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -150,7 +152,7 @@ public sealed partial class MainWindow
         if (slot.IsAutosave)
             return _text.Get("continueSaveAutosave");
         if (slot.SlotNumber is int num)
-            return string.Format(CultureInfo.CurrentCulture, _text.Get("continueSaveSlotFormat"), num);
+            return string.Format(CultureInfo.CurrentCulture, _text.Get("continueSaveSlotFormat"), LauncherSaves.ManualSlotLabel(num));
         return _text.Get("continueSaveManual");
     }
 

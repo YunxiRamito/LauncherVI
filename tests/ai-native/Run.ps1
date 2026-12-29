@@ -1,4 +1,5 @@
 # Run only via the managed workspace runner. Never instrument the shipping executable.
+param([switch]$IssueOnly, [switch]$EvidenceOnly)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
 if (!$env:GTAVI_TMP -or !$env:GTAVI_ROOT) { throw 'Use the workspace runner.' }
@@ -10,12 +11,13 @@ $data = Join-Path $tmp 'fixture'
 New-Item -ItemType Directory -Path $test,$data | Out-Null
 $env:LAUNCHER_VI_DATA = $data
 $env:LAUNCHER_APPEARANCE_DIR = $data
+$env:LAUNCHER_CONNECTION_DIR = $data
 $env:MSBUILDDISABLENODEREUSE = '1'
 $env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $tmp 'webview'
 # Work from tracked app sources and compiled resources. No user data, plugins,
 # publishing hooks, single instance, tray, protocol registration or updater.
-$files = git -C $root -c core.quotePath=false ls-files -- src Resources/compiled LauncherVI.PluginApi Updates LauncherVI.csproj app.manifest assets/launcher-vi.ico 'tools/*.targets'
+$files = git -C $root -c core.quotePath=false ls-files -- src Resources/compiled Resources/mod-config-profiles.json Resources/legacy-workshop-files.tsv Resources/prologue.save Resources/LauncherWordmark.svg LauncherVI.PluginApi Updates LauncherVI.csproj app.manifest assets/launcher-vi.ico 'tools/*.targets'
 if ($LASTEXITCODE) { throw 'Cannot read source manifest' }
 foreach ($name in $files) {
     if ($name -match '^(Updates/(test|UpdateHelper)/|src/App/(Program|App.xaml).cs$)') { continue }
@@ -40,10 +42,15 @@ if (!$exe.StartsWith($test + '\')) { throw 'Expected isolated test host.' }
 # apphost cannot reach the normal save approval flow.
 $runtime = Join-Path $env:ProgramFiles 'dotnet/dotnet.exe'
 $assembly = [IO.Path]::ChangeExtension($exe, '.dll')
-& $runtime exec $assembly --save-tools
-if ($LASTEXITCODE) {
-    Get-Content -LiteralPath (Join-Path $tmp 'native-result.txt') -ErrorAction SilentlyContinue
-    throw 'Isolated save tool test failed.'
+if ($IssueOnly -or $EvidenceOnly) {
+    $env:LAUNCHER_VI_TEST_ISSUE_ONLY = '1'
+    if ($EvidenceOnly) { $env:LAUNCHER_VI_TEST_EVIDENCE_ONLY = '1' }
+} else {
+    & $runtime exec $assembly --save-tools
+    if ($LASTEXITCODE) {
+        Get-Content -LiteralPath (Join-Path $tmp 'native-result.txt') -ErrorAction SilentlyContinue
+        throw 'Isolated save tool test failed.'
+    }
 }
 # XAML resolves resources relative to the apphost, not dotnet.exe.
 $child = Start-Process -FilePath $exe -WorkingDirectory $test -WindowStyle Hidden -PassThru

@@ -28,7 +28,9 @@ internal static class MinimumChecks
         Expect(State(references[0]) == WorkshopInstallState.SourceOnly && references[0].SourceUrl == "https://example.org/mod",
             "A source-only Mod must not offer a repository or package install");
         Expect(State(references[1]) == WorkshopInstallState.RepoExtraOnly && State(references[2]) == WorkshopInstallState.RepoExtraOnly,
-            "Mapped and legacy extras still use the repository picker");
+            "Mapped and legacy extras retain their catalog classification.");
+        Expect(references.All(item => !item.TryPackage(out _)),
+            "A listing without an archive must not enable the Mod download button.");
 
         const string catalog = """
             {"items":[

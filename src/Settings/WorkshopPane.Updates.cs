@@ -53,6 +53,7 @@ public sealed partial class WorkshopPane
         {
             var records = await Task.Run(ReadUpdateInventory, cancellation);
             IReadOnlyList<WorkshopModUpdate> updates = [];
+            IReadOnlyList<ModTargetBuild> builds = [];
             bool hasMods = records.Any(r => r.Kind == "mod" && r.SourceType == "workshop");
             bool fetch = refresh && (hasMods || records.Any(IsWorkshopPlugin));
             if (fetch)
@@ -61,8 +62,11 @@ public sealed partial class WorkshopPane
             {
                 if (refresh)
                     await Task.Run(() => LauncherWorkshopRegistry.Default().UpgradeDependencies(catalog), cancellation);
-                updates = await Task.Run(() => LauncherWorkshopStore.FindModUpdates(catalog, records,
-                    LauncherWorkshopStore.LoadDeployedBuilds()), cancellation);
+                (builds, updates) = await Task.Run(() =>
+                {
+                    var deployed = LauncherWorkshopStore.LoadDeployedBuilds();
+                    return (deployed, LauncherWorkshopStore.FindModUpdates(catalog, records, deployed));
+                }, cancellation);
             }
             if (generation != _modCheckGeneration || cancellation.IsCancellationRequested || _lifetime.IsCancellationRequested)
                 return [];
@@ -76,6 +80,7 @@ public sealed partial class WorkshopPane
                 _catalogNotice = null;
                 _inventoryGeneration++;
                 _installedRecords = records;
+                _packBuilds = builds;
                 RenderList();
             }
             CatalogChecked?.Invoke(catalog, updates);
@@ -117,23 +122,36 @@ public sealed partial class WorkshopPane
     }
 
     internal async Task ShowModUpdatesAsync(XamlRoot root, WorkshopInstalledRecord? selectedInstall = null,
-        IReadOnlyList<WorkshopInstalledRecord>? selection = null)
+        IReadOnlyList<WorkshopInstalledRecord>? selection = null, Func<bool>? pageActive = null)
     {
         if (_showingModUpdates || _lifetime.IsCancellationRequested) return;
         var theme = DialogTheme;
         string title = T("workshopModUpdateTitle", "模组更新");
-        Task<ContentDialogResult> Notice(string message) => LauncherDialog.ShowSerializedAsync(
+        bool Current() => !_lifetime.IsCancellationRequested && XamlRoot == root && pageActive?.Invoke() != false;
+        async Task Notice(string message) => await LauncherDialog.TryShowSerializedAsync(
             LauncherDialog.Create(root, theme, title, LauncherDialog.Scroll(new TextBlock
             {
                 Text = message, TextWrapping = TextWrapping.Wrap,
-            }), closeButtonText: T("close", "关闭"), defaultButton: ContentDialogButton.Close, useNativeTitle: true), "workshop");
+            }), closeButtonText: T("close", "关闭"), defaultButton: ContentDialogButton.Close, useNativeTitle: true), "workshop", Current);
 
         _showingModUpdates = true;
         try
         {
+            if (!Current()) return;
+            if (WorkshopOffline)
+            {
+                await Notice(CatalogReadOnlyMessage);
+                return;
+            }
+            int expected = _modCheckGeneration + 1;
             var updates = await RecountModUpdatesAsync(refresh: _modUpdateCatalog is null || selectedInstall is not null || selection is not null,
                 cancellation: _lifetime, interactive: true);
-            if (_lifetime.IsCancellationRequested) return;
+            if (!Current()) return;
+            if (expected != _modCheckGeneration)
+            {
+                await Notice(PackChangedMessage);
+                return;
+            }
             if (selectedInstall is not null) updates = WorkshopModUpdate.InScope(updates, [selectedInstall]);
             if (selection is not null) updates = WorkshopModUpdate.InScope(updates, selection);
             if (updates.Count == 0)
@@ -144,9 +162,19 @@ public sealed partial class WorkshopPane
             }
 
             var catalog = _modUpdateCatalog!;
+            if (updates.Any(update => update.Item.Pack is not null))
+            {
+                updates = await ChooseUpdateRouteAsync(updates, Current);
+                if (updates.Count == 0 || !Current()) return;
+                if (catalog != _modUpdateCatalog)
+                {
+                    await Notice(PackChangedMessage);
+                    return;
+                }
+            }
             var approved = new Dictionary<WorkshopModUpdate, IReadOnlyList<WorkshopItem>>();
             var selected = await ConfirmModUpdatesAsync(root, theme, title, updates, catalog, approved);
-            if (selected.Length == 0) return;
+            if (selected.Length == 0 || !Current()) return;
             if (catalog != _modUpdateCatalog)
             {
                 await Notice(T("workshopModUpdateChanged", "安装状态已改变，请重新检查更新。"));
@@ -260,7 +288,7 @@ public sealed partial class WorkshopPane
             LauncherLog.Write("workshop", $"Mod update failed: {error.Message}");
             if (_lifetime.IsCancellationRequested) return;
             string message = T("modsCheckFailed", "无法核对模组状态，请稍后重试。");
-            if (PresentTransferResult(message)) await Notice(message);
+            if (pageActive is not null ? Current() : PresentTransferResult(message)) await Notice(message);
         }
         finally { _showingModUpdates = false; }
     }

@@ -14,7 +14,7 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    /// <summary>收进托盘多久之后释放界面内存。太短会让“刚关掉又点开”变卡。</summary>
+    /// <summary>收进托盘或游戏中最小化后，留出短暂切回窗口的时间。</summary>
     private static readonly TimeSpan TrayMemoryReleaseDelay = TimeSpan.FromSeconds(5);
 
     private LauncherTrayIcon? _tray;
@@ -26,6 +26,7 @@ public sealed partial class MainWindow
     private bool _trayHintShown;
     private bool _closePromptOpen;
     private bool _uiMemoryReleased;
+    private bool _gameVisualsReleased;
 
     /// <summary>
     /// 建托盘图标并接管“关闭窗口”。点 X 会弹一次确认（收进托盘 / 退出 / 取消）；
@@ -236,7 +237,7 @@ public sealed partial class MainWindow
             _tray?.Notify(_text.Get("trayHintTitle"), _text.Get("trayHintBody"));
         }
 
-        StartTrayMemoryTimer();
+        SyncHiddenGameVisuals();
     }
 
     internal void ShowFromTray()
@@ -479,10 +480,20 @@ public sealed partial class MainWindow
         Close();
     }
 
-    private void StartTrayMemoryTimer()
+    private VisualRelease PendingVisualRelease =>
+        _closed || _exitRequested || _uiMemoryReleased ? VisualRelease.None :
+        HiddenVisualPolicy.Select(GameSettingsSession.IsRunning, _themeSurfaceSuspended, _hiddenInTray);
+
+    private void SyncHiddenGameVisuals()
     {
-        if (_uiMemoryReleased || _closed)
+        var release = PendingVisualRelease;
+        if (release != VisualRelease.Game) _gameVisualsReleased = false;
+        if (release == VisualRelease.None || _gameVisualsReleased)
+        {
+            StopTrayMemoryTimer();
             return;
+        }
+        if (_trayMemoryTimer?.IsRunning == true) return;
 
         if (_trayMemoryTimer is null)
         {
@@ -496,7 +507,6 @@ public sealed partial class MainWindow
             _trayMemoryTimer.Tick += (_, _) => ReleaseUiMemory();
         }
 
-        _trayMemoryTimer.Stop();
         _trayMemoryTimer.Start();
     }
 
@@ -505,14 +515,27 @@ public sealed partial class MainWindow
         _trayMemoryTimer?.Stop();
     }
 
-    /// <summary>
-    /// 收进托盘 <see cref="TrayMemoryReleaseDelay"/> 之后释放界面内存：背景图是整块解码后的
-    /// 位图（1440px 宽），加上这一轮 UI 产生的一堆临时对象，一起放掉并让工作集回落。
-    /// 重新显示时走一遍配置刷新把背景补回来。
-    /// </summary>
+    private void ReleaseIdleVisuals()
+    {
+        PreferencesPane.ReleaseTransientImageCaches();
+        WallpaperLayer.ReleaseWebRendererForIdle();
+        ReleaseSkinMemoryForTray();
+        SuspendHorizon();
+    }
+
     private void ReleaseUiMemory()
     {
-        if (_closed || _uiMemoryReleased || AppWindow.IsVisible)
+        // Recheck after the grace period. The built-in panorama is entirely
+        // local, so rebuilding it doesn't need a configuration or network refresh.
+        var release = PendingVisualRelease;
+        if (release == VisualRelease.Game)
+        {
+            if (_gameVisualsReleased || ReadMinimizedState() != true) return;
+            _gameVisualsReleased = true;
+            ReleaseIdleVisuals();
+            return;
+        }
+        if (release != VisualRelease.Tray || AppWindow.IsVisible)
             return;
 
         _uiMemoryReleased = true;
@@ -520,10 +543,7 @@ public sealed partial class MainWindow
         // 移出 DispatcherQueueTimer.Tick 所在的 UI 线程执行。
         BackdropImage.Source = null;
         BackdropLayer.Visibility = Visibility.Collapsed;
-        PreferencesPane.ReleaseTransientImageCaches();
-        WallpaperLayer.ReleaseWebRendererForIdle();
-        ReleaseSkinMemoryForTray();
-        ReleaseSpareHorizon();
+        ReleaseIdleVisuals();
 
         _ = Task.Run(() =>
         {

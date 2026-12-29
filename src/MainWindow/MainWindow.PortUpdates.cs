@@ -79,7 +79,10 @@ public sealed partial class MainWindow
 
         var settings = LauncherRuntime.Settings.Updates;
         if (!settings.AutoCheck)
+        {
+            _gameBackground.Clear();
             return;
+        }
 
         int minutes = Math.Max(5, settings.IntervalMinutes > 0 ? settings.IntervalMinutes : 60);
         var timer = DispatcherQueue.CreateTimer();
@@ -104,9 +107,33 @@ public sealed partial class MainWindow
 
     private void PortUpdateCheckRequested(object? sender, EventArgs args) => _ = RunPortUpdateCheckAsync(automatic: false);
 
+    private void ResumeDeferredContentCheck()
+    {
+        if (!_gameBackground.HasPending || _closed || _exitRequested || GameOrLaunchActive) return;
+        // Allow the exit observer to finish and any recovery session to take over.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (_closed || _exitRequested || _updateHandoffInProgress) return;
+            switch (_gameBackground.Take(GameOrLaunchActive, LauncherRuntime.Settings.Updates.AutoCheck))
+            {
+                case ContentCheck.All:
+                    _ = RunPortUpdateCheckAsync(automatic: true);
+                    break;
+                case ContentCheck.Workshop:
+                    _ = CheckWorkshopUpdatesAsync();
+                    break;
+            }
+        });
+    }
+
     private async Task RunPortUpdateCheckAsync(bool automatic)
     {
         if (_closed || (automatic && !LauncherRuntime.Settings.Updates.AutoCheck)) return;
+        if (automatic && GameOrLaunchActive)
+        {
+            _gameBackground.Defer(ContentCheck.All);
+            return;
+        }
         if (_portUpdateRunning || _portUpdateDialogOpen)
         {
             if (!automatic)
@@ -119,6 +146,7 @@ public sealed partial class MainWindow
             return;
         }
 
+        _gameBackground.Clear();
         _portUpdateChecking = true;
         _portUpdateRunning = true;
         using var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);

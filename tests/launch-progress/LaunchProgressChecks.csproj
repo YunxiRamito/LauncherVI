@@ -9,6 +9,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="RenderClockChecks.cs" />
+    <Compile Include="../../src/Theme/LauncherThemeRenderClock.cs" Link="LauncherThemeRenderClock.cs" />
     <Compile Include="../../src/Shared/LaunchProgressPresentation.cs" Link="LaunchProgressPresentation.cs" />
   </ItemGroup>
 </Project>

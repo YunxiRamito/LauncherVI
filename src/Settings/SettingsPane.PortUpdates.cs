@@ -123,7 +123,8 @@ public sealed partial class SettingsPane
     }
 
     private FrameworkElement BuildContentUpdateRow(string title, string currentText, string latestText,
-        long size, string context, string id, bool enabled, Action onApply, string companion = "")
+        long size, string context, string id, bool enabled, Action onApply, string companion = "",
+        string? actionLabel = null)
     {
         var grid = new Grid { ColumnSpacing = 10 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -173,7 +174,7 @@ public sealed partial class SettingsPane
 
         var apply = new Button
         {
-            Content = _text("portUpdateApply"),
+            Content = actionLabel ?? _text("portUpdateApply"),
             MinHeight = 32,
             Padding = new Thickness(12, 4, 12, 4),
             CornerRadius = new CornerRadius(6),
@@ -186,7 +187,7 @@ public sealed partial class SettingsPane
             IsEnabled = enabled,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        AutomationProperties.SetName(apply, $"{_text("portUpdateApply")} · {title}");
+        AutomationProperties.SetName(apply, $"{actionLabel ?? _text("portUpdateApply")} · {title}");
         AutomationProperties.SetAutomationId(apply, id);
         apply.Click += (_, _) => onApply();
         Grid.SetColumn(apply, 1);

@@ -47,13 +47,26 @@ public sealed partial class ModsPane
             return button;
         }
 
-        update = RowButton(T("workshopUpdate", "更新"), "ModUpdate_", accent: true);
-        update.Click += async (_, _) =>
+        bool isPack = IsPack(mod);
+        if (isPack)
         {
-            if (HasUpdate(mod) && CheckUpdateAsync is { } apply)
-                await RunModActionAsync("Update", () => apply(mod));
-        };
-        if (health != ModHealth.Ready)
+            update = CreateActionButton("", "ModPackManage_" + key, padding: new Thickness(10, 3, 10, 3));
+            update.MinHeight = height;
+            update.MinWidth = 80;
+            update.Click += async (_, _) => await RunModActionAsync("ManagePack", () =>
+                OpenPackAsync(mod, HasUpdate(mod) ? PackManageAction.Update : PackManageAction.Manage));
+            actions.Children.Add(update);
+        }
+        else
+        {
+            update = RowButton(T("workshopUpdate", "更新"), "ModUpdate_", accent: true);
+            update.Click += async (_, _) =>
+            {
+                if (HasUpdate(mod) && CheckUpdateAsync is { } apply)
+                    await RunModActionAsync("Update", () => apply(mod));
+            };
+        }
+        if (!isPack && health != ModHealth.Ready)
         {
             var repair = RowButton(T("modsBulkRepair", "修复"), "ModRepair_");
             repair.Click += async (_, _) =>
@@ -64,29 +77,63 @@ public sealed partial class ModsPane
                     await ApplySelectionAsync([mod], "repair");
             };
         }
-        else if (menu is not null)
+        else if (!isPack && menu is not null)
         {
             var open = RowButton(T("modsMenu", "菜单"), "ModMenu_");
             open.Click += async (_, _) => await RunModActionAsync("Menu", () => ShowMenuAsync(menu, ModTitle(mod)));
         }
 
         var flyout = new MenuFlyout { AreOpenCloseAnimationsEnabled = ModMotionEnabled };
-        void Add(string label, string action, Func<Task> apply)
+        MenuFlyoutItem Add(string label, string action, Func<Task> apply)
         {
             var item = new MenuFlyoutItem { Text = label };
             AutomationProperties.SetAutomationId(item, $"Mod{action}_{key}");
             item.Click += async (_, _) => await apply();
             flyout.Items.Add(item);
+            return item;
         }
-        if (mod.SourceType == "workshop" && CheckUpdateAsync is { } check)
+        if (isPack)
+        {
+            MenuFlyoutItem PackCommand(string label, PackManageAction action) => Add(label, "Pack" + action,
+                () => RunModActionAsync("Pack" + action, () => OpenPackAsync(mod, action)));
+            // With an update pending the row button becomes "Review updates".
+            // Keep a direct path to the full selection in its usual catalog order.
+            var managePack = Add(PackText("管理组件", "管理元件", "Manage components", "構成を管理"),
+                "ManageComponents", () => RunModActionAsync("PackManage", () => OpenPackAsync(mod, PackManageAction.Manage)));
+            var checkPack = PackCommand(T("aiCheckUpdate", "检查更新"), PackManageAction.Update);
+            var repairPack = PackCommand(PackText("修复组件", "修復元件", "Repair components", "構成を修復"), PackManageAction.Repair);
+            var activate = PackCommand(PackText("检查并激活", "檢查並啟用授權", "Check and activate", "確認して認証"), PackManageAction.Activate);
+            var folder = Add(PackText("打开安装目录", "開啟安裝目錄", "Open installation folder", "インストール先を開く"),
+                "PackFolder", () => RunModActionAsync("PackFolder", () =>
+                {
+                    if (PackFolder(mod) is { } path && Directory.Exists(path)) LauncherPaths.RevealInExplorer(path);
+                    else StatusText.Text = T("modsCheckFailed", "无法核对模组状态，请稍后重试。");
+                    return Task.CompletedTask;
+                }));
+            flyout.Opening += (_, _) =>
+            {
+                bool editable = PackBlock(mod, HealthOf(mod)) is null;
+                bool pending = HasUpdate(mod);
+                managePack.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
+                checkPack.Visibility = pending ? Visibility.Collapsed : Visibility.Visible;
+                managePack.IsEnabled = checkPack.IsEnabled = repairPack.IsEnabled = editable;
+                activate.Visibility = WorkshopPane.IsUrsaInstallation(mod)
+                    ? Visibility.Visible : Visibility.Collapsed;
+                activate.IsEnabled = editable && HealthOf(mod) == ModHealth.Ready;
+                folder.IsEnabled = PackFolder(mod) is not null;
+            };
+        }
+        else if (mod.SourceType == "workshop" && CheckUpdateAsync is { } check)
             Add(T("aiCheckUpdate", "检查更新"), "Check", () => RunModActionAsync("Check", () => check(mod)));
         Add(T("modsVerify", "校验文件"), "Verify", () => ApplySelectionAsync([mod], "verify"));
-        Add(T("modsRedeployRepair", "重新部署 / 一键修复"), "Redeploy", () => RunModActionAsync("Redeploy", () => RedeployModAsync(mod)));
-        if (LauncherModRollback.FindSnapshot(mod) is { } rollbackSnapshot)
+        if (!isPack)
+            Add(T("modsRedeployRepair", "重新部署 / 一键修复"), "Redeploy", () => RunModActionAsync("Redeploy", () => RedeployModAsync(mod)));
+        if (!isPack && LauncherModRollback.FindSnapshot(mod) is { } rollbackSnapshot)
             Add(string.Format(T("modsRollbackAction", "回滚到 {0}"), rollbackSnapshot.PreviousVersion),
                 "Rollback", () => RunModActionAsync("Rollback", () => RollbackModAsync(mod, rollbackSnapshot)));
         flyout.Items.Add(new MenuFlyoutSeparator());
-        Add(T("workshopUninstall", "卸载"), "Uninstall", () => RunModActionAsync("Uninstall", () => RemoveTrackedModAsync(mod)));
+        Add(isPack ? PackText("卸载整个模组包", "解除安裝整個模組包", "Uninstall entire pack", "パック全体を削除")
+            : T("workshopUninstall", "卸载"), "Uninstall", () => RunModActionAsync("Uninstall", () => RemoveTrackedModAsync(mod)));
         flyout.Opening += (_, _) => LauncherDialog.ApplyFlyoutPalette(flyout, DialogTheme);
         flyout.Opened += (_, _) =>
         {
@@ -202,8 +249,13 @@ public sealed partial class ModsPane
     {
         if (XamlRoot is not { } root) return false;
         var theme = DialogTheme;
-        var dialog = LauncherDialog.Create(root, theme, T("modsLocalConfirmUninstall", "确认卸载此 Mod 吗？"),
-            LauncherDialog.Text($"{ModTitle(mod)}\n{mod.TargetRepo} · {mod.TargetVersion}\n{mod.InstalledPath}", theme),
+        string title = IsPack(mod)
+            ? PackText("卸载整个模组包？", "解除安裝整個模組包？", "Uninstall the entire pack?", "パック全体を削除しますか？")
+            : T("modsLocalConfirmUninstall", "确认卸载此 Mod 吗？");
+        string body = $"{ModTitle(mod)}\n{mod.TargetRepo} · {mod.TargetVersion}\n{mod.InstalledPath}";
+        if (IsPack(mod)) body += "\n\n" + PackRemovalSummary(mod);
+        var dialog = LauncherDialog.Create(root, theme, title,
+            LauncherDialog.Text(body, theme),
             primaryButtonText: T("workshopUninstall", "卸载"), closeButtonText: T("cancel", "取消"),
             defaultButton: ContentDialogButton.Close);
         return await LauncherDialog.ShowSerializedAsync(dialog, "mods") == ContentDialogResult.Primary;
@@ -277,15 +329,20 @@ public sealed partial class ModsPane
         return button;
     }
 
-    private async Task ShowMenuAsync(ModMenu menu, string title)
+    private async Task ShowMenuAsync(ModMenu menu, string title, InstalledConfig? source = null)
     {
-        if (XamlRoot is not { } root) return;
+        if ((source?.Root ?? XamlRoot) is not { } root) return;
+        void Report(string message)
+        {
+            if (source is null) StatusText.Text = message;
+            else if (source.Current()) InstalledConfigStatus?.Invoke(message);
+        }
         var theme = DialogTheme;
         Dictionary<string, JsonElement> values;
         try { values = menu.Read(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException)
         {
-            StatusText.Text = T("modsConfigConflict", "无法安全读写配置。请退出游戏，检查配置后重新打开菜单。");
+            Report(T("modsConfigConflict", "无法安全读写配置。请退出游戏，检查配置后重新打开菜单。"));
             return;
         }
         bool animate = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
@@ -831,6 +888,12 @@ public sealed partial class ModsPane
             if (_menuPickingPath) return;
             if (pending is { } script)
             {
+                if (source is not null && UseInstalledConfig(source) is { } blocked)
+                {
+                    warning.Text = blocked;
+                    warning.Visibility = Visibility.Visible;
+                    return;
+                }
                 EndReview();
                 _ = RunScriptAsync(script);
                 return;
@@ -862,7 +925,13 @@ public sealed partial class ModsPane
             }
             try
             {
-                menu.Save(edited);
+                if (source is null) menu.Save(edited);
+                else if (UseInstalledConfig(source, () => menu.Save(edited)) is { } blocked)
+                {
+                    warning.Text = blocked;
+                    warning.Visibility = Visibility.Visible;
+                    return;
+                }
                 e.Cancel = false;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException
@@ -875,12 +944,17 @@ public sealed partial class ModsPane
         };
         try
         {
-            if (await LauncherDialog.ShowSerializedAsync(dialog, "mods") == ContentDialogResult.Primary)
-                StatusText.Text = menu.MissingConfig && menu.MissingConfigBuilds.Count > 0
+            string? reason = null;
+            bool CanShow() => source is null || (reason = UseInstalledConfig(source)) is null;
+            var result = await LauncherDialog.TryShowSerializedAsync(dialog, "mods", CanShow);
+            if (result is null && source is not null)
+                Report(reason ?? T("modsCheckFailed", "无法核对模组状态，请稍后重试。"));
+            if (result == ContentDialogResult.Primary)
+                Report(menu.MissingConfig && menu.MissingConfigBuilds.Count > 0
                     ? string.Format(System.Globalization.CultureInfo.CurrentCulture,
                         T("modsMenuSavedPartial", "已保存就绪仓库的设置；以下仓库需先启动一次游戏生成配置：{0}"),
                         string.Join(" / ", menu.MissingConfigBuilds))
-                    : T("modsMenuSaved", "已保存此 Mod 的共享设置。");
+                    : T("modsMenuSaved", "已保存此 Mod 的共享设置。"));
         }
         finally
         {

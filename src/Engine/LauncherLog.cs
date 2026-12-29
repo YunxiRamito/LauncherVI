@@ -68,6 +68,9 @@ internal static class LauncherLog
     private static string? _writerPath;
     private static StreamWriter? _writer;
     private static long _currentSessionBytes;
+    private static string? _writerDataDir;
+    private static Timer? _gameFlushTimer;
+    private static bool _gameOutputPending;
 
     /// <summary>本次会话开始的时间；滚动时写进历史分段头，也给面板标「本次会话」。</summary>
     internal static DateTime SessionStartedAt { get; private set; } = DateTime.Now;
@@ -139,17 +142,25 @@ internal static class LauncherLog
     /// 但会记在 <see cref="WriteBroken"/> / <see cref="LastWriteFailure"/> 上。
     /// </summary>
     internal static bool TryWrite(string area, string message, LauncherLogLevel level = LauncherLogLevel.Info)
+        => WriteCore(area, message, level, gameOutput: false);
+
+    // Only raw game stdout/stderr can wait for a batch. No unbounded queue:
+    // StreamWriter drains its fixed-size buffer as it fills, even under sustained load.
+    internal static void WriteGameOutput(string area, string line)
+        => WriteCore(area, line, LauncherLogLevel.Info, gameOutput: true);
+
+    private static bool WriteCore(string area, string message, LauncherLogLevel level, bool gameOutput)
     {
         if (_unavailable)
             return false;
-        string line =
-            $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{LevelTag(level)}] [{area}] {message}{Environment.NewLine}";
         lock (Gate)
         {
             try
             {
                 EnsurePrepared();
-                string logPath = LauncherPaths.LogFile;
+                string dataDir = LauncherPaths.DataDir;
+                string logPath = _writerPath is not null && _writerDataDir == dataDir
+                    ? _writerPath : LauncherPaths.LogFile;
                 // 长跑会话（一次预编译能刷几十万行端口输出）中途也要封顶：用内存字节计数避免每行 stat。
                 if (_writer is null || !string.Equals(_writerPath, logPath, StringComparison.OrdinalIgnoreCase))
                     OpenWriterLocked(logPath);
@@ -159,26 +170,80 @@ internal static class LauncherLog
                     RollCurrentToHistory(SessionStartedAt);
                     OpenWriterLocked(logPath);
                 }
-                _writer!.Write(line);
-                _currentSessionBytes += Utf8.GetByteCount(line);
-                _failures = 0;
-                // 写进去了就说明日志现在是好的：之前那次自检失败（或临时占用）不再成立，
-                // 免得界面一直挂着一句"日志无法写入"。
-                _selfCheckFailed = false;
+                _writerDataDir = dataDir;
+                Span<char> prefix = stackalloc char[128];
+                var now = DateTime.Now;
+                if (prefix.TryWrite($"{now:yyyy-MM-dd HH:mm:ss.fff} [{LevelTag(level)}] [{area}] ", out int length))
+                {
+                    _writer!.Write(prefix[..length]);
+                    _currentSessionBytes += Utf8.GetByteCount(prefix[..length]);
+                }
+                else
+                {
+                    string header = $"{now:yyyy-MM-dd HH:mm:ss.fff} [{LevelTag(level)}] [{area}] ";
+                    _writer!.Write(header);
+                    _currentSessionBytes += Utf8.GetByteCount(header);
+                }
+                _writer.WriteLine(message);
+                _currentSessionBytes += Utf8.GetByteCount(message.AsSpan()) + Environment.NewLine.Length;
+                if (!gameOutput || message.Contains("error", StringComparison.OrdinalIgnoreCase)
+                    || message.Contains("fatal", StringComparison.OrdinalIgnoreCase)
+                    || message.Contains("panic", StringComparison.OrdinalIgnoreCase))
+                {
+                    FlushWriterLocked();
+                }
+                else if (!_gameOutputPending)
+                {
+                    // Schedule from the first line, never postpone the deadline on each new line.
+                    if (_gameFlushTimer is null)
+                    {
+                        _gameFlushTimer = new Timer(static _ => FlushGameOutput());
+                        AppDomain.CurrentDomain.ProcessExit += static (_, _) => FlushGameOutput();
+                    }
+                    _gameOutputPending = true;
+                    _gameFlushTimer.Change(100, Timeout.Infinite);
+                }
                 return true;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
             {
-                CloseWriterLocked();
-                // 日志永远不能把启动器拖下水。但一次 IOException 往往只是别人正握着文件
-                // （杀毒扫描、上一次进程还在收尾），立刻永久关掉会丢掉整个会话的诊断信息，
-                // 所以连续失败几次才放弃。
-                _lastFailure = $"{error.GetType().Name}: {error.Message}";
-                if (++_failures >= MaxConsecutiveFailures)
-                    _unavailable = true;
+                RecordFailureLocked(error);
                 return false;
             }
         }
+    }
+
+    internal static void FlushGameOutput()
+    {
+        lock (Gate)
+        {
+            if (!_gameOutputPending) return;
+            try
+            {
+                FlushWriterLocked();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                RecordFailureLocked(error);
+            }
+        }
+    }
+
+    private static void FlushWriterLocked()
+    {
+        // Buffering a line is not yet proof that the storage is writable.
+        _writer!.Flush();
+        _gameOutputPending = false;
+        _failures = 0;
+        _selfCheckFailed = false;
+    }
+
+    private static void RecordFailureLocked(Exception error)
+    {
+        CloseWriterLocked();
+        _lastFailure = $"{error.GetType().Name}: {error.Message}";
+        if (++_failures >= MaxConsecutiveFailures)
+            _unavailable = true;
     }
 
     /// <summary>
@@ -217,6 +282,7 @@ internal static class LauncherLog
     /// </summary>
     internal static LauncherLogSessions ReadSessions(int maxLinesPerSession, int maxBytesPerSession)
     {
+        FlushGameOutput();
         var previous = ReadSession(LauncherPaths.LogHistoryFile, null, lastSegmentOnly: true,
             maxLinesPerSession, maxBytesPerSession);
         var current = ReadSession(LauncherPaths.LogFile, SessionStartedAt, lastSegmentOnly: false,
@@ -341,7 +407,7 @@ internal static class LauncherLog
         var stream = new FileStream(logPath, FileMode.Append, FileAccess.Write,
             FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
         _currentSessionBytes = stream.Length;
-        _writer = new StreamWriter(stream, Utf8, 4096, leaveOpen: false) { AutoFlush = true };
+        _writer = new StreamWriter(stream, Utf8, 4096, leaveOpen: false);
         _writerPath = logPath;
     }
 
@@ -350,6 +416,8 @@ internal static class LauncherLog
         var writer = _writer;
         _writer = null;
         _writerPath = null;
+        _writerDataDir = null;
+        _gameOutputPending = false;
         _currentSessionBytes = 0;
         if (writer is null)
             return;
