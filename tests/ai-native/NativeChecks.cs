@@ -117,6 +117,7 @@ public static class Program
 
 public partial class App : Application
 {
+    internal static void RecoverWorkshop() => throw new InvalidOperationException("No workshop recovery in the isolated UI host.");
     internal static bool HasUnhandledCrashOccurred => false;
     internal static Exception? StartupResourceError => null;
     internal static bool HandleUnhandledCrash(string source, Exception? error, bool triggerRollbackIfPending) => false;
@@ -139,10 +140,14 @@ public partial class App : Application
             _host = new Window();
             var pane = new AiChatDrawerPane();
             var entry = new Button();
-            _host.Content = new Grid { Children = { entry, pane } };
+            var root = new Grid { Children = { entry, pane } };
+            var state = new HostWindowState();
+            LoopingMotion.Register(root, state);
+            _host.Content = root;
             _host.AppWindow.IsShownInSwitchers = false;
             _host.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(-30000, -30000, 1040, 760));
             _host.AppWindow.Show(false);
+            await AiChatDrawerPane.CheckLoopingMotionAsync(root, state);
             await pane.CheckNativeAsync(entry);
             Program.Record("PASS native UI");
             _host.Close();
@@ -162,6 +167,33 @@ public sealed partial class AiChatDrawerPane
         }
         throw new TimeoutException(name);
     }
+    internal static async Task CheckLoopingMotionAsync(Grid root, HostWindowState state)
+    {
+        var probe = new Border { IsHitTestVisible = false };
+        var events = new List<bool>();
+        LoopingMotion.Track(probe, events.Add);
+        state.SetMinimized(true);
+        root.Children.Add(probe);
+        await Until(() => events.Count > 0, "motion observer attached");
+        state.SetMinimized(false);
+        state.SetMinimized(true);
+        state.SetMinimized(false);
+        if (!events.SequenceEqual(new[] { false, true, false, true }))
+            throw new Exception("Motion did not follow initial and changed visibility");
+        root.Children.Remove(probe);
+        await Until(() => events.Count == 5 && !events[^1], "motion stopped on unload");
+        state.SetMinimized(true);
+        state.SetMinimized(false);
+        if (events.Count != 5) throw new Exception("Detached element retained its motion subscription");
+        root.Children.Add(probe);
+        await Until(() => events.Count == 6 && events[^1], "motion resumed on reload");
+        state.SetMinimized(true);
+        state.SetMinimized(false);
+        if (events.Count != 8 || !events[^1]) throw new Exception("Duplicate motion subscription");
+        root.Children.Remove(probe);
+        await Until(() => events.Count == 9 && !events[^1], "motion subscription released");
+    }
+
     private static void Press(Button button)
     {
         var peer = FrameworkElementAutomationPeer.CreatePeerForElement(button) ?? new ButtonAutomationPeer(button);
@@ -174,27 +206,47 @@ public sealed partial class AiChatDrawerPane
         ApplyLocalization(new LauncherText(CultureInfo.GetCultureInfo("zh-CN"), "zh-CN"));
         Open(entry, true, false);
         await Until(() => IsLoaded && InputBox.IsEnabled && !_isResettingConversation && _isOpen, "native drawer open");
-        foreach (var chip in new[] { QuickPrompt2, QuickPrompt3 })
+        bool issueOnly = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_ISSUE_ONLY") == "1";
+        if (!issueOnly)
         {
-            int count = _orchestrator.History.Count;
-            Press(chip);
-            await Until(() => !IsBusy && _orchestrator.History.Count == count + 2, "native quick action " + chip.Name);
-            var history = _orchestrator.History;
-            if (history[^2].Content != chip.Content.ToString() || history[^1].Role != "assistant" ||
-                !history[^1].Content.Contains("[[launcher-actions]]") || history[^1].Content.Contains(Program.Root))
-                throw new Exception("Unexpected local response");
+            foreach (var chip in new[] { QuickPrompt2, QuickPrompt3 })
+            {
+                int count = _orchestrator.History.Count;
+                Press(chip);
+                await Until(() => !IsBusy && _orchestrator.History.Count == count + 2, "native quick action " + chip.Name);
+                var history = _orchestrator.History;
+                if (history[^2].Content != chip.Content.ToString() || history[^1].Role != "assistant" ||
+                    !history[^1].Content.Contains("[[launcher-actions]]") || history[^1].Content.Contains(Program.Root))
+                    throw new Exception("Unexpected local response");
+            }
+            Press(QuickPrompt4);
+            await Until(() => dispatched.LastOrDefault() == "settings/directories" && !IsBusy, "directory navigation");
+            await CheckImportReceiptsAsync((Panel)entry.Parent, dispatched);
         }
-        Press(QuickPrompt4);
-        await Until(() => dispatched.LastOrDefault() == "settings/directories" && !IsBusy, "directory navigation");
-        await CheckImportReceiptsAsync((Panel)entry.Parent, dispatched);
         var draft = ShowIssueDraftAsync("### 测试问题\n界面复现步骤和实际结果");
         await Until(() => _visibleAiDialog is { IsLoaded:true }, "issue dialog visible");
         var dialog = _visibleAiDialog!;
         if (AutomationProperties.GetAutomationId(dialog) != "AiIssueDraft" || dialog.DefaultButton != ContentDialogButton.Close)
             throw new Exception("Unsafe issue default");
+        var fields = ((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<TextBox>().ToArray();
+        var title = fields[0];
+        var body = fields[1];
+        await Until(() => !body.IsReadOnly && !title.IsReadOnly, "offline draft permits manual entry");
+        if (title.Text.Length != 0 || body.Text.Trim() != AiIssueDraft.VersionHeader(LauncherBuildInfo.DisplayVersion) ||
+            dialog.IsPrimaryButtonEnabled || dialog.IsSecondaryButtonEnabled)
+            throw new Exception("Offline draft exposed chat or enabled submission");
+        title.Text = "手动标题";
+        body.Text = "手动描述";
+        await Until(() => dialog.IsPrimaryButtonEnabled && dialog.IsSecondaryButtonEnabled, "manual draft can be reviewed");
         await ClickDialogAsync(dialog, false);
         await draft;
         await Until(() => !_issueDialogOpen && _visibleAiDialog is null, "issue cancelled");
+        if (Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_EVIDENCE_ONLY") == "1")
+        {
+            await CheckEvidenceAsync();
+            return;
+        }
+        if (issueOnly) return;
         await CheckConsentAsync();
     }
 
@@ -315,6 +367,41 @@ public sealed partial class AiChatDrawerPane
         _turnCts = null;
     }
 
+    private async Task CheckEvidenceAsync()
+    {
+        using var turn = new CancellationTokenSource();
+        _turnCts = turn;
+        _turnDrawerGeneration = _animationGeneration;
+        await CheckProfileAsync(turn.Token);
+        var inspected = await RequestSettingVerificationAsync("inspect_effective_settings", new(), turn.Token);
+        var options = JsonNode.Parse(inspected.Item2)?["data"]?["options"] as JsonArray;
+        if (!inspected.Item1 || options?.Any(x => (string?)x?["key"] == "perfOverlay" &&
+            (string?)x?["readBack"] == "true") != true) throw new Exception("Current profile value missing");
+        var retest = await RequestSettingVerificationAsync("verify_setting_effect", new(), turn.Token);
+        var data = JsonNode.Parse(retest.Item2)?["data"];
+        if (!retest.Item1 || (bool?)data?["matchesSavedValue"] != true ||
+            (string?)data["runtimeEffect"] != "unconfirmed" || (bool?)data["fixConfirmed"] != false ||
+            data["retest"] != null) throw new Exception("Unverified retest presented as a confirmed result");
+        Program.Record("PASS confirmed value read from disk without a gameplay claim");
+        var wrong = await RequestSettingVerificationAsync("verify_setting_effect", new() { ["version"] = "2" }, turn.Token);
+        if (wrong.Item1 || !wrong.Item2.Contains("target_mismatch")) throw new Exception("Wrong build accepted");
+        Program.Record("PASS other build excluded");
+        _turnCts = null;
+        LauncherAiSettingsStore.Save(_settings with { AllowLauncherTools = false });
+        await Until(() => !_settings.AllowLauncherTools, "tool permission revoked");
+        var request = ShowIssueDraftAsync("Offline evidence test");
+        await Until(() => _visibleAiDialog is { IsLoaded: true }, "issue dialog after revocation");
+        var dialog = _visibleAiDialog!;
+        var controls = ((StackPanel)((ScrollViewer)dialog.Content).Content).Children;
+        await Until(() => controls.OfType<TextBox>().All(t => !t.IsReadOnly), "manual draft after revocation");
+        if (controls.OfType<CheckBox>().Single().IsEnabled ||
+            controls.OfType<Button>().Any(b => AutomationProperties.GetAutomationId(b) == "AiIssueRedraftWithEvidence" && b.IsEnabled))
+            throw new Exception("Disabled local evidence can still be requested");
+        await ClickDialogAsync(dialog, false);
+        await request;
+        Program.Record("PASS no local evidence option after revocation");
+    }
+
     private async Task CheckProfileAsync(CancellationToken ct)
     {
         const string repo = "skuza-oss/vodka";
@@ -339,6 +426,13 @@ public sealed partial class AiChatDrawerPane
             await ClickDialogAsync(dialog, allow);
             var (ok, payload, _) = await result;
             if (ok != allow || !payload.Contains(allow ? "saved" : "cancelled")) throw new Exception("Profile " + payload);
+            if (allow)
+            {
+                var data = JsonNode.Parse(payload)?["data"];
+                if ((string?)data?["readBack"] != "true" || (bool?)data["receiptSaved"] != true ||
+                    (string?)data["storageScope"] != "repository" || (bool?)data["fixConfirmed"] != false)
+                    throw new Exception("Saved change requires a verified readback and a separate retest");
+            }
             if (!allow && !initial.SequenceEqual(File.ReadAllBytes(LauncherPaths.SettingsFile)))
                 throw new Exception("Cancelled profile change modified settings");
             if (allow && (!initial.SequenceEqual(File.ReadAllBytes(LauncherSettingsPaths.Backup("settings.json"))) ||

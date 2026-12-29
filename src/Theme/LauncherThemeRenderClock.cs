@@ -15,6 +15,7 @@ internal sealed class LauncherThemeRenderClock : IDisposable
     private readonly TimeSpan _maxDelta;
     private TimeSpan? _lastTimestamp;
     private bool _isRunning;
+    private bool _suspended;
     private bool _isDisposed;
 
     internal LauncherThemeRenderClock(TimeSpan? maxDelta = null)
@@ -32,17 +33,37 @@ internal sealed class LauncherThemeRenderClock : IDisposable
 
     internal TimeSpan Elapsed { get; private set; }
 
-    internal void Start()
+    internal void Start(bool suspended = false)
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
         if (_isRunning)
             return;
 
-        _stopwatch.Restart();
+        _stopwatch.Reset();
         _lastTimestamp = null;
         Elapsed = TimeSpan.Zero;
         _isRunning = true;
-        CompositionTarget.Rendering += OnRendering;
+        _suspended = true;
+        SetSuspended(suspended);
+    }
+
+    internal void SetSuspended(bool suspended)
+    {
+        if (!_isRunning || _suspended == suspended)
+            return;
+
+        _suspended = suspended;
+        _lastTimestamp = null;
+        if (suspended)
+        {
+            CompositionTarget.Rendering -= OnRendering;
+            _stopwatch.Stop();
+        }
+        else
+        {
+            _stopwatch.Start();
+            CompositionTarget.Rendering += OnRendering;
+        }
     }
 
     internal void Stop()
@@ -50,10 +71,8 @@ internal sealed class LauncherThemeRenderClock : IDisposable
         if (!_isRunning)
             return;
 
+        SetSuspended(true);
         _isRunning = false;
-        CompositionTarget.Rendering -= OnRendering;
-        _stopwatch.Stop();
-        _lastTimestamp = null;
     }
 
     public void Dispose()
@@ -67,7 +86,7 @@ internal sealed class LauncherThemeRenderClock : IDisposable
 
     private void OnRendering(object? sender, object args)
     {
-        if (!_isRunning)
+        if (!_isRunning || _suspended)
             return;
 
         TimeSpan timestamp = args is RenderingEventArgs rendering ? rendering.RenderingTime : _stopwatch.Elapsed;

@@ -120,6 +120,7 @@ public sealed partial class MainWindow
                 RefreshVisiblePreview();
             }));
         Ai.AiV2Actions.Attach(_portWatchClient);
+        _portWatchClient.SetPollingPaused(GameSettingsSession.IsRunning && (_hiddenInTray || _themeSurfaceSuspended));
         if (!LauncherSingleInstance.NotificationProbe)
             _portWatchClient.Start();
 #if DEBUG

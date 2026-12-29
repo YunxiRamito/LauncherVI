@@ -15,9 +15,9 @@ public sealed partial class SettingsPane
             // 只清内存 memo：图标已经下载到磁盘，这里绝不能调 ClearCache（那会删掉刚下载的文件）。
             // 清掉 memo 后 ReloadRepositoryRows 重建行时 Resolve 会重新扫缓存目录读到新图标。
             LauncherIcons.ResetMemo();
-            RepositorySettingsControl.ReloadRepositoryRows();
+            _savesPane?.ReloadRepositoryRows();
             // 「仓库」页（本地仓库管理）的行也带图标，一起重建。
-            RepositoryManageControl.ReloadRows();
+            _repositoryManagePane?.ReloadRows();
         }
         catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException
                                           or InvalidOperationException or ArgumentException)

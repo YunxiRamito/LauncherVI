@@ -26,6 +26,8 @@ internal sealed class PortWatchClient : IDisposable
     private readonly SemaphoreSlim _fetchGate = new(1, 1);
 
     private volatile PortWatchSnapshot _snapshot = new();
+    private volatile bool _pollingPaused;
+    internal void SetPollingPaused(bool paused) => _pollingPaused = paused;
     private DateTimeOffset _lastDataFetch = DateTimeOffset.MinValue;
 
     public PortWatchClient(Func<TimeSpan> refreshInterval, Action onUpdated)
@@ -92,12 +94,12 @@ internal sealed class PortWatchClient : IDisposable
         try
         {
             await Task.Delay(TimeSpan.FromMilliseconds(600), ct).ConfigureAwait(false);
-            await FetchAllAsync(forceData: true, ct).ConfigureAwait(false);
+            if (!_pollingPaused) await FetchAllAsync(forceData: true, ct).ConfigureAwait(false);
 
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(60));
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
-                await FetchAllAsync(forceData: false, ct).ConfigureAwait(false);
+                if (!_pollingPaused) await FetchAllAsync(forceData: false, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)

@@ -5,6 +5,25 @@ using System.Text.Json.Nodes;
 using LauncherVI;
 using LauncherVI.Mcp;
 
+if (args is ["--evidence-only"])
+{
+    EnvironmentDiagnosticsChecks.Run();
+    RunEvidenceChecks.Run();
+    var catalog = McpToolDefinitions.BuildToolsArray();
+    McpToolDefinitions.RestrictToReadOnly(catalog);
+    foreach (var name in new[] { "get_crash_evidence", "compare_game_runs", "get_recent_changes",
+        "inspect_game_directory", "inspect_mod_environment", "verify_game_files" })
+    {
+        var tool = catalog.Single(t => (string?)t?["name"] == name)!;
+        if (!McpToolDefinitions.IsKnownTool(name) || (bool?)tool["annotations"]?["readOnlyHint"] != true ||
+            (bool?)tool["inputSchema"]?["additionalProperties"] != false ||
+            tool["inputSchema"]?["properties"]?.AsObject().ContainsKey("path") != false)
+            throw new InvalidOperationException("Unexpected diagnostic permissions: " + name);
+    }
+    Console.WriteLine("Environment, run evidence and read-only tool contracts passed.");
+    return 0;
+}
+
 if (args is ["--game-assets-only"])
 {
     string root = Directory.CreateTempSubdirectory("launcher-game-probe-").FullName;
@@ -310,10 +329,10 @@ try
     var pingResp = await SendAsync(new { jsonrpc = "2.0", id = 3, method = "ping" });
     Check(pingResp["id"]?.GetValue<int>() == 3 && pingResp["result"] is JsonObject, "ping returns empty result with id=3");
 
-    // 2e. tools/list -> exact 24 tools
+    // 2e. tools/list -> exact 32 tools
     var listResp = await SendAsync(new { jsonrpc = "2.0", id = 4, method = "tools/list" });
     var tools = listResp["result"]?["tools"] as JsonArray;
-    Check(tools is not null && tools.Count == 24, $"tools/list returns 24 tools (got {tools?.Count})");
+    Check(tools is not null && tools.Count == 32, $"tools/list returns 32 tools (got {tools?.Count})");
     var writableSettings = tools!.Single(t => t?["name"]?.GetValue<string>() == "update_settings")!["inputSchema"]!["properties"]!.AsObject();
     Check(!writableSettings.ContainsKey("build"), "Retired source builds are absent from the settings schema");
     Check(!writableSettings.ContainsKey("telemetry"), "Consent is not advertised as a writable setting");
@@ -721,6 +740,8 @@ namespace LauncherVI.Engine
     internal static class LauncherPaths
     {
         internal static string DefaultDataDir => throw new InvalidOperationException("Unexpected settings access");
+        internal static string DataDir => throw new InvalidOperationException("Unexpected personal history access");
+        internal static void WriteAllTextAtomic(string path, string text) => throw new InvalidOperationException("Unexpected write");
     }
     internal static class LauncherScan { internal const string GameExeName = LauncherGameAssets.ScarlettExecutable; }
 }

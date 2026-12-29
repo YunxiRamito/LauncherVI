@@ -72,5 +72,43 @@ internal static class Vodka09Checks
             "an older cloud catalog retains the new 0.9, Bogdy and Vodka-RDNA profiles");
 
         Vodka09BindingChecks.Run(profile, check);
+        CheckCatalogCache(root, check);
+    }
+
+    private static void CheckCatalogCache(string root, Action<bool, string> check)
+    {
+        // Verify that the byte-based loader still recognizes caches created by
+        // the previous StreamReader-based loader, even when search runs first.
+        string cache = Directory.CreateDirectory(Path.Combine(root, "profiles")).FullName;
+        using var resource = typeof(LauncherPortProfiles).Assembly
+            .GetManifestResourceStream(LauncherPortProfiles.ResourceName)!;
+        using var gzip = new System.IO.Compression.GZipStream(resource, System.IO.Compression.CompressionMode.Decompress);
+        using var reader = new StreamReader(gzip);
+        string json = reader.ReadToEnd();
+        string oldHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(json)));
+        File.WriteAllText(Path.Combine(cache, "launch-profiles-cache.json"),
+            """{"profiles":[{"id":"cached-profile","pages":[]}]}""");
+        string meta = Path.Combine(cache, "launch-profiles-cache.meta.json");
+        File.WriteAllText(meta, System.Text.Json.JsonSerializer.Serialize(new { bundledHash = oldHash }));
+        LauncherPortProfiles.ResetCatalogStateForTesting(cache);
+        try
+        {
+            var search = LauncherPortProfiles.ProfilesForSearch;
+            var expected = LauncherPortProfiles.ParseCatalog(json);
+            check(search.Count > 0 && search.Select(p => p.Id).SequenceEqual(expected.Select(p => p.Id))
+                && search.SelectMany(p => p.AllOptions()).Select(o => (o.Key, o.Kind, o.DefaultValue))
+                    .SequenceEqual(expected.SelectMany(p => p.AllOptions()).Select(o => (o.Key, o.Kind, o.DefaultValue))),
+                "embedded UTF-8 and text parsing agree on all profile IDs, option kinds and defaults");
+            check(LauncherPortProfiles.BuiltInProfiles is [{ Id: "cached-profile" }],
+                "search leaves a matching previous-version cache available for launch");
+
+            File.WriteAllText(meta, """{"bundledHash":"stale"}""");
+            LauncherPortProfiles.ResetCatalogStateForTesting(cache);
+            var bundled = LauncherPortProfiles.ProfilesForSearch;
+            check(!ReferenceEquals(search, bundled) && ReferenceEquals(bundled, LauncherPortProfiles.BuiltInProfiles),
+                "stale cache is ignored and search results are reused without parsing twice");
+        }
+        finally { LauncherPortProfiles.ResetCatalogStateForTesting(root); }
     }
 }

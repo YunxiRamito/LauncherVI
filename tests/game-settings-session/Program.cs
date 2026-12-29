@@ -16,6 +16,29 @@ void Check(bool ok, string reason)
     checks++;
 }
 
+var policy = new GameBackgroundPolicy();
+Check(GameBackgroundPolicy.OnlineInterval(true, true, true).TotalSeconds == 60, "hidden game limits status polling");
+Check(GameBackgroundPolicy.OnlineInterval(true, false, true).TotalSeconds == 1, "visible flyout stays responsive");
+Check(GameBackgroundPolicy.OnlineInterval(true, false, false).TotalSeconds == 15, "playing with launcher visible");
+Check(GameBackgroundPolicy.OnlineInterval(false, true, false).TotalSeconds == 15, "ordinary minimize");
+Check(GameBackgroundPolicy.OnlineInterval(false, false, false).TotalSeconds == 5, "ordinary foreground");
+policy.Defer(ContentCheck.Workshop);
+Check(policy.Take(true, true) == ContentCheck.None && policy.HasPending, "do not consume during a new game");
+policy.Defer(ContentCheck.All);
+policy.Defer(ContentCheck.Workshop);
+Check(policy.Take(false, true) == ContentCheck.All && !policy.HasPending, "coalesce into one full check");
+Check(policy.Take(false, true) == ContentCheck.None, "second restore does not duplicate");
+policy.Defer(ContentCheck.Workshop);
+Check(policy.Take(false, true) == ContentCheck.Workshop, "workshop-only startup check");
+policy.Defer(ContentCheck.All);
+Check(policy.Take(false, false) == ContentCheck.None && !policy.HasPending, "disabled while playing");
+policy.Defer(ContentCheck.All);
+policy.Clear();
+Check(policy.Take(false, true) == ContentCheck.None, "manual check supersedes automatic work");
+Check(WindowEcoQoS.CanChange(true, 0, 0) && WindowEcoQoS.CanChange(false, 1, 1), "UI thread opts in and restores");
+Check(!WindowEcoQoS.CanChange(true, 1, 0) && !WindowEcoQoS.CanChange(true, 1, 1) &&
+    !WindowEcoQoS.CanChange(false, 1, 0) && !WindowEcoQoS.CanChange(false, 3, 1), "respect outside policies");
+
 const string banner = "SAFE MODE: crash-recovery overrides for this run only";
 const string strict = "SAFE MODE (strict): crash-recovery overrides for this run only";
 foreach (var line in new[] { banner, strict })

@@ -13,6 +13,24 @@ void Check(bool result, string name)
 string root = LauncherPaths.DataDir;
 try
 {
+    Check(HiddenVisualPolicy.Select(gameRunning: true, minimized: true, inTray: false) == VisualRelease.Game,
+        "taskbar minimization during play releases only rebuildable visuals");
+    Check(HiddenVisualPolicy.Select(true, true, true) == VisualRelease.Game &&
+        HiddenVisualPolicy.Select(true, false, true) == VisualRelease.Game,
+        "a game in the tray never requests aggressive collection");
+    Check(HiddenVisualPolicy.Select(true, false, false) == VisualRelease.None,
+        "switching back during play cancels the pending trim");
+    Check(HiddenVisualPolicy.Select(false, true, false) == VisualRelease.None &&
+        HiddenVisualPolicy.Select(false, true, true) == VisualRelease.Tray,
+        "game exit restores ordinary taskbar and tray behavior");
+    Check(!HiddenVisualPolicy.NeedsRenderer(visible: false, gameRunning: true, hasPoster: false) &&
+        !HiddenVisualPolicy.NeedsRenderer(false, false, true),
+        "hidden or unpainted shell defers renderer recreation");
+    Check(!HiddenVisualPolicy.NeedsRenderer(true, true, true) && HiddenVisualPolicy.NeedsRenderer(true, true, false),
+        "during play restore a posterless video frame but reuse an existing poster");
+    Check(HiddenVisualPolicy.NeedsRenderer(true, false, true) && HiddenVisualPolicy.NeedsRenderer(true, false, false),
+        "a visible shell resumes dynamic wallpaper after the last game exits");
+
     string outside = Path.Combine(root, "input.png");
     File.WriteAllBytes(outside, Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAABAAAAAQBPJcTWAAAAEElEQVR4nGNgGAWjYBTAAAADEAABPywr7AAAAABJRU5ErkJggg=="));

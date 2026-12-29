@@ -30,6 +30,8 @@ public sealed partial class MainWindow
     private bool _themeSurfaceSuspended;
     private bool _waitingForShellPaint;
     private int _restoreGeneration;
+    private readonly WindowEcoQoS _windowEcoQoS = new();
+    private readonly GameBackgroundPolicy _gameBackground = new();
 
     private async Task ResumeWallpaperAfterPaintAsync(int generation)
     {
@@ -142,6 +144,7 @@ public sealed partial class MainWindow
             return;
         }
         _themeSurfaceSuspended = suspended;
+        if (!suspended) ResumeHorizon();
         ThemePlayback.SetWindowMinimized(suspended);
         ThemePlayback.SetSurfaceSuspended(suspended);
         // Keep the last frame still until the shell paints. Recheck the current page
@@ -173,15 +176,17 @@ public sealed partial class MainWindow
     private void SyncBackgroundTimers()
     {
         if (_closed) return;
-        bool lowPower = _hiddenInTray || _themeSurfaceSuspended || GameSettingsSession.IsRunning;
+        bool playing = GameSettingsSession.IsRunning;
+        bool hidden = _hiddenInTray || _themeSurfaceSuspended;
+        bool lowPower = hidden || playing;
         bool leavingLowPower = _timersLowPower && !lowPower;
         _timersLowPower = lowPower;
+        _windowEcoQoS.SetEnabled(playing && hidden);
+        _portWatchClient?.SetPollingPaused(playing && hidden);
+        SyncHiddenGameVisuals();
+        if (!playing) ResumeDeferredContentCheck();
 
-        TimeSpan desiredOnlineInterval = lowPower
-            ? TimeSpan.FromSeconds(15)
-            : OnlineStatusFlyout.IsOpen
-                ? TimeSpan.FromSeconds(1)
-                : TimeSpan.FromSeconds(5);
+        TimeSpan desiredOnlineInterval = GameBackgroundPolicy.OnlineInterval(playing, hidden, OnlineStatusFlyout.IsOpen);
         if (_onlineStatusTimer.Interval != desiredOnlineInterval)
             _onlineStatusTimer.Interval = desiredOnlineInterval;
 

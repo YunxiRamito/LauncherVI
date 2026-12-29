@@ -36,6 +36,7 @@ public sealed class LauncherRankBadge : UserControl
     private readonly Border _frame = new() { CornerRadius = new CornerRadius(BadgeRadius), BorderThickness = new Thickness(StrokeWidth) };
     private readonly Grid _foilHost = new() { IsHitTestVisible = false };
     private Storyboard? _motion;
+    private bool _motionVisible;
 
     public LauncherRankBadge()
     {
@@ -53,8 +54,12 @@ public sealed class LauncherRankBadge : UserControl
         _frame.Child = surface;
         Content = _frame;
         DataContextChanged += (_, _) => ApplyData();
-        Loaded += (_, _) => _motion?.Begin();
-        Unloaded += (_, _) => _motion?.Stop();
+        LoopingMotion.Track(this, visible =>
+        {
+            _motionVisible = visible;
+            if (visible) _motion?.Begin();
+            else _motion?.Stop();
+        });
     }
 
     private static TextBlock CreateText() => new()
@@ -102,7 +107,7 @@ public sealed class LauncherRankBadge : UserControl
             _frame.BorderBrush = _text.Foreground = new SolidColorBrush(system.GetColorValue(UIColorType.Foreground));
             _textShadow.Visibility = Visibility.Collapsed;
         }
-        if (IsLoaded) _motion?.Begin();
+        if (_motionVisible) _motion?.Begin();
     }
 
     // Animate only local brushes. A rank definition never supplies XAML, property names or executable code.

@@ -16,6 +16,7 @@
     <Compile Include="../../src/Engine/LauncherPipelineWarmup.cs" />
     <Compile Include="../../src/Engine/NotificationSettings.cs" />
     <Compile Include="../../src/Engine/KnownGoodRun.cs" />
+    <Compile Include="../../src/Engine/LaunchExitPolicy.cs" />
     <Compile Include="../../src/Engine/LaunchTrial.cs" />
     <Compile Include="../../src/Engine/GameSettingPins.cs" />
     <Compile Include="../../src/Engine/LauncherContractPlans.cs" />

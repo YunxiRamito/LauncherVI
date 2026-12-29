@@ -346,7 +346,13 @@ internal static class LauncherPortProfiles
         get
         {
             lock (Gate)
-                return _builtIn ?? (_embeddedForSearch ??= ParseCatalog(ReadEmbeddedCatalogJson()));
+            {
+                if (_builtIn is not null) return _builtIn;
+                if (_embeddedForSearch is not null) return _embeddedForSearch;
+                var embedded = ReadEmbeddedCatalog();
+                _bundledHash = BundledHash(embedded);
+                return _embeddedForSearch = ParseEmbeddedCatalog(embedded);
+            }
         }
     }
 
@@ -391,6 +397,7 @@ internal static class LauncherPortProfiles
         lock (Gate)
         {
             _builtIn = null;
+            _embeddedForSearch = null;
             _activeEtag = null;
             _activeContentHash = null;
             _bundledHash = null;
@@ -1214,6 +1221,34 @@ internal static class LauncherPortProfiles
             return [];
         }
 
+        return ReadProfiles(root);
+    }
+
+    private static IReadOnlyList<PortLaunchProfile> ParseEmbeddedCatalog(ReadOnlyMemory<byte> utf8)
+    {
+        if (utf8.IsEmpty) return [];
+        try
+        {
+            // Keep one UTF-8 buffer for both hashing and parsing. The typed profiles
+            // contain only materialized values, so the document can die immediately.
+            using var document = JsonDocument.Parse(utf8, new JsonDocumentOptions { MaxDepth = 64 });
+            var root = document.RootElement;
+            return root.ValueKind switch
+            {
+                JsonValueKind.Array => ReadProfiles(JsonArray.Create(root)),
+                JsonValueKind.Object => ReadProfiles(JsonObject.Create(root)),
+                _ => [],
+            };
+        }
+        catch (JsonException error)
+        {
+            LauncherLog.Write("port-profiles", $"解析 launch-profiles.json 失败：{error.Message}");
+            return [];
+        }
+    }
+
+    private static IReadOnlyList<PortLaunchProfile> ReadProfiles(JsonNode? root)
+    {
         JsonArray? array = root switch
         {
             JsonArray list => list,
@@ -1248,8 +1283,8 @@ internal static class LauncherPortProfiles
                 && FindById("vodka-rdna", profiles) is not null))
             return profiles;
 
-        string embedded = ReadEmbeddedCatalogJson();
-        if (embedded.Length == 0 || JsonNode.Parse(embedded)?["profiles"] is not JsonArray bundled)
+        var embedded = ReadEmbeddedCatalog();
+        if (embedded.IsEmpty || JsonNode.Parse(embedded.Span)?["profiles"] is not JsonArray bundled)
             return profiles;
         var result = profiles.ToList();
         foreach (JsonObject node in bundled.OfType<JsonObject>())
@@ -1267,9 +1302,8 @@ internal static class LauncherPortProfiles
     {
         var parsedBundle = _embeddedForSearch;
         _embeddedForSearch = null;
-        string embeddedJson = ReadEmbeddedCatalogJson();
-        string bundledHash = embeddedJson.Length > 0 ? HashCatalogBody(embeddedJson) : string.Empty;
-        _bundledHash = bundledHash;
+        var embedded = parsedBundle is null ? ReadEmbeddedCatalog() : default;
+        string bundledHash = _bundledHash ??= BundledHash(embedded);
 
         string cacheDir = ActiveCacheDir;
         if (TryLoadCachedCatalog(cacheDir, bundledHash,
@@ -1284,46 +1318,43 @@ internal static class LauncherPortProfiles
 
         _activeEtag = null;
         _activeContentHash = bundledHash.Length > 0 ? bundledHash : null;
-        return parsedBundle ?? (embeddedJson.Length > 0 ? ParseCatalog(embeddedJson) : []);
+        return parsedBundle ?? ParseEmbeddedCatalog(embedded);
     }
 
-    private static string ReadEmbeddedCatalogJson()
+    private static string BundledHash(ReadOnlyMemory<byte> utf8) =>
+        utf8.IsEmpty ? string.Empty : Convert.ToHexString(SHA256.HashData(utf8.Span));
+
+    private static ReadOnlyMemory<byte> ReadEmbeddedCatalog()
     {
         try
         {
             using Stream? stream = typeof(LauncherPortProfiles).Assembly.GetManifestResourceStream(ResourceName);
             if (stream is null)
-                return string.Empty;
+                return default;
 
-            Stream readerStream = stream;
-            GZipStream? gz = null;
-            if (stream.CanSeek)
+            // Assembly resources are seekable. Size the buffer from the bundled
+            // gzip trailer, using it only as a bounded hint, never a read limit.
+            Span<byte> header = stackalloc byte[4];
+            bool gzip = stream.Length >= 18 && stream.Read(header) == 4 &&
+                header[0] == 0x1f && header[1] == 0x8b;
+            long length = stream.Length;
+            if (gzip)
             {
-                long origin = stream.Position;
-                Span<byte> magic = stackalloc byte[2];
-                int read = stream.Read(magic);
-                stream.Position = origin;
-                if (read == 2 && magic[0] == 0x1F && magic[1] == 0x8B)
-                {
-                    gz = new GZipStream(stream, CompressionMode.Decompress);
-                    readerStream = gz;
-                }
+                stream.Seek(-4, SeekOrigin.End);
+                stream.ReadExactly(header);
+                length = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(header);
             }
-
-            try
-            {
-                using var reader = new StreamReader(readerStream, Encoding.UTF8);
-                return reader.ReadToEnd();
-            }
-            finally
-            {
-                gz?.Dispose();
-            }
+            stream.Position = 0;
+            using var compressed = gzip ? new GZipStream(stream, CompressionMode.Decompress) : null;
+            using var output = new MemoryStream((int)Math.Min(length, 8 * 1024 * 1024));
+            (compressed ?? stream).CopyTo(output);
+            var data = output.GetBuffer().AsMemory(0, (int)output.Length);
+            return data.Span.StartsWith(Encoding.UTF8.Preamble) ? data[Encoding.UTF8.Preamble.Length..] : data;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
         {
             LauncherLog.Write("port-profiles", $"读取内嵌专项配置档失败：{error.Message}");
-            return string.Empty;
+            return default;
         }
     }
 
@@ -2320,7 +2351,8 @@ internal static class LauncherPortProfiles
 
     private static IReadOnlyDictionary<string, string> LocaleMap(JsonNode? node)
     {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (node is null) return System.Collections.ObjectModel.ReadOnlyDictionary<string, string>.Empty;
+        var map = new Dictionary<string, string>((node as JsonObject)?.Count ?? 1, StringComparer.OrdinalIgnoreCase);
         if (node is JsonObject obj)
         {
             foreach ((string key, JsonNode? value) in obj)
@@ -2341,6 +2373,7 @@ internal static class LauncherPortProfiles
 
     private static IReadOnlyDictionary<string, string> StringMapCI(JsonNode? node)
     {
+        if (node is null) return System.Collections.ObjectModel.ReadOnlyDictionary<string, string>.Empty;
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (node is JsonObject obj)
         {
@@ -2356,6 +2389,7 @@ internal static class LauncherPortProfiles
 
     private static IReadOnlyDictionary<string, string> StringMapOrdinal(JsonNode? node)
     {
+        if (node is null) return System.Collections.ObjectModel.ReadOnlyDictionary<string, string>.Empty;
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         if (node is JsonObject obj)
         {
