@@ -37,6 +37,109 @@ public sealed partial class WorkshopPane
             ? PackText("管理组件", "管理元件", "Manage components", "構成を管理")
             : PackText("选择组件", "選擇元件", "Choose components", "構成を選択");
 
+    private Border PackMetric(string label, string value)
+    {
+        var labelText = new TextBlock
+        {
+            Text = label,
+            FontSize = 10.5,
+            Foreground = _mutedBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        var valueText = new TextBlock
+        {
+            Text = value,
+            FontSize = 12,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = _textBrush,
+            TextWrapping = TextWrapping.Wrap,
+            MaxLines = 2,
+        };
+        var content = new StackPanel { Spacing = 2, Children = { labelText, valueText } };
+        var metric = new Border
+        {
+            Background = _accentSoftBrush,
+            BorderBrush = _lineBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(8, 6, 8, 6),
+            Child = content,
+        };
+        AutomationProperties.SetName(metric, label + " · " + value);
+        return metric;
+    }
+
+    private Grid PackMetrics(WorkshopPack pack, WorkshopModInstallSummary? summary)
+    {
+        int required = pack.Components.Count(c => c.Required);
+        int optional = pack.Components.Count - required;
+        string componentValue = string.Format(
+            System.Globalization.CultureInfo.CurrentCulture,
+            PackText("{0} 个必装 · {1} 个可选", "{0} 個必裝 · {1} 個可選", "{0} required · {1} optional", "必須 {0} 件 · 任意 {1} 件"),
+            required, optional);
+        string managementValue = summary?.HasUpdate == true
+            ? PackText("有组件更新", "有元件更新", "Component updates available", "構成の更新あり")
+            : summary is { InstalledRepoCount: > 0 }
+                ? PackText("已安装，可随时调整", "已安裝，可隨時調整", "Installed · adjustable anytime", "インストール済み · いつでも変更可能")
+                : PackText("安装时选择，之后可管理", "安裝時選擇，之後可管理", "Choose during install · manage later", "インストール時に選択 · 後で管理可能");
+
+        var grid = new Grid { ColumnSpacing = 6, RowSpacing = 6, HorizontalAlignment = HorizontalAlignment.Stretch };
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var badgeGrid = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = GridLength.Auto },
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+            },
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = PackText("MOD PACK", "MOD PACK", "MOD PACK", "MOD PACK"),
+                    FontSize = 11,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    Foreground = _accentBrush,
+                },
+                new TextBlock
+                {
+                    Text = pack.ActivationProvider == "ursa"
+                        ? PackText("核心 + 可选车型 · 在线激活", "核心 + 可選車型 · 線上啟用",
+                            "Core + optional vehicles · online activation", "コア + 任意車両 · オンライン認証")
+                        : PackText("核心 + 可选组件", "核心 + 可選元件", "Core + optional components", "コア + 任意コンポーネント"),
+                    FontSize = 11,
+                    Foreground = _textBrush,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                },
+            },
+        };
+        Grid.SetColumn((FrameworkElement)badgeGrid.Children[1], 1);
+        var badge = new Border
+        {
+            Background = _accentSoftBrush,
+            BorderBrush = _accentBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 5, 10, 5),
+            Child = badgeGrid,
+        };
+        Grid.SetRow(badge, 0);
+        grid.Children.Add(badge);
+        var components = PackMetric(PackText("组件构成", "元件構成", "Components", "構成"), componentValue);
+        var management = PackMetric(PackText("管理方式", "管理方式", "Management", "管理方法"), managementValue);
+        Grid.SetRow(components, 1);
+        Grid.SetRow(management, 1);
+        Grid.SetColumn(management, 1);
+        grid.Children.Add(components);
+        grid.Children.Add(management);
+        AutomationProperties.SetName(grid, PackText("模组包摘要", "模組包摘要", "Mod pack summary", "Mod パックの概要"));
+        return grid;
+    }
+
     private async Task ManagePackAsync(WorkshopItem item, WorkshopModConflict? conflict = null,
         Func<bool>? stillCurrent = null)
     {

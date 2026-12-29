@@ -1370,6 +1370,13 @@ public sealed partial class WorkshopPane : UserControl
             TextWrapping = TextWrapping.Wrap,
         });
 
+        if (item.Pack is { } packModel)
+        {
+            var packMetrics = PackMetrics(packModel, modSummary);
+            root.Children.Add(packMetrics);
+            if (_animateDetails) LauncherButtonMotion.AttachFade(packMetrics);
+        }
+
         var details = new List<string>();
         string labels = ThemeLabels(item);
         if (labels.Length > 0)
