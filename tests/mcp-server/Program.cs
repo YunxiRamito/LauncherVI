@@ -310,10 +310,10 @@ try
     var pingResp = await SendAsync(new { jsonrpc = "2.0", id = 3, method = "ping" });
     Check(pingResp["id"]?.GetValue<int>() == 3 && pingResp["result"] is JsonObject, "ping returns empty result with id=3");
 
-    // 2e. tools/list -> exact 24 tools
+    // 2e. tools/list -> exact 26 tools
     var listResp = await SendAsync(new { jsonrpc = "2.0", id = 4, method = "tools/list" });
     var tools = listResp["result"]?["tools"] as JsonArray;
-    Check(tools is not null && tools.Count == 24, $"tools/list returns 24 tools (got {tools?.Count})");
+    Check(tools is not null && tools.Count == 26, $"tools/list returns 26 tools (got {tools?.Count})");
     var writableSettings = tools!.Single(t => t?["name"]?.GetValue<string>() == "update_settings")!["inputSchema"]!["properties"]!.AsObject();
     Check(!writableSettings.ContainsKey("build"), "Retired source builds are absent from the settings schema");
     Check(!writableSettings.ContainsKey("telemetry"), "Consent is not advertised as a writable setting");

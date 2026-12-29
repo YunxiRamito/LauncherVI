@@ -117,6 +117,7 @@ public static class Program
 
 public partial class App : Application
 {
+    internal static void RecoverWorkshop() => throw new InvalidOperationException("No workshop recovery in the isolated UI host.");
     internal static bool HasUnhandledCrashOccurred => false;
     internal static Exception? StartupResourceError => null;
     internal static bool HandleUnhandledCrash(string source, Exception? error, bool triggerRollbackIfPending) => false;
@@ -174,27 +175,42 @@ public sealed partial class AiChatDrawerPane
         ApplyLocalization(new LauncherText(CultureInfo.GetCultureInfo("zh-CN"), "zh-CN"));
         Open(entry, true, false);
         await Until(() => IsLoaded && InputBox.IsEnabled && !_isResettingConversation && _isOpen, "native drawer open");
-        foreach (var chip in new[] { QuickPrompt2, QuickPrompt3 })
+        bool issueOnly = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_ISSUE_ONLY") == "1";
+        if (!issueOnly)
         {
-            int count = _orchestrator.History.Count;
-            Press(chip);
-            await Until(() => !IsBusy && _orchestrator.History.Count == count + 2, "native quick action " + chip.Name);
-            var history = _orchestrator.History;
-            if (history[^2].Content != chip.Content.ToString() || history[^1].Role != "assistant" ||
-                !history[^1].Content.Contains("[[launcher-actions]]") || history[^1].Content.Contains(Program.Root))
-                throw new Exception("Unexpected local response");
+            foreach (var chip in new[] { QuickPrompt2, QuickPrompt3 })
+            {
+                int count = _orchestrator.History.Count;
+                Press(chip);
+                await Until(() => !IsBusy && _orchestrator.History.Count == count + 2, "native quick action " + chip.Name);
+                var history = _orchestrator.History;
+                if (history[^2].Content != chip.Content.ToString() || history[^1].Role != "assistant" ||
+                    !history[^1].Content.Contains("[[launcher-actions]]") || history[^1].Content.Contains(Program.Root))
+                    throw new Exception("Unexpected local response");
+            }
+            Press(QuickPrompt4);
+            await Until(() => dispatched.LastOrDefault() == "settings/directories" && !IsBusy, "directory navigation");
+            await CheckImportReceiptsAsync((Panel)entry.Parent, dispatched);
         }
-        Press(QuickPrompt4);
-        await Until(() => dispatched.LastOrDefault() == "settings/directories" && !IsBusy, "directory navigation");
-        await CheckImportReceiptsAsync((Panel)entry.Parent, dispatched);
         var draft = ShowIssueDraftAsync("### 测试问题\n界面复现步骤和实际结果");
         await Until(() => _visibleAiDialog is { IsLoaded:true }, "issue dialog visible");
         var dialog = _visibleAiDialog!;
         if (AutomationProperties.GetAutomationId(dialog) != "AiIssueDraft" || dialog.DefaultButton != ContentDialogButton.Close)
             throw new Exception("Unsafe issue default");
+        var fields = ((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<TextBox>().ToArray();
+        var title = fields[0];
+        var body = fields[1];
+        await Until(() => !body.IsReadOnly && !title.IsReadOnly, "offline draft permits manual entry");
+        if (title.Text.Length != 0 || body.Text.Trim() != AiIssueDraft.VersionHeader(LauncherBuildInfo.DisplayVersion) ||
+            dialog.IsPrimaryButtonEnabled || dialog.IsSecondaryButtonEnabled)
+            throw new Exception("Offline draft exposed chat or enabled submission");
+        title.Text = "手动标题";
+        body.Text = "手动描述";
+        await Until(() => dialog.IsPrimaryButtonEnabled && dialog.IsSecondaryButtonEnabled, "manual draft can be reviewed");
         await ClickDialogAsync(dialog, false);
         await draft;
         await Until(() => !_issueDialogOpen && _visibleAiDialog is null, "issue cancelled");
+        if (issueOnly) return;
         await CheckConsentAsync();
     }
 

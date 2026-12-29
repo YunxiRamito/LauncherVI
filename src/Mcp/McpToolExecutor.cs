@@ -47,10 +47,12 @@ internal static partial class McpToolExecutor
             "get_launcher_status" => await GetLauncherStatusAsync(cancellation).ConfigureAwait(false),
             "get_active_context" => await ActiveContextAsync(args, cancellation).ConfigureAwait(false),
             "get_local_hardware" => McpToolResult.Ok(await GetLocalHardwareAsync(cancellation).ConfigureAwait(false)),
+            "get_game_run_diagnostics" => GetGameRunDiagnostics(),
             "get_all_settings" => GetAllSettings(),
             "list_repositories" => await ListRepositoriesAsync(args, cancellation).ConfigureAwait(false),
             "get_diagnostics" => GetDiagnostics(args, cancellation),
             "list_saves_and_mods" => ListSavesAndMods(cancellation),
+            "inspect_workshop_installation" => McpWorkshopDiagnostics.Inspect(args, cancellation),
             "scan_saves_directory" => McpSaveTools.Scan(args, cancellation),
             "import_saves_from_directory" => await McpSaveTools.ImportAsync(args, fileSession, cancellation).ConfigureAwait(false),
             "check_updates" => await CheckUpdatesAsync(args, cancellation).ConfigureAwait(false),
@@ -78,6 +80,29 @@ internal static partial class McpToolExecutor
         var hardware = await HardwareReader.ReadAsync(cancellation).ConfigureAwait(false);
         hardware["livePerformance"] = await load.ConfigureAwait(false);
         return hardware;
+    }
+
+    private static McpToolResult GetGameRunDiagnostics()
+    {
+        try
+        {
+            string file = Path.Combine(LauncherPaths.DataDir, "run-history.json");
+            PersonalRunHistory history = PersonalRunHistory.ReadOrUpdate(file, null);
+            LauncherPortLog.Evidence? evidence = null;
+            if (history.Runs.OrderByDescending(run => run.Ended).FirstOrDefault() is { } latest)
+            {
+                DateTimeOffset start = latest.Ended.AddSeconds(-(latest.Seconds ?? 0));
+                evidence = LauncherPortLog.Scan(start.UtcDateTime);
+            }
+            return McpToolResult.Ok(McpGameRunDiagnostics.Build(history, evidence?.Report, DateTimeOffset.UtcNow));
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return McpToolResult.Fail("run_history_unavailable", "本机运行记录暂时无法读取。未读取原始日志或其他目录。稍后可重试。", new JsonObject
+            {
+                ["retryable"] = true
+            });
+        }
     }
 
     private static async Task<McpToolResult> GetLauncherStatusAsync(CancellationToken cancellation)

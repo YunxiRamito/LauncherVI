@@ -76,6 +76,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     internal event EventHandler? Opened;
     internal event EventHandler<bool>? BusyChanged;
+    internal event EventHandler? FollowUpAttentionChanged;
     internal event EventHandler<string>? BackgroundReplyReady;
     internal event EventHandler? ConversationReset;
     internal event EventHandler? Dismissed;
@@ -92,7 +93,24 @@ public sealed partial class AiChatDrawerPane : UserControl
     internal bool IsOpen => _isOpen;
     internal bool IsBusy { get; private set; }
     internal bool LastReplySucceeded { get; private set; }
+    internal bool HasPendingFollowUp { get; private set; }
+    internal Guid? PendingFollowUpConversationId { get; private set; }
     private bool _scrollOnOpen;
+
+    /// <summary>
+    /// Marks that a previously submitted Issue has a new, safe follow-up ready for
+    /// the original conversation. The synchronizer calls this after deduplication.
+    /// </summary>
+    internal void SetFollowUpAttention(bool pending, Guid? conversationId = null)
+    {
+        Guid? nextConversation = pending ? conversationId : null;
+        if (HasPendingFollowUp == pending && PendingFollowUpConversationId == nextConversation) return;
+        HasPendingFollowUp = pending;
+        PendingFollowUpConversationId = nextConversation;
+        if (IsConversationSessionsOpen)
+            BuildSessionList(nextConversation);
+        FollowUpAttentionChanged?.Invoke(this, EventArgs.Empty);
+    }
 
     public AiChatDrawerPane()
     {
@@ -372,6 +390,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         AnimateDrawer(show: true);
         Opened?.Invoke(this, EventArgs.Empty);
         DeferFocus(NeedsAcknowledgement ? AcceptNoticeButton : InputBox);
+        if (HasPendingFollowUp)
+            _ = ShowPendingIssueFollowUpAsync();
         if (_settings.Mode == AiServiceMode.Official && !NeedsAcknowledgement)
             _ = RefreshHeaderQuotaAsync();
         UpdatePendingErrorBanner();
@@ -663,6 +683,18 @@ public sealed partial class AiChatDrawerPane : UserControl
         PaneTransform.ScaleX = PaneTransform.ScaleY = 1;
         PaneTransform.TranslateX = PaneTransform.TranslateY = 0;
         if (show) PlayDrawerIntro();
+        if (show)
+        {
+            // Keep the Codex-like session rail visible by default. LayoutSessions
+            // places it beside the drawer when there is room and turns it into a
+            // bounded overlay on narrow windows, so the composer stays reachable.
+            if (!NeedsAcknowledgement)
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (_isOpen && !_isClosing && !_isResettingConversation && !IsConversationSessionsOpen)
+                        ShowSessions();
+                });
+        }
         if (!show)
         {
             _isOpen = false;
@@ -937,15 +969,20 @@ public sealed partial class AiChatDrawerPane : UserControl
             if (restored.Count != 0)
             {
                 AiOfficialMemeCatalog memes = await LoadMemeCatalogAsync(_conversationMode, CancellationToken.None);
+                string? restoredPrompt = null;
                 foreach (var message in restored)
                 {
                     if (resetGeneration != _conversationGeneration) break;
-                    if (message.Role == "user") AppendUserBubble(message.Content);
+                    if (message.Role == "user")
+                    {
+                        restoredPrompt = message.Content;
+                        AppendUserBubble(message.Content);
+                    }
                     else
                     {
                         var (reply, _, actions) = AppendAssistantBubblePlaceholder();
                         var memeReply = memes.ParseAssistantReply(_conversationMode, message.Content);
-                        RenderAnswer(reply, CleanAssistantTextAndRenderActions(memeReply.Text, actions));
+                        RenderAnswer(reply, CleanAssistantTextAndRenderActions(memeReply.Text, actions, restoredPrompt));
                         await RenderOfficialMemesAsync(memeReply.Memes, actions, resetGeneration, CancellationToken.None);
                         if (actions.Children.Count > 0 && actions.Parent is StackPanel bubble) bubble.Visibility = Visibility.Visible;
                     }
@@ -1119,6 +1156,26 @@ public sealed partial class AiChatDrawerPane : UserControl
         _ = SendCurrentInputAsync();
     }
 
+    private void ApplyModeration(AiModerationEvent mod)
+    {
+        if (string.Equals(mod.Action, "silence", StringComparison.OrdinalIgnoreCase))
+        {
+            ++_quotaGeneration;
+            _lastQuota = (_lastQuota ?? new AiQuotaStatus()) with
+            {
+                Silenced = true,
+                SilencedUntil = mod.SilencedUntil,
+                LastAbuseReason = mod.Reason
+            };
+            UpdateHeaderBadges();
+        }
+        else
+        {
+            _warningDays = mod.SilenceDays;
+            UpdateModerationStrip(null);
+        }
+    }
+
     private async Task SendCurrentInputAsync(AiErrorContext? diagnostic = null, AiTurnRecovery? resume = null)
     {
         if (IsBusy || !_isOpen || _isClosing || !IsLoaded) return;
@@ -1132,6 +1189,23 @@ public sealed partial class AiChatDrawerPane : UserControl
             text = T("aiAttachmentsOnlyPrompt", "请查看我附加的文件并协助处理。");
         if (text.Length == 0 || _importing || _isStreaming || _isPreparingSkills || _isResettingConversation)
             return;
+
+        if (!_injectingIssueFollowUp && diagnostic is null && resume is null &&
+            AiIssueFollowUpStore.TryParseFollowUpRequest(text, out string followUpSource, out int followUpNumber))
+        {
+            await RequestIssueFollowUpAsync(followUpSource, followUpNumber).ConfigureAwait(true);
+            InputBox.Text = string.Empty;
+            return;
+        }
+        if (!_injectingIssueFollowUp && diagnostic is null && resume is null && IsIssueFollowUpStopRequest(text) &&
+            CurrentFollowUp() is { } currentFollowUp)
+        {
+            AiIssueFollowUpStore.Cancel(currentFollowUp.Id);
+            SetFollowUpAttention(false);
+            InputBox.Text = string.Empty;
+            ShowErrorInfoBar("action", T("aiFollowUpDisabled", "已停止这个 Issue 的主动跟进。"), null);
+            return;
+        }
 
         if (text.Length > AiConversationLimits.MaxContextChars)
         {
@@ -1406,22 +1480,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                 OnModeration = mod => dispatcher.TryEnqueue(() =>
                 {
                     if (!CurrentTurn()) return;
-                    if (string.Equals(mod.Action, "silence", StringComparison.OrdinalIgnoreCase))
-                    {
-                        ++_quotaGeneration;
-                        _lastQuota = (_lastQuota ?? new AiQuotaStatus()) with
-                        {
-                            Silenced = true,
-                            SilencedUntil = mod.SilencedUntil,
-                            LastAbuseReason = mod.Reason
-                        };
-                        UpdateHeaderBadges();
-                    }
-                    else
-                    {
-                        _warningDays = mod.SilenceDays;
-                        UpdateModerationStrip(null);
-                    }
+                    ApplyModeration(mod);
                 })
             };
 

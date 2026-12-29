@@ -11,7 +11,7 @@ public sealed partial class AiChatDrawerPane
 {
     private bool _issueDialogOpen;
 
-    private async Task ShowIssueDraftAsync(string cleaned)
+    private async Task ShowIssueDraftAsync(string cleaned, string userText = "")
     {
         if (_issueDialogOpen || !_isOpen || _isClosing || XamlRoot is not { } root) return;
         _issueDialogOpen = true;
@@ -21,7 +21,9 @@ public sealed partial class AiChatDrawerPane
             string Sanitize(string value) => AiConversationStore.Scrub(value,
                 _settings.Mode == AiServiceMode.Custom ? _settings.GetDecryptedApiKey() : null);
             string version = AiIssueDraft.VersionHeader(LauncherBuildInfo.DisplayVersion);
-            var drafts = AiIssueDraft.Parse(Sanitize(cleaned), version);
+            IReadOnlyList<AiIssueDraft> drafts = [AiIssueDraft.Empty(version)];
+            bool generating = true;
+            bool failed = false;
             int selected = 0;
             var title = new TextBox
             {
@@ -45,7 +47,23 @@ public sealed partial class AiChatDrawerPane
                 Text = T("aiIssueNotice", "发布后内容将公开。请核对 AI 草稿并移除隐私信息，选择渠道后在网页上确认提交。"),
                 TextWrapping = TextWrapping.Wrap
             });
-            if (drafts.Count > 1)
+            var includeEvidence = new CheckBox
+            {
+                Content = T("aiIssueIncludeEvidence", "附加已确认的启动器诊断摘要"),
+                IsChecked = false
+            };
+            AutomationProperties.SetAutomationId(includeEvidence, "AiIssueIncludeEvidence");
+            var redraftWithEvidence = new Button
+            {
+                Content = T("aiIssueRedraftWithEvidence", "使用诊断摘要重新起草"),
+                Visibility = Visibility.Collapsed
+            };
+            AutomationProperties.SetAutomationId(redraftWithEvidence, "AiIssueRedraftWithEvidence");
+            content.Children.Add(includeEvidence);
+            content.Children.Add(redraftWithEvidence);
+            AutomationProperties.SetAutomationId(title, "AiIssueTitle");
+            AutomationProperties.SetAutomationId(body, "AiIssueBody");
+            void AddSelector()
             {
                 var picker = new LauncherComboBox
                 {
@@ -65,7 +83,7 @@ public sealed partial class AiChatDrawerPane
                     title.Text = drafts[selected].Title;
                     body.Text = drafts[selected].Body;
                 };
-                content.Children.Add(picker);
+                content.Children.Insert(1, picker);
             }
             content.Children.Add(title);
             content.Children.Add(body);
@@ -73,6 +91,9 @@ public sealed partial class AiChatDrawerPane
             AutomationProperties.SetAutomationId(copyDraft, "AiIssueCopyDraft");
             var export = new Button { Content = T("aiExportSummary", "另存脱敏诊断包") };
             var toolRow = new LauncherRankBadgeWrapPanel();
+            var retry = new Button { Content = T("aiIssueRetry", "重新起草"), Visibility = Visibility.Collapsed };
+            AutomationProperties.SetAutomationId(retry, "AiIssueRetry");
+            toolRow.Children.Add(retry);
             toolRow.Children.Add(copyDraft);
             if (_settings.AllowLauncherTools)
                 toolRow.Children.Add(export);
@@ -90,7 +111,7 @@ public sealed partial class AiChatDrawerPane
             content.Children.Add(status);
             var dialog = new ContentDialog
             {
-                XamlRoot = root, RequestedTheme = ActualTheme, Title = T("aiReportIssue", "上报问题"),
+                XamlRoot = root, RequestedTheme = ActualTheme, Title = T("aiReportIssue", "起草问题报告"),
                 Content = new ScrollViewer { Content = content, MaxHeight = Math.Max(180, root.Size.Height - 225) },
                 PrimaryButtonText = "GitHub", SecondaryButtonText = T("aiIssueQA", "官网 QA"),
                 CloseButtonText = T("cancel", "取消"), DefaultButton = ContentDialogButton.Close
@@ -100,11 +121,19 @@ public sealed partial class AiChatDrawerPane
             {
                 string trimmedTitle = title.Text.Trim();
                 string trimmedBody = body.Text.Trim();
-                bool ready = export.IsEnabled && trimmedTitle.Length >= 3 && !string.IsNullOrWhiteSpace(body.Text) &&
+                title.IsReadOnly = body.IsReadOnly = generating;
+                includeEvidence.IsEnabled = !generating;
+                redraftWithEvidence.IsEnabled = !generating && includeEvidence.IsChecked == true;
+                bool ready = !generating && export.IsEnabled && trimmedTitle.Length >= 3 && !string.IsNullOrWhiteSpace(body.Text) &&
                     trimmedBody != version;
                 dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = ready;
-                copyDraft.IsEnabled = trimmedTitle.Length > 0 || trimmedBody.Length > 0;
-                string hint = !export.IsEnabled ? T("aiIssueExporting", "正在生成脱敏诊断包，请稍候…")
+                copyDraft.IsEnabled = !generating && (trimmedTitle.Length > 0 || trimmedBody.Length > 0 && trimmedBody != version);
+                // A retry must never replace a manual edit.
+                retry.Visibility = failed && trimmedTitle.Length == 0 && (trimmedBody.Length == 0 || trimmedBody == version)
+                    ? Visibility.Visible : Visibility.Collapsed;
+                retry.IsEnabled = export.IsEnabled && !generating;
+                string hint = generating ? T("aiIssueGenerating", "AI 正在根据这段对话起草问题报告…")
+                    : !export.IsEnabled ? T("aiIssueExporting", "正在生成脱敏诊断包，请稍候…")
                     : trimmedTitle.Length < 3 ? T("aiIssueTitleTooShort", "标题至少需要 3 个字符，才可提交到 GitHub 或官网 QA。")
                     : string.IsNullOrWhiteSpace(body.Text) || trimmedBody == version
                         ? T("aiIssueBodyRequired", "请补充具体问题描述（不能仅保留版本号），才可提交。")
@@ -137,7 +166,81 @@ public sealed partial class AiChatDrawerPane
             title.TextChanged += (_, _) => Validate();
             body.TextChanged += (_, _) => Validate();
             using var cancellation = new CancellationTokenSource();
-            dialog.Closed += (_, _) => cancellation.Cancel();
+            var lifetime = cancellation.Token;
+            dialog.Closing += (_, _) => cancellation.Cancel();
+            bool Current() => !lifetime.IsCancellationRequested && _isOpen && !_isClosing &&
+                generation == _conversationGeneration && !ConversationScopeChanged(_settings);
+            async Task GenerateAsync(bool withEvidence = false)
+            {
+                generating = true;
+                failed = false;
+                export.IsEnabled = false;
+                status.Visibility = Visibility.Collapsed;
+                Validate();
+                IReadOnlyList<AiIssueDraft> reports = [];
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+                timeout.CancelAfter(TimeSpan.FromSeconds(60));
+                try
+                {
+                    var settings = LauncherAiSettingsStore.Load();
+                    if (Current() && !IsBusy && !OfficialPaused && !NeedsAcknowledgement &&
+                        !ConversationScopeChanged(settings) && _conversationMode == settings.Mode)
+                    {
+                        var dispatcher = DispatcherQueue;
+                        string evidence = withEvidence ? await AiIssueEvidence.CollectAsync(timeout.Token) : "";
+                        reports = await AiIssueDraftRequest.GenerateAsync(settings, userText, cleaned, version, _activityLanguage,
+                            quota => dispatcher.TryEnqueue(() =>
+                            {
+                                if (!Current()) return;
+                                ++_quotaGeneration;
+                                _lastQuota = quota;
+                                UpdateHeaderBadges();
+                            }),
+                            mod => dispatcher.TryEnqueue(() => { if (Current()) ApplyModeration(mod); }),
+                            timeout.Token, evidence);
+                    }
+                }
+                catch (Exception) { /* No partial drafts, provider errors or chat text in the form. */ }
+                if (lifetime.IsCancellationRequested || _visibleAiDialog != dialog) return;
+                if (!Current() || ConversationScopeChanged(LauncherAiSettingsStore.Load()))
+                {
+                    dialog.Hide();
+                    return;
+                }
+                if (reports.Count > 0 && !timeout.IsCancellationRequested)
+                {
+                    drafts = reports;
+                    if (drafts.Count > 1) AddSelector();
+                    title.Text = drafts[0].Title;
+                    body.Text = drafts[0].Body;
+                }
+                else
+                {
+                    failed = true;
+                    status.Text = T("aiIssueDraftFailed", "未能生成草稿。可以重新起草，或直接填写标题和问题描述。");
+                    status.Visibility = Visibility.Visible;
+                }
+                generating = false;
+                export.IsEnabled = true;
+                Validate();
+            }
+            dialog.Opened += async (_, _) => await GenerateAsync();
+            retry.Click += async (_, _) => { if (!generating && failed) await GenerateAsync(); };
+            includeEvidence.Checked += (_, _) =>
+            {
+                redraftWithEvidence.Visibility = Visibility.Visible;
+                Validate();
+            };
+            includeEvidence.Unchecked += (_, _) =>
+            {
+                redraftWithEvidence.Visibility = Visibility.Collapsed;
+                Validate();
+            };
+            redraftWithEvidence.Click += async (_, _) =>
+            {
+                if (!generating && includeEvidence.IsChecked == true)
+                    await GenerateAsync(withEvidence: true);
+            };
             export.Click += async (_, _) =>
             {
                 if (!_settings.AllowLauncherTools || generation != _conversationGeneration) return;
@@ -170,10 +273,22 @@ public sealed partial class AiChatDrawerPane
             };
             Validate();
             ContentDialogResult result = await ShowAiDialogAsync(dialog);
-            if (result == ContentDialogResult.None || !_isOpen || _isClosing || generation != _conversationGeneration) return;
+            if (result == ContentDialogResult.None || generating || ConversationScopeChanged(LauncherAiSettingsStore.Load()) || !_isOpen || _isClosing || generation != _conversationGeneration) return;
             // The two destinations only prefill a form. Submission happens in the browser.
-            var uri = AiReplyPresentation.IssueUri(result == ContentDialogResult.Primary, Sanitize(title.Text), Sanitize(body.Text));
-            if (await Windows.System.Launcher.LaunchUriAsync(uri)) return;
+            bool github = result == ContentDialogResult.Primary;
+            string safeTitle = Sanitize(title.Text);
+            string safeBody = Sanitize(body.Text);
+            var uri = AiReplyPresentation.IssueUri(github, safeTitle, safeBody);
+            if (await Windows.System.Launcher.LaunchUriAsync(uri))
+            {
+                // The browser still owns the final submit confirmation. Keep a bounded
+                // GitHub watch candidate so a later startup can discover the created
+                // issue by exact title and read public replies. Website QA remains a
+                // prefilled form until its account API exposes a stable issue id.
+                if (github)
+                    AiIssueFollowUpStore.TrackGitHub(_conversationMode, _activeConversationScope, _activeLocalConversationId, safeTitle, safeBody);
+                return;
+            }
         }
         catch (OperationCanceledException) { return; }
         catch (Exception) { /* Never log draft text or the pre-filled URI. */ }
@@ -183,19 +298,6 @@ public sealed partial class AiChatDrawerPane
     }
 
     // No credentials, raw settings, custom arguments, user identifiers or memory dumps.
-    private static async Task<string> BuildDiagnosticReportAsync(CancellationToken token)
-    {
-        var session = new McpFileSession(McpFileAccessMode.ReadOnly);
-        async Task<JsonNode> Read(string tool, JsonObject args)
-        {
-            var result = await McpToolExecutor.ExecuteAsync(tool, args, session, token);
-            token.ThrowIfCancellationRequested();
-            if (result.IsError) throw new InvalidOperationException();
-            return result.Payload;
-        }
-        var hardware = await Read("get_local_hardware", new());
-        var diagnostics = await Read("get_diagnostics", new() { ["logLines"] = 40 });
-        var settings = await Read("get_all_settings", new());
-        return AiDiagnosticReport.Compose(hardware, diagnostics, settings, LauncherBuildInfo.DisplayVersion);
-    }
+    private static Task<string> BuildDiagnosticReportAsync(CancellationToken token) =>
+        AiIssueEvidence.CollectAsync(token);
 }

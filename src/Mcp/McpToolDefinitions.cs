@@ -9,10 +9,12 @@ internal static class McpToolDefinitions
         "get_launcher_status",
         "get_active_context",
         "get_local_hardware",
+        "get_game_run_diagnostics",
         "get_all_settings",
         "list_repositories",
         "get_diagnostics",
         "list_saves_and_mods",
+        "inspect_workshop_installation",
         "scan_saves_directory", "import_saves_from_directory",
         "check_updates",
         "update_settings",
@@ -31,8 +33,8 @@ internal static class McpToolDefinitions
     // A model can still request tools from an earlier turn after permissions change.
     internal static bool IsReadOnlyCall(string name, JsonObject? args = null) => name switch
     {
-        "get_launcher_status" or "get_active_context" or "get_local_hardware" or "get_all_settings" or "list_repositories"
-            or "get_diagnostics" or "list_saves_and_mods" or "check_updates" or "open_launcher_page"
+        "get_launcher_status" or "get_active_context" or "get_local_hardware" or "get_game_run_diagnostics" or "get_all_settings" or "list_repositories"
+            or "get_diagnostics" or "list_saves_and_mods" or "inspect_workshop_installation" or "check_updates" or "open_launcher_page"
             or "scan_saves_directory" or "file_list" or "file_read" => true,
         "manage_shader_cache" => args is null || IsShaderCachePreview(args),
         _ => false
@@ -99,6 +101,11 @@ internal static class McpToolDefinitions
             FileTool("file_delete", "Delete one ordinary local file or empty directory. There is no recursive deletion."),
 
             Tool(
+                "get_game_run_diagnostics",
+                "Read-only summary of the latest launcher-observed game runs. Includes repository, build, duration, exit code, phase, bounded personal metrics and sanitized port-log evidence when it belongs to the latest run. It never exposes paths, process IDs, command lines, raw logs or account data. A run record does not prove that the game reached its first frame or that a plugin loaded.",
+                Obj(), readOnly: true),
+
+            Tool(
                 "get_all_settings",
                 "Read-only sanitized Launcher VI settings (language, appearance, connection, directories, precompile, telemetry, updates, launch, saves, active repo & launch params). updates.effectiveMode is the launcher update mode (silent, prompt or manual). updates.autoApply controls repository updates. For appearance questions quote localized uiLabels. The effective accent follows the background unless a custom background has a preset or RGB color. Never exposes tokens or passwords.",
                 Obj()),
@@ -142,6 +149,16 @@ internal static class McpToolDefinitions
                 "list_saves_and_mods",
                 "List Workshop items, active saves, backups, detected roots and the unique suggested candidateSavesDir if the configured path looks wrong. Suggestions do not change settings.",
                 Obj(), readOnly: true),
+
+            Tool(
+                "inspect_workshop_installation",
+                "Read-only health check for a managed Workshop mod or plugin. Pass modId and optionally targetRepo/targetVersion. Reports registration, enabled state, deployment completeness, dependency state, matching installed build, and bounded VISE log evidence. A registered or deployed item is not proof that the game loaded or that its in-game feature worked. Never returns local paths or log text.",
+                Obj(new JsonObject
+                {
+                    ["modId"] = new JsonObject { ["type"] = "string", ["maxLength"] = 160 },
+                    ["targetRepo"] = new JsonObject { ["type"] = "string", ["maxLength"] = 160 },
+                    ["targetVersion"] = new JsonObject { ["type"] = "string", ["maxLength"] = 160 }
+                }), readOnly: true),
 
             Tool("scan_saves_directory",
                 "Read only. Scan a user-specified local save folder, its parent or a nested slot. Use the exact root and slot IDs for import. Show the player slotNumber and title (game progress), never treat the ID as a title.",
