@@ -623,6 +623,20 @@ internal static partial class LauncherWorkshopStore
             HasUpdate: outdated > 0);
     }
 
+    // Discovery may label a disabled action as an update while the real update
+    // queue remains empty. Evaluate the card at the declared minimum without
+    // overriding any of the download or deployment checks.
+    internal static bool HasVersionBlockedModUpdate(WorkshopItem item,
+        IReadOnlyList<WorkshopInstalledRecord> records, IReadOnlyList<ModTargetBuild> builds,
+        Version? currentLauncherVersion = null)
+    {
+        if (item.Kind != "mod" || LauncherVersionRequirement.Allows(item.MinLauncherVersion, currentLauncherVersion) ||
+            LauncherVersionRequirement.Parse(item.MinLauncherVersion) is not { } minimum ||
+            (item.Pack is null && (!item.TryPackage(out _) || IsModVersionSkipped?.Invoke(item.Id, item.Version) == true)))
+            return false;
+        return InspectModInstalls(item, records, builds, minimum).HasUpdate;
+    }
+
     internal static bool IsRecordPresentOnDisk(WorkshopInstalledRecord record)
     {
         if (string.IsNullOrWhiteSpace(record.InstalledPath) || !Directory.Exists(record.InstalledPath))

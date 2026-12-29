@@ -152,6 +152,48 @@ internal static partial class LauncherWorkshopStore
         return staged;
     }
 
+    private static string PackDigest(WorkshopInstalledRecord record) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(record.PackComponents)))
+            .ToLowerInvariant();
+
+    private static WorkshopInstalledRecord ClonePackRecord(WorkshopInstalledRecord previous)
+    {
+        var next = CloneRecord(previous);
+        next.PackTargetPrefix = previous.PackTargetPrefix;
+        next.PluginRollbackHash = previous.PluginRollbackHash;
+        next.InstalledAt = DateTimeOffset.UtcNow.ToString("O");
+        return next;
+    }
+
+    // This entry accepts an installed snapshot and choices only. No catalog entry,
+    // package URL or target version can participate in a local configuration change.
+    internal static WorkshopOperationResult ConfigureInstalledPack(WorkshopInstalledRecord expected,
+        ModTargetBuild target, IEnumerable<string> selected, IEnumerable<string> pinned, string language,
+        CancellationToken cancellation, LauncherWorkshopRegistry? registry = null,
+        Func<string, string?>? runningProcessChecker = null)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (!MatchesPackTarget(expected, target) || !LoadDeployedBuilds().Contains(target))
+            return RepairChanged(language);
+        WorkshopPackPlan plan;
+        try { plan = WorkshopPackPlanner.PlanInstalled(expected, selected, pinned, language); }
+        catch (InvalidOperationException error) { return new(false, error.Message); }
+
+        using var operation = LauncherRuntime.PortOperation.TryEnterUpdate();
+        if (operation == null) return new(false, OperationBusy(language));
+        // Match ChangeMods: a synchronous caller cannot wait for a contended repo lease.
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var pending = PublishModAsync(target, wait.Token, language, locked =>
+            PublishPack(null, target, expected, plan, [], language, wait.Token,
+                registry ?? LauncherWorkshopRegistry.Default(), runningProcessChecker, locked));
+        if (!pending.IsCompleted) wait.Cancel();
+        try { return pending.GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) when (wait.IsCancellationRequested && !cancellation.IsCancellationRequested)
+        {
+            return new(false, OperationBusy(language));
+        }
+    }
+
     internal static async Task<WorkshopOperationResult> ApplyPackAsync(WorkshopItem item,
         ModTargetBuild target, WorkshopInstalledRecord? previous, WorkshopPackPlan plan,
         IReadOnlyDictionary<string, string> archives, string language, CancellationToken cancellation,
@@ -170,7 +212,7 @@ internal static partial class LauncherWorkshopStore
             var files = await Task.Run(() => StagePack(pack, plan, archives, stage.Root, cancellation),
                 cancellation).ConfigureAwait(false);
             return await PublishModAsync(target, cancellation, language, locked =>
-                PublishPack(item, pack, target, previous, plan, files, language, cancellation,
+                PublishPack(item, target, previous, plan, files, language, cancellation,
                     registry ?? LauncherWorkshopRegistry.Default(), runningProcessChecker, locked)).ConfigureAwait(false);
         }
         catch (Exception ex) when (InventoryError(ex))
@@ -181,7 +223,7 @@ internal static partial class LauncherWorkshopStore
         }
     }
 
-    private static WorkshopOperationResult PublishPack(WorkshopItem item, WorkshopPack pack, ModTargetBuild target,
+    private static WorkshopOperationResult PublishPack(WorkshopItem? item, ModTargetBuild target,
         WorkshopInstalledRecord? expected, WorkshopPackPlan plan, List<StagedPartFile> staged,
         string language, CancellationToken cancellation, LauncherWorkshopRegistry registry,
         Func<string, string?>? runningProcessChecker, bool locked)
@@ -202,18 +244,42 @@ internal static partial class LauncherWorkshopStore
         string stamp = registry.InventoryStamp();
         var records = registry.ReadInventory();
         var previous = records.SingleOrDefault(r => LauncherWorkshopRegistry.MatchesModTarget(
-            r, "mod", item.Id, target.Repo, root));
+            r, "mod", item?.Id ?? expected!.Id, target.Repo, root));
         if ((expected == null) != (previous == null) || (previous != null &&
-            (RecordDigest(previous) != RecordDigest(expected!) || previous.PackLayout != pack.Layout ||
+            (RecordDigest(previous) != RecordDigest(expected!) ||
              previous.TargetVersion != target.Version || previous.TargetBuildId != target.BuildId ||
-             (previous.PackTargetPrefix ?? string.Empty) !=
-                (pack.Layout == "ursa-v1" ? UrsaTargetProfile(pack, target, root)?.Prefix ?? string.Empty : string.Empty) ||
              !LauncherWorkshopRegistry.SameNormalizedPath(root, previous.InstalledPath) || !ValidPackInventory(previous))))
+            return RepairChanged(language);
+
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        var foreign = new HashSet<string>(comparer);
+        foreach (var other in records.Where(r => r != previous && r.Kind == "mod"))
+            foreach (string rel in other.Files)
+                if (LauncherPaths.TryResolveInside(other.InstalledPath, rel, out string path))
+                    foreign.Add(path);
+        var retained = plan.Retained.ToDictionary(c => c.Id, comparer);
+        var refreshed = plan.Downloads.Select(c => c.Id).ToHashSet(comparer);
+        if (refreshed.Overlaps(retained.Keys)) return RepairChanged(language);
+
+        if (item == null)
+        {
+            if (previous == null || !MatchesPackTarget(previous, target) || !LoadDeployedBuilds().Contains(target) ||
+                !comparer.Equals(previous.Sha256, PackDigest(previous)) || plan.RepairOnly ||
+                plan.Downloads.Count != 0 || staged.Count != 0) return RepairChanged(language);
+            // Re-derive every retained field and removal from the locked ledger.
+            var local = WorkshopPackPlanner.PlanInstalled(previous, retained.Keys, plan.Pinned, language);
+            var configured = ClonePackRecord(previous);
+            configured.PackComponents = [.. local.Retained];
+            foreach (var removed in local.Removed)
+                foreach (string rel in removed.Files) configured.FileHashes.Remove(rel);
+            return CommitSelection(configured);
+        }
+
+        if (item.Pack is not { } pack || previous != null && (previous.PackLayout != pack.Layout ||
+            (previous.PackTargetPrefix ?? "") != (UrsaTargetProfile(pack, target, root)?.Prefix ?? "")))
             return RepairChanged(language);
         if (MissingDependency(records, target, item.Id, item.EffectiveDependencies) is { } missing)
             return DependencyMissing(language, missing);
-
-        var comparer = StringComparer.OrdinalIgnoreCase;
         bool ursa = pack.Layout == "ursa-v1";
         WorkshopPackTarget? ursaProfile = ursa ? UrsaTargetProfile(pack, target, root) : null;
         if (ursa && ursaProfile is null) return RepairChanged(language);
@@ -231,12 +297,6 @@ internal static partial class LauncherWorkshopStore
         WorkshopOperationResult Conflict(string rel) => new(false, Loc(language,
             $"请检查已有、缺失或修改过的组件文件：{rel}", $"請檢查已有、遺失或修改過的元件檔案：{rel}",
             $"Check the existing, missing or modified component file: {rel}", $"既存、欠落または変更済みのファイルを確認してください：{rel}"));
-        var foreign = new HashSet<string>(comparer);
-        foreach (var other in records.Where(r => r != previous && r.Kind == "mod"))
-            foreach (string rel in other.Files)
-                if (LauncherPaths.TryResolveInside(other.InstalledPath, rel, out string path))
-                    foreign.Add(path);
-
         if (plan.RepairOnly)
         {
             if (previous == null || !previous.Enabled || previous.DisabledFiles.Count != 0 ||
@@ -269,16 +329,13 @@ internal static partial class LauncherWorkshopStore
 
             // A distinct record digest lets recovery tell a committed repair from
             // an interrupted one without adopting any newer catalog metadata.
-            var repaired = CloneRecord(previous);
-            repaired.PackTargetPrefix = previous.PackTargetPrefix;
-            repaired.PluginRollbackHash = previous.PluginRollbackHash;
-            repaired.InstalledAt = DateTimeOffset.UtcNow.ToString("O");
-            return Commit(repaired, missingFiles, new(comparer));
+            return Commit(ClonePackRecord(previous), missingFiles, new(comparer));
         }
 
         var next = new WorkshopInstalledRecord
         {
-            Id = item.Id, Kind = "mod", Version = item.Version, DisplayName = item.LocalizedTitle(language),
+            Id = item.Id, Kind = "mod", Version = plan.KeepInstalled && previous != null ? previous.Version : item.Version,
+            DisplayName = item.LocalizedTitle(language),
             TargetRepo = target.Repo, TargetVersion = target.Version, TargetBuildId = target.BuildId,
             InstalledPath = root, InstalledAt = DateTimeOffset.UtcNow.ToString("O"),
             InstallId = previous?.InstallId ?? Guid.NewGuid().ToString("N"),
@@ -287,9 +344,6 @@ internal static partial class LauncherWorkshopStore
                 ? [UrsaTargetPath(ursaProfile!, "winmm.dll")] : [],
             PackTargetPrefix = ursa ? ursaProfile!.Prefix : null
         };
-        var retained = plan.Retained.ToDictionary(c => c.Id, comparer);
-        var refreshed = plan.Downloads.Select(c => c.Id).ToHashSet(comparer);
-        if (refreshed.Overlaps(retained.Keys)) return RepairChanged(language);
         // Keep retired components, too. A missing catalog entry never authorizes removal.
         var catalog = pack.Components.ToDictionary(c => c.Id, comparer);
         foreach (var id in catalog.Keys.Union(retained.Keys, comparer))
@@ -299,7 +353,9 @@ internal static partial class LauncherWorkshopStore
             {
                 var prior = previous?.PackComponents?.SingleOrDefault(c => comparer.Equals(c.Id, id));
                 if (prior == null || !comparer.Equals(kept.Sha256, prior.Sha256)) return RepairChanged(language);
-                next.PackComponents.Add(kept with { Pinned = pinned, Files = prior.Files });
+                bool? required = catalog.TryGetValue(id, out var verified) && comparer.Equals(verified.Sha256, prior.Sha256)
+                    ? verified.Required : prior.Required;
+                next.PackComponents.Add(kept with { Pinned = pinned, Files = prior.Files, Required = required });
                 foreach (string rel in prior.Files) next.FileHashes.Add(rel, previous!.FileHashes[rel]);
                 continue;
             }
@@ -308,51 +364,62 @@ internal static partial class LauncherWorkshopStore
             {
                 var added = staged.Where(f => comparer.Equals(f.ComponentId, component.Id)).ToList();
                 next.PackComponents.Add(new(component.Id, component.Version, component.Sha256, pinned,
-                    added.Select(f => f.Path).ToList(), component.MinCoreVersion, [.. component.Requires]));
+                    added.Select(f => f.Path).ToList(), component.MinCoreVersion, [.. component.Requires],
+                    Required: component.Required));
                 foreach (var file in added) next.FileHashes.Add(file.Path, file.Digest);
             }
             else if (component.Required) return RepairChanged(language);
         }
-        next.Files = [.. next.FileHashes.Keys];
-        if (!next.Enabled) next.DisabledFiles = next.Files.Where(IsToggleablePlugin).Select(p => p + DisabledSuffix).ToList();
-        if (!ValidPackInventory(next)) return RepairChanged(language);
-        next.Sha256 = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(next.PackComponents)))
-            .ToLowerInvariant();
+        // Configuration may add an option, but cannot replace installed archives.
+        // Only the repair branch may stage an already installed archive.
+        if (previous?.PackComponents?.Any(part => refreshed.Contains(part.Id) &&
+            (plan.KeepInstalled || comparer.Equals(catalog[part.Id].Sha256, part.Sha256))) == true)
+            return RepairChanged(language);
+        return CommitSelection(next);
 
-        var owned = new Dictionary<string, string>(comparer);
-        foreach (var part in previous?.PackComponents ?? [])
+        WorkshopOperationResult CommitSelection(WorkshopInstalledRecord candidate)
         {
-            bool keep = retained.ContainsKey(part.Id);
-            // Only the repair branch may stage an already installed archive.
-            if (refreshed.Contains(part.Id) && comparer.Equals(catalog[part.Id].Sha256, part.Sha256))
-                return RepairChanged(language);
-            if (!keep && !refreshed.Contains(part.Id) && !plan.Removed.Any(c => comparer.Equals(c.Id, part.Id)))
-                return RepairChanged(language);
-            foreach (string rel in part.Files)
+            candidate.Files = [.. candidate.FileHashes.Keys];
+            if (!candidate.Enabled)
+                candidate.DisabledFiles = candidate.Files.Where(IsToggleablePlugin).Select(p => p + DisabledSuffix).ToList();
+            if (!ValidPackInventory(candidate)) return RepairChanged(language);
+            candidate.Sha256 = PackDigest(candidate);
+
+            var owned = new Dictionary<string, string>(comparer);
+            foreach (var part in previous?.PackComponents ?? [])
             {
-                cancellation.ThrowIfCancellationRequested();
-                string path = CheckedSlot(root, LauncherModRollback.RecordedPath(previous!, rel));
-                if (foreign.Contains(Path.GetFullPath(Path.Combine(root, rel)))) return Conflict(rel);
-                if (keep)
+                bool keep = retained.ContainsKey(part.Id);
+                if (!keep && !refreshed.Contains(part.Id) && !plan.Removed.Any(c => comparer.Equals(c.Id, part.Id)))
+                    return RepairChanged(language);
+                foreach (string rel in part.Files)
                 {
-                    // Do not hash, overwrite or re-adopt a locally edited retained component.
-                    if (!File.Exists(path)) return Conflict(rel);
-                    continue;
+                    cancellation.ThrowIfCancellationRequested();
+                    string path = CheckedSlot(root, LauncherModRollback.RecordedPath(previous!, rel));
+                    if (foreign.Contains(Path.GetFullPath(Path.Combine(root, rel)))) return Conflict(rel);
+                    if (keep)
+                    {
+                        // Do not hash, overwrite or re-adopt a locally edited retained component.
+                        if (!File.Exists(path)) return Conflict(rel);
+                        continue;
+                    }
+                    if (!Occupied(path))
+                    {
+                        if (item == null) return Conflict(rel);
+                        continue;
+                    }
+                    string digest = previous!.FileHashes[rel];
+                    if (!MatchesFile(root, path, digest)) return Conflict(rel);
+                    owned.Add(path, digest);
                 }
-                if (!Occupied(path)) continue;
-                string digest = previous!.FileHashes[rel];
-                if (!MatchesFile(root, path, digest)) return Conflict(rel);
-                owned.Add(path, digest);
             }
+            foreach (var file in staged)
+            {
+                string path = CheckedSlot(root, LauncherModRollback.RecordedPath(candidate, file.Path));
+                if (foreign.Contains(Path.GetFullPath(Path.Combine(root, file.Path))) || (Occupied(path) && !owned.ContainsKey(path)))
+                    return Conflict(file.Path);
+            }
+            return Commit(candidate, staged, owned);
         }
-        foreach (var file in staged)
-        {
-            string path = CheckedSlot(root, LauncherModRollback.RecordedPath(next, file.Path));
-            if (foreign.Contains(Path.GetFullPath(Path.Combine(root, file.Path))) || (Occupied(path) && !owned.ContainsKey(path)))
-                return Conflict(file.Path);
-        }
-
-        return Commit(next, staged, owned);
 
         WorkshopOperationResult Commit(WorkshopInstalledRecord record, List<StagedPartFile> changes,
             Dictionary<string, string> originals)

@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text.Json;
 using LauncherVI.Engine;
 
 namespace LauncherVI;
@@ -190,6 +191,7 @@ internal static class ModPublicationChecks
                 !Directory.EnumerateDirectories(LauncherModRollback.RootDir, "*.tmp-*").Any(), "orphaned stage");
             LauncherWorkshopStore.CaptureRollbackSnapshot = capture;
             await OwnershipAndRecovery(testRoot, target);
+            await InstalledPackConfigurationAsync(target);
             LocalImportBatch(testRoot);
         }
         finally
@@ -430,6 +432,156 @@ internal static class ModPublicationChecks
         File.WriteAllText(file, "local");
         Require((await Install("four")).Ok && File.ReadAllText(file) == "four" && !Directory.Exists(folder),
             "committed journal not reconciled");
+    }
+
+    private static async Task InstalledPackConfigurationAsync(ModTargetBuild target)
+    {
+        string At(string path) => Path.Combine(target.Directory, path);
+        string ledger = At("pack-config-ledger.json");
+        var registry = new LauncherWorkshopRegistry(ledger);
+        WorkshopInstalledRecord Read() => registry.ReadInventory().Single();
+        var archives = new Dictionary<string, string>();
+        PackComponent Part(string id, bool required, params string[] requires)
+        {
+            var archive = archives[id] = At(id + ".zip");
+            using (var zip = new ZipArchive(File.Create(archive), ZipArchiveMode.Create))
+            using (var file = zip.CreateEntry($"mods/{id}.dat").Open()) file.Write("original"u8);
+            return new(id, "1.0", new Dictionary<string, string>(), required, "", "",
+                new FileInfo(archive).Length, LauncherWorkshopStore.ComputeFileSha256(archive), requires, "", "");
+        }
+        var core = Part("core", true);
+        var mandatory = Part("mandatory", true);
+        var basis = Part("basis", false);
+        var addon = Part("addon", false, "basis");
+        var skipped = Part("skipped", false);
+        var pack = new WorkshopPack("mods-dir", [core, mandatory, basis, addon, skipped], "");
+        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
+            {"items":[{"kind":"mod","id":"local-config","version":"1","package":{"url":"workshop/mods/demo.zip"}}]}
+            """).Items.Single() with { PackageMode = "mod-pack", TargetRepos = [target.Repo], Pack = pack, PackageUrl = null };
+        var all = pack.Components.Select(c => c.Id).ToArray();
+        string[] Without(string id) => all.Where(key => key != id).ToArray();
+        async Task Publish(WorkshopItem entry, WorkshopInstalledRecord? prior, WorkshopPackPlan plan)
+        {
+            using var operation = LauncherRuntime.PortOperation.TryEnterUpdate();
+            var result = await LauncherWorkshopStore.ApplyPackAsync(entry, target, prior, plan, archives,
+                "en", default, registry, _ => null);
+            Require(result.Ok, "Could not publish configuration fixture: " + result.Message);
+        }
+        WorkshopOperationResult Configure(WorkshopInstalledRecord expected, string[] selected, string[] pinned) =>
+            LauncherWorkshopStore.ConfigureInstalledPack(expected, target, selected, pinned, "en", default, registry, _ => null);
+        static bool Rejected(Func<WorkshopPackPlan> makePlan)
+        {
+            try { makePlan(); return false; }
+            catch (InvalidOperationException) { return true; }
+        }
+
+        await Publish(item, null, WorkshopPackPlanner.Plan(pack, null, all, [], "en"));
+        var legacy = Read();
+        Require(legacy.PackComponents is [{ Required: true }, { Required: true }, { Required: false },
+            { Required: false }, { Required: false }], "Installation did not record mandatory components.");
+        // An older launcher wrote no required flags. Round-trip its exact component digest.
+        legacy.PackComponents = legacy.PackComponents!.Select(c => c with { Required = null }).ToList();
+        legacy.Sha256 = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(legacy.PackComponents)))
+            .ToLowerInvariant();
+        registry.Save([legacy]);
+        Require(!File.ReadAllText(ledger).Contains("\"required\"") &&
+            !Configure(legacy, Without("addon"), []).Ok && Configure(legacy, all, ["addon"]).Ok,
+            "Legacy ownership permits pinning only.");
+        foreach (var archive in archives.Values) File.Delete(archive);
+        var old = Read();
+        var nextCore = core with { Version = "2.0", Sha256 = new string('a', 64) };
+        var nextAddon = addon with { Version = "2.0", Sha256 = new string('b', 64),
+            Requires = ["new-dep"], MinCoreVersion = "2.0" };
+        var nextSkip = skipped with { Version = "2.0", Sha256 = new string('c', 64) };
+        var fresh = basis with { Id = "fresh", Sha256 = new string('d', 64) };
+        var upcoming = pack with { Components = [nextCore, mandatory, basis, nextAddon, nextSkip, fresh,
+            fresh with { Id = "new-dep" }, fresh with { Id = "needs-upgrade", MinCoreVersion = "2.0" }] };
+        var configure = WorkshopPackPlanner.Plan(upcoming, old, [.. all, "fresh"], ["basis"], "en",
+            ["skipped"], keepInstalled: true);
+        Require(configure.Downloads is [{ Id: "fresh" }] && configure.Pinned.SetEquals(["basis"]) &&
+            configure.Retained.Single(c => c.Id == "addon") is
+                { Version: "1.0", Pinned: false, SkippedSha256: null, Requires: ["basis"], MinCoreVersion: "" } &&
+            configure.Retained.Single(c => c.Id == "core") is { Version: "1.0", Pinned: false, SkippedSha256: null } &&
+            configure.Retained.Single(c => c.Id == "skipped").SkippedSha256 == nextSkip.Sha256 &&
+            Rejected(() => WorkshopPackPlanner.Plan(upcoming, old, [.. all, "needs-upgrade"], [], "en", keepInstalled: true)) &&
+            WorkshopPackPlanner.Plan(upcoming, old, all, [], "en").Downloads.Select(c => c.Id).ToHashSet()
+                .SetEquals(["core", "addon", "new-dep", "skipped"]),
+            "Configuration upgraded the core, changed policy or resolved a retained component against the new graph.");
+
+        // Only matching archives can fill in the optionality missing from a legacy ledger.
+        var reviewed = pack with { Components = [core, mandatory, basis, addon, nextSkip] };
+        await Publish(item with { Pack = reviewed, Version = "2" }, old,
+            WorkshopPackPlanner.Plan(reviewed, old, all, ["basis"], "en", ["skipped"], keepInstalled: true));
+        var saved = Read();
+        var keep = Without("addon");
+        Require(saved.Version == "1" && saved.PackComponents is [{ Required: true }, { Required: true },
+            { Required: false, Pinned: true }, { Required: false }, { Required: null }] &&
+            WorkshopPackPlanner.PlanInstalled(saved, keep, [], "en") is { Downloads.Count: 0, Removed: [{ Id: "addon" }] } &&
+            new[] { "core", "mandatory", "basis", "skipped" }.All(id =>
+                Rejected(() => WorkshopPackPlanner.PlanInstalled(saved, Without(id), [], "en"))) &&
+            Rejected(() => WorkshopPackPlanner.PlanInstalled(saved, [.. all, "fresh"], [], "en")) &&
+            Rejected(() => WorkshopPackPlanner.PlanInstalled(saved, keep, ["addon"], "en")),
+            "Local choices accepted an unknown, required or depended-on component change.");
+        string license = Path.Combine(Directory.CreateDirectory(At("mods/ursa_4s")).FullName, "ursa_seat.lic");
+        File.WriteAllText(license, "player");
+        string file = At("mods/addon.dat");
+        var corrupted = Read();
+        var components = corrupted.PackComponents!;
+        components[1] = components[1] with { Required = false };
+        registry.Save([corrupted]);
+        Require(!Configure(corrupted, Without("mandatory"), []).Ok && File.Exists(At("mods/mandatory.dat")),
+            "Changing a mandatory flag without the matching component digest granted removal rights.");
+        registry.Save([saved, new WorkshopInstalledRecord
+        {
+            Id = "other-mod", Kind = "mod", TargetRepo = target.Repo, InstalledPath = target.Directory,
+            Files = ["mods/addon.dat"]
+        }]);
+        Require(!Configure(saved, keep, []).Ok && File.Exists(file), "Local configuration removed another Mod's file.");
+        registry.Save([saved]);
+        string stamp = registry.InventoryStamp();
+        // Launch is exclusive. Updates may overlap but must serialize each repository's writes.
+        using (var launch = LauncherRuntime.PortOperation.TryEnter())
+            Require(launch != null && !Configure(saved, keep, []).Ok && registry.InventoryStamp() == stamp,
+                "Local configuration bypassed an active launch.");
+        var acquire = LauncherWorkshopStore.AcquireRepoWriteLock;
+        using (var held = new SemaphoreSlim(0, 1))
+        {
+            try
+            {
+                LauncherWorkshopStore.AcquireRepoWriteLock = async (repo, token) =>
+                {
+                    Require(repo == target.Repo && token.CanBeCanceled, "Unexpected local configuration lock.");
+                    await held.WaitAsync(token).ConfigureAwait(false);
+                    return new Lease(() => held.Release());
+                };
+                using var updating = LauncherRuntime.PortOperation.TryEnterUpdate();
+                Require(updating != null && !Configure(saved, keep, []).Ok && registry.InventoryStamp() == stamp &&
+                    File.Exists(file), "Local configuration bypassed a busy repository.");
+            }
+            finally { LauncherWorkshopStore.AcquireRepoWriteLock = acquire; }
+        }
+        Require(!LauncherWorkshopStore.ConfigureInstalledPack(saved, target with { BuildId = "elsewhere" },
+            keep, [], "en", default, registry, _ => null).Ok &&
+            LauncherWorkshopStore.ConfigureInstalledPack(saved, target, keep, [], "en", default, registry,
+                _ => "running").ProcessLocked, "Local configuration bypassed target or process validation.");
+        File.WriteAllText(file, "player");
+        Require(!Configure(saved, keep, []).Ok && File.ReadAllText(file) == "player" &&
+            registry.InventoryStamp() == stamp, "A modified file was removed.");
+        File.WriteAllText(file, "original");
+        using (File.Open(ledger, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Require(Configure(saved, keep, []).Deployment?.Compensation == ModCompensation.Restored &&
+                File.ReadAllText(file) == "original" && registry.InventoryStamp() == stamp,
+                "Local removal did not restore the original after registration failed.");
+        using (File.Open(At("mods/core.dat"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            Require(Configure(saved, keep, ["skipped"]).Ok, "Could not save a local selection without the archives.");
+        var updated = Read();
+        Require(!File.Exists(file) && !updated.FileHashes.ContainsKey("mods/addon.dat") &&
+            updated.Version == saved.Version && updated.InstallId == saved.InstallId && updated.Sha256 != saved.Sha256 &&
+            updated.PackComponents!.Single(c => c.Id == "skipped").Pinned &&
+            !Configure(saved, all, []).Ok && Configure(updated, keep, []).Ok &&
+            Read().PackComponents!.Single(c => c.Id == "skipped") is { Pinned: false, SkippedSha256: var skip } &&
+            skip == nextSkip.Sha256 && File.ReadAllText(license) == "player",
+            "Local configuration changed the version, lost a skip or license, or accepted a stale request.");
     }
 
     // Replay both crash boundaries with the actual before/after records produced by

@@ -329,15 +329,20 @@ public sealed partial class ModsPane
         return button;
     }
 
-    private async Task ShowMenuAsync(ModMenu menu, string title)
+    private async Task ShowMenuAsync(ModMenu menu, string title, InstalledConfig? source = null)
     {
-        if (XamlRoot is not { } root) return;
+        if ((source?.Root ?? XamlRoot) is not { } root) return;
+        void Report(string message)
+        {
+            if (source is null) StatusText.Text = message;
+            else if (source.Current()) InstalledConfigStatus?.Invoke(message);
+        }
         var theme = DialogTheme;
         Dictionary<string, JsonElement> values;
         try { values = menu.Read(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException)
         {
-            StatusText.Text = T("modsConfigConflict", "无法安全读写配置。请退出游戏，检查配置后重新打开菜单。");
+            Report(T("modsConfigConflict", "无法安全读写配置。请退出游戏，检查配置后重新打开菜单。"));
             return;
         }
         bool animate = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
@@ -883,6 +888,12 @@ public sealed partial class ModsPane
             if (_menuPickingPath) return;
             if (pending is { } script)
             {
+                if (source is not null && UseInstalledConfig(source) is { } blocked)
+                {
+                    warning.Text = blocked;
+                    warning.Visibility = Visibility.Visible;
+                    return;
+                }
                 EndReview();
                 _ = RunScriptAsync(script);
                 return;
@@ -914,7 +925,13 @@ public sealed partial class ModsPane
             }
             try
             {
-                menu.Save(edited);
+                if (source is null) menu.Save(edited);
+                else if (UseInstalledConfig(source, () => menu.Save(edited)) is { } blocked)
+                {
+                    warning.Text = blocked;
+                    warning.Visibility = Visibility.Visible;
+                    return;
+                }
                 e.Cancel = false;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException
@@ -927,12 +944,17 @@ public sealed partial class ModsPane
         };
         try
         {
-            if (await LauncherDialog.ShowSerializedAsync(dialog, "mods") == ContentDialogResult.Primary)
-                StatusText.Text = menu.MissingConfig && menu.MissingConfigBuilds.Count > 0
+            string? reason = null;
+            bool CanShow() => source is null || (reason = UseInstalledConfig(source)) is null;
+            var result = await LauncherDialog.TryShowSerializedAsync(dialog, "mods", CanShow);
+            if (result is null && source is not null)
+                Report(reason ?? T("modsCheckFailed", "无法核对模组状态，请稍后重试。"));
+            if (result == ContentDialogResult.Primary)
+                Report(menu.MissingConfig && menu.MissingConfigBuilds.Count > 0
                     ? string.Format(System.Globalization.CultureInfo.CurrentCulture,
                         T("modsMenuSavedPartial", "已保存就绪仓库的设置；以下仓库需先启动一次游戏生成配置：{0}"),
                         string.Join(" / ", menu.MissingConfigBuilds))
-                    : T("modsMenuSaved", "已保存此 Mod 的共享设置。");
+                    : T("modsMenuSaved", "已保存此 Mod 的共享设置。"));
         }
         finally
         {

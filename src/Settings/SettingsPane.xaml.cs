@@ -255,6 +255,8 @@ public sealed partial class SettingsPane : UserControl
             mod, pageActive: CaptureModsPage());
         ModsControl.ManagePackAsync = (mod, action) =>
             WorkshopControl.ManageInstalledPackAsync(mod, action, CaptureModsPage());
+        WorkshopControl.TryOpenInstalledConfigAsync = ModsControl.TryOpenInstalledConfigAsync;
+        ModsControl.InstalledConfigStatus = WorkshopControl.ShowInstalledConfigStatus;
         ModsControl.OpenWorkshopRequested += (_, _) => OpenWorkshopCategoryFiltered("mod");
         ModsControl.OpenCompanionAsync = id => FocusWorkshopItemAsync("plugin", id);
         ModsControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);

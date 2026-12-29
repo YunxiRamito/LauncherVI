@@ -8,7 +8,7 @@ internal static partial class LauncherWorkshopStore
     internal static async Task<WorkshopOperationResult> InstallPackAsync(WorkshopItem item, ModTargetBuild target,
         WorkshopInstalledRecord? previous, IEnumerable<string> selected, IEnumerable<string> pinned,
         string language, CancellationToken cancellation, IEnumerable<string>? skip = null,
-        IEnumerable<string>? repair = null, bool repairOnly = false)
+        IEnumerable<string>? repair = null, bool repairOnly = false, bool keepInstalled = false)
     {
         if (item is not { Kind: "mod", PackageMode: "mod-pack", Pack: { } pack } ||
             !item.TargetRepos.Contains(target.Repo, StringComparer.OrdinalIgnoreCase) ||
@@ -36,7 +36,7 @@ internal static partial class LauncherWorkshopStore
             plan = repairOnly
                 ? await Task.Run(() => WorkshopPackPlanner.PlanRepair(pack, previous!, repair!, language),
                     cancellation).ConfigureAwait(false)
-                : WorkshopPackPlanner.Plan(pack, previous, selected, pinned, language, skip);
+                : WorkshopPackPlanner.Plan(pack, previous, selected, pinned, language, skip, keepInstalled);
         }
         catch (InvalidOperationException error) { return new(false, error.Message); }
 

@@ -155,7 +155,7 @@ internal static class WorkshopModDialogs
         IReadOnlyList<WorkshopInstalledRecord>? installed = null,
         IReadOnlyList<ResolvedWorkshopCompanion>? companions = null,
         Func<bool>? canShow = null,
-        Func<bool>? canPreview = null)
+        Func<bool>? canPreview = null, bool keepInstalled = false)
     {
         Requirement[] required = targetItem is null ? [] : Requirements(targetItem, catalog ?? [], language);
         bool showCount = required.Length > 1 && required.All(r => r.Item is null or { Kind: "mod" });
@@ -279,8 +279,8 @@ internal static class WorkshopModDialogs
         {
             var existing = FindExisting(build);
             bool alreadyInstalled = existing is not null;
-            bool fixLayout = alreadyInstalled && LauncherWorkshopStore.IsPandaMartLayoutFix(existing!, targetItem);
-            bool isOutdated = alreadyInstalled && LauncherWorkshopStore.HasModUpdate(existing!, targetVersion);
+            bool fixLayout = !keepInstalled && alreadyInstalled && LauncherWorkshopStore.IsPandaMartLayoutFix(existing!, targetItem);
+            bool isOutdated = !keepInstalled && alreadyInstalled && LauncherWorkshopStore.HasModUpdate(existing!, targetVersion);
             bool defaultChecked = isManagingExisting
                 ? alreadyInstalled
                 : isRecommended;
@@ -290,7 +290,10 @@ internal static class WorkshopModDialogs
                 metaParts.Add(build.Version);
             if (alreadyInstalled)
             {
-                if (fixLayout)
+                if (keepInstalled)
+                    metaParts.Add((existing!.Enabled ? loc("workshopModRepoInstalled", "已安装")
+                        : loc("workshopModRepoInstalledDisabled", "已安装（已禁用）")) + $" v{existing.Version}");
+                else if (fixLayout)
                     metaParts.Add("mods/plugins/ → VISE plugins/");
                 else if (isOutdated)
                     metaParts.Add(string.Format(CultureInfo.CurrentCulture,
@@ -537,8 +540,8 @@ internal static class WorkshopModDialogs
                     {
                         toInstall.Add(build);
                     }
-                    else if (LauncherWorkshopStore.HasModUpdate(existing, targetVersion) ||
-                             LauncherWorkshopStore.IsPandaMartLayoutFix(existing, targetItem))
+                    else if (!keepInstalled && (LauncherWorkshopStore.HasModUpdate(existing, targetVersion) ||
+                             LauncherWorkshopStore.IsPandaMartLayoutFix(existing, targetItem)))
                     {
                         toInstall.Add(build);
                     }

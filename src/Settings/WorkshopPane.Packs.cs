@@ -5,7 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace LauncherVI;
 
-internal enum PackManageAction { Manage, Update, Repair, Activate }
+internal enum PackManageAction { Manage, Configure, Update, Repair, Activate }
 
 public sealed partial class WorkshopPane
 {
@@ -15,12 +15,6 @@ public sealed partial class WorkshopPane
     private bool MatchesPackSearch(PackComponent component, string query) =>
         $"{component.Group} {component.Id} {component.LocalizedTitle(_language)} {component.Replaces}"
             .Contains(query, StringComparison.OrdinalIgnoreCase);
-
-    private string PackAction(bool installed, bool update) => update
-        ? PackText("查看更新", "查看更新", "Review updates", "更新を確認")
-        : installed
-            ? PackText("管理组件", "管理元件", "Manage components", "構成を管理")
-            : PackText("选择组件", "選擇元件", "Choose components", "構成を選択");
 
     private async Task ManagePackAsync(WorkshopItem item, WorkshopModConflict? conflict = null,
         Func<bool>? stillCurrent = null, WorkshopInstalledRecord? requestedInstall = null,
@@ -80,22 +74,40 @@ public sealed partial class WorkshopPane
             {
                 var targets = builds.Where(build => conflict is not null
                     ? build == conflict.Build && Installed(build) is { } owner && SameOwner(owner, conflict)
+                    : action == PackManageAction.Update ? UpdateCount(build) > 0
                     : Installed(build) is not null || (block is null && Supported(build)))
                     .OrderByDescending(b => action == PackManageAction.Update && UpdateCount(b) > 0)
                     .ThenByDescending(b => Installed(b) is { Enabled: true } && CanManage(b))
                     .ThenByDescending(b => Installed(b) is not null).ToArray();
                 if (targets.Length == 0 && conflict is not null) return;
+                if (targets.Length == 0 && action is PackManageAction.Update or PackManageAction.Configure)
+                {
+                    await PackNoticeAsync(block ?? PackChangedMessage, Current);
+                    return;
+                }
                 target = targets.Length == 1 ? targets[0] :
                     await SelectPackBuildAsync(item, targets, Installed, CanManage, UpdateCount, Current);
             }
             if (target is null || !Current()) return;
             var previous = Installed(target);
+            // A newer catalogue can require a newer launcher. Its package, target
+            // profile and dependency graph must never be applied to the old install.
+            bool localOnly = conflict is null && action is (PackManageAction.Manage or PackManageAction.Configure) &&
+                previous is { Enabled: true } && !LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
+                LauncherWorkshopStore.ValidPackInventory(previous);
+            bool keepInstalled = previous is not null && action is (PackManageAction.Manage or PackManageAction.Configure);
             if (conflict is not null || !CanManage(target))
                 block = PackText("此构建仅支持卸载。", "此版本僅支援解除安裝。",
                     "Only uninstallation is available for this build.", "このビルドでは削除のみ可能です。");
             if (previous is { Enabled: false })
                 block = PackText("请先在模组管理中启用此模组包。", "請先在模組管理中啟用此模組包。",
                     "Enable this pack in Mods before editing it.", "変更するには先に Mod 管理でパックを有効にしてください。");
+            if (localOnly)
+                block = LauncherVersionRequirement.Label(item.MinLauncherVersion, _language) + " " +
+                    PackText("可配置已安装的组件。新增和更新需先升级启动器。",
+                        "可設定已安裝的元件。新增及更新前請先升級啟動器。",
+                        "You can configure installed components. Upgrade the launcher to download or update.",
+                        "導入済みの構成は設定できます。追加や更新にはランチャーの更新が必要です。");
             if (action == PackManageAction.Activate)
             {
                 if (previous is not { Enabled: true } || !CanShowPackActivation(item) || block is not null)
@@ -119,7 +131,7 @@ public sealed partial class WorkshopPane
             }
             else
                 choice = await ChoosePackComponentsAsync(item, target, previous, block, Current,
-                    previous is null ? PackManageAction.Manage : action);
+                    previous is null ? PackManageAction.Manage : action, localOnly, keepInstalled);
             if (choice is null || !Current()) return;
             if (choice.Activate && previous is not null)
             {
@@ -141,6 +153,17 @@ public sealed partial class WorkshopPane
                 state.IsError = !removed.Ok;
                 state.Message = removed.Message;
             }
+            else if (localOnly && previous is not null)
+            {
+                state.Busy = true;
+                state.Message = PackText("正在保存配置…", "正在儲存設定…", "Saving settings…", "設定を保存中…");
+                RenderList();
+                string language = _language;
+                var saved = await Task.Run(() => LauncherWorkshopStore.ConfigureInstalledPack(previous, target,
+                    choice.Selected, choice.Pinned, language, _lifetime), _lifetime);
+                state.IsError = !saved.Ok;
+                state.Message = saved.Message;
+            }
             else
             {
                 if (block is not null || InstallationBlock(item) is not null)
@@ -148,7 +171,7 @@ public sealed partial class WorkshopPane
                     await PackNoticeAsync(InstallationBlock(item) ?? block ?? CatalogReadOnlyMessage, Current);
                     return;
                 }
-                var result = await ApplyPackAsync(item, target, previous, choice, state);
+                var result = await ApplyPackAsync(item, target, previous, choice, state, keepInstalled);
                 if (result is { Ok: true, Record: { } installed } && previous is null &&
                     CanShowPackActivation(item) && Current())
                     await OfferPackActivationAsync(item, installed, Current);
@@ -299,7 +322,7 @@ public sealed partial class WorkshopPane
     }
 
     private async Task<WorkshopOperationResult> ApplyPackAsync(WorkshopItem item, ModTargetBuild build, WorkshopInstalledRecord? previous,
-        PackChoice choice, RowState state)
+        PackChoice choice, RowState state, bool keepInstalled)
     {
         string name = item.LocalizedTitle(_language);
         using var transfer = StartTransfer();
@@ -325,7 +348,8 @@ public sealed partial class WorkshopPane
         try
         {
             var result = await LauncherWorkshopStore.InstallPackAsync(item, build, previous, choice.Selected,
-                choice.Pinned, _language, linked.Token, choice.Skipped, choice.Repair, choice.RepairOnly);
+                choice.Pinned, _language, linked.Token, choice.Skipped, choice.Repair, choice.RepairOnly,
+                keepInstalled && !choice.RepairOnly);
             state.IsError = !result.Ok;
             state.Message = result.Message;
             if (result.Ok && previous is null && CanShowPackActivation(item))

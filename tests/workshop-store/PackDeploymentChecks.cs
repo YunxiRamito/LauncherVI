@@ -244,6 +244,7 @@ internal static class PackDeploymentChecks
         // Replacing archives without bumping the pack version is supported.
         var item = incoming with { Version = current.Version, MinLauncherVersion = "1.9.0.2" };
         var launcher = new Version(1, 9, 0, 2);
+        var older = new Version(1, 9, 0, 1);
         void Expect(bool expected, WorkshopInstalledRecord record, ModTargetBuild build,
             string reason, WorkshopItem? candidate = null, Version? version = null)
         {
@@ -253,6 +254,10 @@ internal static class PackDeploymentChecks
             var card = LauncherWorkshopStore.InspectModInstalls(candidate, [record], [build], version);
             Require(card.HasUpdate == expected && card.OutdatedRepoCount == updates.Count &&
                 updates.Count == (expected ? 1 : 0), "Discovery / update center disagree: " + reason);
+            if (version == launcher)
+                Require(LauncherWorkshopStore.HasVersionBlockedModUpdate(candidate, [record], [build], older) == expected &&
+                    !LauncherWorkshopStore.HasVersionBlockedModUpdate(candidate, [record], [build], launcher),
+                    "Disabled update label disagrees with pack eligibility: " + reason);
         }
 
         Expect(true, current, target, "same-version archive refresh");
@@ -263,7 +268,7 @@ internal static class PackDeploymentChecks
         // Invalid ledgers must be rejected before any transfer can be attempted.
         Require(!(await LauncherWorkshopStore.InstallPackAsync(incoming, target, damaged, ["car"], [], "en",
             new CancellationToken(canceled: true))).Ok, "An incomplete ledger reached download planning.");
-        Expect(false, current, target, "old launcher", version: new Version(1, 9, 0, 1));
+        Expect(false, current, target, "old launcher", version: older);
         Expect(false, current, target, "unsupported repository", item with { TargetRepos = ["other/build"] });
         Expect(false, current, target with { Version = "2.0" }, "changed build version");
         Expect(false, current, target with { BuildId = "new" }, "changed build ID");
@@ -296,8 +301,34 @@ internal static class PackDeploymentChecks
             "Duplicate records should not double-count a pack or leak pins between builds");
         Require(!LauncherWorkshopStore.CanUpdateMod(current, item), "Pack entered ordinary archive update path");
 
-        var ordinary = new WorkshopModUpdate(item with { Id = "ordinary", Pack = null, PackageMode = "mod-package" },
-            new WorkshopInstalledRecord { Kind = "mod", Id = "ordinary" }, target);
+        var ordinary = new WorkshopModUpdate(item with
+        {
+            Id = "ordinary", Pack = null, PackageMode = "mod-package", Version = "2.0",
+            PackageUrl = "workshop/mods/ordinary.zip", PackageSha256 = new string('a', 64), SizeBytes = 123
+        }, new WorkshopInstalledRecord
+        {
+            Kind = "mod", Id = "ordinary", Version = "1.0", InstalledPath = target.Directory, TargetRepo = target.Repo
+        }, target);
+        // Ordinary cards do not need a pack build cache in order to show a disabled update.
+        bool Blocked(WorkshopItem candidate) =>
+            LauncherWorkshopStore.HasVersionBlockedModUpdate(candidate, [ordinary.Installed], [], older);
+        Require(Blocked(ordinary.Item) &&
+            !LauncherWorkshopStore.HasVersionBlockedModUpdate(ordinary.Item, [ordinary.Installed], [], launcher) &&
+            !LauncherWorkshopStore.HasVersionBlockedModUpdate(ordinary.Item, [], [], older) &&
+            !LauncherWorkshopStore.InspectModInstalls(ordinary.Item, [ordinary.Installed], [], older).HasUpdate &&
+            LauncherWorkshopStore.FindModUpdates([ordinary.Item], [ordinary.Installed], [target], older).Count == 0,
+            "An older launcher may show the ordinary update label but cannot schedule the update.");
+        Require(!Blocked(ordinary.Item with { Version = ordinary.Installed.Version }) &&
+            !Blocked(ordinary.Item with { MinLauncherVersion = "?" }) &&
+            !Blocked(ordinary.Item with { PackageSha256 = null }),
+            "A current installation or invalid listing is not a version-blocked update.");
+        var originalSkip = LauncherWorkshopStore.IsModVersionSkipped;
+        try
+        {
+            LauncherWorkshopStore.IsModVersionSkipped = (id, version) => id == "ordinary" && version == "2.0";
+            Require(!Blocked(ordinary.Item), "A skipped ordinary release must not show a disabled update.");
+        }
+        finally { LauncherWorkshopStore.IsModVersionSkipped = originalSkip; }
         var applied = new List<string>();
         var results = await LauncherWorkshopStore.RunModUpdatesAsync([updates[0], ordinary], "not applicable",
             (entry, _) =>

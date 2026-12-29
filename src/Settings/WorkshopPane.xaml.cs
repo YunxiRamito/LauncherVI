@@ -589,9 +589,9 @@ public sealed partial class WorkshopPane : UserControl
             StatusText.Text = $"{T("workshopEmpty", "没有匹配的工坊条目。")} ({modId})";
             return;
         }
-        if (item.Pack is null && string.IsNullOrWhiteSpace(item.PackageUrl))
+        if (item.Pack is null && !item.TryPackage(out _))
         {
-            StatusText.Text = T("workshopRepoExtra", "随仓库可选组件部署");
+            StatusText.Text = MissingModPackage;
             return;
         }
         if (InstallationBlock(item) is { } reason)
@@ -1462,6 +1462,7 @@ public sealed partial class WorkshopPane : UserControl
             details.Add(LauncherVersionRequirement.Label(item.MinLauncherVersion, _language));
 
         bool isMod = string.Equals(item.Kind, "mod", StringComparison.OrdinalIgnoreCase);
+        if (isMod && item.Pack is null && !item.TryPackage(out _)) details.Add(MissingModPackage);
         int requirementCount = 0;
         if (isMod && item.TargetRepos.Count > 0)
             details.Add(T("workshopTargetRepos", "适配仓库：") + string.Join(" / ", item.TargetRepos));
@@ -1544,6 +1545,7 @@ public sealed partial class WorkshopPane : UserControl
         // Action row
         var actions = new StackPanel { Spacing = 4 };
         bool busy = rowState?.Busy == true;
+        Button? configure = null;
 
         var pending = item.Kind == "plugin" ? LauncherWorkshopStore.GetPendingPluginOperation(item.Id) : PendingPluginOperation.None;
         if (pending != PendingPluginOperation.None)
@@ -1574,80 +1576,15 @@ public sealed partial class WorkshopPane : UserControl
             };
             actions.Children.Add(manageBtn);
         }
-        else if (isMod && item.Pack is not null)
+        else if (isMod)
         {
-            bool installed = modSummary is { InstalledRepoCount: > 0 };
-            bool hasUpdate = compatible && modSummary?.HasUpdate == true;
-            var manage = CreateActionButton(PackAction(installed, hasUpdate),
-                true, !busy && (compatible || installed), $"WorkshopPackManage_{item.Id}");
-            manage.Click += (_, _) => _ = ManagePackAsync(item,
-                action: hasUpdate ? PackManageAction.Update : PackManageAction.Manage);
-            actions.Children.Add(manage);
-        }
-        else if (isMod && !string.IsNullOrWhiteSpace(item.PackageUrl))
-        {
-            string primaryLabel;
-            if (compatible && modSummary is { HasUpdate: true })
-            {
-                primaryLabel = string.Format(CultureInfo.CurrentCulture,
-                    T("workshopModUpdateRepos", "更新 ({0} 仓)"), modSummary.OutdatedRepoCount);
-            }
-            else if (modSummary is { InstalledRepoCount: > 0 })
-            {
-                primaryLabel = T("workshopManageShort", "管理安装");
-            }
-            else
-            {
-                primaryLabel = T("workshopInstall", "安装");
-            }
-
-            var modBtn = CreateActionButton(primaryLabel, primary: true,
-                enabled: !busy && (compatible || modSummary is { InstalledRepoCount: > 0 }), $"WorkshopInstall_mod_{item.Id}");
-            modBtn.Click += (_, _) => _ = ManageModAsync(item);
-            actions.Children.Add(modBtn);
-
-            if (!string.IsNullOrWhiteSpace(item.ConfigPath))
-            {
-                string? sampleRepoDir = modSummary?.ActiveRecords.FirstOrDefault()?.InstalledPath;
-                if (LauncherWorkshopCatalogParser.TryResolveSafeConfigPath(item.ConfigPath, sampleRepoDir, out string resolvedConfigDir) &&
-                    (modSummary is { InstalledRepoCount: > 0 } || Directory.Exists(resolvedConfigDir)))
-                {
-                    var cfgBtn = CreateActionButton(T("workshopOpenConfigFolder", "打开配置目录"), primary: false, enabled: !busy, $"WorkshopOpenConfig_{item.Id}");
-                    cfgBtn.Click += (_, _) =>
-                    {
-                        SoundRequested?.Invoke(this, "selected");
-                        try
-                        {
-                            LauncherPaths.EnsureDir(resolvedConfigDir);
-                            LauncherPaths.RevealInExplorer(resolvedConfigDir);
-                        }
-                        catch (Exception ex)
-                        {
-                            LauncherLog.Write("workshop", $"Open config dir failed: {ex.Message}");
-                        }
-                    };
-                    actions.Children.Add(cfgBtn);
-                }
-            }
+            configure = AddModCardActions(item, modSummary!, actions, busy, block);
         }
         else if (state == WorkshopInstallState.RepoExtraOnly)
         {
-            actions.Children.Add(new Border
-            {
-                Background = _accentSoftBrush,
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(10, 5, 10, 5),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = T("workshopRepoExtra", "随仓库可选组件部署"), FontSize = 12, Foreground = _onAccentSoftBrush },
-            });
-            string? preferredRepo = item.TargetRepos.FirstOrDefault();
-            var repoBtn = CreateActionButton(T("workshopOpenRepo", "选择适配仓库"), primary: true, enabled: !busy, $"WorkshopOpenRepo_{item.Id}");
-            repoBtn.Click += (_, _) =>
-            {
-                SoundRequested?.Invoke(this, "selected");
-                OpenRepositoryPickerRequested?.Invoke(preferredRepo);
-            };
-            actions.Children.Add(repoBtn);
+            // Do not expose the repository picker for a missing plug-in archive.
+            actions.Children.Add(CreateActionButton(T("workshopInstall", "安装"), true, false,
+                $"WorkshopInstall_{item.Kind}_{item.Id}"));
         }
         else if (state == WorkshopInstallState.NotInstalled || state == WorkshopInstallState.UpdateAvailable)
         {
@@ -1747,13 +1684,14 @@ public sealed partial class WorkshopPane : UserControl
             tags.Children.Add(selection.Add(item, title, $"WorkshopSelect_{item.Id}"));
         Grid.SetColumn(downloads, 1);
         tags.Children.Add(downloads);
-        AddCardActions(layout, primary, more, tags);
+        AddCardActions(layout, primary, more, tags, configure);
         card.Child = layout;
         return item.Pack is null ? card : StackPackCard(card, item.Id);
     }
 
-    // Every card ends with the same row: metadata/like, secondary action, primary action.
-    private static void AddCardActions(Grid layout, Button? primary, Button? secondary, FrameworkElement? leading = null)
+    // Configuration stays available beside a disabled update on older launchers.
+    private static void AddCardActions(Grid layout, Button? primary, Button? secondary, FrameworkElement? leading = null,
+        Button? configure = null)
     {
         var tools = new Grid { ColumnSpacing = 6, VerticalAlignment = VerticalAlignment.Center };
         tools.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
@@ -1765,10 +1703,16 @@ public sealed partial class WorkshopPane : UserControl
             Grid.SetColumn(secondary, primary is null ? 2 : 1);
             tools.Children.Add(secondary);
         }
+        if (configure is not null)
+        {
+            tools.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            Grid.SetColumn(configure, 2);
+            tools.Children.Add(configure);
+        }
         if (primary is not null)
         {
-            primary.MinWidth = 80;
-            Grid.SetColumn(primary, 2);
+            primary.MinWidth = configure is null ? 80 : 56;
+            Grid.SetColumn(primary, tools.ColumnDefinitions.Count - 1);
             tools.Children.Add(primary);
         }
         Grid.SetRow(tools, layout.RowDefinitions.Count - 1);
@@ -1806,7 +1750,7 @@ public sealed partial class WorkshopPane : UserControl
     }
 
     private async Task ManageModAsync(WorkshopItem item, WorkshopModConflict? manageOnly = null,
-        Func<bool>? stillCurrent = null)
+        Func<bool>? stillCurrent = null, bool configureOnly = false)
     {
         if (item.Pack is not null)
         {
@@ -1827,8 +1771,9 @@ public sealed partial class WorkshopPane : UserControl
         var modSummary = LauncherWorkshopStore.InspectModInstalls(item, _installedRecords);
         deployedBuilds = deployedBuilds.Where(b => LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, b) ||
             modSummary.ActiveRecords.Any(r => LauncherWorkshopStore.MatchesTargetBuild(r, b))).ToArray();
-        string? block = InstallationBlock(item);
+        string? block = InstallationBlock(item) ?? (item.TryPackage(out _) ? null : MissingModPackage);
         bool compatible = manageOnly is null && block is null;
+        if ((configureOnly || !compatible) && modSummary.InstalledRepoCount == 0) return;
         if (manageOnly is not null)
         {
             deployedBuilds = deployedBuilds.Where(b => b == manageOnly.Build).ToArray();
@@ -1838,8 +1783,6 @@ public sealed partial class WorkshopPane : UserControl
         {
             // The picker normally schedules updates for every checked outdated build.
             // Permit removal only, including when several outdated builds are checked.
-            if (modSummary.InstalledRepoCount == 0)
-                return;
             deployedBuilds = deployedBuilds.Where(build => modSummary.ActiveRecords.Any(
                 record => LauncherWorkshopStore.MatchesTargetBuild(record, build))).ToArray();
         }
@@ -1848,9 +1791,14 @@ public sealed partial class WorkshopPane : UserControl
         string title = modSummary.InstalledRepoCount > 0
             ? string.Format(CultureInfo.CurrentCulture, T("workshopModManageDialogTitle", "管理「{0}」安装"), item.LocalizedTitle(_language))
             : string.Format(CultureInfo.CurrentCulture, T("workshopModInstallDialogTitle", "安装「{0}」"), item.LocalizedTitle(_language));
-        string intro = modSummary.InstalledRepoCount > 0
-            ? T("workshopModManageDialogIntro", "勾选新仓库以安装或更新，取消勾选已安装仓库以卸载。")
-            : T("workshopModInstallDialogIntro", "选择要安装此 Mod 的已部署仓库（安装包只下载一次并自动校验）：");
+        string intro = configureOnly
+            ? PackText("勾选要新增的安装位置，取消勾选可卸载。已有安装保留当前版本。",
+                "勾選新增的安裝位置，取消勾選可解除安裝。現有安裝保留目前版本。",
+                "Select new locations to install or clear a location to uninstall. Existing versions are kept.",
+                "追加する場所を選択し、削除する場所のチェックを外してください。導入済みのバージョンは維持されます。")
+            : modSummary.InstalledRepoCount > 0
+                ? T("workshopModManageDialogIntro", "勾选新仓库以安装或更新，取消勾选已安装仓库以卸载。")
+                : T("workshopModInstallDialogIntro", "选择要安装此 Mod 的已部署仓库（安装包只下载一次并自动校验）：");
 
         string? backupNotice = modSummary.InstalledRepoCount == 0 && item.BackupNotice
             ? item.LocalizedBackupNotice(_language,
@@ -1919,7 +1867,8 @@ public sealed partial class WorkshopPane : UserControl
                     ? _items.FirstOrDefault(LauncherWorkshopStore.IsViseRuntimePackage) : null,
             conflicts: conflicts,
             catalog: catalog, targetItem: compatible ? item : null, installed: records,
-            companions: companions, canShow: CanShowPicker, canPreview: () => CanInstallCatalogItem(item)).ConfigureAwait(true);
+            companions: companions, canShow: CanShowPicker, canPreview: () => CanInstallCatalogItem(item),
+            keepInstalled: configureOnly || !compatible).ConfigureAwait(true);
 
         if (!CanShowPicker()) return;
         if (picker.ManageConflict is { CanManage: true } selected)
@@ -2129,7 +2078,7 @@ public sealed partial class WorkshopPane : UserControl
                     state.Message = string.Format(CultureInfo.CurrentCulture,
                         T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"),
                         dep.LocalizedTitle(_language),
-                        dep.SourceOnly ? T("workshopSource", "源码/详情") : T("workshopRepoExtra", "随仓库可选组件部署"));
+                        dep.SourceOnly ? T("workshopSource", "源码/详情") : MissingModPackage);
                     return;
                 }
 

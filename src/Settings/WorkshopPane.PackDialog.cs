@@ -10,19 +10,32 @@ namespace LauncherVI;
 
 public sealed partial class WorkshopPane
 {
-    private sealed record PackRow(PackComponent Component, CheckBox Pick, Control? Policy, Button? Repair,
+    private sealed record PackRow(PackComponent Component, CheckBox Pick, LauncherComboBox? Policy, Button? Repair,
         Border Thumbnail, TextBlock State, Grid Panel, StackPanel Preferences);
 
-    private async Task<PackChoice?> ChoosePackComponentsAsync(WorkshopItem item, ModTargetBuild target,
-        WorkshopInstalledRecord? previous, string? block, Func<bool> current, PackManageAction action)
+    private static WorkshopPack InstalledPackView(WorkshopPack catalog, WorkshopInstalledRecord installation)
     {
-        var pack = item.Pack!;
+        // The new catalogue supplies display names only. Unknown required flags
+        // from earlier ledgers are never interpreted as permission to remove files.
+        var names = catalog.Components.ToDictionary(c => c.Id, c => c.Titles, StringComparer.OrdinalIgnoreCase);
+        var rows = installation.PackComponents!.Select((part, index) => new PackComponent(
+            part.Id, part.Version, names.GetValueOrDefault(part.Id) ?? new Dictionary<string, string>(),
+            index == 0 || part.Required != false, "", "", 0, part.Sha256, part.Requires, "", part.MinCoreVersion)).ToArray();
+        return new WorkshopPack(installation.PackLayout!, rows, "");
+    }
+
+    private async Task<PackChoice?> ChoosePackComponentsAsync(WorkshopItem item, ModTargetBuild target,
+        WorkshopInstalledRecord? previous, string? block, Func<bool> current, PackManageAction action,
+        bool localOnly, bool keepInstalled)
+    {
+        var pack = localOnly ? InstalledPackView(item.Pack!, previous!) : item.Pack!;
+        bool editable = block is null || localOnly;
         var installed = (previous?.PackComponents ?? []).ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
         var selected = pack.Components.Where(c => (c.Required && block is null) || installed.ContainsKey(c.Id))
             .Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var pinned = installed.Values.Where(c => c.Pinned)
             .Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var skipped = pack.Components.Where(c => installed.TryGetValue(c.Id, out var prior) && !prior.Pinned &&
+        var skipped = pack.Components.Where(c => !localOnly && installed.TryGetValue(c.Id, out var prior) && !prior.Pinned &&
                 string.Equals(prior.SkippedSha256, c.Sha256, StringComparison.OrdinalIgnoreCase))
             .Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var original = new PackChoice([.. selected], [.. pinned], [.. skipped], false, false);
@@ -97,7 +110,7 @@ public sealed partial class WorkshopPane
                 "The core includes DLLs, an ASI plugin and an activator. Installation runs none of them. The game may load plugins at launch.",
                 "コアには DLL、ASI プラグイン、認証ツールが含まれます。インストール時に実行されません。ゲーム起動時にプラグインが読み込まれる場合があります。"),
                 DialogTheme));
-        if (item.BackupNotice)
+        if (!localOnly && item.BackupNotice)
             body.Children.Add(LauncherDialog.Text(item.LocalizedBackupNotice(_language,
                 T("workshopBackupNoticeDefault", "建议先备份存档。")), DialogTheme));
         var retired = installed.Values.Where(record => !selected.Contains(record.Id)).Select(record => record.Id).ToArray();
@@ -129,7 +142,7 @@ public sealed partial class WorkshopPane
         toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         if (pack.Components.Count > 4) toolbar.Children.Add(query);
         controls.Children.Add(toolbar);
-        if (pack.Components.Count(c => !c.Required) > 1 && block is null) controls.Children.Add(all);
+        if (pack.Components.Count(c => !c.Required) > 1 && editable) controls.Children.Add(all);
         var viewport = LauncherDialog.Scroll(new StackPanel { Spacing = 8, Children = { list, gallery } });
         viewport.Padding = new Thickness(0, 0, 10, 0);
         AutomationProperties.SetAutomationId(viewport, "WorkshopPackViewport");
@@ -223,61 +236,51 @@ public sealed partial class WorkshopPane
             panel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            Control? policy = null;
+            LauncherComboBox? policy = null;
             Button? restore = null;
-            if (installed.TryGetValue(component.Id, out var installedPart) && block is null)
+            if (installed.TryGetValue(component.Id, out var installedPart) && editable)
             {
-                if (!string.Equals(installedPart.Sha256, component.Sha256, StringComparison.OrdinalIgnoreCase) ||
-                    skipped.Contains(component.Id))
+                // Keep the same control and the same first two choices for every installation.
+                // A skip is meaningful only for a specific replacement archive.
+                bool replacement = !localOnly && !string.Equals(installedPart.Sha256, component.Sha256,
+                    StringComparison.OrdinalIgnoreCase);
+                var options = new List<string>
                 {
-                    // One selector makes skipping this digest and pinning the installed version mutually exclusive.
-                    var update = new LauncherComboBox
-                    {
-                        HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 0,
-                        ItemsSource = new[]
-                        {
-                            PackText("跟随模组包更新", "隨模組包更新", "Follow pack updates", "パックに合わせて更新"),
-                            PackText("跳过此版本", "略過此版本", "Skip this version", "この版をスキップ") + $" · v{component.Version}",
-                            lockLabel
-                        },
-                        SelectedIndex = pinned.Contains(component.Id) ? 2 : skipped.Contains(component.Id) ? 1 : 0
-                    };
-                    AutomationProperties.SetAutomationId(update, "WorkshopPackUpdate_" + component.Id);
-                    AutomationProperties.SetName(update, name + " · " +
-                        PackText("更新策略", "更新策略", "Update preference", "更新方法"));
-                    update.DropDownOpened += (_, _) => LauncherCornerStyle.Sweep(update, _rounded);
-                    update.SelectionChanged += (_, _) =>
-                    {
-                        if (update.SelectedIndex < 0) return;
-                        if (update.SelectedIndex == 2) pinned.Add(component.Id); else pinned.Remove(component.Id);
-                        if (update.SelectedIndex == 1) skipped.Add(component.Id); else skipped.Remove(component.Id);
-                        Refresh();
-                    };
-                    policy = update;
-                }
-                else
+                    PackText("跟随模组包更新", "隨模組包更新", "Follow pack updates", "パックに合わせて更新"),
+                    lockLabel
+                };
+                if (replacement || skipped.Contains(component.Id))
+                    options.Add(PackText("跳过此版本", "略過此版本", "Skip this version", "この版をスキップ") + $" · v{component.Version}");
+                var update = new LauncherComboBox
                 {
-                    var pin = Option("Pin_" + component.Id, lockLabel, pinned.Contains(component.Id));
-                    AutomationProperties.SetName(pin, name + " · " + lockLabel);
-                    pin.Click += (_, _) =>
+                    HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 0,
+                    ItemsSource = options,
+                    SelectedIndex = pinned.Contains(component.Id) ? 1 : skipped.Contains(component.Id) ? 2 : 0
+                };
+                AutomationProperties.SetAutomationId(update, "WorkshopPackUpdate_" + component.Id);
+                AutomationProperties.SetName(update, name + " · " +
+                    PackText("更新策略", "更新策略", "Update preference", "更新方法"));
+                update.DropDownOpened += (_, _) => LauncherCornerStyle.Sweep(update, _rounded);
+                update.SelectionChanged += (_, _) =>
+                {
+                    if (update.SelectedIndex < 0) return;
+                    if (update.SelectedIndex == 1) pinned.Add(component.Id); else pinned.Remove(component.Id);
+                    if (update.SelectedIndex == 2) skipped.Add(component.Id); else skipped.Remove(component.Id);
+                    Refresh();
+                };
+                policy = update;
+                if (!replacement && missing.Contains(component.Id))
+                {
+                    string repairLabel = PackText("修复缺失文件", "修復遺失檔案", "Repair missing files", "不足ファイルを修復");
+                    restore = new Button
                     {
-                        if (pin.IsChecked == true) pinned.Add(component.Id); else pinned.Remove(component.Id);
-                        Refresh();
+                        Content = repairLabel, Margin = new Thickness(0, 0, 0, 4), MinWidth = 0,
+                        Style = Resources["WorkshopSecondaryButtonStyle"] as Style
                     };
-                    policy = pin;
-                    if (missing.Contains(component.Id))
-                    {
-                        string repairLabel = PackText("修复缺失文件", "修復遺失檔案", "Repair missing files", "不足ファイルを修復");
-                        restore = new Button
-                        {
-                            Content = repairLabel, Margin = new Thickness(0, 0, 0, 4), MinWidth = 0,
-                            Style = Resources["WorkshopSecondaryButtonStyle"] as Style
-                        };
-                        AutomationProperties.SetAutomationId(restore, "WorkshopPackRepair_" + component.Id);
-                        AutomationProperties.SetName(restore, name + " · " + repairLabel);
-                        restore.Click += (_, _) => { repairId = component.Id; dialog.Hide(); };
-                        preferences.Children.Add(restore);
-                    }
+                    AutomationProperties.SetAutomationId(restore, "WorkshopPackRepair_" + component.Id);
+                    AutomationProperties.SetName(restore, name + " · " + repairLabel);
+                    restore.Click += (_, _) => { repairId = component.Id; dialog.Hide(); };
+                    preferences.Children.Add(restore);
                 }
                 preferences.Children.Add(policy);
             }
@@ -417,11 +420,13 @@ public sealed partial class WorkshopPane
             }
 
             WorkshopPackPlan? plan = null;
-            if (block is null)
+            if (editable)
             {
                 try
                 {
-                    plan = WorkshopPackPlanner.Plan(pack, previous, selected, pinned, _language, skipped);
+                    plan = localOnly
+                        ? WorkshopPackPlanner.PlanInstalled(previous!, selected, pinned.Where(selected.Contains), _language)
+                        : WorkshopPackPlanner.Plan(pack, previous, selected, pinned, _language, skipped, keepInstalled);
                 }
                 catch (InvalidOperationException ex)
                 {
@@ -442,16 +447,14 @@ public sealed partial class WorkshopPane
                 bool locked = included && pinned.Contains(c.Id);
                 row.Pick.IsChecked = included;
                 row.Panel.BorderBrush = IsTile(row) && included ? _accentBrush : _lineBrush;
-                row.Pick.IsEnabled = block is null && !c.Required && !dependency;
+                row.Pick.IsEnabled = editable && !c.Required && !dependency;
                 if (row.Repair != null) row.Repair.IsEnabled = included && unchanged;
-                if (row.Policy is not null)
-                {
-                    row.Policy.IsEnabled = included;
-                    if (row.Policy is CheckBox pin) pin.IsChecked = locked;
-                }
+                if (row.Policy is not null) row.Policy.IsEnabled = included;
                 var labels = new List<string>();
                 if (c.Group.Length != 0) labels.Add(c.Group);
-                if (c.Required) labels.Add(PackText("必选", "必選", "Required", "必須"));
+                if (localOnly && prior?.Required == null)
+                    labels.Add(PackText("保留", "保留", "Kept", "維持"));
+                else if (c.Required) labels.Add(PackText("必选", "必選", "Required", "必須"));
                 else if (dependency) labels.Add(PackText("自动依赖", "自動相依", "Dependency", "依存項目"));
                 if (prior is not null && !included) labels.Add(PackText("将移除", "將移除", "Remove", "削除予定"));
                 else if (prior is not null && !locked && plan?.Downloads.Contains(c) == true)
@@ -460,7 +463,7 @@ public sealed partial class WorkshopPane
                 else labels.Add("v" + c.Version);
                 if (included && missing.Contains(c.Id))
                     labels.Add(PackText("文件缺失", "檔案遺失", "Files missing", "ファイル不足"));
-                if (prior is null || plan?.Downloads.Contains(c) == true)
+                if (!localOnly && (prior is null || plan?.Downloads.Contains(c) == true))
                     labels.Add(LauncherPaths.FormatBytes(c.SizeBytes).Replace(' ', '\u00A0'));
                 if (c.Replaces.Length > 0) labels.Add(PackText("替换 ", "取代 ", "Replaces ", "置換対象 ") + c.Replaces);
                 row.State.Text = string.Join(" · ", labels);
@@ -479,7 +482,10 @@ public sealed partial class WorkshopPane
             all.IsEnabled = visible.Length > 0;
             all.IsChecked = visible.Length > 0 && visible.All(r => selected.Contains(r.Component.Id));
             if (plan is null) return;
-            summary.Text = string.Format(PackText("已选 {0} 项 · 下载 {1} · 保留 {2} 项", "已選 {0} 項 · 下載 {1} · 保留 {2} 項",
+            summary.Text = localOnly
+                ? string.Format(PackText("已安装 v{0} · 保留 {1} 项", "已安裝 v{0} · 保留 {1} 項",
+                    "Installed v{0} · Keep {1}", "導入済み v{0} · {1} 件維持"), previous!.Version, plan.Retained.Count)
+                : string.Format(PackText("已选 {0} 项 · 下载 {1} · 保留 {2} 项", "已選 {0} 項 · 下載 {1} · 保留 {2} 項",
                 "{0} selected · Download {1} · Keep {2}", "{0} 件選択 · ダウンロード {1} · 維持 {2} 件"),
                 effective.Count, LauncherPaths.FormatBytes(plan.Downloads.Sum(c => c.SizeBytes)), plan.Retained.Count);
             if (previous is not null)

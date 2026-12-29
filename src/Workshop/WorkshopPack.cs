@@ -27,13 +27,16 @@ internal sealed record InstalledPackComponent(
     [property: JsonPropertyName("minCoreVersion")] string MinCoreVersion,
     [property: JsonPropertyName("requires")] string[] Requires,
     [property: JsonPropertyName("skippedSha256"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? SkippedSha256 = null);
+    string? SkippedSha256 = null,
+    [property: JsonPropertyName("required"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    bool? Required = null);
 
 internal sealed record WorkshopPackPlan(IReadOnlyList<PackComponent> Downloads,
     IReadOnlyList<InstalledPackComponent> Retained, IReadOnlySet<string> Pinned,
     IReadOnlyList<InstalledPackComponent> Removed)
 {
     internal bool RepairOnly { get; init; }
+    internal bool KeepInstalled { get; init; }
 }
 
 internal static partial class LauncherWorkshopCatalogParser
@@ -199,6 +202,51 @@ internal static class WorkshopPackPlanner
     internal static bool HasUpdate(WorkshopPack pack, WorkshopInstalledRecord record) =>
         ComponentUpdates(pack, record).Count != 0;
 
+    // No catalog participates in local configuration. Older ledgers can establish
+    // ownership but cannot establish that a component was optional.
+    internal static WorkshopPackPlan PlanInstalled(WorkshopInstalledRecord previous,
+        IEnumerable<string> selected, IEnumerable<string> pinned, string language)
+    {
+        InvalidOperationException Invalid() => new(LauncherWorkshopStore.Loc(language,
+            "无法核对已安装组件，请刷新后再试。", "無法核對已安裝元件，請重新整理後再試。",
+            "Could not verify installed components. Refresh and try again.",
+            "導入済みの構成を確認できません。更新して再試行してください。"));
+        if (previous is not { Kind: "mod", SourceType: "workshop", Enabled: true, DisabledFiles.Count: 0,
+                InstallLayout: LauncherWorkshopCatalogParser.LayoutModsDir, PackComponents: { Count: > 0 } installed } ||
+            !LauncherWorkshopStore.ValidPackInventory(previous)) throw Invalid();
+        var chosen = selected.ToHashSet(Ids);
+        var locks = pinned.ToHashSet(Ids);
+        var available = installed.Select(c => c.Id).ToHashSet(Ids);
+        if (!chosen.IsSubsetOf(available) || !locks.IsSubsetOf(chosen)) throw Invalid();
+        var retained = new List<InstalledPackComponent>();
+        var removed = new List<InstalledPackComponent>();
+        foreach (var component in installed)
+        {
+            if (string.IsNullOrWhiteSpace(component.Id) || !HostedDownloads.Digest(component.Sha256) ||
+                string.IsNullOrWhiteSpace(component.Version) || LauncherVersionRequirement.Parse(component.Version) == null ||
+                component.SkippedSha256 != null && !HostedDownloads.Digest(component.SkippedSha256) ||
+                component.Requires == null ||
+                component.Requires.Any(id => string.IsNullOrWhiteSpace(id) || !available.Contains(id))) throw Invalid();
+            if (!chosen.Contains(component.Id))
+            {
+                if (component == installed[0] || component.Required != false)
+                    throw new InvalidOperationException(component.Id + " · " + LauncherWorkshopStore.Loc(language,
+                        "只能移除确认可选的组件。", "只能移除確認為選用的元件。",
+                        "Only components known to be optional can be removed.",
+                        "オプションと確認できた構成だけを削除できます。"));
+                removed.Add(component);
+                continue;
+            }
+            foreach (string dependency in component.Requires)
+                if (!chosen.Contains(dependency))
+                    throw new InvalidOperationException(LauncherWorkshopStore.Loc(language,
+                        $"{component.Id} 需要 {dependency}", $"{component.Id} 需要 {dependency}",
+                        $"{component.Id} requires {dependency}", $"{component.Id} には {dependency} が必要です。"));
+            retained.Add(component with { Pinned = locks.Contains(component.Id) });
+        }
+        return new([], retained, locks, removed) { KeepInstalled = true };
+    }
+
     // Only the installed ledger describes the requested configuration. Resolving
     // today's dependency graph here could silently add or upgrade components.
     internal static WorkshopPackPlan PlanRepair(WorkshopPack pack, WorkshopInstalledRecord previous,
@@ -233,7 +281,8 @@ internal static class WorkshopPackPlanner
     }
 
     internal static WorkshopPackPlan Plan(WorkshopPack pack, WorkshopInstalledRecord? previous,
-        IEnumerable<string> selected, IEnumerable<string> pinned, string language, IEnumerable<string>? skip = null)
+        IEnumerable<string> selected, IEnumerable<string> pinned, string language, IEnumerable<string>? skip = null,
+        bool keepInstalled = false)
     {
         InvalidOperationException Invalid() => new(LauncherWorkshopStore.Loc(language,
             "组件记录已变更，请刷新后再试。", "元件記錄已變更，請重新整理後再試。",
@@ -248,6 +297,7 @@ internal static class WorkshopPackPlanner
                     entry.Requires == null || entry.Requires.Any(string.IsNullOrWhiteSpace) ||
                     entry.Files == null || !HostedDownloads.Digest(entry.Sha256) || string.IsNullOrEmpty(entry.Version) ||
                     LauncherVersionRequirement.Parse(entry.Version) == null) throw Invalid();
+            if (keepInstalled && !Ids.Equals(entries[0].Id, pack.Components[0].Id)) throw Invalid();
         }
 
         var locks = pinned.ToHashSet(Ids);
@@ -262,14 +312,18 @@ internal static class WorkshopPackPlanner
         var retained = new List<InstalledPackComponent>();
         var downloads = new List<PackComponent>();
         var replaces = new HashSet<string>(Ids);
-        string coreVersion = locks.Contains(pack.Components[0].Id) || skipped.Contains(pack.Components[0].Id)
+        string coreVersion = (keepInstalled && previous != null) ||
+            locks.Contains(pack.Components[0].Id) || skipped.Contains(pack.Components[0].Id)
             ? old[pack.Components[0].Id].Version : pack.Components[0].Version;
         while (pending.TryDequeue(out var id))
         {
             available.TryGetValue(id, out var part);
             old.TryGetValue(id, out var installed);
             if (part == null && installed == null) throw Invalid();
-            bool keep = locks.Contains(id) || skipped.Contains(id) || part == null;
+            // Configuration may add a new option, but it cannot silently upgrade
+            // a retained component or persist a lock the player never selected.
+            bool keep = locks.Contains(id) || skipped.Contains(id) || part == null ||
+                (keepInstalled && installed != null);
             var dependencies = keep ? installed!.Requires : part!.Requires;
             foreach (var dependency in dependencies)
                 if (chosen.Add(dependency)) pending.Enqueue(dependency);
@@ -283,13 +337,15 @@ internal static class WorkshopPackPlanner
                 throw new InvalidOperationException(LauncherWorkshopStore.Loc(language,
                     "多个组件替换同一目标", "多個元件取代相同目標", "Conflicting replacements", "置換先が重複しています") + " · " + part.Replaces);
             if (keep) retained.Add(installed! with { Pinned = locks.Contains(id),
-                SkippedSha256 = skipped.Contains(id) ? part?.Sha256 : null });
+                SkippedSha256 = skipped.Contains(id) ? part?.Sha256 :
+                    keepInstalled && skip == null ? installed!.SkippedSha256 : null });
             else if (installed != null && Ids.Equals(installed.Sha256, part!.Sha256))
                 retained.Add(installed with { Pinned = false, SkippedSha256 = null, Version = part.Version,
                     MinCoreVersion = part.MinCoreVersion, Requires = part.Requires.ToArray() });
             else downloads.Add(part!);
         }
         locks.IntersectWith(chosen);
-        return new(downloads, retained, locks, old.Values.Where(c => !chosen.Contains(c.Id)).ToArray());
+        return new(downloads, retained, locks, old.Values.Where(c => !chosen.Contains(c.Id)).ToArray())
+            { KeepInstalled = keepInstalled && previous != null };
     }
 }
