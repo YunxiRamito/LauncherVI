@@ -64,6 +64,8 @@ python -B -X utf8 tests/mcp-server/evidence_stdio.py $launcher $tmp
 
 ### 界面和资源
 
+在配置了项目临时目录的工作区运行器中，使用 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -EvidenceOnly` 验证离屏 WinUI 控件。该入口使用离线模型和模拟配置，检查取消草稿、取消与确认设置变更、配置读回、不同版本隔离和撤销本机权限。
+
 ```powershell
 # 修改弹窗工厂、使用方式或模板后
 pwsh -NoProfile -File tools/Test-DialogTheme.ps1
