@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using LauncherVI.Engine;
 
 namespace LauncherVI.Mcp;
@@ -14,7 +15,7 @@ internal static class McpGameRunDiagnostics
     private const int RecentLimit = 5;
 
     internal static JsonObject Build(PersonalRunHistory history, string? evidenceReport,
-        DateTimeOffset now)
+        DateTimeOffset now, string evidenceSource = "launcher-port-log")
     {
         var runs = history.Runs
             .OrderByDescending(run => run.Ended)
@@ -36,10 +37,12 @@ internal static class McpGameRunDiagnostics
         if (history.Runs.OrderByDescending(run => run.Ended).FirstOrDefault() is { } latest)
         {
             var latestObject = ProjectRun(latest);
-            if (!string.IsNullOrWhiteSpace(evidenceReport))
+            if (evidenceReport is { Length: > 0 and <= 112 } && !Sensitive(evidenceReport) &&
+                Regex.IsMatch(evidenceReport, @"\A(?:崩溃点：)?[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\+0x[0-9a-fA-F]{1,16}\z") &&
+                evidenceSource is "launcher-port-log" or "windows_application_error" or "game_crashes_log")
             {
                 latestObject["evidence"] = evidenceReport;
-                latestObject["evidenceSource"] = "launcher-port-log";
+                latestObject["evidenceSource"] = evidenceSource;
             }
             else
             {
@@ -52,7 +55,22 @@ internal static class McpGameRunDiagnostics
         return result;
     }
 
-    private static JsonObject ProjectRun(PersonalRun run)
+    // Treat history as an untrusted file even though the normal writer only stores
+    // public labels. A corrupted metric must not become a path, token or instruction.
+    internal static bool Sensitive(string value) => Regex.IsMatch(value,
+        @"(?:sk-|gh[pousr]_|github_pat_|cfat_|vqa_|eyJ|AIza|secret|password|token|[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static string? Label(string? value, bool repository = false)
+    {
+        if (value is not { Length: > 0 and <= 160 } || Sensitive(value) ||
+            value.Contains("..", StringComparison.Ordinal)) return null;
+        string pattern = repository ? @"\A[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?\z"
+            : @"\A[A-Za-z0-9][A-Za-z0-9._+()-]{0,119}\z";
+        return Regex.IsMatch(value, pattern, RegexOptions.CultureInvariant) ? value : null;
+    }
+
+    internal static JsonObject ProjectRun(PersonalRun run)
     {
         uint code = unchecked((uint)run.ExitCode);
         string phase = run.Forced ? "forced_stop" : run.BeforeWindow ? "before_window" :
@@ -60,8 +78,8 @@ internal static class McpGameRunDiagnostics
         var output = new JsonObject
         {
             ["runId"] = run.Id.ToString("N"),
-            ["repository"] = run.Repo,
-            ["build"] = run.Build,
+            ["repository"] = Label(run.Repo, repository: true),
+            ["build"] = Label(run.Build),
             ["endedAt"] = run.Ended.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
             ["seconds"] = run.Seconds,
             ["exitCode"] = run.ExitCode,
@@ -72,19 +90,20 @@ internal static class McpGameRunDiagnostics
         };
         if (run.Metrics is { } metrics)
         {
+            static double? Finite(double? value) => value is { } number && double.IsFinite(number) ? number : null;
             output["metrics"] = new JsonObject
             {
-                ["fps"] = metrics.Fps,
-                ["presentedFps"] = metrics.Presented,
-                ["low1Fps"] = metrics.Low,
-                ["vramGb"] = metrics.Vram,
-                ["memoryGb"] = metrics.Memory,
-                ["stutterPercent"] = metrics.Stutter,
-                ["earlyFps"] = metrics.Early,
-                ["lateFps"] = metrics.Late,
-                ["resolution"] = metrics.Resolution,
-                ["upscaler"] = metrics.Upscaler,
-                ["frameGeneration"] = metrics.FrameGeneration,
+                ["fps"] = Finite(metrics.Fps),
+                ["presentedFps"] = Finite(metrics.Presented),
+                ["low1Fps"] = Finite(metrics.Low),
+                ["vramGb"] = Finite(metrics.Vram),
+                ["memoryGb"] = Finite(metrics.Memory),
+                ["stutterPercent"] = Finite(metrics.Stutter),
+                ["earlyFps"] = Finite(metrics.Early),
+                ["lateFps"] = Finite(metrics.Late),
+                ["resolution"] = Label(metrics.Resolution),
+                ["upscaler"] = Label(metrics.Upscaler),
+                ["frameGeneration"] = Label(metrics.FrameGeneration),
                 ["samplingSeconds"] = metrics.SamplingSeconds,
             };
         }

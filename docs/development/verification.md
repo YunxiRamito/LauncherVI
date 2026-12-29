@@ -37,6 +37,13 @@ dotnet run --project tests/plugin-manifest/PluginManifestChecks.csproj -c Debug
 # 仅验证 AI 展示与草稿，不覆盖工具授权或 MCP 宿主
 dotnet run --project tests/ai-assistant/AiAssistantChecks.csproj -c Debug -- --presentation-only
 
+# 定向检查鲸鲸的证据判断、同版复测、中断续答和只读权限
+dotnet run --project tests/ai-assistant/AiAssistantChecks.csproj -c Debug -- --investigation-only
+dotnet run --project tests/ai-assistant/AiAssistantChecks.csproj -c Debug -- --recovery-only
+dotnet run --project tests/ai-assistant/AiAssistantChecks.csproj -c Debug -- --routing-only
+dotnet run --project tests/ai-assistant/AiAssistantChecks.csproj -c Debug -- --local-tools-only
+dotnet run --project tests/mcp-server/McpServerChecks.csproj -c Debug -- --evidence-only
+
 # 部署用例需要项目盘上的绝对临时目录
 $testRoot = Join-Path $PWD '.build-state/deploy-tests'
 New-Item -ItemType Directory -Force -Path $testRoot | Out-Null
@@ -52,6 +59,7 @@ $tmp = Join-Path $PWD ('.build-state/vi-mcp-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 dotnet run --project tests/ai-assistant/AiAssistantChecks.csproj -c Debug -- $launcher
 dotnet run --project tests/mcp-server/McpServerChecks.csproj -c Debug -- $tmp $launcher
+python -B -X utf8 tests/mcp-server/evidence_stdio.py $launcher $tmp
 ```
 
 ### 界面和资源

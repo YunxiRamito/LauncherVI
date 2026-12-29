@@ -39,7 +39,8 @@ public sealed partial class MainWindow
         return settings.Launch.AutoRetrySeriesS && repo.Length > 0;
     }
 
-    private async Task RetryWithSeriesSAsync(LaunchPlan plan, LauncherAdapter adapter, string repo, string? runPortDir)
+    private async Task RetryWithSeriesSAsync(LaunchPlan plan, LauncherAdapter adapter, string repo, string? runPortDir,
+        string? runVersion, RepositoryVersion? runContract)
     {
         _seriesSRetryAttempted = true;
         var args = LauncherLaunch.WithSeriesS(plan.Args, adapter);
@@ -68,7 +69,7 @@ public sealed partial class MainWindow
                 LauncherRuntime.Settings.Ui.LogMode);
             attempt.AttachGame(process, process.Id);
             UpdateForceStopButton();
-            _ = WatchGameExitAsync(attempt, retry, repo, runPortDir: runPortDir);
+            _ = WatchGameExitAsync(attempt, retry, repo, runVersion: runVersion, runContract: runContract, runPortDir: runPortDir);
             if (!LauncherSettingsStore.TryRecordLaunch())
                 LauncherLog.Write("launch", "游戏已启动，本次启动统计未保存。");
             SetLaunchHint(_text.Get("launchSeriesSRetry"));

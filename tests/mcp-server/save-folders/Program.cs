@@ -38,7 +38,7 @@ Put(Blob(target, first), "older");
 Configure(target);
 
 var tools = McpToolDefinitions.BuildToolsArray();
-Check(tools.Count == 26 &&
+Check(tools.Count == 32 &&
     tools.Any(t => (string?)t?["name"] == "import_saves_from_directory") &&
     tools.Any(t => (string?)t?["name"] == "get_game_run_diagnostics") &&
     tools.Any(t => (string?)t?["name"] == "inspect_workshop_installation"), "discovery");

@@ -9,7 +9,7 @@ internal static class AiDeepSettings
 {
     internal sealed record Request(string Kind, string Key, string? Value, bool Secondary);
     internal sealed record Change(string Key, string Label, string Section, string Before, string After, bool Remove);
-    internal sealed record Result(string? Error = null, object? Data = null, Change? Pending = null);
+    internal sealed record Result(string? Error = null, object? Data = null, Change? Pending = null, string? Current = null);
 
     internal static void Advertise(JsonArray tools) => tools.Add(new JsonObject
     {
@@ -85,7 +85,7 @@ internal static class AiDeepSettings
         if (!values.Contains(current, StringComparer.OrdinalIgnoreCase) && !(current == "" && option.DefaultValue == ""))
             return new("unknown_existing_value");
         var info = new { key = option.Key, current, values };
-        if (request.Value == null) return new(Data: info);
+        if (request.Value == null) return new(Data: info, Current: current);
         var desired = request.Value.ToLowerInvariant();
         if (option.Kind == "toggle")
             desired = desired switch { "1" or "on" => "true", "0" or "off" => "false", _ => desired };
@@ -149,7 +149,7 @@ internal static class AiDeepSettings
             tokens.Any(t => t.Length > 0 && !Safe(t))) return new("unknown_existing_value");
         if (request.Secondary && (!schema.DualSlot || tokens[0].Length == 0)) return new("secondary_unavailable");
         var before = string.Join(", ", tokens);
-        if (request.Value == null) return new(Data: new { key = target.Key, current = before, dualSlot = schema.DualSlot });
+        if (request.Value == null) return new(Data: new { key = target.Key, current = before, dualSlot = schema.DualSlot }, Current: before);
         if (Canonical(request.Value) is not { } desired || desired is "Esc" or "Backspace" or "Delete")
             return new("invalid_binding");
         int slot = request.Secondary ? 1 : 0;
