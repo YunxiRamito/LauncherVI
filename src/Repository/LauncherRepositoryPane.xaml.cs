@@ -68,35 +68,13 @@ public sealed partial class LauncherRepositoryPane : UserControl
             _accentBrush, _accentSoftBrush, _onAccentSoftBrush);
     }
 
-    /// <summary>
-    /// 仓库页没有弹出菜单（原来那个“本地操作预览”菜单已移除），所以始终为 false。
-    /// SettingsPane 用它判断键盘导航是否要让位给打开中的菜单。
-    /// </summary>
-    internal bool IsMenuOpen => !_showSaves && _rows.Any(row => row.VersionBox.IsDropDownOpen || row.BuildBox.IsDropDownOpen);
+    internal bool IsMenuOpen => _showSaves ? SaveProfiles.IsDropDownOpen :
+        _rows.Any(row => row.VersionBox.IsDropDownOpen || row.BuildBox.IsDropDownOpen);
 
     internal Control? FindHorizontalStop(Control focused, int direction)
     {
         if (_showSaves)
-        {
-            Control[][] groups =
-            [
-                [SavesRefreshButton, SaveRevealActionButton],
-                [SaveProfiles, NewSaveButton, RenameProfileButton, DeleteProfileButton],
-                [SaveSetActiveActionButton, SavesExportButton, SaveShareActionButton, SaveDeleteActionButton],
-                [SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesImportFolderButton],
-            ];
-            foreach (var group in groups)
-            {
-                var visible = group.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
-                int index = Array.IndexOf(visible, focused);
-                if (index >= 0)
-                {
-                    int next = index + (direction > 0 ? 1 : -1);
-                    return next >= 0 && next < visible.Length ? visible[next] : null;
-                }
-            }
-            return null;
-        }
+            return FindSlotNeighbor(focused, FocusStops(), vertical: false, direction);
         foreach (var row in _rows)
         {
             if (row.UpdateButton is null)
@@ -127,9 +105,17 @@ public sealed partial class LauncherRepositoryPane : UserControl
             _savesRefreshQueued = false;
     }
 
-    internal void ShowSection(bool showSaves, bool reduceMotion)
+    internal void SetMotionSuppressed(bool suppressed)
     {
-        _reduceMotion = reduceMotion;
+        _reduceMotion = suppressed;
+        if (suppressed) FinishSaveTabMotion();
+    }
+
+    internal void ShowSection(bool showSaves, bool reduceMotion, bool suppressEntrance = false)
+    {
+        // The parent may already be animating this entrance. Later tab clicks
+        // still follow the user's motion preference.
+        SetMotionSuppressed(reduceMotion);
         if (_hasSelectedSection && _showSaves == showSaves)
         {
             if (showSaves)
@@ -174,7 +160,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         if (outgoing is not null)
             outgoing.IsHitTestVisible = false;
 
-        if (reduceMotion)
+        if (reduceMotion || suppressEntrance)
         {
             if (outgoing is not null)
             {
@@ -239,12 +225,10 @@ public sealed partial class LauncherRepositoryPane : UserControl
         DemoProgressTitle.Text = Get("repositoryDemoProgressTitle");
         DemoCancelText.Text = Get("repositoryDemoCancel");
         AutomationProperties.SetName(DemoCancelButton, DemoCancelText.Text);
-        SavesHeading.Text = Get("savesHeading");
-        SavesDescription.Text = Get("savesDescription");
+        LocalizeSlotPage();
         SavesUnavailableTitle.Text = Get("savesUnavailableTitle");
         SavesUnavailableBody.Text = Get("savesUnavailableBody");
-        SavesEmptyTitle.Text = Get("savesEmptyTitle");
-        SavesEmptyBody.Text = Get("savesEmptyBody");
+
         SavesRefreshText.Text = Get("savesRefreshAction");
         SaveRevealActionText.Text = Loc("savesOpenFolderAction", "打开目录");
         SavesExportText.Text = Get("savesExportAction");
@@ -262,6 +246,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         SavesBrowseText.Text = Get("savesBrowsePreviewAction");
         SavesDirLabelText.Text = Loc("savesCurrentDirLabel", "当前目录：");
         AutomationProperties.SetName(SavesRefreshButton, SavesRefreshText.Text);
+        ToolTipService.SetToolTip(SavesRefreshButton, SavesRefreshText.Text);
         AutomationProperties.SetName(SaveRevealActionButton, SaveRevealActionText.Text);
         AutomationProperties.SetName(SavesBackupButton, SavesBackupText.Text);
         AutomationProperties.SetName(SavesRestoreButton, SavesRestoreText.Text);
@@ -348,7 +333,8 @@ public sealed partial class LauncherRepositoryPane : UserControl
                      SavesRefreshButton, SaveRevealActionButton, SavesNoticeCloseButton, NewSaveButton, RenameProfileButton, DeleteProfileButton,
                      SaveSetActiveActionButton, SavesExportButton, SaveShareActionButton, SaveDeleteActionButton,
                      SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesBrowseButton,
-                     SavesRepairButton, SavesImportFolderButton,
+                     SavesRepairButton, SavesImportFolderButton, SavesImportToggle, NewSaveProfileButton, SaveCopyButton, SaveNoteButton,
+                     SavesGameTab, SavesHistoryTab, SavesSettingsTab, SavesExpandButton, SaveDetailsClose, SaveExportAllButton,
                  })
         {
             SetFocusBrushes(button, accent, accentSoft);
@@ -378,24 +364,11 @@ public sealed partial class LauncherRepositoryPane : UserControl
         SavesUnavailableTitle.Foreground = text;
         SavesUnavailableBody.Foreground = muted;
         SavesIcon.Foreground = accent;
-        SavesEmptyCard.Background = null;
-        SavesEmptyCard.Padding = new Thickness(2, 12, 4, 15);
-        SavesEmptyCard.BorderThickness = new Thickness(0, 0, 0, 1);
-        SavesEmptyCard.CornerRadius = new CornerRadius(0);
-        SavesEmptyCard.BorderBrush = line;
         SavesEmptyTitle.Foreground = text;
         SavesEmptyBody.Foreground = muted;
-        SavesSelectionBar.Background = null;
-        SavesSelectionBar.Padding = new Thickness(2, 12, 4, 15);
-        SavesSelectionBar.BorderThickness = new Thickness(0, 0, 0, 1);
-        SavesSelectionBar.CornerRadius = new CornerRadius(0);
-        SavesSelectionBar.BorderBrush = line;
         SavesSelectedLabel.Foreground = muted;
-        SavesBackupCard.Background = null;
-        SavesBackupCard.Padding = new Thickness(2, 12, 4, 15);
-        SavesBackupCard.BorderThickness = new Thickness(0, 0, 0, 1);
-        SavesBackupCard.CornerRadius = new CornerRadius(0);
-        SavesBackupCard.BorderBrush = line;
+        ApplySlotTabs();
+        RefreshSaveHistory(_saveTab == SaveTab.History && SavePageVisible);
         SavesBackupHeading.Foreground = title;
         SavesBackupDescription.Foreground = muted;
         SavesDirStrip.BorderBrush = line;
@@ -433,26 +406,26 @@ public sealed partial class LauncherRepositoryPane : UserControl
         if (!_showSaves)
             return _focusStops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible && control.IsTabStop).ToArray();
 
-        var stops = new List<Control> { SavesRefreshButton, SaveRevealActionButton };
-        if (SavesNoticeBanner.Visibility == Visibility.Visible)
-            stops.Add(SavesNoticeCloseButton);
-        stops.Add(SavesBrowseButton);
-        if (SavesEmptyCard.Visibility == Visibility.Visible)
-            stops.Add(SavesRepairButton);
-        stops.Add(SaveProfiles);
-        stops.Add(NewSaveButton);
-        stops.Add(RenameProfileButton);
-        stops.Add(DeleteProfileButton);
-        stops.AddRange(_saveRowStops);
-        stops.Add(SaveSetActiveActionButton);
-        stops.Add(SavesExportButton);
-        stops.Add(SaveShareActionButton);
-        stops.Add(SaveDeleteActionButton);
-        stops.Add(SavesBackupButton);
-        stops.Add(SavesRestoreButton);
-        stops.Add(SavesImportButton);
-        stops.Add(SavesImportFolderButton);
-        return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible && control.IsTabStop).ToArray();
+        var stops = new List<Control> { SavesGameTab, SavesHistoryTab, SavesSettingsTab, SavesRefreshButton,
+            SavesImportToggle, NewSaveButton, SavesImportButton, SavesImportFolderButton, SavesNoticeCloseButton };
+        switch (_saveTab)
+        {
+            case SaveTab.Game:
+                stops.Add(SavesRepairButton);
+                stops.AddRange(_saveRowStops);
+                stops.AddRange([SavesExpandButton, SaveDetailsClose, SaveSetActiveActionButton, SaveNoteButton, SaveCopyButton,
+                    SavesExportButton, SaveShareActionButton, SaveDeleteActionButton]);
+                break;
+            case SaveTab.History:
+                stops.AddRange([SavesBackupButton, SavesRestoreButton, SaveExportAllButton]);
+                stops.AddRange(_saveHistoryStops);
+                break;
+            case SaveTab.Settings:
+                stops.AddRange([SaveProfiles, NewSaveProfileButton, RenameProfileButton, DeleteProfileButton,
+                    SavesBrowseButton, SaveRevealActionButton]);
+                break;
+        }
+        return stops.Where(VisibleSaveStop).ToArray();
     }
 
     /// <summary>Re-resolve icons and rebuild the list without reopening the page.</summary>
@@ -964,15 +937,16 @@ public sealed partial class LauncherRepositoryPane : UserControl
             string currentSavesDir = LauncherSaves.ResolveSavesDirFor(settings, repo);
             RefreshProfiles(snapshot.Saves.Profile);
             string profileLabel = ProfileLabel(snapshot.Saves.Profile);
-            var rows = await Task.Run(() =>
+            var (rows, occupied) = await Task.Run(() =>
             {
                 // Automatic refreshes and AI navigation stay read-only. A manual
                 // refresh may recover pending replacements, with explicit profiles
                 // recovering only their active root before the scan.
                 if (recover && !discover)
                     LauncherSaves.EnsureReplacementsRecovered(currentSavesDir);
-                return LauncherSaves.ReadSlotChoices(settings, repo, profileLabel, active, pending,
+                var list = LauncherSaves.ReadSlotChoices(settings, repo, profileLabel, active, pending,
                     recover: recover && discover);
+                return (list, LauncherSaves.OccupiedManualSlots(currentSavesDir));
             });
             if (!SavePageVisible) return;
             if (generation != _saveViewGeneration) _refreshSlotsAgain = true;
@@ -980,8 +954,9 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 || pending != LauncherSaves.PendingSlotSourceFor(LauncherRuntime.Settings, repo))
                 _refreshSlotsAgain = true;
             if (_refreshSlotsAgain) return;
-            ApplySaveRows(snapshot, rows);
+            ApplySaveRows(snapshot, rows, occupied);
             _displayedSaveContext = snapshot;
+            RefreshSaveHistory(_saveTab == SaveTab.History);
         }
         catch (Exception error) when (IsFolderError(error))
         {
@@ -1002,307 +977,6 @@ public sealed partial class LauncherRepositoryPane : UserControl
             RefreshSaves();
         else if (IsLoaded)
             UpdateSaveWorkButtons();
-    }
-
-    private void ApplySaveRows(LauncherSettings settings, LauncherSaves.SlotList rows)
-    {
-        string previousDirectory = _selectedSaveDir;
-        SavesSlotsPanel.Children.Clear();
-        _saveRowStops.Clear();
-        _saveCards.Clear();
-
-        var slots = rows.Slots;
-        string currentSavesDir = _currentSavesDir = rows.Current;
-        _currentSavesDirExists = rows.Exists;
-        bool hasRoots = currentSavesDir.Length > 0 || slots.Count > 0;
-        _hasSaveRoots = hasRoots;
-        _canBackup = rows.CanBackup;
-        bool hasSlots = slots.Count > 0;
-        SavesDescription.Visibility = SavesSlotsPanel.Visibility = SavesSelectionBar.Visibility =
-            hasSlots ? Visibility.Visible : Visibility.Collapsed;
-        SavesDirInfoGrid.Visibility = hasRoots ? Visibility.Visible : Visibility.Collapsed;
-        SaveRevealActionButton.Visibility = _currentSavesDirExists || hasSlots ? Visibility.Visible : Visibility.Collapsed;
-        SavesBackupButton.Visibility = rows.CanBackup ? Visibility.Visible : Visibility.Collapsed;
-        ConfigureResponsiveSavesLayout(SavesSection.ActualWidth);
-        SavesStatusCard.Visibility = hasRoots ? Visibility.Collapsed : Visibility.Visible;
-        SavesEmptyCard.Visibility = hasRoots && slots.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        SavesEmptyTitle.Text = Get("savesEmptyTitle");
-        SavesEmptyBody.Text = Get("savesEmptyBody");
-        _saveFolderHint?.Cancel();
-        SavesRepairButton.Visibility = Visibility.Collapsed;
-        if (slots.Count == 0 && settings.Saves.Profile == 0 && settings.Saves.Dir.Length > 0)
-            _ = CheckConfiguredFolderAsync(currentSavesDir, settings);
-
-        SaveSlotCardView? matchPrevious = null;
-        SaveSlotCardView? matchActive = null;
-        SaveSlotCardView? firstView = null;
-
-        foreach (var choice in slots.Take(30))
-        {
-            var slot = choice.Slot;
-            var (displayTitle, slotBadge) = SaveSlotLabels(slot);
-            string label = choice.Label;
-            if (choice.Ambiguous || slots.Any(other => !ReferenceEquals(choice, other) &&
-                    other.Slot.Id.Equals(slot.Id, StringComparison.OrdinalIgnoreCase)))
-                label += $" · {slot.Provider}/{slot.User}";
-            string metaText = slot.IsAutosave
-                ? $"{label} · {Get("savesSlotAutosaveHint")} · {slot.ModifiedLabel} · {slot.SizeLabel}"
-                : $"{label} · {slot.ModifiedLabel} · {slot.SizeLabel}";
-            if (choice.Ambiguous) metaText += $" · {Get("savesAmbiguousSlot")}";
-            bool isActive = choice.IsActive;
-
-            var card = new Button
-            {
-                Style = (Style)Resources["SaveSlotCardStyle"],
-            };
-            ToolTipService.SetToolTip(card, slot.Dir);
-            var grid = new Grid { ColumnSpacing = 12 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var selectionIndicator = new Border
-            {
-                Width = 3,
-                Height = 26,
-                CornerRadius = new CornerRadius(2),
-                VerticalAlignment = VerticalAlignment.Center,
-                Opacity = 0,
-            };
-            AutomationProperties.SetAccessibilityView(selectionIndicator,
-                Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-            Grid.SetColumn(selectionIndicator, 0);
-            grid.Children.Add(selectionIndicator);
-
-            var slotIcon = new FontIcon
-            {
-                Glyph = slot.IsAutosave ? "\uE81C" : "\uE74E",
-                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                FontSize = 17,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            AutomationProperties.SetAccessibilityView(slotIcon,
-                Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-            var thumbnail = new Border
-            {
-                Width = 42,
-                Height = 42,
-                CornerRadius = new CornerRadius(9),
-                BorderThickness = new Thickness(1),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = slotIcon,
-            };
-            Grid.SetColumn(thumbnail, 1);
-            grid.Children.Add(thumbnail);
-
-            var stack = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-            var titleGrid = new Grid
-            {
-                ColumnSpacing = 8,
-                HorizontalAlignment = HorizontalAlignment.Left,
-            };
-            titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var titleText = new TextBlock
-            {
-                Text = displayTitle,
-                FontSize = 14,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            Grid.SetColumn(titleText, 0);
-            titleGrid.Children.Add(titleText);
-
-            Border? slotBadgeBorder = null;
-            TextBlock? slotBadgeLabel = null;
-            if (slotBadge is not null)
-            {
-                slotBadgeLabel = new TextBlock
-                {
-                    Text = slotBadge,
-                    FontSize = 10.5,
-                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                };
-                slotBadgeBorder = new Border
-                {
-                    CornerRadius = new CornerRadius(5),
-                    Padding = new Thickness(7, 2, 7, 2),
-                    BorderThickness = new Thickness(1),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Child = slotBadgeLabel,
-                };
-                Grid.SetColumn(slotBadgeBorder, 1);
-                titleGrid.Children.Add(slotBadgeBorder);
-            }
-            stack.Children.Add(titleGrid);
-
-            var metaBlock = new TextBlock
-            {
-                Text = metaText,
-                FontSize = 11.5,
-                TextWrapping = TextWrapping.Wrap,
-            };
-            stack.Children.Add(metaBlock);
-            Grid.SetColumn(stack, 2);
-            grid.Children.Add(stack);
-
-            Border? activeBadgeBorder = null;
-            FontIcon? activeBadgeIcon = null;
-            TextBlock? activeBadgeLabel = null;
-            if (isActive)
-            {
-                activeBadgeIcon = new FontIcon
-                {
-                    Glyph = "\uE73E",
-                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                    FontSize = 10,
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                AutomationProperties.SetAccessibilityView(activeBadgeIcon,
-                    Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-                activeBadgeLabel = new TextBlock
-                {
-                    Text = Get("savesActiveAction"),
-                    FontSize = 11,
-                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                var activeBadgeContent = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 5,
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                activeBadgeContent.Children.Add(activeBadgeIcon);
-                activeBadgeContent.Children.Add(activeBadgeLabel);
-                activeBadgeBorder = new Border
-                {
-                    CornerRadius = new CornerRadius(11),
-                    Padding = new Thickness(9, 3, 9, 3),
-                    BorderThickness = new Thickness(1),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Child = activeBadgeContent,
-                };
-                Grid.SetColumn(activeBadgeBorder, 3);
-                grid.Children.Add(activeBadgeBorder);
-            }
-
-            card.Content = grid;
-            var view = new SaveSlotCardView
-            {
-                Choice = choice,
-                RootDir = choice.RootDir,
-                SlotId = slot.Id,
-                SlotDir = slot.Dir,
-                DisplayTitle = displayTitle,
-                SlotBadgeText = slotBadge,
-                IsAutosave = slot.IsAutosave,
-                IsActive = isActive,
-                Card = card,
-                SelectionIndicator = selectionIndicator,
-                IconFrame = thumbnail,
-                SlotIcon = slotIcon,
-                TitleText = titleText,
-                SlotBadgeBorder = slotBadgeBorder,
-                SlotBadgeLabel = slotBadgeLabel,
-                MetaText = metaBlock,
-                ActiveBadgeBorder = activeBadgeBorder,
-                ActiveBadgeIcon = activeBadgeIcon,
-                ActiveBadgeLabel = activeBadgeLabel,
-            };
-
-            ApplyCardVisualState(view, selected: false);
-            card.Click += (_, _) =>
-            {
-                if (SavePageVisible && !_savesBusy && !_readingSlots && SaveRowsCurrent && _saveCards.Contains(view))
-                    SelectSave(view);
-            };
-            string automationSummary = isActive
-                ? $"{displayTitle} · {Get("savesActiveAction")} · {metaText}"
-                : $"{displayTitle} · {metaText}";
-            AutomationProperties.SetName(card, automationSummary);
-            AutomationProperties.SetAutomationId(card, $"SaveSlot_{slot.Id}");
-            // 存档卡片是代码 new 的：建完按当前窗口风格落一次圆角（Win10 档直角）。
-            LauncherCornerStyle.Sweep(card);
-            _saveCards.Add(view);
-            _saveRowStops.Add(card);
-            SavesSlotsPanel.Children.Add(card);
-
-            firstView ??= view;
-            if (isActive && matchActive is null)
-                matchActive = view;
-            if (string.Equals(previousDirectory, slot.Dir, StringComparison.OrdinalIgnoreCase))
-            {
-                matchPrevious = view;
-            }
-        }
-
-        var initialSelection = matchPrevious ?? matchActive ?? firstView;
-        if (initialSelection is not null)
-            SelectSave(initialSelection);
-        else
-            ClearSaveSelection();
-
-        UpdateSavesDirSummary();
-    }
-
-    private void SavesSection_SizeChanged(object sender, SizeChangedEventArgs args) =>
-        ConfigureResponsiveSavesLayout(args.NewSize.Width);
-
-    private void ConfigureResponsiveSavesLayout(double width)
-    {
-        if (width <= 0)
-            return;
-
-        bool narrowHeader = width < 410;
-        SavesHeader.RowSpacing = narrowHeader ? 8 : 0;
-        Grid.SetRow(SavesHeaderActions, narrowHeader ? 1 : 0);
-        Grid.SetColumn(SavesHeaderActions, narrowHeader ? 0 : 1);
-        Grid.SetColumnSpan(SavesHeaderActions, narrowHeader ? 2 : 1);
-        SavesHeaderActions.HorizontalAlignment = narrowHeader ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        Grid.SetColumnSpan(SavesHeaderTextPanel, narrowHeader ? 2 : 1);
-
-        bool narrowSelection = width < 650;
-        SavesSelectionGrid.RowSpacing = narrowSelection ? 10 : 0;
-        Grid.SetRow(SavesSelectionActions, narrowSelection ? 1 : 0);
-        Grid.SetColumn(SavesSelectionActions, narrowSelection ? 0 : 1);
-        Grid.SetColumnSpan(SavesSelectionActions, narrowSelection ? 2 : 1);
-        SavesSelectionActions.HorizontalAlignment = narrowSelection ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        Grid.SetColumnSpan(SavesSelectionSummaryPanel, narrowSelection ? 2 : 1);
-
-        bool narrowSelectionButtons = width < 520;
-        SaveProfileGrid.RowSpacing = narrowSelectionButtons ? 8 : 0;
-        Grid.SetColumnSpan(SaveProfiles, narrowSelectionButtons ? 2 : 1);
-        Grid.SetRow(SaveProfileActions, narrowSelectionButtons ? 1 : 0);
-        Grid.SetColumn(SaveProfileActions, narrowSelectionButtons ? 0 : 1);
-        Grid.SetColumnSpan(SaveProfileActions, narrowSelectionButtons ? 2 : 1);
-        SavesSelectionActions.RowSpacing = narrowSelectionButtons ? 8 : 0;
-        Grid.SetRow(SaveShareActionButton, narrowSelectionButtons ? 1 : 0);
-        Grid.SetColumn(SaveShareActionButton, narrowSelectionButtons ? 0 : 2);
-        Grid.SetRow(SaveDeleteActionButton, narrowSelectionButtons ? 1 : 0);
-        Grid.SetColumn(SaveDeleteActionButton, narrowSelectionButtons ? 1 : 3);
-
-        bool canBackup = SavesBackupButton.Visibility == Visibility.Visible;
-        bool narrowBackup = width < (canBackup ? 640 : 490);
-        SavesBackupActionsGrid.RowSpacing = narrowBackup ? 8 : 0;
-        Grid.SetColumn(SavesRestoreButton, canBackup ? 1 : 0);
-        Grid.SetRow(SavesImportButton, narrowBackup ? 1 : 0);
-        Grid.SetColumn(SavesImportButton, narrowBackup ? 0 : canBackup ? 2 : 1);
-        Grid.SetRow(SavesImportFolderButton, narrowBackup ? 1 : 0);
-        Grid.SetColumn(SavesImportFolderButton, narrowBackup ? 1 : canBackup ? 3 : 2);
-
-        bool narrowDir = width < 480;
-        SavesDirStrip.RowSpacing = narrowDir ? 10 : 0;
-        Grid.SetColumnSpan(SavesStatusCard, narrowDir ? 2 : 1);
-        Grid.SetRow(SavesBrowseButton, narrowDir ? 1 : 0);
-        Grid.SetColumn(SavesBrowseButton, narrowDir ? 0 : 1);
-        Grid.SetColumnSpan(SavesBrowseButton, narrowDir ? 2 : 1);
-        SavesBrowseButton.HorizontalAlignment = narrowDir ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        Grid.SetColumnSpan(SavesDirInfoGrid, narrowDir ? 2 : 1);
     }
 
     private void SavesNoticeCloseButton_Click(object sender, RoutedEventArgs args)
@@ -1394,6 +1068,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
     private void Pane_Unloaded(object sender, RoutedEventArgs args)
     {
+        FinishSaveTabMotion();
         _noticeTimer.Stop();
     }
 

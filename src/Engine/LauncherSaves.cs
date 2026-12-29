@@ -111,6 +111,26 @@ internal sealed class SaveOperationResult
 /// </summary>
 internal static partial class LauncherSaves
 {
+    // Presentation only. Paths, activation IDs and import mappings stay zero-based.
+    internal static string ManualSlotLabel(int zeroBasedSlot) =>
+        zeroBasedSlot is >= 0 and < ManualSlotCount
+            ? (zeroBasedSlot + 1).ToString("D2", CultureInfo.InvariantCulture)
+            : "–";
+
+    internal static string ReservationScope(string repo, int profile, string root) =>
+        ActivationDigest(repo.ToUpperInvariant(), profile.ToString(CultureInfo.InvariantCulture),
+            Path.TrimEndingDirectorySeparator(root).ToUpperInvariant());
+
+    internal static int ReserveManualSlot(int mask, int slot, bool reserve, bool[] occupied)
+    {
+        if (slot is < 0 or >= ManualSlotCount || occupied.Length != ManualSlotCount || occupied[slot])
+            throw new InvalidOperationException();
+        int next = reserve ? mask | (1 << slot) : mask & ~(1 << slot);
+        for (int i = 0; i < ManualSlotCount; ++i)
+            if (occupied[i]) next &= ~(1 << i);
+        return next & ((1 << ManualSlotCount) - 1);
+    }
+
     private static readonly Regex SlotPattern = new(@"^SARC.*~[0-9a-f]{16}$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     /// <summary>
@@ -1291,6 +1311,22 @@ internal static partial class LauncherSaves
             if (file.IsReadOnly) return SaveOperationResult.Fail("存档文件为只读。", "SaveDelete");
             using var probe = file.Open(FileMode.Open, FileAccess.Read, FileShare.None);
         }
+
+        // History restores whole groups, so a deletion checkpoint must include the other slots too.
+        if (!TryLocalSavePath(BackupDirOf(settings), out var backupRoot, allowMissing: true) ||
+            SavePathsOverlap(root, backupRoot))
+            return SaveOperationResult.Fail("备份位置不可用。", "SaveBackup");
+        var initial = SnapshotRestoreTarget(root, default);
+        SaveOperationResult? CheckDeleteSource()
+        {
+            if (Mcp.McpToolHelpers.DetectRunningGameProcesses(settings).Running) return FolderBusy();
+            return initial.SequenceEqual(SnapshotRestoreTarget(root, default)) ? null :
+                SaveOperationResult.Fail("存档已更改。", "SaveChanged");
+        }
+        var safety = Backup(settings, root, "before-delete", beforePublish: CheckDeleteSource);
+        if (!safety.Ok) return safety.FailureOperation != null ? safety :
+            SaveOperationResult.Fail(safety.Error, "SaveBackup");
+        if (CheckDeleteSource() is { } changed) return changed;
 
         // Only the detached copy may be recursively deleted. A failed settings write restores the whole slot.
         string pending = directory + $".rollback-{Guid.NewGuid():N}";

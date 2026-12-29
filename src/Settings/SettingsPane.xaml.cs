@@ -84,7 +84,13 @@ public sealed partial class SettingsPane : UserControl
     private Func<string, string> _text = static key => key;
     private LauncherText? _launcherText;
     private bool _reduceMotion;
-    internal void SetPageMotionSuppressed(bool suppressed) => _reduceMotion = suppressed;
+    private bool SuppressSettingsMotion => _reduceMotion || _highContrast || _appearance.MotionEffects == AppearanceMotionEffects.Speed;
+    internal void SetPageMotionSuppressed(bool suppressed)
+    {
+        _reduceMotion = suppressed;
+        if (SuppressSettingsMotion) FinishPageTransition();
+        _savesPane?.SetMotionSuppressed(SuppressSettingsMotion);
+    }
     private bool _isOpen;
     private bool _isClosing;
     private int _pageTransitionGeneration;
@@ -134,9 +140,59 @@ public sealed partial class SettingsPane : UserControl
     public string AccountNickname => _nickname ?? string.Empty;
     public string AccountInitials => string.IsNullOrWhiteSpace(_nickname) ? string.Empty : _nickname.Trim()[..1];
 
+    // 两页只在各自首次使用时挂载，切换页面后保留选择、进度和取消逻辑。
+    // 游戏运行检查由外壳提供，卸载仓库时无须先创建存档页。
+    private Func<bool>? _portInUse;
+    private LauncherRepositoryPane? _savesPane;
+    private RepositoryManagePane? _repositoryManagePane;
+
+    private LauncherRepositoryPane EnsureSavesPane()
+    {
+        if (_savesPane is { } existing) return existing;
+        var pane = new LauncherRepositoryPane
+        {
+            Name = "RepositorySettingsControl",
+            Visibility = Visibility.Collapsed,
+            PortInUse = _portInUse
+        };
+        pane.ShareSaveRequested += (root, directory) =>
+        {
+            OpenWorkshopCategoryFiltered("save");
+            WorkshopControl.ShareLocalSave(root, directory);
+        };
+        ApplySavesPalette(pane);
+        ApplySavesLocalization(pane);
+        SavesHost.Children.Add(pane);
+        return _savesPane = pane;
+    }
+
+    private RepositoryManagePane EnsureRepositoryManagePane()
+    {
+        if (_repositoryManagePane is { } existing) return existing;
+        var pane = new RepositoryManagePane
+        {
+            Name = "RepositoryManageControl",
+            Visibility = Visibility.Collapsed,
+            PortInUse = _portInUse
+        };
+        pane.RepositoryStateChanged += (_, _) => RepositoryStateChanged?.Invoke(this, EventArgs.Empty);
+        pane.RepositoryPickerRequested += (_, _) => RepositoryPickerRequested?.Invoke(this, EventArgs.Empty);
+        pane.GameDirectorySettingsRequested += (_, _) => SelectGameDirectoryCategory();
+        pane.LauncherUpdateRequested += (_, _) => SelectUpdatesCategory();
+        pane.BackRequested += (_, _) => BackNavigationRequested?.Invoke(this, EventArgs.Empty);
+        pane.ForwardRequested += (_, _) => EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
+        ApplyRepositoryPalette(pane);
+        if (_launcherText is not null) pane.ApplyLocalization(_launcherText);
+        // 从仓库选择器直接卸载时设置页仍处于折叠状态，确认窗也需要同一 XamlRoot。
+        RepositoryManageHost.Children.Add(pane);
+        return _repositoryManagePane = pane;
+    }
+
     internal void BindPortInUse(Func<bool> inUse)
     {
-        RepositoryManageControl.PortInUse = RepositorySettingsControl.PortInUse = inUse;
+        _portInUse = inUse;
+        if (_savesPane is { } saves) saves.PortInUse = inUse;
+        if (_repositoryManagePane is { } pane) pane.PortInUse = inUse;
     }
 
     internal void BindStorageGuard(Func<bool> busy) => GameDirectoryControl.StorageInUse = busy;
@@ -172,23 +228,13 @@ public sealed partial class SettingsPane : UserControl
                     NavSearchBox.Text = string.Empty;
             }
         });
-        // 「仓库」页的卸载 / 切换版本与「前往选择仓库」都从这里转给外壳：
-        // 首页按钮的状态由外壳按真实登记重算，设置页不自己去改按钮。
-        GameDirectoryControl.UninstallStorageVersion = RepositoryManageControl.RemoveAnalyzedVersionAsync;
-        RepositoryManageControl.RepositoryStateChanged += (_, _) => RepositoryStateChanged?.Invoke(this, EventArgs.Empty);
-        RepositoryManageControl.RepositoryPickerRequested += (_, _) => RepositoryPickerRequested?.Invoke(this, EventArgs.Empty);
-        RepositoryManageControl.GameDirectorySettingsRequested += (_, _) => SelectGameDirectoryCategory();
-        RepositoryManageControl.LauncherUpdateRequested += (_, _) => SelectUpdatesCategory();
+        GameDirectoryControl.UninstallStorageVersion = entry => EnsureRepositoryManagePane().RemoveAnalyzedVersionAsync(entry);
         PrecompileControl.ManageStorageRequested += (_, _) => SelectGameDirectoryCategory();
         ConnectionSettingsControl.OpenUpdateSourcesRequested += (_, _) =>
         {
             SelectUpdatesCategory();
             UpdateControl.ExpandOptions();
         };
-        // 「仓库」页自己那层两级列表（仓库 ⇄ 版本）也要出声：退回报表 = 返回（back），
-        // 进版本列表 = 按下（selected）。复用本页已有的两个事件，不另开一套播放路径。
-        RepositoryManageControl.BackRequested += (_, _) => BackNavigationRequested?.Invoke(this, EventArgs.Empty);
-        RepositoryManageControl.ForwardRequested += (_, _) => EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
         // 「更新」面板只发出意图，真正的检查 / 安装仍由外壳执行；事件名与外壳订阅保持不变。
         UpdateControl.CheckRequested += (_, _) => UpdateCheckRequested?.Invoke(this, EventArgs.Empty);
         UpdateControl.InstallRequested += (_, _) => UpdateInstallRequested?.Invoke(this, EventArgs.Empty);
@@ -226,15 +272,9 @@ public sealed partial class SettingsPane : UserControl
             OpenWorkshopCategoryFiltered("preset");
             await WorkshopControl.OpenPresetPublishAsync();
         };
-        RepositorySettingsControl.ShareSaveRequested += (root, directory) =>
-        {
-            OpenWorkshopCategoryFiltered("save");
-            WorkshopControl.ShareLocalSave(root, directory);
-        };
         WorkshopControl.CanShowSummary = () => IsOpenAndActive &&
             (WorkshopControl.Visibility == Visibility.Visible || ModsControl.Visibility == Visibility.Visible);
-        WorkshopControl.CardMotionAllowed = () => !_reduceMotion && !_highContrast &&
-            _appearance.MotionEffects != AppearanceMotionEffects.Speed;
+        WorkshopControl.CardMotionAllowed = () => !SuppressSettingsMotion;
         ModsControl.CanShowSync = () => IsOpenAndActive && ModsControl.Visibility == Visibility.Visible;
         ModsControl.StartTransfer = WorkshopControl.StartTransfer;
         WorkshopControl.CatalogChecked += ModsControl.SetCatalog;
@@ -401,7 +441,7 @@ public sealed partial class SettingsPane : UserControl
     internal Task RequestRetiredVersionUninstallAsync(string repo, string version, Action<string> report)
     {
         FlushPendingAppearance();
-        return RepositoryManageControl.RequestRetiredVersionUninstallAsync(repo, version, report);
+        return EnsureRepositoryManagePane().RequestRetiredVersionUninstallAsync(repo, version, report);
     }
 
     /// <summary>「仓库」页空状态里的「前往选择仓库」：外壳收起本面板并打开首页仓库面板。</summary>
@@ -713,7 +753,7 @@ public sealed partial class SettingsPane : UserControl
         ApplyPortUpdateLocalization();
         ApplyPagePalette(palette, highContrast);
         ApplyRoundedSettings();
-        RepositoryManageControl.ApplyCornerStyle(LauncherDialogTheme.RoundedFromResources());
+        _repositoryManagePane?.ApplyCornerStyle(LauncherDialogTheme.RoundedFromResources());
         // 设置面板三层：完整档保留毛玻璃（按深浅主题调校 TintOpacity / Luminosity / FallbackColor，
         // 避免浅色主题下对透明窗口模糊出浑浊深灰），极速档按同一批参数折算等效压暗实色。
         Color backdropTint = highContrast
@@ -1009,7 +1049,7 @@ public sealed partial class SettingsPane : UserControl
             else
                 _lastCategoryIndex = _selectedIndex;
         }
-        // ── 第一段：只做零 IO、零重建的轻量赋值，让面板立刻可见并开始滑入。
+        // ── 第一段：准备选中页并切换可见性，让面板立刻开始滑入。
         // 内容填充（分类页 Refresh、列表重建、响应式布局）放到第二段，否则用户
         // 点开设置后要等整棵内容填完才看到面板，表现为「点了没反应，1~2 秒后突然出现」。
         SyncNavigationSection();
@@ -1094,15 +1134,19 @@ public sealed partial class SettingsPane : UserControl
         completion?.TrySetResult(false);
     }
 
+    private void ApplySavesLocalization(LauncherRepositoryPane pane)
+    {
+        if (_launcherText is not null) pane.ApplyLanguage(_launcherText.Language);
+        pane.ApplyLocalization(_text);
+    }
+
     private void SetCategoryText()
     {
         if (_launcherText is not null)
             ConnectionSettingsControl.ApplyLocalization(_launcherText);
+        if (_savesPane is { } saves) ApplySavesLocalization(saves);
         if (_launcherText is not null)
-            RepositorySettingsControl.ApplyLanguage(_launcherText.Language);
-        RepositorySettingsControl.ApplyLocalization(_text);
-        if (_launcherText is not null)
-            RepositoryManageControl.ApplyLocalization(_launcherText);
+            _repositoryManagePane?.ApplyLocalization(_launcherText);
         SyncNavigationSection();
         for (int i = 0; i < _categories.Length; i++)
             AutomationProperties.SetName(_categories[i], NavigationLabel(i));
@@ -1365,18 +1409,26 @@ public sealed partial class SettingsPane : UserControl
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
         WorkshopControl.ApplyExtendedPalette((Brush)Resources["SurfaceBrush"], (Brush)Resources["OnAccentSoftBrush"], highContrast);
-        RepositorySettingsControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
-            (Brush)Resources["TitleBrush"], (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
-            (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"], (Brush)Resources["OnAccentSoftBrush"]);
-        // 仓库管理页：卡片 / 描边 / 正文 / 次要文字 / 强调 / 强调淡底，与「目录」「预编译」同一套入参。
-        RepositoryManageControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
-            (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
-            (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
+        if (_savesPane is { } saves) ApplySavesPalette(saves);
+        if (_repositoryManagePane is { } repositoryPane) ApplyRepositoryPalette(repositoryPane);
         ModsControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
         ModsControl.ApplyExtendedPalette((Brush)Resources["SurfaceBrush"], (Brush)Resources["OnAccentSoftBrush"], highContrast);
     }
+
+    private void ApplySavesPalette(LauncherRepositoryPane pane)
+    {
+        pane.SetMotionSuppressed(SuppressSettingsMotion);
+        pane.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
+            (Brush)Resources["TitleBrush"], (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
+            (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"], (Brush)Resources["OnAccentSoftBrush"]);
+    }
+
+    private void ApplyRepositoryPalette(RepositoryManagePane pane) =>
+        pane.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
+            (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
+            (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
 
     // Keep the closed controls and the dropdowns that own keyboard input in sync.
     private IEnumerable<ComboBox> PanelComboBoxes() =>
@@ -2014,9 +2066,9 @@ public sealed partial class SettingsPane : UserControl
             : index == Array.IndexOf(_categories, AccountButton) ? AccountPreferenceStops().FirstOrDefault() ?? AccountActionButton
             : index == Array.IndexOf(_categories, ConnectionButton) ? ConnectionFocusStops().FirstOrDefault() ?? BackButton
             : index == Array.IndexOf(_categories, SavesButton)
-                ? RepositorySettingsControl.FocusStops().FirstOrDefault() ?? BackButton
+                ? _savesPane?.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, RepositoryButton)
-                    ? RepositoryManageControl.FocusStops().FirstOrDefault() ?? BackButton
+                    ? _repositoryManagePane?.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, PrecompileButton)
                     ? PrecompileControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, ModsButton)
@@ -2057,12 +2109,14 @@ public sealed partial class SettingsPane : UserControl
             return;
         }
         if (_selectedIndex >= 0 && _categories[_selectedIndex] == RepositoryButton &&
-            RepositoryManageControl.TryReturnToRepositoryList()) return;
+            _repositoryManagePane?.TryReturnToRepositoryList() == true) return;
         NavigateBackOrDismiss();
     }
 
     private void NavigateBackOrDismiss(bool keyboard = true)
     {
+        if (_selectedIndex >= 0 && _categories[_selectedIndex] == SavesButton &&
+            _savesPane?.TryCloseSlotDetails() == true) return;
         BackNavigationRequested?.Invoke(this, EventArgs.Empty);
         if (_selectedIndex >= 0)
             ReturnToNavigationWithoutSound(keyboard);
@@ -2072,7 +2126,7 @@ public sealed partial class SettingsPane : UserControl
 
     internal bool HasOpenTransientPopup => _personalizationDialog is not null || _themeRemovalMenu is not null || _preferenceMenu is not null ||
         PanelComboBoxes().Append(ConnectionSettingsControl.OpenComboBox)
-        .Any(combo => combo?.IsDropDownOpen == true) || RepositorySettingsControl.IsMenuOpen;
+        .Any(combo => combo?.IsDropDownOpen == true) || _savesPane?.IsMenuOpen == true;
 
     internal bool IsFocusWithinPane(object? focused)
     {
@@ -2136,7 +2190,8 @@ public sealed partial class SettingsPane : UserControl
         int generation = _pageTransitionGeneration;
         bool entering = IsSettingsOverview;
         RenderTargetBitmap? frame = null;
-        if (drill && !_reduceMotion && !_highContrast && _appearance.MotionEffects != AppearanceMotionEffects.Speed)
+        bool animate = drill && !SuppressSettingsMotion;
+        if (animate)
         {
             string query = NavSearchBox.Text;
             frame = await _settingsCapture.CaptureAsync(SettingsPages);
@@ -2147,23 +2202,42 @@ public sealed partial class SettingsPane : UserControl
 
         change();
         LauncherCrashContext.Record(LauncherCrashContext.Action.Ready);
-        if (frame is null || generation != _pageTransitionGeneration) return;
+        if (!animate || SuppressSettingsMotion || generation != _pageTransitionGeneration || !_isOpen || _isClosing) return;
         try
         {
-            PreviousSettingsPage.Background = new ImageBrush { ImageSource = frame, Stretch = Stretch.Fill };
-            PreviousSettingsPage.Visibility = Visibility.Visible;
-            // The snapshot's base opacity is one. Hold the exit at zero until
-            // the UI thread removes it, even if Completed arrives a frame late.
+            // The 36 ms capture budget only affects the outgoing layer. Even if a
+            // preceding capture is still pending, the live page always animates.
             var story = _pageStoryboard = new Storyboard { FillBehavior = FillBehavior.HoldEnd };
-            if (entering)
-                story.Children.Add(new DrillInThemeAnimation { ExitTarget = PreviousSettingsPage, EntranceTarget = SettingsPages });
-            else
-                story.Children.Add(new DrillOutThemeAnimation { ExitTarget = PreviousSettingsPage, EntranceTarget = SettingsPages });
+            double start = entering ? .955 : 1.045;
+            Add(SettingsPageScale, "ScaleX", start, 1, 250);
+            Add(SettingsPageScale, "ScaleY", start, 1, 250);
+            Add(SettingsPages, "Opacity", 0, 1, 180);
+            if (frame is not null)
+            {
+                PreviousSettingsPage.Background = new ImageBrush { ImageSource = frame, Stretch = Stretch.Fill };
+                PreviousSettingsPage.Visibility = Visibility.Visible;
+                double end = entering ? 1.025 : .975;
+                Add(PreviousPageScale, "ScaleX", 1, end, 155);
+                Add(PreviousPageScale, "ScaleY", 1, end, 155);
+                Add(PreviousSettingsPage, "Opacity", 1, 0, 145);
+            }
             story.Completed += (_, _) =>
             {
                 if (ReferenceEquals(story, _pageStoryboard)) FinishPageTransition();
             };
             story.Begin();
+
+            void Add(DependencyObject target, string property, double from, double to, int ms)
+            {
+                var motion = new DoubleAnimation
+                {
+                    From = from, To = to, Duration = TimeSpan.FromMilliseconds(ms),
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                };
+                Storyboard.SetTarget(motion, target);
+                Storyboard.SetTargetProperty(motion, property);
+                story.Children.Add(motion);
+            }
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
@@ -2202,7 +2276,7 @@ public sealed partial class SettingsPane : UserControl
     }
 
     /// <summary>
-    /// 只切换分类页的可见性：纯属性赋值，零 IO、零重建。
+    /// 切换分类页的可见性。存档与仓库管理页首次选中时创建，扫描仍留给第二段。
     /// 打开面板的第一段就调用它，让正确的分类页立刻可见，内容稍后由
     /// <see cref="UpdateCategoryContent"/> 的第二段填充。
     /// </summary>
@@ -2239,9 +2313,10 @@ public sealed partial class SettingsPane : UserControl
             RefreshAboutPeople();
         EmptyContent.Visibility = Visibility.Collapsed;
         ConnectionSettingsControl.Visibility = connection ? Visibility.Visible : Visibility.Collapsed;
-        // 「存档」仍走旧控件；「仓库」改由本地仓库管理页承载。
-        RepositorySettingsControl.Visibility = saves ? Visibility.Visible : Visibility.Collapsed;
-        RepositoryManageControl.Visibility = repository ? Visibility.Visible : Visibility.Collapsed;
+        if (saves) EnsureSavesPane().Visibility = Visibility.Visible;
+        else if (_savesPane is { } savesPane) savesPane.Visibility = Visibility.Collapsed;
+        if (repository) EnsureRepositoryManagePane().Visibility = Visibility.Visible;
+        else if (_repositoryManagePane is { } pane) pane.Visibility = Visibility.Collapsed;
         GameDirectoryControl.Visibility = gameDirectory ? Visibility.Visible : Visibility.Collapsed;
         LaunchParamsControl.Visibility = launchParams ? Visibility.Visible : Visibility.Collapsed;
         PrecompileControl.Visibility = precompile ? Visibility.Visible : Visibility.Collapsed;
@@ -2256,7 +2331,7 @@ public sealed partial class SettingsPane : UserControl
 
     private void UpdateCategoryContent(bool suppressChildEntrance = false, string? workshopKind = null)
     {
-        // 先切换各分类页的可见性（纯属性赋值，零 IO、零重建），再按分类填内容。
+        // 先切换各分类页的可见性，再按分类填内容。
         UpdateCategoryVisibility();
         bool childReduceMotion = _reduceMotion || suppressChildEntrance;
         var account = _selectedIndex == Array.IndexOf(_categories, AccountButton);
@@ -2278,9 +2353,9 @@ public sealed partial class SettingsPane : UserControl
 
         // 「存档」显示存档段；「仓库」显示本地仓库管理（重扫占用 + 播进场动画）。
         if (saves)
-            RepositorySettingsControl.ShowSection(true, childReduceMotion);
+            EnsureSavesPane().ShowSection(true, SuppressSettingsMotion, suppressChildEntrance);
         else if (repository)
-            RepositoryManageControl.Activate(childReduceMotion);
+            EnsureRepositoryManagePane().Activate(childReduceMotion);
         else if (mods)
             RefreshModsCategory();
         else if (workshop)
@@ -2676,8 +2751,8 @@ public sealed partial class SettingsPane : UserControl
         // 「仓库」页是两级列表：ListView 自己处理 ↑↓ / Enter，「本页」处理 → 进入、← / Esc 返回。
         // 先问它一句，别让分类导航把方向键抢走（否则列表里按一下↓就跳到下一个分类）。
         if (_selectedIndex == Array.IndexOf(_categories, RepositoryButton) &&
-            IsWithin(focused as DependencyObject, RepositoryManageControl) &&
-            RepositoryManageControl.WantsKey(key))
+            _repositoryManagePane is { } repositoryPane &&
+            IsWithin(focused as DependencyObject, repositoryPane) && repositoryPane.WantsKey(key))
             return;
         var openCombo = PanelComboBoxes()
             .Append(ConnectionSettingsControl.OpenComboBox)
@@ -2685,7 +2760,7 @@ public sealed partial class SettingsPane : UserControl
             .Append(AiIntegrationControl.OpenComboBox).FirstOrDefault(combo => combo?.IsDropDownOpen == true);
         bool repositoryMenuOpen = _selectedIndex >= 0 &&
             _selectedIndex == Array.IndexOf(_categories, SavesButton) &&
-            RepositorySettingsControl.IsMenuOpen;
+            _savesPane?.IsMenuOpen == true;
         if (repositoryMenuOpen || _themeRemovalMenu is not null || _preferenceMenu is not null)
             return;
         if (key == VirtualKey.Enter && focused is ToggleSwitch toggleSwitch)
@@ -2795,7 +2870,7 @@ public sealed partial class SettingsPane : UserControl
 
         bool generalPage = _selectedIndex == Array.IndexOf(_categories, GeneralButton);
         bool widgetsPage = _selectedIndex == Array.IndexOf(_categories, WidgetsButton);
-        bool repositoryPage = ReferenceEquals(_categories[_selectedIndex], SavesButton);
+        bool savesPage = ReferenceEquals(_categories[_selectedIndex], SavesButton);
         bool updatesPage = _selectedIndex == Array.IndexOf(_categories, UpdatesButton);
         bool gameDirectoryPage = _selectedIndex == Array.IndexOf(_categories, GameDirectoryButton);
         bool launchParamsPage = _selectedIndex == Array.IndexOf(_categories, LaunchParamsButton);
@@ -2803,7 +2878,7 @@ public sealed partial class SettingsPane : UserControl
         bool workshopPage = UsesWorkshopControl(_selectedIndex);
         bool pluginsPage = _selectedIndex == Array.IndexOf(_categories, PluginsButton);
         bool aboutPage = _selectedIndex == Array.IndexOf(_categories, AboutButton);
-        if (repositoryPage && RepositorySettingsControl.IsMenuOpen)
+        if (savesPage && _savesPane?.IsMenuOpen == true)
             return; // The native popup owns arrows, Tab and Escape while open.
         var previewStops = GetSelectedPageFocusStops();
         var previewField = FindSettingsFocusStop(focused, previewStops);
@@ -2871,9 +2946,14 @@ public sealed partial class SettingsPane : UserControl
             {
                 args.Handled = true;
                 int direction = key == VirtualKey.Down ? 1 : -1;
+                if (savesPage)
+                {
+                    FocusControl(_savesPane?.FindSlotNeighbor(previewField, previewStops, vertical: true, direction)
+                        ?? SectionFocusTarget);
+                    return;
+                }
                 int target = Array.IndexOf(previewStops, previewField) + direction;
-                var sameRow = repositoryPage ? RepositorySettingsControl.FindHorizontalStop(previewField, direction)
-                    : generalPage ? FindGeneralHorizontalStop(previewField, direction)
+                var sameRow = generalPage ? FindGeneralHorizontalStop(previewField, direction)
                     : updatesPage ? FindUpdateHorizontalStop(previewField, direction)
                     : launchParamsPage ? LaunchParamsControl.FindHorizontalStop(previewField, direction)
                     : aboutPage ? FindAboutHorizontalStop(previewField, direction)
@@ -2889,7 +2969,7 @@ public sealed partial class SettingsPane : UserControl
                     return;
                 args.Handled = true;
                 int direction = key == VirtualKey.Right ? 1 : -1;
-                var next = repositoryPage ? RepositorySettingsControl.FindHorizontalStop(previewField, direction)
+                var next = savesPage ? _savesPane?.FindHorizontalStop(previewField, direction)
                     : workshopPage ? WorkshopControl.FindHorizontalStop(previewField, direction)
                     : generalPage ? FindGeneralHorizontalStop(previewField, direction)
                     : updatesPage ? FindUpdateHorizontalStop(previewField, direction)
@@ -3082,8 +3162,8 @@ public sealed partial class SettingsPane : UserControl
             return Array.Empty<Control>();
 
         Control[] stops = ReferenceEquals(_categories[_selectedIndex], GeneralButton) ? GeneralSettingsFocusStops()
-            : ReferenceEquals(_categories[_selectedIndex], SavesButton) ? RepositorySettingsControl.FocusStops()
-            : ReferenceEquals(_categories[_selectedIndex], RepositoryButton) ? RepositoryManageControl.FocusStops()
+            : ReferenceEquals(_categories[_selectedIndex], SavesButton) ? _savesPane?.FocusStops() ?? []
+            : ReferenceEquals(_categories[_selectedIndex], RepositoryButton) ? _repositoryManagePane?.FocusStops() ?? []
             : ReferenceEquals(_categories[_selectedIndex], PrecompileButton) ? PrecompileControl.FocusStops()
             : ReferenceEquals(_categories[_selectedIndex], PersonalizationButton) ? AppearanceFocusStops()
             : ReferenceEquals(_categories[_selectedIndex], WidgetsButton) ? WidgetsFocusStops()
@@ -3213,7 +3293,7 @@ public sealed partial class SettingsPane : UserControl
         Closing?.Invoke(this, EventArgs.Empty);
         // 先取消自检，等抽屉滑出后再折叠子页，避免动画中途露出空白底板。
         AiIntegrationControl.Deactivate();
-        RepositoryManageControl.Deactivate();
+        _repositoryManagePane?.Deactivate();
         Animate(false, ++_animationGeneration, shellTransition);
     }
     private void Animate(bool opening, int generation, bool shellTransition = false)

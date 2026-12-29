@@ -7,6 +7,18 @@ void Check(bool ok, string message)
     count++;
 }
 
+const int deviceLost = unchecked((int)0x887A0005);
+Check(LaunchExitPolicy.IsStartupFailure(deviceLost, 90, true, false, null), "slow failure before first window");
+Check(LaunchExitPolicy.IsStartupFailure(1, 2, false, false, null), "Series S startup grace boundary");
+Check(!LaunchExitPolicy.IsStartupFailure(1, 2.01, false, false, null), "outside startup grace");
+Check(!LaunchExitPolicy.IsStartupFailure(deviceLost, 3600, false, false, null), "no LARP relaunch during gameplay");
+Check(!LaunchExitPolicy.IsStartupFailure(-1, 120, false, false, false), "missing world signal alone cannot trigger retry");
+Check(!LaunchExitPolicy.IsStartupFailure(1, null, false, false, null), "no timing evidence");
+Check(!LaunchExitPolicy.IsStartupFailure(deviceLost, 1, true, false, true), "world evidence overrides window polling");
+Check(!LaunchExitPolicy.IsStartupFailure(0, 1, true, false, null), "clean shutdown");
+Check(!LaunchExitPolicy.IsStartupFailure(-1, 1, true, true, null), "forced stop");
+Check(!LaunchExitPolicy.IsStartupFailure(unchecked((int)0xC000013A), 1, true, false, null), "Ctrl+C shutdown");
+
 Check(KnownGoodRun.Qualifies(true, 0, 120, false, false), "normal exit");
 Check(!KnownGoodRun.Qualifies(false, 0, 600, false, false), "wrapper or unknown window");
 Check(!KnownGoodRun.Qualifies(true, 0, 119, false, false), "early exit");

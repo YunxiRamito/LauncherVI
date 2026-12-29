@@ -200,6 +200,18 @@ internal static partial class LauncherWorkshopStore
         !path.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) &&
         (!IsToggleablePlugin(path) || Path.GetFileName(path).Length + DisabledSuffix.Length <= 255);
 
+    // A menu may use either the deployed build paths or paths relative to the VISE core.
+    // Require one convention for the entire menu and the same loader for all files.
+    internal static string? ViseMenuPrefix(string root, string menu, IEnumerable<string> files)
+    {
+        if (VisePrefix(root) is not { } prefix) return null;
+        bool Deployed(string path) => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+            SafeVisePath(path[prefix.Length..]);
+        if (!Deployed(menu.Replace('\\', '/'))) return null;
+        if (files.All(Deployed)) return "";
+        return files.All(file => SafeVisePath(file)) ? prefix : null;
+    }
+
     private static bool ViseFileMatches(WorkshopInstalledRecord record, string relative, string fullPath) =>
         record.FileHashes.TryGetValue(relative, out string? hash) &&
         LauncherPaths.TryResolveFileInside(record.InstalledPath, fullPath, out string path) &&

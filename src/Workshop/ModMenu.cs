@@ -396,8 +396,17 @@ internal sealed partial record ModMenu(string Id, ModMenu.Field[] Fields)
                 // A button in a submenu's group adds an action array and an action object.
                 using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 10 });
                 var menu = ParseMenu(id, doc.RootElement) with { Installation = record };
+                string prefix = "";
+                if (menu.HasBindings && record.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins)
+                {
+                    var files = menu.Inputs.Select(f => f.Config).OfType<Binding>().Select(c => c.File);
+                    if (LauncherWorkshopStore.ViseMenuPrefix(record.InstalledPath, candidates[0], files) is not { } resolved)
+                        continue;
+                    prefix = resolved;
+                    menu = menu with { ConfigRoot = Path.Combine(record.InstalledPath, prefix) };
+                }
                 if (menu.Inputs.Any(f => f.Config is { } c && !record.Files.Any(path =>
-                    path.Replace('\\', '/').Equals(c.File, StringComparison.OrdinalIgnoreCase)))) continue;
+                    path.Replace('\\', '/').Equals(prefix + c.File, StringComparison.OrdinalIgnoreCase)))) continue;
                 return menu;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException

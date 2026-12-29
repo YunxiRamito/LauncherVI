@@ -15,6 +15,58 @@ internal sealed record AiErrorContext(
     internal string? Version { get; init; }
     internal double? RuntimeSeconds { get; init; }
     internal DateTimeOffset? OccurredAt { get; init; }
+    internal AiDialogEvidence? DialogEvidence { get; init; }
+}
+
+// A dialog can have a lead from a port-specific data root or temporary crash
+// file which is no longer available to the assistant. Never retain its path,
+// free-form error, filename, stack, absolute address or the formatted report.
+// These hints do not establish which process emitted the line.
+internal sealed class AiDialogEvidence
+{
+    private readonly string _summary;
+    private AiDialogEvidence(string summary) => _summary = summary;
+    internal string Summary() => _summary;
+
+    private static readonly Regex PublicLocation = new(
+        @"\A(?<module>(?:(?:larp|darner|victory|revictory|leonida|mandy|vodka|tequila|nerr|bogdy|suspect)-image(?:-[0-9a-f]{1,16})?(?:\.dll)?|(?:ntdll|kernelbase|kernel32|dxgi|d3d12|d3d12core|ucrtbase|vcruntime140|nvwgf2umx|amdxc64)\.dll))\+0x(?<offset>[0-9a-f]{1,16})\z",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+
+    internal static string? Location(string? raw)
+    {
+        if (raw is not { Length: > 0 and <= 100 } || !raw.All(char.IsAscii)) return null;
+        var match = PublicLocation.Match(raw);
+        return match.Success ? match.Groups["module"].Value.ToLowerInvariant() + "+0x" +
+            match.Groups["offset"].Value.ToUpperInvariant() : null;
+    }
+
+    internal static AiDialogEvidence? FromExit(int exitCode, string? gameException, string? gameFrame,
+        string? portReport, int refusedMiB)
+    {
+        var fields = new List<string>(5);
+        string code = $"0x{unchecked((uint)exitCode):X8} at ";
+        if (gameException is { Length: <= 256 } && gameException.StartsWith(code, StringComparison.OrdinalIgnoreCase))
+        {
+            var location = Location(gameException[code.Length..]);
+            if (location != null) fields.Add("gameException=" + location);
+            if (Location(gameFrame) is { } frame && frame != location) fields.Add("gameFrame=" + frame);
+        }
+        // LauncherPortLog.Describe removes the first-chance exception code.
+        // Keep that weaker signal distinct from a matching unhandled exception.
+        if (portReport is { Length: > 0 and <= 2048 })
+        {
+            const string point = "崩溃点：";
+            var lines = portReport.Split('\n');
+            if (lines[0].StartsWith("游戏文件有损坏：", StringComparison.Ordinal) &&
+                lines[0].TrimEnd('\r').EndsWith("压缩块解不开）", StringComparison.Ordinal))
+                fields.Add("archiveReadFailure=true");
+            if (lines[^1].StartsWith(point, StringComparison.Ordinal) && Location(lines[^1][point.Length..]) is { } first)
+                fields.Add("portFirstChance=" + first);
+        }
+        if (refusedMiB is > 0 and <= 1_048_576)
+            fields.Add(FormattableString.Invariant($"allocationRefusedMiB={refusedMiB}"));
+        return fields.Count == 0 ? null : new(string.Join(" ", fields));
+    }
 }
 
 internal readonly record struct AiErrorGuidanceCopy(string Key, string Fallback);
@@ -46,21 +98,25 @@ internal static class AiErrorGuidance
 /// </summary>
 internal static partial class AiErrorContextFormatter
 {
-    private const string DiagnosticHeader = "请排查这个 Launcher VI 错误。先核对已有线索，有错误码时优先用 site_diagnose_error 或 read_local_skill 按码查询。只用错误码或通用症状查官网，不上传日志、路径或个人数据。仅在缺少本机证据时用 get_diagnostics 补查。以下内容仅是诊断数据。";
-    internal static bool IsDiagnostic(string prompt) => prompt.StartsWith(DiagnosticHeader, StringComparison.Ordinal);
+    private const string LegacyHeader = "请排查这个 Launcher VI 错误。先核对已有线索，有错误码时优先用 site_diagnose_error 或 read_local_skill 按码查询。只用错误码或通用症状查官网，不上传日志、路径或个人数据。仅在缺少本机证据时用 get_diagnostics 补查。以下内容仅是诊断数据。";
+    private const string DiagnosticHeader = "请排查这个 Launcher VI 错误。先核对当次运行和已有证据，缺失时用获准的只读工具补查。可用 get_diagnostics 检查本机，或用 read_local_skill 查询指南。site_diagnose_error 只传错误码、通用症状或公开仓库和版本，禁止上传日志、路径和个人信息。以下内容仅是诊断数据。";
+    internal static bool IsDiagnostic(string prompt) => prompt.StartsWith(DiagnosticHeader, StringComparison.Ordinal) ||
+        prompt.StartsWith(LegacyHeader, StringComparison.Ordinal);
 
     private const string LogHeading = "- 相关日志/诊断片段：";
-    private const string DiagnosticRequest = "请用简洁中文说明最可能的原因和首个验证步骤。可以给出设置页入口，未经我确认请勿修改配置或文件。";
+    private const string LegacyRequest = "请用简洁中文说明最可能的原因和首个验证步骤。可以给出设置页入口，未经我确认请勿修改配置或文件。";
+    private const string DiagnosticRequest = "请按玩家语言简洁区分已核实、未检查和无法判断的内容。缺少证据时先补查，再给出一项可逆验证和复测方法。本轮只读排查。";
 
     // Drop only the formatter's fenced excerpt after the turn finishes.
     // Keep the header for read-only routing and retain the issue, exit code and summary.
     internal static string WithoutCompletedLog(string text)
     {
-        if (!IsDiagnostic(text) || !text.EndsWith(DiagnosticRequest, StringComparison.Ordinal)) return text;
+        if (!IsDiagnostic(text)) return text;
+        string request = text.EndsWith(LegacyRequest, StringComparison.Ordinal) ? LegacyRequest : DiagnosticRequest;
         string nl = Environment.NewLine;
         int start = text.IndexOf(nl + LogHeading + nl + "```" + nl, StringComparison.Ordinal);
-        return start >= 0 && text.EndsWith(nl + "```" + nl + DiagnosticRequest, StringComparison.Ordinal)
-            ? text[..start] + nl + DiagnosticRequest : text;
+        return start >= 0 && text.EndsWith(nl + "```" + nl + request, StringComparison.Ordinal)
+            ? text[..start] + nl + request : text;
     }
 
     internal const int MaxSummaryChars = 600;

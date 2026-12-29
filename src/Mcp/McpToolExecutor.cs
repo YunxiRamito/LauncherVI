@@ -47,10 +47,16 @@ internal static partial class McpToolExecutor
             "get_launcher_status" => await GetLauncherStatusAsync(cancellation).ConfigureAwait(false),
             "get_active_context" => await ActiveContextAsync(args, cancellation).ConfigureAwait(false),
             "get_local_hardware" => McpToolResult.Ok(await GetLocalHardwareAsync(cancellation).ConfigureAwait(false)),
+            "get_game_run_diagnostics" => GetGameRunDiagnostics(cancellation),
+            "get_crash_evidence" or "compare_game_runs" or "get_recent_changes" =>
+                EvidenceResult(McpRunEvidence.Inspect(toolName, args, cancellation)),
+            "inspect_game_directory" or "inspect_mod_environment" or "verify_game_files" =>
+                EvidenceResult(McpEnvironmentDiagnostics.Inspect(toolName, args, cancellation)),
             "get_all_settings" => GetAllSettings(),
             "list_repositories" => await ListRepositoriesAsync(args, cancellation).ConfigureAwait(false),
             "get_diagnostics" => GetDiagnostics(args, cancellation),
             "list_saves_and_mods" => ListSavesAndMods(cancellation),
+            "inspect_workshop_installation" => McpWorkshopDiagnostics.Inspect(args, cancellation),
             "scan_saves_directory" => McpSaveTools.Scan(args, cancellation),
             "import_saves_from_directory" => await McpSaveTools.ImportAsync(args, fileSession, cancellation).ConfigureAwait(false),
             "check_updates" => await CheckUpdatesAsync(args, cancellation).ConfigureAwait(false),
@@ -78,6 +84,24 @@ internal static partial class McpToolExecutor
         var hardware = await HardwareReader.ReadAsync(cancellation).ConfigureAwait(false);
         hardware["livePerformance"] = await load.ConfigureAwait(false);
         return hardware;
+    }
+
+    private static McpToolResult EvidenceResult(JsonObject result) =>
+        new(result, result["ok"]?.GetValue<bool>() == false);
+
+    private static McpToolResult GetGameRunDiagnostics(CancellationToken cancellation)
+    {
+        try
+        {
+            return EvidenceResult(McpRunEvidence.Recent(cancellation));
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return McpToolResult.Fail("run_history_unavailable", "本机运行记录暂时无法读取。未读取原始日志或其他目录。稍后可重试。", new JsonObject
+            {
+                ["retryable"] = true
+            });
+        }
     }
 
     private static async Task<McpToolResult> GetLauncherStatusAsync(CancellationToken cancellation)

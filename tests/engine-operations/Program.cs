@@ -14,11 +14,12 @@ bool extrasOnly = args.Length == 2 && args[1] == "--extras";
 bool shadersOnly = args.Length == 2 && args[1] == "--shaders-only";
 bool backupsOnly = args.Length == 2 && args[1] == "--save-backups";
 bool foldersOnly = args.Length == 2 && args[1] == "--save-folders";
+bool workshopSavesOnly = args.Length == 2 && args[1] == "--workshop-saves";
 bool flyoutOnly = args.Length == 2 && args[1] == "--flyout-ini";
 bool portOnly = args.Length == 2 && args[1] == "--port-operation";
 bool presetsOnly = args.Length == 2 && args[1] == "--presets";
-if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !foldersOnly && !flyoutOnly && !portOnly && !presetsOnly) || !Path.IsPathFullyQualified(args[0]))
-    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--save-folders|--flyout-ini|--port-operation|--presets].");
+if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !foldersOnly && !workshopSavesOnly && !flyoutOnly && !portOnly && !presetsOnly) || !Path.IsPathFullyQualified(args[0]))
+    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--save-folders|--workshop-saves|--flyout-ini|--port-operation|--presets].");
 
 // Never clean the caller's directory. Each run owns only this fresh child.
 string root = Path.Combine(Path.GetFullPath(args[0]), $"engine-checks-{Guid.NewGuid():N}");
@@ -315,12 +316,26 @@ async Task TestSaveBackupsAsync()
     var manual = LauncherSaves.Backup(config, source);
     Check(manual.Ok && manual.File != expired.File && Directory.GetFiles(dir, "saves-*.zip").Length == 4,
         "manual backup creates a distinct file even when identical");
+    var page = LauncherSaves.ReadBackupHistory(config, 2, default);
+    Check(page.Rows.Count == 2 && page.More && page.Rows[0].WrittenUtc >= page.Rows[1].WrittenUtc,
+        "history shows the newest group checkpoints first and reports another page");
+    var archiveRow = page.Rows[0];
+    Check(LauncherSaves.MatchesBackupHistory(archiveRow, archiveRow.Info, config) &&
+        !LauncherSaves.MatchesBackupHistory(archiveRow with { Bytes = archiveRow.Bytes + 1 }, archiveRow.Info, config),
+        "history refuses a stale backup selection");
+    config.Saves.Profile = 1;
+    Check(!LauncherSaves.MatchesBackupHistory(archiveRow, archiveRow.Info, config) &&
+        LauncherSaves.ReadBackupHistory(config, 12, default).Rows.Count == 0,
+        "history and restore entries stay scoped to the selected save group");
+    config.Saves.Profile = 0;
 
     string damaged = Path.Combine(dir, "damaged.zip");
     ZipFile.CreateFromDirectory(source, damaged, CompressionLevel.NoCompression, false);
     var raw = File.ReadAllBytes(damaged);
     raw[raw.AsSpan().IndexOf("bbb"u8)] ^= 0x01;
     File.WriteAllBytes(damaged, raw);
+    Check(LauncherSaves.ReadBackupHistory(config, 12, default).Rows.All(entry => entry.File != damaged),
+        "history excludes unrelated archives in a shared backup location");
     Check(LauncherSaves.InspectBackup(damaged).Status == "ok", "metadata inspection does not read payloads");
     string stale = Path.Combine(dir, "stale.zip");
     File.Copy(first.File, stale);
@@ -539,6 +554,12 @@ try
         PresetChecks.Run(Check);
         await LauncherVI.PresetClientChecks.RunAsync(Check);
         Console.WriteLine($"PASS: {passed} preset checks");
+        return;
+    }
+    if (workshopSavesOnly)
+    {
+        await WorkshopSaveChecks.Run(root, Check);
+        Console.WriteLine($"PASS {passed} workshop save checks");
         return;
     }
     if (foldersOnly || args.Length == 1)

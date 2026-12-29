@@ -309,6 +309,86 @@ try
     if (args.Length == 0 || args is ["--mod-menu"])
     {
         Check("Mod menu native configuration profiles, conflict detection and lifecycle", () => ModBindingChecks.Run(testRoot));
+        Check("Mod menu follows each verified VISE install root", () =>
+        {
+            const string id = "demo.vise";
+            const string binding = """
+                {"schema":1,"fields":[{"key":"active","type":"toggle","label":{"en":"Active"},"default":false,
+                 "binding":{"format":"ini","file":"plugins/demo.ini","key":"flag","trueValue":"on","falseValue":"off"}}]}
+                """;
+            byte[] zip = CreateZipBytes(("plugins/demo.asi", [1]), ("plugins/demo.ini", "flag=on"u8.ToArray()),
+                ($"plugins/{id}.vi-menu.json", Encoding.UTF8.GetBytes(binding)));
+            var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(JsonSerializer.Serialize(new
+            {
+                items = new[] { new { id, kind = "mod", version = "1.0", packageMode = "mod-package",
+                    installLayout = "vise-plugins", minLauncherVersion = "1.0.5",
+                    visePackage = new { url = "workshop/mods/demo.vise/demo.zip", sha256 = Sha256Hex(zip), sizeBytes = zip.Length } } }
+            })).Items.Single() with { MinLauncherVersion = "" };
+            using var client = new HttpClient(new MockZipHandler(() => zip));
+            var registry = new LauncherWorkshopRegistry(Path.Combine(testRoot, "vise-menu.json"));
+            WorkshopInstalledRecord Install(string folder, string prefix)
+            {
+                string root = Path.Combine(testRoot, "vise-menu", folder);
+                Directory.CreateDirectory(Path.Combine(root, prefix));
+                File.WriteAllText(Path.Combine(root, prefix, "vise_core.dll"), "loader");
+                var build = new ModTargetBuild("sample/" + folder, "1", "fixture", root, "game.exe");
+                var op = LauncherWorkshopStore.SyncModAcrossReposAsync(item, [build], [], null, default, registry, client,
+                    _ => null).GetAwaiter().GetResult();
+                Assert(op.Ok, op.Summary);
+                return registry.FindForTarget("mod", id, build.Repo, root)!;
+            }
+
+            var direct = Install("direct", "");
+            var bin = Install("nested", "bin");
+            var deep = Install("deep", "bin/vise");
+            var records = new[] { direct, bin, deep };
+            var rows = ModMenu.ResolveRows(records);
+            Assert(rows.Count == 3, $"expected three VISE menus, got {rows.Count}");
+            string decoy = Path.Combine(deep.InstalledPath, "plugins/demo.ini");
+            Directory.CreateDirectory(Path.GetDirectoryName(decoy)!);
+            File.WriteAllText(decoy, "flag=on");
+            var menu = rows[deep];
+            var values = menu.Read();
+            Assert(!menu.MissingConfig && values["active"].GetBoolean(), "did not read installed VISE config");
+            values["active"] = JsonSerializer.SerializeToElement(false);
+            menu.Save(values);
+            foreach (var record in records)
+            {
+                string rel = record.Files.Single(f => f.EndsWith("demo.ini"));
+                Assert(File.ReadAllText(Path.Combine(record.InstalledPath, rel)) == "flag=off" &&
+                    ModMenu.ModifiedConfigs(record).Contains(rel), "missed VISE edit " + rel);
+            }
+            Assert(File.ReadAllText(decoy) == "flag=on", "edited unregistered root file");
+            var next = Install("later", "bin/vise");
+            Assert(File.ReadAllText(Path.Combine(next.InstalledPath, "bin/vise/plugins/demo.ini")) == "flag=off",
+                "deployment did not restore VISE preference");
+
+            const string ini = "bin/vise/plugins/demo.ini";
+            string declarationPath = next.Files.Single(f => f.EndsWith(".vi-menu.json"));
+            byte[] legacy = Encoding.UTF8.GetBytes(binding.Replace("plugins/demo.ini", ini));
+            File.WriteAllBytes(Path.Combine(next.InstalledPath, declarationPath), legacy);
+            next.FileHashes[declarationPath] = Sha256Hex(legacy);
+            Assert(ModMenu.Resolve([next])?.Read()["active"].GetBoolean() == false, "lost build-relative binding");
+            Assert(LauncherWorkshopStore.ViseMenuPrefix(deep.InstalledPath, declarationPath, [ini, "plugins/demo.ini"]) == null,
+                "mixed build-relative and VISE-relative paths");
+            Assert(LauncherWorkshopStore.ViseMenuPrefix(deep.InstalledPath, "plugins/demo.vise.vi-menu.json", [ini]) == null,
+                "accepted menu from another root");
+            deep.Files.Remove(ini);
+            foreach (string wrong in new[] { "other/plugins/demo.ini", "bin/plugins/demo.ini", "plugins/demo.ini" })
+            {
+                deep.Files.Add(wrong);
+                Assert(ModMenu.Resolve([deep]) == null, "cross-root binding " + wrong);
+                deep.Files.Remove(wrong);
+            }
+            deep.Files.Add(ini);
+            deep.InstallLayout = "mods-dir";
+            Assert(ModMenu.Resolve([deep]) == null, "mapped non-VISE layout");
+            deep.InstallLayout = "vise-plugins";
+            File.WriteAllText(Path.Combine(deep.InstalledPath, "vise_core.dll"), "another loader");
+            Assert(ModMenu.Resolve([deep]) == null, "mapped ambiguous VISE root");
+            File.Delete(Path.Combine(bin.InstalledPath, "bin/vise_core.dll"));
+            Assert(ModMenu.Resolve([bin]) == null, "mapped missing VISE root");
+        });
         const string declaration = """
             {"schema":1,"fields":[
               {"key":"active","type":"toggle","label":{"en":"Active"},"default":true},

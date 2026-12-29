@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Collections.Generic;
+using Microsoft.Win32.SafeHandles;
 using LauncherVI.Engine;
 
 namespace LauncherVI;
@@ -13,8 +14,15 @@ namespace LauncherVI;
 /// Never called from the frame callback. Root identity is pinned by process start time; child windows
 /// are accepted only through a parent chain whose creation times are consistent.
 /// </summary>
-internal static class ProcessOwnershipProbe
+internal sealed class ProcessOwnershipProbe(int rootPid, long rootStartTicks)
 {
+    // Private to one input gate. Keep only the last foreground identity and its
+    // proven ancestry, never a machine-wide process list or an unrelated image path.
+    private int _windowPid;
+    private long _windowStartTicks;
+    private ForegroundOwnership _ownership;
+    private List<OwnedProcess>? _chain;
+
     internal static int ForegroundProcessId()
     {
         try
@@ -38,6 +46,16 @@ internal static class ProcessOwnershipProbe
         ticks = 0;
         if (pid <= 0)
             return false;
+        if (OperatingSystem.IsWindows())
+        {
+            const uint queryLimitedInformation = 0x1000, synchronize = 0x100000, waitTimeout = 258;
+            using var handle = OpenProcess(queryLimitedInformation | synchronize, false, pid);
+            if (handle.IsInvalid || !GetProcessTimes(handle, out long created, out _, out _, out _)
+                || created <= 0 || WaitForSingleObject(handle, 0) != waitTimeout)
+                return false;
+            ticks = DateTime.FromFileTimeUtc(created).Ticks;
+            return true;
+        }
         try
         {
             using var process = Process.GetProcessById(pid);
@@ -53,7 +71,10 @@ internal static class ProcessOwnershipProbe
         }
     }
 
-    internal static ForegroundOwnership Probe(int rootPid, long rootStartTicks, int windowPid)
+    internal static ForegroundOwnership Probe(int rootPid, long rootStartTicks, int windowPid) =>
+        new ProcessOwnershipProbe(rootPid, rootStartTicks).Probe(windowPid);
+
+    internal ForegroundOwnership Probe(int windowPid)
     {
         if (windowPid <= 0 || rootPid <= 0 || rootStartTicks <= 0)
             return ForegroundOwnership.Unknown;
@@ -63,9 +84,38 @@ internal static class ProcessOwnershipProbe
                 return ForegroundOwnership.Unknown;
             if (windowPid == rootPid)
                 return ForegroundOwnership.Game;
+            if (!TryCaptureStartTicks(windowPid, out long windowStart))
+                return ForegroundOwnership.Unknown;
+            if (windowStart < rootStartTicks)
+                return ForegroundOwnership.Other;
+
+            // Parent IDs cannot change during a process's lifetime. Recheck the
+            // birth time of every link before trusting a previous positive result.
+            if (windowPid == _windowPid && windowStart == _windowStartTicks)
+            {
+                if (_chain is not null)
+                {
+                    foreach (var parent in _chain)
+                    {
+                        if (parent.Pid == rootPid || parent.Pid == windowPid) continue;
+                        if (!TryCaptureStartTicks(parent.Pid, out long start) || start != parent.StartTicks)
+                            return ForegroundOwnership.Unknown;
+                    }
+                }
+                return _ownership;
+            }
+
+            ForegroundOwnership Remember(ForegroundOwnership ownership, List<OwnedProcess>? chain = null)
+            {
+                _windowPid = windowPid;
+                _windowStartTicks = windowStart;
+                _ownership = ownership;
+                _chain = chain;
+                return ownership;
+            }
 
             var parents = ReadProcessParents();
-            if (parents is null)
+            if (parents is null || !parents.ContainsKey(windowPid))
                 return ForegroundOwnership.Unknown;
             var seen = new HashSet<int>();
             int current = windowPid;
@@ -73,7 +123,7 @@ internal static class ProcessOwnershipProbe
             {
                 if (current <= 0 || !seen.Add(current) || seen.Count > 64 ||
                     !parents.TryGetValue(current, out int parent) || parent <= 0)
-                    return ForegroundOwnership.Other;
+                    return Remember(ForegroundOwnership.Other);
                 current = parent;
             }
             // Only inspect processes in a proven descendant chain. An external
@@ -81,16 +131,19 @@ internal static class ProcessOwnershipProbe
             var chain = new List<OwnedProcess>();
             foreach (int pid in seen)
             {
-                if (!TryCaptureStartTicks(pid, out long childStart))
+                if (!TryCaptureStartTicks(pid, out long childStart) || (pid == windowPid && childStart != windowStart))
                     return ForegroundOwnership.Unknown;
                 chain.Add(new OwnedProcess(pid, parents[pid], childStart));
             }
             using var root = Process.GetProcessById(rootPid);
             using var child = Process.GetProcessById(windowPid);
+            if (root.StartTime.ToUniversalTime().Ticks != rootStartTicks || child.StartTime.ToUniversalTime().Ticks != windowStart)
+                return ForegroundOwnership.Unknown;
             if (!IsGameImage(root.MainModule?.FileName, child.MainModule?.FileName))
-                return ForegroundOwnership.Other;
+                return Remember(ForegroundOwnership.Other);
             chain.Add(new OwnedProcess(rootPid, 0, rootStartTicks));
-            return GameProcessOwnership.Resolve(rootPid, rootStartTicks, chain, windowPid);
+            var result = GameProcessOwnership.Resolve(rootPid, rootStartTicks, chain, windowPid);
+            return result == ForegroundOwnership.OwnedChild ? Remember(result, chain) : result;
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException
             or System.ComponentModel.Win32Exception or NotSupportedException or OverflowException)
@@ -155,6 +208,16 @@ internal static class ProcessOwnershipProbe
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("kernel32.dll")]
+    private static extern SafeProcessHandle OpenProcess(uint access, bool inheritHandle, int processId);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetProcessTimes(SafeProcessHandle handle, out long created, out long exited,
+        out long kernel, out long user);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
@@ -936,7 +999,7 @@ internal sealed partial class FallbackFpsCollector
     {
         var match = GpuBusyRegex().Match(text);
         if (!match.Success
-            || !double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct)
+            || !double.TryParse(match.Groups[1].ValueSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct)
             || pct is < 0 or > 100)
         {
             _invalidGpuBusy = true;
@@ -961,7 +1024,7 @@ internal sealed partial class FallbackFpsCollector
         {
             var p99Match = PresentP99Regex().Match(text);
             if (p99Match.Success
-                && double.TryParse(p99Match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double p99Ms)
+                && double.TryParse(p99Match.Groups[1].ValueSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out double p99Ms)
                 && p99Ms is >= 2.0 and <= 2000.0)
             {
                 lock (_gate)
@@ -1032,7 +1095,9 @@ internal sealed partial class FallbackFpsCollector
                 _detectedConsoleProfile = "series-x";
         }
 
-        if (_detectedFrameGenType.Length == 0)
+        if (_detectedFrameGenType.Length == 0 &&
+            (text.Contains("dlss", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("fsr", StringComparison.OrdinalIgnoreCase)))
         {
             bool looksDisabledOrUnsupported =
                 text.Contains("not available", StringComparison.OrdinalIgnoreCase)
@@ -1066,7 +1131,7 @@ internal sealed partial class FallbackFpsCollector
         if (_detectedFpsCap == 0 && text.Contains("frame_rate", StringComparison.OrdinalIgnoreCase))
         {
             var capMatch = FrameRateCapRegex().Match(text);
-            if (capMatch.Success && int.TryParse(capMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int cap)
+            if (capMatch.Success && int.TryParse(capMatch.Groups[1].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int cap)
                 && cap is >= 15 and <= 360)
             {
                 _detectedFpsCap = cap;
@@ -1130,7 +1195,7 @@ internal sealed partial class FallbackFpsCollector
         {
             var intervalMatch = FrameIntervalRegex().Match(text);
             if (intervalMatch.Success
-                && double.TryParse(intervalMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double intervalMs)
+                && double.TryParse(intervalMatch.Groups[1].ValueSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out double intervalMs)
                 && intervalMs is >= 2.5 and <= 100.0)
             {
                 int cap = (int)Math.Round(1000.0 / intervalMs);
@@ -1160,14 +1225,14 @@ internal sealed partial class FallbackFpsCollector
         if (text.Contains("draws/frame", StringComparison.OrdinalIgnoreCase))
         {
             var drawMatch = DrawsPerFrameRegex().Match(text);
-            if (drawMatch.Success && int.TryParse(drawMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int draws))
+            if (drawMatch.Success && int.TryParse(drawMatch.Groups[1].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int draws))
             {
                 _inWorld = draws >= 500;
                 _hasDrawCountSignal = true;
             }
 
             var pipeMatch = PipelinesBeingMadeRegex().Match(text);
-            if (pipeMatch.Success && int.TryParse(pipeMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int making))
+            if (pipeMatch.Success && int.TryParse(pipeMatch.Groups[1].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int making))
                 _pipelinesBeingMade = making;
             if (IsConfirmedInWorld)
                 Interlocked.CompareExchange(ref _firstWorldTick, Environment.TickCount64, -1);
@@ -1177,14 +1242,14 @@ internal sealed partial class FallbackFpsCollector
         if (text.Contains("the card's own in use", StringComparison.OrdinalIgnoreCase))
         {
             var vramMatch = SessionWatchVramRegex().Match(text);
-            if (vramMatch.Success && int.TryParse(vramMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int vramMb)
+            if (vramMatch.Success && int.TryParse(vramMatch.Groups[1].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int vramMb)
                 && vramMb > _detectedPeakVramMb && vramMb <= 262_144)
             {
                 _detectedPeakVramMb = vramMb;
             }
 
             var sharedMatch = SharedVramRegex().Match(text);
-            if (sharedMatch.Success && int.TryParse(sharedMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int sharedMb)
+            if (sharedMatch.Success && int.TryParse(sharedMatch.Groups[1].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int sharedMb)
                 && sharedMb > _detectedPeakSharedVramMb && sharedMb <= 524_288)
             {
                 _detectedPeakSharedVramMb = sharedMb;
@@ -1200,14 +1265,14 @@ internal sealed partial class FallbackFpsCollector
             if (_detectedRayTracing.Length == 0)
             {
                 var rtMatch = SessionWatchRtRegex().Match(text);
-                if (rtMatch.Success && int.TryParse(rtMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int rtMb) && rtMb > 0)
+                if (rtMatch.Success && int.TryParse(rtMatch.Groups[1].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int rtMb) && rtMb > 0)
                     _detectedRayTracing = "on";
             }
 
             if (_detectedFrameGenType.Length == 0)
             {
                 var fgMatch = SessionWatchFgRegex().Match(text);
-                if (fgMatch.Success && int.TryParse(fgMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int fgMb) && fgMb > 0)
+                if (fgMatch.Success && int.TryParse(fgMatch.Groups[1].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int fgMb) && fgMb > 0)
                     _detectedFrameGenType = "lossless"; // 端口自报帧生成池存在，且日志帧率仍为原帧率，按不除倍率的原生帧率口径处理
             }
         }
@@ -1323,20 +1388,28 @@ internal sealed partial class FallbackFpsCollector
     internal static bool TryExtractFps(string text, out double fps)
     {
         fps = 0;
-        var m = FpsSuffixRegex().Match(text);
-        if (!m.Success)
-            m = FpsPrefixRegex().Match(text);
-        if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double v)
-            && v >= 1.0 && v <= 500.0)
+        // Check only mandatory literals. A line without FPS can still carry
+        // frame timing, graphics, crash or activity gate signals.
+        if (text.Contains("fps", StringComparison.OrdinalIgnoreCase))
         {
-            fps = v;
-            return true;
+            var m = FpsSuffixRegex().Match(text);
+            if (!m.Success)
+                m = FpsPrefixRegex().Match(text);
+            if (m.Success && double.TryParse(m.Groups[1].ValueSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out double v)
+                && v >= 1.0 && v <= 500.0)
+            {
+                fps = v;
+                return true;
+            }
         }
 
+        if (!text.Contains("frame", StringComparison.OrdinalIgnoreCase) ||
+            !text.Contains("ms", StringComparison.OrdinalIgnoreCase))
+            return false;
         var fm = FrameTimeRegex().Match(text);
         if (fm.Success)
         {
-            string msText = fm.Groups[1].Success ? fm.Groups[1].Value : fm.Groups[2].Value;
+            var msText = fm.Groups[1].Success ? fm.Groups[1].ValueSpan : fm.Groups[2].ValueSpan;
             if (double.TryParse(msText, NumberStyles.Float, CultureInfo.InvariantCulture, out double ms)
                 && ms >= 2.0 && ms <= 1000.0)
             {
@@ -1360,8 +1433,8 @@ internal sealed partial class FallbackFpsCollector
         var match = PresentIntervalRegex().Match(text);
         if (!match.Success)
             return false;
-        if (!long.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long frames)
-            || !long.TryParse(match.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long microseconds)
+        if (!long.TryParse(match.Groups[1].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out long frames)
+            || !long.TryParse(match.Groups[2].ValueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out long microseconds)
             || frames <= 0 || microseconds <= 0)
         {
             return false;
@@ -1603,6 +1676,7 @@ internal sealed class PlayerActivityGate : IDisposable
         int cachedWindowPid = -1;
         ForegroundOwnership cachedOwnership = ForegroundOwnership.Unknown;
         long cachedProbeTick = 0;
+        var processProbe = new ProcessOwnershipProbe(_gamePid, _rootStartTicks);
 
         ForegroundOwnership ProbeOwnership(long now, out int foregroundPid)
         {
@@ -1622,7 +1696,7 @@ internal sealed class PlayerActivityGate : IDisposable
                     : 0;
                 return cachedOwnership;
             }
-            var ownership = ProcessOwnershipProbe.Probe(_gamePid, _rootStartTicks, windowPid);
+            var ownership = processProbe.Probe(windowPid);
             if (ProcessOwnershipProbe.ForegroundProcessId() != windowPid)
             {
                 cachedWindowPid = 0;

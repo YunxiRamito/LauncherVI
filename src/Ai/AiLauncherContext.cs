@@ -60,6 +60,9 @@ internal sealed record AiLauncherContext(
         // Already supplied in the official service's dedicated fields.
         compact.Remove("locale");
         compact.Remove("selectedRepo");
+        // Capability details are sent in the launcher context itself. Keep the
+        // tool description short and avoid duplicating the nested object here.
+        compact.Remove("capabilityStatus");
         string description = prefix + compact.ToJsonString() + " " + RecommendationHint;
         foreach (string optional in new[] { "loadedCatalogCount", "activeJobKinds", "selectedVersion", "viewingRepo" })
         {
@@ -68,5 +71,45 @@ internal sealed record AiLauncherContext(
             description = prefix + compact.ToJsonString() + " " + RecommendationHint;
         }
         status["description"] = description;
+    }
+
+    /// <summary>
+    /// Add a bounded, machine-readable view of the capabilities available for this turn.
+    /// Values are an allowlisted enum or count. Never include a path, raw exception or
+    /// account identifier because this state can be forwarded to an external model.
+    /// </summary>
+    internal static void AddCapabilityStatus(JsonObject state, LauncherAiSettings settings,
+        AiLocalCapabilitiesSnapshot local, string websiteMcpState, int websiteToolCount,
+        string? websiteMcpReason = null)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentNullException.ThrowIfNull(local);
+        string skills = local.SkillsDirectoryMissing
+            ? "missing"
+            : local.SkippedCount > 0 || local.Partial ? "partial" : "ready";
+        var capabilities = new JsonObject
+        {
+            ["launcherTools"] = settings.AllowLauncherTools ? "enabled" : "disabled",
+            ["fileAccess"] = settings.AllowLauncherTools ? settings.FileAccessMode.ToString() : "disabled",
+            ["localToolCount"] = settings.AllowLauncherTools ? local.ToolCount : 0,
+            ["skills"] = settings.AllowLauncherTools ? skills : "disabled",
+            ["websiteMcp"] = settings.AllowWebsiteMcp ? websiteMcpState : "disabled",
+            ["websiteToolCount"] = settings.AllowWebsiteMcp ? Math.Clamp(websiteToolCount, 0, 64) : 0,
+            ["managedActions"] = settings.AllowLauncherTools && AiManagedAction.Allowed(settings) ? "confirmation" : "disabled"
+        };
+        if (websiteMcpReason is "unavailable" or "empty" or "disabled" or "not_checked")
+            capabilities["websiteMcpReason"] = websiteMcpReason;
+        state["capabilityStatus"] = capabilities;
+    }
+
+    internal static string CapabilityHint(JsonObject? state)
+    {
+        if (state?["capabilityStatus"] is not JsonObject status) return string.Empty;
+        return "能力状态是数据而不是结论。调用相关工具前不要声称无法读取；" +
+            "disabled 表示用户关闭或未授权，unavailable 表示服务暂时不可用，" +
+            "empty 表示查询成功但没有公开工具，not_checked 表示本轮按请求跳过查询，" +
+            "missing/partial 表示本地技能不完整。" +
+            "遇到这些状态时说明具体原因并给出授权、重试或手动补充证据的下一步。\n" +
+            status.ToJsonString();
     }
 }

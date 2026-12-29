@@ -100,7 +100,7 @@ internal static class WorkshopSavesClient
     private static string PublicIdentifier(string? name) =>
         name is { Length: <= 96 } && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_') ? name : "";
 
-    internal static async Task SubmitAsync(SaveSlot? slot, string title, string description, string category,
+    internal static async Task SubmitAsync(WorkshopSaveShare? slot, string title, string description, string category,
         string[] tags, string? id = null, CancellationToken ct = default)
     {
         if (id is not null)
@@ -113,14 +113,12 @@ internal static class WorkshopSavesClient
         using var request = Request(HttpMethod.Post, "", true);
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
-        var (package, matchesRepo) = await Task.Run(() =>
-        {
-            string root = LauncherSaves.ResolveSavesDirFor(settings, repo);
-            return (LauncherSaves.PackWorkshopSave(slot, ct), root.Length > 0 && LauncherPaths.IsInside(root, slot.Dir));
-        }, ct).ConfigureAwait(false);
+        byte[] package = await Task.Run(() => slot.Confirm(settings, ct), ct).ConfigureAwait(false);
+        if (!ReferenceEquals(settings, LauncherRuntime.Settings) || repo != settings.Ui.SelectedRepo)
+            throw new WorkshopSaveChangedException();
         if (request.Headers.Authorization?.Parameter != LauncherAccountClient.CurrentAccessToken)
             throw new HttpRequestException("Account changed.", null, HttpStatusCode.Unauthorized);
-        string port = matchesRepo ? PublicIdentifier(repo) : "";
+        string port = PublicIdentifier(repo);
         string build = port.Length > 0 ? PublicIdentifier(settings.FindInstalled(repo)?.Version) : "";
         byte[] metadata = JsonSerializer.SerializeToUtf8Bytes(new { title, description, category, tags, port, build }, MetadataJson);
         request.Headers.Add("X-Save-Metadata", Convert.ToBase64String(metadata));
@@ -140,10 +138,11 @@ internal static class WorkshopSavesClient
     {
         if (item.Size is <= 0 or > LauncherSaves.WorkshopPackageLimit || item.Sha256 is not { Length: 64 })
             throw new InvalidDataException("Invalid save metadata.");
+        var scope = WorkshopSaveScope.Capture(settings);
         using var request = Request(HttpMethod.Get, ItemPath(item.Id, "download"), false);
         byte[] bytes = await SendAsync(request, LauncherSaves.WorkshopPackageLimit, ct).ConfigureAwait(false);
         if (item.Size != bytes.Length) throw new InvalidDataException("Invalid save size.");
-        return await Task.Run(() => LauncherSaves.StageWorkshopSaveAsync(bytes, item.Sha256, settings, ct), ct)
+        return await Task.Run(() => LauncherSaves.StageWorkshopSaveAsync(bytes, item.Sha256, settings, ct, scope), ct)
             .ConfigureAwait(false);
     }
 }

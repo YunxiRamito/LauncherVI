@@ -44,6 +44,37 @@ internal static class WorkshopSaveChecks
                 !Encoding.UTF8.GetString(bytes).Contains("private-user"), "flat workshop ZIP contains no profile or unrelated files");
         }
         check(LauncherSaves.PackWorkshopSave(slot, default).SequenceEqual(bytes), "repeat exports are byte-identical");
+        var owner = new LauncherSettings();
+        owner.Saves.Dir = source;
+        owner.Ui.SelectedRepo = "first-port";
+        var scope = WorkshopSaveScope.Capture(owner);
+        string manual = Make(source, "private-user", 14, 7);
+        string incomplete = Make(source, "private-user", 8, 1);
+        File.Delete(Path.Combine(incomplete, "manifest"));
+        var shareable = scope.ShareableSlots();
+        check(shareable.Select(s => s.SlotNumber).SequenceEqual([14, 15]),
+            "only real manual and automatic slots with save manifests are offered for sharing");
+        var share = new WorkshopSaveShare(scope, shareable[0], owner, default);
+        byte[] manualPackage = share.Confirm(owner, default);
+        using (var zip = new ZipArchive(new MemoryStream(manualPackage), ZipArchiveMode.Read))
+        using (var input = new StreamReader(zip.GetEntry("0")!.Open()))
+            check(zip.Entries.Count == 4 && input.ReadToEnd() == "ASAV data-7" &&
+                !Encoding.UTF8.GetString(manualPackage).Contains("ASAV data-3"), "share only the selected manual slot");
+        owner.Ui.SelectedRepo = "second-port";
+        try { share.Confirm(owner, default); throw new Exception("same path accepted after switching port"); }
+        catch (WorkshopSaveChangedException) { check(true, "sharing consent is scoped to the selected port"); }
+        owner.Ui.SelectedRepo = "first-port";
+        string blob = Path.Combine(manual, "0");
+        DateTime modified = File.GetLastWriteTimeUtc(blob);
+        File.WriteAllText(blob, "ASAV data-8");
+        File.SetLastWriteTimeUtc(blob, modified);
+        try { share.Confirm(owner, default); throw new Exception("different bytes with identical metadata accepted"); }
+        catch (WorkshopSaveChangedException) { check(true, "reject a changed share even if title, time and size match"); }
+        Make(source, "second-user", 14, 1);
+        check(scope.ShareableSlots().Single().IsAutosave, "ambiguous slot numbers excluded from sharing");
+        try { _ = new WorkshopSaveShare(WorkshopSaveScope.Capture(settings), slot, settings, default);
+            throw new Exception("accepted a slot outside the selected root"); }
+        catch (WorkshopSaveChangedException) { check(true, "reject sharing from another save location"); }
         File.WriteAllText(Path.Combine(current, "notes.txt"), "do not share");
         try { LauncherSaves.PackWorkshopSave(slot, default); throw new Exception("unrelated file accepted"); }
         catch (InvalidDataException) { check(true, "reject extra files instead of uploading them"); }
@@ -75,13 +106,22 @@ internal static class WorkshopSaveChecks
         {
             check(preview.Choices.Count == 15 && preview.Choices[0].Existing is not null &&
                 preview.Choices[1] is { Blocked: false, Existing: null, User: "recipient" }, "local recipient and free slot selected");
+            var ordered = preview.Targets((1 << 14) | 1);
+            check(ordered[0].SlotNumber == 14 && ordered[1].SlotNumber == 1 && ordered[^1].SlotNumber == 0 &&
+                !WorkshopSaveImport.IsReserved(ordered[^1], 1), "prefer reserved free slots, never prefer an occupied slot");
             check(!(await preview.ImportAsync(15)).Ok, "cannot target autosave");
+            check((await preview.ImportAsync(0)).FailureOperation == "SaveConflict" &&
+                File.ReadAllText(Path.Combine(local, "0")) == "ASAV data-2", "occupied slots require explicit consent");
+            settings.Ui.SelectedRepo = "other-port";
+            check((await preview.ImportAsync(1)).FailureOperation == "SaveChanged",
+                "switching ports invalidates import even if the path is identical");
+            settings.Ui.SelectedRepo = "";
             McpToolHelpers.Running = true;
             try { check((await preview.ImportAsync(1)).FailureOperation == "SaveBusy", "cannot import while running"); }
             finally { McpToolHelpers.Running = false; }
             string backup = settings.Saves.BackupDir;
             settings.Saves.BackupDir = target;
-            check((await preview.ImportAsync(0)).FailureOperation == "SaveBackup" &&
+            check((await preview.ImportAsync(0, confirmedReplace: true)).FailureOperation == "SaveBackup" &&
                 File.ReadAllText(Path.Combine(local, "0")) == "ASAV data-2",
                 "backup failure prevents replacement");
             settings.Saves.BackupDir = backup;
@@ -90,13 +130,51 @@ internal static class WorkshopSaveChecks
                 "recipient change invalidates preview");
             settings.Saves.Dir = target;
             File.WriteAllText(Path.Combine(local, "0"), "ASAV changed");
-            check((await preview.ImportAsync(0)).FailureOperation == "SaveChanged", "stale replacement blocked");
+            check((await preview.ImportAsync(0, confirmedReplace: true)).FailureOperation == "SaveChanged", "stale replacement blocked");
             var result = await preview.ImportAsync(1);
             var added = LauncherSaves.ListSlotsReadOnly(target).Single(s => s.SlotNumber == 1);
             check(result.Ok && result.Imported == 1 && added.CleanTitle == "测试任务 (42.5%)" &&
                 File.ReadAllText(Path.Combine(added.Dir, added.Version, "0")) == "ASAV data-3" &&
                 added.Manifest[0] == "SARC0001" && File.ReadAllText(Path.Combine(local, "0")) == "ASAV changed",
                 "cross-profile import uses only newest version and rewrites recipient slot without overwriting");
+        }
+        using (var preview = await Stage(manualPackage, Convert.ToHexString(SHA256.HashData(manualPackage))))
+        {
+            var result = await preview.ImportAsync(0, confirmedReplace: true);
+            var replaced = LauncherSaves.ListSlotsReadOnly(target).Single(s => s.SlotNumber == 0);
+            check(result.Ok && result.Replaced == 1 && File.Exists(result.File) &&
+                File.ReadAllText(Path.Combine(replaced.Dir, replaced.Version, "0")) == "ASAV data-7",
+                "confirmed replacement backs up before installing the one shared slot");
+        }
+        using (var later = await Stage(bytes, hash))
+            check(!later.IsPrologue, "reject unrelated autosaves as starter templates");
+        Make(target, "recipient", 15, 4);
+        var starter = LauncherSaves.ListSlotsReadOnly(target).Single(s => s.SlotNumber == 15);
+        string original = LauncherSaves.SaveFolderSlotFingerprint(starter, default);
+        foreach (int number in new[] { 2, 3 })
+        {
+            using var preview = await LauncherSaves.StagePrologueAsync(settings, default);
+            check(preview.IsPrologue, "load the embedded starter without files or saved preferences");
+            check((await preview.ImportAsync(0)).FailureOperation == "SaveConflict" &&
+                !(await preview.ImportAsync(15)).Ok, "starter cannot replace manual or automatic progress");
+            var result = await preview.ImportAsync(number);
+            var created = LauncherSaves.ListSlotsReadOnly(target).Single(s => s.SlotNumber == number);
+            using var embedded = typeof(LauncherSaves).Assembly.GetManifestResourceStream("LauncherVI.Prologue")!;
+            using var zip = new ZipArchive(embedded, ZipArchiveMode.Read);
+            bool Identical(string entry)
+            {
+                using var stream = zip.GetEntry(entry)!.Open();
+                using var copy = new MemoryStream();
+                stream.CopyTo(copy);
+                return copy.ToArray().SequenceEqual(File.ReadAllBytes(Path.Combine(created.Dir, created.Version, entry)));
+            }
+            check(result.Ok && result.Imported == 1 && result.Replaced == 0 && !created.IsAutosave &&
+                created.Manifest[0] == LauncherSaves.SaveFolderSlotId(number)[..8] && Identical("0") && Identical("1") &&
+                original == LauncherSaves.SaveFolderSlotFingerprint(starter, default), "starter keeps data and header, leaves autosave intact");
+            check(LauncherSaves.TryMarkActiveSlot(settings, settings.Ui.SelectedRepo, target, created.Id, () => true) &&
+                LauncherSaves.ActiveSlotFor(settings, settings.Ui.SelectedRepo) == created.Id,
+                "new manual slot selected for next launch");
+            check(created.CleanTitle == "序幕" && created.User == "recipient", "starter uses local player identity");
         }
         check(!Directory.EnumerateDirectories(LauncherPaths.CacheDir, "workshop-save-*").Any(), "preview and failure staging cleaned");
     }

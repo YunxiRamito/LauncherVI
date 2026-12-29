@@ -152,6 +152,9 @@ public sealed partial class LauncherThemePlayback : UserControl
         }
 
         _surfaceSuspended = suspended;
+        // 游戏加载画面隐藏时解除逐帧订阅。开场仍须按时完成，避免阻塞首页。
+        if (_run is { IsIntro: false })
+            _renderClock.SetSuspended(suspended);
         SceneHost.Visibility = suspended ? Visibility.Collapsed : Visibility.Visible;
         ThemeLog($"场景层{(suspended ? "折叠" : "恢复")}：sceneHost={SceneHost.Visibility} run={(_run?.Mode ?? "(无)")}");
     }
@@ -1065,7 +1068,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         HideStatusPanel();
         // 播放层已在装载素材前打开，逐帧主题从本次播放的首图解码完成时起计时。
         if (_frames.Length > 1 || (_frames.Length == 1 && run.IsIntro))
-            _renderClock.Start();
+            _renderClock.Start(suspended: _surfaceSuspended && !run.IsIntro);
         if (!run.IsIntro)
             PublishLoadingStatus(run);
         if (!run.SoundtrackSuspended)

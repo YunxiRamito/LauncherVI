@@ -219,10 +219,12 @@ string first = MethodBody(playback, "void MarkFirstFrame(");
 Assert(first.Contains("PublishLoadingStatus(run)") && first.Contains("run.FirstFrame.TrySetResult()"),
     "the renderer must receive the current status at first frame");
 Assert(MethodBody(playback, "bool TryStartFrames(").Contains("first.ImageOpened += (_, _) => MarkFirstFrame(run)") &&
-    first.Contains("!IsActive(run)") && Regex.Matches(first, @"_renderClock\.Start\(\);").Count == 1 &&
-    Regex.IsMatch(first, @"if \(_frames\.Length > 1 \|\| \(_frames\.Length == 1 && run\.IsIntro\)\)\s*_renderClock\.Start\(\);") &&
+    first.Contains("!IsActive(run)") && Regex.Matches(first, @"_renderClock\.Start\(").Count == 1 &&
+    Regex.IsMatch(first, @"if \(_frames\.Length > 1 \|\| \(_frames\.Length == 1 && run\.IsIntro\)\)\s*_renderClock\.Start\(suspended: _surfaceSuspended && !run\.IsIntro\);") &&
+    MethodBody(playback, "void SetSurfaceSuspended(").Contains("_renderClock.SetSuspended(suspended);") &&
     MethodBody(playback, "void ClearFrames(").Contains("_renderClock.Stop()"),
     "only decoded animation frames and timed intros start the clock, never a still loading screen");
+RenderClockChecks.Run(Assert);
 
 string startup = MethodBody(playback, "Task StartWebRendererAsync(");
 Assert(startup.Contains("Task.WhenAny(") && startup.Contains("!run.FirstFrame.Task.IsCompleted") &&

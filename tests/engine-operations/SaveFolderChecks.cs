@@ -165,6 +165,7 @@ internal static class SaveFolderChecks
             check(LauncherSaves.ScanSaveFolders(link).Count == 0 &&
                 LauncherSaves.ScanSaveFolders(Path.Combine(link, Path.GetRelativePath(source, latest))).Count == 0 &&
                 LauncherSaves.ScanSaveFolders(input).Count == 2, "links are rejected on input, descent and ascent");
+            check(LauncherSaves.OccupiedManualSlots(link).All(v => v), "a linked root never advertises free slots");
         }
         finally { if (Directory.Exists(link)) Directory.Delete(link); }
 
@@ -322,6 +323,8 @@ internal static class SaveFolderChecks
         Directory.CreateDirectory(Path.Combine(profile, "SARC0001"));
         File.WriteAllText(Path.Combine(profile, LauncherSaves.SaveFolderSlotId(2) + ".gone"), "");
         Directory.CreateDirectory(Path.Combine(profile, "SARC0003~1234567890123456"));
+        check(LauncherSaves.OccupiedManualSlots(target).SequenceEqual(Enumerable.Range(0, 15).Select(n => n <= 3)),
+            "slot picker counts live, bare, tombstoned and damaged slots without interpreting them as empty");
         check(LauncherSaves.RecommendSaveFolderSlot(target, from, into) == 4 &&
             !(await Import(Select(1))).Ok, "bare, tombstoned, and noncanonical slot names occupy their numbers");
         Directory.Delete(Path.Combine(profile, "SARC0001"));
@@ -371,6 +374,9 @@ internal static class SaveFolderChecks
         check(!LauncherSaves.Export(settings, multi, singleZip, [zero]).Ok && !File.Exists(singleZip),
             "an ambiguous ID alone cannot export both players");
         var singleExport = LauncherSaves.Export(settings, multi, singleZip, [zero], selected);
+        check(LauncherSaves.OccupiedManualSlots(multi).All(v => v) &&
+            !(await LauncherSaves.CopyToEmptySlotAsync(settings, multi, LauncherSaves.ListSlotsReadOnly(multi)[0], 1)).Ok,
+            "multiple accounts cannot be assigned a single shared set of empty slots");
         using (var zip = System.IO.Compression.ZipFile.OpenRead(singleZip))
             check(singleExport is { Ok: true, Imported: 1 } && zip.Entries.Count > 0 &&
                 zip.Entries.All(entry => entry.FullName.Contains("/alice/")),
@@ -382,6 +388,9 @@ internal static class SaveFolderChecks
         string live = Directory.GetParent(Make(interrupted, "local", zero, "v1", "Old", "recover me"))!.FullName;
         string saved = live + $".rollback-{Guid.NewGuid():N}";
         Directory.Move(live, saved);
+        check(LauncherSaves.OccupiedManualSlots(interrupted)[0] && Directory.Exists(saved) && !Directory.Exists(live),
+            "a displaced rollback directory occupies its slot and is not recovered during preview");
+        CheckReservations(vacant, target, interrupted, check);
         check(!LauncherSaves.ListSlotsReadOnly(interrupted).Any() && !LauncherSaves.ListSlots(interrupted).Any() &&
             Directory.Exists(saved),
             "a read-only listing leaves an interrupted replacement alone");
@@ -402,6 +411,9 @@ internal static class SaveFolderChecks
         Directory.CreateDirectory(pending);
         string keep = Path.Combine(pending, "progress");
         File.WriteAllText(keep, "only copy");
+        check(LauncherSaves.OccupiedManualSlots(target).All(v => v) &&
+            !(await LauncherSaves.CopyToEmptySlotAsync(settings, target, into.Single(), 1)).Ok,
+            "unrecovered staged data blocks empty-slot allocation and copying");
         check((await Import(Select(1))).FailureOperation == "SaveRecovery" && File.ReadAllText(keep) == "only copy",
             "a nonempty abandoned stage stays intact and reports a recovery action");
         File.Delete(keep);
@@ -435,6 +447,7 @@ internal static class SaveFolderChecks
                 "each version rewrites only container metadata and preserves both payloads");
         }
         check(LauncherSaves.SaveFolderSlotFingerprint(from) == fingerprint, "source files are never edited");
+        await CheckEmptySlotCopyAsync(source, target, settings, from, check);
         Directory.CreateDirectory(Path.Combine(target, from.Provider, "another", "Player~1234567890123456"));
         check(LauncherSaves.RecommendSaveFolderSlot(target, from, LauncherSaves.ListSlotsReadOnly(target)) is null &&
             LauncherSaves.StageLooseSaveFolder(looseSource, target, vacantStage) is null,
@@ -442,5 +455,110 @@ internal static class SaveFolderChecks
         Make(target, "another", one, "v1", "Other", "other");
         check(LauncherSaves.RecommendSaveFolderSlot(target, from, LauncherSaves.ListSlotsReadOnly(target)) is null &&
             !(await Import(Select(0, true))).Ok, "ambiguous target profiles cannot receive a mapped save");
+    }
+
+    private static void CheckReservations(string empty, string occupied, string interrupted, Action<bool, string> check)
+    {
+        check(LauncherSaves.ManualSlotLabel(0) == "01" && LauncherSaves.ManualSlotLabel(14) == "15" &&
+              LauncherSaves.ManualSlotLabel(15) == "–" && LauncherSaves.ManualSlotLabel(-1) == "–",
+            "display slots 01 to 15 without renumbering automatic or invalid IDs");
+        string scope = LauncherSaves.ReservationScope("Port/A", 0, empty);
+        check(scope == LauncherSaves.ReservationScope("port/a", 0, empty.ToUpperInvariant() + Path.DirectorySeparatorChar) &&
+            scope != LauncherSaves.ReservationScope("Port/B", 0, empty) &&
+            scope != LauncherSaves.ReservationScope("Port/A", 1, empty) &&
+            scope != LauncherSaves.ReservationScope("Port/A", 0, occupied),
+            "reservations ignore case and a trailing separator but remain isolated by port, profile and directory");
+        var free = LauncherSaves.OccupiedManualSlots(empty);
+        int first = LauncherSaves.ReserveManualSlot(0, 0, true, free);
+        int both = LauncherSaves.ReserveManualSlot(first, 14, true, free);
+        int last = LauncherSaves.ReserveManualSlot(both, 0, false, free);
+        check(first == 1 && both == 0x4001 && last == 0x4000 &&
+            LauncherSaves.ReserveManualSlot(last, 14, false, free) == 0 && !Directory.EnumerateFileSystemEntries(empty).Any(),
+            "reserving and releasing distinct manual slots never creates files or synthetic game progress");
+        var used = LauncherSaves.OccupiedManualSlots(occupied);
+        check(LauncherSaves.ReserveManualSlot(both | (1 << 15), 14, true, used) == last,
+            "a new game save supersedes its reservation and non-manual mask bits cannot survive");
+        static bool Refused(int number, bool[] status)
+        {
+            try { LauncherSaves.ReserveManualSlot(0, number, true, status); return false; }
+            catch (InvalidOperationException) { return true; }
+        }
+        check(Refused(-1, free) && Refused(15, free) && Refused(0, []) && Refused(0, used) &&
+              Refused(0, LauncherSaves.OccupiedManualSlots(interrupted)),
+            "invalid, automatic, occupied and rollback slots are never reservable");
+    }
+
+    private static async Task CheckEmptySlotCopyAsync(string root, string differentRoot, LauncherSettings settings,
+        SaveSlot auto, Action<bool, string> check)
+    {
+        var missing = Path.Combine(differentRoot, "missing", "saves");
+        check(LauncherSaves.OccupiedManualSlots(missing).SequenceEqual(new bool[15]) && !Directory.Exists(missing) &&
+            LauncherSaves.OccupiedManualSlots(root).SequenceEqual(new bool[15]),
+            "missing saves and auto-only saves expose fifteen manual slots without writing any directories");
+        string original = LauncherSaves.SaveFolderSlotFingerprint(auto);
+        Task<SaveOperationResult> Copy(int targetSlot) =>
+            LauncherSaves.CopyToEmptySlotAsync(settings, root, auto, targetSlot);
+        check(!(await Copy(15)).Ok && !(await Copy(-1)).Ok &&
+            !(await LauncherSaves.CopyToEmptySlotAsync(settings, differentRoot, auto, 5)).Ok,
+            "copy rejects automatic, negative and cross-root destinations");
+        using (LauncherRuntime.PortOperation.TryEnter())
+            check((await Copy(0)).FailureOperation == "SaveBusy", "slot copies respect the launcher operation lease");
+        McpToolHelpers.Running = true;
+        try { check((await Copy(0)).FailureOperation == "SaveBusy", "slot copies refuse an active game"); }
+        finally { McpToolHelpers.Running = false; }
+
+        var copy = await Copy(0);
+        check(copy is { Ok: true, Imported: 1, Replaced: 0 } && copy.Slots.Count == 2 &&
+              LauncherSaves.OccupiedManualSlots(root)[0], "copy can create exactly one slot beside an automatic save");
+        var manual = copy.Slots.Single(s => s.SlotNumber == 0);
+        foreach (var version in new[] { "v1", "v4" })
+        {
+            string destination = Path.Combine(manual.Dir, version);
+            check(LauncherSaves.ReadManifest(Path.Combine(destination, "manifest")).First() == "SARC0000" &&
+                new[] { "0", "1" }.All(name => File.ReadAllBytes(Path.Combine(auto.Dir, version, name))
+                    .SequenceEqual(File.ReadAllBytes(Path.Combine(destination, name)))),
+                "copy rewrites container metadata but preserves game payloads " + version);
+        }
+        string manualHash = LauncherSaves.SaveFolderSlotFingerprint(manual);
+        check(!(await Copy(0)).Ok && !(await LauncherSaves.CopyToEmptySlotAsync(settings, root, manual, 0)).Ok &&
+            (await LauncherSaves.CopyToEmptySlotAsync(settings, root, manual, 14)).Ok &&
+            LauncherSaves.SaveFolderSlotFingerprint(manual) == manualHash &&
+            LauncherSaves.SaveFolderSlotFingerprint(auto) == original,
+            "a manual slot can be duplicated but existing slots and the original are never replaced");
+
+        string collision = Path.Combine(Directory.GetParent(auto.Dir)!.FullName, LauncherSaves.SaveFolderSlotId(1));
+        int checks = 0;
+        McpToolHelpers.OnCheck = () => { if (++checks == 2) File.WriteAllText(collision, "external"); };
+        try
+        {
+            check(!(await Copy(1)).Ok && File.ReadAllText(collision) == "external" &&
+                !Directory.EnumerateDirectories(root, ".vi-save-*").Any(), "late occupancy prevents publication and staging is cleaned");
+        }
+        finally { McpToolHelpers.OnCheck = null; }
+        checks = 0;
+        using var cancel = new CancellationTokenSource();
+        McpToolHelpers.OnCheck = () => { if (++checks == 2) cancel.Cancel(); };
+        try
+        {
+            await LauncherSaves.CopyToEmptySlotAsync(settings, root, auto, 2, cancel.Token);
+            throw new Exception("copy ignored cancellation");
+        }
+        catch (OperationCanceledException)
+        {
+            check(!LauncherSaves.OccupiedManualSlots(root)[2] && !Directory.EnumerateDirectories(root, ".vi-save-*").Any(),
+                "cancelled copy leaves no slot or staging directory");
+        }
+        finally { McpToolHelpers.OnCheck = null; }
+
+        checks = 0;
+        string older = Path.Combine(auto.Dir, "v1", "0");
+        McpToolHelpers.OnCheck = () => { if (++checks == 2) File.WriteAllText(older, "ASAV replaced"); };
+        try
+        {
+            check((await Copy(2)).FailureOperation == "SaveChanged" && !LauncherSaves.OccupiedManualSlots(root)[2] &&
+                File.ReadAllText(older) == "ASAV replaced" && !Directory.EnumerateDirectories(root, ".vi-save-*").Any(),
+                "a stale old-version payload is detected even if the newest version still matches");
+        }
+        finally { McpToolHelpers.OnCheck = null; }
     }
 }

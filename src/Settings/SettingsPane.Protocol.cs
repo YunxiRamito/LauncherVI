@@ -46,7 +46,7 @@ public sealed partial class SettingsPane
     internal void SelectAboutCategory() => OpenProtocolCategory(AboutButton);
 
     internal Task<string> RequestRepositoryUninstallAsync(string repoId) =>
-        RepositoryManageControl.RequestUninstallByRepoAsync(repoId);
+        EnsureRepositoryManagePane().RequestUninstallByRepoAsync(repoId);
 
     internal void OpenWorkshopCategoryFiltered(string kind)
     {
@@ -95,7 +95,7 @@ public sealed partial class SettingsPane
         if (_selectedIndex == index)
         {
             if (categoryButton == SavesButton)
-                RepositorySettingsControl.ShowSection(true, _reduceMotion);
+                EnsureSavesPane().ShowSection(true, SuppressSettingsMotion);
             else if (categoryButton == ModsButton)
                 RefreshModsCategory();
             return;

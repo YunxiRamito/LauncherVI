@@ -221,6 +221,12 @@ internal static class LauncherExe
         var process = new TrackedProcess(info, mirror);
         void Relay(string? line)
         {
+            if (line is null)
+            {
+                // Exited can run before the final asynchronous stdout/stderr callbacks.
+                LauncherLog.FlushGameOutput();
+                return;
+            }
             if (string.IsNullOrWhiteSpace(line))
                 return;
             mirror?.Write(line);
