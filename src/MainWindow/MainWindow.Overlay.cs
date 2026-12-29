@@ -448,7 +448,8 @@ public sealed partial class MainWindow
 
         // 开场动画 / 游戏加载页会盖满整屏，而且它是"一次性播完就收"的东西；
         // 浮层这时候露出来只会碍眼（用户实测：开场时弹幕按钮叠在画面上）。
-        bool hiddenByHost = OnLaunchPage || _startupHomePending || _themePlaybackHidesCaption ||
+        bool wordmarkEntrance = _wordmarkSkip is not null && _revealingHome;
+        bool hiddenByHost = OnLaunchPage || (_startupHomePending && !wordmarkEntrance) || _themePlaybackHidesCaption ||
             _hostWindowState.IsMinimized || _overlayPanelsOpen || ThemePlayback.HasLauncherRun;
 
         foreach (var mount in _overlayMounts)
@@ -462,7 +463,7 @@ public sealed partial class MainWindow
 
             // 命中测试逐层设置：容器本身没有背景（空白处仍然穿透），
             // 这样「只有一个浮层要点击」不会把整块铺满窗口的容器变成吞点击的罩子。
-            mount.Element.IsHitTestVisible = visible && mount.WantsHitTest;
+            mount.Element.IsHitTestVisible = visible && !wordmarkEntrance && mount.WantsHitTest;
         }
 
         PluginOverlayHost.IsHitTestVisible = true;

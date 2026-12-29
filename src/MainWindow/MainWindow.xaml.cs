@@ -280,6 +280,8 @@ public sealed partial class MainWindow : Window
         {
             LauncherCrashContext.Record(LauncherCrashContext.Action.Closed);
             _closed = true;
+            SkipWordmark();
+            ReleaseWordmark();
             _greetingTimerEnabled = false;
             StopLaunchProgressAnimation();
             _onlineStatusTimer.Stop();

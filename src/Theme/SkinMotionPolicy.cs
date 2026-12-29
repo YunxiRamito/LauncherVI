@@ -40,6 +40,13 @@ internal static class SkinMotionPolicy
     internal static bool UseMedia(string? choice, string? recommendation, bool canAnimate, bool hasMedia) =>
         canAnimate && hasMedia && choice is (null or "" or "theme") && recommendation is not ("none" or "native");
 
+    // Only an actual intro overrides the native wordmark. Wallpaper sources and
+    // the motion family inferred from a legacy pack ID are not intro choices.
+    internal static bool UseWordmark(string? choice, string? recommendation, bool canAnimate,
+        bool useIntroMedia, bool protocol, bool probe) =>
+        !useIntroMedia && !protocol && !probe &&
+        Resolve(canAnimate, choice, recommendation, packId: null) == SkinMotionPreset.Native;
+
     // X/Y are fractions of a surface-specific travel distance. Overlays and controls
     // use the same timing family but smaller travel and no overshoot into adjacent controls.
     internal static SkinMotionSpec Spec(SkinMotionPreset preset) => preset switch

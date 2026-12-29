@@ -1104,6 +1104,12 @@
                               Foreground="{StaticResource GreetingAccentBrush}" />
             </StackPanel>
         </Border>
+        <!-- The native wordmark remains above the fading cover until it has
+             reached ShellBrand. This layer consumes the press that skips it. -->
+        <Grid x:Name="WordmarkHost" Grid.RowSpan="2" Canvas.ZIndex="17" Visibility="Collapsed"
+              Background="Transparent" IsTabStop="True" UseSystemFocusVisuals="False"
+              PointerPressed="WordmarkPressed" SizeChanged="WordmarkSizeChanged"
+              AutomationProperties.AccessibilityView="Raw" />
         <!-- Temporary launch wash. No live page snapshot or input capture. -->
         <Border x:Name="LaunchWash" Grid.RowSpan="2" Canvas.ZIndex="21" IsHitTestVisible="False"
                 Visibility="Collapsed" AutomationProperties.AccessibilityView="Raw">

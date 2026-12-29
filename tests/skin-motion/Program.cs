@@ -29,6 +29,11 @@ foreach (var (id, expected) in new (string?, SkinMotionPreset)[]
 
 foreach (var preset in Enum.GetValues<SkinMotionPreset>())
 {
+    var name = preset.ToString().ToLowerInvariant();
+    Check(Wordmark(name, "slide", media: true) == (preset == SkinMotionPreset.Native),
+        $"wordmark respects manual preset {preset}");
+    Check(Wordmark("theme", name) == (preset == SkinMotionPreset.Native),
+        $"wordmark respects explicit theme preset {preset}");
     var spec = SkinMotionPolicy.Spec(preset);
     Check(preset == SkinMotionPreset.None ? spec.EnterMs == 0 && spec.ExitMs == 0
         : spec.EnterMs is > 0 and <= 350 && spec.ExitMs is > 0 and <= 250, $"durations {preset}");
@@ -36,6 +41,21 @@ foreach (var preset in Enum.GetValues<SkinMotionPreset>())
         spec.Y1 is >= 0 and <= 1 && spec.Y2 is >= 0 and <= 1, $"bezier {preset}");
     Check(spec.Scale is >= .9 and <= 1 && spec.PressScale is >= .9 and <= 1, $"scale {preset}");
 }
+
+static bool Wordmark(string? choice = "theme", string? recommendation = null, bool media = false,
+    bool enabled = true, bool protocol = false, bool probe = false) =>
+    SkinMotionPolicy.UseWordmark(choice, recommendation, enabled,
+        SkinMotionPolicy.UseMedia(choice, recommendation, enabled, media), protocol, probe);
+
+Check(Wordmark(), "wallpaper or appearance-only skin without an intro");
+Check(Wordmark(null) && Wordmark(""), "legacy defaults without a preset");
+Check(!Wordmark(media: true), "theme intro media takes priority");
+Check(!Wordmark("theme", "none", media: true), "theme explicitly disables its intro");
+Check(Wordmark("theme", "native", media: true), "theme explicitly selects native over media");
+Check(Wordmark("native", "none"), "manual native overrides a disabled recommendation");
+Check(!Wordmark(enabled: false) && !Wordmark("native", enabled: false), "disabled motion always wins");
+Check(!Wordmark(protocol: true), "protocol activation");
+Check(!Wordmark(probe: true), "probe activation");
 
 Check(SkinMotionPolicy.UseMedia("theme", null, true, true), "legacy media");
 Check(SkinMotionPolicy.UseMedia("theme", "coast", true, true), "themed media");

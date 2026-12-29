@@ -44,6 +44,7 @@ public sealed partial class MainWindow
 
     private void ApplySkinMotionSettings()
     {
+        if (_wordmarkSkip is not null && !CanShowWordmark) SkipWordmark();
         SyncThemeSoundProvider();
         ThemePlayback.IntroPreset = IntroPreset;
         ThemePlayback.LoadingPreset = LoadingPreset;

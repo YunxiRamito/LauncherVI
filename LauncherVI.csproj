@@ -102,6 +102,7 @@
     <!-- Optional local output from tools/New-ThemePreviews.cjs. Source-only builds use the catalog. -->
     <EmbeddedResource Include="themepack/previews/*.jpg" LogicalName="LauncherVI.ThemePreview.%(Filename)%(Extension)" WithCulture="false" />
     <EmbeddedResource Include="Resources/compiled/launcher-strings.json.gz" LogicalName="LauncherVI.Strings" />
+    <EmbeddedResource Include="Resources/LauncherWordmark.svg" LogicalName="LauncherVI.Wordmark.svg" />
     <EmbeddedResource Include="Resources/compiled/launch-profiles.json.gz" LogicalName="LauncherVI.PortProfiles" />
     <EmbeddedResource Include="Resources/compiled/adapters.json.gz" LogicalName="LauncherVI.Engine.adapters.json" />
     <EmbeddedResource Include="Resources/compiled/seed-dashboard.json.gz" LogicalName="LauncherVI.Engine.seed-dashboard.json" />

@@ -185,8 +185,11 @@ public sealed partial class MainWindow
         if (_preparingHome)
         {
             StartupCover.Background = new SolidColorBrush(LauncherPalette.WithAlpha(_shellPalette.Background, 255));
-            HomeLoading.Visibility = Visibility.Visible;
-            HomeLoadingRing.IsActive = AnimateHome && IntroPreset != SkinMotionPreset.None;
+            if (!TryStartWordmark())
+            {
+                HomeLoading.Visibility = Visibility.Visible;
+                HomeLoadingRing.IsActive = AnimateHome && IntroPreset != SkinMotionPreset.None;
+            }
         }
         if (!_startupHomePending)
         {
@@ -211,15 +214,17 @@ public sealed partial class MainWindow
     private async Task WaitForHomeAsync(Task accountRestore)
     {
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
-        while (!_closed && !IsWindowMinimized() && elapsed.ElapsedMilliseconds < 3500)
+        while (!_closed && !IsWindowMinimized() && _wordmarkSkip?.IsCancellationRequested != true &&
+               elapsed.ElapsedMilliseconds < 3500)
         {
             bool wallpaperPending = _wallpaperResolving || _systemUpdateQueued != 0 || !WallpaperLayer.HasStartupFrame;
-            bool detailsPending = !accountRestore.IsCompleted || !_selectedIconLoad.IsCompleted || RepositoryPicker.IsSelectionIconLoading;
+            bool detailsPending = !accountRestore.IsCompleted || !_selectedIconLoad.IsCompleted ||
+                RepositoryPicker.IsSelectionIconLoading || (_wordmarkSkip is not null && !_skinIconLoad.IsCompleted);
             if (!wallpaperPending && (!detailsPending || elapsed.ElapsedMilliseconds >= 1800)) break;
             await Task.Delay(40, _lifetime.Token);
         }
 
-        if (!_closed && !IsWindowMinimized())
+        if (!_closed && !IsWindowMinimized() && _wordmarkSkip?.IsCancellationRequested != true)
             await AwaitShellPaintAsync();
     }
 
@@ -231,14 +236,33 @@ public sealed partial class MainWindow
             Task consent = StartupStepAsync("telemetry-consent", InitializeTelemetryConsentAsync());
             // Only first-run choices affect which intro to play. Never wait on
             // the ordinary background Star Scout refresh to display the home UI.
-            if (welcome) await consent;
+            if (welcome)
+            {
+                await consent;
+                // The final page may have selected a pack. Resolve exactly once
+                // against that choice, while the guide still covers the shell.
+                if (!_closed && TryStartWordmark())
+                {
+                    _preparingHome = true;
+                    WelcomeDrag.Visibility = WelcomeHost.Visibility = Visibility.Collapsed;
+                    StartupCover.Background = new SolidColorBrush(LauncherPalette.WithAlpha(_shellPalette.Background, 255));
+                }
+            }
             if (_preparingHome)
-                await WaitForHomeAsync(accountRestore ?? Task.CompletedTask);
+            {
+                var ready = WaitForHomeAsync(accountRestore ?? Task.CompletedTask);
+                if (_wordmarkSkip is not null)
+                    await FinishWordmarkAsync(ready, _wordmarkSkip.Token);
+                else
+                    await ready;
+            }
             else if (_startupHomePending && !_closed)
                 await StartupStepAsync("theme-intro", PlayStartupThemeIntroAsync());
         }
         finally
         {
+            bool skipped = _wordmarkSkip?.IsCancellationRequested == true;
+            ReleaseWordmark();
             if (_startupHomePending && !_closed)
             {
                 _preparingHome = false;
@@ -254,13 +278,11 @@ public sealed partial class MainWindow
                 Grid.SetRow(ThemePlayback, 1);
                 Grid.SetRowSpan(ThemePlayback, 1);
                 if (!_themePlaybackHidesCaption && !startedBehindIntro)
-                    TransitionHomeChrome(show: true);
+                    TransitionHomeChrome(show: true, instant: skipped);
                 else if (startedBehindIntro && _homeMotion is null)
                 {
                     // Minimize or a slow video teardown can finish the entrance early.
-                    _holdNativeCaption = false;
-                    CaptionEntrance.Visibility = Visibility.Collapsed;
-                    OnMaximizeAllowedChanged(IsMaximizeAllowed);
+                    RestoreHomeCaption();
                 }
                 UpdateFocusTargets();
                 ApplyOverlayVisibility();
@@ -303,10 +325,10 @@ public sealed partial class MainWindow
         }
     }
 
-    private void TransitionHomeChrome(bool show)
+    private void TransitionHomeChrome(bool show, bool instant = false)
     {
         if (_closed) return;
-        try { AnimateHomeChrome(show); }
+        try { AnimateHomeChrome(show, instant); }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or COMException)
         {
             StopHomeStoryboard(_homeMotion);
@@ -320,17 +342,20 @@ public sealed partial class MainWindow
         }
     }
 
-    private void AnimateHomeChrome(bool show)
+    private void RestoreHomeCaption()
     {
-        StopHomeStoryboard(_homeMotion);
-        _homeMotion = null;
-        var motion = new Storyboard { FillBehavior = FillBehavior.Stop };
-        var preset = IntroPreset;
-        bool animate = AnimateHome && preset != SkinMotionPreset.None;
-        // Native caption buttons live outside XAML. Animate the matching system glyphs with
-        // the whole bar, then let Windows handle the real caption (including Snap Layouts).
+        _holdNativeCaption = false;
+        CaptionEntrance.Visibility = Visibility.Collapsed;
+        OnMaximizeAllowedChanged(IsMaximizeAllowed);
+    }
+
+    private bool PrepareHomeCaption(bool show, bool animate, bool reserveOnly = false)
+    {
+        // Reserve the same inset whether we draw the temporary glyphs or hand off
+        // directly to the system caption when the wordmark lands.
         bool entering = show && animate && AppWindowTitleBar.IsCustomizationSupported();
         _holdNativeCaption = !show || entering;
+        CaptionEntrance.Opacity = reserveOnly ? 0 : 1;
         CaptionEntrance.Visibility = entering ? Visibility.Visible : Visibility.Collapsed;
         if (entering)
         {
@@ -341,6 +366,17 @@ public sealed partial class MainWindow
             UpdateCaptionInset();
         }
         OnMaximizeAllowedChanged(IsMaximizeAllowed);
+        return entering;
+    }
+
+    private void AnimateHomeChrome(bool show, bool instant)
+    {
+        StopHomeStoryboard(_homeMotion);
+        _homeMotion = null;
+        var motion = new Storyboard { FillBehavior = FillBehavior.Stop };
+        var preset = instant ? SkinMotionPreset.None : IntroPreset;
+        bool animate = AnimateHome && preset != SkinMotionPreset.None;
+        bool entering = PrepareHomeCaption(show, animate);
         TitleBarContent.Opacity = TitleBarRight.Opacity = show ? 1 : 0;
         TransitionHomeWidgets(show, preset);
         Move(TitleBarScrim, -7);
@@ -366,11 +402,7 @@ public sealed partial class MainWindow
             _homeMotion = null;
             SyncOverlayGeometry();
             if (entering && !_themePlaybackHidesCaption && !_startupHomePending)
-            {
-                _holdNativeCaption = false;
-                CaptionEntrance.Visibility = Visibility.Collapsed;
-                OnMaximizeAllowedChanged(IsMaximizeAllowed);
-            }
+                RestoreHomeCaption();
         };
         motion.Begin();
 
@@ -427,6 +459,7 @@ public sealed partial class MainWindow
             return;
         }
 
+        SkipWordmark();
         StopLaunchExpansion();
         HideFramePreview();
         FinishPageMotion();
