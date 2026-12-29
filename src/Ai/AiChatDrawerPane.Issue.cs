@@ -11,7 +11,7 @@ public sealed partial class AiChatDrawerPane
 {
     private bool _issueDialogOpen;
 
-    private async Task ShowIssueDraftAsync(string cleaned, string userText = "")
+    private async Task ShowIssueDraftAsync(string cleaned, string userText = "", AiInvestigationState? incident = null)
     {
         if (_issueDialogOpen || !_isOpen || _isClosing || XamlRoot is not { } root) return;
         _issueDialogOpen = true;
@@ -122,8 +122,8 @@ public sealed partial class AiChatDrawerPane
                 string trimmedTitle = title.Text.Trim();
                 string trimmedBody = body.Text.Trim();
                 title.IsReadOnly = body.IsReadOnly = generating;
-                includeEvidence.IsEnabled = !generating;
-                redraftWithEvidence.IsEnabled = !generating && includeEvidence.IsChecked == true;
+                includeEvidence.IsEnabled = !generating && _settings.AllowLauncherTools;
+                redraftWithEvidence.IsEnabled = includeEvidence.IsEnabled && includeEvidence.IsChecked == true;
                 bool ready = !generating && export.IsEnabled && trimmedTitle.Length >= 3 && !string.IsNullOrWhiteSpace(body.Text) &&
                     trimmedBody != version;
                 dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = ready;
@@ -182,12 +182,14 @@ public sealed partial class AiChatDrawerPane
                 timeout.CancelAfter(TimeSpan.FromSeconds(60));
                 try
                 {
-                    var settings = LauncherAiSettingsStore.Load();
-                    if (Current() && !IsBusy && !OfficialPaused && !NeedsAcknowledgement &&
+                    if (LauncherAiSettingsStore.TryLoad(out var settings) && Current() && !IsBusy && !OfficialPaused && !NeedsAcknowledgement &&
+                        (!withEvidence || _settings.AllowLauncherTools && settings.AllowLauncherTools) &&
                         !ConversationScopeChanged(settings) && _conversationMode == settings.Mode)
                     {
                         var dispatcher = DispatcherQueue;
-                        string evidence = withEvidence ? await AiIssueEvidence.CollectAsync(timeout.Token) : "";
+                        string evidence = withEvidence ? await AiIssueEvidence.CollectAsync(settings, timeout.Token, incident) : "";
+                        if (!Current() || withEvidence && (!includeEvidence.IsChecked.GetValueOrDefault() ||
+                            !AiIssueEvidence.Allowed(settings))) throw new OperationCanceledException();
                         reports = await AiIssueDraftRequest.GenerateAsync(settings, userText, cleaned, version, _activityLanguage,
                             quota => dispatcher.TryEnqueue(() =>
                             {
@@ -243,7 +245,8 @@ public sealed partial class AiChatDrawerPane
             };
             export.Click += async (_, _) =>
             {
-                if (!_settings.AllowLauncherTools || generation != _conversationGeneration) return;
+                var exportSettings = _settings;
+                if (!AiIssueEvidence.Allowed(exportSettings) || !Current()) return;
                 export.IsEnabled = false;
                 Validate();
                 try
@@ -255,10 +258,11 @@ public sealed partial class AiChatDrawerPane
                     picker.FileTypeChoices.Add("JSON", [".json"]);
                     WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle());
                     var file = await picker.PickSaveFileAsync();
-                    if (file is null || !_settings.AllowLauncherTools || generation != _conversationGeneration) return;
+                    if (file is null || !Current() || !AiIssueEvidence.Allowed(exportSettings)) return;
                     var token = cancellation.Token;
-                    string report = await Task.Run(() => BuildDiagnosticReportAsync(token), token);
-                    if (token.IsCancellationRequested || generation != _conversationGeneration || !_settings.AllowLauncherTools) return;
+                    string report = await Task.Run(() =>
+                        AiIssueEvidence.CollectAsync(exportSettings, token, localExport: true), token);
+                    if (!Current() || !AiIssueEvidence.Allowed(exportSettings)) return;
                     await Windows.Storage.FileIO.WriteTextAsync(file, report);
                     status.Text = T("aiSummarySaved", "已保存到本地。分享前请再检查内容。");
                     status.Visibility = Visibility.Visible;
@@ -297,7 +301,4 @@ public sealed partial class AiChatDrawerPane
             ShowErrorInfoBar("action", T("aiIssueOpenFailed", "无法打开上报页面，请重试"), null);
     }
 
-    // No credentials, raw settings, custom arguments, user identifiers or memory dumps.
-    private static Task<string> BuildDiagnosticReportAsync(CancellationToken token) =>
-        AiIssueEvidence.CollectAsync(token);
 }

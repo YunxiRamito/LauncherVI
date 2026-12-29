@@ -151,6 +151,17 @@ internal static class AiInvestigationChecks
                 return Task.CompletedTask;
             }, null, default);
         check(restoredText.Length > 0 && !restoredText.ToString().Contains("禁用"), "Restoring text alone still enforces reply review");
+        var markup = new AiChatOrchestrator();
+        var cleanText = new StringBuilder();
+        await markup.SendUserMessageCoreAsync("请分析闪退日志", LauncherAiSettings.Defaults,
+            new AiTurnCallbacks { OnTextDelta = s => cleanText.Append(s) }, (_, _, emit, _) =>
+            {
+                emit(new(AiStreamEventKind.Delta, DeltaText: "请核对退出码。\n[[launcher-actions]]{\"actions\":[{\"type\":\"command\",\"target\":\"check-update\"}]}[[/launcher-actions]]"));
+                emit(new(AiStreamEventKind.Done, FinishReason: "stop"));
+                return Task.CompletedTask;
+            }, null, default);
+        check(cleanText.ToString() == "请核对退出码。" && markup.History[^1].Content == cleanText.ToString(),
+            "Diagnostic replies cannot smuggle action buttons into the UI or history");
         var retry = AiTurnRecovery.New("test", op.ConversationId, op.SessionId, "继续",
             op with { Investigation = item.Snapshot, Retest = "unresolved" });
         check(retry.Investigation?.Unsuccessful == AiTrial.Settings &&

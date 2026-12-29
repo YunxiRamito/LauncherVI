@@ -119,6 +119,7 @@ internal sealed class AiChatOrchestrator
 
     private List<AiChatMessage> _history = [];
     private AiInvestigationState? _investigation;
+    internal AiInvestigationState? CompletedInvestigation => _investigation;
     private AiPerformanceSession _performance = new();
     private AiImportPreviews _imports = new(TimeProvider.System);
     private McpFileSession? _fileSession;
@@ -738,6 +739,8 @@ internal sealed class AiChatOrchestrator
             }
 
             string roundText = assistantText.ToString();
+            if (routing.DiagnosticOnly)
+                roundText = AiReplyPresentation.StripActions(roundText, out _);
             if (investigation.Active && roundText.Length > 0)
             {
                 string reviewed = investigation.Review(roundText, callbacks.Translate);

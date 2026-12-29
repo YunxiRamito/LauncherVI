@@ -278,6 +278,12 @@ if (args.Contains("--recovery-only"))
         LauncherAiSettingsStore.Save(LauncherAiSettings.Defaults with { AllowLauncherTools = false });
         try
         {
+            await AiIssueEvidence.CollectAsync(LauncherAiSettings.Defaults, default);
+            Check(false, "A draft cannot collect evidence on an old grant");
+        }
+        catch (UnauthorizedAccessException) { Check(true, "Issue evidence rechecks permission before reading"); }
+        try
+        {
             await secondChat.ResumeConclusionAsync(resumed, new(), default);
             Check(false, "A revoked diagnostic checkpoint may not be uploaded");
         }

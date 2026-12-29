@@ -1519,7 +1519,8 @@ public sealed partial class AiChatDrawerPane : UserControl
             var reply = memes.ParseAssistantReply(turnMode, finalText);
             if (!string.IsNullOrWhiteSpace(finalText) || imports.HasResults)
             {
-                RenderAnswer(assistantBubbleText, CleanAssistantTextAndRenderActions(reply.Text, actionStack, text, imports));
+                RenderAnswer(assistantBubbleText, CleanAssistantTextAndRenderActions(reply.Text, actionStack, text, imports,
+                    localSettings || localShaders ? null : _orchestrator.CompletedInvestigation));
                 await RenderOfficialMemesAsync(reply.Memes, actionStack, turnGeneration, ct);
             }
             AttachLocalUndoIfAvailable(actionStack);

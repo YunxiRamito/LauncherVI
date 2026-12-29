@@ -38,7 +38,7 @@ public sealed partial class AiChatDrawerPane
     /// placement (typically directly below the assistant bubble).
     /// </summary>
     internal string CleanAssistantTextAndRenderActions(string finalizedAssistantText, Panel actionPanel, string? prompt = null,
-        AiImportReceipt? imports = null)
+        AiImportReceipt? imports = null, AiInvestigationState? incident = null)
     {
         ArgumentNullException.ThrowIfNull(actionPanel);
         string text = finalizedAssistantText ?? string.Empty;
@@ -103,7 +103,7 @@ public sealed partial class AiChatDrawerPane
             AutomationProperties.SetName(button, label);
             AutomationProperties.SetAutomationId(button, "AiSuggestedAction_" + suggestion.Kind + "_" + suggestion.Target.Replace('/', '_'));
             if (suggestion.Target == "report-issue")
-                button.Click += async (_, _) => await ShowIssueDraftAsync(cleaned, prompt ?? "");
+                button.Click += async (_, _) => await ShowIssueDraftAsync(cleaned, prompt ?? "", incident);
             else button.Click += SuggestedAction_Click;
             int index = row.Children.Count;
             if (index % columns == 0) row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
