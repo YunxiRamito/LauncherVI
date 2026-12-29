@@ -73,6 +73,21 @@ internal sealed class WorkshopInstalledRecord
     [JsonPropertyName("fileHashes")]
     public Dictionary<string, string> FileHashes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    [JsonPropertyName("packLayout")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PackLayout { get; set; }
+
+    // Target capability selected by a mod-pack manifest. An empty prefix is
+    // omitted for legacy records, while "bin" is retained so inventory checks
+    // cannot reinterpret an installed package after a catalog change.
+    [JsonPropertyName("packTargetPrefix")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PackTargetPrefix { get; set; }
+
+    [JsonPropertyName("packComponents")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<InstalledPackComponent>? PackComponents { get; set; }
+
     [JsonPropertyName("pluginRollbackHash")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PluginRollbackHash { get; set; }
@@ -574,7 +589,9 @@ internal static partial class LauncherWorkshopStore
 
     internal static WorkshopModInstallSummary InspectModInstalls(
         WorkshopItem item,
-        IReadOnlyList<WorkshopInstalledRecord> records)
+        IReadOnlyList<WorkshopInstalledRecord> records,
+        IReadOnlyList<ModTargetBuild>? deployedBuilds = null,
+        Version? currentLauncherVersion = null)
     {
         var active = new List<WorkshopInstalledRecord>();
         int outdated = 0;
@@ -589,10 +606,14 @@ internal static partial class LauncherWorkshopStore
             active.Add(r);
             if (r.Enabled)
                 enabled++;
-            if (CanUpdateMod(r, item) && LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
+            if (item.Pack == null && CanUpdateMod(r, item) &&
+                LauncherVersionRequirement.Allows(item.MinLauncherVersion, currentLauncherVersion) &&
                 IsCompatibleWorkshopPackage(item))
                 outdated++;
         }
+
+        if (item.Pack != null)
+            outdated = FindPackUpdates(item, active, deployedBuilds, currentLauncherVersion).Count();
 
         return new WorkshopModInstallSummary(
             ActiveRecords: active,
@@ -600,6 +621,20 @@ internal static partial class LauncherWorkshopStore
             OutdatedRepoCount: outdated,
             EnabledRepoCount: enabled,
             HasUpdate: outdated > 0);
+    }
+
+    // Discovery may label a disabled action as an update while the real update
+    // queue remains empty. Evaluate the card at the declared minimum without
+    // overriding any of the download or deployment checks.
+    internal static bool HasVersionBlockedModUpdate(WorkshopItem item,
+        IReadOnlyList<WorkshopInstalledRecord> records, IReadOnlyList<ModTargetBuild> builds,
+        Version? currentLauncherVersion = null)
+    {
+        if (item.Kind != "mod" || LauncherVersionRequirement.Allows(item.MinLauncherVersion, currentLauncherVersion) ||
+            LauncherVersionRequirement.Parse(item.MinLauncherVersion) is not { } minimum ||
+            (item.Pack is null && (!item.TryPackage(out _) || IsModVersionSkipped?.Invoke(item.Id, item.Version) == true)))
+            return false;
+        return InspectModInstalls(item, records, builds, minimum).HasUpdate;
     }
 
     internal static bool IsRecordPresentOnDisk(WorkshopInstalledRecord record)
@@ -658,7 +693,7 @@ internal static partial class LauncherWorkshopStore
             var summary = inspectedMod ?? InspectModInstalls(item, records);
             if (summary.InstalledRepoCount > 0)
                 return summary.HasUpdate ? WorkshopInstallState.UpdateAvailable : WorkshopInstallState.Installed;
-            return string.IsNullOrWhiteSpace(item.PackageUrl)
+            return item.Pack == null && string.IsNullOrWhiteSpace(item.PackageUrl)
                 ? WorkshopInstallState.RepoExtraOnly
                 : WorkshopInstallState.NotInstalled;
         }

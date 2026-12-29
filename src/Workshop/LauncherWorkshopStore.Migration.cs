@@ -112,6 +112,13 @@ internal static partial class LauncherWorkshopStore
                 }
         foreach (var group in repoMods.GroupBy(r => r.Id, StringComparer.OrdinalIgnoreCase))
         {
+            // Component layout, runtime copies and version pins are per build.
+            if (group.Any(r => r.PackComponents != null))
+            {
+                skipped++;
+                warnings.Add($"请在新构建的工坊中选择 {group.Key} 的模组包组件。");
+                continue;
+            }
             var existing = group.FirstOrDefault(r => LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, newDirFull));
             if (existing != null)
             {
@@ -434,6 +441,8 @@ internal static partial class LauncherWorkshopStore
         InstalledPath = src.InstalledPath,
         Files = [.. src.Files],
         FileHashes = new Dictionary<string, string>(src.FileHashes, StringComparer.OrdinalIgnoreCase),
+        PackLayout = src.PackLayout,
+        PackComponents = src.PackComponents?.Select(c => c with { Files = [.. c.Files] }).ToList(),
         PlayerConfigs = src.PlayerConfigs is null ? null : [.. src.PlayerConfigs],
         Enabled = src.Enabled,
         DisabledFiles = [.. src.DisabledFiles],

@@ -73,7 +73,8 @@ internal static partial class LauncherWorkshopStore
                     if (sourceBuild == null || !builds.Contains(target) || selected.Count != selection.Count ||
                         (requested != null && (src == null || !SameInstall(requested, src) || GetModHealth(src) != ModHealth.Ready)))
                         return Block(SyncChanged(language));
-                    if (LauncherWorkshopRegistry.SameNormalizedPath(sourceBuild.Directory, target.Directory) ||
+                    if (src?.PackComponents != null || prior?.PackComponents != null || item?.Pack != null ||
+                        LauncherWorkshopRegistry.SameNormalizedPath(sourceBuild.Directory, target.Directory) ||
                         src?.InstallLayout == LauncherWorkshopCatalogParser.LayoutAppDataMods ||
                         item?.InstallLayout == LauncherWorkshopCatalogParser.LayoutAppDataMods ||
                         !SupportsWorkshopBuild(id, target) || LegacyExtraPending(id, target))

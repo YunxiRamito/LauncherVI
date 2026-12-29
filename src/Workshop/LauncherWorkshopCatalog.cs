@@ -40,6 +40,7 @@ internal sealed record WorkshopItem(
 {
     internal IReadOnlyList<string> EffectiveProxyFiles => ProxyFiles ?? [];
     internal string PackageHosting { get; init; } = "";
+    internal WorkshopPack? Pack { get; init; }
     internal IReadOnlyList<Uri> PreviewImages { get; init; } = [];
     internal IReadOnlyList<WorkshopCompanionPlugin> CompanionPlugins { get; init; } = [];
 
@@ -173,7 +174,7 @@ internal sealed record WorkshopCatalogSnapshot(
 /// (website /api/launcher/extensions + R2 theme-packs/themes.json).
 /// Kept WinUI-free so console unit checks can exercise it directly.
 /// </summary>
-internal static class LauncherWorkshopCatalogParser
+internal static partial class LauncherWorkshopCatalogParser
 {
     internal const string ExtensionsCatalogPath = "/api/launcher/extensions";
     internal const string ExtensionsDownloadReportPath = "/api/launcher/extensions/download";
@@ -742,6 +743,14 @@ internal static class LauncherWorkshopCatalogParser
                         pkgUrl = validUri!.AbsoluteUri;
                 }
 
+                WorkshopPack? pack = null;
+                if (ReadString(item, "packageMode") == "mod-pack" || item.TryGetProperty("pack", out var rawPack) &&
+                    rawPack.ValueKind != JsonValueKind.Null)
+                {
+                    pack = ReadPack(item, id, minimum);
+                    if (pack == null) continue;
+                    sizeBytes = pack.Components.Sum(c => c.SizeBytes);
+                }
                 if (kind == "theme" && sizeBytes > LauncherThemeCatalog.MaxPackBytes) continue;
                 if (vise && !ValidPackageMetadata(sizeBytes, pkgSha))
                     pkgUrl = null;
@@ -810,6 +819,7 @@ internal static class LauncherWorkshopCatalogParser
                         mods.ValueKind == JsonValueKind.Array && mods.GetArrayLength() == 0 &&
                         (!item.TryGetProperty("package", out var package) || package.ValueKind == JsonValueKind.Null),
                     PackageHosting = hosting,
+                    Pack = pack,
                     CompanionPlugins = companionPlugins,
                 });
             }

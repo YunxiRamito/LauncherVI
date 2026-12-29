@@ -122,9 +122,10 @@ public sealed partial class ModsPane
         if (_showAllBuilds) return true;
         var folder = SelectedFolder();
         if (folder?.Build is not { } build)
-            return folder != null && LauncherWorkshopRegistry.SameNormalizedPath(mod.InstalledPath, folder.Path);
-        return LauncherWorkshopStore.MatchesTargetBuild(mod,
-            new ModTargetBuild(build.Repo, build.Version, build.BuildId, build.Directory, build.FileName));
+            return !IsPack(mod) && folder != null && LauncherWorkshopRegistry.SameNormalizedPath(mod.InstalledPath, folder.Path);
+        var target = new ModTargetBuild(build.Repo, build.Version, build.BuildId, build.Directory, build.FileName);
+        return IsPack(mod) ? LauncherWorkshopStore.MatchesPackTarget(mod, target)
+            : LauncherWorkshopStore.MatchesTargetBuild(mod, target);
     }
 
     private List<WorkshopInstalledRecord> FilterInventory(List<WorkshopInstalledRecord> all)
@@ -170,9 +171,13 @@ public sealed partial class ModsPane
         CheckScope.IsEnabled = !_checkingUpdates && _inventory.Any(m => m.SourceType == "workshop");
         UpdateScope.IsEnabled = !_checkingUpdates && targets.Length > 0;
         UpdateScope.Visibility = targets.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        UpdateScope.Content = string.Format(T("modsUpdateAll", "全部更新 ({0})"), targets.Length);
+        bool review = targets.Any(t => IsPack(t.Installed));
+        string updateLabel = review ? ReviewPackUpdates(targets.Length) : string.Format(T("modsUpdateAll", "全部更新 ({0})"), targets.Length);
+        UpdateScope.Content = updateLabel;
+        AutomationProperties.SetName(UpdateScope, updateLabel);
         // The parent uses an Auto column. Give both star columns the same finite allocation.
         double commandWidth = _language switch { "en" => 132, "ja" => 118, _ => 96 };
+        if (review) commandWidth += 16;
         UpdateCommands.Width = targets.Length > 0 ? 2 * commandWidth + 6 : commandWidth;
         UpdateCommands.ColumnDefinitions[1].Width = targets.Length > 0 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
         UpdateCommands.ColumnSpacing = targets.Length > 0 ? 6 : 0;

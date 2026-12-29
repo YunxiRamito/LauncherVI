@@ -5,6 +5,9 @@ namespace LauncherVI;
 
 internal sealed record WorkshopModUpdate(WorkshopItem Item, WorkshopInstalledRecord Installed, ModTargetBuild Build)
 {
+    // Pack updates are review entries. Only the component planner may apply them.
+    internal IReadOnlyList<PackComponent> ComponentUpdates { get; init; } = [];
+
     // A retry and its record copies share one use of the same approval.
     private sealed record Approval(WorkshopItem Item, ModTargetBuild Build, string Previous)
     {
@@ -45,7 +48,10 @@ internal sealed record WorkshopModUpdate(WorkshopItem Item, WorkshopInstalledRec
         current.Version == Installed.Version && current.Sha256 == Installed.Sha256 &&
         current.InstalledAt == Installed.InstalledAt && current.Enabled == Installed.Enabled &&
         current.InstallLayout == Installed.InstallLayout &&
-        LauncherWorkshopStore.MatchesTargetBuild(current, Build) &&
+        (Item.Pack is null
+            ? current.PackComponents is null && LauncherWorkshopStore.MatchesTargetBuild(current, Build)
+            : current.InstallId == Installed.InstallId && current.PackLayout == Installed.PackLayout &&
+              current.PackTargetPrefix == Installed.PackTargetPrefix && LauncherWorkshopStore.MatchesPackTarget(current, Build)) &&
         LauncherWorkshopRegistry.SameNormalizedPath(current.InstalledPath, Installed.InstalledPath) &&
         (WithoutSnapshot is not { } approval || (approval.Item == Item && approval.Build == Build &&
             approval.Previous == JsonSerializer.Serialize(current)));
@@ -133,8 +139,9 @@ internal static partial class LauncherWorkshopStore
         prior.Files.Contains("mods/plugins/phonemod.asi", StringComparer.OrdinalIgnoreCase);
 
     internal static bool CanUpdateMod(WorkshopInstalledRecord record, WorkshopItem item) =>
-        (record.InstallLayout == item.InstallLayout && HasModUpdate(record, item.Version)) ||
-        IsPandaMartLayoutFix(record, item);
+        record.PackComponents == null && record.PackLayout == null && item.Pack == null && item.PackageMode != "mod-pack" &&
+        ((record.InstallLayout == item.InstallLayout && HasModUpdate(record, item.Version)) ||
+         IsPandaMartLayoutFix(record, item));
 
     // Workshop versions include v6, dotted dates and prereleases. Opaque labels and
     // cosmetic changes are not evidence that a package is newer than the local copy.
@@ -168,14 +175,57 @@ internal static partial class LauncherWorkshopStore
             next.AsSpan().SequenceCompareTo(current) > 0;
     }
 
+    // Component installations have always used the build root. The legacy
+    // <build>/mods alias accepted for ordinary Mods cannot identify a pack.
+    internal static bool MatchesPackTarget(WorkshopInstalledRecord record, ModTargetBuild target) =>
+        record is { Kind: "mod", SourceType: "workshop", PackComponents.Count: > 0 } &&
+        !string.IsNullOrWhiteSpace(record.TargetRepo) && !string.IsNullOrWhiteSpace(record.InstalledPath) &&
+        string.Equals(record.TargetRepo, target.Repo, StringComparison.OrdinalIgnoreCase) &&
+        record.TargetVersion == target.Version && record.TargetBuildId == target.BuildId &&
+        LauncherWorkshopRegistry.SameNormalizedPath(record.InstalledPath, target.Directory);
+
+    private static IEnumerable<WorkshopModUpdate> FindPackUpdates(WorkshopItem item,
+        IEnumerable<WorkshopInstalledRecord> active, IReadOnlyList<ModTargetBuild>? builds, Version? currentLauncherVersion)
+    {
+        if (item is not { Kind: "mod", PackageMode: "mod-pack", Pack: { } pack } ||
+            !LauncherVersionRequirement.Allows(item.MinLauncherVersion, currentLauncherVersion) ||
+            !IsCompatibleWorkshopPackage(item)) yield break;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var record in active)
+        {
+            if (!record.Enabled || !ValidPackInstallation(item, record) ||
+                !item.TargetRepos.Contains(record.TargetRepo, StringComparer.OrdinalIgnoreCase)) continue;
+            builds ??= LoadDeployedBuilds();
+            var build = builds.FirstOrDefault(b => MatchesPackTarget(record, b));
+            if (build is null || !SupportsWorkshopBuild(item.Id, build) ||
+                string.IsNullOrWhiteSpace(build.FileName)) continue;
+            var prefix = pack.Layout == "ursa-v1" ? UrsaTargetProfile(pack, build)?.Prefix : "";
+            if (prefix is null || prefix != (record.PackTargetPrefix ?? "")) continue;
+
+            var components = WorkshopPackPlanner.ComponentUpdates(pack, record);
+            if (components.Count == 0 ||
+                !seen.Add($"{build.Repo}|{LauncherWorkshopRegistry.NormalizePath(build.Directory)}")) continue;
+            yield return new(item, record, build) { ComponentUpdates = components };
+        }
+    }
+
     internal static IReadOnlyList<WorkshopModUpdate> FindModUpdates(IReadOnlyList<WorkshopItem> catalog,
-        IReadOnlyList<WorkshopInstalledRecord> records, IReadOnlyList<ModTargetBuild> builds)
+        IReadOnlyList<WorkshopInstalledRecord> records, IReadOnlyList<ModTargetBuild> builds,
+        Version? currentLauncherVersion = null)
     {
         var result = new List<WorkshopModUpdate>();
         var runtime = catalog.FirstOrDefault(IsViseRuntimePackage);
         foreach (var item in catalog.Where(i => i.Kind == "mod").DistinctBy(i => i.Id, StringComparer.OrdinalIgnoreCase))
         {
-            if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion) ||
+            if (item.Pack is not null)
+            {
+                var active = records.Where(r => r.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) &&
+                    r.PackComponents is { Count: > 0 } && r.Enabled && IsRecordPresentOnDisk(r));
+                result.AddRange(FindPackUpdates(item, active, builds, currentLauncherVersion));
+                continue;
+            }
+            if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion, currentLauncherVersion) ||
                 !item.TryPackage(out _) ||
                 item.PackageSha256 is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit) ||
                 item.SizeBytes > MaxPackageBytes || IsXboxTrigger(item.Id) ||
@@ -203,7 +253,7 @@ internal static partial class LauncherWorkshopStore
     }
 
     internal static bool IsCurrentModUpdate(WorkshopModUpdate update) =>
-        IsCompatibleWorkshopPackage(update.Item) &&
+        update.Item.Pack == null && IsCompatibleWorkshopPackage(update.Item) &&
         LoadDeployedBuilds().Contains(update.Build) &&
         LauncherWorkshopRegistry.Default().Load().Any(r => update.Matches(r) && IsRecordPresentOnDisk(r));
 
@@ -218,6 +268,9 @@ internal static partial class LauncherWorkshopStore
 
         async Task<(bool Ok, string Message)> ApplyAsync(WorkshopModUpdate update)
         {
+            if (update.Item.Pack != null || update.Item.PackageMode == "mod-pack" ||
+                update.Installed.PackComponents != null || update.Installed.PackLayout != null)
+                return (false, dependencyFailure);
             try { return await apply(update, Interlocked.Increment(ref startedIndex)); }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
             catch (Exception error) { return (false, error.Message); }

@@ -342,6 +342,8 @@ internal static partial class LauncherWorkshopStore
         var matches = records.Where(r => LauncherWorkshopRegistry.MatchesModTarget(r, "mod", id, target.Repo, baseFull)).ToArray();
         if (matches.Length > 1) return RepairChanged(language);
         var previous = matches.SingleOrDefault();
+        // Only the component planner can replace a pack or retire one of its files.
+        if (previous?.PackComponents != null || previous?.PackLayout != null) return RepairChanged(language);
         if (repair != null && (previous == null || !SameInstall(repair, previous) ||
             ModInstallId(previous) != ModInstallId(repair) || previous.SourceType != "workshop" ||
             previous.InstallLayout != layout || previous.Version != version || RepairTarget(previous) != target))
@@ -597,7 +599,8 @@ internal static partial class LauncherWorkshopStore
                         owned.Remove(path + DisabledSuffix);
                         continue;
                     }
-                    if (pandaLegacyPaths != null || viceHook || repair != null || sync != null || migration != null || IsXboxTrigger(other.Id) ||
+                    if (other.PackComponents != null || other.PackLayout != null || pandaLegacyPaths != null ||
+                        viceHook || repair != null || sync != null || migration != null || IsXboxTrigger(other.Id) ||
                         other.SourceType == sourceType || IsProxyRelativePath(rel, other.ProxyFiles))
                         return RepairChanged(language);
 
@@ -1309,6 +1312,8 @@ internal static partial class LauncherWorkshopStore
         var current = records.Where(r => LauncherWorkshopRegistry.MatchesModTarget(
             r, "mod", record.Id, record.TargetRepo, record.InstalledPath)).ToArray();
         if (current is not [var target] || !SameInstall(target, record) || ModInstallId(target) != ModInstallId(record))
+            return RepairChanged(language);
+        if ((target.PackComponents != null || target.PackLayout != null) && !ValidPackInventory(target))
             return RepairChanged(language);
         records.Remove(target);
 
