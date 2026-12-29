@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text.Json;
 using LauncherVI.Engine;
 
 namespace LauncherVI;
@@ -71,14 +72,23 @@ internal static class PackDeploymentChecks
         Require(first.Ok && Current().PackComponents is [{ Id: "core" }, { Id: "car" }], "First install: " + first.Message);
         var damaged = Current();
         File.Delete(At("mods/car.dat"));
-        var repair = WorkshopPackPlanner.Plan(initial.Pack!, damaged, ["car"], [], "en", repair: ["car"]);
+        Require(WorkshopPackPlanner.Plan(initial.Pack!, damaged, ["car"], [], "en").Downloads.Count == 0,
+            "Applying the current selection must not redeploy an unchanged archive.");
+        var repair = WorkshopPackPlanner.PlanRepair(initial.Pack!, damaged, ["car"], "en");
         Require(repair.Downloads is [{ Id: "car" }] && (await LauncherWorkshopStore.ApplyPackAsync(
             initial, target, damaged, repair, archives, "en", default, registry, _ => null)).Ok &&
             File.ReadAllText(At("mods/car.dat")) == "1.0", "Could not restore the missing car independently.");
         var original = Current();
+        Require(!(await LauncherWorkshopStore.ApplyPackAsync(initial, target, original,
+            repair with { RepairOnly = false }, archives, "en", default, registry, _ => null)).Ok,
+            "A normal plan must never overwrite a healthy component with the same archive.");
+        Require(!(await LauncherWorkshopStore.InstallPackAsync(initial, target, original, ["car"], [], "en",
+            new CancellationToken(canceled: true), repair: ["car"])).Ok,
+            "Mixed repair and selection arguments should be rejected before downloading.");
         var nextCore = Package("core", "2.0", "mods/core.dat");
         var nextCar = Package("car", "2.0", "mods/car.dat");
         var update = baseline with { Version = "2", Pack = new("mods-dir", [nextCore, nextCar], "") };
+        await CheckUpdateDiscoveryAsync(update, target, Current);
         byte[] before = File.ReadAllBytes(ledger);
         using (File.Open(ledger, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
@@ -106,11 +116,12 @@ internal static class PackDeploymentChecks
             "Removal-only publication failed: " + removal.Message);
         Require(LauncherWorkshopStore.UninstallModRecord(Current(), registry, _ => null).Ok &&
             !File.Exists(At("mods/core.dat")), "Generic pack uninstall failed.");
-
-        Directory.CreateDirectory(At("runtime"));
         Directory.CreateDirectory(At("mods/ursa_4s"));
         string license = At("mods/ursa_4s/ursa_seat.lic");
         File.WriteAllText(license, "player");
+        await CheckRepairOnlyAsync();
+
+        Directory.CreateDirectory(At("runtime"));
         var reviewed = Package("core", "0.6.0", "winmm.dll", "native/winmm.dll", "plugins/ursa_core.asi",
             "Ursa_卡密激活器.exe", "mods/ursa_4s/catalog.json", "安装与卡密激活说明.txt");
         var ursa = baseline with { Id = "community.ursa", Pack = new("ursa-v1", [reviewed], "ursa") };
@@ -129,9 +140,172 @@ internal static class PackDeploymentChecks
         var installed = await Apply(ursa, null, []);
         Require(installed.Ok && File.ReadAllText(At("runtime/winmm.dll")) == "0.6.0" &&
             Current().Files.Count == 7, "Runtime mapping failed: " + installed.Message);
+        var missingProxy = Current();
+        File.Delete(At("runtime/winmm.dll"));
+        Directory.Delete(At("runtime"));
+        var proxyPlan = WorkshopPackPlanner.PlanRepair(ursa.Pack!, missingProxy, ["core"], "en");
+        Require((await LauncherWorkshopStore.ApplyPackAsync(ursa, target, missingProxy, proxyPlan, archives,
+            "en", default, registry, _ => null)).Ok && File.ReadAllText(At("runtime/winmm.dll")) == "0.6.0" &&
+            File.ReadAllText(license) == "player", "Repair must restore the recorded proxy and leave activation alone.");
+        var newUrsa = ursa with { MinLauncherVersion = "1.9.0.2",
+            Pack = ursa.Pack! with { Components = [reviewed with { Sha256 = new string('a', 64) }] } };
+        Require(LauncherWorkshopStore.FindModUpdates([newUrsa], [Current()], [target], new Version(1, 9, 0, 2))
+            .Single().ComponentUpdates is [{ Id: "core" }], "An installed Ursa core should be reviewable");
+        Directory.CreateDirectory(At("bin"));
+        var moved = newUrsa with { Pack = newUrsa.Pack! with
+            { Targets = new Dictionary<string, WorkshopPackTarget> { [target.Repo] = new("bin", false, "") } } };
+        Require(LauncherWorkshopStore.FindModUpdates([moved], [Current()], [target], new Version(1, 9, 0, 2)).Count == 0,
+            "A changed Ursa target prefix requires a new installation");
         Require(LauncherWorkshopStore.UninstallModRecord(Current(), registry, _ => null).Ok &&
             !File.Exists(At("runtime/winmm.dll")) && !File.Exists(At("winmm.dll")) &&
             File.ReadAllText(license) == "player", "Runtime copy or license ownership failure.");
         LauncherInstalledBuilds.Forget(target.Repo, target.Version, target.BuildId);
+
+        async Task CheckRepairOnlyAsync()
+        {
+            var basis = Package("core", "1.0", "mods/core.dat");
+            var addon = Package("addon", "1.0", "mods/restore.dat", "mods/sibling.dat");
+            var skipped = Package("skipped", "1.0", "mods/skipped.dat");
+            var retiredPart = Package("retired", "1.0", "mods/retired.dat");
+            string[] chosen = ["addon", "skipped", "retired"];
+            var originalPack = baseline with { Pack = new("mods-dir", [basis, addon, skipped, retiredPart], "") };
+            Require((await Apply(originalPack, null, chosen)).Ok, "Could not create repair fixture.");
+            var prior = Current();
+            var skippedRelease = skipped with { Version = "2.0", Sha256 = new string('b', 64) };
+            var settings = new WorkshopPack("mods-dir", [basis, addon, skippedRelease, retiredPart], "");
+            var policy = WorkshopPackPlanner.Plan(settings, prior, chosen, ["addon"], "en", skip: ["skipped"]);
+            Require((await LauncherWorkshopStore.ApplyPackAsync(baseline with { Pack = settings }, target, prior,
+                policy, archives, "en", default, registry, _ => null)).Ok, "Could not save repair fixture policies.");
+            var saved = Current();
+            var incoming = new WorkshopPack("mods-dir", [
+                basis with { Version = "2.0", Sha256 = new string('c', 64) },
+                addon with { Version = "2.0", Requires = ["mandatory"] }, skippedRelease,
+                basis with { Id = "mandatory", Sha256 = new string('d', 64) }], "");
+            var latest = baseline with { Version = "2", Pack = incoming };
+            bool Rejected(WorkshopPack catalog, params string[] ids)
+            {
+                try { WorkshopPackPlanner.PlanRepair(catalog, saved, ids, "en"); return false; }
+                catch (InvalidOperationException) { return true; }
+            }
+
+            var component = saved.PackComponents!.Single(c => c.Id == "addon");
+            Require(!LauncherWorkshopStore.NeedsPackRepair(saved, component) && Rejected(incoming, "addon"),
+                "A healthy component was scheduled for repair.");
+            const string restorePath = "mods/restore.dat";
+            string missing = At(restorePath), sibling = At("mods/sibling.dat");
+            File.Delete(missing);
+            Require(LauncherWorkshopStore.NeedsPackRepair(saved, component) &&
+                Rejected(incoming, "addon", "mandatory") &&
+                Rejected(incoming with { Components = [basis] }, "addon") &&
+                Rejected(incoming with { Components = [basis, addon with { Sha256 = new string('e', 64) }] }, "addon"),
+                "Repair must reject new, retired or changed payloads.");
+            var plan = WorkshopPackPlanner.PlanRepair(incoming, saved, ["addon"], "en");
+            Require(plan.RepairOnly && plan.Downloads is [{ Id: "addon" }] && plan.Removed.Count == 0 &&
+                plan.Pinned.SetEquals(["addon"]) && plan.Retained.Count == 3 &&
+                plan.Retained.Single(c => c.Id == "skipped").SkippedSha256 == skippedRelease.Sha256,
+                "Repair changed the selected components or update policy.");
+            Task<WorkshopOperationResult> Restore() => LauncherWorkshopStore.ApplyPackAsync(latest, target, saved,
+                plan, new Dictionary<string, string> { ["addon"] = archives["addon"] }, "en", default, registry, _ => null);
+            File.WriteAllText(sibling, "player");
+            Require(!(await Restore()).Ok && !File.Exists(missing) && File.ReadAllText(sibling) == "player",
+                "Repair ignored a local edit.");
+            File.WriteAllText(sibling, "1.0");
+            File.WriteAllText(missing, "1.0");
+            Require(!(await Restore()).Ok && File.Exists(missing), "Outdated repair plan rewrote a healthy component.");
+            File.Delete(missing);
+            using (File.Open(ledger, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var failed = await Restore();
+                Require(!failed.Ok && failed.Deployment?.Compensation == ModCompensation.Restored &&
+                    !File.Exists(missing), "Failed repair registration did not undo file creation.");
+            }
+            using (File.Open(sibling, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (File.Open(license, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Require((await Restore()).Ok && File.ReadAllText(missing) == "1.0",
+                    "Repair must only write missing files, leaving read-locked siblings intact.");
+                await ModPublicationChecks.PackRepairRecoveryAsync(target, registry, saved, restorePath, Restore);
+            }
+            var after = Current();
+            after.InstalledAt = saved.InstalledAt;
+            Require(JsonSerializer.Serialize(after) == JsonSerializer.Serialize(saved) &&
+                File.ReadAllText(sibling) == "1.0" && File.ReadAllText(license) == "player" &&
+                !LauncherWorkshopStore.NeedsPackRepair(after, component),
+                "Repair or recovery changed the inventory, version preferences, healthy sibling or player license.");
+            Require(LauncherWorkshopStore.UninstallModRecord(Current(), registry, _ => null).Ok,
+                "Could not uninstall repaired fixture.");
+        }
+    }
+
+    private static async Task CheckUpdateDiscoveryAsync(WorkshopItem incoming, ModTargetBuild target,
+        Func<WorkshopInstalledRecord> read)
+    {
+        var current = read();
+        // Replacing archives without bumping the pack version is supported.
+        var item = incoming with { Version = current.Version, MinLauncherVersion = "1.9.0.2" };
+        var launcher = new Version(1, 9, 0, 2);
+        void Expect(bool expected, WorkshopInstalledRecord record, ModTargetBuild build,
+            string reason, WorkshopItem? candidate = null, Version? version = null)
+        {
+            candidate ??= item;
+            version ??= launcher;
+            var updates = LauncherWorkshopStore.FindModUpdates([candidate], [record], [build], version);
+            var card = LauncherWorkshopStore.InspectModInstalls(candidate, [record], [build], version);
+            Require(card.HasUpdate == expected && card.OutdatedRepoCount == updates.Count &&
+                updates.Count == (expected ? 1 : 0), "Discovery / update center disagree: " + reason);
+        }
+
+        Expect(true, current, target, "same-version archive refresh");
+        var damaged = read();
+        damaged.FileHashes.Remove(damaged.Files[0]);
+        Expect(false, damaged, target, "incomplete file ownership ledger");
+        // An accepted plan reaches the cancellation check at its first download.
+        // Invalid ledgers must be rejected before any transfer can be attempted.
+        Require(!(await LauncherWorkshopStore.InstallPackAsync(incoming, target, damaged, ["car"], [], "en",
+            new CancellationToken(canceled: true))).Ok, "An incomplete ledger reached download planning.");
+        Expect(false, current, target, "old launcher", version: new Version(1, 9, 0, 1));
+        Expect(false, current, target, "unsupported repository", item with { TargetRepos = ["other/build"] });
+        Expect(false, current, target with { Version = "2.0" }, "changed build version");
+        Expect(false, current, target with { BuildId = "new" }, "changed build ID");
+        Expect(false, current, target with { Directory = Path.Combine(target.Directory, "mods") }, "legacy path alias");
+        var disabled = read();
+        disabled.Enabled = false;
+        Expect(false, disabled, target, "disabled pack");
+        var skipped = read();
+        var parts = skipped.PackComponents!;
+        parts[0] = parts[0] with { SkippedSha256 = item.Pack!.Components[0].Sha256 };
+        parts[1] = parts[1] with { Pinned = true };
+        Expect(false, skipped, target, "skipped core and pinned add-on");
+
+        var other = read();
+        var otherTarget = target with { Directory = Path.Combine(target.Directory, "second"), BuildId = "second" };
+        other.TargetBuildId = otherTarget.BuildId;
+        other.InstalledPath = otherTarget.Directory;
+        other.InstallId = Guid.NewGuid().ToString("N");
+        Expect(false, other, otherTarget, "missing installation");
+        Directory.CreateDirectory(Path.Combine(other.InstalledPath, "mods"));
+        File.WriteAllText(Path.Combine(other.InstalledPath, "mods", "core.dat"), "1.0");
+        File.WriteAllText(Path.Combine(other.InstalledPath, "mods", "car.dat"), "1.0");
+        var otherParts = other.PackComponents!;
+        otherParts[1] = otherParts[1] with { Pinned = true };
+        var updates = LauncherWorkshopStore.FindModUpdates([item, item], [current, read(), other],
+            [target, otherTarget], launcher);
+        Require(updates.Count == 2 && WorkshopModUpdate.ModCount(updates) == 1 &&
+            updates.Single(u => u.Build == target).ComponentUpdates.Count == 2 &&
+            WorkshopModUpdate.InScope(updates, [other]).Single().ComponentUpdates is [{ Id: "core" }],
+            "Duplicate records should not double-count a pack or leak pins between builds");
+        Require(!LauncherWorkshopStore.CanUpdateMod(current, item), "Pack entered ordinary archive update path");
+
+        var ordinary = new WorkshopModUpdate(item with { Id = "ordinary", Pack = null, PackageMode = "mod-package" },
+            new WorkshopInstalledRecord { Kind = "mod", Id = "ordinary" }, target);
+        var applied = new List<string>();
+        var results = await LauncherWorkshopStore.RunModUpdatesAsync([updates[0], ordinary], "not applicable",
+            (entry, _) =>
+            {
+                applied.Add(entry.Item.Id);
+                return Task.FromResult((true, ""));
+            }, default);
+        Require(ordinary.ComponentUpdates.Count == 0 && applied is ["ordinary"] && results.Count == 2 &&
+            !results.Single(r => r.Update.Item.Pack != null).Ok, "Batch runner must never apply a pack as a ZIP");
     }
 }

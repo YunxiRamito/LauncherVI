@@ -233,6 +233,8 @@ public sealed partial class SettingsPane : UserControl
         };
         WorkshopControl.CanShowSummary = () => IsOpenAndActive &&
             (WorkshopControl.Visibility == Visibility.Visible || ModsControl.Visibility == Visibility.Visible);
+        WorkshopControl.CardMotionAllowed = () => !_reduceMotion && !_highContrast &&
+            _appearance.MotionEffects != AppearanceMotionEffects.Speed;
         ModsControl.CanShowSync = () => IsOpenAndActive && ModsControl.Visibility == Visibility.Visible;
         ModsControl.StartTransfer = WorkshopControl.StartTransfer;
         WorkshopControl.CatalogChecked += ModsControl.SetCatalog;
@@ -241,8 +243,18 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.TransferChanged += ModsControl.ShowTransfer;
         WorkshopControl.TransferResult += ModsControl.ShowTransferResult;
         WorkshopControl.TransferChanged += activity => WorkshopTransferChanged?.Invoke(activity);
-        ModsControl.CheckSelectedAsync = selected => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot, selection: selected);
-        ModsControl.CheckUpdateAsync = mod => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot, mod);
+        Func<bool> CaptureModsPage()
+        {
+            int page = _pageTransitionGeneration, scope = ModsControl.ScopeGeneration;
+            return () => IsOpenAndActive && ModsControl.Visibility == Visibility.Visible &&
+                page == _pageTransitionGeneration && scope == ModsControl.ScopeGeneration;
+        }
+        ModsControl.CheckSelectedAsync = selected => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot,
+            selection: selected, pageActive: CaptureModsPage());
+        ModsControl.CheckUpdateAsync = mod => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot,
+            mod, pageActive: CaptureModsPage());
+        ModsControl.ManagePackAsync = (mod, action) =>
+            WorkshopControl.ManageInstalledPackAsync(mod, action, CaptureModsPage());
         ModsControl.OpenWorkshopRequested += (_, _) => OpenWorkshopCategoryFiltered("mod");
         ModsControl.OpenCompanionAsync = id => FocusWorkshopItemAsync("plugin", id);
         ModsControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);

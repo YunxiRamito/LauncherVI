@@ -282,6 +282,8 @@
                                 <CheckBox x:Name="InstalledOnlyCheckBox" MinWidth="0" Content="仅看已安装"
                                           Checked="InstalledOnlyCheckBox_Changed" Unchecked="InstalledOnlyCheckBox_Changed"
                                           VerticalAlignment="Center" AutomationProperties.AutomationId="WorkshopInstalledOnlyCheckBox" />
+                                <CheckBox x:Name="PacksOnlyCheckBox" MinWidth="0" Margin="8,0,0,0" Visibility="Collapsed"
+                                          VerticalAlignment="Center" Click="PacksOnly_Click" AutomationProperties.AutomationId="WorkshopPacksOnly" />
                                 <CheckBox x:Name="ThemeAnimationCheckBox" MinWidth="0" Visibility="Collapsed"
                                           Click="ThemeTag_Click" AutomationProperties.AutomationId="WorkshopThemeAnimation" />
                                 <CheckBox x:Name="ThemeSoundCheckBox" MinWidth="0" Visibility="Collapsed"

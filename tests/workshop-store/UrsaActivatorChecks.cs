@@ -5,6 +5,81 @@ namespace LauncherVI;
 
 internal static class UrsaActivatorChecks
 {
+    private static void VerifyInstallation(string root, string prefix)
+    {
+        // Synthetic data only. No process, licensing server or actual game files.
+        const string name = "Ursa_卡密激活器.exe";
+        string relative = prefix.Length == 0 ? name : "bin/" + name;
+        string directory = Path.Combine(root, prefix);
+        Directory.CreateDirectory(directory);
+        string executable = Path.Combine(directory, name);
+        File.WriteAllBytes(executable, [1, 2, 3]);
+        var record = new WorkshopInstalledRecord
+        {
+            Kind = "mod", Id = "community.ursa", SourceType = "workshop", PackLayout = "ursa-v1",
+            InstalledPath = root, PackTargetPrefix = prefix, InstallId = Guid.NewGuid().ToString("N"),
+            Sha256 = new string('a', 64), Files = [relative],
+            FileHashes = new() { [relative] = LauncherWorkshopStore.ComputeFileSha256(executable) },
+            PackComponents = [new("core", "0.6.0", new string('b', 64), false, [relative], "", [])],
+        };
+        void ExpectLock(bool expected)
+        {
+            using var lease = WorkshopPane.LockUrsaActivatorFile(record, CancellationToken.None);
+            if (expected != (lease is not null)) throw new InvalidOperationException("Invalid Ursa activator trust decision");
+        }
+        void ExpectStatus(string expected, string language = "zh-CN")
+        {
+            if (WorkshopPane.PackLicenseLabel(record, language) != expected)
+                throw new InvalidOperationException("Wrong Ursa license status or localization");
+        }
+
+        ExpectLock(true);
+        File.WriteAllBytes(executable, [4, 5, 6]);
+        ExpectLock(false);
+        File.WriteAllBytes(executable, [1, 2, 3]);
+        record.Id = "community.other";
+        ExpectLock(false);
+        ExpectStatus("");
+        record.Id = "community.ursa";
+        record.PackTargetPrefix = prefix.Length == 0 ? "bin" : "";
+        ExpectLock(false);
+        record.PackTargetPrefix = prefix;
+        var core = record.PackComponents!.Single();
+        core.Files.Clear();
+        ExpectLock(false);
+        core.Files.Add(relative);
+        ExpectLock(true);
+
+        string license = Path.Combine(directory, "mods", "ursa_4s", "ursa_seat.lic");
+        Directory.CreateDirectory(Path.GetDirectoryName(license)!);
+        ExpectStatus("待检查");
+        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.NotActivated);
+        ExpectStatus("待激活");
+        File.WriteAllBytes(license, [0]); // Presence alone cannot prove activation.
+        ExpectStatus("待检查");
+        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Activated);
+        ExpectStatus("已激活");
+        ExpectStatus("已啟用", "zh-Hant");
+        ExpectStatus("Activated", "en");
+        ExpectStatus("認証済み", "ja");
+        File.WriteAllBytes(license, [0, 1]);
+        ExpectStatus("待检查");
+        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Activated);
+        record.InstallId = Guid.NewGuid().ToString("N");
+        ExpectStatus("待检查");
+        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Activated);
+        record.Enabled = false;
+        ExpectLock(false);
+        ExpectStatus("待检查");
+        record.Enabled = true;
+        ExpectStatus("待检查");
+        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Activated);
+        File.Delete(license);
+        ExpectStatus("待检查");
+        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Failed);
+        ExpectStatus("待检查");
+    }
+
     internal static async Task RunAsync()
     {
         string tempRoot = Environment.GetEnvironmentVariable("GTAVI_TMP") is { Length: > 0 } configured
@@ -16,6 +91,8 @@ internal static class UrsaActivatorChecks
         File.WriteAllBytes(activator, [0]);
         try
         {
+            VerifyInstallation(Path.Combine(temp, "root-layout"), "");
+            VerifyInstallation(Path.Combine(temp, "bin-layout"), "bin");
             string? mode = null;
             string? token = null;
             int forcedExit = int.MinValue;

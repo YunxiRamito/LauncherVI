@@ -332,6 +332,27 @@ public sealed partial class SettingsPane
             .ToList();
         foreach (var group in modGroups)
         {
+            // A pack's overall version and archive total can stay the same when just
+            // one installed component changes. Each build has its own selection.
+            if (group[0].Item.Pack is not null)
+            {
+                foreach (var pack in group)
+                {
+                    var changes = pack.ComponentUpdates;
+                    string count = string.Format(LauncherWorkshopStore.Loc(language,
+                        "可更新组件 {0}", "可更新元件 {0}", "Components to update: {0}", "更新可能な構成 {0} 件"), changes.Count);
+                    string summary = string.Join(" · ", changes.Take(3).Select(part => part.LocalizedTitle(language)));
+                    if (changes.Count > 3) summary += $" +{changes.Count - 3}";
+                    string scope = string.Join(" · ", new[] { pack.Build.Repo, pack.Build.Version, pack.Build.BuildId }
+                        .Where(s => !string.IsNullOrWhiteSpace(s)));
+                    ModSection.Children.Add(BuildContentUpdateRow(pack.Item.LocalizedTitle(language), count, "",
+                        changes.Sum(part => part.SizeBytes), scope,
+                        $"PackUpdate_{pack.Item.Id}_{LauncherWorkshopStore.ModInstallId(pack.Installed)}",
+                        !_applyingContent, () => ApplyWorkshopContentAsync(null, pack), summary,
+                        LauncherWorkshopStore.Loc(language, "查看更新", "查看更新", "Review updates", "更新を確認")));
+                }
+                continue;
+            }
             if (group.Count == 1)
             {
                 var mod = group[0];
@@ -420,7 +441,9 @@ public sealed partial class SettingsPane
             }
             else
             {
-                await WorkshopControl.ShowModUpdatesAsync(root, mod?.Installed, modSelection);
+                int page = _pageTransitionGeneration;
+                await WorkshopControl.ShowModUpdatesAsync(root, mod?.Installed, modSelection,
+                    () => IsOpenAndActive && page == _pageTransitionGeneration && UpdatesPageScrollViewer.Visibility == Visibility.Visible);
                 _operationMessage = "";
             }
         }

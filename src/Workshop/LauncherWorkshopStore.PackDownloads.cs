@@ -8,14 +8,12 @@ internal static partial class LauncherWorkshopStore
     internal static async Task<WorkshopOperationResult> InstallPackAsync(WorkshopItem item, ModTargetBuild target,
         WorkshopInstalledRecord? previous, IEnumerable<string> selected, IEnumerable<string> pinned,
         string language, CancellationToken cancellation, IEnumerable<string>? skip = null,
-        IEnumerable<string>? repair = null)
+        IEnumerable<string>? repair = null, bool repairOnly = false)
     {
         if (item is not { Kind: "mod", PackageMode: "mod-pack", Pack: { } pack } ||
             !item.TargetRepos.Contains(target.Repo, StringComparer.OrdinalIgnoreCase) ||
             !SupportsWorkshopBuild(item.Id, target) || !IsCompatibleWorkshopPackage(item) ||
-            !LoadDeployedBuilds().Contains(target) ||
-            previous != null && (previous.Id != item.Id || !MatchesTargetBuild(previous, target) ||
-                previous.PackLayout != pack.Layout || previous.SourceType != "workshop"))
+            !LoadDeployedBuilds().Contains(target))
             return new(false, InvalidPackageNotice(language));
         if (pack.Layout == "ursa-v1" && !SupportsUrsaPackTarget(pack, target))
             return new(false, Loc(language, "此端口暂不支持 Ursa 的安装布局。", "此連接埠暫不支援 Ursa 的安裝配置。",
@@ -23,11 +21,23 @@ internal static partial class LauncherWorkshopStore
                 "このポートは Ursa のインストール構成にまだ対応していません。"));
         if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
             return new(false, LauncherVersionRequirement.Label(item.MinLauncherVersion, language));
+        if (repairOnly ? previous == null || repair == null : repair?.Any() == true)
+            return RepairChanged(language);
+        if (previous != null && (!ValidPackInstallation(item, previous) || !MatchesPackTarget(previous, target) ||
+            (previous.PackTargetPrefix ?? "") != (UrsaTargetProfile(pack, target)?.Prefix ?? "")))
+            return RepairChanged(language);
 
         using var operation = LauncherRuntime.PortOperation.TryEnterUpdate();
         if (operation == null) return new(false, OperationBusy(language));
         WorkshopPackPlan plan;
-        try { plan = WorkshopPackPlanner.Plan(pack, previous, selected, pinned, language, skip, repair); }
+        try
+        {
+            // Recheck the file set after confirmation without blocking the dispatcher.
+            plan = repairOnly
+                ? await Task.Run(() => WorkshopPackPlanner.PlanRepair(pack, previous!, repair!, language),
+                    cancellation).ConfigureAwait(false)
+                : WorkshopPackPlanner.Plan(pack, previous, selected, pinned, language, skip);
+        }
         catch (InvalidOperationException error) { return new(false, error.Message); }
 
         using var stage = new PackageStage();

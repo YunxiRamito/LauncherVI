@@ -566,18 +566,21 @@ public sealed partial class ModsPane : UserControl
     {
         string safeKey = LauncherPaths.SafeSegment($"{mod.Id}_{mod.TargetRepo}_{mod.TargetVersion}_{mod.TargetBuildId}");
         bool isLocal = string.Equals(mod.SourceType, "local", StringComparison.OrdinalIgnoreCase);
+        bool isPack = IsPack(mod);
         var health = HealthOf(mod);
         var nameText = new TextBlock
         {
             FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = mod.Enabled ? _textBrush : _mutedBrush, TextWrapping = TextWrapping.Wrap,
         };
-        var meta = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Foreground = _mutedBrush };
+        var meta = new TextBlock { FontSize = isPack ? 12 : 11.5, TextWrapping = TextWrapping.Wrap, Foreground = _mutedBrush };
         void RefreshMetadata()
         {
             meta.Inlines.Clear();
             meta.Inlines.Add(new Run { Text = isLocal ? T("modsVersionLocal", "本地文件") : "v" + mod.Version.TrimStart('v', 'V') });
-            if (UpdateFor(mod) is { } update)
+            if (isPack)
+                AppendPackMetadata(mod, meta);
+            else if (UpdateFor(mod) is { } update)
             {
                 meta.Inlines.Add(new Run { Text = " → " });
                 meta.Inlines.Add(new Run { Text = "v" + update.Item.Version.TrimStart('v', 'V'),
@@ -586,11 +589,13 @@ public sealed partial class ModsPane : UserControl
             var fields = new List<string>();
             if (health != ModHealth.Ready)
                 fields.Add(health == ModHealth.Missing ? T("modsFileMissing", "文件缺失") : T("modsFileChanged", "文件冲突"));
-            else if (!mod.Enabled)
+            if (isPack && PackBlock(mod, health) is { } blocker)
+                fields.Add(blocker);
+            else if (health == ModHealth.Ready && !mod.Enabled)
                 fields.Add(T("modsStateDisabled", "已禁用"));
             if (dependentCount is int count)
                 fields.Add(string.Format(CultureInfo.CurrentCulture, T("modsUsedByCountFormat", "{0} 个 Mod 依赖"), count));
-            if (mod.Files.Any(f => !f.Contains('/') && mod.ProxyFiles.Contains(f, StringComparer.OrdinalIgnoreCase)))
+            if (!isPack && mod.Files.Any(f => !f.Contains('/') && mod.ProxyFiles.Contains(f, StringComparer.OrdinalIgnoreCase)))
                 fields.Add(T("modsProxyTag", "代理模式"));
             if (fields.Count > 0)
                 meta.Inlines.Add(new Run { Text = " · " + string.Join(" · ", fields),
@@ -602,7 +607,7 @@ public sealed partial class ModsPane : UserControl
             TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis,
         };
         var artwork = new Border { VerticalAlignment = VerticalAlignment.Center };
-        var head = new StackPanel { Spacing = 2, Children = { nameText, meta, description } };
+        var head = new StackPanel { Spacing = 2, Children = { isPack ? PackHeading(nameText) : nameText, meta, description } };
         WorkshopItem? displayed = null;
         void RefreshPreview()
         {
@@ -626,9 +631,14 @@ public sealed partial class ModsPane : UserControl
         string files = string.Format(CultureInfo.CurrentCulture, T("modsFileCountFormat", "{0} 个文件"), mod.Files.Count);
         ToolTipService.SetToolTip(head, $"{source} · {files}\n{mod.InstalledPath}");
 
+        var actions = BuildModActions(safeKey, mod, health, menu, out var updateButton, out var more);
+        Action refreshAction = isPack
+            ? () => RefreshPackButton(mod, updateButton)
+            : BindUpdateProgress(mod, safeKey, head, updateButton);
         var toggle = new ToggleSwitch
         {
-            IsEnabled = health == ModHealth.Ready, IsOn = mod.Enabled && health == ModHealth.Ready,
+            IsEnabled = health == ModHealth.Ready && (!isPack || PackFolder(mod) is not null),
+            IsOn = mod.Enabled && health == ModHealth.Ready,
             MinWidth = 0, OnContent = string.Empty, OffContent = string.Empty, VerticalAlignment = VerticalAlignment.Center,
         };
         AutomationProperties.SetAutomationId(toggle, $"ModToggle_{safeKey}");
@@ -650,14 +660,13 @@ public sealed partial class ModsPane : UserControl
                 SoundRequested?.Invoke(this, "toggle");
                 nameText.Foreground = desired ? _textBrush : _mutedBrush;
                 RefreshMetadata();
+                if (isPack) refreshAction();
                 OnModToggled();
                 ModsChanged?.Invoke(this, EventArgs.Empty);
             }
             finally { toggle.IsEnabled = true; }
         };
         _dynamicToggles.Add(toggle);
-        var actions = BuildModActions(safeKey, mod, health, menu, out var updateButton, out var more);
-        var refreshProgress = BindUpdateProgress(mod, safeKey, head, updateButton);
         var refreshCompanions = BindCompanionHints(mod, safeKey, head);
         var pick = batch.Add(mod, ModTitle(mod), "ModSelect_" + safeKey);
         void RefreshTitle()
@@ -670,7 +679,7 @@ public sealed partial class ModsPane : UserControl
             AutomationProperties.SetName(toggle, $"{title} ({mod.TargetRepo} {mod.TargetVersion})");
             AutomationProperties.SetName(more, $"{title} · {T("more", "更多")}");
             refreshCompanions();
-            refreshProgress();
+            refreshAction();
         }
         RefreshTitle();
         _refreshModTitles += RefreshTitle;
@@ -1495,10 +1504,13 @@ public sealed partial class ModsPane : UserControl
         }
     }
 
+    internal int ScopeGeneration { get; private set; }
+
     private void FolderComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_syncingCombo)
             return;
+        ScopeGeneration++;
         _userSelectedScope = true;
         SoundRequested?.Invoke(this, "select");
         StatusText.Text = "";

@@ -63,8 +63,14 @@ internal static partial class LauncherWorkshopStore
             path == "安装与卡密激活说明.txt" || (installed && path == "runtime/winmm.dll"));
     }
 
+    // Discovery and download preflight must agree on the existing ledger. Missing
+    // payloads can be repaired, but a missing ownership record cannot be inferred.
+    private static bool ValidPackInstallation(WorkshopItem item, WorkshopInstalledRecord record) =>
+        item.Pack is { } pack && record.Id == item.Id && record.PackLayout == pack.Layout &&
+        record.InstallLayout == item.InstallLayout && ValidPackInventory(record);
+
     // A partial or corrupt component ledger must never grant ownership of additional files.
-    private static bool ValidPackInventory(WorkshopInstalledRecord record)
+    internal static bool ValidPackInventory(WorkshopInstalledRecord record)
     {
         if (record.PackComponents is not { Count: > 0 } components ||
             record.PackLayout is not ("mods-dir" or "ursa-v1") ||
@@ -86,6 +92,19 @@ internal static partial class LauncherWorkshopStore
             }
         }
         return files.Count == record.Files.Count && files.SetEquals(record.Files);
+    }
+
+    internal static bool NeedsPackRepair(WorkshopInstalledRecord record, InstalledPackComponent component)
+    {
+        if (!record.Enabled || record.DisabledFiles.Count != 0 || component?.Files is not { Count: > 0 } files ||
+            !Path.IsPathFullyQualified(record.InstalledPath) || !Directory.Exists(record.InstalledPath))
+            return false;
+        try
+        {
+            return files.Any(rel => !Occupied(CheckedSlot(record.InstalledPath,
+                LauncherModRollback.RecordedPath(record, rel))));
+        }
+        catch (Exception error) when (InventoryError(error)) { return false; }
     }
 
     private sealed record StagedPartFile(string ComponentId, string Path, string Source, string Digest);
@@ -201,11 +220,61 @@ internal static partial class LauncherWorkshopStore
         if (ursa && ursaProfile!.RuntimeProxy &&
             LauncherVersionRequirement.Parse(target.Version.TrimStart('v', 'V').Split('-', 2)[0]) is { } version &&
             version >= (LauncherVersionRequirement.Parse(ursaProfile.RuntimeProxyMinVersion) ?? new Version(0, 0)) &&
-            Directory.Exists(Path.Combine(root, "runtime")) &&
+            (plan.RepairOnly
+                ? previous?.Files.Contains(UrsaTargetPath(ursaProfile, "runtime/winmm.dll"), comparer) == true
+                : Directory.Exists(Path.Combine(root, "runtime"))) &&
             staged.SingleOrDefault(f => comparer.Equals(f.Path, "winmm.dll")) is { } proxy)
             staged.Add(proxy with { Path = "runtime/winmm.dll" });
         if (ursa && ursaProfile!.Prefix.Length > 0)
             staged = staged.Select(file => file with { Path = UrsaTargetPath(ursaProfile, file.Path) }).ToList();
+
+        WorkshopOperationResult Conflict(string rel) => new(false, Loc(language,
+            $"请检查已有、缺失或修改过的组件文件：{rel}", $"請檢查已有、遺失或修改過的元件檔案：{rel}",
+            $"Check the existing, missing or modified component file: {rel}", $"既存、欠落または変更済みのファイルを確認してください：{rel}"));
+        var foreign = new HashSet<string>(comparer);
+        foreach (var other in records.Where(r => r != previous && r.Kind == "mod"))
+            foreach (string rel in other.Files)
+                if (LauncherPaths.TryResolveInside(other.InstalledPath, rel, out string path))
+                    foreign.Add(path);
+
+        if (plan.RepairOnly)
+        {
+            if (previous == null || !previous.Enabled || previous.DisabledFiles.Count != 0 ||
+                !MatchesPackTarget(previous, target) || plan.Removed.Count > 0)
+                return RepairChanged(language);
+
+            // Recheck ownership and every staged digest under the publication lock.
+            // Existing siblings never enter either the backup list or the write set.
+            var requested = plan.Downloads.ToDictionary(c => c.Id, comparer);
+            var files = staged.ToDictionary(f => f.Path, comparer);
+            var missingFiles = new List<StagedPartFile>();
+            foreach (var part in previous.PackComponents!)
+            {
+                if (!requested.Remove(part.Id, out var source)) continue;
+                if (!comparer.Equals(part.Sha256, source.Sha256)) return RepairChanged(language);
+                int start = missingFiles.Count;
+                foreach (string rel in part.Files)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    if (!files.Remove(rel, out var file) || !comparer.Equals(file.ComponentId, part.Id) ||
+                        !comparer.Equals(file.Digest, previous.FileHashes[rel])) return RepairChanged(language);
+                    string path = CheckedSlot(root, LauncherModRollback.RecordedPath(previous, rel));
+                    if (foreign.Contains(Path.GetFullPath(Path.Combine(root, rel)))) return Conflict(rel);
+                    if (!Occupied(path)) missingFiles.Add(file);
+                    else if (!MatchesFile(root, path, file.Digest)) return Conflict(rel);
+                }
+                if (missingFiles.Count == start) return RepairChanged(language);
+            }
+            if (requested.Count > 0 || files.Count > 0 || missingFiles.Count == 0) return RepairChanged(language);
+
+            // A distinct record digest lets recovery tell a committed repair from
+            // an interrupted one without adopting any newer catalog metadata.
+            var repaired = CloneRecord(previous);
+            repaired.PackTargetPrefix = previous.PackTargetPrefix;
+            repaired.PluginRollbackHash = previous.PluginRollbackHash;
+            repaired.InstalledAt = DateTimeOffset.UtcNow.ToString("O");
+            return Commit(repaired, missingFiles, new(comparer));
+        }
 
         var next = new WorkshopInstalledRecord
         {
@@ -250,19 +319,13 @@ internal static partial class LauncherWorkshopStore
         next.Sha256 = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(next.PackComponents)))
             .ToLowerInvariant();
 
-        WorkshopOperationResult Conflict(string rel) => new(false, Loc(language,
-            $"请检查已有、缺失或修改过的组件文件：{rel}", $"請檢查已有、遺失或修改過的元件檔案：{rel}",
-            $"Check the existing, missing or modified component file: {rel}", $"既存、欠落または変更済みのファイルを確認してください：{rel}"));
-        var foreign = new HashSet<string>(comparer);
-        foreach (var other in records.Where(r => r != previous && r.Kind == "mod"))
-            foreach (string rel in other.Files)
-                if (LauncherPaths.TryResolveInside(other.InstalledPath, rel, out string path))
-                    foreign.Add(path);
-
         var owned = new Dictionary<string, string>(comparer);
         foreach (var part in previous?.PackComponents ?? [])
         {
             bool keep = retained.ContainsKey(part.Id);
+            // Only the repair branch may stage an already installed archive.
+            if (refreshed.Contains(part.Id) && comparer.Equals(catalog[part.Id].Sha256, part.Sha256))
+                return RepairChanged(language);
             if (!keep && !refreshed.Contains(part.Id) && !plan.Removed.Any(c => comparer.Equals(c.Id, part.Id)))
                 return RepairChanged(language);
             foreach (string rel in part.Files)
@@ -289,32 +352,38 @@ internal static partial class LauncherWorkshopStore
                 return Conflict(file.Path);
         }
 
-        cancellation.ThrowIfCancellationRequested();
-        if (!CurrentDeploymentTarget(target) || registry.InventoryStamp() != stamp) return RepairChanged(language);
-        var publication = new ModPublication(root, "");
-        try
+        return Commit(next, staged, owned);
+
+        WorkshopOperationResult Commit(WorkshopInstalledRecord record, List<StagedPartFile> changes,
+            Dictionary<string, string> originals)
         {
-            string[] writes = staged.Select(f => LauncherModRollback.RecordedPath(next, f.Path)).ToArray();
-            if (owned.Count > 0 || writes.Length > 0)
-                publication.Begin(registry, stamp, target, next, owned, writes);
-            for (int i = 0; i < writes.Length; i++)
-                publication.Create(staged[i].Source, CheckedSlot(root, writes[i]), staged[i].Digest);
-            publication.Register(registry, records, previous, next);
-            publication.Prune();
-            return new(true, Loc(language, "模组包组件已保存。", "模組包元件已儲存。",
-                "Pack components saved.", "パックの構成を保存しました。"), root, next)
-                { Deployment = new(ModDeploymentStage.Registered) };
+            cancellation.ThrowIfCancellationRequested();
+            if (!CurrentDeploymentTarget(target) || registry.InventoryStamp() != stamp) return RepairChanged(language);
+            var publication = new ModPublication(root, "");
+            try
+            {
+                string[] writes = changes.Select(f => LauncherModRollback.RecordedPath(record, f.Path)).ToArray();
+                if (originals.Count > 0 || writes.Length > 0)
+                    publication.Begin(registry, stamp, target, record, originals, writes);
+                for (int i = 0; i < writes.Length; i++)
+                    publication.Create(changes[i].Source, CheckedSlot(root, writes[i]), changes[i].Digest);
+                publication.Register(registry, records, previous, record);
+                publication.Prune();
+                return new(true, Loc(language, "模组包组件已保存。", "模組包元件已儲存。",
+                    "Pack components saved.", "パックの構成を保存しました。"), root, record)
+                    { Deployment = new(ModDeploymentStage.Registered) };
+            }
+            catch (Exception ex) when (InventoryError(ex))
+            {
+                LauncherLog.Write("workshop", $"Pack publication failed at {publication.Stage} ({ex.GetType().Name}).");
+            }
+            finally { publication.Finish(); }
+            bool incomplete = publication.Compensation == ModCompensation.Incomplete;
+            return new(false, incomplete ? IncompleteRollback(language, publication.RecoveryDirectory) :
+                Loc(language, "无法保存组件，请检查磁盘空间和文件占用。", "無法儲存元件，請檢查磁碟空間和檔案佔用。",
+                    "Could not save components. Check disk space and file locks.", "保存できません。空き容量とファイルの使用状況を確認してください。"))
+                { Deployment = new(publication.Stage, publication.Compensation,
+                    RecoveryDirectory: incomplete ? publication.RecoveryDirectory : null) };
         }
-        catch (Exception ex) when (InventoryError(ex))
-        {
-            LauncherLog.Write("workshop", $"Pack publication failed at {publication.Stage} ({ex.GetType().Name}).");
-        }
-        finally { publication.Finish(); }
-        bool incomplete = publication.Compensation == ModCompensation.Incomplete;
-        return new(false, incomplete ? IncompleteRollback(language, publication.RecoveryDirectory) :
-            Loc(language, "无法保存组件，请检查磁盘空间和文件占用。", "無法儲存元件，請檢查磁碟空間和檔案佔用。",
-                "Could not save components. Check disk space and file locks.", "保存できません。空き容量とファイルの使用状況を確認してください。"))
-            { Deployment = new(publication.Stage, publication.Compensation,
-                RecoveryDirectory: incomplete ? publication.RecoveryDirectory : null) };
     }
 }

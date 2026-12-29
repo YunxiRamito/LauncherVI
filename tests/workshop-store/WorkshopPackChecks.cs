@@ -110,7 +110,7 @@ internal static class WorkshopPackChecks
             }
         })!;
         var larpItem = Parse(larpEntry).Single();
-        Check(larpItem.Pack?.Targets["gamingwithhomie/larp"].Prefix == "bin",
+        Check(larpItem.Pack?.Targets?["gamingwithhomie/larp"].Prefix == "bin",
             "Explicit Ursa target capability is retained");
         var missingProfile = larpEntry.DeepClone();
         missingProfile["pack"]!["targetProfiles"] = null;
@@ -152,6 +152,24 @@ internal static class WorkshopPackChecks
         Check(plan.Downloads.Count == 0 && plan.Removed.Count == 2, "Remove only unchecked components");
         var restricted = pack with { Components = pack.Components.Select(c => c.Id == "car"
             ? c with { MinCoreVersion = "2.0" } : c).ToArray() };
+        var coreLocked = new WorkshopInstalledRecord
+        {
+            PackComponents = installed.PackComponents!.Select(c => c with { Pinned = c.Id == "core" }).ToList()
+        };
+        Check(!WorkshopPackPlanner.HasUpdate(restricted, coreLocked),
+            "Do not advertise an update incompatible with the locked core");
+        var newDependency = new WorkshopInstalledRecord { PackComponents =
+        [
+            new("core", "2.0", new string('a', 64), false, ["mods/core.dat"], "", []),
+            new("car", "2.0", new string('c', 64), false, ["mods/car.dat"], "", [])
+        ] };
+        Check(WorkshopPackPlanner.ComponentUpdates(pack, newDependency) is [{ Id: "sound" }],
+            "Only the newly required dependency belongs in the update, not an unselected optional part");
+        var newRequired = pack with { Components = pack.Components.Select(c => c.Id == "new"
+            ? c with { Required = true } : c).ToArray() };
+        Check(WorkshopPackPlanner.ComponentUpdates(newRequired, newDependency)
+            .Select(c => c.Id).ToHashSet().SetEquals(["new", "sound"]),
+            "New mandatory components belong in the same review as dependencies");
         try
         {
             WorkshopPackPlanner.Plan(restricted, installed, ["car"], ["core"], "en");

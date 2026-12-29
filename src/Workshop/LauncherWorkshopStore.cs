@@ -589,7 +589,9 @@ internal static partial class LauncherWorkshopStore
 
     internal static WorkshopModInstallSummary InspectModInstalls(
         WorkshopItem item,
-        IReadOnlyList<WorkshopInstalledRecord> records)
+        IReadOnlyList<WorkshopInstalledRecord> records,
+        IReadOnlyList<ModTargetBuild>? deployedBuilds = null,
+        Version? currentLauncherVersion = null)
     {
         var active = new List<WorkshopInstalledRecord>();
         int outdated = 0;
@@ -604,11 +606,14 @@ internal static partial class LauncherWorkshopStore
             active.Add(r);
             if (r.Enabled)
                 enabled++;
-            if ((item.Pack is { } pack ? WorkshopPackPlanner.HasUpdate(pack, r) : CanUpdateMod(r, item)) &&
-                LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
+            if (item.Pack == null && CanUpdateMod(r, item) &&
+                LauncherVersionRequirement.Allows(item.MinLauncherVersion, currentLauncherVersion) &&
                 IsCompatibleWorkshopPackage(item))
                 outdated++;
         }
+
+        if (item.Pack != null)
+            outdated = FindPackUpdates(item, active, deployedBuilds, currentLauncherVersion).Count();
 
         return new WorkshopModInstallSummary(
             ActiveRecords: active,

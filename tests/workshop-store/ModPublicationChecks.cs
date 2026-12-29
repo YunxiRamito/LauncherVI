@@ -432,6 +432,85 @@ internal static class ModPublicationChecks
             "committed journal not reconciled");
     }
 
+    // Replay both crash boundaries with the actual before/after records produced by
+    // the pack planner. Unlike an upgrade, the file hashes and policies are identical.
+    internal static async Task PackRepairRecoveryAsync(ModTargetBuild target, LauncherWorkshopRegistry registry,
+        WorkshopInstalledRecord previous, string relative, Func<Task<WorkshopOperationResult>> retry)
+    {
+        var repaired = registry.ReadInventory().Single();
+        Require(repaired.InstalledAt != previous.InstalledAt && repaired.Sha256 == previous.Sha256,
+            "A repair needs a distinct commit marker without changing the component selection.");
+        string file = Path.Combine(target.Directory, relative);
+        string source = Path.Combine(target.Directory, "repair-source.dat");
+        File.Copy(file, source);
+        string digest = repaired.FileHashes[relative];
+        var originalLock = LauncherWorkshopStore.AcquireRepoWriteLock;
+        using var operation = LauncherRuntime.PortOperation.TryEnterUpdate();
+        Require(operation != null, "Could not acquire the repair operation.");
+        bool held = false;
+        try
+        {
+            LauncherWorkshopStore.AcquireRepoWriteLock = (repo, _) =>
+            {
+                Require(repo == target.Repo && !held && !Monitor.IsEntered(LauncherWorkshopRegistry.MutationGate),
+                    "Repair recovery acquired the wrong repository lease.");
+                held = true;
+                return Task.FromResult<IDisposable>(new Lease(() => held = false));
+            };
+            foreach (bool registered in new[] { false, true })
+            {
+                registry.Save([previous]);
+                File.Delete(file);
+                string folder;
+                using (await LauncherWorkshopStore.AcquireRepoWriteLock!(target.Repo, default))
+                lock (LauncherWorkshopRegistry.MutationGate)
+                {
+                    var records = registry.ReadInventory();
+                    using var transaction = new LauncherWorkshopStore.ModPublication(target.Directory, "");
+                    transaction.Begin(registry, registry.InventoryStamp(), target, repaired,
+                        new(StringComparer.OrdinalIgnoreCase), [relative]);
+                    transaction.Create(source, file, digest);
+                    if (registered) transaction.Register(registry, records, records.Single(), repaired);
+                    folder = transaction.RecoveryDirectory;
+                    // Dispose the handles but intentionally skip Finish, as on process exit.
+                }
+
+                string journal = Path.Combine(folder, "publication.json");
+                string stamp = registry.InventoryStamp();
+                Require(File.Exists(journal) && !File.Exists(Path.Combine(folder, "prior-0")) &&
+                    LauncherWorkshopStore.ComputeFileSha256(file) == digest, "Repair backed up an existing file.");
+                // Unregistered bytes must be left alone even if the hash is correct.
+                // After registration, a player's subsequent edit must also block recovery.
+                if (registered) File.WriteAllText(file, "player edit after repair");
+                byte[] occupied = File.ReadAllBytes(file);
+                var blocked = await retry();
+                Require(!blocked.Ok && blocked.Deployment is
+                    { Compensation: ModCompensation.Incomplete, RecoveryDirectory: var retained } &&
+                    retained == folder && File.Exists(journal) && registry.InventoryStamp() == stamp &&
+                    File.ReadAllBytes(file).SequenceEqual(occupied), "Repair recovery claimed an occupied slot.");
+
+                if (registered)
+                {
+                    File.Copy(source, file, overwrite: true);
+                    var stale = await retry();
+                    Require(!stale.Ok && stale.Deployment is
+                        { Stage: ModDeploymentStage.Validation, Compensation: ModCompensation.None } &&
+                        registry.InventoryStamp() == stamp, "A committed repair was replayed from a stale selection.");
+                }
+                else
+                {
+                    File.Delete(file);
+                    var retried = await retry();
+                    Require(retried.Ok && retried.Record is { } record && record.Sha256 == previous.Sha256 &&
+                        record.InstalledAt != previous.InstalledAt, "Retry failed or changed the component selection.");
+                }
+                Require(!held && !Directory.Exists(folder) && LauncherWorkshopStore.ComputeFileSha256(file) == digest,
+                    "Repair recovery left an active journal, leaked a lease or lost the restored file.");
+            }
+        }
+        finally { LauncherWorkshopStore.AcquireRepoWriteLock = originalLock; }
+    }
+
     internal static void ChangeOrder(string testRoot)
     {
         var original = LauncherWorkshopStore.AcquireRepoWriteLock;

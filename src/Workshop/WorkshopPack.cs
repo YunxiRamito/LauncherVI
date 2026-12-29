@@ -31,7 +31,10 @@ internal sealed record InstalledPackComponent(
 
 internal sealed record WorkshopPackPlan(IReadOnlyList<PackComponent> Downloads,
     IReadOnlyList<InstalledPackComponent> Retained, IReadOnlySet<string> Pinned,
-    IReadOnlyList<InstalledPackComponent> Removed);
+    IReadOnlyList<InstalledPackComponent> Removed)
+{
+    internal bool RepairOnly { get; init; }
+}
 
 internal static partial class LauncherWorkshopCatalogParser
 {
@@ -173,15 +176,64 @@ internal static class WorkshopPackPlanner
 {
     private static readonly StringComparer Ids = StringComparer.OrdinalIgnoreCase;
 
+    // Start with the same choices as the component dialog. New optional items
+    // are opt-in, but a mandatory item or a new transitive dependency may be
+    // needed even when no installed archive changed its digest.
+    internal static IReadOnlyList<PackComponent> ComponentUpdates(WorkshopPack pack, WorkshopInstalledRecord record)
+    {
+        if (!record.Enabled || record.PackComponents is not { Count: > 0 } installed ||
+            installed.Any(c => c is null) || pack.Components.Count == 0) return [];
+        try
+        {
+            return Plan(pack, record, installed.Select(c => c.Id),
+                installed.Where(c => c.Pinned).Select(c => c.Id), "en").Downloads;
+        }
+        catch (InvalidOperationException)
+        {
+            // An invalid ledger or a conflicting pin needs an explicit change
+            // in Manage components. Never advertise a plan we cannot apply.
+            return [];
+        }
+    }
+
     internal static bool HasUpdate(WorkshopPack pack, WorkshopInstalledRecord record) =>
-        record.PackComponents is { } installed && pack.Components.Any(c =>
-            installed.FirstOrDefault(p => Ids.Equals(p.Id, c.Id)) is { } old
-                ? !old.Pinned && !Ids.Equals(old.SkippedSha256, c.Sha256) &&
-                  !Ids.Equals(old.Sha256, c.Sha256) : c.Required);
+        ComponentUpdates(pack, record).Count != 0;
+
+    // Only the installed ledger describes the requested configuration. Resolving
+    // today's dependency graph here could silently add or upgrade components.
+    internal static WorkshopPackPlan PlanRepair(WorkshopPack pack, WorkshopInstalledRecord previous,
+        IEnumerable<string> repair, string language)
+    {
+        InvalidOperationException Invalid() => new(LauncherWorkshopStore.Loc(language,
+            "无法按已装版本修复，请在“管理组件”中检查更新。", "無法依已裝版本修復，請在「管理元件」中檢查更新。",
+            "Cannot repair the installed version. Check for updates in Manage components.",
+            "インストール済みのバージョンを修復できません。「コンポーネントの管理」で更新を確認してください。"));
+        if (previous is not { Kind: "mod", SourceType: "workshop", Enabled: true, PackComponents: { } installed } ||
+            previous.PackLayout != pack.Layout || !LauncherWorkshopStore.ValidPackInventory(previous)) throw Invalid();
+
+        var requested = repair.ToHashSet(Ids);
+        var catalog = pack.Components.ToDictionary(c => c.Id, Ids);
+        var downloads = new List<PackComponent>();
+        var retained = new List<InstalledPackComponent>();
+        foreach (var component in installed)
+        {
+            if (!requested.Remove(component.Id))
+            {
+                retained.Add(component);
+                continue;
+            }
+            if (!catalog.TryGetValue(component.Id, out var source) || !HostedDownloads.Digest(component.Sha256) ||
+                !Ids.Equals(component.Sha256, source.Sha256) || !LauncherWorkshopStore.NeedsPackRepair(previous, component))
+                throw Invalid();
+            downloads.Add(source);
+        }
+        if (requested.Count != 0 || downloads.Count == 0) throw Invalid();
+        return new(downloads, retained, installed.Where(c => c.Pinned).Select(c => c.Id).ToHashSet(Ids), [])
+            { RepairOnly = true };
+    }
 
     internal static WorkshopPackPlan Plan(WorkshopPack pack, WorkshopInstalledRecord? previous,
-        IEnumerable<string> selected, IEnumerable<string> pinned, string language, IEnumerable<string>? skip = null,
-        IEnumerable<string>? repair = null)
+        IEnumerable<string> selected, IEnumerable<string> pinned, string language, IEnumerable<string>? skip = null)
     {
         InvalidOperationException Invalid() => new(LauncherWorkshopStore.Loc(language,
             "组件记录已变更，请刷新后再试。", "元件記錄已變更，請重新整理後再試。",
@@ -193,14 +245,12 @@ internal static class WorkshopPackPlanner
             if (previous.PackComponents is not { Count: > 0 } entries) throw Invalid();
             foreach (var entry in entries)
                 if (entry == null || string.IsNullOrEmpty(entry.Id) || !old.TryAdd(entry.Id, entry) ||
-                    entry.Requires == null || entry.Files == null || !HostedDownloads.Digest(entry.Sha256) ||
+                    entry.Requires == null || entry.Requires.Any(string.IsNullOrWhiteSpace) ||
+                    entry.Files == null || !HostedDownloads.Digest(entry.Sha256) || string.IsNullOrEmpty(entry.Version) ||
                     LauncherVersionRequirement.Parse(entry.Version) == null) throw Invalid();
         }
 
         var locks = pinned.ToHashSet(Ids);
-        var repairs = (repair ?? []).ToHashSet(Ids);
-        if (repairs.Any(id => !old.TryGetValue(id, out var record) || !available.TryGetValue(id, out var source) ||
-            !Ids.Equals(record.Sha256, source.Sha256))) throw Invalid();
         var skipped = skip?.ToHashSet(Ids) ?? old.Values.Where(c => available.TryGetValue(c.Id, out var part)
             && Ids.Equals(c.SkippedSha256, part.Sha256) && !locks.Contains(c.Id)).Select(c => c.Id).ToHashSet(Ids);
         if (!locks.IsSubsetOf(old.Keys) || !skipped.IsSubsetOf(old.Keys) || skipped.Overlaps(locks)) throw Invalid();
@@ -232,8 +282,7 @@ internal static class WorkshopPackPlanner
             if (part is { Replaces.Length: > 0 } && !replaces.Add(part.Replaces))
                 throw new InvalidOperationException(LauncherWorkshopStore.Loc(language,
                     "多个组件替换同一目标", "多個元件取代相同目標", "Conflicting replacements", "置換先が重複しています") + " · " + part.Replaces);
-            if (repairs.Contains(id)) downloads.Add(part!);
-            else if (keep) retained.Add(installed! with { Pinned = locks.Contains(id),
+            if (keep) retained.Add(installed! with { Pinned = locks.Contains(id),
                 SkippedSha256 = skipped.Contains(id) ? part?.Sha256 : null });
             else if (installed != null && Ids.Equals(installed.Sha256, part!.Sha256))
                 retained.Add(installed with { Pinned = false, SkippedSha256 = null, Version = part.Version,

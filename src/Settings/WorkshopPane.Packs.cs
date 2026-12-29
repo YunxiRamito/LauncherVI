@@ -5,6 +5,8 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace LauncherVI;
 
+internal enum PackManageAction { Manage, Update, Repair, Activate }
+
 public sealed partial class WorkshopPane
 {
     private string PackText(string cn, string tw, string en, string ja) =>
@@ -14,173 +16,116 @@ public sealed partial class WorkshopPane
         $"{component.Group} {component.Id} {component.LocalizedTitle(_language)} {component.Replaces}"
             .Contains(query, StringComparison.OrdinalIgnoreCase);
 
-    private string PackDescription(WorkshopPack pack)
-    {
-        var available = pack.Components.ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
-        var required = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        void Include(PackComponent component)
-        {
-            if (!required.Add(component.Id)) return;
-            foreach (string dependency in component.Requires) Include(available[dependency]);
-        }
-        foreach (var component in pack.Components.Where(c => c.Required)) Include(component);
-        long minimum = required.Sum(id => available[id].SizeBytes);
-        long total = pack.Components.Sum(c => c.SizeBytes);
-        string range = LauncherPaths.FormatBytes(minimum);
-        if (total > minimum) range += " – " + LauncherPaths.FormatBytes(total);
-        return PackText("模组包", "模組包", "Mod pack", "Mod パック") + " · " + range;
-    }
-
     private string PackAction(bool installed, bool update) => update
         ? PackText("查看更新", "查看更新", "Review updates", "更新を確認")
         : installed
             ? PackText("管理组件", "管理元件", "Manage components", "構成を管理")
             : PackText("选择组件", "選擇元件", "Choose components", "構成を選択");
 
-    private Border PackMetric(string label, string value)
-    {
-        var labelText = new TextBlock
-        {
-            Text = label,
-            FontSize = 10.5,
-            Foreground = _mutedBrush,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-        var valueText = new TextBlock
-        {
-            Text = value,
-            FontSize = 12,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Foreground = _textBrush,
-            TextWrapping = TextWrapping.Wrap,
-            MaxLines = 2,
-        };
-        var content = new StackPanel { Spacing = 2, Children = { labelText, valueText } };
-        var metric = new Border
-        {
-            Background = _accentSoftBrush,
-            BorderBrush = _lineBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(8, 6, 8, 6),
-            Child = content,
-        };
-        AutomationProperties.SetName(metric, label + " · " + value);
-        return metric;
-    }
-
-    private Grid PackMetrics(WorkshopPack pack, WorkshopModInstallSummary? summary)
-    {
-        int required = pack.Components.Count(c => c.Required);
-        int optional = pack.Components.Count - required;
-        string componentValue = string.Format(
-            System.Globalization.CultureInfo.CurrentCulture,
-            PackText("{0} 个必装 · {1} 个可选", "{0} 個必裝 · {1} 個可選", "{0} required · {1} optional", "必須 {0} 件 · 任意 {1} 件"),
-            required, optional);
-        string managementValue = summary?.HasUpdate == true
-            ? PackText("有组件更新", "有元件更新", "Component updates available", "構成の更新あり")
-            : summary is { InstalledRepoCount: > 0 }
-                ? PackText("已安装，可随时调整", "已安裝，可隨時調整", "Installed · adjustable anytime", "インストール済み · いつでも変更可能")
-                : PackText("安装时选择，之后可管理", "安裝時選擇，之後可管理", "Choose during install · manage later", "インストール時に選択 · 後で管理可能");
-
-        var grid = new Grid { ColumnSpacing = 6, RowSpacing = 6, HorizontalAlignment = HorizontalAlignment.Stretch };
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var badgeGrid = new Grid
-        {
-            ColumnDefinitions =
-            {
-                new ColumnDefinition { Width = GridLength.Auto },
-                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
-            },
-            Children =
-            {
-                new TextBlock
-                {
-                    Text = PackText("MOD PACK", "MOD PACK", "MOD PACK", "MOD PACK"),
-                    FontSize = 11,
-                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                    Foreground = _accentBrush,
-                },
-                new TextBlock
-                {
-                    Text = pack.ActivationProvider == "ursa"
-                        ? PackText("核心 + 可选车型 · 在线激活", "核心 + 可選車型 · 線上啟用",
-                            "Core + optional vehicles · online activation", "コア + 任意車両 · オンライン認証")
-                        : PackText("核心 + 可选组件", "核心 + 可選元件", "Core + optional components", "コア + 任意コンポーネント"),
-                    FontSize = 11,
-                    Foreground = _textBrush,
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                },
-            },
-        };
-        Grid.SetColumn((FrameworkElement)badgeGrid.Children[1], 1);
-        var badge = new Border
-        {
-            Background = _accentSoftBrush,
-            BorderBrush = _accentBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(10, 5, 10, 5),
-            Child = badgeGrid,
-        };
-        Grid.SetRow(badge, 0);
-        grid.Children.Add(badge);
-        var components = PackMetric(PackText("组件构成", "元件構成", "Components", "構成"), componentValue);
-        var management = PackMetric(PackText("管理方式", "管理方式", "Management", "管理方法"), managementValue);
-        Grid.SetRow(components, 1);
-        Grid.SetRow(management, 1);
-        Grid.SetColumn(management, 1);
-        grid.Children.Add(components);
-        grid.Children.Add(management);
-        AutomationProperties.SetName(grid, PackText("模组包摘要", "模組包摘要", "Mod pack summary", "Mod パックの概要"));
-        return grid;
-    }
-
     private async Task ManagePackAsync(WorkshopItem item, WorkshopModConflict? conflict = null,
-        Func<bool>? stillCurrent = null)
+        Func<bool>? stillCurrent = null, WorkshopInstalledRecord? requestedInstall = null,
+        PackManageAction action = PackManageAction.Manage)
     {
         string key = ItemKey(item.Kind, item.Id);
         if (!_states.TryGetValue(key, out var state)) _states[key] = state = new RowState();
-        if (state.Busy || state.CheckingConflicts || XamlRoot is null || item.Pack is null) return;
-        bool Current() => !_lifetime.IsCancellationRequested && XamlRoot is not null &&
-            (stillCurrent?.Invoke() ?? (IsWorkshopPageActive && _items.Contains(item)));
+        if (state.Busy || state.CheckingConflicts || XamlRoot is not { } root || item.Pack is null) return;
+        int generation = _cardGeneration;
+        string category = _kindFilter, query = _searchQuery;
+        bool Current() => !_lifetime.IsCancellationRequested && XamlRoot == root &&
+            (stillCurrent?.Invoke() ?? (IsWorkshopPageActive && _items.Contains(item) &&
+                category == _kindFilter && query == _searchQuery && (generation == _cardGeneration || state.Busy)));
         if (!Current()) return;
-        if (conflict is null) SoundRequested?.Invoke(this, "selected");
+        if (conflict is null && requestedInstall is null) SoundRequested?.Invoke(this, "selected");
         state.CheckingConflicts = true;
+        bool checkedLicense = false;
+        if (state.IsError) state.Message = string.Empty;
+        state.IsError = false;
         try
         {
-            ReloadLocalState();
-            var records = _installedRecords.Where(r => r.Kind == "mod" && r.SourceType == "workshop" &&
+            // A management row points to one precise installation. Never fall back to the
+            // first compatible directory if the original selection disappeared during refresh.
+            var (inventory, builds, updates) = await Task.Run(() =>
+            {
+                var records = ReadUpdateInventory();
+                var deployed = LauncherWorkshopStore.LoadDeployedBuilds();
+                var available = LauncherWorkshopStore.FindModUpdates([item], records, deployed);
+                return (records, deployed, available);
+            }, _lifetime);
+            if (!Current()) return;
+            var records = inventory.Where(r => r.Kind == "mod" && r.SourceType == "workshop" &&
                 r.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) && r.PackComponents is { Count: > 0 }).ToArray();
             WorkshopInstalledRecord? Installed(ModTargetBuild build) =>
-                records.FirstOrDefault(r => LauncherWorkshopStore.MatchesTargetBuild(r, build));
+                records.SingleOrDefault(r => LauncherWorkshopStore.MatchesPackTarget(r, build));
             bool Supported(ModTargetBuild build) =>
-                (item.TargetRepos.Count == 0 || item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase)) &&
-                LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, build);
+                item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase) &&
+                LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, build) &&
+                (item.Pack.Layout != "ursa-v1" || LauncherWorkshopStore.SupportsUrsaPackTarget(item.Pack, build));
             string? block = InstallationBlock(item);
-            var targets = LauncherWorkshopStore.LoadDeployedBuilds().Where(build => conflict is not null
-                ? build == conflict.Build && Installed(build) is { } owner && SameOwner(owner, conflict)
-                : Installed(build) is not null || (block is null && Supported(build)))
-                .OrderByDescending(b => Installed(b) is not null).ToArray();
-            if (targets.Length == 0 && conflict is not null) return;
-            var target = targets.Length == 1 ? targets[0] : await SelectPackBuildAsync(item, targets, Installed, Current);
+            int UpdateCount(ModTargetBuild build) => block is null
+                ? updates.FirstOrDefault(u => u.Build == build)?.ComponentUpdates.Count ?? 0 : 0;
+            bool CanManage(ModTargetBuild build) => Supported(build) &&
+                (Installed(build) is not { } existing || MatchesPackLayout(item.Pack, build, existing));
+            ModTargetBuild? target;
+            if (requestedInstall is not null)
+            {
+                target = builds.SingleOrDefault(b => LauncherWorkshopStore.MatchesPackTarget(requestedInstall, b));
+                if (target is null || Installed(target) is not { } live ||
+                    !SamePackSelection(requestedInstall, live))
+                {
+                    await PackNoticeAsync(PackChangedMessage, Current);
+                    return;
+                }
+            }
+            else
+            {
+                var targets = builds.Where(build => conflict is not null
+                    ? build == conflict.Build && Installed(build) is { } owner && SameOwner(owner, conflict)
+                    : Installed(build) is not null || (block is null && Supported(build)))
+                    .OrderByDescending(b => action == PackManageAction.Update && UpdateCount(b) > 0)
+                    .ThenByDescending(b => Installed(b) is { Enabled: true } && CanManage(b))
+                    .ThenByDescending(b => Installed(b) is not null).ToArray();
+                if (targets.Length == 0 && conflict is not null) return;
+                target = targets.Length == 1 ? targets[0] :
+                    await SelectPackBuildAsync(item, targets, Installed, CanManage, UpdateCount, Current);
+            }
             if (target is null || !Current()) return;
             var previous = Installed(target);
-            if (conflict is not null || !Supported(target))
+            if (conflict is not null || !CanManage(target))
                 block = PackText("此构建仅支持卸载。", "此版本僅支援解除安裝。",
                     "Only uninstallation is available for this build.", "このビルドでは削除のみ可能です。");
             if (previous is { Enabled: false })
                 block = PackText("请先在模组管理中启用此模组包。", "請先在模組管理中啟用此模組包。",
                     "Enable this pack in Mods before editing it.", "変更するには先に Mod 管理でパックを有効にしてください。");
-            var choice = await ChoosePackComponentsAsync(item, target, previous, block, Current);
+            if (action == PackManageAction.Activate)
+            {
+                if (previous is not { Enabled: true } || !CanShowPackActivation(item) || block is not null)
+                {
+                    await PackNoticeAsync(block ?? PackChangedMessage, Current);
+                    return;
+                }
+                checkedLicense = true;
+                await ActivatePackAsync(item, previous, Current);
+                return;
+            }
+            PackChoice? choice;
+            if (action == PackManageAction.Repair)
+            {
+                if (block is not null || previous is null)
+                {
+                    await PackNoticeAsync(block ?? PackChangedMessage, Current);
+                    return;
+                }
+                choice = await ConfirmPackRepairAsync(item, target, previous, Current);
+            }
+            else
+                choice = await ChoosePackComponentsAsync(item, target, previous, block, Current,
+                    previous is null ? PackManageAction.Manage : action);
             if (choice is null || !Current()) return;
             if (choice.Activate && previous is not null)
             {
-                await ActivatePackAsync(item, previous);
+                if (block is not null || InstallationBlock(item) is not null) return;
+                checkedLicense = true;
+                await ActivatePackAsync(item, previous, Current);
                 return;
             }
             if (choice.Uninstall && previous is not null)
@@ -200,10 +145,13 @@ public sealed partial class WorkshopPane
             {
                 if (block is not null || InstallationBlock(item) is not null)
                 {
-                    StatusText.Text = InstallationBlock(item) ?? block ?? CatalogReadOnlyMessage;
+                    await PackNoticeAsync(InstallationBlock(item) ?? block ?? CatalogReadOnlyMessage, Current);
                     return;
                 }
-                await ApplyPackAsync(item, target, previous, choice, state);
+                var result = await ApplyPackAsync(item, target, previous, choice, state);
+                if (result is { Ok: true, Record: { } installed } && previous is null &&
+                    CanShowPackActivation(item) && Current())
+                    await OfferPackActivationAsync(item, installed, Current);
             }
         }
         catch (OperationCanceledException)
@@ -224,21 +172,24 @@ public sealed partial class WorkshopPane
             state.Busy = state.CheckingConflicts = false;
             state.ProgressBar = null;
             state.Activity = null;
-            if (!_lifetime.IsCancellationRequested && (applied || state.IsError))
+            if (!_lifetime.IsCancellationRequested && (applied || state.IsError || checkedLicense))
             {
-                if (applied)
+                if (applied || checkedLicense)
                 {
                     ReloadLocalState();
                     ModsChanged?.Invoke(this, EventArgs.Empty);
-                    _ = RecountModUpdatesAsync();
+                    if (applied) await RecountModUpdatesAsync();
                 }
                 RenderList();
+                if (requestedInstall is not null && state.IsError && Current())
+                    await PackNoticeAsync(state.Message, Current);
             }
         }
     }
 
     private async Task<ModTargetBuild?> SelectPackBuildAsync(WorkshopItem item, ModTargetBuild[] targets,
-        Func<ModTargetBuild, WorkshopInstalledRecord?> installed, Func<bool> current)
+        Func<ModTargetBuild, WorkshopInstalledRecord?> installed, Func<ModTargetBuild, bool> canManage,
+        Func<ModTargetBuild, int> updateCount, Func<bool> current)
     {
         var body = new StackPanel { Spacing = 8 };
         if (targets.Length == 0)
@@ -253,11 +204,21 @@ public sealed partial class WorkshopPane
             return null;
         }
         string label = PackText("安装位置", "安裝位置", "Installation target", "インストール先");
+        string TargetName(ModTargetBuild build)
+        {
+            string name = string.Join(" · ", new[] { build.Repo, build.Version, build.BuildId }
+                .Where(s => !string.IsNullOrWhiteSpace(s)));
+            if (installed(build) is not { } record) return name;
+            if (!canManage(build)) return name + " · " + PackText("仅可卸载", "僅可解除安裝", "Uninstall only", "削除のみ");
+            if (!record.Enabled) return name + " · " + PackText("已禁用", "已停用", "Disabled", "無効");
+            int count = updateCount(build);
+            return name + " · " + (count == 0 ? T("workshopModRepoInstalled", "已安装")
+                : string.Format(PackText("{0} 个组件可更新", "{0} 個元件可更新", "Updates: {0}", "更新 {0} 件"), count));
+        }
         var picker = new LauncherComboBox
         {
             Header = label, HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = targets.Select(t => $"{t.Repo} · {t.Version}" +
-                (installed(t) is null ? "" : " · " + T("workshopModRepoInstalled", "已安装"))).ToArray(),
+            ItemsSource = targets.Select(TargetName).ToArray(),
             SelectedIndex = 0, MaxDropDownHeight = 280
         };
         AutomationProperties.SetAutomationId(picker, "WorkshopPackTarget");
@@ -274,9 +235,70 @@ public sealed partial class WorkshopPane
     }
 
     private sealed record PackChoice(string[] Selected, string[] Pinned, string[] Skipped, bool Uninstall, bool Activate,
-        string[]? Repair = null);
+        string[]? Repair = null, bool RepairOnly = false);
 
-    private async Task ApplyPackAsync(WorkshopItem item, ModTargetBuild build, WorkshopInstalledRecord? previous,
+    private async Task<PackChoice?> ConfirmPackRepairAsync(WorkshopItem item, ModTargetBuild build,
+        WorkshopInstalledRecord installed, Func<bool> current, string? componentId = null)
+    {
+        var language = _language;
+        WorkshopPackPlan? plan;
+        var unavailable = new List<string>();
+        try
+        {
+            plan = await Task.Run(() =>
+            {
+                var catalog = item.Pack!.Components.ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
+                var missing = new List<string>();
+                foreach (var part in installed.PackComponents!)
+                {
+                    if (componentId is not null && !componentId.Equals(part.Id, StringComparison.OrdinalIgnoreCase) ||
+                        !LauncherWorkshopStore.NeedsPackRepair(installed, part)) continue;
+                    if (catalog.TryGetValue(part.Id, out var source) &&
+                        string.Equals(source.Sha256, part.Sha256, StringComparison.OrdinalIgnoreCase))
+                        missing.Add(part.Id);
+                    else
+                        unavailable.Add(source?.LocalizedTitle(language) ?? part.Id);
+                }
+                return missing.Count == 0 ? null : WorkshopPackPlanner.PlanRepair(item.Pack, installed, missing, language);
+            }, _lifetime);
+        }
+        catch (InvalidOperationException error)
+        {
+            await PackNoticeAsync(error.Message, current);
+            return null;
+        }
+        if (!current()) return null;
+        string skipped = PackText("原版本已下架或变更，以下组件保持原状。", "原版本已下架或變更，以下元件維持原狀。",
+            "The original files are no longer available. These components will be left unchanged.",
+            "元のファイルの配布が終了または変更されたため、次の項目は変更しません。") +
+            "\n" + string.Join(" / ", unavailable);
+        if (plan is null)
+        {
+            await PackNoticeAsync(unavailable.Count > 0 ? skipped + "\n" + PackText(
+                "请在「管理组件」中检查更新。", "請在「管理元件」中檢查更新。",
+                "Check for updates in Manage components.", "「構成を管理」で更新を確認してください。") :
+                PackText("未发现缺失的组件文件。", "未發現遺失的元件檔案。",
+                    "No component files are missing.", "不足しているファイルはありません。"), current);
+            return null;
+        }
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(LauncherDialog.Text($"{item.LocalizedTitle(language)} · {build.Repo} · {build.Version}\n{build.Directory}", DialogTheme));
+        body.Children.Add(LauncherDialog.Text(PackText("仅补回缺失文件，保留其他组件及更新偏好。",
+            "僅補回遺失檔案，保留其他元件及更新偏好。",
+            "Restore missing files only. Keep all other components and update preferences.",
+            "不足ファイルのみ復元します。ほかの構成と更新設定は変更しません。"), DialogTheme));
+        var versions = installed.PackComponents!.ToDictionary(c => c.Id, c => c.Version, StringComparer.OrdinalIgnoreCase);
+        foreach (var part in plan.Downloads)
+            body.Children.Add(LauncherDialog.Text($"{part.LocalizedTitle(language)} · v{versions[part.Id]} · {LauncherPaths.FormatBytes(part.SizeBytes)}", DialogTheme));
+        if (unavailable.Count > 0) body.Children.Add(LauncherDialog.Text(skipped, DialogTheme));
+        string size = LauncherPaths.FormatBytes(plan.Downloads.Sum(c => c.SizeBytes));
+        var dialog = WorkshopForm("WorkshopPackRepair", PackText("修复缺失组件", "修復遺失元件",
+            "Repair missing components", "不足ファイルを修復"), body, $"{T("modsBulkRepair", "修复")} · {size}");
+        return await LauncherDialog.TryShowSerializedAsync(dialog, "workshop", current) == ContentDialogResult.Primary
+            ? new([], [], [], false, false, plan.Downloads.Select(c => c.Id).ToArray(), RepairOnly: true) : null;
+    }
+
+    private async Task<WorkshopOperationResult> ApplyPackAsync(WorkshopItem item, ModTargetBuild build, WorkshopInstalledRecord? previous,
         PackChoice choice, RowState state)
     {
         string name = item.LocalizedTitle(_language);
@@ -303,13 +325,14 @@ public sealed partial class WorkshopPane
         try
         {
             var result = await LauncherWorkshopStore.InstallPackAsync(item, build, previous, choice.Selected,
-                choice.Pinned, _language, linked.Token, choice.Skipped, choice.Repair);
+                choice.Pinned, _language, linked.Token, choice.Skipped, choice.Repair, choice.RepairOnly);
             state.IsError = !result.Ok;
             state.Message = result.Message;
             if (result.Ok && previous is null && CanShowPackActivation(item))
                 state.Message += " " + PackText("可在“管理组件”中激活。", "可在「管理元件」中啟用。",
                     "Open Manage components to activate.", "「構成を管理」から認証できます。");
             task.Complete(result.Ok, state.Message);
+            return result;
         }
         catch (OperationCanceledException)
         {

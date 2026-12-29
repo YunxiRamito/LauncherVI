@@ -9,19 +9,61 @@ namespace LauncherVI;
 
 public sealed partial class WorkshopPane
 {
-    private bool CanShowPackActivation(WorkshopItem item) => item.Pack?.ActivationProvider == "ursa";
+    private bool _packActivationOpen;
+
+    private static bool CanShowPackActivation(WorkshopItem item) =>
+        item is { Kind: "mod", Id: "community.ursa", Pack: { Layout: "ursa-v1", ActivationProvider: "ursa" } };
 
     private string PackActivationLabel(WorkshopItem item) => CanShowPackActivation(item)
-        ? LauncherWorkshopStore.Loc(_language, "激活 Ursa", "啟用 Ursa", "Activate Ursa", "Ursa を有効化")
+        ? PackText("激活 Ursa", "啟用 Ursa", "Activate Ursa", "Ursa を有効化")
         : "";
 
-    private async Task ActivatePackAsync(WorkshopItem item, WorkshopInstalledRecord record)
-    {
-        if (!CanShowPackActivation(item) || !record.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) ||
-            record.PackLayout != item.Pack?.Layout || !record.Enabled || _lifetime.IsCancellationRequested ||
-            XamlRoot is null || !Path.IsPathFullyQualified(record.InstalledPath)) return;
+    private string ActivateNowLabel => PackText("立即激活", "立即啟用", "Activate now", "今すぐ認証");
 
-        string L(string cn, string tw, string en, string ja) => LauncherWorkshopStore.Loc(_language, cn, tw, en, ja);
+    private string ActivationPrivacy => PackText(
+        "首次激活需要联网。官方工具会先检查本机授权，已激活时不会重复申请。继续激活会提交机器短码和匿名订单编号，一个账号最多绑定 5 台设备。",
+        "首次啟用需要連線。官方工具會先檢查本機授權，已啟用時不會重複申請。繼續啟用會提交機器短碼和匿名訂單編號，一個帳號最多綁定 5 台裝置。",
+        "The official tool checks this PC first. If needed, activation goes online and submits the device code and an anonymous order ID. Each account supports up to five devices.",
+        "公式ツールでこの PC の認証状態を確認します。未認証の場合のみ、オンラインでデバイスコードと匿名の注文番号を送信します。1 アカウントにつき 5 台まで登録できます。");
+
+    private async Task OfferPackActivationAsync(WorkshopItem item, WorkshopInstalledRecord record, Func<bool> current)
+    {
+        if (_packActivationOpen || !CanShowPackActivation(item) || !IsUrsaInstallation(record) ||
+            !record.Enabled || _lifetime.IsCancellationRequested || XamlRoot is not { } root || !current()) return;
+        _packActivationOpen = true;
+        try
+        {
+            bool Current() => !_lifetime.IsCancellationRequested && XamlRoot == root && current();
+            var dialog = LauncherDialog.Create(root, DialogTheme,
+                PackText("Ursa 已安装", "Ursa 已安裝", "Ursa installed", "Ursa のインストールが完了しました"),
+                LauncherDialog.Text(ActivationPrivacy + "\n\n" + PackText(
+                    "也可以稍后在「管理组件」中激活。", "也可稍後在「管理元件」中啟用。",
+                    "You can also activate later in Manage components.", "後から「構成を管理」で認証することもできます。"), DialogTheme),
+                primaryButtonText: ActivateNowLabel, closeButtonText: PackText("稍后", "稍後", "Later", "後で"),
+                defaultButton: ContentDialogButton.Close);
+            AutomationProperties.SetAutomationId(dialog, "WorkshopOfferPackActivation");
+            if (await LauncherDialog.TryShowSerializedAsync(dialog, "workshop", Current) == ContentDialogResult.Primary && Current())
+                await ShowPackActivationAsync(item, record, Current, activateOnOpen: true);
+        }
+        finally { _packActivationOpen = false; }
+    }
+
+    private async Task ActivatePackAsync(WorkshopItem item, WorkshopInstalledRecord record, Func<bool>? current = null)
+    {
+        if (_packActivationOpen || !CanShowPackActivation(item) || !IsUrsaInstallation(record) ||
+            !record.Enabled || _lifetime.IsCancellationRequested || XamlRoot is not { } root) return;
+        bool Current() => !_lifetime.IsCancellationRequested && XamlRoot == root &&
+            (current?.Invoke() ?? (IsWorkshopPageActive && _items.Contains(item)));
+        if (!Current()) return;
+        _packActivationOpen = true;
+        try { await ShowPackActivationAsync(item, record, Current, activateOnOpen: false); }
+        finally { _packActivationOpen = false; }
+    }
+
+    private async Task ShowPackActivationAsync(WorkshopItem item, WorkshopInstalledRecord record, Func<bool> current,
+        bool activateOnOpen)
+    {
+        if (!current()) return;
         var login = LauncherAccountClient.CurrentSession;
         if (LauncherAccountClient.AccessTokenFor(login) is null)
         {
@@ -29,86 +71,101 @@ public sealed partial class WorkshopPane
             return;
         }
 
-        var build = new ModTargetBuild(record.TargetRepo, record.TargetVersion, record.TargetBuildId, record.InstalledPath);
-        var directory = LauncherWorkshopStore.UrsaInstallDirectory(item.Pack!, build);
-        var activator = Path.Combine(directory, "Ursa_卡密激活器.exe");
-        var license = Path.Combine(directory, "mods", "ursa_4s", "ursa_seat.lic");
-
-        var instructions = LauncherDialog.Text(L(
-            "Launcher VI 会优先自动检查并激活 Ursa。若自动流程不可用，可打开激活器或在游戏中按 F3 查看机器短码后继续。",
-            "Launcher VI 會優先自動檢查並啟用 Ursa。若自動流程不可用，可開啟啟用工具或在遊戲中按 F3 查看機器短碼後繼續。",
-            "Launcher VI first checks and activates Ursa automatically. If that is unavailable, open the activator or press F3 in-game to find the device code and continue.",
-            "Launcher VI は Ursa の状態を確認して自動で有効化します。利用できない場合は認証ツールを開くか、ゲーム内で F3 を押してデバイスコードを確認し、続行してください。"), DialogTheme);
-        var locate = new Button { Content = L("定位激活器", "顯示啟用工具", "Show activator in folder", "認証ツールの場所を開く") };
+        var directory = InstalledUrsaDirectory(record);
+        var activator = Path.Combine(directory, UrsaActivatorName);
+        var locate = new Button
+        {
+            Content = PackText("定位激活器", "顯示啟用工具", "Show activator in folder", "認証ツールの場所を開く"),
+            Visibility = Visibility.Collapsed,
+        };
         AutomationProperties.SetAutomationId(locate, "WorkshopLocateActivator");
-        var codeLabel = L("机器短码", "機器短碼", "Device code", "デバイスコード");
+        var codeLabel = PackText("机器短码", "機器短碼", "Device code", "デバイスコード");
         var input = new TextBox
         {
             Header = codeLabel, PlaceholderText = "URSA-XXXX-XXXX", MaxLength = 32,
-            IsSpellCheckEnabled = false, IsTextPredictionEnabled = false,
+            IsSpellCheckEnabled = false, IsTextPredictionEnabled = false, Visibility = Visibility.Collapsed,
         };
         AutomationProperties.SetAutomationId(input, "WorkshopActivationDeviceCode");
         AutomationProperties.SetName(input, codeLabel);
-        var privacy = LauncherDialog.Text(L(
-            "点击开始后，Launcher VI 会将短码和匿名订单编号提交给 Ursa。一个账号最多绑定五台设备，客户端只接收一次性凭证并调用官方激活器。",
-            "點選開始後，Launcher VI 會將短碼和匿名訂單編號提交給 Ursa。一個帳號最多綁定五台裝置，客戶端只接收一次性憑證並呼叫官方啟用工具。",
-            "Start sends this code and an anonymous order ID to Ursa. One account can bind up to five devices. The launcher receives a one-time token and calls the official activator.",
-            "開始すると Launcher VI がコードと匿名の注文番号を Ursa に送ります。1 アカウントにつき最大 5 台を登録できます。ランチャーはワンタイムトークンだけを受け取り、公式ツールを呼び出します。"), DialogTheme);
+        var privacy = LauncherDialog.Text(ActivationPrivacy, DialogTheme);
         var notice = new InfoBar { IsClosable = false };
         AutomationProperties.SetAutomationId(notice, "WorkshopActivationNotice");
+        var body = new StackPanel { Spacing = 12, Children = { notice, privacy, locate, input } };
+        var dialog = WorkshopForm("WorkshopActivationDialog", PackActivationLabel(item), body, ActivateNowLabel);
+        dialog.CloseButtonText = T("close", "关闭");
+        dialog.IsPrimaryButtonEnabled = false;
+
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
+        var cancellation = lifetime.Token;
+        bool activated = false, canActivate = false, pending = false;
+        bool Current() => !cancellation.IsCancellationRequested && current() &&
+            LauncherAccountClient.AccessTokenFor(login) is not null;
         void Notify(string message, InfoBarSeverity severity = InfoBarSeverity.Informational)
         {
             notice.Severity = severity;
             notice.Message = message;
             notice.IsOpen = true;
         }
-        locate.Click += (_, _) =>
+        void UpdateControls()
         {
-            if (File.Exists(activator)) LauncherPaths.RevealInExplorer(activator);
-            else Notify(L("未找到激活器，请检查底座文件。", "找不到啟用工具，請檢查底座檔案。",
-                "Activator missing. Check the core files.", "認証ツールが見つかりません。コアファイルを確認してください。"), InfoBarSeverity.Warning);
-        };
-        if (File.Exists(license)) Notify(L(
-            "检测到本地授权文件。请在 Ursa 中确认是否有效，已激活时无需再次操作。",
-            "偵測到本機授權檔案。請在 Ursa 中確認是否有效，已啟用時無需再次操作。",
-            "A local license file exists. Check it in Ursa. If already activated, you can close this dialog.",
-            "ライセンスファイルがあります。Ursa で有効か確認してください。認証済みなら再取得は不要です。"));
-
-        var body = new StackPanel { Spacing = 12, Children = { instructions, locate, input, privacy, notice } };
-
-        var dialog = WorkshopForm("WorkshopActivationDialog", L("激活 Ursa", "啟用 Ursa", "Activate Ursa", "Ursa の認証"),
-            body, PackActivationLabel(item));
-        dialog.CloseButtonText = T("close", "关闭");
-        dialog.IsPrimaryButtonEnabled = false;
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
-        var cancellation = lifetime.Token;
-        bool activated = false;
-        bool pending = false;
-        bool Current() => !cancellation.IsCancellationRequested && IsLoaded && LauncherAccountClient.AccessTokenFor(login) != null;
-        input.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled =
-            !pending && !activated && WorkshopActivationClient.ValidCode(input.Text);
+            dialog.PrimaryButtonText = activated ? T("done", "完成") : canActivate ? ActivateNowLabel :
+                PackText("重新检查", "重新檢查", "Check again", "再確認");
+            input.IsEnabled = locate.IsEnabled = !pending;
+            dialog.IsPrimaryButtonEnabled = !pending && (!canActivate || input.Visibility != Visibility.Visible ||
+                WorkshopActivationClient.ValidCode(input.Text));
+        }
+        void ManualEntry()
+        {
+            input.Visibility = locate.Visibility = Visibility.Visible;
+            Notify(PackText("请在官方激活器或游戏内按 F3 查看机器短码，再输入短码激活。",
+                "請在官方啟用工具或遊戲內按 F3 查看機器短碼，再輸入短碼啟用。",
+                "Enter the device code shown by the official activator or press F3 in the game to find it.",
+                "公式ツールまたはゲーム内で F3 を押してデバイスコードを確認し、入力してください。"), InfoBarSeverity.Warning);
+        }
         void MarkActivated()
         {
+            CachePackLicense(record, UrsaActivatorCli.State.Activated);
             activated = true;
-            privacy.Visibility = input.Visibility = Visibility.Collapsed;
-            locate.Visibility = Visibility.Collapsed;
-            dialog.PrimaryButtonText = T("done", "完成");
-            dialog.IsPrimaryButtonEnabled = true;
-            Notify(L("Ursa 已在本机激活，可以开始使用。", "Ursa 已在本機啟用，可以開始使用。",
-                "Ursa is activated on this PC.", "Ursa はこの PC で有効化されています。"), InfoBarSeverity.Success);
+            canActivate = false;
+            input.Text = "";
+            privacy.Visibility = input.Visibility = locate.Visibility = Visibility.Collapsed;
+            Notify(PackText("Ursa 已在本机激活，可以开始使用。", "Ursa 已在本機啟用，可以開始使用。",
+                "Ursa is activated on this PC.", "Ursa はこの PC で認証済みです。"), InfoBarSeverity.Success);
         }
-        async Task TrySilentActivationAsync()
+        string invalidFiles = PackText("无法验证官方激活器或安装位置。请在「管理组件」中检查并修复核心文件。",
+            "無法驗證官方啟用工具或安裝位置。請在「管理元件」中檢查並修復核心檔案。",
+            "The installation or official activator could not be verified. Check and repair the core in Manage components.",
+            "インストール先または公式ツールを検証できません。「構成を管理」でコアを確認し、修復してください。");
+
+        async Task CheckOrActivateAsync(bool requestActivation)
         {
-            if (pending || activated || cancellation.IsCancellationRequested || !Current() || !File.Exists(activator)) return;
+            if (pending || activated || !Current()) return;
             pending = true;
-            input.IsEnabled = dialog.IsPrimaryButtonEnabled = false;
-            Notify(L("正在检查 Ursa 激活状态…", "正在檢查 Ursa 啟用狀態…",
-                "Checking Ursa activation status…", "Ursa の認証状態を確認しています…"));
+            canActivate = false;
+            UpdateControls();
             try
             {
-                using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
+                using var operation = LauncherRuntime.PortOperation.TryEnter();
+                if (operation is null)
+                {
+                    Notify(T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"), InfoBarSeverity.Warning);
+                    return;
+                }
+
+                CachePackLicense(record, UrsaActivatorCli.State.Failed);
+                Notify(PackText("正在检查 Ursa 激活状态…", "正在檢查 Ursa 啟用狀態…",
+                    "Checking Ursa activation status…", "Ursa の認証状態を確認しています…"));
+                // Keep the verified executable read-locked through the vendor calls and
+                // the request. The catalog must not change an installed target's prefix.
+                using var verified = await Task.Run(() => LockInstalledActivator(item, record, cancellation), cancellation);
+                if (!Current()) return;
+                if (verified is null)
+                {
+                    Notify(invalidFiles, InfoBarSeverity.Error);
+                    return;
+                }
                 var status = await UrsaActivatorCli.CheckStatusAsync(activator, directory, cancellation);
-                if (cancellation.IsCancellationRequested || !Current()) return;
+                if (!Current()) return;
                 if (status.Status == UrsaActivatorCli.State.Activated)
                 {
                     MarkActivated();
@@ -116,112 +173,94 @@ public sealed partial class WorkshopPane
                 }
                 if (status.Status != UrsaActivatorCli.State.NotActivated)
                 {
-                    Notify(L("无法自动确认 Ursa 状态，请输入机器短码后重试。", "無法自動確認 Ursa 狀態，請輸入機器短碼後重試。",
-                        "Ursa status could not be checked. Enter the device code and retry.", "Ursa の状態を確認できません。デバイスコードを入力して再試行してください。"), InfoBarSeverity.Warning);
+                    Notify(PackText("无法确认本机激活状态，请重新检查。", "無法確認本機啟用狀態，請重新檢查。",
+                        "Could not confirm this PC’s activation status. Check again.",
+                        "この PC の認証状態を確認できません。もう一度確認してください。"), InfoBarSeverity.Warning);
                     return;
                 }
-
-                Notify(L("正在读取本机机器短码…", "正在讀取本機機器短碼…",
-                    "Reading this PC’s device code…", "この PC のデバイスコードを取得しています…"));
-                var rescue = await UrsaActivatorCli.PrintRescueCodeAsync(activator, directory, cancellation);
-                if (cancellation.IsCancellationRequested || !Current()) return;
-                if (rescue.Status != UrsaActivatorCli.State.NotActivated ||
-                    !UrsaActivatorCli.ValidRescueCode(rescue.RescueCode))
+                CachePackLicense(record, status.Status);
+                canActivate = true;
+                if (!requestActivation)
                 {
-                    Notify(L("无法读取机器短码，请输入短码后重试。", "無法讀取機器短碼，請輸入短碼後重試。",
-                        "Could not read the device code. Enter it and retry.", "デバイスコードを読み取れません。入力して再試行してください。"), InfoBarSeverity.Warning);
+                    Notify(PackText("本机尚未激活 Ursa。", "本機尚未啟用 Ursa。",
+                        "Ursa is not activated on this PC.", "この PC では Ursa が未認証です。"));
                     return;
                 }
 
-                Notify(L("正在为本机申请一次性激活凭证…", "正在為本機申請一次性啟用憑證…",
+                string? code = input.Visibility == Visibility.Visible ? input.Text : null;
+                if (code is null)
+                {
+                    Notify(PackText("正在读取本机机器短码…", "正在讀取本機機器短碼…",
+                        "Reading this PC’s device code…", "この PC のデバイスコードを取得しています…"));
+                    var rescue = await UrsaActivatorCli.PrintRescueCodeAsync(activator, directory, cancellation);
+                    if (!Current()) return;
+                    code = rescue.RescueCode;
+                }
+                if (code is null || !WorkshopActivationClient.ValidCode(code))
+                {
+                    ManualEntry();
+                    return;
+                }
+
+                Notify(PackText("正在为本机申请一次性激活凭证…", "正在為本機申請一次性啟用憑證…",
                     "Requesting a one-time activation token…", "ワンタイム認証トークンを取得しています…"));
-                string rescueCode = rescue.RescueCode!;
+                using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
                 var issued = await WorkshopActivationClient.IssueAsync(LauncherData.Http,
                     new Uri(LauncherAccountClient.DefaultAuthOrigin), LauncherAccountClient.AccessTokenFor(login),
-                    rescueCode, cancellation);
-                if (cancellation.IsCancellationRequested || !Current()) return;
-                if (issued.ActivationToken is not null)
+                    code, cancellation);
+                if (!Current()) return;
+                if (issued.ActivationToken is null)
                 {
-                    // Keep the token in memory only for this call. Never display or persist it.
-                    var token = issued.ActivationToken;
-                    var activation = await UrsaActivatorCli.ActivateAsync(activator, directory, token, cancellation);
-                    token = null;
-                    if (cancellation.IsCancellationRequested || !Current()) return;
-                    if (activation.Status == UrsaActivatorCli.State.Activated)
-                    {
-                        MarkActivated();
-                        return;
-                    }
-                    Notify(L("Ursa 自动激活失败，请检查网络后重试。", "Ursa 自動啟用失敗，請檢查網路後重試。",
-                        "Automatic Ursa activation failed. Check the network and retry.", "Ursa の自動認証に失敗しました。ネットワークを確認して再試行してください。"), InfoBarSeverity.Warning);
+                    if (issued.State == ActivationState.InvalidCode) ManualEntry();
+                    else Notify(ActivationMessage(issued.State), InfoBarSeverity.Warning);
                     return;
                 }
 
-                Notify(ActivationMessage(issued.State), InfoBarSeverity.Warning);
+                CachePackLicense(record, UrsaActivatorCli.State.Failed);
+                var activation = await UrsaActivatorCli.ActivateAsync(activator, directory, issued.ActivationToken, cancellation);
+                if (!Current()) return;
+                if (activation.Status == UrsaActivatorCli.State.Activated) MarkActivated();
+                else Notify(PackText("未能完成激活。请检查网络和安装目录的写入权限后重试。",
+                    "未能完成啟用。請檢查網路和安裝目錄的寫入權限後重試。",
+                    "Activation failed. Check your connection and write access to the installation folder.",
+                    "認証できませんでした。ネットワークとインストール先の書き込み権限を確認してください。"), InfoBarSeverity.Warning);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (Exception)
+            {
+                // Never surface vendor output or request data through the action logger.
+                if (Current()) Notify(ActivationMessage(ActivationState.Failed), InfoBarSeverity.Warning);
+            }
             finally
             {
                 pending = false;
-                if (!cancellation.IsCancellationRequested && !activated)
-                    input.IsEnabled = true;
-                if (!cancellation.IsCancellationRequested && !activated &&
-                    WorkshopActivationClient.ValidCode(input.Text)) dialog.IsPrimaryButtonEnabled = true;
+                if (Current()) UpdateControls();
+                else if (!cancellation.IsCancellationRequested) dialog.Hide();
             }
         }
-        dialog.PrimaryButtonClick += async (_, args) =>
+
+        Task running = Task.CompletedTask;
+        input.TextChanged += (_, _) => { if (Current()) UpdateControls(); };
+        locate.Click += (_, _) =>
         {
-            if (activated)
-            {
-                args.Cancel = false;
-                return;
-            }
-            args.Cancel = true;
-            if (pending || cancellation.IsCancellationRequested) return;
-            pending = true;
-            input.IsEnabled = dialog.IsPrimaryButtonEnabled = false;
-            Notify(L("正在申请一次性激活凭证…", "正在申請一次性啟用憑證…", "Requesting a one-time activation token…", "ワンタイム認証トークンを取得しています…"));
-            try
-            {
-                using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
-                var result = await WorkshopActivationClient.IssueAsync(LauncherData.Http,
-                    new Uri(LauncherAccountClient.DefaultAuthOrigin), LauncherAccountClient.AccessTokenFor(login), input.Text, cancellation);
-                if (cancellation.IsCancellationRequested) return;
-                if (!Current()) { dialog.Hide(); return; }
-                if (result.ActivationToken is null)
-                {
-                    Notify(ActivationMessage(result.State), InfoBarSeverity.Warning);
-                    return;
-                }
-                var activation = await UrsaActivatorCli.ActivateAsync(activator, directory,
-                    result.ActivationToken, cancellation);
-                if (cancellation.IsCancellationRequested || !Current()) return;
-                if (activation.Status == UrsaActivatorCli.State.Activated)
-                {
-                    MarkActivated();
-                    return;
-                }
-                Notify(L("Ursa 自动激活失败，请检查网络后重试。", "Ursa 自動啟用失敗，請檢查網路後重試。",
-                    "Automatic Ursa activation failed. Check the network and try again.", "Ursa の自動認証に失敗しました。ネットワークを確認して再試行してください。"), InfoBarSeverity.Warning);
-            }
-            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-            finally
-            {
-                pending = false;
-                if (!cancellation.IsCancellationRequested && !activated)
-                    input.IsEnabled = dialog.IsPrimaryButtonEnabled = true;
-            }
+            if (!Current() || pending) return;
+            if (LauncherPaths.TryResolveFileInside(directory, activator, out var path)) LauncherPaths.RevealInExplorer(path);
+            else Notify(invalidFiles, InfoBarSeverity.Warning);
         };
-        dialog.Opened += async (_, _) =>
+        dialog.Opened += (_, _) => running = CheckOrActivateAsync(activateOnOpen);
+        dialog.PrimaryButtonClick += (_, args) =>
         {
-            input.Focus(FocusState.Programmatic);
-            await TrySilentActivationAsync();
+            if (activated) return;
+            args.Cancel = true;
+            if (!Current()) { dialog.Hide(); return; }
+            if (!pending) running = CheckOrActivateAsync(canActivate);
         };
         dialog.Closing += (_, _) => lifetime.Cancel();
         try { await LauncherDialog.TryShowSerializedAsync(dialog, "workshop", Current); }
         finally
         {
             lifetime.Cancel();
+            await running;
             input.Text = "";
         }
     }
