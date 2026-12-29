@@ -51,6 +51,29 @@ internal static class AiLauncherContextChecks
         check(definitions[0]!["description"]!.GetValue<string>().Length <= 512,
             "Official per-turn status stays inside the server description limit");
 
+        var capabilityState = state.ToModelData();
+        AiLauncherContext.AddCapabilityStatus(capabilityState, LauncherAiSettings.Defaults,
+            AiLocalCapabilities.Current, "available", 3);
+        var capabilities = capabilityState["capabilityStatus"]!.AsObject();
+        check(capabilities["launcherTools"]?.GetValue<string>() == "enabled" &&
+              capabilities["websiteMcp"]?.GetValue<string>() == "available" &&
+              capabilities["websiteToolCount"]?.GetValue<int>() == 3 &&
+              !capabilityState.ToJsonString().Contains("SkillsPath", StringComparison.Ordinal) &&
+              !capabilityState.ToJsonString().Contains("\\", StringComparison.Ordinal),
+            "Capability status exposes bounded enums and counts without paths");
+        var disabled = new JsonObject();
+        var disabledSettings = LauncherAiSettings.Defaults with
+        {
+            AllowLauncherTools = false,
+            AllowWebsiteMcp = false
+        };
+        AiLauncherContext.AddCapabilityStatus(disabled, disabledSettings,
+            AiLocalCapabilities.Current, "disabled", 0, "disabled");
+        check(disabled["capabilityStatus"]?["launcherTools"]?.GetValue<string>() == "disabled" &&
+              disabled["capabilityStatus"]?["fileAccess"]?.GetValue<string>() == "disabled" &&
+              disabled["capabilityStatus"]?["websiteMcpReason"]?.GetValue<string>() == "disabled",
+            "Disabled tools are distinguishable from an unavailable or empty service");
+
         try
         {
             foreach (var mode in new[] { AiServiceMode.Official, AiServiceMode.Custom })

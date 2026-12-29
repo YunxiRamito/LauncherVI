@@ -29,6 +29,7 @@ internal static class McpWindowsFiles
         internal long Length => ((long)info.SizeHigh << 32) | info.SizeLow;
         internal ulong Id => ((ulong)info.IndexHigh << 32) | info.IndexLow;
         internal long Created => ((long)info.CreatedHigh << 32) | info.CreatedLow;
+        internal long LastWritten => ((long)info.WrittenHigh << 32) | info.WrittenLow;
         public void Dispose() => Handle.Dispose();
     }
 
@@ -92,8 +93,14 @@ internal static class McpWindowsFiles
         OpenCore(parent, leaf, read ? ReadData : 0, read ? NonDirectoryFile : 0,
             OpenExisting, missingOk: false, sharedPortSource: true)!;
 
+    // The launcher's own log stays open for append. Allow that writer only on
+    // this fixed read target; never loosen sharing for general file operations.
+    internal static Node? OpenLauncherLog(Node logs) =>
+        OpenCore(logs, "launcher.log", ReadData, NonDirectoryFile, OpenExisting,
+            missingOk: true, liveLog: true);
+
     private static Node? OpenCore(Node parent, string leaf, uint access, uint type, uint disposition, bool missingOk,
-        bool sharedPortSource = false)
+        bool sharedPortSource = false, bool liveLog = false)
     {
         IntPtr text = Marshal.StringToHGlobalUni(leaf);
         IntPtr namePtr = Marshal.AllocHGlobal(Marshal.SizeOf<UnicodeName>());
@@ -106,7 +113,7 @@ internal static class McpWindowsFiles
                 Attributes = 0x1000 | 0x40 // OBJ_DONT_REPARSE | OBJ_CASE_INSENSITIVE
             };
             int status = NtCreateFile(out SafeFileHandle file, access | ReadAttributes | Synchronize, ref attrs, out _,
-                IntPtr.Zero, 0, type == DirectoryFile ? ShareRead | ShareWrite : ShareRead, disposition, type | SynchronousIo | OpenReparsePoint, IntPtr.Zero, 0);
+                IntPtr.Zero, 0, type == DirectoryFile || liveLog ? ShareRead | ShareWrite : ShareRead, disposition, type | SynchronousIo | OpenReparsePoint, IntPtr.Zero, 0);
             if (status >= 0) return Inspect(file, parent.Canonical + "\\" + leaf, sharedPortSource);
             file?.Dispose();
             if (missingOk && status == NameNotFound) return null;

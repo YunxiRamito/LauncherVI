@@ -52,11 +52,13 @@ public sealed partial class AiChatDrawerPane
     private async Task<AiDeepSettings.Result> ConfirmGameOptionAsync(AiDeepSettings.Request request, CancellationToken ct)
     {
         int generation = _conversationGeneration;
+        Guid conversationId = _activeLocalConversationId;
         string session = _orchestrator.SessionId;
         bool Active()
         {
-            var persisted = LauncherAiSettingsStore.Load();
+            if (!LauncherAiSettingsStore.TryLoad(out var persisted)) return false;
             return _turnCts?.Token == ct && !ct.IsCancellationRequested && _orchestrator.SessionId == session &&
+                _activeLocalConversationId == conversationId &&
                 _conversationGeneration == generation && _turnDrawerGeneration == _animationGeneration &&
                 IsLoaded && _isOpen && !_isClosing && !NeedsAcknowledgement && !ConversationScopeChanged(_settings) &&
                 !ConversationScopeChanged(persisted) && AiManagedAction.Allowed(_settings) && AiManagedAction.Allowed(persisted) &&
@@ -79,12 +81,7 @@ public sealed partial class AiChatDrawerPane
         (AiDeepSettings.Result Result, AiProfileFile? File) Prepare(PortLaunchProfile profile)
         {
             var values = LauncherRuntime.Settings.PortProfileValuesFor(repo);
-            AiProfileFile ReadFile()
-            {
-                string file = AiProfileFile.Resolve(profile, bindings, LauncherPaths.DataDir, installDir);
-                if (McpLauncherFilePolicy.Load().Blocks(McpLocalPath.Parse(file))) throw new InvalidDataException();
-                return AiProfileFile.Read(file);
-            }
+            AiProfileFile ReadFile() => ReadOptionFile(profile, bindings, installDir);
             if (bindings)
             {
                 if (profile.KeybindSchema == null || profile.Storage.ControlsIni is not { } spec)
@@ -96,6 +93,9 @@ public sealed partial class AiChatDrawerPane
                 return (AiDeepSettings.Binding(request, profile, file.Parse(), settings.Ui.Language), file);
             }
             var options = AiDeepSettings.Options(profile, request);
+            if (request.Value != null && options is [var option] &&
+                GameSettingPins.PinnedValue(profile, option, values) != null)
+                return (new("option_pinned"), null);
             var ini = options is [{ Target: "ini" }] ? ReadFile() : null;
             return (AiDeepSettings.Graphics(request, profile, options, values, ini?.Parse(), settings.Ui.Language), ini);
         }
@@ -109,6 +109,8 @@ public sealed partial class AiChatDrawerPane
         if (preview.File != null)
             detail += $"\n\n{Path.GetFileName(preview.File.FileName)}\n" +
                 T("aiDeepSettingsShared", "使用同一配置文件的其他版本或仓库也会受影响。");
+        else
+            detail += "\n\n" + T("aiDeepSettingsRepoShared", "此设置按仓库保存。该仓库中支持此选项的其他版本也可能使用新值。");
         detail += "\n\n" + T("aiDeepSettingsNote", "请核对仓库、版本及修改内容。下次启动游戏时使用新设置。");
         var dialog = new ContentDialog
         {
@@ -142,12 +144,29 @@ public sealed partial class AiChatDrawerPane
             live.SetPortProfileValue(repo, change.Key, change.Remove ? null : change.After);
             return McpToolHelpers.SaveSettingsWithBackup(live);
         }
+        SettingReceipts(_activeConversationScope).Invalidate();
         bool saved = preview.File != null ? preview.File.Apply(change, Active)
             : LauncherSettingsStore.TryReplaceSettings(SaveProfile);
-        if (!saved) return new("save_not_verified");
+        if (!saved || !Active()) return new("save_not_verified");
+        string? readBack;
+        try
+        {
+            var values = ReadProfileValues(repo);
+            readBack = ReadOption(fresh, installDir, request.Kind, change.Key, values,
+                new Lazy<PortIniDocument>(() => ReadOptionFile(fresh, false, installDir).Parse()));
+        }
+        catch (Exception) { return new("save_not_verified"); }
+        if (!AiSettingVerification.ReadBackMatches(change.After, readBack))
+            return new("save_not_verified", new { key = change.Key, before = change.Before, requested = change.After, readBack });
+        var savedAt = DateTimeOffset.UtcNow;
+        bool receiptSaved = SaveSettingReceipt(new(_activeConversationScope, conversationId, repo, build, fresh.Id,
+            request.Kind, change.Key, change.Before, change.After, savedAt));
         try { pane.RevealAiOption(fresh, change.Key, bindings); }
         catch (Exception) { /* The verified write has already succeeded. Refresh on the next page open. */ }
-        return new(Data: new { status = "saved", key = change.Key, value = change.After, nextLaunch = true,
-            sharedFile = preview.File != null });
+        return new(Data: new { status = "saved", saved = true, savedAt, repo, version = build, key = change.Key,
+            value = change.After, before = change.Before, after = change.After, readBack, nextLaunch = true,
+            sharedFile = preview.File != null, storageScope = preview.File != null ? "shared_file" : "repository",
+            receiptSaved, runtimeEffect = "unconfirmed",
+            observed = (string?)null, faultVerification = "awaiting_retest", fixConfirmed = false });
     }
 }

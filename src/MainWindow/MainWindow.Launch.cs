@@ -2991,6 +2991,7 @@ public sealed partial class MainWindow
         bool exitCodeKnown = false;
         double? processSeconds = null;
         DateTimeOffset? processExitedAt = null;
+        Task reportWrite = Task.CompletedTask;
         runVersion ??= LauncherRuntime.InstalledFor(repo)?.Version;
         LauncherNativeFault? nativeExit = null;
         bool knownStart = true;
@@ -3044,18 +3045,19 @@ public sealed partial class MainWindow
                     if (exitCodeKnown)
                     {
                         // ReleaseGameProcess may close the launcher on a deferred quit.
-                        // Start both isolated writes first; only a pending quit waits.
+                        // Start both writes before releasing the process. The crash
+                        // dialog also allows a short grace period for the history.
                         if (forceStopped || code == 0)
                         {
                             benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(code, forceStopped, string.Empty));
                             outcomeReported = true;
                         }
-                        Task report = RecordPersonalRun(attempt, repo, runVersion, code, processSeconds, processExitedAt,
+                        reportWrite = RecordPersonalRun(attempt, repo, runVersion, code, processSeconds, processExitedAt,
                             forceStopped, exitedBeforeWindow, plan);
                         Task snapshot = CompleteRecoveryAsync(recoveryCapture, code, processSeconds,
                             forceStopped, attempt.Settings.SafeMode);
                         if (_deferredExit.Pending && !Environment.HasShutdownStarted)
-                            await Task.WhenAny(Task.WhenAll(report, snapshot, attempt.LocalMetrics), Task.Delay(1000));
+                            await Task.WhenAny(Task.WhenAll(reportWrite, snapshot, attempt.LocalMetrics), Task.Delay(1000));
                     }
                 }
                 finally
@@ -3138,14 +3140,14 @@ public sealed partial class MainWindow
                     LauncherLarpLaunch.RecoveryPlan(plan, larpGpu, code, larpFailures, larpRetried) is { } recovery)
                 {
                     CompleteCrashOutcome();
-                    if (await TryRestartLarpAsync(recovery, repo, larpGpu, runPortDir))
+                    if (await TryRestartLarpAsync(recovery, repo, larpGpu, runPortDir, runVersion, runContract))
                         return;
                 }
                 else if (!LauncherLarpLaunch.IsPackage(plan.Exe) && LauncherRuntime.AdapterFor(repo) is { } adapter
                     && ShouldRetryWithSeriesS(code, plan, adapter, repo))
                 {
                     CompleteCrashOutcome();
-                    await RetryWithSeriesSAsync(plan, adapter, repo, runPortDir);
+                    await RetryWithSeriesSAsync(plan, adapter, repo, runPortDir, runVersion, runContract);
                     return;
                 }
             }
@@ -3257,10 +3259,27 @@ public sealed partial class MainWindow
                 }
                 catch (OperationCanceledException) { }
             }
+            // Defer Event 1000 lookup until an authorized check matches this exact process exit.
+            if (nativeExit is { } identity)
+                LauncherVI.Mcp.McpRunEvidence.RememberNative(repo, runVersion, new DateTimeOffset(identity.ExitedUtc), code,
+                    async token =>
+                    {
+                        var reading = await identity.InspectAsync(token).ConfigureAwait(false);
+                        return new LauncherVI.Mcp.McpRunEvidence.NativeReading(reading.Status,
+                            reading.Fault?.Module, reading.Fault?.Offset);
+                    },
+                    processId: identity.ProcessId);
+            if (!reportWrite.IsCompleted)
+            {
+                await Task.WhenAny(reportWrite, Task.Delay(250, _lifetime.Token));
+                if (_closed || _exitRequested || _lifetime.IsCancellationRequested) return;
+            }
             await ShowGameCrashDialogAsync(reason, code, diagnosticReport,
                 nvidiaProfileFix: nvFix, rdna4UpscalerFix: rdna4Fix,
                 runRepo: repo, runVersion: runVersion, runtimeSeconds: processSeconds,
-                occurredAt: processExitedAt).ConfigureAwait(true);
+                occurredAt: processExitedAt, dialogEvidence: processExitedAt is null ? null :
+                    LauncherVI.Ai.AiDialogEvidence.FromExit(code, gameCrash?.Exception, gameCrash?.Frame,
+                        portLog?.Report, evidence?.RefusedMb ?? 0)).ConfigureAwait(true);
         }
         finally
         {

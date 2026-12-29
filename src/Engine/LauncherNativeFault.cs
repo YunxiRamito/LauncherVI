@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -21,20 +22,42 @@ internal readonly record struct LauncherNativeFault(int ProcessId, DateTime Star
 
     // EvtQuery itself has no timeout. Never block the receipt queue on a slow
     // event log service or start additional workers while a call is still stuck.
-    internal async Task<NativeFault?> FindAsync()
+    internal async Task<NativeFault?> FindAsync() => (await InspectAsync().ConfigureAwait(false)).Fault;
+
+    // Receipt callers only need the optional module. A diagnostic must also tell
+    // an empty query apart from an inaccessible, incomplete or busy event log.
+    internal async Task<(string Status, NativeFault? Fault)> InspectAsync(CancellationToken cancellation = default)
     {
-        if (!Eligible || !OperatingSystem.IsWindows() || !Reader.Wait(0)) return null;
+        cancellation.ThrowIfCancellationRequested();
+        if (!Eligible || !OperatingSystem.IsWindows()) return ("not_checked", null);
+        if (!Reader.Wait(0)) return ("unavailable", null);
         var identity = this;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(900));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromMilliseconds(900));
         CancellationToken token = timeout.Token;
-        var read = Task.Run(async () =>
+        var read = Task.Run<(string, NativeFault?)>(async () =>
         {
-            try { return await ReadRecentAsync(identity.Query, token).ConfigureAwait(false); }
-            catch (Exception) { return null; } // Diagnostics must never suppress an ordinary receipt.
+            try
+            {
+                var fault = await ReadRecentAsync(identity.Query, token).ConfigureAwait(false);
+                return (fault is null ? "not_found" : "confirmed", fault);
+            }
+            catch (OperationCanceledException) { return ("timeout", null); }
+            catch (Win32Exception ex)
+            {
+                return (ex.NativeErrorCode switch { 5 => "denied", 1460 => "timeout", _ => "failed" }, null);
+            }
+            catch (InvalidDataException) { return ("unavailable", null); }
+            catch (Exception) { return ("failed", null); } // A query must never suppress an ordinary receipt.
             finally { Reader.Release(); }
         });
-        try { return await read.WaitAsync(token).ConfigureAwait(false); }
-        catch (OperationCanceledException) { return null; }
+        try
+        {
+            var result = await read.WaitAsync(token).ConfigureAwait(false);
+            cancellation.ThrowIfCancellationRequested();
+            return result;
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { return ("timeout", null); }
     }
 
     // Event 1000 can be published just after the process handle is signalled.
@@ -60,21 +83,30 @@ internal readonly record struct LauncherNativeFault(int ProcessId, DateTime Star
         string filter = FormattableString.Invariant(
             $"*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[@SystemTime >= '{Earliest:O}' and @SystemTime <= '{ExitedUtc.AddSeconds(3):O}']]]");
         nint query = EvtQuery(0, "Application", filter, channelReverse);
-        if (query == 0) return null;
+        if (query == 0) throw new Win32Exception(Marshal.GetLastPInvokeError());
         try
         {
             byte[] xml = new byte[MaxBytes];
-            for (int i = 0; i < 12 && EvtNext(query, 1, out nint item, 30, 0, out _); i++)
+            bool incomplete = false;
+            for (int i = 0; i < 12; i++)
             {
+                if (!EvtNext(query, 1, out nint item, 30, 0, out _))
+                {
+                    int error = Marshal.GetLastPInvokeError();
+                    if (error != 259 /* ERROR_NO_MORE_ITEMS */) throw new Win32Exception(error);
+                    if (incomplete) break;
+                    return null;
+                }
                 try
                 {
                     if (!EvtRender(0, item, 1 /* EvtRenderEventXml */, MaxBytes, xml, out int used, out _)
-                        || used is < 4 or > MaxBytes || used % 2 != 0) continue;
+                        || used is < 4 or > MaxBytes || used % 2 != 0)
+                    { incomplete = true; continue; }
                     if (Match(Encoding.Unicode.GetString(xml, 0, used - 2)) is { } fault) return fault;
                 }
                 finally { EvtClose(item); }
             }
-            return null;
+            throw new InvalidDataException("Incomplete event sample.");
         }
         finally { EvtClose(query); }
     }
@@ -127,9 +159,9 @@ internal readonly record struct LauncherNativeFault(int ProcessId, DateTime Star
             ulong.TryParse(digits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out value);
     }
 
-    [DllImport("wevtapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DllImport("wevtapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern nint EvtQuery(nint session, string path, string query, int flags);
-    [DllImport("wevtapi.dll")]
+    [DllImport("wevtapi.dll", SetLastError = true)]
     private static extern bool EvtNext(nint query, int count, out nint item, int timeout, int flags, out int returned);
     [DllImport("wevtapi.dll")]
     private static extern bool EvtRender(nint context, nint item, int flags, int size, [Out] byte[] buffer,

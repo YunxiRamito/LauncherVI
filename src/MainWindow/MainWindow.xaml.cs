@@ -859,6 +859,7 @@ public sealed partial class MainWindow : Window
             _ = StartupStepAsync("crash-report", FlushPendingCrashReportsAsync());
             _ = StartupStepAsync("greeting", RefreshGreetingPresenceAsync());
             var accountRestore = StartupStepAsync("account-session", RestoreAccountAsync());
+            _ = StartupStepAsync("ai-issue-followups", RefreshAiIssueFollowUpsAsync());
             _ = StartupStepAsync("catalog", RefreshCloudArchiveAsync(force: false));
             _ = StartupStepAsync("configuration", RefreshConfigurationAsync(_lifetime.Token));
             _ = StartupStepAsync("telemetry-install", LauncherTelemetryClient.ReportInstallAsync(LauncherBuildInfo.DisplayVersion, _lifetime.Token));

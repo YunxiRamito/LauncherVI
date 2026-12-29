@@ -103,6 +103,13 @@ if (args.Contains("--quota-only") || args.Length == 0)
     }
 }
 
+if (args.Contains("--investigation-only"))
+{
+    AiSettingVerificationChecks.Run();
+    await AiInvestigationChecks.RunAsync(Check);
+    return failed == 0 ? 0 : 1;
+}
+
 if (args.Contains("--recovery-only"))
 {
     foreach (uint code in new[] { 1u, 2u, 78u, 0x887A0004u, 0x887A0005u, 0xC0000005u, 0x80000003u, 0xC0000409u, 0xC0000135u, 0xC000001Du })
@@ -267,6 +274,21 @@ if (args.Contains("--recovery-only"))
             emit(new(AiStreamEventKind.Delta, DeltaText: "Check the module."));
             return Task.CompletedTask;
         };
+        LauncherPaths.TestDataDir = tempRoot;
+        LauncherAiSettingsStore.Save(LauncherAiSettings.Defaults with { AllowLauncherTools = false });
+        try
+        {
+            await AiIssueEvidence.CollectAsync(LauncherAiSettings.Defaults, default);
+            Check(false, "A draft cannot collect evidence on an old grant");
+        }
+        catch (UnauthorizedAccessException) { Check(true, "Issue evidence rechecks permission before reading"); }
+        try
+        {
+            await secondChat.ResumeConclusionAsync(resumed, new(), default);
+            Check(false, "A revoked diagnostic checkpoint may not be uploaded");
+        }
+        catch (OperationCanceledException) { Check(modelCalls == 0, "Revocation prevents cached evidence from reaching the model"); }
+        LauncherAiSettingsStore.Save(LauncherAiSettings.Defaults);
         await secondChat.ResumeConclusionAsync(resumed, new()
         {
             OnToolPreambleAsync = (_, _) => throw new InvalidOperationException("Continuation started tools")
@@ -343,6 +365,11 @@ if (args.Contains("--routing-only"))
     return failed == 0 ? 0 : 1;
 }
 
+if (args.Contains("--local-tools-only"))
+{
+    await AiLocalCapabilitiesChecks.RunAsync(Check);
+    return failed == 0 ? 0 : 1;
+}
 if (args.Contains("--attachments-only"))
 {
     await AiLocalCapabilitiesChecks.CheckAttachmentsAsync(Check);
@@ -830,6 +857,8 @@ if (args.Length > 0 && File.Exists(args[0]))
 
 await AiResponseChecks.RunAsync(Check);
 await AiLocalCapabilitiesChecks.RunAsync(Check);
+AiSettingVerificationChecks.Run();
+await AiInvestigationChecks.RunAsync(Check);
 await AiRoutingChecks.RunAsync(Check);
 AiToolProjectionChecks.Run(Check);
 
