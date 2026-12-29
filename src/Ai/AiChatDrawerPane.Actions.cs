@@ -39,7 +39,7 @@ public sealed partial class AiChatDrawerPane
     /// placement (typically directly below the assistant bubble).
     /// </summary>
     internal string CleanAssistantTextAndRenderActions(string finalizedAssistantText, Panel actionPanel, string? prompt = null,
-        AiImportReceipt? imports = null)
+        AiImportReceipt? imports = null, AiInvestigationState? incident = null)
     {
         ArgumentNullException.ThrowIfNull(actionPanel);
         string text = finalizedAssistantText ?? string.Empty;
@@ -104,7 +104,7 @@ public sealed partial class AiChatDrawerPane
             AutomationProperties.SetName(button, label);
             AutomationProperties.SetAutomationId(button, "AiSuggestedAction_" + suggestion.Kind + "_" + suggestion.Target.Replace('/', '_'));
             if (suggestion.Target == "report-issue")
-                button.Click += async (_, _) => await ShowIssueDraftAsync(cleaned, prompt ?? "", suggestion.Quote);
+                button.Click += async (_, _) => await ShowIssueDraftAsync(cleaned, prompt ?? "", incident, suggestion.Quote);
             else button.Click += SuggestedAction_Click;
             int index = row.Children.Count;
             if (index % columns == 0) row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -153,10 +153,11 @@ public sealed partial class AiChatDrawerPane
                     suggestion = new(AiSuggestionKind.Folder, target.ToLowerInvariant(), folder.LabelKey, folder.Fallback);
                 }
                 else if (type == "command" && (HasExactProperties(action, "type", "target") ||
-                         HasExactProperties(action, "type", "target", "quote")) && AiReplyPresentation.KnownCommand(target))
+                         target == "report-issue" && HasExactProperties(action, "type", "target", "quote")) &&
+                         AiReplyPresentation.KnownCommand(target))
                 {
                     AiIssueDraft.IssueQuote? quote = null;
-                    if (action.TryGetProperty("quote", out var quoteElement)) quote = ParseIssueQuote(quoteElement);
+                    if (action.TryGetProperty("quote", out var quoteElement)) quote = AiIssueDraft.ParseQuote(quoteElement);
                     suggestion = target switch
                     {
                         "check-launcher-update" => new(AiSuggestionKind.Command, target, "aiCheckUpdate", "检查更新"),
@@ -175,30 +176,6 @@ public sealed partial class AiChatDrawerPane
         {
             return Array.Empty<AiSuggestion>();
         }
-    }
-
-    private static AiIssueDraft.IssueQuote? ParseIssueQuote(JsonElement element)
-    {
-        if (element.ValueKind != JsonValueKind.Object ||
-            !HasExactProperties(element, "title", "url", "bodyPreview") ||
-            !element.TryGetProperty("title", out var title) || title.ValueKind != JsonValueKind.String ||
-            !element.TryGetProperty("url", out var url) || url.ValueKind != JsonValueKind.String ||
-            !element.TryGetProperty("bodyPreview", out var body) || body.ValueKind != JsonValueKind.String)
-            return null;
-        string titleText = title.GetString() ?? "";
-        string urlText = url.GetString() ?? "";
-        string bodyText = body.GetString() ?? "";
-        if (titleText.Length is < 1 or > 180 || urlText.Length is < 1 or > 512 || bodyText.Length is < 1 or > 600)
-            return null;
-        if (!Uri.TryCreate(urlText, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
-            uri.Host is not ("vi.ramirinko.top" or "vix.ramirinko.top")) return null;
-        string? author = null;
-        string? commentId = null;
-        if (element.TryGetProperty("authorNickname", out var authorElement) && authorElement.ValueKind == JsonValueKind.String)
-            author = authorElement.GetString();
-        if (element.TryGetProperty("commentId", out var commentElement) && commentElement.ValueKind == JsonValueKind.String)
-            commentId = commentElement.GetString();
-        return new AiIssueDraft.IssueQuote(titleText, urlText, bodyText, author, commentId);
     }
 
     private static bool HasExactProperties(JsonElement element, params string[] expected)

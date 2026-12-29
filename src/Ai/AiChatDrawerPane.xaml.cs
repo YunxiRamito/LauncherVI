@@ -76,6 +76,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     internal event EventHandler? Opened;
     internal event EventHandler<bool>? BusyChanged;
+    internal event EventHandler? FollowUpAttentionChanged;
     internal event EventHandler<string>? BackgroundReplyReady;
     internal event EventHandler? ConversationReset;
     internal event EventHandler? Dismissed;
@@ -92,7 +93,24 @@ public sealed partial class AiChatDrawerPane : UserControl
     internal bool IsOpen => _isOpen;
     internal bool IsBusy { get; private set; }
     internal bool LastReplySucceeded { get; private set; }
+    internal bool HasPendingFollowUp { get; private set; }
+    internal Guid? PendingFollowUpConversationId { get; private set; }
     private bool _scrollOnOpen;
+
+    /// <summary>
+    /// Marks that a previously submitted Issue has a new, safe follow-up ready for
+    /// the original conversation. The synchronizer calls this after deduplication.
+    /// </summary>
+    internal void SetFollowUpAttention(bool pending, Guid? conversationId = null)
+    {
+        Guid? nextConversation = pending ? conversationId : null;
+        if (HasPendingFollowUp == pending && PendingFollowUpConversationId == nextConversation) return;
+        HasPendingFollowUp = pending;
+        PendingFollowUpConversationId = nextConversation;
+        if (IsConversationSessionsOpen)
+            BuildSessionList(nextConversation);
+        FollowUpAttentionChanged?.Invoke(this, EventArgs.Empty);
+    }
 
     public AiChatDrawerPane()
     {
@@ -372,6 +390,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         AnimateDrawer(show: true);
         Opened?.Invoke(this, EventArgs.Empty);
         DeferFocus(NeedsAcknowledgement ? AcceptNoticeButton : InputBox);
+        if (HasPendingFollowUp)
+            _ = ShowPendingIssueFollowUpAsync();
         if (_settings.Mode == AiServiceMode.Official && !NeedsAcknowledgement)
             _ = RefreshHeaderQuotaAsync();
         UpdatePendingErrorBanner();
@@ -663,6 +683,18 @@ public sealed partial class AiChatDrawerPane : UserControl
         PaneTransform.ScaleX = PaneTransform.ScaleY = 1;
         PaneTransform.TranslateX = PaneTransform.TranslateY = 0;
         if (show) PlayDrawerIntro();
+        if (show)
+        {
+            // Keep the Codex-like session rail visible by default. LayoutSessions
+            // places it beside the drawer when there is room and turns it into a
+            // bounded overlay on narrow windows, so the composer stays reachable.
+            if (!NeedsAcknowledgement)
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (_isOpen && !_isClosing && !_isResettingConversation && !IsConversationSessionsOpen)
+                        ShowSessions();
+                });
+        }
         if (!show)
         {
             _isOpen = false;
@@ -1158,12 +1190,34 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (text.Length == 0 || _importing || _isStreaming || _isPreparingSkills || _isResettingConversation)
             return;
 
+        if (!_injectingIssueFollowUp && diagnostic is null && resume is null &&
+            AiIssueFollowUpStore.TryParseFollowUpRequest(text, out string followUpSource, out int followUpNumber))
+        {
+            await RequestIssueFollowUpAsync(followUpSource, followUpNumber).ConfigureAwait(true);
+            InputBox.Text = string.Empty;
+            return;
+        }
+        if (!_injectingIssueFollowUp && diagnostic is null && resume is null && IsIssueFollowUpStopRequest(text) &&
+            CurrentFollowUp() is { } currentFollowUp)
+        {
+            AiIssueFollowUpStore.Cancel(currentFollowUp.Id);
+            SetFollowUpAttention(false);
+            InputBox.Text = string.Empty;
+            ShowErrorInfoBar("action", T("aiFollowUpDisabled", "已停止这个 Issue 的主动跟进。"), null);
+            return;
+        }
+
         if (text.Length > AiConversationLimits.MaxContextChars)
         {
             ShowErrorInfoBar("context_too_large", T("aiContextTooLarge", "本轮对话内容过长，请缩短输入或减少工具返回的数据。"), null);
             return;
         }
-        _settings = LauncherAiSettingsStore.Load();
+        if (!LauncherAiSettingsStore.TryLoad(out var current) || resume is not null && !resume.SourcesAllowed(current))
+        {
+            ShowErrorInfoBar("permissions_unavailable", T("aiEvidencePermissions", "无法确认本轮所需的权限，已停止发送。请检查 AI 接入设置，或重新发起排查。"), null);
+            return;
+        }
+        _settings = current;
         SynchronizeOfficialDisclosure();
         if (NeedsAcknowledgement) return;
         UpdateAttachmentButton();
@@ -1235,7 +1289,8 @@ public sealed partial class AiChatDrawerPane : UserControl
                 if (!_isStreaming) SendOrStopButton.IsEnabled = InputBox.IsEnabled;
             }
             if (preparationGeneration != _conversationGeneration || preparationScope != _activeConversationScope ||
-                preparationMode != _settings.Mode || ConversationScopeChanged(LauncherAiSettingsStore.Load()))
+                preparationMode != _settings.Mode || !LauncherAiSettingsStore.TryLoad(out var afterPreparation) ||
+                ConversationScopeChanged(afterPreparation) || _settings != afterPreparation)
                 return;
         }
 
@@ -1267,7 +1322,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         var turnSettings = _settings;
         var operation = turnMode == AiServiceMode.Official && !localSettings && !localShaders
             ? resume is null
-                ? AiTurnRecovery.New(_activeConversationScope, _activeLocalConversationId, _orchestrator.SessionId, text, _lastOperation)
+                ? AiTurnRecovery.New(_activeConversationScope, _activeLocalConversationId, _orchestrator.SessionId, text,
+                    _lastOperation?.SourcesAllowed(turnSettings) == true ? _lastOperation : null)
                 : resume with { AttemptIndex = resume.AttemptIndex + 1, Updated = DateTimeOffset.UtcNow }
             : null;
         var store = RecoveryStore;
@@ -1390,6 +1446,9 @@ public sealed partial class AiChatDrawerPane : UserControl
             var callbacks = new AiTurnCallbacks
             {
                 Operation = operation,
+                Translate = T,
+                PermissionsCurrent = () => LauncherAiSettingsStore.TryLoad(out var live) && turnSettings == live &&
+                    (resume is null || resume.SourcesAllowed(live)),
                 Diagnostic = diagnostic,
                 Checkpoint = state =>
                 {
@@ -1460,7 +1519,8 @@ public sealed partial class AiChatDrawerPane : UserControl
             var reply = memes.ParseAssistantReply(turnMode, finalText);
             if (!string.IsNullOrWhiteSpace(finalText) || imports.HasResults)
             {
-                RenderAnswer(assistantBubbleText, CleanAssistantTextAndRenderActions(reply.Text, actionStack, text, imports));
+                RenderAnswer(assistantBubbleText, CleanAssistantTextAndRenderActions(reply.Text, actionStack, text, imports,
+                    localSettings || localShaders ? null : _orchestrator.CompletedInvestigation));
                 await RenderOfficialMemesAsync(reply.Memes, actionStack, turnGeneration, ct);
             }
             AttachLocalUndoIfAvailable(actionStack);
@@ -1593,7 +1653,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                 {
                     if (_stopRequested) endStatus = "cancelled";
                     bool offered = endStatus == "completed" && operation.Answer is { Length: > 0 } &&
-                        (operation.Diagnostic || operation.LastResult is not null ||
+                        (operation.Diagnostic || operation.Investigation != null || operation.LastResult is not null ||
                          operation.Evidence.Contains("diagnos", StringComparison.Ordinal));
                     bool keep = offered || (endStatus is "interrupted" or "empty") &&
                         (operation.CanResume || operation.Unconfirmed is not null);
