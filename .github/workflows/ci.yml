@@ -98,7 +98,10 @@ jobs:
           $launcher = (Resolve-Path 'bin/Debug/net8.0-windows10.0.22621.0/win-x64/LauncherVI.exe').Path
           $tmp = Join-Path $env:RUNNER_TEMP 'vi-mcp'
           dotnet run --project tests/ai-assistant/AiAssistantChecks.csproj -c Debug -- $launcher
+          dotnet run --project tests/ai-assistant/AiAssistantChecks.csproj -c Debug --no-build -- --recovery-only
           dotnet run --project tests/mcp-server/McpServerChecks.csproj -c Debug -- $tmp $launcher
+          dotnet run --project tests/mcp-server/McpServerChecks.csproj -c Debug --no-build -- --evidence-only
+          python -B -X utf8 tests/mcp-server/evidence_stdio.py $launcher $env:RUNNER_TEMP
           python -X utf8 tests/mcp-server/catalog_checks.py $launcher
           dotnet run --project tests/account-session/AccountSessionChecks.csproj -c Debug -- --callback-only
           python -X utf8 tests/ai-assistant/notice_reload_checks.py

@@ -248,8 +248,6 @@ public partial class App : Application
         window.InitializeTrayIcon();
     }
 
-    internal static MainWindow? LauncherWindow => (Current as App)?._window as MainWindow;
-
     /// <summary>The main window's HWND, needed by the file and folder pickers.</summary>
     internal static nint MainWindowHandle()
     {

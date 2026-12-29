@@ -57,6 +57,16 @@ internal sealed record PersonalRunHistory(int Schema, PersonalRun[] Runs, Report
             throw new InvalidDataException("Invalid personal report history");
     }
 
+    // A read-only diagnostic can pin an existing file handle without reopening a path.
+    // Keep size and schema checks identical to the personal reports page.
+    internal static PersonalRunHistory ReadSnapshot(Stream input)
+    {
+        if (input.Length > 1_048_576) throw new InvalidDataException("Unexpected report file size");
+        var history = JsonSerializer.Deserialize<PersonalRunHistory>(input) ?? throw new InvalidDataException();
+        Validate(history);
+        return history;
+    }
+
     // All filesystem work is invoked off the UI thread. Serialize read-modify-write across
     // instances so a game exiting in one window cannot overwrite another window's bookmarks.
     internal static PersonalRunHistory ReadOrUpdate(string file, Func<PersonalRunHistory, PersonalRunHistory>? edit)
@@ -74,9 +84,7 @@ internal sealed record PersonalRunHistory(int Schema, PersonalRun[] Runs, Report
             try
             {
                 using var input = File.OpenRead(file);
-                if (input.Length > 1_048_576) throw new InvalidDataException("Unexpected report file size");
-                current = JsonSerializer.Deserialize<PersonalRunHistory>(input) ?? throw new InvalidDataException();
-                Validate(current);
+                current = ReadSnapshot(input);
             }
             catch (FileNotFoundException) { current = Empty; }
             catch (DirectoryNotFoundException) { current = Empty; }

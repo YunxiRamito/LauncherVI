@@ -343,7 +343,7 @@ public sealed partial class PrecompilePane : UserControl
         var adapterSupport = adapter is not null
             ? LauncherPrecompile.Support(adapter)
             : (Supported: false, Reason: string.Empty);
-        bool supported = contractSupported || (contractVersion?.Requirement.AllowsLegacyFallback != false &&
+        bool supported = contractSupported || (contractVersion?.AllowsAdapterPrecompile != false &&
             adapterSupport.Supported);
 
         if (!supported)
@@ -457,7 +457,7 @@ public sealed partial class PrecompilePane : UserControl
                 contractVersion, settings, installed, adapter, out contractError);
         }
 
-        if (contractPlan is null && (contractVersion?.Requirement.AllowsLegacyFallback == false ||
+        if (contractPlan is null && (contractVersion?.AllowsAdapterPrecompile == false ||
             LauncherPortRegistry.IsNerrNative(repo, installed.Version)
             || adapter is null || !LauncherPrecompile.Support(adapter).Supported))
         {

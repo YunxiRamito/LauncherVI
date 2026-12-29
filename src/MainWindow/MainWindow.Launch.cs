@@ -1978,7 +1978,7 @@ public sealed partial class MainWindow
 
         if (contract is null)
         {
-            if (adapter is null || version?.Requirement.AllowsLegacyFallback == false ||
+            if (adapter is null || version?.AllowsAdapterPrecompile == false ||
                 LauncherPortRegistry.IsNerrNative(repo, installed.Version))
             {
                 // 注意：这里不能标记「已编译」。
@@ -3000,6 +3000,7 @@ public sealed partial class MainWindow
         bool exitCodeKnown = false;
         double? processSeconds = null;
         DateTimeOffset? processExitedAt = null;
+        Task reportWrite = Task.CompletedTask;
         runVersion ??= LauncherRuntime.InstalledFor(repo)?.Version;
         LauncherNativeFault? nativeExit = null;
         bool knownStart = true;
@@ -3053,18 +3054,19 @@ public sealed partial class MainWindow
                     if (exitCodeKnown)
                     {
                         // ReleaseGameProcess may close the launcher on a deferred quit.
-                        // Start both isolated writes first; only a pending quit waits.
+                        // Start both writes before releasing the process. The crash
+                        // dialog also allows a short grace period for the history.
                         if (forceStopped || code == 0)
                         {
                             benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(code, forceStopped, string.Empty));
                             outcomeReported = true;
                         }
-                        Task report = RecordPersonalRun(attempt, repo, runVersion, code, processSeconds, processExitedAt,
+                        reportWrite = RecordPersonalRun(attempt, repo, runVersion, code, processSeconds, processExitedAt,
                             forceStopped, exitedBeforeWindow, plan);
                         Task snapshot = CompleteRecoveryAsync(recoveryCapture, code, processSeconds,
                             forceStopped, attempt.Settings.SafeMode);
                         if (_deferredExit.Pending && !Environment.HasShutdownStarted)
-                            await Task.WhenAny(Task.WhenAll(report, snapshot, attempt.LocalMetrics), Task.Delay(1000));
+                            await Task.WhenAny(Task.WhenAll(reportWrite, snapshot, attempt.LocalMetrics), Task.Delay(1000));
                     }
                 }
                 finally
@@ -3101,8 +3103,8 @@ public sealed partial class MainWindow
 
             // Normal gameplay crashes use the existing game report. Classify only nonzero
             // exits before the first window or within the same two-second custom-port grace period.
-            bool startupExit = (exitedBeforeWindow || processSeconds is <= 2)
-                && code != unchecked((int)0xC000013A); // STATUS_CONTROL_C_EXIT
+            bool startupExit = LaunchExitPolicy.IsStartupFailure(code, processSeconds, exitedBeforeWindow,
+                forceStopped, benchmarkFpsObserver?.EnteredWorld);
             void ReportStartupExit(string? detail)
             {
                 if (startupExit && !_closed && !_lifetime.IsCancellationRequested)
@@ -3128,30 +3130,35 @@ public sealed partial class MainWindow
             }
 
             var larpFailures = larpOutput?.Failures ?? LauncherLarpLaunch.Failure.None;
-            if (larpOutput is not null && _gameProcess is null && !_lifetime.IsCancellationRequested
-                && LauncherLarpLaunch.RecoveryPlan(plan, larpGpu, code, larpFailures, larpRetried) is { } recovery
-                && await TryRestartLarpAsync(recovery, repo, larpGpu, runPortDir))
+            void CompleteCrashOutcome(string? exception = null, string? victoryError = null, string? portReport = null)
             {
+                if (outcomeReported) return;
                 benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(
                     code,
                     false,
-                    BuildTelemetryCrashSummary(code, larpFailures, larpOutput.LastPipelineHash, null, null, null, benchmarkFpsObserver?.DetectedErrorSummary)));
+                    BuildTelemetryCrashSummary(code, larpFailures, larpOutput?.LastPipelineHash,
+                        exception, victoryError, portReport, benchmarkFpsObserver?.DetectedErrorSummary)));
                 outcomeReported = true;
-                return;
             }
 
-            // A startup crash on a Series S-capable port gets one automatic relaunch
-            // with the Series S profile before we bother the user with a dialog.
-            var adapter = LauncherRuntime.AdapterFor(repo);
-            if (!LauncherLarpLaunch.IsPackage(plan.Exe) && adapter is not null && ShouldRetryWithSeriesS(code, plan, adapter, repo))
+            // Complete the original run before retry plugins can outlast the sampler's wait.
+            // A failed relaunch still falls through to the original crash dialog.
+            if (startupExit && _gameProcess is null && !_lifetime.IsCancellationRequested)
             {
-                benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(
-                    code,
-                    false,
-                    BuildTelemetryCrashSummary(code, larpFailures, larpOutput?.LastPipelineHash, null, null, null, benchmarkFpsObserver?.DetectedErrorSummary)));
-                outcomeReported = true;
-                await RetryWithSeriesSAsync(plan, adapter, repo, runPortDir);
-                return;
+                if (larpOutput is not null &&
+                    LauncherLarpLaunch.RecoveryPlan(plan, larpGpu, code, larpFailures, larpRetried) is { } recovery)
+                {
+                    CompleteCrashOutcome();
+                    if (await TryRestartLarpAsync(recovery, repo, larpGpu, runPortDir, runVersion, runContract))
+                        return;
+                }
+                else if (!LauncherLarpLaunch.IsPackage(plan.Exe) && LauncherRuntime.AdapterFor(repo) is { } adapter
+                    && ShouldRetryWithSeriesS(code, plan, adapter, repo))
+                {
+                    CompleteCrashOutcome();
+                    await RetryWithSeriesSAsync(plan, adapter, repo, runPortDir, runVersion, runContract);
+                    return;
+                }
             }
 
             RestoreFromGameMinimize();
@@ -3163,22 +3170,19 @@ public sealed partial class MainWindow
             var portLog = LauncherPortLog.Scan(startedUtc);
             // 端口自己写的崩溃日志（victory 系在端口目录、larp 在数据目录），与上面那条日志扫描互补。
             var gameCrash = LauncherLaunch.ScanGameCrashLog(plan, startedUtc.ToLocalTime());
-            benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(
-                code,
-                false,
-                BuildTelemetryCrashSummary(
-                    code,
-                    larpFailures,
-                    larpOutput?.LastPipelineHash,
-                    gameCrash?.Exception,
-                    evidence?.Error,
-                    portLog?.Report,
-                    benchmarkFpsObserver?.DetectedErrorSummary)));
-            outcomeReported = true;
-            string detail = $"{diagnosis.Title} (0x{code:X8})";
-            string reason = diagnosis.Hint.Length > 0 ? diagnosis.Hint : diagnosis.Title;
-            if (diagnosis.Hint.Length > 0)
-                detail += $"\n{diagnosis.Hint}";
+            CompleteCrashOutcome(gameCrash?.Exception, evidence?.Error, portLog?.Report);
+            string hint = unchecked((uint)code) switch
+            {
+                1 => _text.Get("launchExitGeneral"),
+                2 => _text.Get("launchExitArguments"),
+                78 => _text.Get("launchExitCapabilities"),
+                0x887A0004 => _text.Get("launchExitDxgiUnsupported"),
+                _ => diagnosis.Hint
+            };
+            string detail = code is 1 or 2 or 78 ? $"0x{code:X8}" : $"{diagnosis.Title} (0x{code:X8})";
+            string reason = hint.Length > 0 ? hint : diagnosis.Title;
+            if (hint.Length > 0)
+                detail += $"\n{hint}";
             if (code == unchecked((int)0xC0000135) && runContract != null && runPortDir != null)
             {
                 // Use the version actually started. An observed missing file is a lead,
@@ -3264,10 +3268,27 @@ public sealed partial class MainWindow
                 }
                 catch (OperationCanceledException) { }
             }
+            // Defer Event 1000 lookup until an authorized check matches this exact process exit.
+            if (nativeExit is { } identity)
+                LauncherVI.Mcp.McpRunEvidence.RememberNative(repo, runVersion, new DateTimeOffset(identity.ExitedUtc), code,
+                    async token =>
+                    {
+                        var reading = await identity.InspectAsync(token).ConfigureAwait(false);
+                        return new LauncherVI.Mcp.McpRunEvidence.NativeReading(reading.Status,
+                            reading.Fault?.Module, reading.Fault?.Offset);
+                    },
+                    processId: identity.ProcessId);
+            if (!reportWrite.IsCompleted)
+            {
+                await Task.WhenAny(reportWrite, Task.Delay(250, _lifetime.Token));
+                if (_closed || _exitRequested || _lifetime.IsCancellationRequested) return;
+            }
             await ShowGameCrashDialogAsync(reason, code, diagnosticReport,
                 nvidiaProfileFix: nvFix, rdna4UpscalerFix: rdna4Fix,
                 runRepo: repo, runVersion: runVersion, runtimeSeconds: processSeconds,
-                occurredAt: processExitedAt).ConfigureAwait(true);
+                occurredAt: processExitedAt, dialogEvidence: processExitedAt is null ? null :
+                    LauncherVI.Ai.AiDialogEvidence.FromExit(code, gameCrash?.Exception, gameCrash?.Frame,
+                        portLog?.Report, evidence?.RefusedMb ?? 0)).ConfigureAwait(true);
         }
         finally
         {
@@ -3488,8 +3509,7 @@ public sealed partial class MainWindow
     private static bool SupportsLaunchPrecompile(RepositoryVersion? contract, LauncherAdapter? adapter,
         LauncherSettings settings, string repo, string version) =>
         contract is { IsLauncherCompatible: true, ShaderCache: { Supported: true, Precompile: not null } } ||
-        (contract?.Requirement.AllowsLegacyFallback != false &&
-            contract is not { ShaderCache.Supported: false } && !settings.IsPrecompileUnsupported(repo, version)
+        (contract?.AllowsAdapterPrecompile != false && !settings.IsPrecompileUnsupported(repo, version)
             && adapter is not null && LauncherPrecompile.Support(adapter).Supported);
 
     private bool LaunchButtonNeedsGameDirectory()

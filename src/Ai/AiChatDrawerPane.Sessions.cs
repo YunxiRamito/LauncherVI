@@ -182,6 +182,7 @@ public sealed partial class AiChatDrawerPane
             session = null;
         _activeLocalConversationMode = mode;
         _activeConversationScope = scope;
+        if (enteringScope) CleanSettingReceipts(scope);
         _lastOperation = null;
         _recoverySaveFailed = false;
         if (mode == AiServiceMode.Official && _officialConversationUid is > 0 && (enteringScope || session is not null))
@@ -331,13 +332,22 @@ public sealed partial class AiChatDrawerPane
     private (Grid Row, Button Open) BuildConversationSessionRow(AiChatSession session)
     {
         bool current = _localConversationSaved && session.Id == _activeLocalConversationId;
+        var followWatch = AiIssueFollowUpStore.List().FirstOrDefault(w => w.ConversationId == session.Id && w.FollowUpEnabled);
+        bool followUp = (HasPendingFollowUp && PendingFollowUpConversationId == session.Id) || followWatch is not null;
         string title = string.IsNullOrWhiteSpace(session.Title) ? T("aiSessionsUntitled", "无标题聊天") : session.Title;
         string suffix = current ? T("aiSessionsCurrent", "当前聊天") : string.Empty;
         if (session.IsPinned)
             suffix = suffix.Length == 0 ? T("aiSessionsPinned", "已置顶") : $"{suffix}, {T("aiSessionsPinned", "已置顶")}";
+        if (followUp)
+            suffix = suffix.Length == 0 ? T("aiFollowUpReady", "最新 Issue 跟进") : $"{suffix}, {T("aiFollowUpReady", "最新 Issue 跟进")}";
         string name = suffix.Length == 0 ? title : $"{title} · {suffix}";
         var row = new Grid { CornerRadius = NewChatButton.CornerRadius, ColumnSpacing = 2 };
         if (current) row.Background = (Brush)Resources["AiAccentSoftBrush"];
+        if (followUp)
+        {
+            row.BorderBrush = (Brush)Resources["AiAccentStrongBrush"];
+            row.BorderThickness = new Thickness(1);
+        }
         var open = new Button
         {
             Content = new TextBlock
@@ -355,6 +365,8 @@ public sealed partial class AiChatDrawerPane
         };
         AutomationProperties.SetAutomationId(open, "AiDrawerSession_" + session.Id.ToString("N"));
         AutomationProperties.SetName(open, name);
+        if (followUp)
+            AutomationProperties.SetItemStatus(open, T("aiFollowUpReady", "最新 Issue 跟进"));
         ToolTipService.SetToolTip(open, name);
         open.Click += async (_, _) => await SelectConversationSessionAsync(session.Mode, session.Id);
 
@@ -407,9 +419,28 @@ public sealed partial class AiChatDrawerPane
         _sessionStops.Add(open);
         _sessionStops.Add(more);
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        if (followUp && followWatch is { } watch)
+        {
+            var followIcon = SessionIcon("\uE7ED");
+            var followButton = new Button { Content = followIcon, Style = (Style)Resources["AiHeaderIconBtnStyle"] };
+            AutomationProperties.SetAutomationId(followButton, "AiDrawerFollowUpCancel_" + session.Id.ToString("N"));
+            AutomationProperties.SetName(followButton, T("aiFollowUpCancel", "取消跟进"));
+            ToolTipService.SetToolTip(followButton, T("aiFollowUpCancelHint", "停止这个 Issue 的主动跟进"));
+            void SetCancelGlyph(bool show) => followIcon.Glyph = show ? "\uE8BB" : "\uE7ED";
+            followButton.PointerEntered += (_, _) => SetCancelGlyph(true);
+            followButton.PointerExited += (_, _) => SetCancelGlyph(false);
+            followButton.GotFocus += (_, _) => SetCancelGlyph(true);
+            followButton.LostFocus += (_, _) => SetCancelGlyph(false);
+            followButton.Click += async (_, _) => await ConfirmCancelFollowUpAsync(watch);
+            _sessionStops.Add(followButton);
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(followButton, row.ColumnDefinitions.Count - 1);
+            row.Children.Add(followButton);
+        }
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.Children.Add(open);
-        Grid.SetColumn(more, 1);
+        Grid.SetColumn(open, 0);
+        Grid.SetColumn(more, row.ColumnDefinitions.Count - 1);
         row.Children.Add(more);
         return (row, open);
     }
@@ -506,6 +537,12 @@ public sealed partial class AiChatDrawerPane
         if (result != ContentDialogResult.Primary || !CanUseConversationSessions(mode) || scope != _activeConversationScope)
             return;
         bool current = id == _activeLocalConversationId;
+        if (!CleanSettingReceipts(scope, id))
+        {
+            SetConversationStorageNotice(T("aiSessionsDeleteFailed", "无法删除这条本地记录。"));
+            ShowSessions();
+            return;
+        }
         if (mode == AiServiceMode.Official)
         {
             var recovery = current ? _activeTurnRecovery ?? RecoveryStore : RecoveryStore;

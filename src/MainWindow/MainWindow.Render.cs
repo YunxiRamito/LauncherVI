@@ -33,27 +33,6 @@ public sealed partial class MainWindow
     private readonly WindowEcoQoS _windowEcoQoS = new();
     private readonly GameBackgroundPolicy _gameBackground = new();
 
-    // 最小化不会触发 Unloaded。让循环动效跟随宿主状态，动态创建的控件也要读一次当前值。
-    internal static void TrackLoopingMotion(FrameworkElement element, Action<bool> setVisible)
-    {
-        HostWindowState? host = null;
-        void OnMinimized(object? sender, bool minimized) => setVisible(!minimized);
-        element.Loaded += (_, _) =>
-        {
-            host = App.LauncherWindow?._hostWindowState;
-            if (host is not null)
-                host.MinimizedChanged += OnMinimized;
-            setVisible(host?.IsMinimized != true);
-        };
-        element.Unloaded += (_, _) =>
-        {
-            if (host is not null)
-                host.MinimizedChanged -= OnMinimized;
-            host = null;
-            setVisible(false);
-        };
-    }
-
     private async Task ResumeWallpaperAfterPaintAsync(int generation)
     {
         await AwaitShellPaintAsync();

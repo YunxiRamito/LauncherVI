@@ -54,7 +54,7 @@ public sealed class LauncherRankBadge : UserControl
         _frame.Child = surface;
         Content = _frame;
         DataContextChanged += (_, _) => ApplyData();
-        MainWindow.TrackLoopingMotion(this, visible =>
+        LoopingMotion.Track(this, visible =>
         {
             _motionVisible = visible;
             if (visible) _motion?.Begin();

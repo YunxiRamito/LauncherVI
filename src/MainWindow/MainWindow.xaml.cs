@@ -63,6 +63,7 @@ public sealed partial class MainWindow : Window
         LauncherCrashContext.StartWindow();
         var initialThemeScan = BeginThemeScan();
         InitializeComponent();
+        LoopingMotion.Register(Root, _hostWindowState);
         _infoWindowClient.Attach(DispatcherQueue, _text, NoticeStyle, () => _account?.Uid ?? 0);
         Root.GotFocus += (_, e) => LauncherCrashContext.Record(LauncherCrashContext.Action.Focus, e.OriginalSource?.GetType().Name);
         Root.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, e) =>
@@ -860,6 +861,7 @@ public sealed partial class MainWindow : Window
             _ = StartupStepAsync("crash-report", FlushPendingCrashReportsAsync());
             _ = StartupStepAsync("greeting", RefreshGreetingPresenceAsync());
             var accountRestore = StartupStepAsync("account-session", RestoreAccountAsync());
+            _ = StartupStepAsync("ai-issue-followups", RefreshAiIssueFollowUpsAsync());
             _ = StartupStepAsync("catalog", RefreshCloudArchiveAsync(force: false));
             _ = StartupStepAsync("configuration", RefreshConfigurationAsync(_lifetime.Token));
             _ = StartupStepAsync("telemetry-install", LauncherTelemetryClient.ReportInstallAsync(LauncherBuildInfo.DisplayVersion, _lifetime.Token));
