@@ -97,7 +97,8 @@ public sealed partial class WorkshopPane
         _saveLimit = 24;
     }
 
-    private string ManualLabel(int? index) => string.Format(T("savesSlotManualBadgeFormat", "{0}"), index);
+    private string ManualLabel(int? index) => string.Format(T("savesSlotManualBadgeFormat", "{0}"),
+        index is int number ? LauncherSaves.ManualSlotLabel(number) : "");
 
     private string SlotLabel(SaveSlot slot)
     {
@@ -111,30 +112,34 @@ public sealed partial class WorkshopPane
         if (!CanManageSaves) { _saveNotice = S("Login"); await PromptLoginAsync(_saveNotice); return; }
         string? account = _saveAccount;
         var body = new StackPanel { Spacing = 10 };
-        SaveSlot? source = null;
+        WorkshopSaveShare? source = null;
         if (item is null)
         {
             var settings = LauncherRuntime.Settings;
-            root ??= LauncherSaves.ResolveSavesDirFor(settings, settings.Ui.SelectedRepo);
-            var slots = await Task.Run(() => LauncherSaves.ListSlotsReadOnly(root)
+            var scope = WorkshopSaveScope.Capture(settings);
+            if (root is not null && !StringComparer.OrdinalIgnoreCase.Equals(
+                LauncherSaves.CanonicalPath(root), LauncherSaves.CanonicalPath(scope.Root)))
+                throw new WorkshopSaveChangedException();
+            var slots = await Task.Run(() => scope.ShareableSlots()
                 .Where(slot => directory is null || string.Equals(slot.Dir, directory, StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(slot => slot.Modified).ToList(), _lifetime);
+                .ToList(), _lifetime);
             if (slots.Count == 0) { _saveNotice = directory is null ? S("NoSave") : T("savesFolderChanged", ""); return; }
             if (_kindFilter != "save" || !IsLoaded || account != _saveAccount) return;
-            source = slots[0];
-            var slotInfo = LauncherDialog.Text(SlotLabel(source), DialogTheme);
+            var selected = slots[0];
             if (slots.Count > 1)
             {
-                var pick = SaveCombo("Source", S("Choose"), slots.Select(SlotLabel), 0);
-                pick.SelectionChanged += (_, _) =>
-                {
-                    if (pick.SelectedIndex < 0) return;
-                    source = slots[pick.SelectedIndex];
-                    slotInfo.Text = SlotLabel(source);
-                };
-                body.Children.Add(pick);
+                var pick = SaveCombo("Source", S("Choose"), slots.Select(SlotLabel), -1);
+                var choose = SaveDialog("ChooseDialog", S("Share"),
+                    new StackPanel { Children = { pick } }, T("extraPageNext", ""));
+                choose.IsPrimaryButtonEnabled = false;
+                pick.SelectionChanged += (_, _) => choose.IsPrimaryButtonEnabled = pick.SelectedIndex >= 0;
+                if (await ShowSaveDialogAsync(choose) != ContentDialogResult.Primary || pick.SelectedIndex < 0) return;
+                selected = slots[pick.SelectedIndex];
             }
-            body.Children.Add(slotInfo);
+            source = await Task.Run(() => new WorkshopSaveShare(scope, selected, settings, _lifetime), _lifetime);
+            if (_kindFilter != "save" || !IsLoaded || account != _saveAccount ||
+                !ReferenceEquals(settings, LauncherRuntime.Settings) || !scope.Matches(settings)) return;
+            body.Children.Add(LauncherDialog.Text(SlotLabel(selected), DialogTheme));
         }
         else if (item.Reason.Length > 0)
             body.Children.Add(LauncherDialog.Text(SaveReason(item), DialogTheme));
@@ -203,12 +208,13 @@ public sealed partial class WorkshopPane
         StatusText.Text = S("Downloading");
         using var import = await WorkshopSavesClient.PrepareAsync(item, settings, _lifetime);
         if (_kindFilter != "save" || !IsLoaded || Visibility != Visibility.Visible || CanShowSummary?.Invoke() == false) return;
-        var choices = import.Choices.Where(c => !c.Blocked && c.SlotNumber is not null)
-            .OrderBy(c => c.Existing is not null).ThenBy(c => c.SlotNumber).ToList();
+        int reserved = settings.Saves.ReservedManualSlots.GetValueOrDefault(import.ReservationKey);
+        var choices = import.Targets(reserved);
         if (choices.Count == 0) { _saveNotice = S("Profile"); return; }
         string Describe(SaveFolderMapping option) => option.Existing is { } previous
             ? $"{ManualLabel(option.SlotNumber)} · {previous.CleanTitle} · {previous.ModifiedLabel}"
-            : $"{ManualLabel(option.SlotNumber)} · {T("savesSlotFree", "")}";
+            : $"{ManualLabel(option.SlotNumber)} · {T(WorkshopSaveImport.IsReserved(option, reserved) ?
+                "savesReservedBadge" : "savesSlotFree", "")}";
         var destination = SaveCombo("Destination", T("savesSlotChoose", ""), choices.Select(Describe),
             choices.FindIndex(c => c.Existing is null));
         var body = new StackPanel { Spacing = 10 };
@@ -222,6 +228,7 @@ public sealed partial class WorkshopPane
         destination.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = destination.SelectedIndex >= 0;
         if (await ShowSaveDialogAsync(dialog) != ContentDialogResult.Primary || destination.SelectedIndex < 0) return;
         var selected = choices[destination.SelectedIndex];
+        bool confirmedReplace = false;
         if (selected.Existing is not null)
         {
             var replace = new StackPanel { Spacing = 8 };
@@ -229,6 +236,7 @@ public sealed partial class WorkshopPane
             replace.Children.Add(LauncherDialog.Text(S("Replace"), DialogTheme));
             if (await ShowSaveDialogAsync(SaveDialog("ReplaceDialog", S("ReplaceConfirm"), replace,
                 T("savesSlotBackupReplace", ""))) != ContentDialogResult.Primary) return;
+            confirmedReplace = true;
         }
         if (repo != settings.Ui.SelectedRepo || !ReferenceEquals(settings, LauncherRuntime.Settings))
         {
@@ -236,7 +244,14 @@ public sealed partial class WorkshopPane
             return;
         }
         StatusText.Text = T("savesImportWorking", "");
-        var result = await import.ImportAsync(selected.SlotNumber!.Value, _lifetime);
-        _saveNotice = result.Ok ? $"{S("Imported")} · {ManualLabel(selected.SlotNumber)}" : S("ImportFailed");
+        var result = await import.ImportAsync(selected.SlotNumber!.Value, _lifetime, confirmedReplace);
+        _saveNotice = result.Ok ? $"{S("Imported")} · {ManualLabel(selected.SlotNumber)}" :
+            result.FailureOperation switch
+            {
+                "SaveChanged" or "SaveConflict" => T("savesFolderChanged", ""),
+                "SaveBackup" => T("savesFolderBackupFailed", ""),
+                "SaveBusy" => T("scoutDbGraphicsBusy", ""),
+                _ => S("ImportFailed"),
+            };
     }
 }

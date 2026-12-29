@@ -1,4 +1,5 @@
 using LauncherVI.Engine;
+using LauncherVI.Mcp;
 
 var directory = Environment.GetEnvironmentVariable("GTAVI_TMP") ?? Path.GetTempPath();
 var file = Path.Combine(directory, $"reports-{Guid.NewGuid():N}.json");
@@ -43,6 +44,17 @@ try
         "Bounded newest-first retention");
     Check(latest.Append(latest.Runs[0]).Runs.DistinctBy(x => x.Id).Count() == PersonalRunHistory.Limit,
         "No duplicate reports");
+    var diagnostics = McpGameRunDiagnostics.Build(latest, "崩溃点：larp-image.dll+0x22106e0", now.AddHours(1));
+    Check(diagnostics["ok"]?.GetValue<bool>() == true &&
+          diagnostics["available"]?.GetValue<bool>() == true &&
+          diagnostics["latestRun"]?["repository"]?.GetValue<string>() == "demo/one" &&
+          diagnostics["latestRun"]?["evidence"]?.GetValue<string>()?.Contains("larp-image.dll") == true,
+        "Run diagnostics projects safe latest run and bounded evidence");
+    Check(!diagnostics.ToJsonString().Contains("G:\\", StringComparison.Ordinal) &&
+          !diagnostics.ToJsonString().Contains("processId", StringComparison.OrdinalIgnoreCase),
+        "Run diagnostics never exposes paths or process identifiers");
+    Check(McpGameRunDiagnostics.Build(PersonalRunHistory.Empty, null, now)["available"]?.GetValue<bool>() == false,
+        "Run diagnostics reports missing history without creating a file");
     foreach (string bad in new[] { "{", """{"Schema":2,"Runs":[],"Bookmarks":[]}""", "null" })
     {
         File.WriteAllText(file, bad);

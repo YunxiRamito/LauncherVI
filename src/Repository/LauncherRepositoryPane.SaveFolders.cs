@@ -80,7 +80,7 @@ public sealed partial class LauncherRepositoryPane
         return false;
     }
 
-    private async Task RunSaveFolderAsync(bool import, string? path = null, bool fromArchive = false)
+    private async Task RunSaveFolderAsync(bool import, string? path = null, bool fromArchive = false, int? preferredSlot = null)
     {
         if (XamlRoot is null || (!import && LauncherRuntime.Settings.Saves.Profile != 0) ||
             !BeginSaveWork(requireRows: import || path is not null))
@@ -174,7 +174,7 @@ public sealed partial class LauncherRepositoryPane
                     ShowSavesNotice(scan.Overlaps.Count > 0 ? "savesFolderOverlap" : "savesFolderNoSlots");
                 return;
             }
-            var selected = await PreviewFolderImportAsync(target, scan, path, extraction);
+            var selected = await PreviewFolderImportAsync(target, scan, path, extraction, preferredSlot);
             if (selected.Count == 0 || !StillCurrent())
                 return;
             // Recheck after the progress dialog acquires the UI gate. The engine
@@ -341,7 +341,7 @@ public sealed partial class LauncherRepositoryPane
     private (string Title, string? Badge) SaveSlotLabels(SaveSlot slot)
     {
         string? badge = slot.IsAutosave ? Get("savesSlotAutosaveBadge")
-            : slot.SlotNumber is { } num ? string.Format(Get("savesSlotManualBadgeFormat"), num) : null;
+            : slot.SlotNumber is { } num ? string.Format(Get("savesSlotManualBadgeFormat"), LauncherSaves.ManualSlotLabel(num)) : null;
         string title = slot.CleanTitle;
         return title.Length > 0 ? (title, badge) : (badge ?? slot.Id.Split('~')[0], null);
     }
@@ -358,7 +358,8 @@ public sealed partial class LauncherRepositoryPane
 
     // Bind the approval to exactly the source and destination bytes visible in this review.
     // Fingerprints for occupied slots are shared across the batch and computed off the UI thread.
-    private static List<SlotChoices> PrepareSlotChoices(string target, List<SaveFolderSelection> sources, CancellationToken ct)
+    private static List<SlotChoices> PrepareSlotChoices(string target, List<SaveFolderSelection> sources, CancellationToken ct,
+        int? preferredSlot, int reservedMask)
     {
         var existing = LauncherSaves.ListSlotsReadOnly(target);
         var hashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -370,8 +371,11 @@ public sealed partial class LauncherRepositoryPane
             foreach (var option in options)
                 if (!option.Blocked && option.Existing is not null && !hashes.ContainsKey(option.RelativePath))
                     hashes[option.RelativePath] = option.DestinationHash;
-            int? free = options.FirstOrDefault(m => !m.Blocked && m.Existing is null &&
-                m.SlotNumber is int n && !reserved.Contains(n))?.SlotNumber;
+            int? free = options.Where(m => !m.Blocked && m.Existing is null &&
+                    m.SlotNumber is int n && !reserved.Contains(n))
+                .OrderByDescending(m => m.SlotNumber == preferredSlot)
+                .ThenByDescending(m => (reservedMask & (1 << m.SlotNumber!.Value)) != 0)
+                .FirstOrDefault()?.SlotNumber;
             if (free is int number) reserved.Add(number);
             rows.Add(new SlotChoices(source, options, free, hashes));
         }
@@ -502,15 +506,16 @@ public sealed partial class LauncherRepositoryPane
     }
 
     private async Task<List<SaveFolderSelection>> PreviewFolderImportAsync(string target, FolderPreview scan,
-        string picked, string? extraction)
+        string picked, string? extraction, int? preferredSlot)
     {
         var chosen = new HashSet<SaveFolderSelection> { scan.Rows[0] };
+        int reservedMask = ReservedSlotMask();
         while (await PickImportSourcesAsync(scan, chosen, picked, extraction))
         {
             var sources = scan.Rows.Where(chosen.Contains).ToList();
             if (sources.Count is < 1 or > LauncherSaves.ManualSlotCount) return [];
             var rows = await WithFolderProgressAsync("savesFolderScanning", ct =>
-                Task.Run(() => PrepareSlotChoices(target, sources, ct), ct));
+                Task.Run(() => PrepareSlotChoices(target, sources, ct, preferredSlot, reservedMask), ct));
             var result = await PickImportTargetsAsync(target, rows);
             if (result is not null) return result;
         }
@@ -706,7 +711,7 @@ public sealed partial class LauncherRepositoryPane
                 .ThenByDescending(m => m.Existing is not null).ThenBy(m => m.SlotNumber).ToList();
             var suggested = options.FirstOrDefault(m => m.SlotNumber == row.Recommended);
             if (suggested is not null) selected[row] = suggested;
-            string Label(SaveFolderMapping m) => string.Format(Get("savesSlotManualBadgeFormat"), m.SlotNumber);
+            string Label(SaveFolderMapping m) => string.Format(Get("savesSlotManualBadgeFormat"), LauncherSaves.ManualSlotLabel(m.SlotNumber!.Value));
             string Detail(SaveFolderMapping m) => m.Existing is { } old
                 ? $"{Loc("savesSlotOccupiedPrefix", "[已有进度] ")}{(old.CleanTitle.Length > 0 ? old.CleanTitle : Get("savesSlotUnnamed"))} · {old.ModifiedLabel}"
                 : $"{Loc("savesSlotFreePrefix", "[空槽] ")}{Get(m.SlotNumber == row.Recommended ? "savesSlotRecommended" : "savesSlotFree")}";

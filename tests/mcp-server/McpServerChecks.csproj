@@ -9,6 +9,12 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="EnvironmentDiagnosticsChecks.cs" />
+    <Compile Include="../../src/Mcp/McpEnvironmentProbe.cs" />
+    <Compile Include="RunEvidenceChecks.cs" />
+    <Compile Include="../../src/Engine/PersonalRunHistory.cs" />
+    <Compile Include="../../src/Mcp/McpGameRunDiagnostics.cs" />
+    <Compile Include="../../src/Mcp/McpRunEvidence*.cs" />
     <Compile Include="LocalHardwareChecks.cs" />
     <Compile Include="../../src/Mcp/McpStarScoutSamples.cs" Link="McpStarScoutSamples.cs" />
     <Compile Include="../../src/Mcp/McpMachineLoad.cs" Link="McpMachineLoad.cs" />

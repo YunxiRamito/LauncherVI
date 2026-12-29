@@ -50,7 +50,9 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     private SolidColorBrush? _backdropSpeedTint;
     private SolidColorBrush? _paneSpeedTint;
     private int _animationGeneration;
-    private Func<string, string> _text = key => key;
+    private LauncherText? _text;
+    private bool _labelsPending = true;
+    private bool _selectorsPending = true;
     private Control? _returnFocus;
     private string? _openFullPage;
     private bool? _openWorkshop;
@@ -106,11 +108,17 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
 
     internal bool IsOpen => _isOpen;
 
-    private string Text(string key) => _text(key);
+    private string Text(string key) => _text?.Get(key) ?? key;
 
     internal void ApplyLocalization(LauncherText text)
     {
-        _text = text.Get;
+        _text = text;
+        _labelsPending = _selectorsPending = true;
+        Refresh();
+    }
+
+    private void ApplyLabels()
+    {
         PaneHeading.Text = Text("paramsFlyoutHeading");
         OverrideGameSettingsLabel.Text = Text("launchParamsOverrideTitle");
         OverrideGameSettingsHint.Text = Text("launchParamsOverrideHint");
@@ -142,8 +150,6 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         AutomationProperties.SetName(CloseButton, Text("close"));
         AutomationProperties.SetName(ApplyButton, Text("paramsFlyoutApply"));
         ApplyGraphicsTierLabels();
-        FillSelectors();
-        Refresh();
     }
 
     internal void ApplyPalette(Brush surface, Brush line, Brush title, Brush text, Brush muted,
@@ -360,6 +366,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
             FocusManager.GetFocusedElement(root) is TextBox)
             CloseButton.Focus(FocusState.Programmatic);
         _isClosing = true;
+        _loading = true;
         Animate(opening: false, ++_animationGeneration);
     }
 
@@ -414,6 +421,9 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
             return;
         if (opening)
         {
+            // A catalog refresh may have adjusted the selection during the entrance animation.
+            if (!MatchesFlyoutSelection())
+                Refresh();
             PaneTranslation.X = 0;
             OverlayRoot.Opacity = 1;
             Backdrop.Opacity = 1;
@@ -500,14 +510,28 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     /// <summary>从运行时设置回填控件；调用方保证在 UI 线程。</summary>
     internal void Refresh(string? pageId = null)
     {
+        // Open always refreshes from the current repository. Hidden panels need no INI or cloud reads.
+        if (!_isOpen || _isClosing)
+            return;
+        if (_labelsPending)
+        {
+            ApplyLabels();
+            _labelsPending = false;
+        }
         var settings = LauncherRuntime.Settings;
         _parameterTarget = LaunchParameterTarget.Selected(settings);
         string repo = settings.Ui.SelectedRepo;
         if (RefreshPortProfileMode(repo, pageId))
         {
+            _loading = false;
             RefreshGraphicsTierCard();
             UpdateAdaptivePaneWidth();
             return;
+        }
+        if (_selectorsPending)
+        {
+            FillSelectors();
+            _selectorsPending = false;
         }
         UpdateAdaptivePaneWidth();
         PaneHeading.Text = Text("paramsFlyoutHeading");
@@ -623,7 +647,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
 
     private void PerRepo_Toggled(object sender, RoutedEventArgs args)
     {
-        if (_loading)
+        if (!CanEditClassicParams())
             return;
         SoundRequested?.Invoke(this, "toggle");
         bool saved = LauncherSettingsChanges.SetOverride(_parameterTarget.Repo, PerRepoToggle.IsOn);
@@ -689,9 +713,19 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
             CommitIfReady(p => edit(p, value));
     }
 
+    private bool CanEditClassicParams()
+    {
+        if (_loading || _activeFlyoutProfile is not null)
+            return false;
+        if (MatchesFlyoutSelection())
+            return true;
+        Refresh();
+        return false;
+    }
+
     private void CommitIfReady(Action<LaunchParamsSettings> edit)
     {
-        if (_loading) return;
+        if (!CanEditClassicParams()) return;
         bool saved = LauncherSettingsChanges.EditParameters(_parameterTarget, p => { edit(p); return true; });
         if (!saved) Refresh();
         else RefreshGraphicsTierCard();

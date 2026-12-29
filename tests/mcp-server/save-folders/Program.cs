@@ -38,7 +38,10 @@ Put(Blob(target, first), "older");
 Configure(target);
 
 var tools = McpToolDefinitions.BuildToolsArray();
-Check(tools.Count == 24 && tools.Any(t => (string?)t?["name"] == "import_saves_from_directory"), "discovery");
+Check(tools.Count == 32 &&
+    tools.Any(t => (string?)t?["name"] == "import_saves_from_directory") &&
+    tools.Any(t => (string?)t?["name"] == "get_game_run_diagnostics") &&
+    tools.Any(t => (string?)t?["name"] == "inspect_workshop_installation"), "discovery");
 McpToolDefinitions.RestrictToReadOnly(tools);
 Check(tools.Any(t => (string?)t?["name"] == "scan_saves_directory") &&
     !tools.Any(t => (string?)t?["name"] == "import_saves_from_directory"), "read-only discovery");

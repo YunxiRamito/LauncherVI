@@ -771,11 +771,13 @@ public sealed partial class MainWindow
         if (_closed)
             return;
         bool covered = _visiblePage == ShellPage.Settings;
-        bool paused = covered || _themeSurfaceSuspended || _hiddenInTray || _waitingForShellPaint ||
-            _themePlaybackHidesCaption || GameSettingsSession.IsRunning;
+        bool gameRunning = GameSettingsSession.IsRunning;
+        bool visible = !covered && !_themeSurfaceSuspended && !_hiddenInTray &&
+            !_waitingForShellPaint && !_themePlaybackHidesCaption;
         BackdropLayer.Opacity = covered ? 0 : 1;
-        WallpaperLayer.SetPaused(paused, collapseSurface: _hiddenInTray, covered: covered,
-            suspendRenderer: GameSettingsSession.IsRunning);
+        WallpaperLayer.SetPlaybackState(visible,
+            collapseSurface: _hiddenInTray || (_themeSurfaceSuspended && gameRunning), covered: covered,
+            suspendRenderer: gameRunning);
         UpdateSkinPlaybackState();
     }
 

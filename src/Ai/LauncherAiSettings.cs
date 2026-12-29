@@ -146,20 +146,33 @@ internal static class LauncherAiSettingsStore
 
     internal static LauncherAiSettings Load(string? overridePath = null)
     {
-        string path = overridePath ?? FilePath;
+        TryLoad(out var settings, overridePath);
+        return settings;
+    }
+
+    // A first run has no file. A locked, malformed or unreadable file cannot
+    // be used as a grant, even though the settings UI still needs its defaults.
+    internal static bool TryLoad(out LauncherAiSettings settings, string? overridePath = null)
+    {
+        settings = LauncherAiSettings.Defaults;
         lock (Gate)
         {
             try
             {
-                if (!File.Exists(path))
-                    return LauncherAiSettings.Defaults;
-                string json = File.ReadAllText(path, Encoding.UTF8);
+                string json = File.ReadAllText(overridePath ?? FilePath, Encoding.UTF8);
                 var parsed = JsonSerializer.Deserialize<LauncherAiSettings>(json, JsonOptions);
-                return (parsed ?? LauncherAiSettings.Defaults).Normalized();
+                if (parsed is null) return false;
+                settings = parsed.Normalized();
+                return true;
             }
-            catch
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
             {
-                return LauncherAiSettings.Defaults;
+                return true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or
+                InvalidOperationException or JsonException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+            {
+                return false;
             }
         }
     }

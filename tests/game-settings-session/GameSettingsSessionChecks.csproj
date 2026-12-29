@@ -12,6 +12,7 @@
     <Compile Include="../../src/App/ConsoleHostMode.cs" Link="ConsoleHostMode.cs" />
     <Compile Include="../../src/Engine/LauncherContractPlans.cs" Link="LauncherContractPlans.cs" />
     <Compile Include="../../src/MainWindow/GameSettingsSession.cs" Link="GameSettingsSession.cs" />
+    <Compile Include="../../src/MainWindow/GameBackgroundPolicy.cs" Link="GameBackgroundPolicy.cs" />
     <Compile Include="../../src/Plugins/PluginLaunchNotifications.cs" Link="PluginLaunchNotifications.cs" />
     <Compile Include="../../src/MainWindow/LaunchSessions.cs" Link="LaunchSessions.cs" />
     <Compile Include="../../LauncherVI.PluginApi/Mods.cs" Link="Mods.cs" />

@@ -12,11 +12,75 @@ internal sealed class AiToolRouting
     private readonly Dictionary<string, JsonObject> _catalog = new(StringComparer.Ordinal);
     private readonly int _limit;
     internal bool DiagnosticOnly { get; }
+    internal int DiagnosticWebsiteCount => _catalog.Keys.Count(name => name.StartsWith("site_", StringComparison.Ordinal));
+    internal int DiagnosticLocalCount => _catalog.Count - DiagnosticWebsiteCount;
 
-    private static bool DiagnosticRead(string name) => name.StartsWith("site_", StringComparison.Ordinal) ||
-        name is "get_launcher_status" or "get_active_context" or "get_diagnostics" or "get_all_settings" or
+    // Only these public lookups are relevant to investigating a report. A new
+    // site_* definition does not automatically inherit access to log context.
+    private static bool DiagnosticRead(string name) => name is
+            "site_diagnose_error" or "site_search_qa_issues" or "site_get_qa_issue" or "site_get_download_info" or
+            "site_get_repository_versions" or "site_get_site_status" or "site_get_launch_profile" or
+            "get_launcher_status" or "get_active_context" or "get_game_run_diagnostics" or "get_diagnostics" or "get_all_settings" or
             "get_local_hardware" or "get_storage_summary" or "list_repositories" or "list_saves_and_mods" or
-            "get_key_bindings" or "check_updates" or "read_local_skill" or "list_local_skills";
+            "get_key_bindings" or "check_updates" or "inspect_workshop_installation" or "read_local_skill" or "list_local_skills"
+        || IsTargetedRead(name);
+
+    internal static bool IsTargetedRead(string name) => name is
+        "inspect_game_directory" or "inspect_mod_environment" or "verify_game_files" or
+        "get_crash_evidence" or "compare_game_runs" or "get_recent_changes" or
+        "inspect_effective_settings" or "verify_setting_effect";
+
+    // These patterns contain only literals, character classes and short bounded
+    // repeats. The DFA size limit is too small for the four-language alternatives.
+    private const RegexOptions DiagnosticOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+
+    // Rechecking a Mod picker after importing or migrating is a normal native
+    // request. After an incident it instead inherits that incident's read scope.
+    private static bool RecheckMods(string text) => text.Length <= 80 && Regex.IsMatch(text.Trim(),
+        @"\A(?:(?:请|請|帮我|幫我)?(?:重新|再|再次)(?:检查|檢查|扫描|掃描)(?:一下)?\s*(?:mods?|模组|模組)|" +
+        @"(?:please )?(?:(?:recheck|rescan) (?:the |my )?mods?|(?:check|scan) (?:the |my )?mods? again)|" +
+        @"mods?を(?:再確認|再スキャン|もう一度確認)(?:して)?(?:ください)?)[。.！!？?]*\z", DiagnosticOptions);
+
+    // Keep direct, single-line player requests to change a setting on the
+    // existing native confirmation path. Logs and attachments never opt in.
+    internal static bool DirectSettingRequest(string text) => text.Length <= 240 && !Regex.IsMatch(text,
+        @"不要|别[帮改动]|別[幫改動]|不[用需必想]|无需|無需|禁止|只(?:排查|检查|檢查|想知道)|请问|請問|能解[决決]|有[没沒]有用|是否|建议|建議|" +
+        @"\b(?:do not|don.t|never|just check|would|should|will it|what if|how to)\b|しないで|変更せず|教えて", DiagnosticOptions) &&
+        !Regex.IsMatch(text,
+        @"[\r\n`{}]|0x[0-9a-f]{8}|\[(?:ERROR|FATAL|EXCEPTION)\]|日志|日誌|ログ|\blogs?\b", DiagnosticOptions) &&
+        Regex.IsMatch(text, @"(?:\A|[，,。.!！?？；;]\s*)(?:(?:帮我|幫我|请|請|替我|给我|給我|把|将|將)[^，,。.!！?？；;]{0,24}" +
+            @"(?:改成|改为|改為|设为|設為|调到|調到|调整|調整|修改|调低|調低|降低|更改|关闭|關閉)|(?:please )?(?:set|change|lower|disable|turn off) )|" +
+            @"(?:変更|設定|下げて|切って)ください", DiagnosticOptions) &&
+        Regex.IsMatch(text, @"游戏设置|遊戲設定|帧率|幀率|分辨率|解析度|画质|畫質|画面|畫面|按键|按鍵|键位|鍵位|" +
+            @"\b(?:resolution|fps|graphics|keybinds?|game settings)\b|解像度|画質|フレーム|キー配置", DiagnosticOptions);
+
+    // Text can narrow a turn to safe reads. It never grants file access or
+    // supplies the target for automatic collection, including pasted log lines.
+    internal static bool IsDiagnosticRequest(string text)
+    {
+        if (AiErrorContextFormatter.IsDiagnostic(text)) return true;
+        if (DirectSettingRequest(text) || RecheckMods(text)) return false;
+        const RegexOptions options = DiagnosticOptions;
+        if (Regex.IsMatch(text,
+            @"崩溃|崩潰|闪退|閃退|崩了|报错|報錯|退出码|退出碼|异常退出|異常退出|故障排查|排查故障|排查日志|排查日誌|" +
+            @"访问冲突|存取違規|错误日志|錯誤日誌|错误码|錯誤碼|启动不了|啟動不了|启动失败|啟動失敗|クラッシュ|強制終了|終了コード|異常終了|エラーログ|エラーコード|落ちる|" +
+            @"\bcrash(?:es|ed|ing)?\b|\b(?:exit code|faulting module|access violation|unhandled exception|fatal error|error log|error code|launch error)\b|" +
+            @"0x[0-9a-f]{8}|\[(?:ERROR|FATAL|EXCEPTION)\]|EXCEPTION_ACCESS_VIOLATION|DXGI_ERROR_|" +
+            @"\b(?:exitCode|exceptionCode|faultingModule|crashReport|game_crash)\b[""']?\s*[:=]", options))
+            return true;
+        if (text.Contains('\n') && Regex.IsMatch(text,
+            @"日志|日誌|ログ|\blogs?\b|\b(?:error|warn|fatal|exception)\b|\d\d:\d\d:\d\d|\[(?:INFO|DEBUG|TRACE)\]", options))
+            return true;
+
+        return Regex.IsMatch(text, @"游戏目录|遊戲目錄|游戏文件|遊戲檔案|游戏设置|遊戲設定|插件|模组|模組|\bmods?\b|\bplugins?\b|" +
+            @"game (?:files|folder|directory|settings)|ゲーム(?:ファイル|フォルダ|設定)|プラグイン", options) &&
+            Regex.IsMatch(text, @"扫描|掃描|检查|檢查|排查|核实|核實|校验|校驗|验证|驗證|是否生效|生效了吗|[没沒]有?(?:什[么麼])?效果|[没沒]生效|有[没沒]有安[装裝]|" +
+                @"\b(?:scan|check|inspect|verify|not working|didn't work|no effect)\b|確認|スキャン|検証|動かない", options);
+    }
+
+    internal static bool IsDiagnosticAttachment(AiComposerAttachment file) =>
+        AiComposerAttachments.IsLog(file.FileName) || !file.IsImage && IsDiagnosticRequest(file.Text);
+
     private readonly List<string> _visible = [];
 
     internal static bool IsGreeting(string text) =>
@@ -44,7 +108,7 @@ internal sealed class AiToolRouting
 
     // A retry can refer to a read-only report. Retain that scope even across
     // consecutive failures, without treating new instructions as a retry.
-    private static bool FollowUp(string text) => text.Length <= 120 &&
+    internal static bool FollowUp(string text) => RecheckMods(text) || text.Length <= 120 &&
         text.Trim().TrimEnd('？', '?', '。', '！', '!', '.').ToLowerInvariant() is
             "继续" or "繼續" or "还有吗" or "還有嗎" or "然后呢" or "然後呢" or "可以" or "好" or "好的" or
             "试试" or "試試" or "就这个" or "就這個" or "怎么整" or "怎么做" or "怎麼做" or
@@ -57,15 +121,17 @@ internal sealed class AiToolRouting
             "はい" or "続けて" or "他には" or "まだダメ" or "まだだめ" or "まだ直りません" or "直りません" or
             "解決していません" or "まだ解決していません" or "解決しません" or "効果がない";
 
-    internal AiToolRouting(JsonArray? tools, int limit, string prompt, IReadOnlyList<AiChatMessage> history, AiImportPreviews? imports = null)
+    internal AiToolRouting(JsonArray? tools, int limit, string prompt, IReadOnlyList<AiChatMessage> history,
+        AiImportPreviews? imports = null, bool forceDiagnostic = false)
     {
         _limit = limit;
         // Carry the user's subject through a short follow-up. Never use assistant
         // text, tool payloads or a previous session to select write capabilities.
-        if (FollowUp(prompt) && history?.LastOrDefault(m => m.Role == "user" && !FollowUp(m.Content)) is { } previous)
+        if (FollowUp(prompt) && history?.LastOrDefault(m => m.Role == "user" && !FollowUp(m.Content)) is { } previous &&
+            (!RecheckMods(prompt) || IsDiagnosticRequest(previous.Content)))
             prompt = previous.Content;
 
-        DiagnosticOnly = AiErrorContextFormatter.IsDiagnostic(prompt);
+        DiagnosticOnly = forceDiagnostic || IsDiagnosticRequest(prompt);
         if (tools is null) return;
         foreach (var item in tools.OfType<JsonObject>())
             if (item["name"]?.GetValue<string>() is { } name && name != Expand &&
@@ -76,12 +142,18 @@ internal sealed class AiToolRouting
         // None of those are a player request to change files or install software.
         if (DiagnosticOnly)
         {
-            string[] first = ["site_diagnose_error", "read_local_skill", "get_diagnostics",
-                "get_launcher_status", "get_active_context", "site_search_qa_issues"];
-            if (prompt.Contains("- 部署下载 HTTP 404，", StringComparison.Ordinal))
-                first = [.. first, "site_get_download_info", "site_get_repository_versions", "site_get_site_status"];
+            bool generated = AiErrorContextFormatter.IsDiagnostic(prompt);
+            bool download = generated && prompt.Contains("- 部署下载 HTTP 404，", StringComparison.Ordinal);
+            string[] first = ["site_diagnose_error", "read_local_skill", "get_diagnostics", "get_active_context"];
+            if (download)
+                first = [.. first, "site_get_download_info", "site_get_repository_versions", "site_get_site_status", "list_repositories"];
+            else if (generated && !prompt.Contains("- 退出码：", StringComparison.Ordinal))
+                first = [.. first, "get_launcher_status", "get_game_run_diagnostics", "inspect_game_directory", "inspect_mod_environment"];
             else
-                first = [.. first, "get_local_hardware", "list_repositories"];
+                first = [.. first, "get_crash_evidence", "get_game_run_diagnostics", "inspect_game_directory",
+                    "inspect_mod_environment", "inspect_workshop_installation", "verify_game_files", "compare_game_runs",
+                    "get_recent_changes", "inspect_effective_settings", "verify_setting_effect", "get_local_hardware",
+                    "site_search_qa_issues", "site_get_qa_issue"];
             _visible.AddRange(first.Where(Contains).Take(limit - 1));
             return;
         }
@@ -129,19 +201,19 @@ internal sealed class AiToolRouting
                 "restore_save_backup", "file_list", "get_all_settings", "update_settings", "list_settings_backups",
                 "restore_settings_backup");
         if (focusedMigration && modSubject)
-            Include("list_saves_and_mods", "scan_local_mods", "import_local_mods");
+            Include("list_saves_and_mods", "inspect_workshop_installation", "scan_local_mods", "import_local_mods");
         else if (!focusedMigration && (modSubject || unspecifiedMigration))
-            Include("list_saves_and_mods", "scan_local_mods", "import_local_mods", "set_mod_enabled",
+            Include("list_saves_and_mods", "inspect_workshop_installation", "inspect_mod_environment", "scan_local_mods", "import_local_mods", "set_mod_enabled",
                 "site_search_workshop", "file_list", "list_repositories");
         if (Has("游戏目录", "遊戲目錄", "游戏文件", "遊戲檔案", "归档", "歸檔", ".rpf", ".dll",
             "game folder", "game directory", "game files", "ゲームフォルダ", "ゲームファイル"))
-            Include("get_diagnostics");
+            Include("inspect_game_directory", "verify_game_files", "inspect_mod_environment", "get_diagnostics");
         if (topic is "aiTopicError" or "aiTopicShader" or "aiTopicIssue" ||
             Has("故障", "闪退", "閃退", "错误", "錯誤", "退出码", "退出碼", "0x", "crash", "error", "エラー", "诊断", "診斷",
                 "404", "下载失败", "下載失敗", "下载不了", "下載不了", "下载出错", "下載出錯", "下载异常", "下載異常",
                 "download fail", "failed to download", "cannot download", "can't download", "download error",
                 "ダウンロード失敗", "ダウンロードできない", "ダウンロードエラー"))
-            Include("site_diagnose_error", "site_search_qa_issues", "site_get_qa_issue", "get_diagnostics",
+            Include("site_diagnose_error", "site_search_qa_issues", "site_get_qa_issue", "get_game_run_diagnostics", "get_diagnostics",
                 "get_all_settings", "get_local_hardware", "manage_shader_cache", "list_repositories", "check_updates",
                 "update_settings", "update_repo_config", AiManagedAction.InstallExtra);
         if (topic is "aiTopicRepo" or "aiTopicFps" ||
@@ -150,7 +222,8 @@ internal sealed class AiToolRouting
                 "get_local_hardware", "list_repositories", "check_updates", "download_repository", "delete_repository",
                 "get_all_settings", "update_repo_config", "update_settings");
         if (Has("设置", "設定", "设定", "settings", "画质", "畫質", "画質", "分辨率", "参数", "參數"))
-            Include("get_all_settings", "update_settings", "update_repo_config", "list_settings_backups", "restore_settings_backup");
+            Include("inspect_effective_settings", "verify_setting_effect", "get_all_settings", "update_settings", "update_repo_config",
+                "list_settings_backups", "restore_settings_backup");
         if (Has("更新", "升级", "升級", "update", "アップデート"))
             Include("check_updates", "site_get_launcher_changelog", "list_repositories", "download_repository");
         if (Has("版本", "下载", "下載", "最新版", "version", "download", "バージョン", "ダウンロード", "更新", "升级", "升級"))
@@ -172,9 +245,14 @@ internal sealed class AiToolRouting
             "キー配置", "キー設定", "コントローラー", "ゲームパッド", "ジョイスティック", "マウス", "キーボード",
             "キー割り当て", "キー変更", "ボタン割り当て"))
             Include("get_key_bindings", "get_all_settings", "configure_game_option");
-        if (Has("画面", "畫面", "画质", "画質", "畫質", "显示帧", "顯示幀", "帧率", "幀率", "帧数", "幀數", "fps",
+        if (Has("游戏设置", "遊戲設定", "game settings", "ゲーム設定", "画面", "畫面", "画质", "画質", "畫質", "显示帧", "顯示幀", "帧率", "幀率", "帧数", "幀數", "fps",
             "overlay", "graphics", "分辨率", "解析度", "フレーム", "グラフィック", "解像度"))
-            Include("configure_game_option", "get_all_settings", "update_repo_config");
+            Include("configure_game_option", "inspect_effective_settings", "verify_setting_effect", "get_all_settings", "update_repo_config");
+        if (Has("近期变化", "最近变更", "最近改动", "最近改了", "最近變更", "最近改動", "最近の変更", "recent changes", "recently changed"))
+            Include("get_recent_changes", "get_game_run_diagnostics", "compare_game_runs", "verify_setting_effect");
+        if (Has("对比运行", "比較執行", "运行对比", "对比上次", "比较上次", "比較上次", "运行记录", "執行紀錄",
+            "compare runs", "compare game runs", "run history", "前回と比較", "実行履歴"))
+            Include("get_game_run_diagnostics", "compare_game_runs", "get_recent_changes", "get_crash_evidence");
         if (dataMigration)
             Include("preview_data_migration", "get_storage_summary", "get_all_settings", "migrate_launcher_data");
         if ((!dataMigration || unspecifiedMigration || Has("设置", "設定", "设定", "settings")) &&
@@ -188,7 +266,7 @@ internal sealed class AiToolRouting
         // An unclear question starts with a small read-only index. request_tools
         // still exposes every permitted name, without sending all schemas each round.
         if (selected.Count == 0 && topic != "aiTopicTools" && !Has("read only", "read-only", "只读", "唯讀", "読み取り専用"))
-            Include("get_diagnostics", "site_diagnose_error", "site_search_qa_issues",
+            Include("get_game_run_diagnostics", "get_diagnostics", "site_diagnose_error", "site_search_qa_issues",
                 "site_get_port_archive", "list_repositories", "get_all_settings", "list_official_memes");
         if (selected.Count > 0)
             Include("get_launcher_status", "get_active_context", "open_launcher_page", "read_local_skill",
@@ -363,7 +441,7 @@ internal sealed class AiTurnProgress
             (!oldShaderPreview && !McpToolDefinitions.IsReadOnlyCall(name, args) && !name.StartsWith("site_", StringComparison.Ordinal) &&
              name is not ("read_local_skill" or "list_local_skills" or "list_settings_backups" or
                  "list_official_memes" or "get_playability_ranking" or "get_storage_summary" or "get_key_bindings" or
-                 "preview_data_migration")))
+                 "preview_data_migration" or "inspect_effective_settings" or "verify_setting_effect")))
         {
             _reads.Clear();
             return false;

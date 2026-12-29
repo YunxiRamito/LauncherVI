@@ -260,6 +260,11 @@ public sealed partial class MainWindow
             if (startup) await Task.Delay(TimeSpan.FromSeconds(10), _lifetime.Token);
             if (_closed || LauncherOnlineStatus.ManualOffline || (startup && !LauncherRuntime.Settings.Updates.AutoCheck))
                 return;
+            if (GameOrLaunchActive)
+            {
+                _gameBackground.Defer(ContentCheck.Workshop);
+                return;
+            }
             await PreferencesPane.CheckModUpdatesAsync(_lifetime.Token);
         }
         catch (OperationCanceledException) { }
