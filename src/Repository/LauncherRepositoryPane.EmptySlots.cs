@@ -71,7 +71,8 @@ public sealed partial class LauncherRepositoryPane
             int generation = _saveViewGeneration;
             var live = LauncherRuntime.Settings;
             string key = NoteKey(choice);
-            var input = new TextBox { Text = live.Saves.LocalSlotNotes.GetValueOrDefault(key) ?? "",
+            string? previous = live.Saves.LocalSlotNotes.GetValueOrDefault(key);
+            var input = new TextBox { Text = previous ?? "",
                 MaxLength = 48, Header = Get("savesNoteHint"), PlaceholderText = choice.Slot.CleanTitle };
             AutomationProperties.SetName(input, Get("savesEditNote"));
             var dialog = LauncherDialog.Create(XamlRoot, DialogTheme(), Get("savesEditNote"), input,
@@ -81,16 +82,8 @@ public sealed partial class LauncherRepositoryPane
             if (await LauncherDialog.ShowSerializedAsync(dialog, "saves") != ContentDialogResult.Primary ||
                 !IsCurrentSaveView(generation) || !ReferenceEquals(live, LauncherRuntime.Settings) ||
                 !SaveRowsCurrent || NoteKey(choice) != key) return;
-            string note = input.Text.Trim();
-            var previous = live.Saves.LocalSlotNotes;
-            var next = new Dictionary<string, string>(previous);
-            if (note.Length == 0) next.Remove(key);
-            else next[key] = note;
-            live.Saves.LocalSlotNotes = next;
-            bool saved = false;
-            try { saved = LauncherSettingsStore.Save(live); }
-            finally { if (!saved) live.Saves.LocalSlotNotes = previous; }
-            if (!saved) ShowSavesNotice("savesPreferenceFailed");
+            if (!LauncherSettingsChanges.SetSlotNote(live, key, previous, input.Text.Trim()))
+                ShowSavesNotice("savesPreferenceFailed");
             RefreshSaves();
         }
         catch (Exception ex) when (IsFolderError(ex)) { ShowSavesNotice("savesPreferenceFailed"); }
@@ -263,16 +256,10 @@ public sealed partial class LauncherRepositoryPane
             else
             {
                 // A reservation is a UI preference, never a fake container or a request to load a missing file.
-                var previous = live.Saves.ReservedManualSlots;
+                int previous = ReservedSlotMask();
                 bool reserve = !IsReservedSlot(slot);
-                int mask = LauncherSaves.ReserveManualSlot(ReservedSlotMask(), slot, reserve, latest);
-                var next = new Dictionary<string, int>(previous);
-                if (mask == 0) next.Remove(scope);
-                else next[scope] = mask;
-                live.Saves.ReservedManualSlots = next;
-                bool saved = false;
-                try { saved = LauncherSettingsStore.Save(live); }
-                finally { if (!saved) live.Saves.ReservedManualSlots = previous; }
+                int mask = LauncherSaves.ReserveManualSlot(previous, slot, reserve, latest);
+                bool saved = LauncherSettingsChanges.SetReservedSlots(live, scope, previous, mask);
                 ShowSavesNotice(!saved ? "savesPreferenceFailed" : reserve ? "savesReservedDone" : "savesReleasedDone");
                 RefreshSaves();
             }

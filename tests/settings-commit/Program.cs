@@ -122,6 +122,28 @@ live.Notifications.Volume = 77;
 Check(Changes.SetProfileValue(repo, "sample", "yes") && live.Notifications.Volume == 77 &&
     Store.Load(false).Notifications.Volume == 80, "commit does not flush an unrelated pending UI edit");
 
+Check(Changes.SetSlotNote(live, "slot", null, "note") && Changes.SetReservedSlots(live, "scope", 0, 5)
+    && live.Notifications.Volume == 77 && Store.Load(false).Notifications.Volume == 80
+    && Store.Load(false).Saves.LocalSlotNotes["slot"] == "note" && Store.Load(false).Saves.ReservedManualSlots["scope"] == 5,
+    "slot edits persist just the selected preference");
+Check(!Changes.SetSlotNote(live, "slot", null, "stale") && !Changes.SetReservedSlots(live, "scope", 0, 6)
+    && live.Saves.LocalSlotNotes["slot"] == "note" && live.Saves.ReservedManualSlots["scope"] == 5,
+    "stale slot editors cannot overwrite newer values");
+var detachedOwner = Store.Load(false);
+Check(!Changes.SetSlotNote(detachedOwner, "slot", "note", "") && !Changes.SetReservedSlots(detachedOwner, "scope", 5, 0),
+    "detached slot editors are rejected even when the values match");
+LauncherPaths.Denied = true;
+Check(!Changes.SetSlotNote(live, "slot", "note", "") && !Changes.SetReservedSlots(live, "scope", 5, 0)
+    && live.Saves.LocalSlotNotes["slot"] == "note" && live.Saves.ReservedManualSlots["scope"] == 5
+    && Store.Load(false).Saves.LocalSlotNotes["slot"] == "note" && Store.Load(false).Saves.ReservedManualSlots["scope"] == 5,
+    "failed slot preference writes leave disk and live settings unchanged");
+LauncherPaths.Denied = false;
+Check(Changes.SetSlotNote(live, "slot", "note", "") && Changes.SetReservedSlots(live, "scope", 5, 0)
+    && !live.Saves.LocalSlotNotes.ContainsKey("slot") && !live.Saves.ReservedManualSlots.ContainsKey("scope")
+    && !Store.Load(false).Saves.LocalSlotNotes.ContainsKey("slot") && !Store.Load(false).Saves.ReservedManualSlots.ContainsKey("scope")
+    && live.Notifications.Volume == 77 && Store.Load(false).Notifications.Volume == 80,
+    "clearing a note or the last reservation removes its key and preserves pending edits");
+
 RepositoryDownloader.Fetch = new();
 var slow = LauncherUpdates.CheckAsync(default);
 var blocked = RepositoryDownloader.Fetch;

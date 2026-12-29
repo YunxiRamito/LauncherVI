@@ -32,6 +32,29 @@ internal sealed class ScoutSyncReceipt
 
 internal static class LauncherSettingsChanges
 {
+    // Slot preferences must not persist unrelated edits still pending in the UI.
+    internal static bool SetSlotNote(LauncherSettings owner, string key, string? previous, string note) =>
+        LauncherSettingsStore.TryCommit(draft =>
+        {
+            if (!ReferenceEquals(owner, LauncherSettingsStore.Current) ||
+                owner.Saves.LocalSlotNotes.GetValueOrDefault(key) != previous ||
+                draft.Saves.LocalSlotNotes.GetValueOrDefault(key) != previous) return false;
+            if (note.Length == 0) draft.Saves.LocalSlotNotes.Remove(key);
+            else draft.Saves.LocalSlotNotes[key] = note;
+            return true;
+        }, (live, draft) => live.Saves.LocalSlotNotes = draft.Saves.LocalSlotNotes);
+
+    internal static bool SetReservedSlots(LauncherSettings owner, string scope, int previous, int mask) =>
+        LauncherSettingsStore.TryCommit(draft =>
+        {
+            if (!ReferenceEquals(owner, LauncherSettingsStore.Current) ||
+                owner.Saves.ReservedManualSlots.GetValueOrDefault(scope) != previous ||
+                draft.Saves.ReservedManualSlots.GetValueOrDefault(scope) != previous) return false;
+            if (mask == 0) draft.Saves.ReservedManualSlots.Remove(scope);
+            else draft.Saves.ReservedManualSlots[scope] = mask;
+            return true;
+        }, (live, draft) => live.Saves.ReservedManualSlots = draft.Saves.ReservedManualSlots);
+
     internal static bool EditParameters(LaunchParameterTarget target, Func<LaunchParamsSettings, bool> edit) =>
         LauncherSettingsStore.TryCommit(draft =>
         {
