@@ -49,6 +49,23 @@ internal static class AiInvestigationChecks
         check(item.Review("检测到 Mod 冲突。", null) != "检测到 Mod 冲突。", "Load marker cannot prove a conflict");
         check(item.Review("Red.asi 插件已加载。", null) != "Red.asi 插件已加载。" &&
             item.Review("请禁用全部 Mod。", null) != "请禁用全部 Mod。", "A marker alone cannot identify or indict a plugin");
+        const string registered = """{"ok":true,"workshop":{"state":"inspected","registered":1,"enabled":0},"pluginCandidates":{"state":"inspected"},"loadEvidence":{"state":"marker_found"}}""";
+        item.ObserveTool("inspect_mod_environment", registered);
+        check(item.Snapshot?.WorkshopEnabled == false, "Disabled registration has no enabled item");
+        check(item.Review("是不是开了 Mod？", null).Contains("目前全部停用"),
+            "A guess is replaced with the actual disabled state");
+        foreach (var guess in new[] { "是不是开了 Mod 或插件？", "工坊已启用 Mod。", "是否開了插件？",
+            "Have you installed mods?", "Plugins are enabled.", "プラグインを有効にしていますか？" })
+            check(item.Review(guess, null) != guess, "A disabled registration cannot imply usage: " + guess);
+        item.ObserveTool("inspect_mod_environment", registered.Replace("\"enabled\":0", "\"enabled\":1"));
+        const string workshop = "工坊已启用 Mod。";
+        check(item.Snapshot?.WorkshopEnabled == true && item.Review(workshop, null) == workshop &&
+            item.Review("你开了 Mod。", null) != "你开了 Mod。", "Only the Workshop preference has been confirmed");
+        check(item.Review("冲突是插件导致的。", null).Contains("这不能证明"),
+            "An enabled preference cannot establish runtime use or a cause");
+        item.ObserveTool("inspect_mod_environment", registered.Replace("\"enabled\":0", "\"enabled\":2"));
+        check(item.Snapshot?.WorkshopEnabled == null && item.Review(workshop, null) != workshop,
+            "Inconsistent counts discard the previous preference");
         var scan = AiInvestigation.Begin("帮我扫描游戏目录", null, item.Snapshot, true, false);
         check(AiDiagnosticEvidence.BindTarget(scan.Target, "inspect_game_directory", new())?["version"]?.ToString() == report.Version &&
             AiDiagnosticEvidence.BindTarget(scan.Target, "inspect_game_directory", new() { ["repo"] = "other/port" }) == null,
@@ -76,6 +93,12 @@ internal static class AiInvestigationChecks
             """{"ok":true,"workshop":{"state":"not_found"},"pluginCandidates":{"state":"not_found"},"loadEvidence":{"state":"not_found"}}""");
         check(unknown.Review("检测到 Mod 冲突。", null).Contains("已检查的插件位置"),
             "A clean scan reports the actual coverage rather than claiming a global absence");
+        foreach (var claim in new[] { "你没有安装任何插件。", "没有 Mod。", "No mods are installed.", "プラグインは導入されていません。" })
+            check(unknown.Review(claim, null).Contains("已检查的插件位置"), "Limit negative findings to inspected locations: " + claim);
+        const string selfReport = "你已说明没有安装 Mod。";
+        check(unknown.Review(selfReport, null) == selfReport, "Preserve a correctly attributed player statement");
+        const string qualified = "没有插件冲突的证据。";
+        check(unknown.Review(qualified, null) == qualified, "Do not confuse missing evidence with missing plugins");
         unknown.ObserveTool("get_crash_evidence", """{"ok":true,"available":false,"status":"not_found","reason":"no_matching_run"}""");
         unknown.ObserveTool("get_recent_changes", """{"ok":true,"status":"insufficient_evidence","partial":true}""");
         unknown.ObserveTool("compare_game_runs", """{"ok":true,"status":"confirmed","available":true}""");
@@ -102,7 +125,8 @@ internal static class AiInvestigationChecks
         check(!AiInvestigation.Begin("hello", null, follow.Snapshot, true, false).Active,
             "Unrelated request gets no diagnostic state");
         var locked = AiInvestigation.Begin("继续", null, follow.Snapshot, false, false);
-        check(locked.Snapshot?.Workshop == AiObservation.Denied && !locked.Hint!.Contains("owner/port"),
+        check(locked.Snapshot is { Workshop: AiObservation.Denied, Comparison: AiObservation.Denied,
+            Changes: AiObservation.Denied, WorkshopEnabled: null } && !locked.Hint!.Contains("owner/port"),
             "Revoked permissions discard local observations");
         check(locked.Review("已扫描游戏目录，没有安装任何插件。", null).Contains("没有获准"),
             "A disabled source cannot be presented as a successful scan");

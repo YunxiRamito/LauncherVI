@@ -23,11 +23,12 @@ internal sealed record AiInvestigationState(
     AiTrial Suggested = default, AiTrial Unsuccessful = default, bool Unresolved = false,
     AiStep SuggestedStep = default, AiStep FailedSteps = default,
     AiObservation Comparison = default, AiObservation Changes = default,
-    bool RequiredFilesMissingOrEmpty = false, string? FaultLocation = null)
+    bool RequiredFilesMissingOrEmpty = false, string? FaultLocation = null, bool? WorkshopEnabled = null)
 {
     internal string Summary() =>
         $"incident={Repo ?? "unknown"} build={Version ?? "unknown"} exit={(Code.HasValue ? $"0x{Code:X8}" : "unknown")} utc={Ended?.ToUniversalTime():O} " +
-        $"directoryPresence={Directory} workshopRegistration={Workshop} pluginCandidates={Plugins} loadMarker={Loader} " +
+        $"directoryPresence={Directory} workshopRegistration={Workshop} workshopHasEnabled={WorkshopEnabled?.ToString() ?? "unknown"} " +
+        $"pluginCandidates={Plugins} loadMarker={Loader} " +
         $"portExeDigest={Executable} digestMismatch={(Executable == AiObservation.Confirmed ? DigestMismatch.ToString() : "unknown")} faultLocation={Fault} settingsRead={Settings} " +
         $"savedAndReadBack={Saved} observedOutputMatches={OutputMatches} playerReportsNoMods={PlayerReportsNoMods} " +
         $"comparison={Comparison} recentChanges={Changes} lastSuggestion={Suggested} unsuccessful={Unsuccessful} " +
@@ -87,7 +88,8 @@ internal sealed class AiInvestigation
         if (!local)
             state = new AiInvestigationState(Report: state.Report, Directory: AiObservation.Denied,
                 Workshop: AiObservation.Denied, Plugins: AiObservation.Denied, Loader: AiObservation.Denied,
-                Executable: AiObservation.Denied, Fault: AiObservation.Denied, Settings: AiObservation.Denied);
+                Executable: AiObservation.Denied, Fault: AiObservation.Denied, Settings: AiObservation.Denied,
+                Comparison: AiObservation.Denied, Changes: AiObservation.Denied);
         if (noMods) state = state with { PlayerReportsNoMods = true };
         if (failed)
         {
@@ -142,6 +144,14 @@ internal sealed class AiInvestigation
                     _ => AiObservation.Inconclusive
                 };
 
+            // An installation record may be disabled. Even a positive count is a
+            // Workshop preference, not proof that a module ran in this process.
+            static bool? Enabled(JsonNode? node) =>
+                node is JsonObject row && row["state"]?.ToString() == "inspected" &&
+                row["registered"] is JsonValue total && total.TryGetValue<int>(out int registered) && registered > 0 &&
+                row["enabled"] is JsonValue selected && selected.TryGetValue<int>(out int count) &&
+                count >= 0 && count <= registered ? count > 0 : null;
+
             _state = name switch
             {
                 "inspect_game_directory" => s with
@@ -154,6 +164,7 @@ internal sealed class AiInvestigation
                 "inspect_mod_environment" => s with
                 {
                     Workshop = ok ? Read(data["workshop"], "state", "inspected") : observation,
+                    WorkshopEnabled = ok ? Enabled(data["workshop"]) : null,
                     Plugins = ok ? Read(data["pluginCandidates"], "state", "inspected") : observation,
                     Loader = ok ? Read(data["loadEvidence"], "state", "marker_found") : observation
                 },
@@ -248,6 +259,8 @@ internal sealed class AiInvestigation
                 ? T("aiEvidenceFaultLocation", "本次进程的故障位置是 {0}。仅凭这个位置还无法确定原因。请对照同版本上一次正常退出的运行记录。")
                     .Replace("{0}", location, StringComparison.Ordinal) : null;
         }
+        string NoCandidates() => T("aiEvidenceNoCandidates", "工坊未登记此版本的 Mod，已检查的插件位置也未发现候选文件。可以先核对本次退出前的第一条异常。");
+
         // Limit the scope of a disclaimer to its own clause without splitting
         // decimal numbers, version identifiers or module filenames.
         foreach (var part in Regex.Split(text, @"[\r\n。！？!?；;]|\.\s+|[，,]\s*(?:但是?|而|不过|不過|可是|but |however )",
@@ -257,22 +270,31 @@ internal sealed class AiInvestigation
             if (line.Length == 0) continue;
             bool caveat = Has(line, @"无法确认|無法確認|不能[仅僅]|不能[证明證明确认確定]|尚[未無]|并无证据|並無證據|没有证据|沒有證據|不代表|未发现|未發現|不建议|不建議|(?:并非|並非|^不是|不[属屬]于).{0,4}(?:插件|mods?)|不能归因|不能歸因|no evidence|cannot (?:confirm|infer|prove)|not enough|does not (?:prove|mean)|確認でき|断定でき|証拠はありません");
             bool mod = Has(line, @"(?:^|[^a-z])(?:mods?|plugins?)(?:[^a-z]|$)|模组|模組|插件|外掛|プラグイン");
-            bool noMods = mod && Has(line, @"未[发發][现現]|[没沒]有?(?:[检檢][测測]到|[发發][现現]|安?[装裝])|不存在|未安装|沒有安裝|未安裝|no (?:mods?|plugins?) (?:were |are )?(?:installed|found|detected)|見つかりません");
+            caveat |= mod && Has(line, @"[没沒]有\s*(?:mods?|插件|模[组組]|外掛)\s*[冲衝]突的[证證][据據]");
+            bool absoluteAbsence = mod && Has(line, @"(?:[没沒]有?(?:安?[装裝][过過]?)?|未安[装裝])\s*(?:任何|任一[个個])?\s*" +
+                @"(?:mods?|插件|模[组組]|外掛)\s*(?:$|[，,])|\bno (?:mods?|plugins?) (?:were |are )?installed|(?:MOD|プラグイン)は導入されていません");
+            bool noMods = absoluteAbsence || mod && Has(line, @"未[发發][现現]|[没沒]有?(?:[检檢][测測]到|[发發][现現]|安?[装裝])|不存在|未安装|沒有安裝|未安裝|no (?:mods?|plugins?) (?:were |are )?(?:installed|found|detected)|見つかりません");
             bool directory = Has(line, @"游[戏戲]目[录錄]|遊戲目錄|游戏文件|遊戲檔案|game (?:files|directory|folder)|ゲームフォルダ") &&
                 Has(line, @"已.{0,8}(?:[扫掃]描|[检檢]查|核[对對])|[扫掃]描完|[检檢]查完|全部正常|[没沒]有[问問][题題]|checked|scanned|確認しました");
             bool uncheckedMod = noMods && (s.Workshop != AiObservation.NotFound || s.Plugins != AiObservation.NotFound);
-            if (!Has(line, @"你[说說]|你已[说說]明|你提到|据你|據你|you (?:said|mentioned)|とのこと|尚未|还未|還未|不能确定|无法确认|無法確認") &&
+            bool attributed = Has(line, @"你[说說]|你已[说說]明|你提到|据你|據你|你反馈|你回饋|you (?:said|mentioned|reported)|とのこと|尚未|还未|還未|不能确定|无法确认|無法確認");
+            if (absoluteAbsence && !attributed && !uncheckedMod) return NoCandidates();
+            if (!attributed &&
                 (uncheckedMod || directory && s.Directory != AiObservation.Confirmed))
                 return (uncheckedMod && (s.Workshop == AiObservation.Denied || s.Plugins == AiObservation.Denied)) ||
                     (directory && s.Directory == AiObservation.Denied)
                     ? T("aiEvidenceDenied", "本轮没有获准完成这项本机检查，无法确认目录或插件状态。请提供退出前的第一条异常。")
                     : T("aiEvidenceUnverified", "现有检查不足以确认目录和插件状态。请核对出错的版本及对应的检查结果。");
-            bool disable = Has(line, @"禁用|停用|卸载|卸載|移除|关闭所有|關閉所有|disable|uninstall|remove |無効化|外して");
+            bool disable = Has(line, @"禁用|停用|卸载|卸載|移除|关闭所有|關閉所有|[关關]掉|disable|uninstall|remove |無効化|外して");
             bool conflict = Has(line, @"冲突|衝突|导致|導致|引起|造成|嫌疑|conflict|caused|原因|競合");
             bool installed = Has(line, @"检测到|檢測到|发现了|發現了|你.{0,5}(?:装了|裝了|安装|安裝|开了|開了|启用|啟用)|已安装|已安裝|detected|you (?:have|installed|enabled)|導入済み");
             bool loaded = Has(line, @"已加载|已載入|正在运行|正在執行|was loaded|is loaded|読み込まれ");
+            bool assumesMod = mod && Has(line, @"(?:是不是|是否|有[没沒]有|[会會]不[会會]).{0,5}(?:[开開]|[启啟]用|安?[装裝]|使用)|" +
+                @"\b(?:did you|have you|are you) (?:install|enable|use|using)|(?:MOD|プラグイン).{0,4}(?:入れて|有効にして)いま");
+            bool enabled = mod && Has(line, @"[开開][了着著]|已[经經]?[启啟]用|[启啟]用了|\b(?:you enabled|are enabled|is enabled|enabled (?:mods?|plugins?))\b|有効になってい");
             // Counts and log markers identify no individual plugin or causal link.
-            if (mod && !caveat && !noMods && (conflict || disable ||
+            if (mod && !caveat && !noMods && (conflict || disable || assumesMod ||
+                enabled && (s.WorkshopEnabled != true || !Has(line, @"工坊|workshop|ワークショップ")) ||
                 loaded && (s.Loader != AiObservation.Confirmed || !Has(line, @"[标標][记記]|marker|マーカー")) ||
                 installed && s.Workshop != AiObservation.Confirmed))
             {
@@ -282,8 +304,11 @@ internal sealed class AiInvestigation
                     return T("aiEvidencePlayerNoMods", "你已说明没有安装 Mod。目前没有证据把这次退出归因于插件。请核对退出前的第一条异常和故障模块。");
                 if (s.Workshop == AiObservation.Denied || s.Plugins == AiObservation.Denied)
                     return T("aiEvidenceDenied", "本轮没有获准完成这项本机检查，无法确认目录或插件状态。请提供退出前的第一条异常。");
-                if (s.Workshop == AiObservation.NotFound && s.Plugins == AiObservation.NotFound)
-                    return T("aiEvidenceNoCandidates", "工坊未登记此版本的 Mod，已检查的插件位置也未发现候选文件。可以先核对本次退出前的第一条异常。");
+                if (s.Workshop == AiObservation.NotFound && s.Plugins == AiObservation.NotFound) return NoCandidates();
+                if (s.WorkshopEnabled == false)
+                    return T("aiEvidenceWorkshopDisabled", "工坊有这个版本的 Mod 登记，目前全部停用。仅凭登记无法判断出错时加载了什么。请核对故障模块和退出前的第一条异常。");
+                if (s.WorkshopEnabled == true)
+                    return T("aiEvidenceWorkshopEnabled", "工坊目前为这个版本启用了 Mod。这不能证明它们在出错时已加载或引发了故障。请核对故障模块和退出前的第一条异常。");
                 return T("aiEvidenceMods", "现有信息无法确认 Mod 或插件导致了这次退出。请核对本次运行的故障模块和退出前的第一条异常。");
             }
             if (caveat) continue;
