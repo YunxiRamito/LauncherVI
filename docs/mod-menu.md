@@ -179,6 +179,7 @@ Mod 作者可以在工坊安装包中附带一份 UTF-8 JSON 声明，不加 BOM
 
 - 仅 `toggle`、`choice`、`slider`、`number`、`hotkey` 可绑定。菜单的 `key` 是共享偏好名称，绑定的 `key` 是目标字段。全树的文件、分区、字段组合忽略大小写后不得重复。
 - `file` 从安装台账的部署根目录起算，必须是同一包登记的文件。使用正斜线，最多 160 字符，每段 1–64 个 ASCII 字母、数字、点、下划线或连字符。拒绝路径跳转、尾点、设备名、菜单文件、manifest.json、package.json、*.runtimeconfig.json、*.deps.json、链接和联接。扩展名需对应 `format`。
+- `vise-plugins` 包建议统一从 `vise_core.dll` 所在目录起算。例如 `plugins/demo.ini` 会随 VISE 安装位置解析为 `plugins/demo.ini`、`bin/plugins/demo.ini` 或 `bin/vise/plugins/demo.ini`。菜单与配置必须位于同一个已识别的 VISE 目录下的 `plugins/` 或 `scripts/` 内。也可全部使用从游戏根目录起算的实际部署路径，两种写法不能混用。启动器 1.2.1 仅识别实际部署路径。
 - `format` 使用 `ini`、`json`、`toml` 或 `txt`。省略 `section` 表示根层。TXT 只支持无分区的 `key=value`。INI 支持单层分区，JSON 对象和 TOML 普通表可用点号分隔最多 8 层。每段与字段名均为 1–64 个 ASCII 字母、数字、下划线或连字符。TOML 仅支持单行值，遇到无法解析的结构时会停止。
 - 开关默认使用 `true` / `false`，也可成对声明 `1` / `0`、`yes` / `no` 或 `on` / `off`。映射声明均为小写字符串。JSON 和 TOML 分别按布尔、数字或字符串写入。选择器和快捷键写字符串，滑块和数字框写数字。INI 和 TXT 值避免引号、行内注释符及等号。
 - 单文件上限 1 MiB。打开菜单时优先使用已保存的偏好，未保存的字段从配置读取。保存前校验目标及文件快照，先检查所有配置，写入失败时回滚。请退出游戏再保存。关闭菜单、浏览预览和点击重置均不会直接写入配置。
