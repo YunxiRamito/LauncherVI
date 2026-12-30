@@ -16,8 +16,21 @@ public sealed partial class WorkshopPane
     private static string InstalledUrsaDirectory(WorkshopInstalledRecord record) =>
         record.PackTargetPrefix == "bin" ? Path.Combine(record.InstalledPath, "bin") : record.InstalledPath;
 
-    private static string UrsaLicensePath(string directory) =>
-        Path.Combine(directory, "mods", "ursa_4s", "ursa_seat.lic");
+    private static string? UrsaLicensePath(string directory, bool forActivation = false)
+    {
+        string current = Path.Combine(directory, "ursa_data", "4s", "ursa_seat.lic");
+        string legacy = Path.Combine(directory, "mods", "ursa_4s", "ursa_seat.lic");
+        if (LauncherPaths.HasReparsePoint(Path.GetPathRoot(directory)!, directory) || !SafeLocation(current))
+            return null;
+        bool hasCurrent = File.Exists(current);
+        // Either installed helper may write its own location, even when the other license exists.
+        if ((!hasCurrent || forActivation) && !SafeLocation(legacy)) return null;
+        return hasCurrent ? current : legacy;
+
+        bool SafeLocation(string path) =>
+            !LauncherPaths.HasReparsePoint(directory, Path.GetDirectoryName(path)!) &&
+            !Directory.Exists(path) && (!File.Exists(path) || LauncherPaths.TryResolveFileInside(directory, path, out _));
+    }
 
     private static FileStream? LockInstalledActivator(WorkshopItem item, WorkshopInstalledRecord record,
         CancellationToken cancellation)
@@ -53,10 +66,7 @@ public sealed partial class WorkshopPane
             record.FileHashes is null || !record.FileHashes.TryGetValue(member, out var expected) ||
             expected is not { Length: 64 }) return null;
         string directory = InstalledUrsaDirectory(record);
-        string license = UrsaLicensePath(directory);
-        if (LauncherPaths.HasReparsePoint(Path.GetPathRoot(directory)!, directory) ||
-            LauncherPaths.HasReparsePoint(directory, Path.GetDirectoryName(license)!) ||
-            Directory.Exists(license) || (File.Exists(license) && !LauncherPaths.TryResolveFileInside(directory, license, out _)) ||
+        if (UrsaLicensePath(directory, forActivation: true) is null ||
             File.Exists(Path.Combine(record.InstalledPath, "game_scarlett_master.exe")) ||
             !LauncherPaths.TryResolveFileInside(directory, Path.Combine(directory, UrsaActivatorName), out string executable))
             return null;
@@ -78,17 +88,18 @@ public sealed partial class WorkshopPane
 
     // Only the official status/activation response can create a positive result.
     // No code, token or license content is stored, and nothing is persisted.
-    private sealed record LicenseCheck(string InstallId, string InstalledAt, string Digest,
+    private sealed record LicenseCheck(string InstallId, string InstalledAt, string Digest, string LicensePath,
         long LastWritten, long Length, UrsaActivatorCli.State State);
     private static readonly Dictionary<string, LicenseCheck> LicenseChecks = new(StringComparer.OrdinalIgnoreCase);
 
-    private static LicenseCheck? LicenseSnapshot(WorkshopInstalledRecord record, string path, UrsaActivatorCli.State state)
+    private static LicenseCheck? LicenseSnapshot(WorkshopInstalledRecord record, string directory, UrsaActivatorCli.State state)
     {
         try
         {
+            if (UrsaLicensePath(directory) is not { } path) return null;
             var file = new FileInfo(path);
             if (file.Exists && file.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
-            return new(LauncherWorkshopStore.ModInstallId(record), record.InstalledAt, record.Sha256,
+            return new(LauncherWorkshopStore.ModInstallId(record), record.InstalledAt, record.Sha256, path,
                 file.Exists ? file.LastWriteTimeUtc.Ticks : 0, file.Exists ? file.Length : -1, state);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -100,32 +111,32 @@ public sealed partial class WorkshopPane
     internal static void CachePackLicense(WorkshopInstalledRecord record, UrsaActivatorCli.State state)
     {
         if (!IsUrsaInstallation(record)) return;
-        string path = UrsaLicensePath(InstalledUrsaDirectory(record));
+        string directory = InstalledUrsaDirectory(record);
         lock (LicenseChecks)
         {
-            LicenseChecks.Remove(path);
+            LicenseChecks.Remove(directory);
             if (!record.Enabled || state is not (UrsaActivatorCli.State.Activated or UrsaActivatorCli.State.NotActivated) ||
-                LicenseSnapshot(record, path, state) is not { } snapshot) return;
+                LicenseSnapshot(record, directory, state) is not { } snapshot) return;
             if (LicenseChecks.Count >= 32) LicenseChecks.Remove(LicenseChecks.Keys.First());
-            LicenseChecks[path] = snapshot;
+            LicenseChecks[directory] = snapshot;
         }
     }
 
     internal static string PackLicenseLabel(WorkshopInstalledRecord record, string language)
     {
         if (!IsUrsaInstallation(record)) return "";
-        string path = UrsaLicensePath(InstalledUrsaDirectory(record));
+        string directory = InstalledUrsaDirectory(record);
         lock (LicenseChecks)
         {
-            // Cold rows do no I/O. A verified row checks metadata for one known
-            // file only. A replaced core, installation or license invalidates it.
-            if (LicenseChecks.TryGetValue(path, out var cached))
+            // Cold rows do no I/O. Keep one result per installation directory so
+            // switching license paths cannot revive an old cached result.
+            if (LicenseChecks.TryGetValue(directory, out var cached))
             {
-                if (record.Enabled && cached == LicenseSnapshot(record, path, cached.State))
+                if (record.Enabled && cached == LicenseSnapshot(record, directory, cached.State))
                     return cached.State == UrsaActivatorCli.State.Activated
                         ? LauncherWorkshopStore.Loc(language, "已激活", "已啟用", "Activated", "認証済み")
                         : LauncherWorkshopStore.Loc(language, "待激活", "待啟用", "Activation required", "未認証");
-                LicenseChecks.Remove(path);
+                LicenseChecks.Remove(directory);
             }
         }
         return LauncherWorkshopStore.Loc(language, "待检查", "待檢查", "Not checked", "未確認");

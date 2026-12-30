@@ -64,6 +64,36 @@ internal static class UrsaActivatorChecks
         ExpectStatus("認証済み", "ja");
         File.WriteAllBytes(license, [0, 1]);
         ExpectStatus("待检查");
+
+        // Identical metadata must not let a result follow a license to a different location.
+        string current = Path.Combine(directory, "ursa_data", "4s", "ursa_seat.lic");
+        Directory.CreateDirectory(Path.GetDirectoryName(current)!);
+        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Activated);
+        File.Copy(license, current);
+        File.SetLastWriteTimeUtc(current, File.GetLastWriteTimeUtc(license));
+        ExpectStatus("待检查");
+        ExpectLock(true);
+        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Activated);
+        File.WriteAllBytes(license, [0, 1, 2]);
+        ExpectStatus("已激活"); // The new license takes priority.
+        File.WriteAllBytes(current, [0]);
+        ExpectStatus("待检查");
+        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.NotActivated);
+        File.Delete(current);
+        ExpectStatus("待检查");
+
+        // Rechecking before the next render must also retire the old cache entry.
+        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Activated);
+        File.Copy(license, current);
+        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.NotActivated);
+        ExpectStatus("待激活");
+        File.Delete(current);
+        ExpectStatus("待检查");
+        Directory.CreateDirectory(current);
+        ExpectLock(false); // A blocked new output path cannot fall back to the old license.
+        Directory.Delete(current);
+        ExpectLock(true);
+
         WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Activated);
         record.InstallId = Guid.NewGuid().ToString("N");
         ExpectStatus("待检查");
@@ -76,6 +106,12 @@ internal static class UrsaActivatorChecks
         WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Activated);
         File.Delete(license);
         ExpectStatus("待检查");
+        File.WriteAllBytes(current, [0]);
+        ExpectLock(true);
+        Directory.CreateDirectory(license);
+        ExpectLock(false); // The old helper may still write here.
+        Directory.Delete(license);
+        ExpectLock(true);
         WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Failed);
         ExpectStatus("待检查");
     }

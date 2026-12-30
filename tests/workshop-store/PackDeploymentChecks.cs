@@ -49,7 +49,8 @@ internal static partial class PackDeploymentChecks
         WorkshopInstalledRecord Current() => registry.ReadInventory().Single();
 
         foreach (string bad in new[] { "../outside.dat", "mods/../outside.dat", "mods/sub/x.dll", "winmm.dll",
-            "mods/ursa_4s/ursa_seat.lic", "mods/user.dat:stream.txt" })
+            "mods/ursa_4s/ursa_seat.lic", "mods/user.dat:stream.txt", "ursa_data/4s/catalog.json",
+            "ursa_data/vfs/platform/data/vehiclehandling.zmt" })
         {
             var archive = Package("core", "1.0", bad);
             var item = baseline with { Pack = new("mods-dir", [archive], "") };
@@ -159,6 +160,7 @@ internal static partial class PackDeploymentChecks
         Require(LauncherWorkshopStore.UninstallModRecord(Current(), registry, _ => null).Ok &&
             !File.Exists(At("runtime/winmm.dll")) && !File.Exists(At("winmm.dll")) &&
             File.ReadAllText(license) == "player", "Runtime copy or license ownership failure.");
+        await CheckUrsa061Async(baseline, target, registry, ledger, archives, Package);
         await CheckNativeCoreAsync(baseline, target, registry, ledger);
         LauncherInstalledBuilds.Forget(target.Repo, target.Version, target.BuildId);
 

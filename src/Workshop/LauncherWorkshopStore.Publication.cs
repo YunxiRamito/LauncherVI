@@ -222,13 +222,14 @@ internal static partial class LauncherWorkshopStore
         var current = matches.SingleOrDefault();
         bool committed = current != null && RecordDigest(current) == plan.RecordAfter;
         if (!committed && stamp != plan.InventoryBefore) return false;
+        if (current is { PackLayout: "ursa-v1" } && !ValidPackInventory(current)) return false;
 
         // Derive the permitted restore locations and hashes independently from
         // the live inventory. A journal entry alone never establishes ownership.
         var registered = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var foreign = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var record in records.Where(r => r.Kind == "mod" &&
-            LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, root)))
+            SharesDeploymentRoot(current, root, r.InstalledPath)))
         {
             foreach (string rel in record.Files)
             {
@@ -253,7 +254,8 @@ internal static partial class LauncherWorkshopStore
             string path = CheckedSlot(root, relative);
             if (!writes.Add(path) || foreign.Contains(path)) return false;
             if (committed && (!registered.TryGetValue(path, out string? digest) ||
-                !MatchesFile(root, path, digest))) return false;
+                !(OwnedUrsaMergedTable(current!, relative) ? File.Exists(path) : MatchesFile(root, path, digest))))
+                return false;
         }
 
         var originals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -270,7 +272,15 @@ internal static partial class LauncherWorkshopStore
                 continue;
             }
 
-            if (!registered.TryGetValue(path, out string? digest) || digest != file.Digest) return false;
+            if (!registered.TryGetValue(path, out string? digest)) return false;
+            if (digest != file.Digest)
+            {
+                // Only an already-owned generated table can differ from the
+                // original package. Still verify the exact transaction backup.
+                if (current == null || !OwnedUrsaMergedTable(current, file.Relative) ||
+                    !HostedDownloads.Digest(file.Digest)) return false;
+                digest = file.Digest;
+            }
             if (Occupied(path))
             {
                 if (!MatchesFile(root, path, digest)) return false;

@@ -18,6 +18,11 @@ public sealed partial class WorkshopPane
         // The new catalogue supplies display names only. Unknown required flags
         // from earlier ledgers are never interpreted as permission to remove files.
         var names = catalog.Components.ToDictionary(c => c.Id, c => c.Titles, StringComparer.OrdinalIgnoreCase);
+        if (WorkshopPackPlanner.RetiresUrsaX2(catalog, installation))
+            names["ursa_x2"] = new Dictionary<string, string>
+            {
+                ["zh-CN"] = "小鹏汇天 X2", ["zh-TW"] = "小鵬匯天 X2", ["en"] = "XPeng X2", ["ja"] = "XPeng X2"
+            };
         var rows = installation.PackComponents!.Select((part, index) => new PackComponent(
             part.Id, part.Version, names.GetValueOrDefault(part.Id) ?? new Dictionary<string, string>(),
             index == 0 || part.Required != false, "", "", 0, part.Sha256, part.Requires, "", part.MinCoreVersion)).ToArray();
@@ -42,7 +47,7 @@ public sealed partial class WorkshopPane
         // Missing files are checked once off the dispatcher. Repair opens its own confirmation
         // and never commits a selection change or follows pending updates.
         var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (block is null && previous is not null)
+        if (!localOnly && block is null && previous is not null)
         {
             missing = await Task.Run(() => installed.Values
                 .Where(c => LauncherWorkshopStore.NeedsPackRepair(previous, c))
@@ -103,17 +108,27 @@ public sealed partial class WorkshopPane
         AutomationProperties.SetName(location, targetName + " · " + target.Directory);
         body.Children.Add(location);
         if (block is not null) body.Children.Add(LauncherDialog.Text(block, DialogTheme));
+        bool migrating = block is null && WorkshopPackPlanner.ChangesUrsaLayout(item.Pack!, previous) &&
+            LauncherWorkshopStore.IsolatedUrsaCore(item.Pack!.Components[0].Version);
+        bool retireX2 = migrating && !localOnly && WorkshopPackPlanner.RetiresUrsaX2(pack, previous);
+        if (migrating && localOnly)
+            body.Children.Add(Note(PackText(
+                "新版车型需要新核心。要升级，请解除组件锁定，再选择「更新」。",
+                "新版車款需要新核心。若要升級，請解除元件鎖定，再選擇「更新」。",
+                "New vehicles require the new core. Unpin components here, then choose Update.",
+                "新しい車両には新しいコアが必要です。構成の固定を解除してから「更新」を選んでください。")));
         if (pack.Layout == "ursa-v1" && block is null && previous is null)
             body.Children.Add(LauncherDialog.Text(PackText(
-                "核心包含 DLL、ASI 插件和激活工具。安装时不会运行它们。启动游戏时可能加载插件。",
-                "核心包含 DLL、ASI 外掛程式與啟用工具。安裝時不會執行這些程式。啟動遊戲時可能載入外掛程式。",
-                "The core includes DLLs, an ASI plugin and an activator. Installation runs none of them. The game may load plugins at launch.",
-                "コアには DLL、ASI プラグイン、認証ツールが含まれます。インストール時に実行されません。ゲーム起動時にプラグインが読み込まれる場合があります。"),
+                "核心包含原生插件和激活工具。安装时不会运行它们。启动游戏时可能加载插件。",
+                "核心包含原生外掛程式與啟用工具。安裝時不會執行這些程式。啟動遊戲時可能載入外掛程式。",
+                "The core includes native plugins and an activator. Installation runs none of them. The game may load plugins at launch.",
+                "コアにはネイティブプラグインと認証ツールが含まれます。インストール時に実行されません。ゲーム起動時にプラグインが読み込まれる場合があります。"),
                 DialogTheme));
         if (!localOnly && item.BackupNotice)
             body.Children.Add(LauncherDialog.Text(item.LocalizedBackupNotice(_language,
                 T("workshopBackupNoticeDefault", "建议先备份存档。")), DialogTheme));
-        var retired = installed.Values.Where(record => !selected.Contains(record.Id)).Select(record => record.Id).ToArray();
+        var retired = installed.Values.Where(record => !selected.Contains(record.Id) &&
+            !(retireX2 && record.Id.Equals("ursa_x2", StringComparison.OrdinalIgnoreCase))).Select(record => record.Id).ToArray();
         if (retired.Length > 0)
             body.Children.Add(Note(PackText("继续保留已下架组件 ", "繼續保留已下架元件 ",
                 "Keeping delisted components ", "配布終了のため維持 ") + string.Join(" / ", retired)));
@@ -412,8 +427,8 @@ public sealed partial class WorkshopPane
                 summary.Text = string.Format(PackText("将移除 {0} 个组件。", "將移除 {0} 個元件。",
                     "Remove all {0} components.", "全 {0} 項目を削除します。"), installed.Count);
                 if (IsUrsaInstallation(previous!))
-                    summary.Text += " " + PackText("保留本机授权文件。", "保留本機授權檔案。",
-                        "Keep the local license.", "本機の認証ファイルは保持されます。");
+                    summary.Text += " " + PackText("保留本机授权和车库存档。", "保留本機授權和車庫存檔。",
+                        "Your license and garage saves will be kept.", "本機の認証とガレージのセーブデータは保持されます。");
                 choice = new([], [], [], true, false);
                 dialog.IsPrimaryButtonEnabled = true;
                 return;
@@ -512,8 +527,11 @@ public sealed partial class WorkshopPane
             {
                 warning.IsOpen = true;
                 warning.Message = PackText("将移除 ", "將移除 ", "Remove ", "削除予定 ") + string.Join(" / ",
-                    plan.Removed.Select(old => pack.Components.FirstOrDefault(c =>
-                        c.Id.Equals(old.Id, StringComparison.OrdinalIgnoreCase))?.LocalizedTitle(_language) ?? old.Id));
+                    plan.Removed.Select(old => retireX2 && old.Id.Equals("ursa_x2", StringComparison.OrdinalIgnoreCase)
+                        ? PackText("小鹏汇天 X2（新版不再提供）", "小鵬匯天 X2（新版不再提供）",
+                            "XPeng X2 (no longer included)", "XPeng X2（新版では提供終了）")
+                        : pack.Components.FirstOrDefault(c =>
+                            c.Id.Equals(old.Id, StringComparison.OrdinalIgnoreCase))?.LocalizedTitle(_language) ?? old.Id));
             }
             if (rows.All(row => row.Panel.Visibility != Visibility.Visible))
             {
