@@ -266,14 +266,37 @@ public sealed partial class MainWindow
         };
     }
 
+    private LauncherThemePack? _shellArtPack;
+    private bool _shellArtVisible;
+    private void RefreshShellArtwork(double width)
+    {
+        var pack = ActiveSkinPack;
+        if (pack?.Skin?.SlotIcons.Keys.Any(key => key.StartsWith("navigation.", StringComparison.Ordinal)) != true)
+            pack = null;
+        bool visible = pack is not null && (SideNavigationActive || width >= 870);
+        if (ReferenceEquals(_shellArtPack, pack) && _shellArtVisible == visible) return;
+        _shellArtPack = pack;
+        _shellArtVisible = visible;
+        SetShellLabels(SideNavigationActive);
+    }
+
     private void SetShellLabels(bool vertical)
     {
         string[] titles = ["shellHome", "shellLaunch", "workshopSection", "settings"];
+        string[] slots = ["navigation.home", "navigation.database", "navigation.workshop", "navigation.settings"];
         string[] glyphs = ["\uE80F", "\uE9D9", "\uE719", "\uE713"];
         for (int i = 0; i < _links.Length; i++)
         {
             string label = _text.Get(titles[i]);
-            if (vertical)
+            var art = _shellArtVisible ? SkinSlotArt.Create(_shellArtPack, slots[i], glyphs[i], 27) : null;
+            if (art is not null)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+                row.Children.Add(art);
+                row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+                _links[i].Content = row;
+            }
+            else if (vertical)
             {
                 var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
                 row.Children.Add(new FontIcon { Glyph = glyphs[i], FontSize = 16,
@@ -306,6 +329,7 @@ public sealed partial class MainWindow
     private void ResizeShellBar(double width)
     {
         if (_closed || width <= 0) return;
+        RefreshShellArtwork(width);
         // Root is already in DIPs. Keep the native caption slots intact, even on high-DPI monitors.
         double horizontal = Math.Clamp((width - 630) / 560, 0, 1);
         double vertical = Root.ActualHeight > 0 ? Math.Clamp((Root.ActualHeight - 350) / 250, 0, 1) : 1;

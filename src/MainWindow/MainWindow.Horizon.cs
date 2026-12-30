@@ -21,7 +21,7 @@ public sealed partial class MainWindow
     private Storyboard? _horizonMotion;
     private double _homeMenuWidth;
     private double _compactMenuWidth;
-    private readonly List<FontIcon> _homeMenuSymbols = [];
+    private readonly List<FrameworkElement> _homeMenuSymbols = [];
     private readonly List<TextBlock> _homeMenuLabels = [];
     private LinearGradientBrush? _readingSurface;
 
@@ -150,6 +150,7 @@ public sealed partial class MainWindow
         headroom -= ContinueSaveHeight;
         if (CenteredHome) headroom -= HomeProfile.MinHeight + HomeProfile.Margin.Top + BottomDock.RowSpacing;
         bool showMenu = OnLaunchPage || _skinRequestsHomeMenu;
+        if (showMenu && !ReferenceEquals(_homeArtPack, ActiveSkinPack)) SetHomeShortcutLabels(ActiveSkinPack);
         if (showMenu && _homeMenuWidth <= 0 && _homeMenuSymbols.Count > 0)
         {
             SetHomeMenuVisible(true);

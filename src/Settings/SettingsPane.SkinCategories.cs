@@ -98,6 +98,15 @@ public sealed partial class SettingsPane
             layout.Set(item.Labels, Grid.RowProperty, 0);
             layout.Set(item.Labels, Grid.ColumnProperty, 0);
             layout.Set(item.Labels, Grid.ColumnSpanProperty, 2);
+            if (button.Content is Grid content &&
+                SkinSlotArt.Create(_categoryArtPack, item.Slot, item.Icon.Glyph, tabs ? 24 : 36) is { } art)
+            {
+                art.Margin = new Thickness(0, 0, 7, 0);
+                content.Children.Add(art);
+                layout.OnReset(() => content.Children.Remove(art));
+                layout.Set(item.Labels, Grid.ColumnProperty, 1);
+                layout.Set(item.Labels, Grid.ColumnSpanProperty, 1);
+            }
             layout.Set(item.Title, TextBlock.ForegroundProperty, ink);
             layout.Set(item.Title, TextBlock.TextAlignmentProperty, tabs ? TextAlignment.Center : TextAlignment.Left);
             layout.Set(item.Title, TextBlock.FontSizeProperty, 14d);

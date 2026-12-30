@@ -45,9 +45,14 @@ public sealed partial class SettingsPane
 
     // Keep the real buttons, accessible names and index order. The author and the
     // layout editor can still move the same controls after this base layout is applied.
-    internal void ApplySkinOverview(string preset, SkinLayoutScope scope)
+    private LauncherThemePack? _categoryArtPack;
+
+    internal void ApplySkinOverview(LauncherThemePack pack, SkinLayoutScope scope)
     {
-        if (!_isOpen || _highContrast) return;
+        if (!_isOpen || _highContrast || pack.Skin is not { } skin) return;
+        string preset = skin.Appearance.SettingsLayout;
+        _categoryArtPack = pack;
+        scope.OnReset(() => _categoryArtPack = null);
         bool grouped = preset is "tabs" or "sidebar";
         if (grouped)
         {
@@ -58,7 +63,22 @@ public sealed partial class SettingsPane
             }
             preset = "tiles";
         }
-        if (!IsSettingsOverview || preset is not ("tiles" or "list")) return;
+        if (!IsSettingsOverview) return;
+        if (skin.AlbumOverview) preset = "album";
+        foreach (var item in _overviewEntries)
+        {
+            if (item.Button.Content is not Grid content ||
+                SkinSlotArt.Create(pack, item.Slot, item.Icon.Glyph, 40) is not { } art) continue;
+            item.Artwork = art;
+            content.Children.Add(art);
+            scope.Set(item.Icon, UIElement.VisibilityProperty, Visibility.Collapsed);
+            scope.OnReset(() => { item.Artwork = null; content.Children.Remove(art); });
+        }
+        if (preset is not ("tiles" or "list" or "album"))
+        {
+            if (skin.SlotIcons.Count != 0) LayoutOverviewTiles(force: true);
+            return;
+        }
 
         bool list = preset == "list";
         string? theme = _appearance.ActiveThemePackId;
@@ -112,7 +132,7 @@ public sealed partial class SettingsPane
         });
 
         scope.Set(SettingResults, FrameworkElement.MaxWidthProperty,
-            list ? SettingsOverviewLayout.ListWidthLimit : SettingsOverviewLayout.TileWidthLimit);
+            list ? SettingsOverviewLayout.ListWidthLimit : preset == "album" ? SettingsOverviewLayout.AlbumWidthLimit : SettingsOverviewLayout.TileWidthLimit);
         LayoutOverviewFrame(BackButton.Visibility == Visibility.Visible);
         LayoutOverviewTiles(force: true);
         StyleSkinOverview(list, grouped, scope);
@@ -170,6 +190,10 @@ public sealed partial class SettingsPane
         var (surface, over, down, text, secondary, accent, edge) = SkinSettingsColors(list);
         var border = list || grouped ? new Thickness(0, 0, 0, 1) : new Thickness(2, 2, 2, 4);
         bool animate = !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full;
+        bool album = _overviewPreset == "album";
+        var stamp = album && LauncherPalette.TryParseColor(_categoryArtPack?.DanmakuAccent, out var tint)
+            ? Brush(tint) : accent;
+        if (album) AddAlbumSearchTrim(accent, stamp, scope);
         AddOverviewScrollBar(surface, accent, scope);
         StyleButton(OverviewOptions, new Thickness(1));
         scope.Set(OverviewOptions, FrameworkElement.HeightProperty, double.NaN);
@@ -182,6 +206,12 @@ public sealed partial class SettingsPane
             scope.Set(item.Title, TextBlock.FontSizeProperty, list ? 14d : 15d);
             scope.Set(item.Title, TextBlock.ForegroundProperty, text);
             scope.Set(item.Description, TextBlock.ForegroundProperty, secondary);
+            if (album)
+            {
+                scope.Set(item.Description, TextBlock.FontSizeProperty, 11.5d);
+                scope.Set(item.Description, UIElement.OpacityProperty, .82d);
+                if (button.Content is Grid face) AddAlbumSeal(button, face, stamp, animate, scope);
+            }
             scope.Set(item.Icon, IconElement.ForegroundProperty, accent);
             if (list && button.Content is Grid content) AddOverviewMarker(button, content, accent, animate, scope);
         }

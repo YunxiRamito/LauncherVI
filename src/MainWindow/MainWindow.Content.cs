@@ -24,6 +24,15 @@ public sealed partial class MainWindow
         ConsolePane.ApplyLocalization(_text);
         ParamsFlyout.ApplyLocalization(_text);
         AiChatDrawer.ApplyLocalization(_text);
+        SetHomeShortcutLabels(ActiveSkinPack);
+        LocalizeHomeActions();
+    }
+
+    private LauncherThemePack? _homeArtPack;
+
+    private void SetHomeShortcutLabels(LauncherThemePack? pack)
+    {
+        _homeArtPack = pack;
         _homeMenuWidth = _compactMenuWidth = 0;
         _homeMenuSymbols.Clear();
         _homeMenuLabels.Clear();
@@ -44,9 +53,11 @@ public sealed partial class MainWindow
                 FontSize = 15,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            _homeMenuSymbols.Add(symbol);
+            FrameworkElement visual = (FrameworkElement?)SkinSlotArt.Create(pack,
+                "settings." + key.ToLowerInvariant(), symbol.Glyph, 28) ?? symbol;
+            _homeMenuSymbols.Add(visual);
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
-            row.Children.Add(symbol);
+            row.Children.Add(visual);
             var title = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
             _homeMenuLabels.Add(title);
             row.Children.Add(title);
@@ -54,6 +65,10 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(item, label);
             ToolTipService.SetToolTip(item, label);
         }
+    }
+
+    private void LocalizeHomeActions()
+    {
         string aiLabel = _text.Get("aiAssistantButton");
         if (string.IsNullOrEmpty(aiLabel) || aiLabel == "aiAssistantButton")
             aiLabel = "AI 助手";

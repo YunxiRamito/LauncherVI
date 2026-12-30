@@ -205,6 +205,29 @@ internal static partial class Program
             byte[] oversizedIcon = IconHeader(16, 16);
             Array.Resize(ref oversizedIcon, LauncherSkinValidation.MaxIconBytes + 1);
             await Reject("oversized icon", iconOnly, ("brand/icon.png", oversizedIcon));
+            const string iconIndex = "icons/slots.json";
+            var artTheme = Theme(new { assets = new[] { iconIndex, "face.png" } });
+            const string map = """{"overview":"album","settings.general":"face.png","navigation.home":"face.png"}""";
+            await store.UpgradeArchiveAsync(Package(artTheme, (iconIndex, Bytes(map)), ("face.png", IconHeader(256, 256))), id);
+            var album = store.LoadInstalled().Single().Skin!;
+            Assert(album.AlbumOverview && album.SlotIcons.Count == 2 && album.SlotIcons["settings.general"] == "face.png",
+                "album and slot images survive install and reload");
+            var navigationOnlyPackage = Package(Theme(new { assets = new[] { iconIndex, "face.png" } }),
+                (iconIndex, Bytes("""{"navigation.home":"face.png"}""")), ("face.png", IconHeader(16, 16)));
+            await store.UpgradeArchiveAsync(navigationOnlyPackage, id);
+            var navigationOnly = store.LoadInstalled().Single().Skin!;
+            Assert(!navigationOnly.AlbumOverview && navigationOnly.SlotIcons.Count == 1 &&
+                navigationOnly.SlotIcons["navigation.home"] == "face.png",
+                "icons can be used without album mode and do not retain prior mappings");
+            foreach (string bad in new[] { "[]", "{", """{"overview":"album"}""",
+                """{"settings.general":"../face.png"}""", """{"settings.general":"not-listed.png"}""",
+                """{"settings.general":"face.png","settings.general":"face.png"}""",
+                """{"titlebar.caption":"face.png"}""", """{"settings.general":false}""",
+                """{"overview":"cards","settings.general":"face.png"}""",
+                """{"overview":"album","settings.general":"face.png","overview":"album"}""", "{}" })
+                await Reject("bad icon map", artTheme, (iconIndex, Bytes(bad)), ("face.png", IconHeader(32, 32)));
+            await Reject("rectangular slot icon", artTheme, (iconIndex, Bytes(map)), ("face.png", IconHeader(90, 60)));
+            await Reject("large icon map", artTheme, (iconIndex, Bytes(map.PadRight(16385))), ("face.png", IconHeader(32, 32)));
             const string navXml = """<Layout dock="bottom"><Slot id="navigation.home"/></Layout>""";
             object Nav(string name) => Theme(new { layouts = new Dictionary<string, string> { [name] = "nav.xml" } });
             const string nested = "navigation.settings.personalization";

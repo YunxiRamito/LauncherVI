@@ -55,6 +55,26 @@
 - `sounds` 的事件包括 `click`、`back`、`select`、`toggleOn`、`toggleOff`、`sliderDrag`、`sliderRelease`、`expand`、`collapse`、`success` 和 `error`。允许 WAV、MP3 和 M4A。
 - 主题布局只开放声明式 XML。作者可以排列、装饰和替换受支持的组件，系统操作、紧急更新和权限确认始终由启动器保留。禁止提交原始 XAML、事件处理器、外部资源或可执行文件。
 
+## 分类图标与图册布局
+
+将 `icons/slots.json` 和其中引用的每个 PNG 都列入 `skin.assets`。下例给首页导航和通用设置换图标，并开启图册式设置总览。
+
+```json
+{
+  "overview": "album",
+  "navigation.home": "icons/home.png",
+  "settings.general": "icons/gear.png"
+}
+```
+
+索引为最多 16 KiB 的 JSON 对象，键区分大小写，不可重复。图标尺寸和大小限制与 `launcherIcon` 相同。可共用同一张图片。
+
+- `navigation.` 支持 `home`、`database`、`workshop`、`settings`。宽度不足时保留文字。
+- `settings.` 支持 `personalization`、`widgets`、`general`、`account`、`notifications`、`connection`、`gamedirectory`、`repositorysection`、`savessection`、`launchparams`、`precompile`、`updates`、`aiintegration`、`about`。分类栏和对应的首页快捷入口也会使用该图标。
+- `overview` 可省略。指定 `album` 时须提供至少一个设置图标。总览按可用宽度自动分为一至五列，末行居中，保留搜索、翻译与键盘操作。搜索栏和选中标记使用主题强调色，并可搭配 `danmakuAccent` 作为第二种印色。分类详情仍遵循 `settingsLayout`。
+
+未提供的图标使用原生字形。旧版 v2 客户端按普通资源处理索引，继续使用原布局和图标。
+
 ## 制作与导入
 
 从下面的示例复制一个目录，修改 `id`、`displayName` 和对应文件。在启动器源码根目录使用 PowerShell 7.2 或更新版本和 .NET 8 SDK 运行打包命令，输出文件必须位于源码目录外，且不能已经存在。

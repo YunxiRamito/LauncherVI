@@ -55,7 +55,7 @@ public sealed partial class MainWindow
             };
             if (skin is not null)
             {
-                if (area == "settings") PreferencesPane.ApplySkinOverview(skin.Appearance.SettingsLayout, scope);
+                if (area == "settings") PreferencesPane.ApplySkinOverview(pack, scope);
                 if (area == "home") ApplySkinHomeLayout(skin.Appearance.HomeLayout, compactCenter, scope);
             }
             var slots = CollectSkinSlots(area);
@@ -397,6 +397,7 @@ public sealed partial class MainWindow
                 if (slot.Face is Button button) templates.Add((button, node.Template));
                 if (node.Id == "home.menu")
                 {
+                    if (!ReferenceEquals(_homeArtPack, ActiveSkinPack)) SetHomeShortcutLabels(ActiveSkinPack);
                     _skinRequestsHomeMenu = true;
                     scope.OnReset(() =>
                     {

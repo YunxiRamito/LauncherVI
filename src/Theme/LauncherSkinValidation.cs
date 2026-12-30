@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace LauncherVI;
@@ -12,6 +13,8 @@ internal sealed partial class LauncherSkin
     [JsonIgnore] internal Dictionary<string, SkinNavigationBar> NavigationBars { get; } = new(StringComparer.Ordinal);
     [JsonIgnore] internal List<SkinLayoutStyle> ParsedStyles { get; } = new();
     [JsonIgnore] internal HashSet<string> AnimatedWebP { get; } = new(StringComparer.Ordinal);
+    [JsonIgnore] internal Dictionary<string, string> SlotIcons { get; } = new(StringComparer.Ordinal);
+    [JsonIgnore] internal bool AlbumOverview { get; set; }
 }
 
 /// <summary>Pure managed validation shared by local import, updates and every installed-pack reload.</summary>
@@ -36,6 +39,8 @@ internal static class LauncherSkinValidation
         skin.NavigationBars.Clear();
         skin.ParsedStyles.Clear();
         skin.AnimatedWebP.Clear();
+        skin.SlotIcons.Clear();
+        skin.AlbumOverview = false;
         ValidateAppearance(skin.Appearance, rootPath);
         if (skin.Layouts.Count + skin.Styles.Count > MaxXmlFiles)
             throw Invalid($"A skin may reference up to {MaxXmlFiles} XML files.", rootPath);
@@ -93,6 +98,8 @@ internal static class LauncherSkinValidation
             Register(path, IsAsset(Extension(path)));
             if (!assets.Add(path)) throw Invalid("Duplicate asset path.", path);
         }
+        // An optional asset index keeps the v2 manifest readable by older clients.
+        if (assets.Contains("icons/slots.json")) ReadSlotIcons(skin, rootPath, assets);
         if (skin.LauncherIcon is { } icon)
         {
             Register(icon, Extension(icon) == ".png");
@@ -141,11 +148,48 @@ internal static class LauncherSkinValidation
             throw new LauncherThemePackValidationException("Invalid skin XML.", rootPath, error);
         }
 
-        if (!hasLegacyContent && skin.LauncherIcon is null && skin.Layouts.Count == 0 && skin.Styles.Count == 0 &&
+        if (!hasLegacyContent && skin.LauncherIcon is null && skin.SlotIcons.Count == 0 && skin.Layouts.Count == 0 && skin.Styles.Count == 0 &&
             skin.Backgrounds.Count == 0 && skin.Animations.Count == 0 && skin.Sounds.Count == 0 &&
             skin.Appearance is { WindowStyle: "user", Mode: "user", CornerRadius: null, Light: null, Dark: null,
                 HomeLayout: "native", SettingsLayout: "native", WidgetStyle: "native", Material: "native" })
             throw Invalid("A theme must provide at least one usable feature.", rootPath);
+    }
+
+    private static void ReadSlotIcons(LauncherSkin skin, string root, HashSet<string> assets)
+    {
+        const string index = "icons/slots.json";
+        using var source = OpenResource(root, index);
+        if (source.Length > 16384) throw Invalid("Icon index exceeds 16 KiB.", index);
+        try
+        {
+            using var doc = JsonDocument.Parse(source, new JsonDocumentOptions { MaxDepth = 2 });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) throw Invalid("Expected an icon map.", index);
+            var checkedIcons = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var field in doc.RootElement.EnumerateObject())
+            {
+                if (field.Value.ValueKind != JsonValueKind.String)
+                    throw Invalid("Expected an icon path.", index);
+                string value = field.Value.GetString()!;
+                if (field.Name == "overview" && value == "album" && !skin.AlbumOverview)
+                {
+                    skin.AlbumOverview = true;
+                    continue;
+                }
+                if (field.Name is not ("navigation.home" or "navigation.database" or "navigation.workshop" or
+                    "navigation.settings" or "settings.personalization" or "settings.account" or "settings.general" or
+                    "settings.gamedirectory" or "settings.widgets" or "settings.repositorysection" or "settings.savessection" or
+                    "settings.connection" or "settings.notifications" or "settings.launchparams" or "settings.precompile" or
+                    "settings.updates" or "settings.aiintegration" or "settings.about") ||
+                    !assets.Contains(value) || Extension(value) != ".png" || !skin.SlotIcons.TryAdd(field.Name, value))
+                    throw Invalid("Unknown or duplicate icon target, or undeclared PNG.", index);
+                if (!checkedIcons.Add(value)) continue;
+                using var icon = OpenResource(root, value);
+                ValidateIconHeader(icon, value);
+            }
+            if (skin.AlbumOverview && !skin.SlotIcons.Keys.Any(k => k.StartsWith("settings.", StringComparison.Ordinal)))
+                throw Invalid("Album overview needs a settings icon.", index);
+        }
+        catch (JsonException ex) { throw new LauncherThemePackValidationException("Invalid icon map.", index, ex); }
     }
 
     private static void ValidateAppearance(LauncherSkinAppearance appearance, string rootPath)

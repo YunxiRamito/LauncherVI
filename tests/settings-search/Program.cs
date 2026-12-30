@@ -31,6 +31,31 @@ foreach (var (width, columns) in new[] { (340, 1), (400, 2), (582, 2), (660, 3),
     }
 }
 
+foreach (double scale in new[] { 1, 1.25, 1.5, 2 })
+{
+    var album = SettingsOverviewLayout.Measure(955, 437, 14, scale, "album");
+    Check(album.Columns == 5 && album.Rows == 3 && album.Below(9, 14) == 13 &&
+        3 * album.TileMinHeight + 2 * album.RowGap <= 437, "Three illustrated rows fit the desktop viewport");
+    Check(album.Track(10, 14) == 1 && album.Track(13, 14) == 7 && album.TrackSpan == 2,
+        "Four album cards occupy eight of ten tracks with equal margins");
+    var narrow = SettingsOverviewLayout.Measure(575, 281, 14, scale, "album");
+    Check(narrow.Columns == 3 && narrow.Rows == 5 && narrow.Below(11, 14) == 13,
+        "Short albums keep the final category keyboard accessible");
+    foreach (int width in new[] { 250, 390, 575, 710, 824 })
+    {
+        var grid = SettingsOverviewLayout.Measure(width, 330, 14, scale, "album");
+        int start = (grid.Rows - 1) * grid.Columns;
+        Check(grid.Track(start, 14) + grid.Track(13, 14) + grid.TrackSpan == grid.Columns * 2,
+            "Partial row stays centered");
+        for (int i = start; i < 14; i++)
+            Check(grid.Below(grid.Above(i, 14), 14) == i, "Up and Down return to the same album entry");
+        for (int i = Math.Max(grid.Columns, start - grid.Columns); i < start; i++)
+            Check(grid.Below(i, 14) >= start && grid.Below(i, 14) < 14 &&
+                grid.Above(grid.Below(i, 14), 14) >= i - i % grid.Columns,
+                $"Album arrow {i}->{grid.Below(i, 14)}->{grid.Above(grid.Below(i, 14), 14)} " +
+                $"at width {width} and {grid.Columns} columns");
+    }
+}
 var medium = SettingsOverviewLayout.Measure(904, 394, 14, 1.5);
 Check(medium.Columns == 5 && medium.Rows == 3 && medium.TileMinHeight * 3 + medium.RowGap * 2 <= 394,
     "All 14 categories fit in three rows in a 1440 x 810 window at 150%");

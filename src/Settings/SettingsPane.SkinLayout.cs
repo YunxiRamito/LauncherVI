@@ -26,7 +26,7 @@ public sealed partial class SettingsPane
             slots.Add("settings.search", new(NavSearchHost, NavSearchBox));
             foreach (var entry in _overviewEntries)
             {
-                string id = "settings." + ((string)entry.Button.Tag).ToLowerInvariant();
+                string id = entry.Slot;
                 slots.Add(id, new(entry.Button, entry.Button, true, entry.Title, (styles, ink) =>
                 {
                     // Explicit per-category colors may invert the preset's surface. Keep

@@ -6,6 +6,7 @@ internal readonly record struct SettingsOverviewLayout(int Columns, int Rows, do
 {
     internal bool IconBesideText => Columns <= 3;
     internal const double TileWidthLimit = 808, ListWidthLimit = 608;
+    internal const double AlbumWidthLimit = 824;
     internal const double ScrollBarWidth = 16;
 
     // Leave enough space for the field and its complete description, even when
@@ -31,13 +32,20 @@ internal readonly record struct SettingsOverviewLayout(int Columns, int Rows, do
             double content = Math.Min(ListWidthLimit, available);
             return (start, content, Math.Max(0, width - start - content - ScrollBarWidth));
         }
-        double length = Math.Clamp(width - start - gutter, 0, TileWidthLimit);
+        double length = Math.Clamp(width - start - gutter, 0, preset == "album" ? AlbumWidthLimit : TileWidthLimit);
         double left = Math.Max(start, (width - length) / 2);
         return (left, length, Math.Max(0, width - left - length - ScrollBarWidth));
     }
 
     internal static SettingsOverviewLayout Measure(double width, double height, int count, double scale, string preset = "native")
     {
+        if (preset == "album")
+        {
+            // Leave room around each illustration and allow translations to expand Auto rows.
+            int across = width >= 784 ? 5 : width >= 608 ? 4 : width >= 450 ? 3 : width >= 294 ? 2 : 1;
+            return FitRows(across, count, height, scale, across >= 4 ? 16 : 12, 122, 152)
+                with { CenterLastRow = true };
+        }
         if (preset is "tiles" or "list")
         {
             bool tiles = preset == "tiles";
@@ -78,8 +86,22 @@ internal readonly record struct SettingsOverviewLayout(int Columns, int Rows, do
         return new(columns, rows, gap, Math.Clamp(rowHeight, minHeight, maxHeight));
     }
 
-    // With a partial last row, Down reaches the nearest item in that row.
-    // A second Down stays in the same column.
-    internal int Below(int index, int count) =>
-        index < 0 ? 0 : index / Columns >= Rows - 1 ? index : Math.Min(index + Columns, count - 1);
+    // Two equal tracks per album card let the final row start half a card in.
+    private bool CenterLastRow { get; init; }
+    internal int TrackSpan => CenterLastRow ? 2 : 1;
+    private int Inset(int count) => CenterLastRow ? (Columns - count % Columns) % Columns : 0;
+    internal int Track(int index, int count) =>
+        index % Columns * TrackSpan + (index / Columns == Rows - 1 ? Inset(count) : 0);
+
+    internal int Below(int index, int count)
+    {
+        if (index < 0) return 0;
+        int row = index / Columns;
+        if (row >= Rows - 1) return index;
+        if (row < Rows - 2) return index + Columns;
+        return Math.Clamp(index + Columns - Inset(count) / 2, (row + 1) * Columns, count - 1);
+    }
+
+    internal int Above(int index, int count) =>
+        index - Columns + (index / Columns == Rows - 1 ? Inset(count) / 2 : 0);
 }
