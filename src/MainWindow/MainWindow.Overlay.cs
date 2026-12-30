@@ -449,7 +449,7 @@ public sealed partial class MainWindow
         // 开场动画 / 游戏加载页会盖满整屏，而且它是"一次性播完就收"的东西；
         // 浮层这时候露出来只会碍眼（用户实测：开场时弹幕按钮叠在画面上）。
         bool wordmarkEntrance = _wordmarkSkip is not null && _revealingHome;
-        bool hiddenByHost = OnLaunchPage || (_startupHomePending && !wordmarkEntrance) || _themePlaybackHidesCaption ||
+        bool hiddenByHost = _basePage != ShellPage.Home || (_startupHomePending && !wordmarkEntrance) || _themePlaybackHidesCaption ||
             _hostWindowState.IsMinimized || _overlayPanelsOpen || ThemePlayback.HasLauncherRun;
 
         foreach (var mount in _overlayMounts)

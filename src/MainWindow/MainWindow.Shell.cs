@@ -9,7 +9,8 @@ using Windows.System;
 
 namespace LauncherVI;
 
-internal enum ShellPage { Home, Launch, Workshop, Settings }
+// Stable keyboard IDs. The physical order is defined by ShellLinks and the active skin.
+internal enum ShellPage { Home, Launch, Workshop, Settings, Multiplayer }
 
 // Centre the three page titles in the same row as the workshop tabs.
 internal static class ShellPageHeader
@@ -68,7 +69,7 @@ public sealed partial class MainWindow
 
     private void InitializeShell()
     {
-        _links = [NavHome, NavLaunch, NavWorkshop, NavSettings];
+        _links = [NavHome, NavLaunch, NavWorkshop, NavSettings, NavMultiplayer];
         for (int i = 0; i < _links.Length; i++)
         {
             var button = _links[i];
@@ -120,6 +121,7 @@ public sealed partial class MainWindow
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated) HideFramePreview();
         };
+        _modules.GameLaunch.OnClose("multiplayer.page", LeaveMultiplayerPage);
         _modules.Core.OnClose("Shell", () =>
         {
             ++_navigationGeneration;
@@ -146,7 +148,8 @@ public sealed partial class MainWindow
             Root.XamlRoot is not { } root || FocusManager.GetFocusedElement(root) is not Button source) return;
         var key = ShellDirectionKey(args.Key);
         if (key is not (VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down) ||
-            _spatialControls.Contains(source) || (source.Parent != ShellLinks && (!OnLaunchPage || MainInteractionBlocked)) ||
+            _spatialControls.Contains(source) || (source.Parent != ShellLinks &&
+                (_visiblePage is not (ShellPage.Launch or ShellPage.Multiplayer) || MainInteractionBlocked)) ||
             !CanReceiveShellFocus(source) || !ShellOwnsShortcut()) return;
         if (ShellNeighbor(source, key) is not { } next)
         {
@@ -198,7 +201,7 @@ public sealed partial class MainWindow
 
     private Control? ShellNeighbor(Button source, VirtualKey key)
     {
-        // Physical navigation follows the visible strip. _links keeps the stable page IDs for Ctrl+1..4.
+        // Physical navigation follows the visible strip. _links keeps the stable page IDs for Ctrl+1..5.
         if (source.Parent == ShellLinks)
         {
             if (key == (SideNavigationActive ? VirtualKey.Up : VirtualKey.Left)) return AdjacentButton(ShellLinks, source, -1);
@@ -209,12 +212,19 @@ public sealed partial class MainWindow
             if (MainOverlayOpen) return null;
             if (_shellEntry is { } entry && entry.Navigation == _navigationGeneration &&
                 entry.Target.TryGetTarget(out var previous) && CanReceiveShellFocus(previous)) return previous;
+            if (_visiblePage == ShellPage.Multiplayer) return MultiplayerEdgeButton();
             if (DatabaseHost.Visibility == Visibility.Visible)
                 return AvailableButton(_scoutTabs.ElementAtOrDefault((int)_scoutSection).Tab)
                     ?? _scoutTabs.Select(item => item.Tab).FirstOrDefault(CanReceiveShellFocus) ?? AvailableButton(DatabaseRefresh);
             if (OnLaunchPage) return ReachableShelfButton() ?? AvailableButton(ShelfBrowse);
             return BottomNavigationActive ? HomeActionTarget ?? FirstDockButton ?? HomeMenuTarget
                 : HomeMenuTarget ?? HomeActionTarget ?? FirstDockButton;
+        }
+        if (_visiblePage == ShellPage.Multiplayer && !MainInteractionBlocked)
+        {
+            var edge = SideNavigationActive ? VirtualKey.Left : BottomNavigationActive ? VirtualKey.Down : VirtualKey.Up;
+            if (key != edge) return null;
+            return source == MultiplayerEdgeButton() ? ActiveShellLink : null;
         }
         if (!OnLaunchPage || MainInteractionBlocked) return null;
         if (SideNavigationActive && key == VirtualKey.Left &&
@@ -266,19 +276,27 @@ public sealed partial class MainWindow
         };
     }
 
-    private void SetShellLabels(bool vertical)
+    // Skip the surrounding ScrollViewer when entering from a keyboard or gamepad.
+    private Button? MultiplayerEdgeButton() => BottomNavigationActive
+        ? AvailableButton(MultiplayerStatus) ?? AvailableButton(MultiplayerDetails) ?? AvailableButton(MultiplayerPicker)
+        : AvailableButton(MultiplayerPicker) ?? AvailableButton(MultiplayerJoin) ?? AvailableButton(MultiplayerDetails);
+
+    private bool _shellIconsOnly;
+
+    private void SetShellLabels(bool vertical, bool iconsOnly = false)
     {
-        string[] titles = ["shellHome", "shellLaunch", "workshopSection", "settings"];
-        string[] glyphs = ["\uE80F", "\uE9D9", "\uE719", "\uE713"];
+        _shellIconsOnly = iconsOnly;
+        string[] titles = ["shellHome", "shellLaunch", "workshopSection", "settings", "shellMultiplayer"];
+        string[] glyphs = ["\uE80F", "\uE9D9", "\uE719", "\uE713", "\uE716"];
         for (int i = 0; i < _links.Length; i++)
         {
             string label = _text.Get(titles[i]);
-            if (vertical)
+            if (vertical || iconsOnly)
             {
                 var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
                 row.Children.Add(new FontIcon { Glyph = glyphs[i], FontSize = 16,
                     FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") });
-                row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+                if (!iconsOnly) row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
                 _links[i].Content = row;
             }
             else _links[i].Content = label;
@@ -349,6 +367,10 @@ public sealed partial class MainWindow
         TitleBar.ColumnDefinitions[2].MinWidth = tools;
         double available = width - CaptionInset.Width.Value - tools;
         double fixedLeft = gutter + TitleBarContent.ColumnSpacing;
+        // At high DPI five translated labels may no longer fit even without the brand.
+        // Keep shortcut tooltips and screen-reader names on the compact strip.
+        bool iconsOnly = !DetachedNavigation && available - fixedLeft < 340;
+        if (iconsOnly != _shellIconsOnly) SetShellLabels(SideNavigationActive, iconsOnly);
         VersionBadge.Visibility = width < 870 ? Visibility.Collapsed : Visibility.Visible;
         BrandFit.MaxWidth = double.PositiveInfinity;
         TitleBrand.Measure(space);
@@ -407,6 +429,7 @@ public sealed partial class MainWindow
     {
         bool move = page != _visiblePage;
         if (move) RememberShellPage(page);
+        if (move && _visiblePage == ShellPage.Multiplayer) LeaveMultiplayerPage();
         bool settingsChanged = (_visiblePage == ShellPage.Settings) != (page == ShellPage.Settings);
         _visiblePage = page;
         if (settingsChanged) UpdateWallpaperPlaybackState();
@@ -414,6 +437,9 @@ public sealed partial class MainWindow
         // WinUI can apply the parent fade to each child separately. Keep the
         // underlying page arranged for a fast return, but out of the blend.
         Stage.Opacity = page == ShellPage.Home ? 1 : 0;
+        MultiplayerPane.Visibility = page == ShellPage.Multiplayer ? Visibility.Visible : Visibility.Collapsed;
+        MultiplayerPane.IsHitTestVisible = page == ShellPage.Multiplayer && !MainInteractionBlocked;
+        if (page == ShellPage.Multiplayer) RefreshMultiplayerPage();
         // Repository and save settings share the database tab but own the entire content area.
         DatabaseHost.Opacity = page == ShellPage.Launch && !PreferencesPane.IsOpen ? 1 : 0;
         DatabaseHost.IsHitTestVisible = page == ShellPage.Launch &&

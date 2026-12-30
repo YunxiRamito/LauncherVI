@@ -115,6 +115,26 @@ internal static class LauncherLarpLaunch
         return CopyPlan(plan, args, env, notes);
     }
 
+    // Overlay the validated destination only on the actual game process. Never put it in
+    // launch plans shared with plugins, logs, crash recovery, precompilation or telemetry.
+    internal static Dictionary<string, string> MultiplayerEnvironmentFor(string exe,
+        IReadOnlyDictionary<string, string> source, string address, bool official)
+    {
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in source) env[pair.Key] = pair.Value;
+        env["VODKA_PLAY_ONLINE"] = "1";
+        env["FASTERMP_NO_ANALYTICS"] = "1";
+        env["SIXM_LAUNCH_JOIN"] = address;
+        if (official)
+        {
+            env["LARP_LAZY_PIPELINES"] = "1";
+            env["LARP_ANISO_16"] = "1";
+            env["LARP_SHARPENING"] = "0.5";
+        }
+        ApplyRuntimeMediaEnv(env, Path.GetDirectoryName(exe)!, preferBundledStreamline: IsVodkaPackage(exe));
+        return env;
+    }
+
     private static void ApplyRuntimeMediaEnv(Dictionary<string, string> env, string bin,
         bool preferBundledStreamline = false)
     {

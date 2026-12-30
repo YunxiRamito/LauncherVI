@@ -26,7 +26,7 @@ public sealed partial class WorkshopPane
 
     private static bool MatchesPackLayout(WorkshopPack pack, ModTargetBuild build, WorkshopInstalledRecord installed) =>
         installed.PackLayout == pack.Layout &&
-        (pack.Layout != "ursa-v1" || (installed.PackTargetPrefix is null or "" or "bin" &&
+        (!pack.IsUrsa || (installed.PackTargetPrefix is null or "" or "bin" &&
             LauncherWorkshopRegistry.SameNormalizedPath(
                 LauncherWorkshopStore.UrsaInstallDirectory(pack, build), InstalledUrsaDirectory(installed))));
 

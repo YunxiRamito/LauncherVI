@@ -493,7 +493,34 @@ public sealed partial class MainWindow
     /// <summary>
     /// 默认只部署选中的版本和组件。开启一键启动后，部署成功会继续预检、编译和启动。
     /// </summary>
-    private async Task RunLaunchFlowAsync(bool fromButton = false, LaunchTrial? trial = null)
+    private async Task LaunchMultiplayerAsync(MultiplayerServer server, string expectedExe)
+    {
+        if (_closed || _launchInFlight || _waitingForNoticePolicy || RequiredUpdateBlocking) return;
+        var repo = SelectedRepository;
+        var installed = repo is null ? null : _settingsSession.Current.FindInstalled(repo);
+        if (repo is null || installed is null || !MultiplayerServer.SupportsRepository(repo) ||
+            !MultiplayerServer.IsValidAddress(server.Address) || !Path.IsPathFullyQualified(expectedExe))
+        {
+            ShowLauncherNotice("multiplayer.recheck", _text.Get("launchFailedTitle"), MpText("recheck"));
+            return;
+        }
+        var request = new MultiplayerLaunch(server, expectedExe, repo, installed.Version, installed.PortDir);
+        await NavigateToAsync(ShellPage.Home);
+        if (_closed || _visiblePage != ShellPage.Home) return;
+        if (!MultiplayerSelectionMatches(request))
+        {
+            SetLaunchHintSticky(MpText("recheck"));
+            return;
+        }
+        await RunLaunchFlowAsync(multiplayer: request);
+    }
+
+    private bool MultiplayerSelectionMatches(MultiplayerLaunch request) =>
+        request.Matches(SelectedRepository, RepositoryPickerPanel.SelectedVersion,
+            _settingsSession.Current.FindInstalled(request.Repo));
+
+    private async Task RunLaunchFlowAsync(bool fromButton = false, LaunchTrial? trial = null,
+        MultiplayerLaunch? multiplayer = null)
     {
         if (_closed || _updateHandoffInProgress || _closingForExplicitUpdate || _exitRequested || RequiredUpdateBlocking ||
             SkinEditorOpen || _launchInFlight || _waitingForNoticePolicy)
@@ -539,7 +566,12 @@ public sealed partial class MainWindow
         // 适配器只用来补启动契约（参数模板 / 预编译命令）。本站仓库直接下载安装，
         // 没有适配器条目也照常部署启动，不再在这里拦下来。
         var adapter = _repositories.AdapterFor(repo);
-        if (settings.Launch.SingleInstance && LauncherProcess.IsRunningNoPump(_gameProcess))
+        if (multiplayer is not null && (!MultiplayerSelectionMatches(multiplayer) || trial is not null))
+        {
+            SetLaunchHintSticky(MpText("recheck"));
+            return;
+        }
+        if ((settings.Launch.SingleInstance || multiplayer is not null) && LauncherProcess.IsRunningNoPump(_gameProcess))
         {
             SetLaunchHint(_text.Get("launchAlreadyRunning"));
             return;
@@ -560,8 +592,11 @@ public sealed partial class MainWindow
         _launchHintOverride = null;
         Interlocked.Exchange(ref _larpPipelinePeak, 0);
         var job = _jobs.Start("launch", repo, repo);
-        var stages = new LaunchStages(settings.Launch.OneClickLaunch, trial is not null, installAction is not null,
-            _text.Get("recoverySelectionChanged"));
+        // Multiplayer, like a recovery trial, must not redeploy a different build midway.
+        var stages = multiplayer is null
+            ? new LaunchStages(settings.Launch.OneClickLaunch, trial is not null, installAction is not null,
+                _text.Get("recoverySelectionChanged"))
+            : new LaunchStages(true, true, false, MpText("recheck"));
         var flow = new GameLaunchFlow(_preparation, _modules.GameLaunch, job, stages);
         var destination = LaunchStep.Ready;
         GameRunSampling? sampling = null;
@@ -724,6 +759,9 @@ public sealed partial class MainWindow
                 return;
             }
             var (plan, planSettings, nerrNative, isLarpFamily, larpGpu) = prepared;
+            if (multiplayer is not null && (!multiplayer.MatchesExecutable(plan.Exe) || nerrNative ||
+                !multiplayer.Matches(repo, requestedVersion, installed)))
+                throw new InvalidOperationException(MpText("recheck"));
             var activeParams = planSettings.EffectiveParamsFor(repo);
             var larpOutput = isLarpFamily ? new LauncherLarpLaunch.Output() : null;
             var mode = isLarpFamily ? await ChooseLarpModeAsync(plan, token) : LarpSafeMode.Choice.Automatic;
@@ -791,13 +829,26 @@ public sealed partial class MainWindow
             // DLL) shows up in the console and the log instead of vanishing.
             stages.FailureStage = "launch-process";
             var gameJob = job;
-            var recoveryCapture = prepared.CaptureAsync(_recovery, plan, trial, mode, installed, portProfile);
+            var recoveryCapture = multiplayer is null
+                ? prepared.CaptureAsync(_recovery, plan, trial, mode, installed, portProfile) : null;
 
             // 插件 Mod 与会话记账统一走 MainWindow.PluginSession：
             // ApplyMods → NotifyLaunching 在这里，NotifyStarted 在进程起来之后，NotifyExited 在退出监视里。
             attempt = await BeginPluginLaunchAsync(plan, repo, installed.Version, note => job.Log(note));
             if (!attempt.IsVisible || RequiredUpdateBlocking) throw new OperationCanceledException();
             token.ThrowIfCancellationRequested();
+
+            if (multiplayer is not null)
+            {
+                // Recheck after plugin contributions and asynchronous preflight. No await
+                // separates this selection check from process creation.
+                bool ready = await multiplayer.CheckFilesAsync(plan.Exe, token);
+                token.ThrowIfCancellationRequested();
+                if (!attempt.IsVisible || RequiredUpdateBlocking || _closed || _exitRequested)
+                    throw new OperationCanceledException();
+                if (!ready || !MultiplayerSelectionMatches(multiplayer))
+                    throw new InvalidOperationException(MpText("recheck"));
+            }
 
             PreparedLaunch.LogPlan(job, plan);
             // 日志模式：输出照样回显到这里，同时多开一个命令行窗口显示同一份内容。
@@ -820,12 +871,17 @@ public sealed partial class MainWindow
                     benchmarkFpsObserver: benchmarkFpsObserver,
                     exitedBeforeWindow: windowObservation == StartupWindowObservation.ExitedBeforeWindow,
                     runVersion: runVersion, runContract: contractVersion, runPortDir: runPortDir,
+                    multiplayer: multiplayer is not null,
                     recoveryCapture: windowObservation == StartupWindowObservation.Seen ? recoveryCapture : null));
             sampling = run;
             int gameGeneration = _stageGeneration;
             var settingsRun = attempt.Settings;
+            var processEnvironment = LarpSafeMode.EnvironmentFor(plan, mode);
+            if (multiplayer is not null)
+                processEnvironment = LauncherLarpLaunch.MultiplayerEnvironmentFor(plan.Exe, processEnvironment,
+                    multiplayer.Server.Address, multiplayer.Server.IsOfficial);
             Process StartProcess() => LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir,
-                LarpSafeMode.EnvironmentFor(plan, mode),
+                processEnvironment,
                 line =>
                 {
                     if (larpOutput is not null && LarpSafeMode.IsBanner(line))
@@ -854,6 +910,8 @@ public sealed partial class MainWindow
                     _ => "未检测到游戏窗口，请检查 Nerr 的准备日志后重试。"
                 });
             var (startedProcess, runStartedAt) = game;
+            if (multiplayer is not null)
+                _modules.GameLaunch.TryRun("multiplayer.history", () => RecordMultiplayerLaunch(multiplayer.Server));
             if (nerrNative) job.Log("已识别 Nerr Native 游戏窗口。");
             // 采样与退出观察共用同一次启动的版本和结局，准备任务取消不代表游戏已退出。
             var sampler = LauncherBenchmarkCollector.TrackGameRunAsync(
@@ -1755,7 +1813,7 @@ public sealed partial class MainWindow
         GameRunSampling? sampling = null,
         FallbackFpsCollector? benchmarkFpsObserver = null, bool exitedBeforeWindow = false, string? runVersion = null,
         RepositoryVersion? runContract = null, string? runPortDir = null,
-        Task<KnownGoodRun?>? recoveryCapture = null)
+        Task<KnownGoodRun?>? recoveryCapture = null, bool multiplayer = false)
     {
         var lifetime = _modules.GameLaunch;
         int generation = _launchFlowGeneration;
@@ -1810,7 +1868,8 @@ public sealed partial class MainWindow
                 elapsedSeconds: outcome.Seconds, nativeExit: nativeExit, runVersion: runVersion));
         }
 
-        if (result.CanRetry && plan is not null)
+        // Generic retries lack the server selection and file checks for a multiplayer launch.
+        if (!multiplayer && result.CanRetry && plan is not null)
         {
             GameExitRetry? retry = null;
             await lifetime.RunAsync("game.retry-plan", async () =>

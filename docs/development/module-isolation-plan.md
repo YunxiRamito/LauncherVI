@@ -1,5 +1,11 @@
 # LauncherVI 2.0 模块化交付计划
 
+## 联机页专项复查
+
+- GameLaunch 独占保存本地服务器列表并管理 SixM 两个文件。自定义地址不能声明官方身份。切换目标或退出页面后取消旧检查，启动前重新校验游戏端口、已安装版本、可执行文件和资源。加入请求不写入常规启动计划。
+- Workshop 负责 Ursa v1/v2 文件归属、旧内核隔离和激活。第三方连接无需 Ursa 资源，工坊缺件不阻止浏览服务器。联机失败不修改单机参数或触发单机重试。
+- 专项通过 `tests/multiplayer-servers`、`tests/multiplayer-environment`、`tests/multiplayer-components`、`tests/launch-actions`、`tests/launch-progress`、`tests/game-settings-session`、`tests/workshop-store --packs` 和 `tests/module-isolation`。安装与回退使用合成样本。真实 Build 214/215 安装、进服握手、游戏退出后再启动单机仍需实机验证。
+
 审计基线为 refactor/module-boundaries 上 67928d8 后的本地工作树。每轮先记录发现，第三轮结束后开始修复。后续移植到 fc0da0c。交接使用草稿 PR，未通过项阻止合并。
 
 ## 接手计划

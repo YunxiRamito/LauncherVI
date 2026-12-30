@@ -1180,6 +1180,7 @@ public sealed partial class MainWindow : Window
         if (_closed) return;
         enabled = enabled && !MainInteractionBlocked;
         Stage.IsHitTestVisible = enabled;
+        MultiplayerPane.IsHitTestVisible = enabled && _visiblePage == ShellPage.Multiplayer;
         LauncherAnnouncementBar.IsEnabled = enabled && _barNotice is not null && _visiblePage == ShellPage.Home;
         DatabaseHost.IsHitTestVisible = enabled && OnLaunchPage &&
             DatabaseHost.Visibility == Visibility.Visible;

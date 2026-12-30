@@ -450,6 +450,7 @@
                     <StackPanel x:Name="ShellLinks" Orientation="Horizontal" Margin="0,8" MaxHeight="40" Spacing="4"
                                 XYFocusKeyboardNavigation="Enabled">
                         <Button x:Name="NavHome" Style="{StaticResource ShellLink}" Content="首页" Click="ShellLink_Click" AutomationProperties.AutomationId="NavHome"/>
+                        <Button x:Name="NavMultiplayer" Style="{StaticResource ShellLink}" Content="联机" Click="ShellLink_Click" AutomationProperties.AutomationId="NavMultiplayer"/>
                         <Button x:Name="NavLaunch" Style="{StaticResource ShellLink}" Content="数据库" Click="ShellLink_Click" AutomationProperties.AutomationId="NavLaunch"/>
                         <Button x:Name="NavWorkshop" Style="{StaticResource ShellLink}" Content="创意工坊" Click="ShellLink_Click" AutomationProperties.AutomationId="NavWorkshop"/>
                         <Button x:Name="NavSettings" Style="{StaticResource ShellLink}" Content="设置" Click="ShellLink_Click" AutomationProperties.AutomationId="NavSettings"/>
@@ -961,6 +962,69 @@
                 </Grid>
             </Grid>
                 </Grid>
+              </Grid>
+              <Grid x:Name="MultiplayerPane" Visibility="Collapsed" XYFocusKeyboardNavigation="Enabled"
+                    AutomationProperties.AutomationId="MultiplayerPane">
+                  <Image x:Name="MultiplayerArt" Stretch="UniformToFill" IsHitTestVisible="False"
+                         AutomationProperties.AccessibilityView="Raw"/>
+                  <Border x:Name="MultiplayerShade" IsHitTestVisible="False">
+                      <Border.Background>
+                          <LinearGradientBrush StartPoint="0,0.7" EndPoint="0.96,0.3">
+                              <GradientStop Color="#F2090B18" Offset="0"/>
+                              <GradientStop Color="#AB0B0C1C" Offset="0.36"/>
+                              <GradientStop Color="#08090B18" Offset="0.78"/>
+                          </LinearGradientBrush>
+                      </Border.Background>
+                  </Border>
+                  <ScrollViewer VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Bottom"
+                                HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+                      <StackPanel x:Name="MultiplayerBody" HorizontalAlignment="Left" MaxWidth="430"
+                                  Margin="52,24,28,38" SizeChanged="MultiplayerBody_SizeChanged">
+                          <StackPanel x:Name="MultiplayerHeading" Spacing="1">
+                              <TextBlock x:Name="MultiplayerBadge" FontWeight="SemiBold" FontSize="14"/>
+                              <TextBlock x:Name="MultiplayerTitle" FontSize="84" LineHeight="92" TextTrimming="CharacterEllipsis"
+                                         FontFamily="ms-appx:///Resources/fonts/RacingSansOne-Regular.ttf#Racing Sans One, Segoe UI"/>
+                              <TextBlock x:Name="MultiplayerSubtitle" FontSize="32" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
+                              <TextBlock x:Name="MultiplayerSummary" FontSize="15" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                          </StackPanel>
+                          <Button x:Name="MultiplayerPicker" AutomationProperties.AutomationId="MultiplayerPicker"
+                                  Style="{StaticResource HomeCommand}" Template="{StaticResource SolidSurfaceButtonTemplate}"
+                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Height="54" Margin="0,22,0,8"
+                                  Background="{StaticResource SurfaceBrush}" Padding="14,4" Click="MultiplayerPicker_Click">
+                              <Grid ColumnSpacing="12">
+                                  <Grid.ColumnDefinitions>
+                                      <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                                  </Grid.ColumnDefinitions>
+                                  <FontIcon Glyph="&#xE968;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18"/>
+                                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                      <TextBlock x:Name="MultiplayerServerName" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                      <TextBlock x:Name="MultiplayerServerHint" FontSize="12" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
+                                  </StackPanel>
+                                  <FontIcon Grid.Column="2" Glyph="&#xE70D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13"/>
+                              </Grid>
+                          </Button>
+                          <Grid ColumnSpacing="8">
+                              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                              <Button x:Name="MultiplayerJoin" Click="MultiplayerJoin_Click" HorizontalAlignment="Stretch"
+                                      AutomationProperties.AutomationId="MultiplayerJoin" FontWeight="SemiBold" FontSize="16" MinHeight="50"
+                                      Background="{StaticResource AccentBrush}" Foreground="{StaticResource AccentLabelBrush}"
+                                      Template="{StaticResource LaunchButtonTemplate}" Padding="10,8">
+                                  <StackPanel Orientation="Horizontal" Spacing="8">
+                                      <FontIcon Glyph="&#xE768;" FontSize="16" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+                                      <TextBlock x:Name="MultiplayerAction" FontSize="16" FontWeight="SemiBold"/>
+                                  </StackPanel>
+                              </Button>
+                              <Button x:Name="MultiplayerDetails" Grid.Column="1" Click="MultiplayerDetails_Click"
+                                      AutomationProperties.AutomationId="MultiplayerDetails" Style="{StaticResource HomeCommand}"
+                                      Template="{StaticResource SolidSurfaceButtonTemplate}" Height="50" Padding="17,0" Background="{StaticResource SurfaceBrush}"/>
+                          </Grid>
+                          <Button x:Name="MultiplayerStatus" Margin="0,6,0,0" Padding="0,6" Height="Auto" MinHeight="34"
+                                  Style="{StaticResource ShellCommand}" Click="MultiplayerStatus_Click" HorizontalAlignment="Stretch"
+                                  HorizontalContentAlignment="Left" AutomationProperties.AutomationId="MultiplayerStatus">
+                              <TextBlock x:Name="MultiplayerHint" FontSize="13" TextWrapping="Wrap"/>
+                          </Button>
+                      </StackPanel>
+                  </ScrollViewer>
               </Grid>
               <Grid x:Name="DatabaseHost" Visibility="Collapsed" Background="Transparent"
                     SizeChanged="DatabaseHost_SizeChanged" AutomationProperties.AutomationId="ScoutDatabase">

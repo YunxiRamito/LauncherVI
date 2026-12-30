@@ -11,11 +11,30 @@ if (args is ["--mirror-probe", string signal] && OperatingSystem.IsWindows())
 
 if (args is ["--exit-observation"]) { Environment.ExitCode = 23; return; }
 
+if (args is ["--join-output"])
+{
+    Console.WriteLine("SIXM_LAUNCH_JOIN=" + Environment.GetEnvironmentVariable("SIXM_LAUNCH_JOIN"));
+    Console.Error.WriteLine("connecting to 192.0.2.7");
+    return;
+}
+
 int checks = 0;
 void Check(bool ok, string reason)
 {
     if (!ok) throw new InvalidOperationException(reason);
     checks++;
+}
+
+var joinOutput = new System.Collections.Concurrent.ConcurrentBag<string>();
+string[] joinArgs = Path.GetFileNameWithoutExtension(Environment.ProcessPath!).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
+    ? [typeof(Program).Assembly.Location, "--join-output"] : ["--join-output"];
+using (var echo = LauncherExe.StartTracked(Environment.ProcessPath!, joinArgs, AppContext.BaseDirectory,
+    new Dictionary<string, string> { ["SIXM_LAUNCH_JOIN"] = "192.0.2.7:30120" }, joinOutput.Add))
+{
+    await echo.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+    Check(echo.ExitCode == 0 && joinOutput.Contains("SIXM_LAUNCH_JOIN=[server]") &&
+        joinOutput.Contains("connecting to [server]") && !joinOutput.Any(line => line.Contains("192.0.2.7")),
+        "mask both the selected join address and the raw IP before recording game output");
 }
 
 var policy = new GameBackgroundPolicy();

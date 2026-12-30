@@ -32,7 +32,8 @@ internal sealed record PreparedLaunch(LaunchPlan Plan, LauncherSettings Settings
         job.Log($"参数：{LauncherLaunch.DescribeArgv(plan.Args)}");
         job.Log(plan.Env.Count == 0
             ? "环境：继承启动器进程"
-            : "环境：" + string.Join("; ", plan.Env.Select(pair => pair.Key + "=" + pair.Value)));
+            : "环境：" + string.Join("; ", plan.Env.Select(pair => pair.Key + "=" +
+                (pair.Key.Equals("SIXM_LAUNCH_JOIN", StringComparison.OrdinalIgnoreCase) ? "[server]" : pair.Value))));
         foreach (string note in plan.Notes)
             job.Log($"说明：{note}");
         job.Log($"工作目录：{plan.Workdir}");
