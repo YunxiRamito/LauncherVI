@@ -18,7 +18,7 @@ void Expect<T>(Action action, string name) where T : Exception
 string longLabel = new('a', 63);
 string maxDomain = string.Join(".", longLabel, longLabel, longLabel, new string('b', 61));
 foreach (string address in new[] { "x:1", "localhost:65535", "127.0.0.1:30120", "play-2.Example.org:80",
-    $"{maxDomain}:65535", MultiplayerServer.Ursa.Address })
+    $"{maxDomain}:65535", "play.example.net:3000" })
     Check(MultiplayerServer.IsValidAddress(address), $"Rejected valid address {address}");
 
 foreach (string? address in new string?[] { null, "", ":1", "x", "x:", "x:0", "x:65536", "x:-3", "x:+1",
@@ -30,7 +30,8 @@ foreach (string? address in new string?[] { null, "", ":1", "x", "x:", "x:0", "x
 
 Check(MultiplayerServer.ValidName("和朋友一起玩"), "Localized server name");
 Check(MultiplayerServer.ValidName(new string('x', 48)), "Maximum name length");
-foreach (var name in new string?[] { null, "", "  ", "name\n", "room\u202e", "room\u200d", new string('x', 49) })
+foreach (var name in new string?[] { null, "", "  ", "name\n", "room\u202e", "room\u200d", new string('x', 49),
+    "192.0.2.7", "我的192.0.2.7号房", "192.0.2.7:30120", "１９２．０．２．７", "play.example.org:30120", "::1" })
     Check(!MultiplayerServer.ValidName(name), "Invalid or misleading name");
 Check(MultiplayerServer.SupportsRepository("SKUZA-OSS/VODKA") &&
     MultiplayerServer.SupportsRepository("recompdev/tequila") &&
@@ -38,14 +39,59 @@ Check(MultiplayerServer.SupportsRepository("SKUZA-OSS/VODKA") &&
 Check(!MultiplayerServer.SupportsRepository("fork/vodka") && !MultiplayerServer.SupportsRepository(null),
     "Unrecognized repositories");
 
-var initial = MultiplayerCatalog.Default;
+var listing = new MultiplayerListing("ursa", new() { ["zh-CN"] = "Ursa", ["en"] = "Ursa official" },
+    new(), new(), ["skuza-oss/vodka"], 11, [214], ["community.ursa"], "", "online", 0, 40, "public", false);
+var official = listing.Server("zh-CN");
+var initial = MultiplayerCatalog.Default.WithDirectory([listing], "zh-CN");
 const string first = "play.example.org:30120", second = "second.example.org:30121";
-Check(initial.Current == MultiplayerServer.Ursa && initial.LastLaunch is null, "Official default");
+Check(initial.Current == official && initial.LastLaunch is null, "Official default");
+Check(official.Address == "" && official.Key == "@ursa" && official.Compatible("SKUZA-OSS/VODKA") &&
+    !official.Compatible("TrustNo1/Darner"), "Opaque selection and server-specific repositories");
+Check(initial.WithDirectory([], "zh-CN").Current == MultiplayerServer.Empty, "Respect empty directory");
+Check(initial.WithDirectory([listing], "en").Current.Name == "Ursa official", "Localized directory");
+var alt = listing with { Id = "another" };
+Check(initial.WithDirectory([listing, alt], "en").Servers.Select(s => s.Name).Distinct().Count() == 2,
+    "Disambiguate server names");
+foreach (string state in new[] { "offline", "maintenance", "scheduled", "paused", "full" })
+    Check(!(listing with { State = state }).Joinable, "Blocked server " + state);
+Check(!(listing with { Maintenance = true }).Joinable && !(listing with { Protocol = 12 }).Supported &&
+    !(listing with { RequiredPacks = ["unknown"] }).Supported, "Unsupported or maintenance");
+Check(MultiplayerListing.SafeText("Room 192.0.2.7:3000") == "Room •••", "Redact address in public metadata");
+byte[] Wire(object value) => JsonSerializer.SerializeToUtf8Bytes(value, MultiplayerListing.Json);
+byte[] DirectoryData(params MultiplayerListing[] servers) => Wire(new { schemaVersion = 1, servers });
+Check(MultiplayerListing.Read(DirectoryData()).Length == 0 && MultiplayerListing.Read(DirectoryData(listing))[0].IsUrsa,
+    "Decode schema v1");
+Expect<InvalidDataException>(() => MultiplayerListing.Read(DirectoryData(listing, listing)), "Duplicate ids");
+Expect<InvalidDataException>(() => MultiplayerListing.Read(DirectoryData(listing with { Id = "../x" })), "Invalid id");
+byte[] Connection(string id, string address, string? ticket = null, long? expiresAt = null) =>
+    Wire(new { id, address, protocol = 11, builds = new[] { 214 }, ticket, expiresAt });
+var connected = listing.Resolve(official, Connection("ursa", first), 214);
+Check(connected.Address == first && connected.Key == official.Key && official.Address == "", "Ephemeral connection");
+Expect<InvalidDataException>(() => listing.Resolve(official, Connection("wrong", first), 214), "Wrong server");
+Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", first), 215), "Build changed");
+Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", "invalid"), 214), "Invalid connection");
+var restricted = listing with { Access = "whitelist" };
+Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first), 214), "No ticket");
+Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first, "ticket", 1), 214), "Expired ticket");
+Check(restricted.Resolve(restricted.Server("en"), Connection("ursa", first, "ticket",
+    DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds()), 214).Address == first, "Current ticket");
+var application = new MultiplayerApplication("ursa", "rejected", "reason", null, 10, null);
+Check(!application.CanApply(9) && application.CanApply(10) && !(application with { Status = "banned" }).CanApply(10),
+    "Reapply time and bans");
 Check(initial.RemoveCurrent() == initial, "Official server cannot be removed");
 Expect<ArgumentException>(() => initial.Add("Bad", "host:99999"), "Rejected invalid favorite endpoint");
 Expect<ArgumentException>(() => initial.Add("bad\tname", first), "Rejected invalid favorite name");
 
 var favorites = initial.Add("好友服", first).Add("Second", second) with { LastLaunch = second };
+var collision = alt with { Name = new() { ["zh-CN"] = "ＳＥＣＯＮＤ" } };
+var withCollision = favorites.WithDirectory([listing, collision], "zh-CN");
+Check(withCollision.Servers[1].Name.EndsWith(" · another", StringComparison.Ordinal) &&
+    withCollision.Current.Name == "Second", "Listed name cannot obscure a local server");
+Check(withCollision.WithDirectory([], "zh-CN").Current == favorites.Current, "Delisting preserves custom servers");
+Expect<ArgumentException>(() => initial.Add("UrSa", first), "Official label reserved");
+Expect<ArgumentException>(() => favorites.Add("second", "extra.example.org:80"), "Names must be distinct");
+Expect<ArgumentException>(() => favorites.Add("ＳＥＣＯＮＤ", "extra.example.org:80"), "Full-width duplicate rejected");
+Expect<ArgumentException>(() => initial.Add("play.example.org", first), "Endpoint cannot be the label");
 Check(favorites.Current.Address == second && !favorites.Current.IsOfficial && initial.Servers.Length == 1,
     "Adding a favorite selects it without changing previous snapshot");
 var selected = favorites.Add("Changed", first.ToUpperInvariant());
@@ -55,7 +101,7 @@ var removed = selected.RemoveCurrent();
 Check(removed.Servers.Length == 2 && removed.Current.IsOfficial && removed.LastLaunch == second,
     "Remove active favorite and preserve unrelated history");
 Check(favorites.RemoveCurrent().LastLaunch is null, "Remove history of deleted favorite");
-Check((favorites with { Selected = "deleted.example:30120" }).Current == MultiplayerServer.Ursa, "Stale selection");
+Check((favorites with { Selected = "deleted.example:30120" }).Current == official, "Stale selection");
 
 var full = initial;
 for (int i = 0; i < 50; i++)
@@ -74,23 +120,30 @@ try
         return MultiplayerCatalog.Read(path);
     }
 
-    Check(MultiplayerCatalog.Read(path).Current == MultiplayerServer.Ursa && !File.Exists(path),
+    Check(MultiplayerCatalog.Read(path).Current == MultiplayerServer.Empty && !File.Exists(path),
         "First use does not create a file");
-    var restored = Load(JsonSerializer.Serialize(selected));
+    var restored = Load(JsonSerializer.Serialize(selected.LocalOnly())).WithDirectory([listing], "zh-CN");
     Check(restored.Current == selected.Current && restored.LastLaunch == second &&
         restored.Servers.SequenceEqual(selected.Servers), "Favorite and history round trip");
 
     var tampered = new MultiplayerCatalog(
-        [new("Fake", MultiplayerServer.Ursa.Address, false), new("Ursa", first, true),
+        [new("Fake", second, true), new("Ursa", first, false),
          new("Duplicate", first.ToUpperInvariant(), true), null!, new("Invalid", "bad:0", true),
          new("Hidden\u202e", second, true)], first, second);
-    var trusted = Load(JsonSerializer.Serialize(tampered));
-    Check(trusted.Servers.Length == 2 && trusted.Servers.Single(s => s.IsOfficial) == MultiplayerServer.Ursa,
-        "Only the built-in endpoint is official");
+    var trusted = Load(JsonSerializer.Serialize(tampered)).WithDirectory([listing], "zh-CN");
+    Check(trusted.Servers.Length == 2 && trusted.Servers.Single(s => s.IsOfficial) == official,
+        "Only directory metadata is official");
     Check(!trusted.Current.IsOfficial && trusted.Current.Address == first && trusted.LastLaunch is null,
         "Forged official flag ignored and invalid history removed");
+    Check(!trusted.Current.Name.Equals("Ursa", StringComparison.OrdinalIgnoreCase), "Legacy official impersonation renamed");
+    var old = Load(JsonSerializer.Serialize(new MultiplayerCatalog(
+        [new("192.0.2.7", first, false), new("192.0.2.7", second, false)],
+        second, first)));
+    Check(old.Servers.Length == 2 && old.Current.Address == second && old.LastLaunch == first &&
+        old.Servers.All(s => !s.Name.Contains("192.0.2.7")) &&
+        old.Servers.Select(s => s.Name).Distinct().Count() == 2, "Legacy IP names become distinct aliases");
     var fallback = Load("""{"Servers":[],"Selected":null,"LastLaunch":"unknown:1"}""");
-    Check(fallback.Current == MultiplayerServer.Ursa && fallback.LastLaunch is null, "Unknown saved selection");
+    Check(fallback.Current == MultiplayerServer.Empty && fallback.LastLaunch is null, "Unknown saved selection");
 
     Expect<JsonException>(() => Load("{"), "Truncated JSON");
     Expect<InvalidDataException>(() => Load("null"), "Null catalog");
@@ -106,4 +159,44 @@ finally
 {
     Directory.Delete(root, recursive: true);
 }
+int requests = 0;
+LauncherAccountClient.CurrentAccessToken = "fixture";
+LauncherData.Respond = req =>
+{
+    Check(req.Headers.Authorization is null && req.RequestUri?.AbsolutePath == "/api/launcher/multiplayer/servers",
+        "Public route never sends credentials");
+    if (++requests < 3) throw new HttpRequestException("Temporary failure", null, System.Net.HttpStatusCode.ServiceUnavailable);
+    return DirectoryData();
+};
+Check((await MultiplayerClient.DirectoryAsync(default)).Length == 0 && requests == 3, "Public catalog fallback");
+requests = 0;
+LauncherData.Respond = req =>
+{
+    requests++;
+    throw new HttpRequestException("Delisted", null, System.Net.HttpStatusCode.NotFound);
+};
+Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(official, 214, default).GetAwaiter().GetResult(),
+    "No fallback on 404");
+Check(requests == 1, "Respect delisting");
+LauncherData.Respond = req =>
+{
+    Check(req.RequestUri?.Host == "vi.ramirinko.top" && req.Headers.Authorization?.ToString() == "Bearer fixture",
+        "Primary-only authorization");
+    string action = req.RequestUri!.Segments.Last();
+    if (action == "connect") return Connection("ursa", first, "ticket", DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds());
+    if (action == "apply")
+    {
+        using var json = JsonDocument.Parse(req.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult());
+        Check(req.Method == HttpMethod.Post && json.RootElement.GetProperty("acceptRules").GetBoolean() &&
+            json.RootElement.GetProperty("answers")[0].GetString() == "answer", "Application payload");
+    }
+    else Check(action == "access" && req.Method == HttpMethod.Get, "Application lookup");
+    return Wire(new { serverId = "ursa", status = action == "access" ? "none" : "pending" });
+};
+Check((await MultiplayerClient.ApplicationAsync(restricted, null, "fixture", default)).Status == "none", "No application");
+Check((await MultiplayerClient.ApplicationAsync(restricted, ["answer"], "fixture", default)).Status == "pending", "Application submitted");
+Check((await MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default)).Key == "@ursa", "Authenticated connect");
+LauncherAccountClient.CurrentAccessToken = null;
+Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default)
+    .GetAwaiter().GetResult(), "Signed out");
 Console.WriteLine($"Multiplayer server checks passed: {checks}");

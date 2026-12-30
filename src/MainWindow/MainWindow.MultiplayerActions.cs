@@ -18,26 +18,35 @@ public sealed partial class MainWindow
         int index = 0;
         foreach (var server in saved.Servers)
         {
-            string label = server.IsOfficial ? "Ursa · " + MpText("official") : server.Name;
-            var item = new MenuFlyoutItem { Text = $"{label}   {server.Address}" };
+            string kind = server.Listing is { } listing ? MultiplayerPopulation(listing) : MpText("community");
+            var item = new MenuFlyoutItem { Text = $"{server.Name} · {kind}" };
             AutomationProperties.SetAutomationId(item, $"MultiplayerServer{index++}");
             if (server == saved.Current) item.Icon = new SymbolIcon(Symbol.Accept);
             item.Click += (_, _) => MultiplayerActionAsync("select", token =>
-                SaveMultiplayerAsync(s => s with { Selected = server.Address }, token));
+                SaveMultiplayerAsync(s => s with { Selected = server.Key }, token));
             menu.Items.Add(item);
         }
-        menu.Items.Add(new MenuFlyoutSeparator());
+        if (saved.Servers.Length != 0) menu.Items.Add(new MenuFlyoutSeparator());
+        var refresh = new MenuFlyoutItem { Text = MpText("refresh"), Icon = new SymbolIcon(Symbol.Refresh) };
+        refresh.Click += (_, _) => MultiplayerActionAsync("refresh", RefreshListingAsync);
+        menu.Items.Add(refresh);
         var add = new MenuFlyoutItem { Text = MpText("add"), Icon = new SymbolIcon(Symbol.Add) };
         AutomationProperties.SetAutomationId(add, "MultiplayerAddServer");
         add.Click += (_, _) => MultiplayerActionAsync("add", AddMultiplayerServerAsync);
         menu.Items.Add(add);
-        if (!saved.Current.IsOfficial)
+        if (saved.Current.Listing?.Access == "whitelist")
+        {
+            var access = new MenuFlyoutItem { Text = MpText("application"), Icon = new SymbolIcon(Symbol.Contact) };
+            access.Click += (_, _) => MultiplayerActionAsync("access", token => ShowAccessAsync(saved.Current.Listing, token));
+            menu.Items.Add(access);
+        }
+        if (saved.Current.Listing is null && saved.Current != MultiplayerServer.Empty)
         {
             var remove = new MenuFlyoutItem { Text = MpText("remove"), Icon = new SymbolIcon(Symbol.Remove) };
             AutomationProperties.SetAutomationId(remove, "MultiplayerRemoveServer");
             remove.Click += (_, _) => MultiplayerActionAsync("remove", async token =>
             {
-                var result = await MpDialogAsync("remove", saved.Current.Name + "\n" + saved.Current.Address +
+                var result = await MpDialogAsync("remove", saved.Current.Name + " · " + MpText("community") +
                     "\n\n" + MpText("forget"), "remove");
                 if (result == ContentDialogResult.Primary)
                     await SaveMultiplayerAsync(s => s.RemoveCurrent(), token);
@@ -64,8 +73,8 @@ public sealed partial class MainWindow
     {
         _ = _modules.GameLaunch.RunAsync("multiplayer.history", async () =>
         {
-            if (!await _multiplayerStore.UpdateAsync(s => s.Servers.Contains(server)
-                ? s with { LastLaunch = server.Address } : s, _modules.GameLaunch.Token)) MpError("saveFailed");
+            if (!await _multiplayerStore.UpdateAsync(s => s.Servers.Any(item => item.Key == server.Key)
+                ? s with { LastLaunch = server.Key } : s, _modules.GameLaunch.Token)) MpError("saveFailed");
         });
     }
 
@@ -85,12 +94,13 @@ public sealed partial class MainWindow
         {
             var saved = _multiplayerStore.Snapshot;
             var endpoint = address.Text.Trim();
-            if (!MultiplayerServer.ValidName(name.Text.Trim()) || !MultiplayerServer.IsValidAddress(endpoint) ||
-                (saved.Servers.Length >= 51 && !saved.Servers.Any(s => SameId(s.Address, endpoint))))
+            bool validName = saved.CanName(name.Text.Trim(), endpoint);
+            if (!validName || !MultiplayerServer.IsValidAddress(endpoint) ||
+                (saved.LocalOnly().Servers.Length >= 50 && !saved.Servers.Any(s => SameId(s.Address, endpoint))))
             {
                 args.Cancel = true;
-                message.Text = MpText("invalid");
-                (!MultiplayerServer.ValidName(name.Text.Trim()) ? name : address).Focus(FocusState.Programmatic);
+                message.Text = MpText(validName ? "invalid" : "nameInvalid");
+                (validName ? address : name).Focus(FocusState.Programmatic);
             }
         };
         if (await LauncherDialog.ShowSerializedAsync(dialog, "multiplayer") == ContentDialogResult.Primary)
@@ -113,10 +123,33 @@ public sealed partial class MainWindow
         MultiplayerActionAsync("details", async token =>
         {
             var server = _multiplayerStore.Snapshot.Current;
-            var body = server.Name + " · " + server.Address + "\n\n" + MpText(server.IsOfficial ? "description" : "unverified");
-            if (server.IsOfficial) body += "\n\nFasterMP · Protocol 11 · Build " + MultiplayerEnvironment.OfficialBuild;
-            await MpDialogAsync("details", body);
+            if (server.Listing is not { } listing)
+            {
+                await MpDialogAsync("details", server.Name + " · " + MpText("community") + "\n\n" + MpText("unverified"));
+                return;
+            }
+            string body = string.Join("\n\n", new[]
+            {
+                server.Name + " · " + MultiplayerPopulation(listing) + " · " + MpText(listing.Access),
+                MpLocal(listing.Summary), MpLocal(listing.Announcement) is { Length: > 0 } notice
+                    ? MpText("notice") + "\n" + notice : "",
+                MpLocal(listing.Description), MpLocal(listing.Rules),
+                MpText("repos") + "\n" + string.Join(" / ", listing.Repos),
+                "FasterMP · Protocol " + listing.Protocol + " · Build " + string.Join(" / ", listing.Builds),
+                string.Join(" / ", listing.RequiredPacks)
+            }.Where(value => value.Length > 0));
+            var result = await MpDialogAsync("details", MultiplayerListing.SafeText(body),
+                listing.Access == "whitelist" ? "application" : null);
+            if (result == ContentDialogResult.Primary) await ShowAccessAsync(listing, token);
         });
+
+    private async Task RefreshListingAsync(CancellationToken token)
+    {
+        PaintMultiplayer("checking");
+        await LoadMultiplayerDirectoryAsync(token);
+        await InspectMultiplayerAsync(token);
+        if (_mpUnavailable) MpError("unavailable");
+    }
 
     private void MultiplayerStatus_Click(object sender, RoutedEventArgs e) =>
         MultiplayerActionAsync("status", async token =>
@@ -125,7 +158,7 @@ public sealed partial class MainWindow
             var result = await MpDialogAsync("environment", (SelectedRepository ?? "") + build + "\n\n" +
                 MpText(MultiplayerLabels().Status), "check", "change");
             token.ThrowIfCancellationRequested();
-            if (result == ContentDialogResult.Primary) await InspectMultiplayerAsync(token);
+            if (result == ContentDialogResult.Primary) await RefreshListingAsync(token);
             if (result == ContentDialogResult.Secondary) await PickMultiplayerPortAsync();
         });
 
@@ -141,6 +174,9 @@ public sealed partial class MainWindow
         {
             var server = _multiplayerStore.Snapshot.Current;
             var action = MultiplayerLabels().Action;
+            if (action == "refresh") { await RefreshListingAsync(token); return; }
+            if (action == "signIn") { await SignInMultiplayerAsync(token); return; }
+            if (server.Listing is { Joinable: false } or { Supported: false }) return;
             if (action == "game") { await PickMultiplayerPortAsync(); return; }
             if (action == "workshop") { await NavigateToAsync(ShellPage.Workshop); return; }
             if (action == "retry" || _mpExe is not { } exe) { await InspectMultiplayerAsync(token); return; }
@@ -150,7 +186,7 @@ public sealed partial class MainWindow
                 await InstallMultiplayerAsync(server, exe, token);
                 return;
             }
-            if (!server.IsOfficial && await MpDialogAsync("community", server.Name + "\n" + server.Address +
+            if (server.Listing is null && await MpDialogAsync("community", server.Name + "\n" + MpText("unverified") +
                 "\n\n" + MpText("trust"), "join") != ContentDialogResult.Primary) return;
             token.ThrowIfCancellationRequested();
             if (MpBusy || !SameId(exe, await ResolveMultiplayerExeAsync(token) ?? ""))
@@ -161,6 +197,11 @@ public sealed partial class MainWindow
             }
             token.ThrowIfCancellationRequested();
             PaintMultiplayer("progress");
+            if (server.Listing is { Access: "whitelist" } restricted && !await ShowAccessAsync(restricted, token, joining: true))
+                return;
+            token.ThrowIfCancellationRequested();
+            server = await MultiplayerClient.ConnectAsync(server, _mpResult?.Build ?? 0, token);
+            token.ThrowIfCancellationRequested();
             await LaunchMultiplayerAsync(server, exe);
         });
 
@@ -169,8 +210,15 @@ public sealed partial class MainWindow
         var directory = Path.GetDirectoryName(exe);
         if (string.IsNullOrEmpty(directory)) { MpError("unsafe"); return; }
         var prompt = MpText("prompt") + "\n\n" + directory;
-        if (server.IsOfficial) prompt += "\n\n" + MpText("need214");
-        var result = await MpDialogAsync("confirm", prompt, "local", server.IsOfficial ? null : "download");
+        int? required = server.Listing?.Builds switch
+        {
+            null => null,
+            var builds when !builds.Contains(215) => 214,
+            var builds when !builds.Contains(214) => 215,
+            _ => null
+        };
+        if (required == 214) prompt += "\n\n" + MpText("need214");
+        var result = await MpDialogAsync("confirm", prompt, "local", required == 214 ? null : "download");
         if (result == ContentDialogResult.None) return;
         token.ThrowIfCancellationRequested();
         string? source = null;
@@ -189,8 +237,7 @@ public sealed partial class MainWindow
             if (!SameId(exe, await ResolveMultiplayerExeAsync(token) ?? "")) { MpError("recheck"); return; }
             token.ThrowIfCancellationRequested();
             PaintMultiplayer("prepare");
-            await MultiplayerComponentInstaller.InstallAsync(directory, source,
-                server.IsOfficial ? MultiplayerEnvironment.OfficialBuild : null, token);
+            await MultiplayerComponentInstaller.InstallAsync(directory, source, required, token);
         }
         await InspectMultiplayerAsync(token);
     }

@@ -14,15 +14,18 @@ void SelectBuild(int build)
     files["mods/sixm.dll"] = MultiplayerComponentHashes.GetDll(build, false);
     files["mods/sixm_host.dll"] = MultiplayerComponentHashes.GetDll(build, true);
 }
-MultiplayerEnvironmentResult Inspect(bool official, bool conflict = false, bool menu = true) =>
+MultiplayerEnvironmentResult Inspect(bool official, bool conflict = false, bool menu = true, int[]? allowed = null) =>
     MultiplayerEnvironment.Evaluate(official, key => files.GetValueOrDefault(key),
         () => official ? conflict : throw new InvalidOperationException("Unexpected custom legacy scan"),
-        () => official ? menu : throw new InvalidOperationException("Unexpected custom menu scan"));
+        () => official ? menu : throw new InvalidOperationException("Unexpected custom menu scan"), allowed);
 
 Check(Inspect(false).Issue == Issue.SixMMissing, "Both components missing");
 SelectBuild(215);
 Check(Inspect(false) is { IsReady: true, Build: 215 }, "Custom build 215");
 Check(Inspect(true) is { Issue: Issue.BuildMismatch, Build: 215 }, "Official build mismatch");
+Check(Inspect(false, allowed: [214]).Issue == Issue.BuildMismatch, "Directory restricts community server build");
+Check(Inspect(false, allowed: [214, 215]).IsReady, "Directory accepts multiple builds");
+Check(Inspect(true, allowed: [215]).Issue == Issue.UrsaMissing, "New build still requires the Ursa pack");
 files["mods/sixm.dll"] = MultiplayerComponentHashes.GetDll(214, false);
 Check(Inspect(false).Issue == Issue.SixMInvalid, "Mixed build pair");
 SelectBuild(214);

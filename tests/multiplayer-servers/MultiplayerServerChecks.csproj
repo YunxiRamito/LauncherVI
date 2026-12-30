@@ -8,5 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Launch/MultiplayerServer.cs" Link="MultiplayerServer.cs" />
+    <Compile Include="../../src/Launch/MultiplayerDirectory.cs" Link="MultiplayerDirectory.cs" />
+    <Compile Include="../../src/Launch/MultiplayerClient.cs" Link="MultiplayerClient.cs" />
   </ItemGroup>
 </Project>

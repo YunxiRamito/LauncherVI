@@ -9,8 +9,8 @@ internal sealed record MultiplayerLaunch(MultiplayerServer Server, string Expect
     string Repo, string Version, string PortDir)
 {
     internal bool Matches(string? selectedRepo, string selectedVersion, InstalledPort? current) =>
-        MultiplayerServer.SupportsRepository(Repo) && MultiplayerServer.IsValidAddress(Server.Address) &&
-        (!Server.IsOfficial || Server == MultiplayerServer.Ursa) &&
+        Server.Compatible(Repo) && MultiplayerServer.IsValidAddress(Server.Address) &&
+        (!Server.IsOfficial || Server.Listing?.IsUrsa == true) &&
         string.Equals(selectedRepo, Repo, StringComparison.OrdinalIgnoreCase) &&
         (selectedVersion.Length == 0 || LauncherRepositoryInstall.Same(selectedVersion, Version)) &&
         current is not null && string.Equals(current.Repo, Repo, StringComparison.OrdinalIgnoreCase) &&
@@ -21,6 +21,6 @@ internal sealed record MultiplayerLaunch(MultiplayerServer Server, string Expect
         Path.IsPathFullyQualified(exe) && string.Equals(exe, ExpectedExe, StringComparison.OrdinalIgnoreCase);
 
     internal Task<bool> CheckFilesAsync(string exe, CancellationToken token) =>
-        Task.Run(() => MatchesExecutable(exe) && MultiplayerEnvironment.Inspect(exe, Server.IsOfficial, token).IsReady,
+        Task.Run(() => MatchesExecutable(exe) && MultiplayerEnvironment.Inspect(exe, Server.RequiresUrsa, token, Server.Listing?.Builds).IsReady,
             token);
 }

@@ -15,6 +15,8 @@ if (args is ["--join-output"])
 {
     Console.WriteLine("SIXM_LAUNCH_JOIN=" + Environment.GetEnvironmentVariable("SIXM_LAUNCH_JOIN"));
     Console.Error.WriteLine("connecting to 192.0.2.7");
+    Console.Error.WriteLine("resolved 203.0.113.8:30120");
+    Console.Error.WriteLine("host PLAY.EXAMPLE.ORG");
     return;
 }
 
@@ -35,6 +37,16 @@ using (var echo = LauncherExe.StartTracked(Environment.ProcessPath!, joinArgs, A
     Check(echo.ExitCode == 0 && joinOutput.Contains("SIXM_LAUNCH_JOIN=[server]") &&
         joinOutput.Contains("connecting to [server]") && !joinOutput.Any(line => line.Contains("192.0.2.7")),
         "mask both the selected join address and the raw IP before recording game output");
+}
+
+joinOutput.Clear();
+using (var echo = LauncherExe.StartTracked(Environment.ProcessPath!, joinArgs, AppContext.BaseDirectory,
+    new Dictionary<string, string> { ["SIXM_LAUNCH_JOIN"] = "play.example.org:30120" }, joinOutput.Add))
+{
+    await echo.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+    Check(joinOutput.Contains("resolved [server]") && joinOutput.Contains("host [server]") &&
+        !joinOutput.Any(line => line.Contains("203.0.113.8") || line.Contains("play.example.org", StringComparison.OrdinalIgnoreCase)),
+        "Never expose the bare hostname or the IP returned by DNS");
 }
 
 var policy = new GameBackgroundPolicy();

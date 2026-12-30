@@ -1,13 +1,20 @@
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace LauncherVI;
 
 internal sealed record MultiplayerServer(string Name, string Address, bool IsOfficial)
 {
-    internal static readonly MultiplayerServer Ursa = new("Ursa", "1.12.245.181:30120", true);
+    internal static readonly MultiplayerServer Empty = new("", "", false);
+    internal MultiplayerListing? Listing { get; init; }
+    internal string Key => Listing is null ? Address : "@" + Listing.Id;
+    internal bool RequiresUrsa => Listing?.RequiresUrsa == true;
+    internal bool Compatible(string? repo) => SupportsRepository(repo) &&
+        (Listing is null || Listing.Repos.Contains(repo, StringComparer.OrdinalIgnoreCase));
 
     internal static bool SupportsRepository(string? repo) => repo is not null &&
         (repo.Equals("skuza-oss/vodka", StringComparison.OrdinalIgnoreCase) ||
@@ -28,32 +35,71 @@ internal sealed record MultiplayerServer(string Name, string Address, bool IsOff
             && host.Any(char.IsAsciiLetter);
     }
 
-    internal static bool ValidName(string? name) => name is { Length: > 0 and <= 48 } && !string.IsNullOrWhiteSpace(name) &&
+    internal static bool PlainName(string? name) => name is { Length: > 0 and <= 48 } && !string.IsNullOrWhiteSpace(name) &&
         !name.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format);
+
+    internal static bool ValidName(string? name)
+    {
+        if (!PlainName(name)) return false;
+        string label = name!.Trim().Normalize(NormalizationForm.FormKC);
+        return !Regex.IsMatch(label, @"(?:\d{1,3}\.){3}\d{1,3}|:\d|::") &&
+            !(label.Contains(':') && IPAddress.TryParse(label, out _));
+    }
 }
 
-// Only the built-in endpoint gets Ursa privileges. A local file can never assert a trusted identity.
+// Only the HTTPS directory supplies listings. The local file owns custom addresses and opaque selection keys.
 internal sealed record MultiplayerCatalog(MultiplayerServer[] Servers, string Selected, string? LastLaunch)
 {
-    internal static MultiplayerCatalog Default => new([MultiplayerServer.Ursa], MultiplayerServer.Ursa.Address, null);
+    internal static MultiplayerCatalog Default => new([], "", null);
     [System.Text.Json.Serialization.JsonIgnore]
-    internal MultiplayerServer Current => Servers.FirstOrDefault(s => Same(s.Address, Selected)) ?? MultiplayerServer.Ursa;
+    internal MultiplayerServer Current => Servers.FirstOrDefault(s => Same(s.Key, Selected)) ??
+        Servers.FirstOrDefault() ?? MultiplayerServer.Empty;
+    internal MultiplayerCatalog LocalOnly() => this with { Servers = Servers.Where(s => s.Listing is null).ToArray() };
+    internal MultiplayerCatalog WithDirectory(MultiplayerListing[] listings, string language)
+    {
+        var locals = LocalOnly().Servers;
+        var servers = listings.Select(s => s.Server(language)).ToArray();
+        var names = new HashSet<string>(locals.Select(s => s.Name.Trim().Normalize(NormalizationForm.FormKC)),
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var group in servers.GroupBy(s => s.Name.Trim(), StringComparer.OrdinalIgnoreCase))
+        {
+            foreach (var server in group)
+            {
+                if (group.Count() == 1 && names.Add(group.Key)) continue;
+                string label = $"{server.Name} · {server.Listing!.Id}";
+                while (!names.Add(label)) label += " ·";
+                servers[Array.IndexOf(servers, server)] = server with { Name = label };
+            }
+        }
+        return this with { Servers = [.. servers, .. locals] };
+    }
     private static bool Same(string a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    internal bool CanName(string name, string address)
+    {
+        if (!MultiplayerServer.ValidName(name)) return false;
+        string label = name.Trim().Normalize(NormalizationForm.FormKC);
+        if (Same(label, "Ursa")) return false;
+        string host = address.Split(':', 2)[0];
+        if (host.Contains('.') && label.Contains(host, StringComparison.OrdinalIgnoreCase)) return false;
+        return !Servers.Any(s => !Same(s.Address, address) &&
+            Same(s.Name.Trim().Normalize(NormalizationForm.FormKC), label));
+    }
 
     internal MultiplayerCatalog Add(string name, string address)
     {
-        if (!MultiplayerServer.IsValidAddress(address) || !MultiplayerServer.ValidName(name))
+        if (!MultiplayerServer.IsValidAddress(address) || !CanName(name, address))
             throw new ArgumentException();
-        if (Servers.Any(s => Same(s.Address, address))) return this with { Selected = address };
-        if (Servers.Length >= 51) throw new InvalidOperationException();
+        if (Servers.FirstOrDefault(s => Same(s.Address, address)) is { } existing) return this with { Selected = existing.Key };
+        if (Servers.Count(s => s.Listing is null) >= 50) throw new InvalidOperationException();
         return this with { Servers = [.. Servers, new(name, address, false)], Selected = address };
     }
 
-    internal MultiplayerCatalog RemoveCurrent() => Current.IsOfficial ? this : this with
+    internal MultiplayerCatalog RemoveCurrent() => Current.Listing is not null || Current == MultiplayerServer.Empty ? this : this with
     {
-        Servers = Servers.Where(s => !Same(s.Address, Selected)).ToArray(),
-        Selected = MultiplayerServer.Ursa.Address,
-        LastLaunch = LastLaunch is not null && Same(LastLaunch, Selected) ? null : LastLaunch
+        Servers = Servers.Where(s => s != Current).ToArray(),
+        Selected = Servers.FirstOrDefault(s => s != Current)?.Key ?? "",
+        LastLaunch = LastLaunch is not null && Same(LastLaunch, Current.Key) ? null : LastLaunch
     };
 
     internal static MultiplayerCatalog Read(string path)
@@ -64,16 +110,24 @@ internal sealed record MultiplayerCatalog(MultiplayerServer[] Servers, string Se
         if (saved?.Servers is not { Length: <= 51 }) throw new InvalidDataException();
         var trusted = Default;
         foreach (var item in saved.Servers)
-            if (item is not null && MultiplayerServer.ValidName(item.Name) && MultiplayerServer.IsValidAddress(item.Address))
+            if (item is not null && !item.IsOfficial && MultiplayerServer.PlainName(item.Name) && MultiplayerServer.IsValidAddress(item.Address))
             {
-                if (trusted.Servers.Length >= 51 && !trusted.Servers.Any(s => Same(s.Address, item.Address)))
+                if (trusted.Servers.Any(s => Same(s.Address, item.Address))) continue;
+                if (trusted.Servers.Length >= 50)
                     throw new InvalidDataException();
-                trusted = trusted.Add(item.Name, item.Address);
+                // Old clients accepted IP addresses and duplicates as names. Keep their selections
+                // and connections, but assign distinct safe labels before exposing them to the UI.
+                string label = item.Name.Trim();
+                for (int suffix = 1; !trusted.CanName(label, item.Address); suffix++)
+                    label = $"FasterMP #{suffix}";
+                trusted = trusted.Add(label, item.Address);
             }
+        string? Restore(string? key) => key?.StartsWith('@') == true && MultiplayerListing.ValidId(key[1..]) ? key :
+            trusted.Servers.FirstOrDefault(s => Same(s.Address, key))?.Address;
         return trusted with
         {
-            Selected = trusted.Servers.FirstOrDefault(s => Same(s.Address, saved.Selected))?.Address ?? MultiplayerServer.Ursa.Address,
-            LastLaunch = trusted.Servers.FirstOrDefault(s => Same(s.Address, saved.LastLaunch))?.Address
+            Selected = Restore(saved.Selected) ?? "",
+            LastLaunch = Restore(saved.LastLaunch)
         };
     }
 }

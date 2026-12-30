@@ -55,7 +55,7 @@ internal static class MultiplayerEnvironment
 
     // Run off the UI thread. Recheck on the resolved executable at launch, not a cached UI selection.
     internal static MultiplayerEnvironmentResult Inspect(string gameExe, bool isOfficial,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, int[]? allowedBuilds = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
@@ -91,7 +91,7 @@ internal static class MultiplayerEnvironment
             return Evaluate(isOfficial, ReadHash,
                 () => Present(Path.Combine(root, "mods/ursa_core.asi")) ||
                       Present(Path.Combine(root, "plugins/ursa_core.asi")),
-                () => HasChineseMenu(root, cancellationToken));
+                () => HasChineseMenu(root, cancellationToken), allowedBuilds);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
             or NotSupportedException or CryptographicException)
@@ -101,7 +101,7 @@ internal static class MultiplayerEnvironment
     }
 
     internal static MultiplayerEnvironmentResult Evaluate(bool isOfficial, Func<string, string?> readHash,
-        Func<bool> hasLegacy, Func<bool> hasMenu)
+        Func<bool> hasLegacy, Func<bool> hasMenu, int[]? allowedBuilds = null)
     {
         var client = readHash("mods/sixm.dll");
         var host = readHash("mods/sixm_host.dll");
@@ -110,10 +110,10 @@ internal static class MultiplayerEnvironment
         int build = MultiplayerComponentHashes.Identify(client, host);
         if (build is not (214 or 215))
             return new(MultiplayerEnvironmentIssue.SixMInvalid);
+        if (allowedBuilds is not null ? !allowedBuilds.Contains(build) : isOfficial && build != OfficialBuild)
+            return new(MultiplayerEnvironmentIssue.BuildMismatch, build);
         if (!isOfficial)
             return new(MultiplayerEnvironmentIssue.None, build);
-        if (build != OfficialBuild)
-            return new(MultiplayerEnvironmentIssue.BuildMismatch, build);
         if (hasLegacy())
             return new(MultiplayerEnvironmentIssue.LegacyConflict, build);
         foreach (var (file, digest) in Core)

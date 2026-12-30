@@ -1,4 +1,7 @@
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -16,6 +19,7 @@ public sealed partial class MainWindow
     private MultiplayerEnvironmentResult? _mpResult;
     private string? _mpExe;
     private bool _mpWorking;
+    private bool _mpUnavailable;
     private MenuFlyout? _mpMenu;
     private string MpText(string key) => _text.Get("mp" + key);
     private LauncherDialogTheme MpTheme => LauncherDialogTheme.FromPalette(_shellPalette,
@@ -60,6 +64,7 @@ public sealed partial class MainWindow
             {
                 bool loaded = await _multiplayerStore.UpdateAsync(null, token);
                 if (token.IsCancellationRequested) return;
+                await LoadMultiplayerDirectoryAsync(token);
                 await InspectMultiplayerAsync(token);
                 if (!loaded && !token.IsCancellationRequested) MpError("saveFailed");
             }
@@ -68,6 +73,30 @@ public sealed partial class MainWindow
     }
 
     private void MultiplayerBody_SizeChanged(object sender, SizeChangedEventArgs args) => SizeMultiplayer();
+
+    private async Task LoadMultiplayerDirectoryAsync(CancellationToken token)
+    {
+        MultiplayerListing[] items;
+        bool failed = false;
+        try { items = await MultiplayerClient.DirectoryAsync(token); }
+        catch (Exception error) when (error is HttpRequestException or JsonException or IOException or
+            InvalidDataException or OperationCanceledException or InvalidOperationException)
+        {
+            items = [];
+            failed = true;
+        }
+        token.ThrowIfCancellationRequested();
+        _mpUnavailable = failed;
+        _multiplayerStore.SetDirectory(items, _text.Language);
+    }
+
+    private string MpLocal(Dictionary<string, string>? values) => MultiplayerListing.Local(values, _text.Language);
+    private string MultiplayerPopulation(MultiplayerListing listing)
+    {
+        string status = MpText(listing.EffectiveState);
+        if (listing.EffectiveState is not ("online" or "full") || listing.Players is not int players) return status;
+        return status + " " + players + (listing.Capacity is int capacity ? " / " + capacity : "");
+    }
 
     private void SizeMultiplayer()
     {
@@ -86,17 +115,25 @@ public sealed partial class MainWindow
     {
         var saved = _multiplayerStore.Snapshot;
         var server = saved.Current;
-        MultiplayerBadge.Text = MpText(server.IsOfficial ? "official" : "community");
-        MultiplayerTitle.Text = server.IsOfficial ? "URSA" : server.Name;
+        var listing = server.Listing;
+        bool empty = server == MultiplayerServer.Empty;
+        MultiplayerBadge.Text = empty ? _text.Get("shellMultiplayer") :
+            listing is null ? MpText("community") : MpText(listing.Access);
+        MultiplayerTitle.Text = empty ? "FasterMP" : server.IsOfficial ? "URSA" : server.Name;
         MultiplayerTitle.FontFamily = server.IsOfficial
             ? new FontFamily("ms-appx:///Resources/fonts/RacingSansOne-Regular.ttf#Racing Sans One, Segoe UI")
             : MultiplayerSubtitle.FontFamily;
-        MultiplayerSubtitle.Text = server.IsOfficial ? MpText("race") : "FasterMP";
-        MultiplayerSummary.Text = MpText(server.IsOfficial ? "free" : "unverified");
-        MultiplayerServerName.Text = server.IsOfficial ? "Ursa · " + MpText("race") : server.Name;
-        MultiplayerServerHint.Text = server.Address + (saved.LastLaunch == server.Address ? " · " + MpText("last") : "");
+        MultiplayerSubtitle.Text = empty ? MpText(_mpUnavailable ? "unavailable" : "empty") :
+            server.IsOfficial ? MpText("race") : "FasterMP";
+        MultiplayerSummary.Text = empty ? MpText("add") : listing is null ? MpText("unverified") : MpLocal(listing.Summary);
+        MultiplayerSummary.MaxLines = 3;
+        MultiplayerSummary.TextTrimming = TextTrimming.CharacterEllipsis;
+        MultiplayerServerName.Text = empty ? MpText("server") : server.Name;
+        MultiplayerServerHint.Text = (empty ? MpText("add") : listing is null ? MpText("community") :
+            MultiplayerPopulation(listing) + (MpLocal(listing.Announcement).Length > 0 ? " · " + MpText("notice") : "")) +
+            (saved.LastLaunch == server.Key ? " · " + MpText("last") : "");
         MultiplayerDetails.Content = MpText("details");
-        AutomationProperties.SetName(MultiplayerPicker, $"{MpText("server")} · {MultiplayerServerName.Text} · {server.Address}");
+        AutomationProperties.SetName(MultiplayerPicker, $"{MpText("server")} · {MultiplayerServerName.Text} · {MultiplayerServerHint.Text}");
         ToolTipService.SetToolTip(MultiplayerPicker, MpText("server"));
         SizeMultiplayer();
         if (!ShellMotion) return;
@@ -107,7 +144,7 @@ public sealed partial class MainWindow
 
     private async Task<string?> ResolveMultiplayerExeAsync(CancellationToken token)
     {
-        if (SelectedRepository is not { } repo || !MultiplayerServer.SupportsRepository(repo) ||
+        if (SelectedRepository is not { } repo || !_multiplayerStore.Snapshot.Current.Compatible(repo) ||
             _settingsSession.Current.FindInstalled(repo) is not { } installed) return null;
         var version = RepositoryPickerPanel.SelectedVersion;
         if (version.Length > 0 && !LauncherRepositoryInstall.Same(version, installed.Version)) return null;
@@ -131,7 +168,7 @@ public sealed partial class MainWindow
         {
             var exe = await ResolveMultiplayerExeAsync(token);
             var result = string.IsNullOrWhiteSpace(exe) ? new MultiplayerEnvironmentResult(MultiplayerEnvironmentIssue.GameMissing)
-                : await Task.Run(() => MultiplayerEnvironment.Inspect(exe, server.IsOfficial, token), token);
+                : await Task.Run(() => MultiplayerEnvironment.Inspect(exe, server.RequiresUrsa, token, server.Listing?.Builds), token);
             token.ThrowIfCancellationRequested();
             _mpResult = result;
             _mpExe = exe;
@@ -144,7 +181,22 @@ public sealed partial class MainWindow
         PaintMultiplayer();
     }
 
-    private (string Action, string Status) MultiplayerLabels() => _mpResult?.Issue switch
+    private (string Action, string Status) MultiplayerLabels()
+    {
+        var server = _multiplayerStore.Snapshot.Current;
+        if (_mpResult is null) return ("checking", "checking");
+        if (server == MultiplayerServer.Empty) return ("refresh", _mpUnavailable ? "unavailable" : "empty");
+        if (server.Listing is { } listing)
+        {
+            if (!listing.Joinable) return (listing.EffectiveState, listing.EffectiveState);
+            if (!listing.Supported) return ("unsupported", "unsupported");
+            if (listing.Access != "public" && LauncherAccountClient.CurrentAccessToken is null)
+                return ("signIn", listing.Access);
+        }
+        return EnvironmentLabels();
+    }
+
+    private (string Action, string Status) EnvironmentLabels() => _mpResult?.Issue switch
     {
         null => ("checking", "checking"),
         MultiplayerEnvironmentIssue.None => ("join", "ready"),
@@ -161,9 +213,17 @@ public sealed partial class MainWindow
         var labels = MultiplayerLabels();
         MultiplayerAction.Text = MpText(progress ?? labels.Action);
         var name = SelectedRepository is { } repo ? RepositoryColors.Label(repo) + " · " : "";
-        MultiplayerHint.Text = name + MpText(labels.Status) + "  ›";
-        MultiplayerPicker.IsEnabled = MultiplayerDetails.IsEnabled = !_mpWorking && _mpResult is not null;
-        MultiplayerJoin.IsEnabled = MultiplayerStatus.IsEnabled = !_mpWorking && _mpResult is not null;
+        var server = _multiplayerStore.Snapshot.Current;
+        var listing = server.Listing;
+        string detail = labels.Status == "supported" && listing is not null
+            ? string.Join(" / ", listing.Repos.Where(MultiplayerServer.SupportsRepository).Select(RepositoryColors.Label))
+            : MpText(labels.Status);
+        if (labels.Status == "mismatch" && listing is not null)
+            detail += " · Build " + string.Join(" / ", listing.Builds);
+        MultiplayerHint.Text = (server == MultiplayerServer.Empty ? "" : name) + detail + "  ›";
+        MultiplayerPicker.IsEnabled = MultiplayerStatus.IsEnabled = !_mpWorking && _mpResult is not null;
+        MultiplayerDetails.IsEnabled = MultiplayerPicker.IsEnabled && server != MultiplayerServer.Empty;
+        MultiplayerJoin.IsEnabled = MultiplayerPicker.IsEnabled && listing is not { Joinable: false } && listing is not { Supported: false };
         AutomationProperties.SetName(MultiplayerJoin, MultiplayerAction.Text);
         AutomationProperties.SetName(MultiplayerStatus, MultiplayerHint.Text);
     }
@@ -183,6 +243,22 @@ public sealed partial class MainWindow
         {
             try { await action(token); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (HttpRequestException e)
+            {
+                MpError(e.StatusCode switch
+                {
+                    HttpStatusCode.Unauthorized => "login",
+                    HttpStatusCode.Forbidden => "denied",
+                    HttpStatusCode.Conflict or HttpStatusCode.NotFound => "changed",
+                    _ => "unavailable"
+                });
+                if (e.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound && !token.IsCancellationRequested)
+                {
+                    await LoadMultiplayerDirectoryAsync(token);
+                    await InspectMultiplayerAsync(token);
+                }
+            }
+            catch (Exception e) when (e is InvalidDataException or JsonException) { MpError("changed"); }
             catch (MultiplayerInstallException e)
             {
                 MpError(e.Failure switch
