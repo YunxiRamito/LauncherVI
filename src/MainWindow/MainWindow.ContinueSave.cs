@@ -5,6 +5,8 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using VirtualKey = Windows.System.VirtualKey;
 
 namespace LauncherVI;
@@ -12,7 +14,7 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private readonly ContinueSave _continueSave = new();
-    private readonly MenuFlyout _saveMenu = new() { Placement = FlyoutPlacementMode.TopEdgeAlignedRight };
+    private MenuFlyout? _saveMenu;
 
     private void RefreshHomeSaves(LaunchPlan? completedPlan = null)
     {
@@ -38,7 +40,7 @@ public sealed partial class MainWindow
                 profile => profile == 0 ? _text.Get("savesOriginal") : string.Format(_text.Get("savesProfile"), profile),
                 () =>
                 {
-                    if (_saveMenu.IsOpen) _saveMenu.Hide();
+                    _saveMenu?.Hide();
                     UpdateSavePicker();
                 }, UpdateSavePicker, _modules.Save.Token, route);
         });
@@ -75,7 +77,7 @@ public sealed partial class MainWindow
         string summary = SaveSummary();
         AutomationProperties.SetName(SavePickerButton, title);
         AutomationProperties.SetItemStatus(SavePickerButton, summary);
-        ToolTipService.SetToolTip(SavePickerButton, $"{title}\n{summary}\n{_text.Get("homeSaveHint")}");
+        ToolTipService.SetToolTip(SavePickerButton, title);
         SavePickerButton.IsEnabled = !_launchInFlight && !GameSettingsSession.IsRunning;
         _spatialCentersValid = false;
     }
@@ -89,39 +91,89 @@ public sealed partial class MainWindow
 
     private void SavePickerButton_Click(object sender, RoutedEventArgs args)
     {
-        if (MainInteractionBlocked || _saveMenu.IsOpen || _launchInFlight || GameSettingsSession.IsRunning) return;
+        if (MainInteractionBlocked || _saveMenu != null || _launchInFlight || GameSettingsSession.IsRunning) return;
         HideFramePreview();
-        _saveMenu.Items.Clear();
+        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.TopEdgeAlignedRight, AreOpenCloseAnimationsEnabled = false };
         bool available = CanPickHomeSave();
-        string status = available ? SaveSummary() : _text.Get("homeSaveEmpty");
-        _saveMenu.Items.Add(new MenuFlyoutItem { Text = status, IsEnabled = false });
+        var selected = _continueSave.Featured;
+        bool manageRequested = false;
         if (available && _continueSave.Options.Count > 0)
         {
-            _saveMenu.Items.Add(new MenuFlyoutItem { Text = _text.Get("homeSaveHint"), IsEnabled = false });
-            _saveMenu.Items.Add(new MenuFlyoutSeparator());
             foreach (var option in _continueSave.Options)
             {
                 var slot = option.Slot;
                 var item = new MenuFlyoutItem { Text = DescribeSlot(slot) };
-                if (option.IsActive) item.Icon = new SymbolIcon(Symbol.Accept);
+                if (ReferenceEquals(option, selected))
+                {
+                    item.Icon = new SymbolIcon(Symbol.Accept);
+                    AutomationProperties.SetItemStatus(item, SaveSummary());
+                }
                 AutomationProperties.SetAutomationId(item, $"HomeSaveSlot{slot.SlotNumber:D2}");
                 ToolTipService.SetToolTip(item, item.Text);
                 item.Click += (_, _) => SelectHomeSave(option);
-                _saveMenu.Items.Add(item);
+                menu.Items.Add(item);
             }
         }
-        _saveMenu.Items.Add(new MenuFlyoutSeparator());
+        else menu.Items.Add(new MenuFlyoutItem { Text = available ? SaveSummary() : _text.Get("homeSaveEmpty"), IsEnabled = false });
+        menu.Items.Add(new MenuFlyoutSeparator());
         var manage = new MenuFlyoutItem { Text = _text.Get("continueSaveOpenManager") };
         AutomationProperties.SetAutomationId(manage, "HomeSaveManage");
-        manage.Click += (_, _) => DispatcherQueue.TryEnqueue(() =>
-        {
-            if (!MainInteractionBlocked) OpenSettingsCategory(PreferencesPane.SelectSavesCategory, SavePickerButton, "savesSection");
-        });
-        _saveMenu.Items.Add(manage);
-        LauncherDialog.ApplyFlyoutPalette(_saveMenu, LauncherDialogTheme.FromPalette(
+        manage.Click += (_, _) => manageRequested = true;
+        menu.Items.Add(manage);
+        LauncherDialog.ApplyFlyoutPalette(menu, LauncherDialogTheme.FromPalette(
             _shellPalette, EffectiveWindowStyle == AppearanceWindowStyle.Windows11));
+        if (ShellMotion && !_reduceMotion) AnimateSaveMenu(menu);
+        menu.Closed += (_, _) =>
+        {
+            if (_saveMenu != menu) return;
+            _saveMenu = null;
+            SyncHomePanelShade();
+            if (manageRequested) DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!MainInteractionBlocked) OpenSettingsCategory(PreferencesPane.SelectSavesCategory, SavePickerButton, "savesSection");
+            });
+        };
         PlayThemeSound("selected");
-        _saveMenu.ShowAt(SavePickerButton);
+        if (!SavePickerButton.IsLoaded || SavePickerButton.XamlRoot == null) return;
+        menu.ShowAt(SavePickerButton);
+        _saveMenu = menu;
+        SyncHomePanelShade();
+    }
+
+    private static void AnimateSaveMenu(MenuFlyout menu)
+    {
+        var scale = new ScaleTransform { ScaleX = LauncherButtonMotion.SheetScale, ScaleY = LauncherButtonMotion.SheetScale };
+        var offset = new TranslateTransform { Y = LauncherButtonMotion.SheetOffset };
+        MenuFlyoutPresenter? surface = null;
+        Storyboard? motion = null;
+        bool closing = false, finished = false;
+        menu.Opened += (_, _) =>
+        {
+            DependencyObject? node = menu.Items[0];
+            while (node != null && node is not MenuFlyoutPresenter) node = VisualTreeHelper.GetParent(node);
+            if (node is not MenuFlyoutPresenter presenter) return;
+            surface = presenter;
+            surface.RenderTransformOrigin = new Windows.Foundation.Point(0.5, 1);
+            surface.RenderTransform = new TransformGroup { Children = { scale, offset } };
+            surface.Opacity = 0;
+            motion = LauncherButtonMotion.SheetTransition(surface, scale, offset, true);
+            motion.Begin();
+        };
+        menu.Closing += (_, e) =>
+        {
+            if (finished || surface is not { IsLoaded: true }) return;
+            e.Cancel = true;
+            if (closing) return;
+            closing = true;
+            surface.IsHitTestVisible = false;
+            // 反向动画先读取当前帧，停止原动画后基础值会复原。
+            var exit = LauncherButtonMotion.SheetTransition(surface, scale, offset, false);
+            motion?.Stop();
+            motion = exit;
+            exit.Completed += (_, _) => { finished = true; menu.Hide(); };
+            exit.Begin();
+        };
+        menu.Closed += (_, _) => motion?.Stop();
     }
 
     private void SelectHomeSave(LauncherSaves.SlotChoice option)

@@ -559,7 +559,7 @@ public sealed partial class MainWindow
 
         if (args.Key == VirtualKey.Up)
         {
-            Control? topTarget = ConsoleButton is { Visibility: Visibility.Visible, IsEnabled: true } ? ConsoleButton : null;
+            Control? topTarget = MoreButton is { Visibility: Visibility.Visible, IsEnabled: true } ? MoreButton : null;
             if (topTarget is not null)
             {
                 args.Handled = true;

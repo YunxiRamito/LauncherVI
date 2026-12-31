@@ -427,7 +427,8 @@ internal static class LauncherUpdates
         CancellationToken cancellation, RepositoryDownloadTrace? trace = null, bool deferMods = false,
         Action<ModMigrationSummary>? reportMigration = null,
         IProgress<(long Received, long Total)>? progress = null,
-        Func<Task<IDisposable>>? acquireWriteLock = null)
+        Func<Task<IDisposable>>? acquireWriteLock = null,
+        Action<LauncherSettings, RepositoryCatalog, InstalledBuild>? beforeRegister = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(targetVersion))
@@ -445,7 +446,11 @@ internal static class LauncherUpdates
             accessToken: LauncherAccountClient.CurrentAccessToken,
             progress: progress,
             cancellation, trace, deferMods, acquireWriteLock,
-            commitSettings: record => installedPort = registration.Commit(record),
+            commitSettings: record =>
+            {
+                beforeRegister?.Invoke(registration.ReadSettings(), repoCatalog, record);
+                installedPort = registration.Commit(record);
+            },
             migrate: RepositoryMigration.MigrateDefaultMods).ConfigureAwait(true);
 
         if (!install.Ok || install.Build is not { } build)

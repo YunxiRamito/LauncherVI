@@ -556,13 +556,15 @@ internal static partial class Program
 
         var legacy = new ThemeSoundSelection(profile, null);
         var builtIn = new ThemeSoundSelection(profile, ThemeSoundSelection.BuiltInPackId);
-        Assert(Resolve(builtIn) is null && builtIn.Pin(installed, first) == default,
-            "the retired built-in preference stays silent even with a matching profile installed");
-        Assert(Resolve(builtIn.Apply(first, useSounds: false)) is null,
-            "applying visuals without audio keeps the retired preference silent");
+        var bundled = Resolve(builtIn);
+        Assert(builtIn.Pin(installed, first) == builtIn &&
+            (bundled == null || bundled.Id == ThemeSoundSelection.BuiltInPackId),
+            "built-in audio cannot be replaced by a third-party provider");
+        Assert(Resolve(builtIn.Apply(first, useSounds: false)) == bundled,
+            "applying visuals without audio keeps the built-in preference");
         Assert(Resolve(builtIn.Apply(second, useSounds: true)) == second, "explicit audio sync selects its own source");
-        Assert(Resolve(legacy.Pin(installed, second)) == second && Resolve(legacy.Pin(installed, null)) == first,
-            "legacy preferences retain active-first and then installed source priority");
+        Assert(legacy.Pin(installed, second) == builtIn && legacy.Pin(installed, null) == builtIn,
+            "legacy GTA VI preferences retain the reserved provider");
         Assert(Resolve(default) is null && Resolve(default(ThemeSoundSelection).Apply(first, false)) is null,
             "Off remains silent until explicitly changed");
         var chosen = ThemeSoundSelection.From(collision, profile);
@@ -580,23 +582,23 @@ internal static partial class Program
         Assert(classics.All(p => p.ButtonSounds.Single().ProfileId == LauncherThemePack.ClassicProfile(p.Id)),
             "old classic archives may expose only their own game's sounds");
         var selected = new ThemeSoundSelection("gta-v", "v-new-classic");
-        var options = LauncherThemeDefaults.SoundOptions(classics, selected).ToArray();
+        var options = LauncherThemeDefaults.SoundOptions(classics, selected).Where(o => o.Pack != bundled).ToArray();
         Assert(options.Length == 3 && options.Select(o => o.Sound.ProfileId).ToHashSet().SetEquals(families) &&
             options.Single(o => o.Sound.ProfileId == "gta-v").Pack.Id == selected.PackId &&
             options.Single(o => o.Sound.ProfileId == profile).Pack == classics[^1],
             "one stock profile per game with stable V selection and the installed VI archive");
-        Assert(LauncherThemeDefaults.ResolveSoundPack([], classics[^1], profile) is null,
+        Assert(LauncherThemeDefaults.ResolveSoundPack([], classics[^1], profile, classics[^1].Id) is null,
             "a stale active theme cannot play audio after uninstall");
         var vi = ThemeSoundSelection.From(classics[^1], profile);
         Assert(vi.PackId == "vi-classic" && default(ThemeSoundSelection).Apply(classics[^1], true) == vi &&
             LauncherThemeDefaults.ResolveSoundPack(classics, null, profile, vi.PackId) == classics[^1] &&
-            Resolve(vi) is null && builtIn.Pin(classics, classics[^1]) == default,
+            Resolve(vi) is null && builtIn.Pin(classics, classics[^1]) == builtIn,
             "VI sounds belong to the installed VI archive and cannot fall back to a custom pack");
         Assert(new ThemeSoundSelection("gta-iv", "v-new-classic").Pin(classics, null).PackId == "iv-classic" &&
             new ThemeSoundSelection(profile, "ol-classic").Pin(classics, null) == vi &&
-            legacy.Pin(classics, classics[^1]) == vi &&
+            legacy.Pin(classics, classics[^1]) == builtIn &&
             default(ThemeSoundSelection).Apply(classics[1], true).ProfileId == "gta-v" &&
-            LauncherThemeDefaults.SoundOptions([.. classics, first, second], selected).Count() == 5,
+            LauncherThemeDefaults.SoundOptions([.. classics, first, second], selected).Count(o => o.Pack != bundled) == 5,
             "migrate wrong legacy provider and retain custom providers");
         Console.WriteLine("PASS: legacy, duplicate, explicitly synced and missing installed sound providers");
     }
@@ -609,13 +611,22 @@ internal static partial class Program
     private static async Task CheckWelcomeThemeAsync(string root)
     {
         CheckSoundSources();
-        Assert(!LauncherThemeDefaults.SoundOptions([], default).Any() &&
-               LauncherThemeDefaults.ResolveSoundPack([], null, "gta-vi") is null,
-            "a clean install has no sound providers or fallback assets");
+        var fixture = Path.Combine(root, "ui-audio");
+        var folder = Directory.CreateDirectory(Path.Combine(fixture, "assets", "sounds", "gta-vi"));
+        foreach (string action in new[] { "select", "selected", "progress", "back", "toggle" })
+        {
+            Assert(LauncherThemeDefaults.LoadBuiltInSounds(fixture) == null, "partial audio is not offered");
+            File.WriteAllBytes(Path.Combine(folder.FullName, action + ".mp3"), [1, 2, 3]);
+        }
+        Assert(LauncherThemeDefaults.LoadBuiltInSounds(fixture)?.ButtonSounds.Count == 5, "complete audio offers five events");
+        var bundled = LauncherThemeDefaults.SoundOptions([], default).SingleOrDefault().Pack;
+        Assert((bundled != null) == LauncherThemeDefaults.HasBuiltInSounds() &&
+               LauncherThemeDefaults.EffectiveSound([], null, "theme", default).Pack == bundled,
+            "the default follows available bundled audio");
         Assert(LauncherThemeDefaults.ResolveSoundPack([], null, null) is null &&
                LauncherThemeDefaults.ResolveSoundPack([], null, "gta-v") is null,
             "off and unavailable profiles do not fall back to GTA VI");
-        Console.WriteLine("PASS no default audio and no fallback");
+        Console.WriteLine("PASS bundled audio availability and explicit mute");
 
         Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", Path.Combine(root, "welcome-store"));
         var store = new LauncherThemePackStore();

@@ -46,6 +46,8 @@ internal sealed class LaunchExtraChoices(Func<string, Action<Dictionary<string, 
         var profile = RepositoryExtras.ChoicesFor(settings.LaunchProfileFor(repo), _scope, _allowLegacy);
         if (profile.GetValueOrDefault(RepositoryExtras.RememberKey) != "1") return null;
         var selected = RepositoryExtras.ParseIdList(profile.GetValueOrDefault(RepositoryExtras.ChosenKey));
+        if (profile.GetValueOrDefault(ModsKey) == "0")
+            selected.ExceptWith(pending.Where(i => i.Extra.IsMod).Select(i => i.Extra.Id));
         foreach (var item in pending)
         {
             if (!selected.Contains(item.Extra.Id) || item.Workshop?.Pack is not { } pack) continue;
@@ -68,10 +70,50 @@ internal sealed class LaunchExtraChoices(Func<string, Action<Dictionary<string, 
         return selected;
     }
 
+    internal bool SetRemoveOld(string repo, bool enabled) => editExtras(repo, profile =>
+    {
+        if (enabled) profile[RepositoryExtras.RemoveOldKey] = "1";
+        else
+        {
+            profile.Remove(RepositoryExtras.RemoveOldKey);
+            profile.Remove(RepositoryExtras.PreviousBuildKey);
+        }
+    });
+
+    private const string ModsKey = RepositoryExtras.ModsKey;
+
+    internal bool RemembersMods(LauncherSettings settings, string repo) =>
+        settings.LaunchProfileFor(repo).GetValueOrDefault(_scope + ModsKey) != "0";
+
+    internal bool SetRememberMods(string repo, bool remember, IEnumerable<string> legacyModIds) => editExtras(repo, values =>
+    {
+        var profile = RepositoryExtras.ChoicesFor(values, _scope, _allowLegacy);
+        if (remember) profile.Remove(ModsKey);
+        else
+        {
+            profile[ModsKey] = "0";
+            var legacy = legacyModIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var key in new[] { RepositoryExtras.ChosenKey, RepositoryExtras.UnchosenKey })
+            {
+                var ids = RepositoryExtras.ParseIdList(profile.GetValueOrDefault(key));
+                ids.RemoveWhere(id => id.StartsWith("mod:", StringComparison.OrdinalIgnoreCase) || legacy.Contains(id));
+                profile[key] = string.Join(",", ids);
+            }
+            foreach (string key in profile.Keys.Where(k => k.StartsWith("pack.", StringComparison.OrdinalIgnoreCase)).ToArray())
+                profile.Remove(key);
+        }
+        RepositoryExtras.SaveChoices(values, _scope, profile);
+    });
+
     internal bool RememberExtraChoice(string repo, IReadOnlyList<PendingRepositoryExtra> selected,
         IReadOnlyList<PendingRepositoryExtra> unselected) => editExtras(repo, values =>
     {
         var profile = RepositoryExtras.ChoicesFor(values, _scope, _allowLegacy);
+        if (profile.GetValueOrDefault(ModsKey) == "0")
+        {
+            selected = selected.Where(item => !item.Extra.IsMod).ToArray();
+            unselected = unselected.Where(item => !item.Extra.IsMod).ToArray();
+        }
         RequiredExtraPolicy.MergeChoices(profile, selected.Select(item => item.Extra.Id),
             unselected.Select(item => item.Extra.Id));
         foreach (var item in unselected) profile.Remove("pack." + item.Extra.Id);
@@ -85,7 +127,11 @@ internal sealed class LaunchExtraChoices(Func<string, Action<Dictionary<string, 
     });
 
     internal bool ClearRememberedExtraChoice(string repo) => editExtras(repo, values =>
-        RepositoryExtras.SaveChoices(values, _scope, new Dictionary<string, string> { [RepositoryExtras.RememberKey] = "0" }));
+    {
+        var cleared = new Dictionary<string, string> { [RepositoryExtras.RememberKey] = "0" };
+        if (values.GetValueOrDefault(_scope + ModsKey) == "0") cleared[ModsKey] = "0";
+        RepositoryExtras.SaveChoices(values, _scope, cleared);
+    });
 
     internal void MarkExtraState(string repo, string id, string state) => MarkExtraStates(repo, [(id, state)]);
 

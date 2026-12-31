@@ -290,7 +290,7 @@ public sealed partial class MainWindow
 
     private void TaskWarning_Click(object sender, RoutedEventArgs args)
     {
-        if (_titleUpdates is not null) ShowTaskCenterAt(_titleUpdates.Buttons[0]);
+        OpenTaskCenter();
     }
 
     private void TaskWarning_KeyDown(object sender, KeyRoutedEventArgs args)

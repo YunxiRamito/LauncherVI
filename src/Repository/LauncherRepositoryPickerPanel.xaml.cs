@@ -89,9 +89,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     /// <summary>遮罩可见时的不透明度。半透明观感由背板画刷自身提供。</summary>
     private const double ScrimTargetOpacity = 1.0;
 
-    /// <summary>面板收起时下滑的距离，与 XAML 里的初始 Y 保持一致（6px 刚好落在与启动按钮的 6px 净空内，不压按钮顶缘）。</summary>
-    private const double SheetClosedOffset = 6;
-
     private const double MinPreferredSheetWidth = 420;
     private double _anchorWidth = MinPreferredSheetWidth;
     private double _anchorRightMargin = 22;
@@ -2952,65 +2949,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             return;
         }
 
-        var duration = TimeSpan.FromMilliseconds(opening ? 220 : 170);
-        var easing = new CubicEase { EasingMode = opening ? EasingMode.EaseOut : EasingMode.EaseIn };
-        var storyboard = new Storyboard();
-
-        var scrimFade = new DoubleAnimation
-        {
-            From = Scrim.Opacity,
-            To = opening ? ScrimTargetOpacity : 0,
-            Duration = duration,
-            EasingFunction = easing,
-        };
-        Storyboard.SetTarget(scrimFade, Scrim);
-        Storyboard.SetTargetProperty(scrimFade, "Opacity");
-        storyboard.Children.Add(scrimFade);
-
-        var sheetFade = new DoubleAnimation
-        {
-            From = Sheet.Opacity,
-            To = opening ? 1 : 0,
-            Duration = duration,
-            EasingFunction = easing,
-        };
-        Storyboard.SetTarget(sheetFade, Sheet);
-        Storyboard.SetTargetProperty(sheetFade, "Opacity");
-        storyboard.Children.Add(sheetFade);
-
-        var slide = new DoubleAnimation
-        {
-            From = SheetMotion.Y,
-            To = opening ? 0 : SheetClosedOffset,
-            Duration = duration,
-            EasingFunction = easing,
-        };
-        Storyboard.SetTarget(slide, SheetMotion);
-        Storyboard.SetTargetProperty(slide, "Y");
-        storyboard.Children.Add(slide);
-
-        var scaleY = new DoubleAnimation
-        {
-            From = scale,
-            To = opening ? 1 : 0.97,
-            Duration = duration,
-            EasingFunction = easing,
-        };
-        Storyboard.SetTarget(scaleY, SheetScale);
-        Storyboard.SetTargetProperty(scaleY, "ScaleY");
-        storyboard.Children.Add(scaleY);
-
-        var scaleX = new DoubleAnimation
-        {
-            From = scale,
-            To = opening ? 1 : 0.97,
-            Duration = duration,
-            EasingFunction = easing,
-        };
-        Storyboard.SetTarget(scaleX, SheetScale);
-        Storyboard.SetTargetProperty(scaleX, "ScaleX");
-        storyboard.Children.Add(scaleX);
-
+        var storyboard = LauncherButtonMotion.SheetTransition(Sheet, SheetScale, SheetMotion, opening, Scrim);
         storyboard.Completed += (_, _) => CompleteSheetAnimation(opening, generation);
         _sheetStoryboard = storyboard;
         storyboard.Begin();
@@ -3020,8 +2959,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     {
         Scrim.Opacity = open ? ScrimTargetOpacity : 0;
         Sheet.Opacity = open ? 1 : 0;
-        SheetMotion.Y = open ? 0 : SheetClosedOffset;
-        SheetScale.ScaleX = SheetScale.ScaleY = open ? 1 : 0.97;
+        SheetMotion.Y = open ? 0 : LauncherButtonMotion.SheetOffset;
+        SheetScale.ScaleX = SheetScale.ScaleY = open ? 1 : LauncherButtonMotion.SheetScale;
     }
 
     private void CompleteSheetAnimation(bool opening, int generation)

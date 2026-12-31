@@ -3,20 +3,13 @@ using LauncherVI.Engine;
 
 namespace LauncherVI;
 
-internal sealed class LaunchMemory(LauncherJob job, LauncherText text, Func<CancellationToken, string?, Task> clean,
-    Action<string> warn)
+internal sealed class LaunchMemory(LauncherJob job, LauncherText text, Action<string> warn)
 {
-    private bool _cleaned;
     private bool _warned;
 
-    internal async Task PrepareAsync(string stageLabel, string nextStageText, CancellationToken token)
+    internal void WarnIfLow(string stageLabel, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!_cleaned)
-        {
-            await clean(token, nextStageText).ConfigureAwait(true);
-            _cleaned = true;
-        }
         if (_warned) return;
         var sample = LauncherMemoryCleanup.ReadMemoryHeadroom();
         var level = LauncherMemoryCleanup.EvaluateMemoryHeadroom(sample);

@@ -11,7 +11,18 @@ internal sealed class RepositoryConfiguration(InstalledBuild target, RepositoryV
         Exe = target.FileName, Source = target.Source,
     };
     private readonly LauncherSettings _owner = access.Current;
-    private readonly string? _revision = access.Current.DiskRevision;
+    private string? _revision = access.Current.DiskRevision;
+    internal bool RemembersMods => _scope.RemembersMods(access.Current, target.Repo);
+
+    internal bool ChangePreference(bool? rememberMods, bool removeOld)
+    {
+        if (IsStale) return false;
+        bool saved = rememberMods is { } remember
+            ? _scope.SetRememberMods(target.Repo, remember, version.Extras.Where(e => e.IsMod).Select(e => e.Id))
+            : choices.SetRemoveOld(target.Repo, removeOld);
+        if (saved) _revision = access.Current.DiskRevision;
+        return saved;
+    }
     internal bool IsStale => !ReferenceEquals(_owner, access.Current) || _revision != access.Current.DiskRevision;
     private OptionalExtraBatch _batch = null!;
     private IReadOnlyDictionary<string, string> _environment = null!;

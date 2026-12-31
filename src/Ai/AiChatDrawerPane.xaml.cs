@@ -184,7 +184,9 @@ public sealed partial class AiChatDrawerPane : UserControl
             _transcriptFollow = new();
             ++_quotaGeneration;
             UnsubscribeSettingsChanged();
+            _drawerSettled = false;
             EndDrawerIntro();
+            CloseSessionControls();
             CompleteStatusTransition();
             StopActivity();
             ++_animationGeneration;
@@ -299,7 +301,11 @@ public sealed partial class AiChatDrawerPane : UserControl
     {
         CompleteStatusTransition();
         _highContrast = highContrast;
-        if (highContrast) EndDrawerIntro();
+        if (highContrast)
+        {
+            EndDrawerIntro();
+            if (_sessionsAnimation != null) FinishSessions();
+        }
         _dialogTheme = isDark ? ElementTheme.Dark : ElementTheme.Light;
         if (_visibleAiDialog is not null) _visibleAiDialog.RequestedTheme = _dialogTheme;
         SetBrush("AiSurfaceBrush", surface);
@@ -351,6 +357,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (reduceMotion)
         {
             EndDrawerIntro();
+            if (_sessionsAnimation != null) FinishSessions();
             CompleteStatusTransition();
         }
         if (!_activityActive) return;
@@ -366,7 +373,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     {
         LauncherCornerStyle.Apply(PaneSurface, Border.CornerRadiusProperty, new CornerRadius(14), rounded);
         IntroMask.CornerRadius = rounded ? new CornerRadius(13) : new CornerRadius(0);
-        SessionRail.CornerRadius = rounded ? new CornerRadius(14) : new CornerRadius(0);
+        SessionRail.CornerRadius = rounded ? new CornerRadius(13, 0, 0, 13) : new CornerRadius(0);
         var ctrl = new CornerRadius(rounded ? 8 : 0);
         ComposerQuotaButton.CornerRadius = ctrl;
         AcceptNoticeButton.CornerRadius = ctrl;
@@ -397,6 +404,8 @@ public sealed partial class AiChatDrawerPane : UserControl
 
         _isOpen = true;
         _isClosing = false;
+        _drawerSettled = false;
+        _preferSessions = !_windowSettings.Current.Ui.AiSessionsCollapsed;
         UpdateComposerStatus();
         Visibility = Visibility.Visible;
         UpdateActivityMotion();
@@ -534,6 +543,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (!_isOpen || _isClosing)
             return;
         _isClosing = true;
+        _drawerSettled = false;
         EndDrawerIntro();
         CompleteStatusTransition();
         UpdateActivityMotion();
@@ -541,7 +551,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         _extraInstallCancellation?.Cancel();
         CancelPendingFileApproval();
         CancelAttachmentReview();
-        CloseSessionControls();
+        CloseSessionDialogs();
+        if (_sessionsAnimation != null) FinishSessions();
         AnimateDrawer(show: false);
     }
 
@@ -549,7 +560,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     {
         double avail = ActualWidth;
         _paneWidth = avail > 0 ? Math.Min(Math.Max(0, avail - 28), Math.Clamp(avail * 0.395, 386, 448)) : DefaultPaneWidth;
-        PaneSurface.Width = _paneWidth;
+        ChatColumn.Width = new GridLength(Math.Max(0, _paneWidth - 2));
         LayoutSessions();
     }
 
@@ -648,6 +659,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         var intro = _introStoryboard;
         _introStoryboard = null;
         intro?.Stop();
+        TryExpandSessions();
     }
 
     private void AnimateDrawer(bool show)
@@ -655,7 +667,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         int gen = ++_animationGeneration;
         // Capture the presented pose before stopping, so rapid toggles can reverse in place.
         bool reversing = _activeStoryboard is not null;
-        double x = PaneTransform.TranslateX;
+        double scale = PaneTransform.ScaleX, x = PaneTransform.TranslateX, y = PaneTransform.TranslateY;
         double opacity = OverlayRoot.Opacity;
         _activeStoryboard?.Stop();
         _activeStoryboard = null;
@@ -665,11 +677,24 @@ public sealed partial class AiChatDrawerPane : UserControl
             return;
         }
 
-        // Keep text at native scale for the entire transition.
-        const double offset = 28;
-        if (!reversing && show) (x, opacity) = (offset, 1);
+        // 标题栏在 ScaledViewport 外，面板完成布局后才能把按钮中心换算到浮层坐标。
+        UpdateLayout();
+        double width = PaneSurface.ActualWidth, height = PaneSurface.ActualHeight;
+        var margin = PaneSurface.Margin;
+        double cx = OverlayRoot.ActualWidth - margin.Right - width / 2;
+        double cy = margin.Top + height / 2;
+        var origin = new Windows.Foundation.Point(cx, margin.Top);
+        if (_returnFocus is { IsLoaded: true, Visibility: Visibility.Visible, ActualWidth: > 0 } entry
+            && entry != this && entry.XamlRoot == XamlRoot)
+        {
+            origin = entry.TransformToVisual(OverlayRoot).TransformPoint(
+                new Windows.Foundation.Point(entry.ActualWidth / 2, entry.ActualHeight / 2));
+        }
+        double dx = origin.X - cx, dy = origin.Y - cy;
+        double small = Math.Clamp(32 / Math.Max(1, Math.Max(width, height)), .035, .12);
+        if (!reversing && show) (scale, x, y, opacity) = (small, dx, dy, 0);
         var sb = new Storyboard();
-        int duration = show ? 210 : 155;
+        int duration = show ? 320 : 230;
         void Tween(DependencyObject target, string property, double start, double end, int ms)
         {
             var animation = new DoubleAnimationUsingKeyFrames();
@@ -687,9 +712,11 @@ public sealed partial class AiChatDrawerPane : UserControl
             Storyboard.SetTargetProperty(animation, property);
             sb.Children.Add(animation);
         }
-        Tween(PaneTransform, "TranslateX", x, show ? 0 : offset, duration);
-        if (!show || opacity < 1) Tween(OverlayRoot, "Opacity", opacity, show ? 1 : 0, duration);
-        else OverlayRoot.Opacity = 1;
+        Tween(PaneTransform, "ScaleX", scale, show ? 1 : small, duration);
+        Tween(PaneTransform, "ScaleY", scale, show ? 1 : small, duration);
+        Tween(PaneTransform, "TranslateX", x, show ? 0 : dx, duration);
+        Tween(PaneTransform, "TranslateY", y, show ? 0 : dy, duration);
+        Tween(OverlayRoot, "Opacity", opacity, show ? 1 : 0, show ? 175 : duration);
         sb.Completed += (_, _) => FinishDrawerAnimation(show, gen);
         _activeStoryboard = sb;
         sb.Begin();
@@ -703,21 +730,12 @@ public sealed partial class AiChatDrawerPane : UserControl
         OverlayRoot.Opacity = show ? 1 : 0;
         PaneTransform.ScaleX = PaneTransform.ScaleY = 1;
         PaneTransform.TranslateX = PaneTransform.TranslateY = 0;
+        _drawerSettled = show;
         if (show) PlayDrawerIntro();
-        if (show)
+        if (show) TryExpandSessions();
+        else
         {
-            // Keep the Codex-like session rail visible by default. LayoutSessions
-            // places it beside the drawer when there is room and turns it into a
-            // bounded overlay on narrow windows, so the composer stays reachable.
-            if (!NeedsAcknowledgement)
-                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-                {
-                    if (_isOpen && !_isClosing && !_isResettingConversation && !IsConversationSessionsOpen)
-                        ShowSessions();
-                });
-        }
-        if (!show)
-        {
+            CloseSessionControls();
             _isOpen = false;
             _quotaTimer?.Stop();
             CancelReasoningLookup();
@@ -939,7 +957,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private async void NewChatButton_Click(object sender, RoutedEventArgs e)
     {
-        HideSessions(false);
+        ReturnToChat();
         await ResetConversationAsync().ConfigureAwait(true);
         DeferFocus(InputBox);
     }
@@ -1025,13 +1043,15 @@ public sealed partial class AiChatDrawerPane : UserControl
         {
             _isResettingConversation = false;
             NewChatButton.IsEnabled = true;
+            if (IsConversationSessionsOpen && !_isClosing) BuildSessionList();
+            else TryExpandSessions();
         }
     }
 
     private void SynchronizeOfficialDisclosure()
     {
         bool blocked = NeedsAcknowledgement;
-        bool entering = blocked && NoticePage.Visibility != Visibility.Visible;
+        bool wasBlocked = NoticePage.Visibility == Visibility.Visible;
         NoticeTitle.Text = T("aiNoticeTitle", "官方 AI 使用提醒");
         NoticeText.Text = OfficialPaused ? IpDisabledHint : T("aiOfficialConversationNotice", AiOfficialDisclosureCopy.ConversationNotice);
         AcceptNoticeButton.IsEnabled = !OfficialPaused;
@@ -1039,13 +1059,14 @@ public sealed partial class AiChatDrawerPane : UserControl
             ? T("aiNoticeAccept", "我已知晓") : T("aiQuotaLoginAction", "登录账号");
         NoticePage.Visibility = blocked ? Visibility.Visible : Visibility.Collapsed;
         ChatAlerts.Visibility = ChatScrollViewer.Visibility = ChatFooter.Visibility =
-            ConversationSessionsButton.Visibility = NewChatButton.Visibility =
-                blocked ? Visibility.Collapsed : Visibility.Visible;
-        if (entering && _isOpen && !_isClosing)
+            NewChatButton.Visibility = blocked ? Visibility.Collapsed : Visibility.Visible;
+        ConversationSessionsButton.Visibility = blocked || IsConversationSessionsOpen ? Visibility.Collapsed : Visibility.Visible;
+        if (blocked && !wasBlocked)
         {
             CloseSessionControls();
-            DeferFocus(AcceptNoticeButton);
+            if (_isOpen && !_isClosing) DeferFocus(AcceptNoticeButton);
         }
+        else if (!blocked && wasBlocked) TryExpandSessions();
     }
 
     private void AcceptNoticeButton_Click(object sender, RoutedEventArgs e)
@@ -2068,20 +2089,21 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private void Drawer_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        bool sessionsWereOpen = IsConversationSessionsOpen;
         EndDrawerIntro();
         if (!_isOpen || _isClosing || _sessionMenuOpen || _importing || _attachmentMenuOpen) return;
         if (e.Key == VirtualKey.Escape)
         {
             e.Handled = true;
             SoundRequested?.Invoke(this, "back");
-            if (IsConversationSessionsOpen) HideSessions();
+            if (sessionsWereOpen) CollapseSessions();
             else Dismiss();
             return;
         }
         if (e.Key != VirtualKey.Tab)
             return;
 
-        var stops = IsConversationSessionsOpen ? _sessionStops : GetDrawerFocusStops();
+        var stops = GetDrawerFocusStops();
         if (stops.Count == 0)
             return;
         object? focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) : null;
@@ -2114,15 +2136,21 @@ public sealed partial class AiChatDrawerPane : UserControl
         }
     }
 
-    private List<Control> GetDrawerFocusStops() => NeedsAcknowledgement
-        ? [OpenSettingsButton, CloseButton, AcceptNoticeButton] : new Control[]
+    private List<Control> GetDrawerFocusStops()
     {
-        ConversationSessionsButton, NewChatButton, OpenSettingsButton, CloseButton,
-        ModerationConnectionButton, ModerationSwitchCustomButton,
-        ModerationCloseButton, ResumeErrorDiagnoseButton, InlineStatusActionButton,
-        QuickPrompt1, QuickPrompt2, QuickPrompt3, QuickPrompt4, ScrollToBottomButton,
-        ComposerReasoningButton, AttachButton, MemeButton, InputBox, SendOrStopButton, ComposerQuotaButton
-    }.Concat(ActivityButtons).Concat(AttachmentItems.Children.OfType<Button>()).Where(control => control.Visibility == Visibility.Visible && control.IsEnabled && control.IsTabStop).ToList();
+        if (NeedsAcknowledgement) return [OpenSettingsButton, CloseButton, AcceptNoticeButton];
+        if (IsConversationSessionsOpen && !_sessionsBeside) return _sessionStops;
+        var chat = new Control[]
+        {
+            ConversationSessionsButton, OpenSettingsButton, CloseButton,
+            ModerationConnectionButton, ModerationSwitchCustomButton,
+            ModerationCloseButton, ResumeErrorDiagnoseButton, InlineStatusActionButton,
+            QuickPrompt1, QuickPrompt2, QuickPrompt3, QuickPrompt4, ScrollToBottomButton,
+            ComposerReasoningButton, AttachButton, MemeButton, InputBox, SendOrStopButton, ComposerQuotaButton
+        }.Concat(ActivityButtons).Concat(AttachmentItems.Children.OfType<Button>());
+        var stops = IsConversationSessionsOpen ? _sessionStops.Concat(chat) : chat;
+        return stops.Where(control => control.Visibility == Visibility.Visible && control.IsEnabled && control.IsTabStop).ToList();
+    }
 
     private void DeferFocus(Control control)
     {

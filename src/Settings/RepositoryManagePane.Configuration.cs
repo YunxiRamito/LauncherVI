@@ -16,10 +16,11 @@ public sealed partial class RepositoryManagePane
     private RepositoryVersion? _contract;
     private RepositoryConfiguration? _config;
     private readonly List<(CheckBox Box, PendingRepositoryExtra Item)> _checks = [];
-    private InstalledBuild[] _targets = [];
+    private readonly Dictionary<string, InstalledBuild> _pickedBuilds = new(StringComparer.OrdinalIgnoreCase);
+    private MenuFlyout? _buildMenu;
     private CancellationTokenSource? _request;
     private LauncherJob? _applying;
-    private bool _bindingTargets;
+    private bool _bindingPreferences;
     private string _feedback = "";
     private Storyboard? _sectionTransition;
 
@@ -28,9 +29,15 @@ public sealed partial class RepositoryManagePane
         ComponentsTab.Text = _loc("extraSectionComponentsTitle");
         ModsTab.Text = _loc("extraSectionModsTitle");
         MaintenanceTab.Text = _loc("repoConfigMaintenance");
-        BuildPicker.Header = _loc("repoConfigTarget");
+        ReviewPrevious.Content = _loc("repoConfigReviewPrevious");
+        ToolTipService.SetToolTip(ApplyConfig, _loc("repoConfigApplyHint"));
         AutomationProperties.SetName(Sections, _loc("repoManageHeading"));
-        AutomationProperties.SetName(BuildPicker, _loc("repoConfigTarget"));
+        RememberModsLabel.Text = _loc("repoConfigRememberMods");
+        RemoveOldLabel.Text = _loc("repoConfigRemoveOld");
+        AutomationProperties.SetName(RememberMods, RememberModsLabel.Text);
+        AutomationProperties.SetName(RemoveOld, RemoveOldLabel.Text);
+        ToolTipService.SetToolTip(RememberMods, _loc("repoConfigRememberModsHint"));
+        ToolTipService.SetToolTip(RemoveOld, _loc("repoConfigRemoveOldHint"));
         if (Sections.SelectedIndex < 0) Sections.SelectedIndex = 0;
         if (_applying == null) ResetConfig();
     }
@@ -53,36 +60,81 @@ public sealed partial class RepositoryManagePane
         Same(a.Version, b.Version) && Same(a.BuildId, b.BuildId) && Same(a.Directory, b.Directory) &&
         Same(a.FileName, b.FileName) && Same(a.Sha256, b.Sha256) && Same(a.Source, b.Source);
 
-    private void BindTargets(LocalRepository? repository)
+    private bool IsLaunchBuild(InstalledBuild build) => _access.Current.FindInstalled(build.Repo) is { } current &&
+        Same(current.Version, build.Version) && Same(current.PortDir, build.Directory);
+
+    private InstalledBuild? TargetOf(LocalRepository repository)
     {
-        Sections.Visibility = repository == null ? Visibility.Collapsed : Visibility.Visible;
-        if (repository == null) { ResetConfig(); return; }
-        var current = _access.Current.FindInstalled(repository.Repo);
-        bool Active(InstalledBuild target) => current != null && Same(current.Version, target.Version) &&
-            Same(current.PortDir, target.Directory);
-        _bindingTargets = true;
-        try
+        if (_pickedBuilds.TryGetValue(repository.Repo, out var chosen))
         {
-            _targets = repository.Targets.OrderByDescending(Active).ThenByDescending(t => t.Version).ToArray();
-            int index = Array.FindIndex(_targets, t => SameBuild(_activeTarget, t));
-            BuildPicker.ItemsSource = _targets.Select(t => string.Join(" · ", new[]
-            {
-                LabelOf((_repos.Current ?? _catalog)?.Find(t.Repo), t.Version), t.BuildId, Active(t) ? _loc("repoManageStatusCurrent") : ""
-            }.Where(s => s.Length > 0))).ToArray();
-            BuildPicker.SelectedIndex = _targets.Length == 0 ? -1 : Math.Max(index, 0);
+            var match = repository.Targets.FirstOrDefault(t => SameBuild(chosen, t));
+            if (match != null) return match;
+            _pickedBuilds.Remove(repository.Repo);
         }
-        finally { _bindingTargets = false; }
+        return repository.Targets.FirstOrDefault(IsLaunchBuild) ?? repository.Targets.FirstOrDefault();
+    }
+
+    private string BuildLabel(LocalRepository repository, InstalledBuild build)
+    {
+        var record = (_repos.Current ?? _catalog)?.Find(repository.Repo);
+        string label = LabelOf(record, build.Version);
+        return repository.Targets.Any(t => !SameBuild(t, build) && Same(LabelOf(record, t.Version), label))
+            ? $"{label} · {build.BuildId}" : label;
+    }
+
+    private Button? BuildButton() => List.SelectedIndex >= 0 &&
+        List.ContainerFromIndex(List.SelectedIndex) is ListViewItem { ContentTemplateRoot: FrameworkElement row }
+        ? row.FindName("BuildButton") as Button : null;
+
+    private void ChooseBuild_Click(object sender, RoutedEventArgs args)
+    {
+        if (!_active || _busy || sender is not Button { DataContext: RepoManageListItem item } button ||
+            !_items.Contains(item)) return;
+        List.SelectedItem = item;
+        var repository = _repositories.FirstOrDefault(r => Same(r.Repo, item.Repo));
+        if (repository == null || repository.Targets.Count < 2) return;
+        _buildMenu?.Hide();
+        var menu = _buildMenu = new MenuFlyout();
+        foreach (var build in repository.Targets.OrderByDescending(IsLaunchBuild).ThenByDescending(t => t.Version))
+        {
+            string label = LabelOf((_repos.Current ?? _catalog)?.Find(build.Repo), build.Version);
+            string title = $"{label} · {build.BuildId}";
+            if (IsLaunchBuild(build)) title += " · " + _loc("repoConfigLaunchVersion");
+            var entry = new MenuFlyoutItem { Text = title };
+            if (SameBuild(_activeTarget, build)) entry.Icon = new SymbolIcon(Symbol.Accept);
+            AutomationProperties.SetAutomationId(entry, $"RepositoryBuild_{build.Version}_{build.BuildId}");
+            entry.Click += (_, _) => SelectBuild(build);
+            menu.Items.Add(entry);
+        }
+        LauncherDialog.ApplyFlyoutPalette(menu, DialogTheme());
+        menu.Closed += (_, _) => { if (_buildMenu == menu) _buildMenu = null; };
+        menu.ShowAt(button);
+    }
+
+    private void SelectBuild(InstalledBuild build)
+    {
+        if (!_active || _busy || !Same(_focusRepo, build.Repo) || List.SelectedItem is not RepoManageListItem row ||
+            !Same(row.Repo, build.Repo)) return;
+        var repo = _repositories.FirstOrDefault(r => Same(r.Repo, build.Repo));
+        if (repo == null || !repo.Targets.Any(t => SameBuild(t, build))) return;
+        _pickedBuilds[build.Repo] = build;
+        row.CurrentLine = BuildLabel(repo, build);
+        if (List.ContainerFromItem(row) is ListViewItem container) AutomationProperties.SetName(container, row.AutomationName);
+        if (Sections.SelectedIndex == 2) Sections.SelectedIndex = 0;
         UpdateTarget();
     }
 
-    private void BuildChanged(object sender, SelectionChangedEventArgs args)
+    private void BindTargets(LocalRepository? repository)
     {
-        if (!_bindingTargets && _active && !_busy) UpdateTarget();
+        RepositoryPreferences.Visibility = Sections.Visibility = repository == null ? Visibility.Collapsed : Visibility.Visible;
+        if (repository == null) { ConfigCommands.Visibility = Visibility.Collapsed; ResetConfig(); return; }
+        UpdateTarget();
     }
 
     private void UpdateTarget()
     {
-        var target = _targets.ElementAtOrDefault(BuildPicker.SelectedIndex);
+        var repository = _repositories.FirstOrDefault(r => Same(r.Repo, _focusRepo));
+        var target = repository == null ? null : TargetOf(repository);
         var contract = (_repos.Current ?? _catalog)?.Find(_focusRepo)?.Versions.FirstOrDefault(v =>
             target != null && Same(v.Name, target.Version));
         if (target == null || !SameBuild(_activeTarget, target) || !ReferenceEquals(contract, _contract))
@@ -90,14 +142,47 @@ public sealed partial class RepositoryManagePane
             ResetConfig();
             _activeTarget = target;
             _contract = contract;
-            ConfigDirectory.Text = target?.Directory ?? "";
         }
+        SyncPreferences();
         ShowSection();
+    }
+
+    private void SyncPreferences()
+    {
+        _bindingPreferences = true;
+        try
+        {
+            RememberMods.IsOn = _config?.RemembersMods ?? true;
+            RememberMods.IsEnabled = _config != null && !_busy;
+            RemoveOld.IsOn = RepositoryExtras.RemoveOldEnabled(_access.Current.LaunchProfileFor(_focusRepo));
+            ReviewPrevious.Visibility = RemoveOld.IsOn && HasPreviousBuild(_focusRepo) ? Visibility.Visible : Visibility.Collapsed;
+            ReviewPrevious.IsEnabled = !_busy && _request == null;
+            RemoveOld.IsEnabled = !_busy && _request == null &&
+                _access.Current.FindInstalled(_focusRepo) is { IsBuilt: false, IsAdopted: false };
+        }
+        finally { _bindingPreferences = false; }
+    }
+
+    private async void ReviewPrevious_Click(object sender, RoutedEventArgs args)
+    {
+        if (!_active || _busy || _request != null || !RemoveOld.IsOn) return;
+        await ReviewPreviousBuildAsync(_focusRepo);
+        if (_active) SyncPreferences();
+    }
+
+    private void PreferenceChanged(object sender, RoutedEventArgs args)
+    {
+        if (_bindingPreferences || !_active || _busy || _focusRepo.Length == 0) return;
+        bool saved = _config != null
+            ? _config.ChangePreference(ReferenceEquals(sender, RememberMods) ? RememberMods.IsOn : null, RemoveOld.IsOn)
+            : ReferenceEquals(sender, RemoveOld) && _choices.SetRemoveOld(_focusRepo, RemoveOld.IsOn);
+        if (!saved) Notice(_loc("repoConfigSaveFailed"));
+        SyncPreferences();
     }
 
     private void SectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (!_active || _bindingTargets || Sections.SelectedIndex < 0) return;
+        if (!_active || Sections.SelectedIndex < 0) return;
         if (_config != null) _feedback = "";
         ShowSection();
         _sectionTransition?.Stop();
@@ -119,7 +204,7 @@ public sealed partial class RepositoryManagePane
         VersionSection.Visibility = StorageSummaryCard.Visibility = HealthCheckCard.Visibility =
             UninstallButton.Visibility = maintenance ? Visibility.Visible : Visibility.Collapsed;
         ConfigPanel.Visibility = maintenance ? Visibility.Collapsed : Visibility.Visible;
-        if (maintenance) return;
+        if (maintenance) { ConfigCommands.Visibility = Visibility.Collapsed; return; }
         if (_activeTarget != null && _contract != null && _config == null && _request == null &&
             _applying == null && _feedback.Length == 0) _ = LoadConfigAsync(_activeTarget, _contract);
         RenderConfig();
@@ -190,7 +275,8 @@ public sealed partial class RepositoryManagePane
         var selected = SelectedExtras();
         int count = selected.Count(i => !i.Extra.IsMod);
         SelectionSummary.Text = string.Format(_loc("extraGallerySummary"), count, selected.Length - count);
-        if (_applying == null) ApplyConfig.Content = _loc(selected.Length == 0 ? "repoConfigRemember" : "repoConfigApply");
+        SelectionSummary.Visibility = selected.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ApplyConfig.Content = _loc(_applying == null ? "repoConfigApply" : "cancel");
     }
 
     private void RenderConfig()
@@ -200,7 +286,7 @@ public sealed partial class RepositoryManagePane
         bool loading = _request != null;
         bool any = _config?.Items.Any(i => i.Extra.IsMod == mods) == true;
         ConfigProgress.Visibility = applying || loading ? Visibility.Visible : Visibility.Collapsed;
-        ConfigCommands.Visibility = _config?.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ConfigCommands.Visibility = Sections.SelectedIndex != 2 && _config?.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ComponentChoices.Visibility = !mods && any ? Visibility.Visible : Visibility.Collapsed;
         ModChoices.Visibility = mods && any ? Visibility.Visible : Visibility.Collapsed;
         var installed = _config?.Installed(mods) ?? [];
@@ -209,11 +295,11 @@ public sealed partial class RepositoryManagePane
         ConfigStatus.Text = _feedback.Length > 0 ? _feedback : loading ? _loc("repoConfigLoading")
             : _config == null ? _loc("repoConfigUnavailable")
             : mods && !_config.CatalogAvailable ? _loc("repoConfigOffline")
-            : any ? _loc("repoConfigHint") : _loc("repoConfigEmpty");
-        BuildPicker.IsEnabled = !applying && _targets.Length > 1;
+            : any ? "" : _loc("repoConfigEmpty");
+        ConfigStatus.Visibility = ConfigStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SyncPreferences();
         foreach (var (box, _) in _checks) box.IsEnabled = !applying;
         ModChoices.IsEnabled = !applying;
-        if (applying) ApplyConfig.Content = _loc("cancel");
         UpdateSelectionSummary();
     }
 
@@ -223,7 +309,7 @@ public sealed partial class RepositoryManagePane
         if (!_active || _busy || _config is not { } config || _activeTarget is not { } target ||
             (_repos.Current ?? _catalog) is not { } catalog) return;
         using var lease = _deployment.TryEnter();
-        if (lease == null || PortInUse?.Invoke() == true) { ConfigStatus.Text = _loc("shaderCleanupBusy"); return; }
+        if (lease == null || PortInUse?.Invoke() == true) { _feedback = _loc("shaderCleanupBusy"); RenderConfig(); return; }
         var selected = SelectedExtras();
         var job = _applying = _jobs.Start("extras", _loc("repoConfigApply"), target.Repo);
         _busy = true;

@@ -85,6 +85,7 @@ public sealed partial class SettingsPane
         void Option(NoticeOption option, string section) =>
             add(_text(option.Key), _text(option.Help ?? section), option.Key);
         Option(MasterOption, "notifications");
+        add(_text("noticeThemeSound"), _text("skinSounds"), "noticeThemeSound");
         foreach (var option in QuietOptions) Option(option, "noticeQuiet");
         add(_text(VolumeKey), _text("noticeRingtones"), VolumeKey);
         foreach (var option in SoundOptions) Option(option, "noticeRingtones");
@@ -308,6 +309,35 @@ public sealed partial class SettingsPane
 
         var master = Card();
         Option(master, MasterOption);
+        string themeLabel = _text("noticeThemeSound");
+        var themeRow = Row(master, themeLabel, key: "noticeThemeSound");
+        var editSound = ActionButton(_text("noticeEditSound"), () =>
+        {
+            int index = Array.IndexOf(_categories, PersonalizationButton);
+            OpenSettingResult(new SettingSearchResult(index, NavigationLabel(index), _text("skinSounds"), "",
+                () => RevealSetting(ThemeKeySoundComboBox)));
+        });
+        AutomationProperties.SetAutomationId(editSound, "Notice.EditThemeSound");
+        AutomationProperties.SetName(editSound, themeLabel + " · " + _text("noticeEditSound"));
+        Grid.SetColumn(editSound, 1);
+        themeRow.Children.Add(editSound);
+        var themeToggle = new ToggleSwitch
+        {
+            OnContent = "", OffContent = "", MinWidth = 0, IsOn = _appearance.SoundMode != "off",
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetName(themeToggle, themeLabel);
+        AutomationProperties.SetAutomationId(themeToggle, "Notice.noticeThemeSound");
+        Grid.SetColumn(themeToggle, 2);
+        themeRow.Children.Add(themeToggle);
+        _noticeControls.Add(themeToggle);
+        themeToggle.Toggled += (_, _) =>
+        {
+            if (!Current() || !themeToggle.IsLoaded || themeToggle.IsOn == (_appearance.SoundMode != "off")) return;
+            Commit(_appearance.WithSoundEnabled(themeToggle.IsOn));
+            themeToggle.IsOn = _appearance.SoundMode != "off";
+            if (themeToggle.IsOn) NotificationSoundRequested?.Invoke(this, "toggle");
+        };
 #if DEBUG
         var test = ActionButton(_text("noticeTest"), () =>
             client?.Enqueue("test.general", _text("notifications"), _text("noticeTestText")));

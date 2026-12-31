@@ -34,7 +34,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     private const double MinPaneWidth = 340;
     private const double DefaultClassicWidth = 420;
     private const double DefaultProfileWidth = 468;
-    private double _paneWidth = DefaultClassicWidth;
+    private double ClosedOffset => PaneSurface.Width + PaneSurface.Margin.Right;
 
     // 选项集统一来自 LauncherOptionSets：与 Normalize 白名单、adapters.json 契约同源。
     private static readonly (string Key, string Value)[] Resolutions = LauncherOptionSets.Resolutions;
@@ -95,7 +95,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         });
         SizeChanged += (_, _) => UpdateAdaptivePaneWidth();
         UpdateAdaptivePaneWidth();
-        PaneTranslation.X = _paneWidth;
+        PaneTranslation.X = ClosedOffset;
         _focusStops = [CloseButton, GraphicsTierSlider, GraphicsTierApplyButton, OverrideGameSettingsToggle, PerRepoToggle, ResSelector, DlssSelector, RayTracingSelector,
             TextureQualitySelector, VSyncSelector, FgTypeSelector, FramegenSelector, FpsSlider,
             SeriesSToggle, ApplyButton];
@@ -291,7 +291,6 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
             Backdrop.Background = backdropWanted;
 
         bool integrated = _readingSurface is not null && !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
-        PaneSurface.BorderThickness = integrated ? new Thickness(0) : new Thickness(1, 0, 0, 0);
         if (integrated)
         {
             _overlayBlur.Release();
@@ -350,7 +349,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         ApplySurfaceEffects();
         OverlayRoot.Opacity = 1;
         Backdrop.Opacity = 0;
-        PaneTranslation.X = _paneWidth;
+        PaneTranslation.X = ClosedOffset;
         Animate(opening: true, _animationGeneration);
         DeferFocus(_activeFlyoutProfile is not null && FlyoutCategory.Items.Count > 0 ? FlyoutCategory : CloseButton);
     }
@@ -389,7 +388,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         {
             OverlayRoot.Opacity = 1;
             Backdrop.Opacity = opening ? 1 : 0;
-            PaneTranslation.X = opening ? 0 : _paneWidth;
+            PaneTranslation.X = opening ? 0 : ClosedOffset;
             CompleteAnimation(opening, generation);
             return;
         }
@@ -401,7 +400,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         var slide = new DoubleAnimation
         {
             From = PaneTranslation.X,
-            To = opening ? 0 : _paneWidth,
+            To = opening ? 0 : ClosedOffset,
             Duration = duration,
             EasingFunction = easing,
         };
@@ -442,7 +441,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
 
         // 收尾：实色遮罩归零。不摘画刷：AcrylicBrush 摘掉再挂回来，重开瞬间要重新生成合成层，正是那一下闪的来处。
         // 参数面板的 AcrylicBrush 只是被折叠，全程没有参加过 alpha 动画。
-        PaneTranslation.X = _paneWidth;
+        PaneTranslation.X = ClosedOffset;
         Backdrop.Opacity = 0;
         OverlayRoot.Opacity = 1;
         LogBackdropState("返回主界面收尾（折叠）", opening: false, generation);
@@ -803,7 +802,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         if (FlyoutCategory.IsDropDownOpen || _flyoutBindings.Any(e =>
                 e.InputControl is ComboBox { IsDropDownOpen: true } || e.Aspect is { IsDropDownOpen: true }))
             return;
-        if (args.Key == VirtualKey.Escape)
+        if (args.Key is VirtualKey.Escape or VirtualKey.GamepadB or VirtualKey.GoBack)
         {
             args.Handled = true;
             RequestBack();
@@ -862,19 +861,20 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         }
         else
         {
-            double maxAllowed = Math.Min(hostWidth, Math.Max(MinPaneWidth, hostWidth - 56));
+            var margin = PaneSurface.Margin;
+            double available = Math.Max(0, hostWidth - margin.Left - margin.Right);
+            double maxAllowed = Math.Min(available, Math.Max(MinPaneWidth, hostWidth - 56));
             double preferred = isProfile
                 ? Math.Clamp(hostWidth * 0.46, 420, DefaultProfileWidth)
                 : Math.Clamp(hostWidth * 0.35, 390, 460);
             target = Math.Min(preferred, maxAllowed);
         }
 
-        if (Math.Abs(_paneWidth - target) < 1)
+        if (PaneSurface.Width == Math.Floor(target))
             return;
-        _paneWidth = Math.Round(target);
-        PaneSurface.Width = _paneWidth;
+        PaneSurface.Width = Math.Floor(target);
         if (!_isOpen && !_isClosing)
-            PaneTranslation.X = _paneWidth;
+            PaneTranslation.X = ClosedOffset;
     }
 
     private void DeferFocus(Control? control, FocusState state = FocusState.Programmatic, int attempts = 2)

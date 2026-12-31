@@ -59,6 +59,12 @@ internal static class RepositoryExtras
         new((value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             StringComparer.OrdinalIgnoreCase);
 
+    internal const string ModsKey = "rememberMods";
+    internal const string RemoveOldKey = StateKeyPrefix + "removeOldAfterUpdate";
+    internal const string PreviousBuildKey = StateKeyPrefix + "previousBuild";
+    internal static bool RemoveOldEnabled(IReadOnlyDictionary<string, string> profile) =>
+        profile.GetValueOrDefault(RemoveOldKey) == "1";
+
     private const string ChoicePrefix = StateKeyPrefix + "selection.";
     internal static string ChoiceScope(string version, string buildId) => ChoicePrefix +
         Convert.ToHexString(JsonSerializer.SerializeToUtf8Bytes(new[] { version.ToUpperInvariant(), buildId.ToUpperInvariant() })) + ".";
@@ -118,6 +124,8 @@ internal static class RepositoryExtras
         foreach (string key in profile.Keys.ToList())
         {
             bool isState = key.StartsWith(StateKeyPrefix, StringComparison.OrdinalIgnoreCase)
+                && !key.Equals(RemoveOldKey, StringComparison.OrdinalIgnoreCase)
+                && !key.Equals(PreviousBuildKey, StringComparison.OrdinalIgnoreCase)
                 && (targetKeys is not null || !IsExtraPreferenceKey(key));
             if (isState && (targetKeys is null || targetKeys.Contains(key)))
             {

@@ -313,10 +313,19 @@ public sealed partial class MainWindow
                 taskHandle.ReportStatus(_text.Get("workshopDownloading"));
                 var progress = new Progress<(long Received, long Total)>(p => taskHandle.ReportBytes(p.Received, p.Total));
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(taskCts.Token, job.Token);
+                RepositoryUpgradeCleanup? previous = null;
                 outcome = await LauncherUpdates.ApplyAsync(_repositories.Registration,
                     job, repo, targetVersion, linked.Token, download, deferMods: !silent,
                     reportMigration: summary => ReportModTransfers(job, repo, [summary], silent),
                     progress: progress,
+                    beforeRegister: (settings, catalog, build) =>
+                    {
+                        try { previous = RepositoryUpgradeCleanup.Capture(settings, catalog, build); }
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                        {
+                            job.Log("无法核实旧版本，已跳过清理提示。", "warn");
+                        }
+                    },
                     acquireWriteLock: () =>
                     {
                         taskHandle.ReportStatus(_text.Get("updatesInstalling"));
@@ -343,6 +352,18 @@ public sealed partial class MainWindow
                 {
                     state = LauncherJobState.Done;
                     taskHandle.Complete(true, _text.Get("updatesDone"));
+                    if (previous != null && previous.IsCurrent(_settingsSession.Current) &&
+                        !_settingsSession.TryCommit(draft =>
+                        {
+                            if (!previous.IsCurrent(draft)) return false;
+                            var profile = new Dictionary<string, string>(draft.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase)
+                            {
+                                [RepositoryExtras.PreviousBuildKey] = previous.Token,
+                            };
+                            draft.SaveLaunchProfile(repo, profile);
+                            return true;
+                        }, (live, draft) => live.SaveLaunchProfile(repo, draft.LaunchProfileFor(repo))))
+                        job.Log("未能保存旧版本清理提示，已保留旧版。", "warn");
                 }
                 else
                 {

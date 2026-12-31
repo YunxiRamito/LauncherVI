@@ -199,9 +199,10 @@ public sealed partial class SettingsPane
         {
             var initial = new LaunchSettings();
             var launch = settings.Launch;
-            Add(_text("oneClickLaunchLabel"), launch.OneClickLaunch, initial.OneClickLaunch, Toggle, (target, v) => target.Launch.OneClickLaunch = v);
             Add(_text("memoryCleanupLabel"), launch.CleanMemoryBeforeGame, initial.CleanMemoryBeforeGame, Toggle,
                 (target, v) => target.Launch.CleanMemoryBeforeGame = v);
+            Add(_text("consoleLogMode"), settings.Ui.LogMode, new UiSettings().LogMode, Toggle, (target, v) => target.Ui.LogMode = v);
+            Add(_text("oneClickLaunchLabel"), launch.OneClickLaunch, initial.OneClickLaunch, Toggle, (target, v) => target.Launch.OneClickLaunch = v);
         }
         else if (page == GeneralButton && area == PreferenceArea.Window)
         {
@@ -277,7 +278,8 @@ public sealed partial class SettingsPane
                 Theme = defaults.Theme, WindowStyle = defaults.WindowStyle, MotionEffects = defaults.MotionEffects,
                 IntroMotion = defaults.IntroMotion, LoadingMotion = defaults.LoadingMotion,
                 PageMotion = defaults.PageMotion, DialogMotion = defaults.DialogMotion, ControlMotion = defaults.ControlMotion,
-                SoundMode = defaults.SoundMode, LoadingStatusBarScalePercent = defaults.LoadingStatusBarScalePercent,
+                SoundMode = defaults.SoundMode, ResumeManualSound = false,
+                LoadingStatusBarScalePercent = defaults.LoadingStatusBarScalePercent,
                 UseLauncherIntro = defaults.UseLauncherIntro, UseGameLoadingScreen = defaults.UseGameLoadingScreen
             };
         }

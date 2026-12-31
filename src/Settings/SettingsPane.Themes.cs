@@ -221,8 +221,9 @@ public sealed partial class SettingsPane
             sounds.Add(new ThemeSoundOption(pinned, string.Format(_text("themeKeySoundUnavailableFormat"),
                 pinned.ProfileId == "skin" ? pinned.PackId : pinned.ProfileId)));
         SyncComboBoxOptions(ThemeKeySoundComboBox, sounds, selected);
-        ThemeSoundDescription.Text = _text(_appearance.SoundMode == "theme" && !(theme?.ButtonSounds.Count > 0)
-            ? "skinNoSounds" : "skinSoundsHint");
+        ThemeSoundDescription.Text = _appearance.SoundMode == "theme" && !(theme?.ButtonSounds.Count > 0)
+            ? _text(LauncherThemeDefaults.HasBuiltInSounds() ? "soundProfileGtaVi" : "skinNoSounds")
+            : _text("skinSoundsHint");
         AutomationProperties.SetHelpText(ThemeKeySoundComboBox, ThemeSoundDescription.Text);
     }
 
@@ -308,7 +309,8 @@ public sealed partial class SettingsPane
         if (!_themeControlsReady || ThemeKeySoundComboBox.SelectedItem is not ThemeSoundOption option)
             return;
         var settings = option.Mode == "manual" ? _appearance.WithKeySound(option.Selection) : _appearance;
-        Commit(settings with { SoundMode = option.Mode });
+        Commit(option.Mode == "off" ? settings.WithSoundEnabled(false)
+            : settings with { SoundMode = option.Mode, ResumeManualSound = false });
     }
 
     private void ThemeStatusBarScaleSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs args)

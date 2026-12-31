@@ -67,7 +67,6 @@ public sealed partial class RepositoryManagePane : UserControl
         internal string IconPath { get; set; } = string.Empty;
         internal string Brands { get; set; } = string.Empty;
         internal string CurrentVersion { get; set; } = string.Empty;
-        internal string LatestVersion { get; set; } = string.Empty;
         internal string InstalledAt { get; set; } = string.Empty;
         internal string PrimaryDirectory { get; set; } = string.Empty;
         internal long InstallBytes { get; set; }
@@ -84,7 +83,6 @@ public sealed partial class RepositoryManagePane : UserControl
 
         internal bool PrimaryFolderExists { get; set; } = true;
         internal bool FolderMissing => PrimaryDirectory.Length == 0 || !PrimaryFolderExists;
-        internal bool HasUpdate => LauncherUpdates.IsCatalogVersionNewer(CurrentVersion, LatestVersion);
     }
 
     private sealed class DiskScanInput
@@ -156,6 +154,10 @@ public sealed partial class RepositoryManagePane : UserControl
     public RepositoryManagePane()
     {
         InitializeComponent();
+        var indicator = Resources["RepoAccentBrush"];
+        Sections.Resources["ListViewItemSelectionIndicatorBrush"] = indicator;
+        Sections.Resources["ListViewItemSelectionIndicatorPointerOverBrush"] = indicator;
+        Sections.Resources["ListViewItemSelectionIndicatorPressedBrush"] = indicator;
         Unloaded += (_, _) => Deactivate();
         RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>
         {
@@ -288,6 +290,8 @@ public sealed partial class RepositoryManagePane : UserControl
     {
         if (!_active) return;
         _active = false;
+        _buildMenu?.Hide();
+        _pickedBuilds.Clear();
         ResetConfig();
         _measurement?.Cancel();
         _catalogFetch?.Cancel();
@@ -307,7 +311,6 @@ public sealed partial class RepositoryManagePane : UserControl
         if (_activeTarget != null) return;
         Reload();
         AnimateEntrance(reduceMotion);
-        // 站点目录只用来补标题 / 图标 / "有更新"，拿不到照常显示仓库 id；失败下次进页再试一次。
         _ = FetchCatalogAsync();
     }
 
@@ -338,7 +341,12 @@ public sealed partial class RepositoryManagePane : UserControl
         Add(EmptyHealthCheckCancelButton);
         if (DetailCard.Visibility == Visibility.Visible)
         {
+            if (BuildButton() is { } picker) Add(picker);
             Add(Sections);
+            Add(RememberMods);
+            Add(RemoveOld);
+            Add(ReviewPrevious);
+            if (ConfigCommands.Visibility == Visibility.Visible) Add(ApplyConfig);
             stops.AddRange(DetailFocusStops());
         }
         return stops.ToArray();
@@ -411,7 +419,6 @@ public sealed partial class RepositoryManagePane : UserControl
                     : string.Join(" · ", LauncherRepositoryBrands.FromTags(BrandTagsOf(record))
                         .Select(LauncherRepositoryBrands.LabelOf)),
                 CurrentVersion = port?.Version ?? string.Empty,
-                LatestVersion = NewestCatalogVersion(record),
                 InstalledAt = port?.DeployedAt ?? string.Empty,
             };
             repository.IconPath = LauncherIcons.Resolve(repo, record?.Icon ?? string.Empty);
@@ -720,7 +727,6 @@ public sealed partial class RepositoryManagePane : UserControl
             SyncListSelectionVisuals();
         }
 
-        UpdateSummary();
         RefreshDetail();
     }
 
@@ -743,16 +749,10 @@ public sealed partial class RepositoryManagePane : UserControl
 
     private RepoManageListItem CreateRepositoryItem(LocalRepository repository)
     {
-        string status = repository.CurrentVersion.Length == 0
-            ? _loc("repoManageStatusUnregistered")
-            : repository.FolderMissing
-                ? _loc("repoManageStatusMissing")
-                : repository.HasUpdate ? _loc("repoManageStatusUpdate") : _loc("repoManageStatusInstalled");
-
-        bool healthy = repository.CurrentVersion.Length > 0 && !repository.FolderMissing;
-        bool warning = repository.FolderMissing || repository.HasUpdate;
-        string currentLine = string.Format(CultureInfo.CurrentCulture, _loc("repoManageRowCurrentPrefix"),
-            VersionLabelOf(repository));
+        string status = repository.CurrentVersion.Length == 0 ? _loc("repoManageStatusUnregistered")
+            : repository.FolderMissing ? _loc("repoManageStatusMissing") : _loc("repoManageStatusInstalled");
+        var target = TargetOf(repository);
+        string currentLine = target == null ? VersionLabelOf(repository) : BuildLabel(repository, target);
         long totalBytes = repository.InstallBytes + (repository.UsingSharedShaderFallback ? 0 : repository.ShaderBytes);
         string metaLine = string.Format(CultureInfo.CurrentCulture, _loc("repoManageRowMetaFormat"),
             repository.Versions.Count, LauncherPaths.FormatBytes(totalBytes));
@@ -775,13 +775,13 @@ public sealed partial class RepositoryManagePane : UserControl
             Repo = repository.Repo,
             Title = repository.Title,
             CurrentLine = currentLine,
+            PickerVisibility = repository.Targets.Count > 1 ? Visibility.Visible : Visibility.Collapsed,
+            PickerLabel = _loc("repoConfigTarget"),
             MetaLine = metaLine,
             Status = status,
             Brands = repository.Brands,
             SearchHaystack = haystack.ToString(),
             Icon = LoadIcon(repository.IconPath),
-            StatusBrush = StatusBrush(healthy, warning),
-            StatusBackground = StatusBackground(healthy, warning),
             NormalCardBrush = _rowNormalBrush,
             HoverCardBrush = _rowHoverBrush,
             SelectedCardBrush = _rowSelectedBrush,
@@ -791,18 +791,6 @@ public sealed partial class RepositoryManagePane : UserControl
             IconCornerRadius = FrameCorner,
             ChipCornerRadius = ChipCorner,
         };
-    }
-
-    private void UpdateSummary()
-    {
-        long install = _repositories.Sum(repo => repo.InstallBytes);
-        long dedicatedShaders = _repositories
-            .Where(repo => !repo.UsingSharedShaderFallback)
-            .Sum(repo => repo.ShaderBytes);
-        int versions = _repositories.Sum(repo => repo.Versions.Count);
-        SummaryText.Text = string.Format(CultureInfo.CurrentCulture, _loc("repoManageSummary"),
-            _repositories.Count, versions,
-            LauncherPaths.FormatBytes(install + dedicatedShaders));
     }
 
     /// <summary>详情卡跟着左侧选中仓库走：仓库头、磁盘占用、着色器选项、已安装版本清单。</summary>
@@ -833,18 +821,11 @@ public sealed partial class RepositoryManagePane : UserControl
         DetailIconImage.Visibility = icon is null ? Visibility.Collapsed : Visibility.Visible;
         DetailIconFallback.Visibility = icon is null ? Visibility.Visible : Visibility.Collapsed;
 
-        bool healthy = repository.CurrentVersion.Length > 0 && !repository.FolderMissing;
-        bool warning = repository.FolderMissing || repository.HasUpdate;
-        string statusText = repository.CurrentVersion.Length == 0
-            ? _loc("repoManageStatusUnregistered")
-            : repository.FolderMissing
-                ? _loc("repoManageStatusMissing")
-                : repository.HasUpdate ? _loc("repoManageStatusUpdate") : _loc("repoManageStatusInstalled");
-        Brush statusBrush = StatusBrush(healthy, warning);
-        DetailStatusText.Text = statusText;
-        DetailStatusText.Foreground = statusBrush;
-        DetailStatusBadge.BorderBrush = statusBrush;
-        DetailStatusBadge.Background = StatusBackground(healthy, warning);
+        DetailStatusBadge.Visibility = repository.CurrentVersion.Length == 0 || repository.FolderMissing
+            ? Visibility.Visible : Visibility.Collapsed;
+        DetailStatusText.Text = _loc(repository.CurrentVersion.Length == 0 ? "repoManageStatusUnregistered" : "repoManageStatusMissing");
+        DetailStatusText.Foreground = DetailStatusBadge.BorderBrush = StatusBrush(false, true);
+        DetailStatusBadge.Background = StatusBackground(false, true);
 
         bool hasBrands = repository.Brands.Length > 0;
         DetailBrandsBadge.Visibility = hasBrands ? Visibility.Visible : Visibility.Collapsed;
@@ -1212,24 +1193,6 @@ public sealed partial class RepositoryManagePane : UserControl
         if (SplitLayout is null)
             return;
 
-        bool narrowOverview = ActualWidth > 0 && ActualWidth < 680;
-        if (narrowOverview)
-        {
-            OverviewSummaryCol.Width = new GridLength(0);
-            Grid.SetRow(SummaryBadge, 1);
-            Grid.SetColumn(SummaryBadge, 0);
-            Grid.SetColumnSpan(SummaryBadge, 2);
-            SummaryBadge.HorizontalAlignment = HorizontalAlignment.Left;
-        }
-        else
-        {
-            OverviewSummaryCol.Width = GridLength.Auto;
-            Grid.SetRow(SummaryBadge, 0);
-            Grid.SetColumn(SummaryBadge, 1);
-            Grid.SetColumnSpan(SummaryBadge, 1);
-            SummaryBadge.HorizontalAlignment = HorizontalAlignment.Right;
-        }
-
         bool detailVisible = DetailCard.Visibility == Visibility.Visible;
         bool stacked = ActualWidth > 0 && ActualWidth < 630;
         List.MaxHeight = stacked ? 128 : 268;
@@ -1394,7 +1357,7 @@ public sealed partial class RepositoryManagePane : UserControl
         var repository = _repositories.FirstOrDefault(entry => Same(entry.Repo, _focusRepo));
         if (repository is null)
             return;
-        if (ConfigPanel.Visibility == Visibility.Visible && _activeTarget is { } target)
+        if (_activeTarget is { } target)
         {
             if (Directory.Exists(target.Directory)) LauncherPaths.RevealInExplorer(target.Directory);
             else Notice(_loc("repoManageFolderMissing"));
@@ -1444,7 +1407,7 @@ public sealed partial class RepositoryManagePane : UserControl
 
     private void Pane_KeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Handled || IsFocusIn(Sections) || IsFocusIn(BuildPicker) ||
+        if (args.Handled || IsFocusIn(Sections) || IsFocusIn(RepositoryPreferences) || IsFocusIn(ConfigCommands) ||
             IsFocusIn(ConfigPanel) && args.Key != VirtualKey.Escape) return;
         bool inList = IsFocusIn(List);
         bool inDetail = IsFocusInDetail();
@@ -1514,6 +1477,12 @@ public sealed partial class RepositoryManagePane : UserControl
                 return;
 
             case VirtualKey.Right:
+                if (inList && BuildButton() is { Visibility: Visibility.Visible, IsEnabled: true } picker &&
+                    !IsFocusIn(picker) && picker.Focus(FocusState.Keyboard))
+                {
+                    args.Handled = true;
+                    return;
+                }
                 if (inSearch)
                     return;
                 if (inList && DetailCard.Visibility == Visibility.Visible)
@@ -1535,6 +1504,7 @@ public sealed partial class RepositoryManagePane : UserControl
                 return;
 
             case VirtualKey.Enter:
+                if (FocusedElement() is Button) return;
                 if (inList && DetailCard.Visibility == Visibility.Visible)
                 {
                     args.Handled = true;
@@ -1557,8 +1527,6 @@ public sealed partial class RepositoryManagePane : UserControl
         Add(OpenFolderButton);
         if (ConfigPanel.Visibility == Visibility.Visible)
         {
-            Add(BuildPicker);
-            if (ConfigCommands.Visibility == Visibility.Visible) Add(ApplyConfig);
             AddConfigStops(ConfigPanel, list);
         }
         else
@@ -1732,11 +1700,6 @@ public sealed partial class RepositoryManagePane : UserControl
             "Intel" => LauncherRepositoryBrands.Intel,
             _ => null,
         }).OfType<string>();
-
-    private static string NewestCatalogVersion(RepositoryRecord? record) =>
-        record is null
-            ? string.Empty
-            : LauncherRepositoryInstall.PickVersion(record, versionName: null)?.Name ?? string.Empty;
 
     private static string BuiltAtOf(RepositoryRecord? record, string version) =>
         record?.Versions.FirstOrDefault(entry => Same(entry.Name, version))?.BuiltAt ?? string.Empty;

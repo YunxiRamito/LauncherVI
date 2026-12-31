@@ -4,7 +4,7 @@ namespace LauncherVI;
 // before the installed list or active theme changes, then keep it on disk.
 internal readonly record struct ThemeSoundSelection(string? ProfileId, string? PackId)
 {
-    internal const string BuiltInPackId = "@builtin"; // Legacy preference only. Never a theme slug.
+    internal const string BuiltInPackId = "@builtin"; // Reserved: '@' is not valid in installed theme IDs.
     internal string Key => string.IsNullOrEmpty(ProfileId) ? string.Empty : $"{PackId}/{ProfileId}";
 
     internal static ThemeSoundSelection From(LauncherThemePack pack, string profileId) =>
@@ -12,8 +12,8 @@ internal readonly record struct ThemeSoundSelection(string? ProfileId, string? P
 
     internal ThemeSoundSelection Pin(IReadOnlyList<LauncherThemePack> installed, LauncherThemePack? active)
     {
-        if (PackId == BuiltInPackId)
-            return default;
+        if (PackId is null && ProfileId == LauncherThemeDefaults.SoundProfileId)
+            return new(ProfileId, BuiltInPackId);
         if (string.IsNullOrEmpty(ProfileId) || PackId != null && LauncherThemePack.ClassicProfile(PackId) == null)
             return this;
         var source = LauncherThemeDefaults.ResolveSoundPack(installed, active, ProfileId, PackId);
@@ -28,11 +28,38 @@ internal static class LauncherThemeDefaults
 {
     internal const string SoundProfileId = "gta-vi";
 
+    // The installation changes only between runs. Avoid probing five files on each
+    // keypress; the player still validates the requested path before opening it.
+    private static readonly Lazy<LauncherThemePack?> BuiltIn = new(() => LoadBuiltInSounds(AppContext.BaseDirectory));
+    internal static bool HasBuiltInSounds() => BuiltIn.Value is not null;
+
+    internal static LauncherThemePack? LoadBuiltInSounds(string applicationRoot)
+    {
+        var sounds = new List<LauncherThemeSound>();
+        try
+        {
+            foreach (var action in new[] { "select", "selected", "progress", "back", "toggle" })
+            {
+                string path = $"assets/sounds/{SoundProfileId}/{action}.mp3";
+                LauncherSkinValidation.ResolveResourcePath(applicationRoot, path);
+                sounds.Add(new(SoundProfileId, "GTA VI UI sounds", action, action, path));
+            }
+        }
+        catch (Exception error) when (error is LauncherThemePackStoreException or InvalidDataException or
+            IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+        return new(ThemeSoundSelection.BuiltInPackId, "Launcher VI", "vi", null, null,
+            LauncherThemeLoadingTextLayout.Vi, 0, null, null, [], [], [], [], [], sounds, applicationRoot);
+    }
+
     internal static LauncherThemePack? ResolveSoundPack(IReadOnlyList<LauncherThemePack> installed,
         LauncherThemePack? active, string? profileId, string? packId = null)
     {
-        if (string.IsNullOrEmpty(profileId) || packId == ThemeSoundSelection.BuiltInPackId)
-            return null;
+        if (string.IsNullOrEmpty(profileId)) return null;
+        if (packId == ThemeSoundSelection.BuiltInPackId || (packId is null && profileId == SoundProfileId))
+            return profileId == SoundProfileId ? BuiltIn.Value : null;
         bool Provides(LauncherThemePack pack) => pack.ButtonSounds.Any(s => s.ProfileId == profileId);
         if (profileId != "skin" && LauncherThemePack.ClassicProfile(packId) != null)
         {
@@ -52,8 +79,9 @@ internal static class LauncherThemeDefaults
     {
         if (mode == "manual")
             return (ResolveSoundPack(installed, active, manual.ProfileId, manual.PackId), manual.ProfileId);
-        if (mode != "theme" || active is null || active.ButtonSounds.Count == 0)
-            return default;
+        if (mode != "theme") return default;
+        if (active is null || active.ButtonSounds.Count == 0)
+            return BuiltIn.Value is { } source ? (source, SoundProfileId) : default;
         var profile = active.ButtonSounds.FirstOrDefault(sound => sound.ProfileId == "skin") ?? active.ButtonSounds[0];
         return (active, profile.ProfileId);
     }
@@ -61,6 +89,8 @@ internal static class LauncherThemeDefaults
     internal static IEnumerable<(LauncherThemePack Pack, LauncherThemeSound Sound)> SoundOptions(
         IReadOnlyList<LauncherThemePack> installed, ThemeSoundSelection selected)
     {
+        if (BuiltIn.Value is { } builtIn) yield return (builtIn, builtIn.ButtonSounds[0]);
+
         // The V editions and Online share the same recordings. Keep a selected provider
         // stable and show one choice per classic family. Custom packs stay independent.
         var seen = new HashSet<string>(StringComparer.Ordinal);

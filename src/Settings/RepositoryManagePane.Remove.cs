@@ -79,6 +79,30 @@ public sealed partial class RepositoryManagePane
         await UninstallCoreAsync(repository, target, report, allowShaderDeletion: false);
     }
 
+    private bool HasPreviousBuild(string repo) => _repositories.FirstOrDefault(r => Same(r.Repo, repo)) is { } repository &&
+        RepositoryUpgradeCleanup.Resolve(_access.Current, repo, repository.Targets) != null;
+
+    private async Task ReviewPreviousBuildAsync(string repo)
+    {
+        if (!_active || _busy || _uninstallDialogOpen || !Same(repo, _focusRepo)) return;
+        try
+        {
+            var repository = _repositories.FirstOrDefault(r => Same(r.Repo, repo));
+            var candidate = RepositoryUpgradeCleanup.Resolve(_access.Current, repo, LauncherInstalledBuilds.ReadForRemoval());
+            var target = repository?.Versions.FirstOrDefault(v => !v.Current && Same(v.Version, candidate?.Previous.Version ?? ""));
+            if (repository == null || candidate == null || target == null || !candidate.CanRemove(_access.Current))
+            {
+                Notice(_loc("repoConfigPreviousBlocked"));
+                return;
+            }
+            await UninstallCoreAsync(repository, target, allowShaderDeletion: false, previous: candidate);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            Notice(_loc("repoConfigPreviousBlocked"));
+        }
+    }
+
     private async void UninstallRepo_Click(object sender, RoutedEventArgs args)
     {
         if (_busy || _uninstallDialogOpen)
@@ -109,7 +133,7 @@ public sealed partial class RepositoryManagePane
     }
 
     private async Task<string> UninstallCoreAsync(LocalRepository repository, LocalVersion? targetVersion,
-        Action<string>? report = null, bool allowShaderDeletion = true)
+        Action<string>? report = null, bool allowShaderDeletion = true, RepositoryUpgradeCleanup? previous = null)
     {
         report ??= Notice;
         if (_busy || _uninstallDialogOpen || XamlRoot is null)
@@ -140,6 +164,11 @@ public sealed partial class RepositoryManagePane
 
         // 两份预览各自保留确认前的目录身份，勾选只切换本次弹窗的删除范围。
         var previewPlan = Plan(deleteFiles: true, deleteShaders: false);
+        if (previous != null && !previous.MatchesPlan(previewPlan))
+        {
+            report(_loc("repoConfigPreviousBlocked"));
+            return "failed";
+        }
         var shaderCandidatePlan = allowShaderDeletion && previewPlan.DiskPlan.BlockedReason is null
             ? Plan(deleteFiles: true, deleteShaders: true)
             : previewPlan;
@@ -173,7 +202,7 @@ public sealed partial class RepositoryManagePane
                     perPort, deleteShadersCheckBox, theme),
                 maxHeight: 380),
             primaryButtonText: _loc("repoManageConfirmDeleteFiles"),
-            secondaryButtonText: _loc("repoManageConfirmUnregister"),
+            secondaryButtonText: previous == null ? _loc("repoManageConfirmUnregister") : null,
             closeButtonText: _loc("cancel"),
             defaultButton: ContentDialogButton.Close);
 
@@ -200,7 +229,8 @@ public sealed partial class RepositoryManagePane
         {
             _uninstallDialogOpen = false;
         }
-        if (answer is not (ContentDialogResult.Primary or ContentDialogResult.Secondary))
+        if (answer is not (ContentDialogResult.Primary or ContentDialogResult.Secondary) ||
+            previous != null && (answer != ContentDialogResult.Primary || !_active || !Same(_focusRepo, repository.Repo)))
             return "cancelled";
         if (PortInUse?.Invoke() == true)
         {
@@ -232,7 +262,7 @@ public sealed partial class RepositoryManagePane
             }
             plan = plan with { DiskPlan = plan.DiskPlan with { Identities = confirmed.Identities } };
         }
-        return await ExecuteRemovalPlanAsync(repository, targetVersion, plan, deleteFiles, report);
+        return await ExecuteRemovalPlanAsync(repository, targetVersion, plan, deleteFiles, report, previous);
     }
 
     // The storage dialog already confirmed exact paths and holds the shared operation lease.
@@ -261,7 +291,7 @@ public sealed partial class RepositoryManagePane
     }
 
     private async Task<string> ExecuteRemovalPlanAsync(LocalRepository repository, LocalVersion? targetVersion,
-        VersionRemovalPlan plan, bool deleteFiles, Action<string> report)
+        VersionRemovalPlan plan, bool deleteFiles, Action<string> report, RepositoryUpgradeCleanup? previous = null)
     {
         var settings = _access.Current;
         string targetLabel = targetVersion is not null
@@ -277,7 +307,7 @@ public sealed partial class RepositoryManagePane
                 DispatcherQueue?.TryEnqueue(() => UpdateRemovalProgressUi(targetLabel, progress));
             }
 
-            var outcome = await Task.Run(() =>
+            var outcome = await Task.Run(async () =>
             {
                 if (deleteFiles)
                 {
@@ -285,7 +315,9 @@ public sealed partial class RepositoryManagePane
                     if (plan.PlannedInstallFolders.Any(LauncherInstalledBuilds.HasPendingInstall))
                         throw new IOException("安装登记尚未完成，请先重试安装再卸载。");
                 }
-                var result = LauncherRepositoryRemoval.Execute(plan.DiskPlan, ReportProgress);
+                var result = previous == null
+                    ? LauncherRepositoryRemoval.Execute(plan.DiskPlan, ReportProgress)
+                    : await previous.ExecuteAsync(settings, plan).ConfigureAwait(false);
                 if (result.Ok && deleteFiles)
                 {
                     DispatcherQueue?.TryEnqueue(() => SetRemovalCleanupUi(targetLabel));
@@ -311,7 +343,7 @@ public sealed partial class RepositoryManagePane
                 return "failed";
             }
 
-            var registryOutcome = CommitRepositoryRemoval(repository, plan);
+            var registryOutcome = CommitRepositoryRemoval(repository, plan, previous);
             if (deleteFiles)
                 LauncherWorkshopStore.ForgetDeletedBuilds(plan.Repo, plan.TargetVersion, plan.PlannedInstallFolders);
             report(FormatRemovalDoneNotice(repository, targetVersion, plan, registryOutcome, deleteFiles));
@@ -324,7 +356,9 @@ public sealed partial class RepositoryManagePane
         {
             // async void / 事件入口：删除过程中任何异常都必须收口，否则直接崩进程。
             LauncherLog.Write("repo", $"卸载 {repository.Repo}{(targetVersion is null ? string.Empty : $" ({targetVersion.Version})")} 失败：{error.Message}");
-            report(string.Format(CultureInfo.CurrentCulture, _loc("repoManageFailed"), error.Message));
+            report(previous == null || !File.Exists(Path.Combine(previous.Previous.Directory, previous.Previous.FileName))
+                ? string.Format(CultureInfo.CurrentCulture, _loc("repoManageFailed"), error.Message)
+                : _loc("repoConfigPreviousBlocked"));
             Reload();
             return "failed";
         }
@@ -335,13 +369,22 @@ public sealed partial class RepositoryManagePane
         }
     }
 
-    private RepositoryRegistryOutcome CommitRepositoryRemoval(LocalRepository repository, VersionRemovalPlan plan)
+    private RepositoryRegistryOutcome CommitRepositoryRemoval(LocalRepository repository, VersionRemovalPlan plan,
+        RepositoryUpgradeCleanup? previous)
     {
         string repo = repository.Repo;
         var adapter = _repos.AdapterFor(repo);
         RepositoryRegistryOutcome? result = null;
         bool Change(LauncherSettings draft)
         {
+            if (previous != null)
+            {
+                var profile = new Dictionary<string, string>(draft.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase);
+                if (!previous.IsCurrent(draft) || profile.GetValueOrDefault(RepositoryExtras.PreviousBuildKey) != previous.Token)
+                    return false;
+                profile.Remove(RepositoryExtras.PreviousBuildKey);
+                draft.SaveLaunchProfile(repo, profile);
+            }
             result = LauncherRepositoryRemoval.CommitRemoval(plan, repository.CurrentVersion,
                 draft.Ui.SelectedRepo, draft.Ui.SelectedVersion,
                 build => _repos.RegisterInstalledPort(draft, repo, build, adapter),
@@ -353,6 +396,7 @@ public sealed partial class RepositoryManagePane
 
         void Publish(LauncherSettings live, LauncherSettings draft)
         {
+            if (previous != null) live.SaveLaunchProfile(repo, draft.LaunchProfileFor(repo));
             if (result!.ClearedRepository)
             {
                 live.UnmarkInstalled(repo);

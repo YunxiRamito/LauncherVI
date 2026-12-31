@@ -216,8 +216,10 @@ internal sealed class UiSettings
     /// <summary>上次在仓库面板里选中的构建日期（版本名，例如 <c>20261203_1</c>）。</summary>
     public string SelectedVersion { get; set; } = string.Empty;
 
-    /// <summary>日志模式：开启时编译着色器与启动游戏都会自动打开运行日志面板。</summary>
+    /// <summary>日志模式：编译着色器或启动游戏时，另开命令行窗口显示输出。</summary>
     public bool LogMode { get; set; } = true;
+
+    public bool AiSessionsCollapsed { get; set; }
 
     /// <summary>
     /// 界面语言覆盖："" = 跟随系统，其余是 launcher-strings.json 里的语言代码

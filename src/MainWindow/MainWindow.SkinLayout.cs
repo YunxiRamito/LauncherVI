@@ -224,7 +224,7 @@ public sealed partial class MainWindow
         var slots = new Dictionary<string, SkinLayoutSlot>(StringComparer.Ordinal)
         {
             ["titlebar.assistant"] = new(AiTitleButton, AiTitleButton, false),
-            ["titlebar.console"] = new(ConsoleButton, ConsoleButton, false),
+            ["titlebar.console"] = new(MoreButton, MoreButton, false),
             ["navigation.home"] = new(NavHome, NavHome, false),
             ["navigation.database"] = new(NavLaunch, NavLaunch, false),
             ["navigation.workshop"] = new(NavWorkshop, NavWorkshop, false),

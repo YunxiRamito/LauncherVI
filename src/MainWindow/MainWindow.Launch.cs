@@ -472,22 +472,20 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(LaunchButton, string.IsNullOrWhiteSpace(text) ? diagnostics : $"{text}\n\n{diagnostics}");
     }
 
-    private async Task CleanMemoryBeforeGameAsync(CancellationToken token, string? nextStageText = null)
+    private async Task CleanMemoryBeforeGameAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         bool enabled = _settingsSession.Current.Launch.CleanMemoryBeforeGame;
-        bool started = false;
         var result = await LauncherMemoryCleanup.BeforeGameAsync(enabled, token, onStarting: () =>
         {
-            started = true;
             if (_inlineLaunchLoading || _launchLoadingScreenOpen)
                 StartStage(_text.Get("memoryCleanupStage"));
         });
         token.ThrowIfCancellationRequested();
-        if (!started) return;
+        if (result == MemoryCleanupResult.Disabled) return;
         LauncherLog.Write("launch", $"System memory cleanup (working sets + standby list): {result}");
         if (_inlineLaunchLoading || _launchLoadingScreenOpen)
-            StartStage(nextStageText ?? _text.Get("launchStarting"));
+            StartStage(_text.Get("launchStarting"));
     }
 
     /// <summary>
@@ -589,7 +587,7 @@ public sealed partial class MainWindow
 
         async Task LaunchAsync(CancellationToken token)
         {
-            var memory = new LaunchMemory(job, _text, CleanMemoryBeforeGameAsync, detail =>
+            var memory = new LaunchMemory(job, _text, detail =>
                 _modules.GameLaunch.TryRun("launch.memory.notice", () => ShowLauncherNotice("memory.low", _text.Get("memoryLowNoticeTitle"), detail)));
             RefreshHomeSaves();
             // Measure before the stop action takes part of the button's width.
@@ -643,7 +641,7 @@ public sealed partial class MainWindow
                     if (!_shaderPreflight.AfterExtras(shaderCheck, job, settings, installed, _launchWrites))
                         return (PrecompileOutcome.Skipped, shaderCheck.Translated);
                     compiled = true;
-                    await memory.PrepareAsync("precompile", _text.Get("launchPrecompiling"), token);
+                    memory.WarnIfLow("precompile", token);
                     return (await CompileShadersAsync(job, adapter, settings, installed, token), shaderCheck.Translated);
                 }, token);
             switch (step)
@@ -792,7 +790,8 @@ public sealed partial class MainWindow
                 await FailAsync(_text.Get("launchFailedTitle"), _text.Get("savesCloudReplaceFailed"));
                 return;
             }
-            await memory.PrepareAsync("launch", _text.Get("launchStarting"), token).ConfigureAwait(true);
+            await CleanMemoryBeforeGameAsync(token);
+            memory.WarnIfLow("launch", token);
             token.ThrowIfCancellationRequested();
             // Capture the port's output so a refusal ("invalid value for --res", a missing
             // DLL) shows up in the console and the log instead of vanishing.

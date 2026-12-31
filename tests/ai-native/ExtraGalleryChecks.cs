@@ -159,6 +159,24 @@ public sealed partial class AiChatDrawerPane
         if (otherScope.TryScanWorkshop(memory, existing, false, false) || !otherScope.TryScanWorkshop(memory, existing, false, true))
             throw new InvalidOperationException("An existing installation should fetch Mods only when prompting.");
         Program.Record("PASS no duplicate workshop requests for existing builds");
+        var legacy = new PendingRepositoryExtra(new RepositoryExtra { Id = "legacy", IsMod = true }, "", false, "Legacy", "", 8);
+        original.RememberExtraChoice("demo", [legacy, component], []);
+        original.SetRememberMods("demo", false, [legacy.Extra.Id]);
+        original.RememberExtraChoice("demo", [component, legacy, selectedPack], [dep, mod]);
+        memory.Normalize();
+        var stored = RepositoryExtras.ChoicesFor(memory.LaunchProfileFor("demo"), RepositoryExtras.ChoiceScope("3.1.0", "a"));
+        if (original.RemembersMods(memory, "demo") || !otherScope.RemembersMods(memory, "demo") ||
+            stored.Keys.Any(k => k.StartsWith("pack.", StringComparison.OrdinalIgnoreCase)) ||
+            RepositoryExtras.ParseIdList(stored.GetValueOrDefault(RepositoryExtras.UnchosenKey)).Count != 0 ||
+            original.Restore(memory, "demo", [component, legacy, selectedPack], "en")?.SetEquals([component.Extra.Id]) != true)
+            throw new InvalidOperationException("Disabled Mod memory retained a Mod, discarded a component or crossed builds.");
+        original.ClearRememberedExtraChoice("demo");
+        if (original.RemembersMods(memory, "demo")) throw new InvalidOperationException("Reset re-enabled Mod memory.");
+        original.SetRememberMods("demo", true, []);
+        original.RememberExtraChoice("demo", [dep], []);
+        if (original.Restore(memory, "demo", items, "en")?.SetEquals([dep.Extra.Id]) != true)
+            throw new InvalidOperationException("Re-enabling Mod memory revived old choices.");
+        Program.Record("PASS per-build Mod memory clears packs and keeps component choices");
         foreach (var (language, id) in new[] { ("en", "ExtrasSkipForever"), ("ja", "ExtrasNavButton"), ("zh-Hant", "ExtrasClose"), ("en", "") })
         {
             pending = Open(language);
@@ -203,6 +221,11 @@ public sealed partial class RepositoryManagePane
                 Extras = [new RepositoryExtra { Id = id, Target = "{installDir}/extras", Marker = "optional.marker" }],
             };
         }
+        const string singleRepo = "fixture/single";
+        string singleDir = settings.RepoDirFor(singleRepo, "1.0", "only");
+        System.IO.Directory.CreateDirectory(singleDir);
+        LauncherInstalledBuilds.Record(new InstalledBuild { Repo = singleRepo, Version = "1.0", BuildId = "only",
+            FileName = "dummy.exe", Directory = singleDir });
         var active = Register("3.1.0", "one");
         var other = Register("2.4.0", "two");
         settings.Installed[repo] = new InstalledPort { Repo = repo, Version = active.Name, Exe = "dummy.exe",
@@ -225,13 +248,37 @@ public sealed partial class RepositoryManagePane
         host.Children.Add(pane);
         pane.Activate(true);
         bool Has(string id) => pane._checks.Count == 1 && pane._checks[0].Item.Extra.Id == id && pane._config != null;
-        await AiChatDrawerPane.Until(() => Has("one") && pane.BuildPicker.ActualWidth > 0 && pane.SplitCol0.ActualWidth == 216,
-            "repository defaults to current build on desktop");
-        pane.BuildPicker.SelectedIndex = 1;
-        pane.BuildPicker.SelectedIndex = 0;
-        pane.BuildPicker.SelectedIndex = 1;
+        await AiChatDrawerPane.Until(() => Has("one") && pane.BuildButton()?.ActualWidth > 0 && pane.SplitCol0.ActualWidth == 216 &&
+            pane.ConfigStatus.Visibility == Visibility.Collapsed && pane.DetailStatusBadge.Visibility == Visibility.Collapsed &&
+            pane.RememberMods.IsOn && pane.RememberMods.IsEnabled && !pane.RemoveOld.IsOn,
+            "repository card defaults to launch build without redundant status");
+        var row = pane._items.Single(i => i.Repo == repo);
+        var button = pane.BuildButton()!;
+        if (!pane.FocusStops().Contains(button) || AutomationProperties.GetAutomationId(button) != "RepositoryManageRow_fixture-gallery_Build")
+            throw new InvalidOperationException("The repository card button is not accessible.");
+        pane.RemoveOld.IsOn = true;
+        pane.RememberMods.IsOn = false;
+        var single = pane._items.Single(i => i.Repo == singleRepo);
+        pane.List.SelectedItem = single;
+        await AiChatDrawerPane.Until(() => pane.BuildButton() is { Visibility: Visibility.Collapsed } && !pane.RemoveOld.IsOn,
+            "single-build card hides picker and does not inherit cleanup preference");
+        AiChatDrawerPane.Press(button);
+        await AiChatDrawerPane.Until(() => pane._focusRepo == repo && pane._buildMenu?.Items.Count == 2 &&
+            pane._buildMenu.Items.OfType<MenuFlyoutItem>().All(i => i.IsLoaded), "open a non-selected repository card menu");
+        var entries = pane._buildMenu!.Items.Cast<MenuFlyoutItem>().ToArray();
+        if (entries[0].Icon == null || !entries[0].Text.Contains(text.Get("repoConfigLaunchVersion")) ||
+            !entries[1].Text.Contains(other.Name) || entries[1].Icon != null)
+            throw new InvalidOperationException("Launch and configuration markers are incorrect.");
+        var peer = FrameworkElementAutomationPeer.CreatePeerForElement(entries[1]);
+        ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+        await AiChatDrawerPane.Until(() => Has("two") && pane._buildMenu == null && pane.RemoveOld.IsOn &&
+            pane.RememberMods.IsOn && row.CurrentLine.Contains(other.Name), "choose version from the card without copying Mod preferences");
+        var builds = pane._repositories.Single(r => r.Repo == repo).Targets;
+        pane.SelectBuild(builds.Single(b => b.Version == active.Name));
+        pane.SelectBuild(builds.Single(b => b.Version == other.Name));
         await AiChatDrawerPane.Until(() => Has("two"), "late scans do not replace the selected version");
-        pane.ApplyConfig_Click(pane.ApplyConfig, new RoutedEventArgs());
+        pane.RemoveOld.IsOn = false;
+        AiChatDrawerPane.Press(pane.ApplyConfig);
         await AiChatDrawerPane.Until(() => pane._applying == null && Has("two") &&
             writer.ForBuild(other.Name, "test", false).Restore(settings, repo, [], "en") is { Count: 0 },
             "apply an empty selection only to the non-current version");
@@ -241,6 +288,13 @@ public sealed partial class RepositoryManagePane
         pane.Sections.SelectedIndex = 1;
         await AiChatDrawerPane.Until(() => Grid.GetRow(pane.DetailCard) == 1 && pane.UninstallButton.Visibility == Visibility.Collapsed &&
             pane.ConfigStatus.Text == text.Get("repoConfigOffline"), "narrow offline Mod view isolates maintenance actions");
+        var section = (ListViewItem)pane.Sections.SelectedItem;
+        var accent = pane.Resources["RepoAccentBrush"];
+        await AiChatDrawerPane.Until(() => VisualTreeHelper.GetChildrenCount(section) > 0 &&
+            VisualTreeHelper.GetChild(section, 0) is ListViewItemPresenter presenter &&
+            ReferenceEquals(presenter.SelectionIndicatorBrush, accent) &&
+            ReferenceEquals(presenter.SelectionIndicatorPointerOverBrush, accent) &&
+            ReferenceEquals(presenter.SelectionIndicatorPressedBrush, accent), "Mod section indicator follows the repository accent");
         pane.Sections.SelectedIndex = 2;
         await AiChatDrawerPane.Until(() => pane.UninstallButton.Visibility == Visibility.Visible &&
             pane.ConfigPanel.Visibility == Visibility.Collapsed, "maintenance exposes version actions");

@@ -371,7 +371,8 @@ public sealed partial class ModsPane : UserControl
 
         if (!_access.TryCommit(draft =>
         {
-            var kept = draft.LaunchProfileFor(repo).Where(entry => !RepositoryExtras.IsExtraPreferenceKey(entry.Key))
+            var kept = draft.LaunchProfileFor(repo).Where(entry => !RepositoryExtras.IsExtraPreferenceKey(entry.Key) ||
+                    entry.Key.EndsWith("." + RepositoryExtras.ModsKey, StringComparison.OrdinalIgnoreCase))
                 .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.OrdinalIgnoreCase);
             draft.SaveLaunchProfile(repo, kept);
             return true;

@@ -110,7 +110,7 @@ public sealed partial class MainWindow : Window
             RegisterShutdown();
             BindAccountConsumers();
             LoopingMotion.Register(Root, _hostWindowState);
-            ConsolePane.AttachServices(settings, jobs);
+            ConsolePane.AttachServices(jobs);
             AiChatDrawer.AttachServices(settings, managed, jobs, portOperation, repositories, gamePaths,
                 () => Volatile.Read(ref _portWatchClient)?.Current, _renewal.ForRequestAsync);
             PreferencesPane.BindPanes(settings, gamePaths, repositories, portOperation, updateCoordinator, jobs,
@@ -162,7 +162,7 @@ public sealed partial class MainWindow : Window
                     Summary: "请分析当前运行日志中最近的警告或报错并给出修复建议。",
                     Stage: "console_log",
                     RepoId: SelectedRepository);
-                _ = AiChatDrawer.OpenWithErrorContextAsync(ctx, ConsoleButton, _reduceMotion);
+                _ = AiChatDrawer.OpenWithErrorContextAsync(ctx, MoreButton, _reduceMotion);
             };
             ParamsFlyout.SoundRequested += (_, id) => PlayThemeSound(id);
             AiChatDrawer.SoundRequested += (_, id) => PlayThemeSound(id);
@@ -297,6 +297,7 @@ public sealed partial class MainWindow : Window
                 UpdateFocusTargets();
             }
             ConsolePane.Dismissed += OnOverlayDismissed;
+            Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(ConsolePane.OnShellPointerPressed), true);
             ParamsFlyout.Dismissed += OnOverlayDismissed;
             AiChatDrawer.Dismissed += OnOverlayDismissed;
             RepositoryPickerPanel.Dismissed += OnOverlayDismissed;
@@ -622,8 +623,8 @@ public sealed partial class MainWindow : Window
         double captionHeight = ExtendsContentIntoTitleBar ? AppWindow.TitleBar.Height / scale : 0;
         CaptionEntrance.Height = captionHeight is >= 32 and <= 64 ? captionHeight : 48;
         double slot = inset > 0 ? Math.Clamp(inset / 3, 36, 60) : 48;
-        AiTitleButton.Width = ConsoleButton.Width = slot;
-        AiTitleButton.Height = ConsoleButton.Height = CaptionEntrance.Height;
+        AiTitleButton.Width = MoreButton.Width = slot;
+        AiTitleButton.Height = MoreButton.Height = CaptionEntrance.Height;
         UpdateTitleHitRegions();
     }
 
@@ -783,7 +784,6 @@ public sealed partial class MainWindow : Window
         ParamsGlyph.FontSize = OnLaunchPage ? 21 : compactDock ? 17 : 18;
         SkinLayoutScope.NativeMargin(RepositoryStatusRow, new Thickness(0, 0, 0, OnLaunchPage ? 8 : 6));
         RepositoryStatusRow.ColumnSpacing = ControlPanel.ColumnSpacing;
-        HomeTaskColumn.Width = new GridLength(parameterSize);
         RepositoryPicker.SetCompactLayout(compactDock);
         FitHomeIdentity(space, height, compact);
         int slots = space >= 514 ? 3 : space >= 333 ? 2 : 1;
@@ -1205,15 +1205,13 @@ public sealed partial class MainWindow : Window
         // 登记表必须和「Tab 能停下来的控件」一一对应：漏一个，焦点停在它上面时方向键
         // 就整段失效（SpatialControl_PreviewKeyDown 只认这张表，不在表里就没人接），
         // 用户看到的就是「方向键不按预期走、回车打开的不是仓库列表」。
-        // 标题栏的「运行日志 / 更新」两个按钮同样是 Tab 目标，之前漏登记了。
         _spatialControls.AddRange(new Control[]
         {
             HomeGraphics, HomeRepository, HomeSaves, LauncherAnnouncementDetails,
             GreetingAvatarButton, RepositoryPicker.FocusTargetButton, SavePickerButton,
             InstallWarningButton, TaskWarningButton, LaunchButton, ForceStopButton,
-            ParamsButton, AiTitleButton, ConsoleButton
+            ParamsButton, AiTitleButton, MoreButton
         });
-        _spatialControls.AddRange(_titleUpdates?.Buttons ?? []);
         foreach (var item in HomeMenu.Children.OfType<Button>())
             _mainFocusFrost.Attach(item);
         _mainFocusFrost.Attach(GreetingAvatarButton);
@@ -1228,8 +1226,6 @@ public sealed partial class MainWindow : Window
         _mainFocusFrost.Attach(ParamsButton);
         // Caption commands use the same rectangular states as the native window controls.
         _mainFocusFrost.Attach(DatabaseRefresh);
-        foreach (var button in _titleUpdates?.Buttons ?? [])
-            _mainFocusFrost.Attach(button);
         Root.PreviewKeyDown += SpatialControl_PreviewKeyDown;
         HookRepositoryKeyboardDiagnostics();
         foreach (Control control in _spatialControls)
@@ -1375,15 +1371,12 @@ public sealed partial class MainWindow : Window
             if (direction == FocusNavigationDirection.Up) return top;
         }
         var save = AvailableButton(SavePickerButton);
-        var task = AvailableButton(_titleUpdates?.Buttons[0]);
         var hint = AvailableButton(InstallWarningButton) ?? AvailableButton(TaskWarningButton);
-        if (source == picker && direction == FocusNavigationDirection.Right) return save ?? task ?? avatar;
+        if (source == picker && direction == FocusNavigationDirection.Right) return save ?? avatar;
         if (source == save && direction == FocusNavigationDirection.Left) return AvailableButton(picker);
-        if (source == save && direction == FocusNavigationDirection.Right) return task ?? avatar;
+        if (source == save && direction == FocusNavigationDirection.Right) return avatar;
         if (source == save && direction == FocusNavigationDirection.Down) return HomeActionTarget;
-        if (source == task && direction == FocusNavigationDirection.Left) return save ?? AvailableButton(picker);
-        if (source == task && direction == FocusNavigationDirection.Down) return AvailableButton(ParamsButton) ?? HomeActionTarget;
-        if (source == ParamsButton && direction == FocusNavigationDirection.Up) return task ?? save ?? AvailableButton(picker);
+        if (source == ParamsButton && direction == FocusNavigationDirection.Up) return save ?? AvailableButton(picker);
         if (source == hint && direction == FocusNavigationDirection.Up) return HomeActionTarget;
         if (source == hint && direction == FocusNavigationDirection.Down) return CenteredHome ? avatar : bottom;
         if (source == FirstDockButton && direction == FocusNavigationDirection.Up)

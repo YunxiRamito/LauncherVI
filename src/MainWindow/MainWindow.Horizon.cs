@@ -57,7 +57,7 @@ public sealed partial class MainWindow
         // Keep the anchors arranged for the picker. Fade just the home controls,
         // never the wallpaper or the interactive title row.
         bool open = _visiblePage == ShellPage.Home && !_highContrast &&
-            (RepositoryPickerPanel.Visibility == Visibility.Visible ||
+            (_saveMenu != null || RepositoryPickerPanel.Visibility == Visibility.Visible ||
              ParamsFlyout.Visibility == Visibility.Visible || ConsolePane.Visibility == Visibility.Visible);
         SyncArtworkBackground(open);
         if (HomePanelShade.Opacity == (open ? 1 : 0)) return;
