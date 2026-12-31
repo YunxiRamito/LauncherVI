@@ -606,6 +606,9 @@ public sealed partial class RepositoryManagePane
                 repository.Title, targetVersion.Title)
             : string.Format(CultureInfo.CurrentCulture, _loc("repoManageConfirmBody"), repository.Title);
         panel.Children.Add(LauncherDialog.Text(lead, theme, fontSize: 13.5));
+        if (targetVersion is not null && _catalog?.Find(repository.Repo)?.Versions.Any(v =>
+                v.Retired && Same(v.Name, targetVersion.Version)) == true)
+            panel.Children.Add(LauncherDialog.Text(_loc("repositoryLocalRemovalHint"), theme, fontSize: 12.5));
 
         if (previewPlan.DiskPlan.BlockedReason is { } refusal)
             panel.Children.Add(LauncherDialog.Text(refusal, theme, fontSize: 12.5));

@@ -548,17 +548,14 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
     /// </summary>
     internal const byte StatusTintAlpha = 0x22;
 
-    /// <summary>
-    /// 仓库行状态标签「可部署」的颜色。以强调色的可读版本（<see cref="AccentStrong"/>）为起点，
-    /// 再按标签自身那层淡底校一次 4.5:1 —— 换主题色 / 深浅主题都跟着走，面板不必自己挑色。
-    /// </summary>
-    internal Color DeployableStatus => Semantic(AccentStrong);
+    // 下载蓝与安装绿、仅本地的琥珀色分开，避免跟随壁纸强调色后撞色。
+    internal Color DeployableStatus => Semantic(IsDark ? Rgb(0x9CCAFF) : Rgb(0x0C559B));
 
     /// <summary>
     /// 「已部署」的低饱和绿。深色主题用亮一点的起点，浅色主题用暗一点的起点，
     /// 再统一朝正文色混到与标签淡底 4.5:1 —— 只靠一个色值在两种主题里必然有一边糊掉。
     /// </summary>
-    internal Color InstalledStatus => Semantic(IsDark ? Rgb(0x4F9E78) : Rgb(0x2F6B4F));
+    internal Color InstalledStatus => Semantic(IsDark ? Rgb(0x7AE2B7) : Rgb(0x056443));
 
     /// <summary>
     /// 仓库列表「New」红标。同理分深浅两套起点，保证在白底与深色底上都是 ≥4.5:1 的红，

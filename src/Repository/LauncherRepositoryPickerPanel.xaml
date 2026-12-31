@@ -365,7 +365,7 @@
                                         </Grid>
                                     </Border>
 
-                                    <!-- ==================== 二级页（方向 A Fluent 2 轻卡片 + 无遮罩云/磁盘图标） ==================== -->
+                                    <!-- 版本状态与选中底色独立，卸载和更新日志仍为单独操作。 -->
                                     <Border Visibility="{x:Bind VersionRowVisibility, Mode=OneTime}"
                                             Background="{x:Bind CardBackground, Mode=OneWay}"
                                             BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}"
@@ -375,29 +375,15 @@
                                             PointerExited="Card_PointerExited">
                                         <Grid>
                                             <StackPanel Spacing="0" Padding="13,7,10,7">
-                                            <!-- 第 1 行：版本号（已下架紧跟其后，非绿色暖琥珀）+ 右侧无遮罩纯云/磁盘图标 -->
                                             <Grid ColumnSpacing="8">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
-                                                <Grid HorizontalAlignment="Left" VerticalAlignment="Center">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock Text="{x:Bind Title, Mode=OneTime}"
-                                                               Style="{StaticResource PickerItemTitle}"
-                                                               Opacity="{x:Bind VersionOpacity, Mode=OneTime}"
-                                                               VerticalAlignment="Center" />
-                                                    <TextBlock Grid.Column="1"
-                                                               Text="{x:Bind InlineRetiredText, Mode=OneTime}"
-                                                               Visibility="{x:Bind RetiredVisibility, Mode=OneTime}"
-                                                               Margin="6,0,0,0"
-                                                               VerticalAlignment="Center"
-                                                               FontSize="10.5" FontWeight="SemiBold"
-                                                               Foreground="{x:Bind RetiredBrush, Mode=OneTime}" />
-                                                </Grid>
+                                                <TextBlock x:Name="VersionTitle" Text="{x:Bind Title, Mode=OneTime}"
+                                                           Style="{StaticResource PickerItemTitle}"
+                                                           Opacity="{x:Bind VersionOpacity, Mode=OneTime}"
+                                                           VerticalAlignment="Center" />
                                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                                     <Button Padding="6,2" MinHeight="22" MinWidth="0"
                                                             Margin="0,-2,4,-2" VerticalAlignment="Center"
@@ -417,13 +403,21 @@
                                                                        FontSize="10.5" Foreground="{StaticResource PanelMutedBrush}" />
                                                         </StackPanel>
                                                     </Button>
-                                                    <FontIcon Glyph="{x:Bind StatusGlyph, Mode=OneTime}"
-                                                          FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                                          FontSize="14"
-                                                          Foreground="{x:Bind StatusIconBrush, Mode=OneTime}"
-                                                          Opacity="{x:Bind StatusIconOpacity, Mode=OneTime}"
-                                                          VerticalAlignment="Center"
-                                                          ToolTipService.ToolTip="{x:Bind Status, Mode=OneTime}" />
+                                                    <Border x:Name="VersionBadge" Padding="7,3" MinWidth="72"
+                                                            VerticalAlignment="Center" CornerRadius="{x:Bind ChipCornerRadius, Mode=OneTime}"
+                                                            BorderThickness="1" BorderBrush="{x:Bind StatusBorderBrush, Mode=OneTime}"
+                                                            Background="{x:Bind StatusBackground, Mode=OneTime}"
+                                                            ToolTipService.ToolTip="{x:Bind Status, Mode=OneTime}">
+                                                        <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                                            <FontIcon Glyph="{x:Bind StatusGlyph, Mode=OneTime}" FontSize="14"
+                                                                      FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                                      Foreground="{x:Bind StatusBrush, Mode=OneTime}"
+                                                                      AutomationProperties.AccessibilityView="Raw" />
+                                                            <TextBlock Text="{x:Bind StatusLabel, Mode=OneTime}" FontSize="11.5"
+                                                                       FontWeight="SemiBold" VerticalAlignment="Center"
+                                                                       Foreground="{x:Bind StatusBrush, Mode=OneTime}" />
+                                                        </StackPanel>
+                                                    </Border>
                                                 </StackPanel>
                                             </Grid>
 

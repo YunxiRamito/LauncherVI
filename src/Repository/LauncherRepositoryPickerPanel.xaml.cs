@@ -335,10 +335,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         _mutedBrush = muted;
         // 状态标签的三套语义色（可部署 / 已部署 / New）都由外壳按当前调色板算好传进来，
         // 面板不自己挑色，换主题色时不会漏掉某一行。
-        if (deployableStatus is not null)
-            _deployableBrush = deployableStatus;
-        if (installedStatus is not null)
-            _installedBrush = installedStatus;
+        _deployableBrush = highContrast ? text : deployableStatus ?? muted;
+        _installedBrush = highContrast ? text : installedStatus ?? muted;
         if (newBadge is not null)
             _newBadgeBrush = newBadge;
         _highContrast = highContrast;
@@ -1086,7 +1084,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 !string.Equals(a.NotesText, b.NotesText, StringComparison.Ordinal) ||
                 !string.Equals(a.InstalledVersionLabel, b.InstalledVersionLabel, StringComparison.Ordinal) ||
                 !string.Equals(a.InlineVersionText, b.InlineVersionText, StringComparison.Ordinal) ||
-                !string.Equals(a.InlineRetiredText, b.InlineRetiredText, StringComparison.Ordinal) ||
+                !string.Equals(a.StatusLabel, b.StatusLabel, StringComparison.Ordinal) ||
                 !string.Equals(a.Status, b.Status, StringComparison.Ordinal) ||
                 !string.Equals(a.StatusGlyph, b.StatusGlyph, StringComparison.Ordinal) ||
                 !string.Equals(a.Brands, b.Brands, StringComparison.Ordinal) ||
@@ -1095,9 +1093,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 a.Deployable != b.Deployable ||
                 a.IsNew != b.IsNew ||
                 !SameBrushColor(a.StatusBrush, b.StatusBrush) ||
-                !SameBrushColor(a.StatusIconBrush, b.StatusIconBrush) ||
+                !SameBrushColor(a.StatusBackground, b.StatusBackground) ||
+                !SameBrushColor(a.StatusBorderBrush, b.StatusBorderBrush) ||
                 !SameBrushColor(a.VersionTagBrush, b.VersionTagBrush) ||
-                !SameBrushColor(a.RetiredBrush, b.RetiredBrush) ||
                 !SameBrushColor(a.NewBadgeBrush, b.NewBadgeBrush) ||
                 !SameBrushColor(a.NormalCardBrush, b.NormalCardBrush) ||
                 !SameBrushColor(a.SelectedCardBrush, b.SelectedCardBrush) ||
@@ -1244,7 +1242,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         var installedVersion = repository.Versions
             .FirstOrDefault(version => isInstalled(repository.Repo, version.Name));
         bool installed = installedVersion is not null;
-        bool retired = installedVersion?.Retired == true;
+        bool retired = HasLiveDirectory && installedVersion?.Retired == true;
         bool deployable = !_cachedListing && HasDeployableBuild(repository);
         bool updateRequired = !previewOnly && repository.Versions.Count > 0 &&
             repository.Versions.All(version => !version.IsLauncherCompatible);
@@ -1263,7 +1261,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 ? $"{installedVersion!.DisplayName} · {_text.Get("repositoryRowRetiredTag")}"
                 : installedVersion!.DisplayName;
 
-        var (glyph, iconBrush, iconOpacity) = ResolveStatusIcon(installed, retired, deployable);
         Brush versionBrush = previewOnly || updateRequired ? _mutedBrush : retired ? _retiredBrush : _installedBrush;
         string iconPath = LauncherIcons.Resolve(repository.Repo, repository.Icon);
         bool isNew = !previewOnly && _unreadRepos.Contains(repository.Repo);
@@ -1281,18 +1278,12 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             InstalledVersionLabel = installedVersionLabel,
             InlineVersionText = previewOnly || updateRequired ? status : installedVersionLabel,
             VersionTagBrush = versionBrush,
-            RetiredBrush = _retiredBrush,
             NormalCardBrush = _cardBrush,
             HoverCardBrush = _hoverCardBrush,
             SelectedCardBrush = _selectedCardBrush,
             NormalCardBorderBrush = _cardBorderBrush,
             SelectedCardBorderBrush = _selectedCardBorderBrush,
             Status = status,
-            StatusBrush = retired ? _retiredBrush : StatusBrush(installed, deployable),
-            StatusBackground = StatusBackground(installed, deployable),
-            StatusGlyph = glyph,
-            StatusIconBrush = iconBrush,
-            StatusIconOpacity = iconOpacity,
             Brands = string.Join(" · ", LauncherRepositoryBrands.FromTags(BrandTagsOf(repository))
                 .Select(LauncherRepositoryBrands.LabelOf)),
             Icon = LoadIcon(iconPath),
@@ -1316,23 +1307,31 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private LauncherRepositoryPickerItem CreateVersionItem(RepositoryVersion version, bool installed)
     {
-        bool deployable = version.IsLauncherCompatible && !_cachedListing && !version.Retired && version.Builds.Any(build => build.Asset.IsUsable);
+        bool deployable = version.IsLauncherCompatible && HasLiveDirectory && !version.Retired && version.Builds.Any(build => build.Asset.IsUsable);
         string requirement = version.IsLauncherCompatible ? string.Empty : version.LauncherRequirementLabel(_text.Language);
-        string status = requirement.Length > 0 ? requirement : installed
-            ? string.Format(CultureInfo.CurrentCulture,
-                _text.Get(version.Retired ? "repositoryRowRetired" : "repositoryRowInstalled"), version.DisplayName)
-            : deployable
-                ? _text.Get("repositoryRowAvailableNoStars")
-                : _text.Get("repositoryRowUnavailable");
-
-        var (glyph, iconBrush, iconOpacity) = version.IsLauncherCompatible
-            ? ResolveStatusIcon(installed, version.Retired, deployable)
-            : ("\uE72E", _mutedBrush, 0.85);
+        var (glyph, labelKey, brush) = VersionBadge(version, installed, deployable);
+        string label = _text.Get(labelKey);
+        string status = labelKey switch
+        {
+            "repositoryBadgeUpdate" => requirement,
+            "repositoryRowRetiredTag" => string.Format(CultureInfo.CurrentCulture, _text.Get("repositoryRowRetired"), version.DisplayName),
+            "repositoryBadgeOffline" => string.Format(CultureInfo.CurrentCulture, _text.Get("repositoryPickerCachedListing"), label),
+            "repositoryBadgeUnavailable" when version.Retired => _text.Get("repositoryPickerRetiredUnavailable"),
+            _ => label,
+        };
+        // 先合成不透明底色，避免选中行和壁纸的颜色透进徽标。
+        Brush background = _seatBrush;
+        if (!_highContrast && brush is SolidColorBrush ink && _seatBrush is SolidColorBrush surface &&
+            Resources["PanelTextBrush"] is SolidColorBrush text)
+        {
+            var fill = LauncherPalette.Mix(surface.Color, ink.Color, LauncherPalette.StatusTintAlpha / 255d);
+            background = new SolidColorBrush(fill);
+            brush = new SolidColorBrush(LauncherPalette.ReadableAccent(ink.Color, fill, text.Color));
+        }
         IReadOnlyList<string> notes = version.NotesFor(_text.Language);
         string notesText = notes.Count == 0
             ? string.Empty
             : string.Join("\n", notes.Select(line => $"• {line}"));
-        string retiredTag = version.Retired ? $"· {_text.Get("repositoryRowRetiredTag")}" : string.Empty;
 
         var item = new LauncherRepositoryPickerItem
         {
@@ -1345,11 +1344,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             Version = version.Name,
             Title = DescribeVersion(_text, version.DisplayName, version.BuiltAt),
             Summary = FormatVersionMeta(version, _text.Language),
-            RetiredTagText = retiredTag,
             UninstallText = _text.Get("workshopUninstall"),
-            InlineRetiredText = retiredTag,
-            VersionTagBrush = version.Retired ? _retiredBrush : _installedBrush,
-            RetiredBrush = _retiredBrush,
             NormalCardBrush = _cardBrush,
             HoverCardBrush = _hoverCardBrush,
             SelectedCardBrush = _selectedCardBrush,
@@ -1360,11 +1355,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             NotesExpandText = _text.Get("repositoryPickerChangelog"),
             NotesCollapseText = _text.Get("repositoryPickerHideChangelog"),
             Status = status,
-            StatusBrush = version.Retired ? _retiredBrush : StatusBrush(installed, deployable),
-            StatusBackground = StatusBackground(installed, deployable),
+            StatusLabel = label,
+            StatusBrush = brush,
+            StatusBackground = background,
+            StatusBorderBrush = _highContrast ? brush : TintOf(brush, 64) ?? brush,
             StatusGlyph = glyph,
-            StatusIconBrush = iconBrush,
-            StatusIconOpacity = iconOpacity,
             Installed = installed,
             Deployable = deployable,
             ChipCornerRadius = ChipCorner,
@@ -1719,19 +1714,17 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         return null;
     }
 
-    /// <summary>
-    /// 二级页右侧无遮罩纯图标：
-    /// 已部署（在线）= 绿色磁盘；已部署（已下架）= 暖琥珀磁盘（不用绿色）；
-    /// 可部署（未安装）= 柔和云图标；暂不可部署 = 淡灰禁用图标。
-    /// </summary>
-    private (string Glyph, Brush Brush, double Opacity) ResolveStatusIcon(
-        bool installed, bool retired, bool deployable)
+    // 离线目录也会把快照标记为 Retired，不能据此推断服务器已下架。
+    private bool HasLiveDirectory => !_cachedListing && !_installedOnly;
+
+    private (string Glyph, string LabelKey, Brush Brush) VersionBadge(RepositoryVersion version, bool installed, bool deployable)
     {
-        if (installed)
-            return ("\uEDA2", retired ? _retiredBrush : _installedBrush, 1.0);
-        if (deployable)
-            return ("\uE753", _mutedBrush, 0.78);
-        return ("\uE711", _mutedBrush, 0.40);
+        if (!version.IsLauncherCompatible) return ("\uE72E", "repositoryBadgeUpdate", _mutedBrush);
+        if (installed && version.Retired && HasLiveDirectory) return ("\uE7B8", "repositoryRowRetiredTag", _retiredBrush);
+        if (installed) return ("\uEDA2", "repositoryBadgeInstalled", _installedBrush);
+        if (!HasLiveDirectory) return ("\uE946", "repositoryBadgeOffline", _mutedBrush);
+        if (deployable) return ("\uE753", "repositoryBadgeDownload", _deployableBrush);
+        return ("\uE711", "repositoryBadgeUnavailable", _mutedBrush);
     }
 
     /// <summary>
@@ -2871,18 +2864,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         }
         Resources[key] = source;
     }
-
-    /// <summary>
-    /// 状态色：已部署走调色板的低饱和绿，可部署走调色板的强调色，都不可用才用弱化色。
-    /// 标签带 1px 外框和淡同色底 —— 浅色主题下只靠文字色分不清「可部署」和禁用态。
-    /// 以前这里借的是系统成功 / 警示刷：警示黄在白底上对比不足 4.5:1，用户反馈"看不清"。
-    /// </summary>
-    private Brush StatusBrush(bool installed, bool deployable) =>
-        installed ? _installedBrush : deployable ? _deployableBrush : _mutedBrush;
-
-    private Brush StatusBackground(bool installed, bool deployable) =>
-        // 淡底的不透明度必须和 LauncherPalette 算语义色对比度时用的那个值一致。
-        TintOf(StatusBrush(installed, deployable), LauncherPalette.StatusTintAlpha) ?? _seatBrush;
 
     /// <summary>把某个语义色按给定不透明度铺成淡底（标签底 / New 标记底）。</summary>
     private static Brush? TintOf(Brush source, byte alpha) => source is SolidColorBrush solid

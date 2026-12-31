@@ -1,7 +1,7 @@
 # Run only via the managed workspace runner. Never instrument the shipping executable.
-param([switch]$IssueOnly, [switch]$EvidenceOnly, [switch]$PluginsOnly, [switch]$ModPackMenuOnly, [switch]$CloudSavesOnly, [switch]$ExtraGalleryOnly, [switch]$SessionsOnly, [switch]$TitleTasksOnly, [switch]$SavePickerOnly)
+param([switch]$IssueOnly, [switch]$EvidenceOnly, [switch]$PluginsOnly, [switch]$ModPackMenuOnly, [switch]$CloudSavesOnly, [switch]$ExtraGalleryOnly, [switch]$SessionsOnly, [switch]$TitleTasksOnly, [switch]$SavePickerOnly, [switch]$VersionBadgesOnly)
 $ErrorActionPreference = 'Stop'
-$paneCount = [int]$PluginsOnly.IsPresent + [int]$ModPackMenuOnly.IsPresent + [int]$CloudSavesOnly.IsPresent + [int]$ExtraGalleryOnly.IsPresent + [int]$SessionsOnly.IsPresent + [int]$TitleTasksOnly.IsPresent + [int]$SavePickerOnly.IsPresent
+$paneCount = [int]$PluginsOnly.IsPresent + [int]$ModPackMenuOnly.IsPresent + [int]$CloudSavesOnly.IsPresent + [int]$ExtraGalleryOnly.IsPresent + [int]$SessionsOnly.IsPresent + [int]$TitleTasksOnly.IsPresent + [int]$SavePickerOnly.IsPresent + [int]$VersionBadgesOnly.IsPresent
 if ($paneCount -gt 1 -or ($paneCount -and ($IssueOnly -or $EvidenceOnly))) {
     throw 'Choose only one settings pane or the AI probe.'
 }
@@ -43,6 +43,7 @@ Copy-Item -LiteralPath "$PSScriptRoot/CloudSaveChecks.cs" -Destination "$test/sr
 Copy-Item -LiteralPath "$PSScriptRoot/ExtraGalleryChecks.cs" -Destination "$test/src/App/ExtraGalleryChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/TitleTaskChecks.cs" -Destination "$test/src/App/TitleTaskChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/SavePickerChecks.cs" -Destination "$test/src/App/SavePickerChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/VersionBadgeChecks.cs" -Destination "$test/src/App/VersionBadgeChecks.cs"
 Set-Location -LiteralPath $test
 dotnet build LauncherVI.csproj -c Debug -p:Platform=x64 -p:NuGetAudit=false -p:UseSharedCompilation=false --disable-build-servers --verbosity quiet
 if ($LASTEXITCODE) { throw 'Isolated WinUI build failed.' }
@@ -59,6 +60,7 @@ $env:LAUNCHER_VI_TEST_EXTRA_GALLERY_ONLY = if ($ExtraGalleryOnly) { '1' } else {
 $env:LAUNCHER_VI_TEST_SESSIONS_ONLY = if ($SessionsOnly) { "1" } else { $null }
 $env:LAUNCHER_VI_TEST_TITLE_TASKS_ONLY = if ($TitleTasksOnly) { "1" } else { $null }
 $env:LAUNCHER_VI_TEST_SAVE_PICKER_ONLY = if ($SavePickerOnly) { "1" } else { $null }
+$env:LAUNCHER_VI_TEST_VERSION_BADGES_ONLY = if ($VersionBadgesOnly) { "1" } else { $null }
 if ($paneCount) {
     $env:LAUNCHER_VI_DECLARATIVE_ONLY = $null
     $env:LAUNCHER_VI_PROBE = '1'
