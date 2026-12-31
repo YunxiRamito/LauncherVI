@@ -58,6 +58,8 @@ internal static partial class LauncherPrecompile
     /// <summary>版本隔离（<c>perPort</c>）模式下指定版本的专属着色器缓存目录；共享模式下返回空串。</summary>
     internal static string VersionIsolatedCacheDir(LauncherSettings settings, string repo, string version)
     {
+        if (LauncherPortRegistry.IsEngineHook(repo))
+            return string.Empty;
         if (settings.Precompile.CacheMode != "perPort"
             || string.IsNullOrWhiteSpace(repo)
             || string.IsNullOrWhiteSpace(version))
@@ -83,6 +85,13 @@ internal static partial class LauncherPrecompile
 
     internal static string ResolveCacheDir(LauncherSettings settings, string repo, string version)
     {
+        // EngineHook converts ~190 GB of game assets under <cacheDir>\enginehook\assets;
+        // always share across EngineHook versions instead of duplicating per version.
+        if (LauncherPortRegistry.IsEngineHook(repo))
+            return HasUserCacheDir(settings)
+                ? Path.Combine(settings.ShaderRoot, LauncherPaths.RepoSegment(repo))
+                : PrivateCacheDir(repo);
+
         if (settings.Precompile.CacheMode != "perPort")
         {
             if (!string.IsNullOrWhiteSpace(repo))

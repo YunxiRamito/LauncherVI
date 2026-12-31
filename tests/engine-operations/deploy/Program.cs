@@ -18,12 +18,21 @@ void Check(bool condition, string message)
 const string repo = "owner/port";
 await MemoryCleanupChecks.RunAsync(Check);
 Check(LauncherPipelineWarmup.IsLarpRepo("VGLALALA/vodka-rdna")
+    && LauncherPipelineWarmup.IsLarpRepo("ClemEsBot1/vodka-continued")
     && LauncherPipelineWarmup.IsLarpRepo("skuza-oss/vodka")
     && LauncherPipelineWarmup.IsLarpRepo("gimzzy/GimzzyLarp")
     && LauncherPipelineWarmup.IsLarpRepo("larpcity/larpcity-neo")
     && LauncherPipelineWarmup.IsLarpRepo("ByBogdy/victory-bogdy")
+    && LauncherPipelineWarmup.IsLarpRepo("DKSus17/Suspect")
     && !LauncherPipelineWarmup.IsLarpRepo("owner/vodka-other")
-    && !LauncherPipelineWarmup.IsLarpRepo("TrustNo1/Darner"), "VODKA and larp-family pipeline detection");
+    && !LauncherPipelineWarmup.IsLarpRepo("TrustNo1/Darner"), "VODKA, Suspect and larp-family pipeline detection");
+string suspectPackCache = Path.Combine(root, "suspect-pack-cache");
+Directory.CreateDirectory(Path.Combine(suspectPackCache, "pipelines", "blobs-windows-v1-deadbeef-plain"));
+File.WriteAllBytes(Path.Combine(suspectPackCache, "pipelines", "blobs-windows-v1-deadbeef-plain", "blobs.data"), [1, 2, 3, 4]);
+File.WriteAllBytes(Path.Combine(suspectPackCache, "pipelines", "created-pipelines.bin"), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+Check(LauncherPipelineWarmup.IndexStamp.Read(suspectPackCache, isLarp: true).Size == 9
+    && LauncherPipelineWarmup.OutputLarp(suspectPackCache, null).Produced,
+    "Suspect pipelines/created-pipelines.bin index and blobs-windows-v1-*/blobs.data packfile detection");
 string cache = Path.Combine(root, "cache-diagnostic");
 Directory.CreateDirectory(Path.Combine(cache, "pipelines"));
 File.WriteAllBytes(Path.Combine(cache, "pipelines", "created-shaders.bin"), [1, 2, 3]);

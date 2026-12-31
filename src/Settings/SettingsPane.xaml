@@ -31,6 +31,10 @@
         <SolidColorBrush x:Key="CommandHoverBrush" Color="Transparent" />
         <SolidColorBrush x:Key="CommandPressedBrush" Color="Transparent" />
         <SolidColorBrush x:Key="CommandHoverTextBrush" Color="Transparent" />
+        <ControlTemplate x:Key="DialButtonTemplate" TargetType="Button">
+            <ContentPresenter Content="{TemplateBinding Content}"
+                              HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+        </ControlTemplate>
         <DataTemplate x:Key="WallpaperResultsTemplate">
             <ItemsRepeater ItemTransitionProvider="{x:Null}" VerticalCacheLength="0.8"
                            ElementPrepared="WallpaperTile_Prepared" ElementClearing="WallpaperTile_Clearing">
@@ -248,88 +252,96 @@
                 <Border.Background>
                     <AcrylicBrush x:Name="DetailPaneAcrylic" TintColor="#FF16121A" TintOpacity="0.88" TintLuminosityOpacity="0.92" FallbackColor="#F216121A" />
                 </Border.Background>
-                <Grid>
-                    <Grid x:Name="ContentArea" Margin="32,30,72,30" MinWidth="0" HorizontalAlignment="Stretch">
-                        <Grid.Resources>
-                            <!-- Native template keys, scoped to detail pages. Leave off/disabled states to WinUI. -->
-                            <SolidColorBrush x:Key="DetailAccent" Color="Transparent" />
-                            <SolidColorBrush x:Key="DetailAccentHover" Color="Transparent" />
-                            <SolidColorBrush x:Key="DetailAccentPressed" Color="Transparent" />
-                            <SolidColorBrush x:Key="DetailOnAccent" Color="Transparent" />
-                            <StaticResource x:Key="ToggleSwitchFillOn" ResourceKey="DetailAccent" />
-                            <StaticResource x:Key="ToggleSwitchFillOnPointerOver" ResourceKey="DetailAccentHover" />
-                            <StaticResource x:Key="ToggleSwitchFillOnPressed" ResourceKey="DetailAccentPressed" />
-                            <StaticResource x:Key="ToggleSwitchStrokeOn" ResourceKey="DetailAccent" />
-                            <StaticResource x:Key="ToggleSwitchStrokeOnPointerOver" ResourceKey="DetailAccentHover" />
-                            <StaticResource x:Key="ToggleSwitchStrokeOnPressed" ResourceKey="DetailAccentPressed" />
-                            <StaticResource x:Key="SliderThumbBackground" ResourceKey="DetailAccent" />
-                            <StaticResource x:Key="SliderThumbBackgroundPointerOver" ResourceKey="DetailAccentHover" />
-                            <StaticResource x:Key="SliderThumbBackgroundPressed" ResourceKey="DetailAccentPressed" />
-                            <StaticResource x:Key="SliderTrackValueFill" ResourceKey="DetailAccent" />
-                            <StaticResource x:Key="SliderTrackValueFillPointerOver" ResourceKey="DetailAccentHover" />
-                            <StaticResource x:Key="SliderTrackValueFillPressed" ResourceKey="DetailAccentPressed" />
-                            <StaticResource x:Key="RadioButtonOuterEllipseCheckedStroke" ResourceKey="DetailAccent" />
-                            <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokePointerOver" ResourceKey="DetailAccentHover" />
-                            <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokePressed" ResourceKey="DetailAccentPressed" />
-                            <StaticResource x:Key="RadioButtonOuterEllipseCheckedFill" ResourceKey="DetailAccent" />
-                            <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPointerOver" ResourceKey="DetailAccentHover" />
-                            <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPressed" ResourceKey="DetailAccentPressed" />
-                            <StaticResource x:Key="CheckBoxCheckBackgroundStrokeChecked" ResourceKey="DetailAccent" />
-                            <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" ResourceKey="DetailAccentHover" />
-                            <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" ResourceKey="DetailAccentPressed" />
-                            <StaticResource x:Key="CheckBoxCheckBackgroundFillChecked" ResourceKey="DetailAccent" />
-                            <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" ResourceKey="DetailAccentHover" />
-                            <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPressed" ResourceKey="DetailAccentPressed" />
-                            <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminate" ResourceKey="DetailAccent" />
-                            <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePointerOver" ResourceKey="DetailAccentHover" />
-                            <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePressed" ResourceKey="DetailAccentPressed" />
-                            <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminate" ResourceKey="DetailAccent" />
-                            <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminatePointerOver" ResourceKey="DetailAccentHover" />
-                            <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminatePressed" ResourceKey="DetailAccentPressed" />
-                            <StaticResource x:Key="ToggleSwitchKnobFillOn" ResourceKey="DetailOnAccent" />
-                            <StaticResource x:Key="ToggleSwitchKnobFillOnPointerOver" ResourceKey="DetailOnAccent" />
-                            <StaticResource x:Key="ToggleSwitchKnobFillOnPressed" ResourceKey="DetailOnAccent" />
-                            <StaticResource x:Key="RadioButtonCheckGlyphFill" ResourceKey="DetailOnAccent" />
-                            <StaticResource x:Key="RadioButtonCheckGlyphFillPointerOver" ResourceKey="DetailOnAccent" />
-                            <StaticResource x:Key="RadioButtonCheckGlyphFillPressed" ResourceKey="DetailOnAccent" />
-                            <StaticResource x:Key="CheckBoxCheckGlyphForegroundChecked" ResourceKey="DetailOnAccent" />
-                            <StaticResource x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" ResourceKey="DetailOnAccent" />
-                            <StaticResource x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" ResourceKey="DetailOnAccent" />
-                            <StaticResource x:Key="CheckBoxCheckGlyphForegroundIndeterminate" ResourceKey="DetailOnAccent" />
-                            <StaticResource x:Key="CheckBoxCheckGlyphForegroundIndeterminatePointerOver" ResourceKey="DetailOnAccent" />
-                            <StaticResource x:Key="CheckBoxCheckGlyphForegroundIndeterminatePressed" ResourceKey="DetailOnAccent" />
-                            <StaticResource x:Key="ComboBoxItemPillFillBrush" ResourceKey="DetailAccent" />
-                            <StaticResource x:Key="ProgressBarForeground" ResourceKey="DetailAccent" />
-                        </Grid.Resources>
-                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                        <Grid x:Name="CategoryHeader" Margin="0,0,0,18">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="CategoryHeading" Grid.Column="1" VerticalAlignment="Center"
-                                       FontSize="32" FontFamily="{StaticResource PageHeadingFontFamily}" FontStyle="Normal"
-                                       AutomationProperties.HeadingLevel="Level1"
-                                       Foreground="{StaticResource TitleBrush}" TextWrapping="Wrap" />
-                            <Button x:Name="DetailSearchButton" Grid.Column="2" Width="36" Height="36" Padding="0"
-                                    Margin="12,0,0,0" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}"
-                                    AutomationProperties.AutomationId="SettingsDetailSearchButton" Click="DetailSearchButton_Click">
-                                <FontIcon Glyph="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/>
-                            </Button>
-                            <Button x:Name="DetailOptions" Grid.Column="3" Width="36" Height="36" Padding="0"
-                                    Margin="4,0,18,0" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}"
-                                    AutomationProperties.AutomationId="SettingsDetailOptions" Click="PreferenceMenu_Click">
-                                <FontIcon Glyph="&#xE712;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/>
-                            </Button>
-                        </Grid>
-                        <ScrollViewer x:Name="NotificationsScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"
+                <Grid x:Name="ContentArea" Margin="32,30,72,30" MinWidth="0" HorizontalAlignment="Stretch"
+                      SizeChanged="ContentArea_SizeChanged">
+                    <Grid.Resources>
+                        <!-- Native template keys, scoped to detail pages. Leave off/disabled states to WinUI. -->
+                        <SolidColorBrush x:Key="DetailAccent" Color="Transparent" />
+                        <SolidColorBrush x:Key="DetailAccentHover" Color="Transparent" />
+                        <SolidColorBrush x:Key="DetailAccentPressed" Color="Transparent" />
+                        <SolidColorBrush x:Key="DetailOnAccent" Color="Transparent" />
+                        <StaticResource x:Key="ToggleSwitchFillOn" ResourceKey="DetailAccent" />
+                        <StaticResource x:Key="ToggleSwitchFillOnPointerOver" ResourceKey="DetailAccentHover" />
+                        <StaticResource x:Key="ToggleSwitchFillOnPressed" ResourceKey="DetailAccentPressed" />
+                        <StaticResource x:Key="ToggleSwitchStrokeOn" ResourceKey="DetailAccent" />
+                        <StaticResource x:Key="ToggleSwitchStrokeOnPointerOver" ResourceKey="DetailAccentHover" />
+                        <StaticResource x:Key="ToggleSwitchStrokeOnPressed" ResourceKey="DetailAccentPressed" />
+                        <StaticResource x:Key="SliderThumbBackground" ResourceKey="DetailAccent" />
+                        <StaticResource x:Key="SliderThumbBackgroundPointerOver" ResourceKey="DetailAccentHover" />
+                        <StaticResource x:Key="SliderThumbBackgroundPressed" ResourceKey="DetailAccentPressed" />
+                        <StaticResource x:Key="SliderTrackValueFill" ResourceKey="DetailAccent" />
+                        <StaticResource x:Key="SliderTrackValueFillPointerOver" ResourceKey="DetailAccentHover" />
+                        <StaticResource x:Key="SliderTrackValueFillPressed" ResourceKey="DetailAccentPressed" />
+                        <StaticResource x:Key="RadioButtonOuterEllipseCheckedStroke" ResourceKey="DetailAccent" />
+                        <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokePointerOver" ResourceKey="DetailAccentHover" />
+                        <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokePressed" ResourceKey="DetailAccentPressed" />
+                        <StaticResource x:Key="RadioButtonOuterEllipseCheckedFill" ResourceKey="DetailAccent" />
+                        <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPointerOver" ResourceKey="DetailAccentHover" />
+                        <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPressed" ResourceKey="DetailAccentPressed" />
+                        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeChecked" ResourceKey="DetailAccent" />
+                        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" ResourceKey="DetailAccentHover" />
+                        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" ResourceKey="DetailAccentPressed" />
+                        <StaticResource x:Key="CheckBoxCheckBackgroundFillChecked" ResourceKey="DetailAccent" />
+                        <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" ResourceKey="DetailAccentHover" />
+                        <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPressed" ResourceKey="DetailAccentPressed" />
+                        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminate" ResourceKey="DetailAccent" />
+                        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePointerOver" ResourceKey="DetailAccentHover" />
+                        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePressed" ResourceKey="DetailAccentPressed" />
+                        <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminate" ResourceKey="DetailAccent" />
+                        <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminatePointerOver" ResourceKey="DetailAccentHover" />
+                        <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminatePressed" ResourceKey="DetailAccentPressed" />
+                        <StaticResource x:Key="ToggleSwitchKnobFillOn" ResourceKey="DetailOnAccent" />
+                        <StaticResource x:Key="ToggleSwitchKnobFillOnPointerOver" ResourceKey="DetailOnAccent" />
+                        <StaticResource x:Key="ToggleSwitchKnobFillOnPressed" ResourceKey="DetailOnAccent" />
+                        <StaticResource x:Key="RadioButtonCheckGlyphFill" ResourceKey="DetailOnAccent" />
+                        <StaticResource x:Key="RadioButtonCheckGlyphFillPointerOver" ResourceKey="DetailOnAccent" />
+                        <StaticResource x:Key="RadioButtonCheckGlyphFillPressed" ResourceKey="DetailOnAccent" />
+                        <StaticResource x:Key="CheckBoxCheckGlyphForegroundChecked" ResourceKey="DetailOnAccent" />
+                        <StaticResource x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" ResourceKey="DetailOnAccent" />
+                        <StaticResource x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" ResourceKey="DetailOnAccent" />
+                        <StaticResource x:Key="CheckBoxCheckGlyphForegroundIndeterminate" ResourceKey="DetailOnAccent" />
+                        <StaticResource x:Key="CheckBoxCheckGlyphForegroundIndeterminatePointerOver" ResourceKey="DetailOnAccent" />
+                        <StaticResource x:Key="CheckBoxCheckGlyphForegroundIndeterminatePressed" ResourceKey="DetailOnAccent" />
+                        <StaticResource x:Key="ComboBoxItemPillFillBrush" ResourceKey="DetailAccent" />
+                        <StaticResource x:Key="ProgressBarForeground" ResourceKey="DetailAccent" />
+                    </Grid.Resources>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <!-- Leave room for the dial without transforming text or right-aligned controls. -->
+                    <Border x:Name="DialGutter" Grid.RowSpan="2" Width="0" UseLayoutRounding="False" IsHitTestVisible="False"
+                            AutomationProperties.AccessibilityView="Raw"/>
+                    <Grid x:Name="CategoryHeader" Grid.Column="1" Margin="0,0,0,18">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="CategoryHeading" Grid.Column="1" VerticalAlignment="Center"
+                                   FontSize="32" FontFamily="{StaticResource PageHeadingFontFamily}" FontStyle="Normal"
+                                   AutomationProperties.HeadingLevel="Level1"
+                                   Foreground="{StaticResource TitleBrush}" TextWrapping="Wrap" />
+                    </Grid>
+                    <Button x:Name="DetailSearchButton" Grid.Column="2" Width="36" Height="36" Padding="0"
+                            Margin="12,0,0,18" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}"
+                            AutomationProperties.AutomationId="SettingsDetailSearchButton" Click="DetailSearchButton_Click">
+                        <FontIcon Glyph="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/>
+                    </Button>
+                    <Button x:Name="DetailOptions" Grid.Column="3" Width="36" Height="36" Padding="0"
+                            Margin="4,0,18,18" Background="Transparent" BorderThickness="0" Foreground="{StaticResource TextBrush}"
+                            AutomationProperties.AutomationId="SettingsDetailOptions" Click="PreferenceMenu_Click">
+                        <FontIcon Glyph="&#xE712;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/>
+                    </Button>
+                    <Grid x:Name="DetailBody" Grid.Column="1" Grid.ColumnSpan="3" Grid.Row="1">
+                        <ScrollViewer x:Name="NotificationsScrollViewer" Visibility="Collapsed" IsTabStop="False"
                                       VerticalScrollBarVisibility="Visible" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                       Padding="0,0,18,0">
                             <StackPanel x:Name="NotificationsContent" Spacing="12" Padding="0,0,0,16" XYFocusKeyboardNavigation="Enabled"/>
                         </ScrollViewer>
-                        <ScrollViewer x:Name="GeneralSettingsScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"
+                        <ScrollViewer x:Name="GeneralSettingsScrollViewer" Visibility="Collapsed" IsTabStop="False"
                                       VerticalScrollBarVisibility="Visible" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                       Padding="0,0,18,0">
                             <StackPanel x:Name="GeneralSettingsContent" Spacing="12" Padding="0,0,0,12"
@@ -366,7 +378,7 @@
                                     <StackPanel>
                                         <Grid ColumnSpacing="12">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                            <StackPanel Spacing="3" VerticalAlignment="Center">
+                                            <StackPanel x:Name="RememberWindowBoundsText" Spacing="3" HorizontalAlignment="Left" VerticalAlignment="Center">
                                                 <TextBlock x:Name="RememberWindowBoundsLabel" Style="{StaticResource AppearanceLabelStyle}"/>
                                                 <TextBlock x:Name="RememberWindowBoundsDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
                                             </StackPanel>
@@ -442,7 +454,7 @@
                                 </Border>
                             </StackPanel>
                         </ScrollViewer>
-                        <Grid x:Name="EmptyContent" Grid.Row="1" Visibility="Collapsed" Opacity="0">
+                        <Grid x:Name="EmptyContent" Visibility="Collapsed" Opacity="0">
                             <Grid.RenderTransform><TranslateTransform x:Name="EmptyTranslation" Y="8" /></Grid.RenderTransform>
                             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16" MaxWidth="340" Margin="24">
                                 <Border Width="58" Height="58" HorizontalAlignment="Center" Background="{StaticResource AccentSoftBrush}" CornerRadius="29">
@@ -454,13 +466,13 @@
                             </StackPanel>
                         </Grid>
                         <!-- 存档与仓库管理分别在首次使用时挂载。 -->
-                        <Grid x:Name="SavesHost" Grid.Row="1" />
-                        <Grid x:Name="RepositoryManageHost" Grid.Row="1" />
-                        <local:ConnectionPane x:Name="ConnectionSettingsControl" Grid.Row="1" Visibility="Collapsed" />
-                        <local:GameDirectoryPane x:Name="GameDirectoryControl" Grid.Row="1" Visibility="Collapsed" />
-                        <local:LaunchParamsPane x:Name="LaunchParamsControl" Grid.Row="1" Visibility="Collapsed" />
-                        <local:PrecompilePane x:Name="PrecompileControl" Grid.Row="1" Visibility="Collapsed" />
-                        <ScrollViewer x:Name="AccountScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"
+                        <Grid x:Name="SavesHost" />
+                        <Grid x:Name="RepositoryManageHost" />
+                        <local:ConnectionPane x:Name="ConnectionSettingsControl" Visibility="Collapsed" />
+                        <local:GameDirectoryPane x:Name="GameDirectoryControl" Visibility="Collapsed" />
+                        <local:LaunchParamsPane x:Name="LaunchParamsControl" Visibility="Collapsed" />
+                        <local:PrecompilePane x:Name="PrecompileControl" Visibility="Collapsed" />
+                        <ScrollViewer x:Name="AccountScrollViewer" Visibility="Collapsed" IsTabStop="False"
                                       VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled"
                                       Padding="0,0,18,0">
                             <Grid x:Name="AccountContent" MinWidth="0">
@@ -611,7 +623,7 @@
                             </Grid>
                         </ScrollViewer>
                         <!-- 「更新」页整合启动器更新（UpdatePane）与仓库更新（原端口更新）两块，统一滚屏。 -->
-                        <ScrollViewer x:Name="UpdatesPageScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"
+                        <ScrollViewer x:Name="UpdatesPageScrollViewer" Visibility="Collapsed" IsTabStop="False"
                                       VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                       Padding="0,0,18,0">
                             <StackPanel x:Name="UpdatesPageContent" Spacing="10" Padding="0,2,0,14"
@@ -765,11 +777,11 @@
                                 </Border>
                             </StackPanel>
                         </ScrollViewer>
-                        <local:ModsPane x:Name="ModsControl" Grid.Row="1" Visibility="Collapsed" />
-                        <local:WorkshopPane x:Name="WorkshopControl" Grid.Row="1" Visibility="Collapsed" />
-                        <local:PluginsPane x:Name="PluginsControl" Grid.Row="1" Visibility="Collapsed" />
-                        <local:AiIntegrationPane x:Name="AiIntegrationControl" Grid.Row="1" Visibility="Collapsed" />
-                        <ScrollViewer x:Name="AboutScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"
+                        <local:ModsPane x:Name="ModsControl" Visibility="Collapsed" />
+                        <local:WorkshopPane x:Name="WorkshopControl" Visibility="Collapsed" />
+                        <local:PluginsPane x:Name="PluginsControl" Visibility="Collapsed" />
+                        <local:AiIntegrationPane x:Name="AiIntegrationControl" Visibility="Collapsed" />
+                        <ScrollViewer x:Name="AboutScrollViewer" Visibility="Collapsed" IsTabStop="False"
                                       VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                       Padding="0,0,18,0">
                             <ScrollViewer.Resources>
@@ -1100,7 +1112,7 @@
                                 </Border>
                             </StackPanel>
                         </ScrollViewer>
-                        <ScrollViewer x:Name="PersonalizationScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"
+                        <ScrollViewer x:Name="PersonalizationScrollViewer" Visibility="Collapsed" IsTabStop="False"
                                       VerticalScrollBarVisibility="Visible" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                       Padding="0,0,18,0">
                             <StackPanel x:Name="PersonalizationContent" Spacing="14" Padding="3,4,12,12">
@@ -1473,7 +1485,7 @@
                                 <TextBlock x:Name="AppearanceSaveStatus" Visibility="Collapsed" Opacity="0" TextWrapping="Wrap" Foreground="{StaticResource AccentStrongBrush}" FontSize="12" Margin="2,0,2,4"/>
                             </StackPanel>
                         </ScrollViewer>
-                        <ScrollViewer x:Name="WidgetsScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"
+                        <ScrollViewer x:Name="WidgetsScrollViewer" Visibility="Collapsed" IsTabStop="False"
                                       VerticalScrollBarVisibility="Visible" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                       Padding="0,0,18,0">
                             <StackPanel x:Name="WidgetsSettingsContent" Spacing="12" Padding="3,4,12,18"
@@ -1559,6 +1571,26 @@
                     </Grid>
                 </Grid>
             </Border>
+        </Grid>
+
+        <!-- This edge is inside the existing gutter. Only the revealed dial accepts wheel events. -->
+        <Button x:Name="DialEdge" Canvas.ZIndex="2" Width="16" Padding="0" Visibility="Collapsed"
+                HorizontalAlignment="Left" VerticalAlignment="Stretch" Template="{StaticResource DialButtonTemplate}"
+                AutomationProperties.AutomationId="SettingsDialEdge" PointerEntered="DialEdge_Entered"
+                PointerExited="Dial_Exited" Click="DialEdge_Click">
+            <Grid Background="{StaticResource TransparentBrush}"/>
+        </Button>
+        <Grid x:Name="DialHost" Canvas.ZIndex="2" HorizontalAlignment="Left" VerticalAlignment="Center"
+              Background="{StaticResource TransparentBrush}" Visibility="Collapsed"
+              PointerEntered="Dial_Entered" PointerExited="Dial_Exited" PointerWheelChanged="Dial_Wheel">
+            <Canvas x:Name="CategoryDial" Background="{StaticResource TransparentBrush}"
+                AutomationProperties.AutomationId="SettingsCategoryDial"
+                PointerPressed="Dial_Pressed" PointerMoved="Dial_Moved"
+                PointerReleased="Dial_Released" PointerCanceled="Dial_Canceled" PointerCaptureLost="Dial_Canceled">
+                <Canvas.RenderTransform><TranslateTransform x:Name="DialSlide"/></Canvas.RenderTransform>
+                <Canvas.Clip><RectangleGeometry x:Name="DialClip"/></Canvas.Clip>
+                <Canvas x:Name="DialScale" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+            </Canvas>
         </Grid>
 
         <!-- Settings index and library navigation share the shell surface. -->

@@ -12,6 +12,104 @@ void Check(bool assertion, string test)
 
 var strings = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, string>>>(
     File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "launcher-strings.json")))!;
+foreach (var (width, height) in new[] { (625, 248), (720, 320), (938, 429), (1322, 645), (1440, 760), (1920, 980) })
+{
+    var dial = SettingsDialLayout.Measure(width, height);
+    Check(dial.Height <= height && dial.Pitch >= 64 && dial.Width <= width * .15,
+        "The settings dial leaves room for the form and its focus visuals");
+    var wideLabels = SettingsDialLayout.Measure(width, height, longLabels: true);
+    Check(wideLabels.Height == dial.Height && wideLabels.Pitch == dial.Pitch && wideLabels.Sides == dial.Sides &&
+          Math.Abs(wideLabels.Position(0).Y - dial.Position(0).Y) < .01, "Localization preserves the same centre and pitch");
+    Check(width - wideLabels.Width - 32 >= 450, "Long labels leave room for the form");
+    Check(dial.Inset(0) > 0 && dial.Inset(dial.Sides) == 0 && dial.Inset(-dial.Sides) == 0,
+        "Retain the shallow curve");
+    double gutter = Math.Max(width < 640 ? 16 : 24, (width - 1000) / 2d);
+    double edge = SettingsDialLayout.RevealWidth(gutter);
+    Check(edge <= gutter && edge is >= 16 and <= 24, "The hot strip never overlays settings controls");
+    Check(edge == (width < 640 ? 16 : 24), "Use the full empty strip, capped on wide screens");
+    foreach (var layout in new[] { dial, wideLabels })
+    {
+        double extra = layout.ExtraGutter(gutter);
+        Check(gutter + extra == Math.Max(gutter, layout.Width + 8),
+            "Move the form only as far as needed to clear the dial");
+        Check(layout.ExtraGutter(layout.Width + 8) == 0 && layout.ExtraGutter(layout.Width + 24) == 0,
+            "On wide windows the dial does not resize the form");
+        Check(width - 2 * gutter - extra >= 450, "The field column fits at both ends of the reveal");
+    }
+    Check(dial.Tick(0, 0, 19, 19).Length > dial.Tick(4, 0, 19, 19).Length &&
+        dial.Tick(4, 0, 19, 19).Alpha > dial.Tick(1, 0, 19, 19).Alpha, "The selected category has the strongest tick");
+    Check(dial.Tick(-2, 0, 16, 32).Y == (dial.Tick(-4, 0, 16, 32).Y + dial.Tick(0, 0, 32, 16).Y) / 2,
+        "Minor ticks stay evenly spaced between single and double-line icon centres");
+    for (int slot = -dial.TickRadius + 4; slot <= dial.TickRadius; slot++)
+    {
+        Check(dial.Tick(slot, .5, 19, 19) == dial.Tick(slot - 4, -.5, 19, 19),
+            "The arc is continuous when the selected category changes at a half step");
+    }
+    foreach (double turn in new[] { -.49, -.25, 0, .25, .49 })
+    {
+        for (int i = -dial.Sides; i <= dial.Sides; i++)
+        {
+            var tick = dial.Tick(i * 4, turn, 19, 19);
+            var button = dial.Position(i - turn);
+            Check(tick.Y == button.Y - 10 && tick.X >= 0 && tick.Length > 0 &&
+                tick.X + tick.Length <= button.X - dial.CellWidth / 2 && tick.Alpha is >= 0 and <= 1,
+                "Major ticks follow the icon centres without entering their hit areas");
+        }
+    }
+    for (int i = -dial.Sides; i <= dial.Sides; i++)
+    {
+        var (cx, cy) = dial.Position(i);
+        double pad = dial.CellWidth / 2;
+        Check(cx >= pad && cx + pad <= dial.Width && cy >= dial.Pitch / 2 && cy + dial.Pitch / 2 <= dial.Height,
+            "Every resting category is fully inside the dial");
+        if (i == 0) continue;
+        var adjacent = dial.Position(i - Math.Sign(i));
+        Check(Math.Abs(adjacent.Y - cy) >= dial.Pitch && adjacent.X > cx,
+            "Adjacent buttons do not overlap");
+    }
+}
+var compactDial = SettingsDialLayout.Measure(600, 298);
+foreach (double scale in new[] { 1, 1.25, 1.5625, 938d / 600, 1.875, 2 })
+foreach (double inset in new[] { 16d, 24d, 114.5 })
+foreach (double gap in new[] { 0d, .1, 12.34, 47.125, 90.45, 91 })
+{
+    double origin = inset * scale;
+    double adjustment = SettingsDialLayout.PixelCorrection(gap, origin, scale);
+    double left = origin + (gap + adjustment) * scale;
+    Check(Math.Abs(left - Math.Round(left)) < .0001 && gap + adjustment >= 0 &&
+          Math.Abs(adjustment * scale) < 1.5, "The dial moves only by whole screen pixels at fractional zoom");
+}
+Check(compactDial.ExtraGutter(16) == 85 && SettingsDialLayout.Measure(1024, 500).ExtraGutter(24) == 91,
+    "Reserve only the missing part of the left gutter on compact and default windows");
+Check(600 - compactDial.Width - 8 - 16 - 18 >= 460, "The compact update pane keeps its command row at 150%");
+int fraction = 0;
+Check(SettingsDialLayout.Snap(.5) == 1 && SettingsDialLayout.Snap(-.5) == -1 &&
+    SettingsDialLayout.Snap(.49) == 0, "Preview and release agree on half steps");
+Check(SettingsDialLayout.WheelSteps(ref fraction, -40) == 0 &&
+    SettingsDialLayout.WheelSteps(ref fraction, -80) == 1 && fraction == 0, "Combine precision-wheel ticks");
+Check(SettingsDialLayout.WheelSteps(ref fraction, 90) == 0 &&
+    SettingsDialLayout.WheelSteps(ref fraction, -240) == 2 && fraction == 0, "Reverse direction without stale ticks");
+Check(SettingsDialLayout.Wrap(-1, 14) == 13 && SettingsDialLayout.Wrap(29, 14) == 1 &&
+    SettingsDialLayout.Distance(-13, 14) == 1 && SettingsDialLayout.Distance(13.25, 14) == -.75,
+    "Wrap smoothly in both directions including a fractional drag");
+foreach (int count in new[] { 1, 2, 3, 5, 6, 7, 9, 14, 42, 501 })
+{
+    bool roundTrip = true;
+    for (int step = -2 * count; step <= 2 * count; step++)
+    {
+        int current = SettingsDialLayout.Wrap(step, count);
+        double delta = SettingsDialLayout.Distance(step, count);
+        roundTrip &= current >= 0 && current < count && Math.Abs(delta) <= count / 2d &&
+            SettingsDialLayout.Wrap((int)delta, count) == current;
+    }
+    Check(roundTrip, $"Nearest arc, half-turn and wraparound for {count} rows");
+}
+foreach (var (height, sides) in new[] { (264, 1), (349, 1), (350, 2), (495, 2), (496, 3), (810, 3) })
+{
+    var dial = SettingsDialLayout.Measure(900, height);
+    Check(dial.Sides == sides && dial.Height <= height - 20, "Small windows retain whole dial rows");
+}
+
 foreach (var (width, columns) in new[] { (340, 1), (400, 2), (582, 2), (660, 3), (770, 4), (887, 4), (888, 5), (950, 5), (1120, 5) })
 {
     foreach (var scale in new[] { 1, 1.25, 1.5, 2 })
@@ -31,6 +129,26 @@ foreach (var (width, columns) in new[] { (340, 1), (400, 2), (582, 2), (660, 3),
     }
 }
 
+foreach (double scale in new[] { 1, 1.25, 1.5, 2 })
+{
+    var album = SettingsOverviewLayout.Measure(955, 437, 14, scale, "album");
+    Check(album.Columns == 5 && album.Rows == 3 && album.Below(9, 14) == 13 &&
+        3 * album.TileMinHeight + 2 * album.RowGap <= 437, "Three illustrated rows fit the desktop viewport");
+    Check(album.Track(10, 14) == 1 && album.Track(13, 14) == 7 && album.TrackSpan == 2,
+        "Four album cards occupy eight of ten tracks with equal margins");
+    var narrow = SettingsOverviewLayout.Measure(575, 281, 14, scale, "album");
+    Check(narrow.Columns == 3 && narrow.Rows == 5 && narrow.Below(11, 14) == 13,
+        "Short albums keep the final category keyboard accessible");
+    foreach (int width in new[] { 250, 390, 575, 710, 824 })
+    {
+        var grid = SettingsOverviewLayout.Measure(width, 330, 14, scale, "album");
+        int start = (grid.Rows - 1) * grid.Columns;
+        Check(grid.Track(start, 14) + grid.Track(13, 14) + grid.TrackSpan == grid.Columns * 2,
+            "Partial row stays centered");
+        for (int i = start; i < 14; i++)
+            Check(grid.Below(grid.Above(i, 14), 14) == i, "Up and Down return to the same album entry");
+    }
+}
 var medium = SettingsOverviewLayout.Measure(904, 394, 14, 1.5);
 Check(medium.Columns == 5 && medium.Rows == 3 && medium.TileMinHeight * 3 + medium.RowGap * 2 <= 394,
     "All 14 categories fit in three rows in a 1440 x 810 window at 150%");
@@ -129,8 +247,11 @@ foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
         "skinSourceLabel", "skinSounds", "skinEditLayout", "skinRestoreTheme", "skinBrowseWorkshop", "skinLockedByTheme",
         "skinRadius", "skinThemesSection", "skinFollowTheme", "skinMotionPage", "skinMotionDialog", "skinMotionControl",
         "skinMotionNative", "skinMotionNone", "skinMotionFade", "skinMotionSlide", "skinMotionClassic", "skinMotionLayers",
-        "skinMotionCoast", "skinMotionBlocks" })
+        "skinMotionCoast", "skinMotionBlocks", "settingsDial", "settingsDialHelp" })
         Check(!string.IsNullOrWhiteSpace(text[key]), language + " localized " + key);
+    Check(strings["zh-CN"].Keys.Where(k => k.StartsWith("settingsDial", StringComparison.Ordinal))
+        .All(k => text.TryGetValue(k, out string? value) && !string.IsNullOrWhiteSpace(value) && value != k),
+        language + " has accessible category help");
     Check(!text.ContainsKey("themeColorOverrideGroup") && !text.ContainsKey("themePackColorFormat") &&
           !text.ContainsKey("themePackColorNone"), language + " no obsolete pack colors in search");
     Check(text["skinLockedByTheme"].Contains("{0}") && text["skinRadius"].Contains("{0}"),
@@ -204,9 +325,52 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
 {
     string folder = Path.Combine(root.FullName, "src", pane == "ConnectionPane" ? "Connection" : "Settings");
     var elements = XDocument.Load(Path.Combine(folder, pane + ".xaml")).Descendants().ToArray();
+    if (pane == "AiIntegrationPane")
+    {
+        var modes = elements.Where(e => (string?)e.Attribute("GroupName") == "AiServiceModeGroup").ToArray();
+        Check(modes.Length == 2 && modes[0].Parent == modes[1].Parent &&
+              modes[0].Parent?.Name.LocalName == "LauncherRankBadgeWrapPanel" &&
+              modes.All(e => (string?)e.Attribute("Checked") == "ModeRadio_Checked"),
+              "AI mode choices wrap as a group when the dial narrows the form");
+    }
     if (pane == "SettingsPane")
     {
         XElement Named(string id) => elements.Single(e => (string?)e.Attribute(x + "Name") == id);
+        var host = Named("DialHost");
+        var gutter = Named("DialGutter");
+        Check(gutter.Parent == Named("ContentArea") && (string?)gutter.Attribute("Width") == "0" &&
+              (string?)gutter.Attribute("IsHitTestVisible") == "False",
+              "The dial reserves no space or hit area at rest");
+        Check((string?)gutter.Attribute("UseLayoutRounding") == "False",
+              "Avoid a second round to monitor DPI after accounting for viewport zoom");
+        Check((string?)Named("DetailBody").Attribute("Grid.ColumnSpan") == "3" &&
+              Named("DetailSearchButton").Parent == gutter.Parent && Named("DetailOptions").Parent == gutter.Parent &&
+              (string?)Named("DetailSearchButton").Attribute("Grid.Column") == "2" &&
+              (string?)Named("DetailOptions").Attribute("Grid.Column") == "3",
+              "Search and more keep dedicated columns at the fixed right edge");
+        foreach (string id in new[] { "CategoryHeader", "DetailBody" })
+            Check(Named(id).Parent == gutter.Parent && (string?)Named(id).Attribute("Grid.Column") == "1" &&
+                  !Named(id).AncestorsAndSelf().TakeWhile(e => e != Named("DetailPane"))
+                      .Any(e => e.Elements().Any(p => p.Name.LocalName.EndsWith(".RenderTransform"))),
+                  "The dial moves the left gutter without transforming the header or the form");
+        Check((string?)host.Attribute("Visibility") == "Collapsed" &&
+              (string?)Named("DialEdge").Attribute("Visibility") == "Collapsed" &&
+              (string?)host.Attribute("PointerWheelChanged") == "Dial_Wheel" &&
+              host.Ancestors().All(parent => parent.Attribute("PointerWheelChanged") == null),
+              "The hidden dial alone receives its wheel gesture");
+        Check(!elements.Any(e => (string?)e.Attribute(x + "Name") == "DialBack") &&
+              !host.Descendants().Any(e => e.Name.LocalName == "Button") &&
+              strings.Values.All(table => !table.ContainsKey("settingsDialBack")),
+              "The category dial does not offer a second level");
+        Check(Named("DialSlide").Ancestors().Contains(Named("CategoryDial")) &&
+              (string?)Named("DialEdge").Attribute("PointerEntered") == "DialEdge_Entered",
+              "Only the inner canvas moves so hit testing is stable during entry");
+        string dialCode = File.ReadAllText(Path.Combine(folder, "SettingsPane.xaml.cs"));
+        Check(dialCode.Contains("DialHost.AddHandler(UIElement.RightTappedEvent") &&
+              dialCode.Contains("RightTappedEventHandler(Dial_RightTapped), true)"),
+              "The dial handles secondary clicks including those handled by its child buttons");
+        Check(new[] { "PointerPressed", "PointerMoved", "PointerReleased", "PointerCanceled", "PointerCaptureLost" }
+              .All(name => Named("CategoryDial").Attribute(name) != null), "Drag and capture cancellation stay on the stationary canvas");
         var overview = Named("OverviewTiles");
         var categories = overview.Elements().Where(e => e.Name.LocalName == "Button").ToArray();
         Check(categories.Length == 14 && categories.Select(c => (string?)c.Attribute("Tag")).Distinct().Count() == 14,

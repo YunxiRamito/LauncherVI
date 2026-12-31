@@ -17,6 +17,7 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="NerrNativeChecks.cs" />
+    <Compile Include="EngineHookChecks.cs" />
     <Compile Include="../../src/Engine/LauncherNerrNative.cs" Link="LauncherNerrNative.cs" />
     <Compile Include="GameSettingPinChecks.cs" />
     <Compile Include="VodkaConsoleChecks.cs" />

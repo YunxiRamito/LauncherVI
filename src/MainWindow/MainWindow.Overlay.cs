@@ -414,7 +414,31 @@ public sealed partial class MainWindow
             double separator = Math.Min(right - 1, profile.Left + inset);
             double center = profile.Top + profile.Height / 2;
             double start = Math.Min(controls.Right + 2 * scale, profile.Left);
-            double ceiling = Math.Min(controls.Top, profile.Top);
+            // In CenteredHome the account occupies its own lower row. When the single-line
+            // composer (42 DIP + 8 DIP gap) already fits below ControlPanel.Bottom, let it
+            // open directly above the bottom-right toggle instead of jumping over HomeMenu.
+            double naturalBottom = center - 30;
+            double ceiling = naturalBottom - 52 >= controls.Bottom
+                ? naturalBottom
+                : Math.Min(controls.Top, profile.Top);
+            // When the profile sits left of the entire launch column, the
+            // message stack shares its x origin. Reserve any leaderboard above
+            // that stack in the slot so moving the widget also updates the feed.
+            if (profile.Right <= right - width && profile.Left < controls.Left)
+            {
+                ceiling = 8;
+                if (_widgetsSurface is not null && ReferenceEquals(PluginSurfaceHost.Content, _widgetsSurface))
+                {
+                    foreach (var card in _widgetsSurface.Cards)
+                    {
+                        if (card.Opacity == 0) continue;
+                        var bounds = OverlayLayoutBounds(card);
+                        if (bounds.Height > 0 && bounds.Left < profile.Left + 322 && bounds.Right > profile.Left &&
+                            bounds.Top < profile.Top)
+                            ceiling = Math.Max(ceiling, Math.Min(profile.Top, bounds.Bottom + 8));
+                    }
+                }
+            }
             if (separator > start && center > ceiling)
                 accountSlot = new Rect(start, ceiling, separator - start, center - ceiling);
 

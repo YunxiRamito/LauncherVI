@@ -24,7 +24,11 @@
 
 ## 本地命令
 
-以下示例在 Windows 的启动器仓库根目录用 PowerShell 7 执行。构建环境见 [快速开始](../../README.md#快速开始)。选择相关命令即可。测试数据只用隔离目录和合成样本，不指向日常游戏、存档或登录目录。
+云存档使用合成账号与进度。在工作区运行器中执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -CloudSavesOnly`，验证首次询问、存档页、登录引导、回环上传、恢复和切号。账号、单槽写入和通知分别使用 `dotnet run --project tests/account-session -- --cloud-saves-only`、`dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --save-folders`、`dotnet run --project tests/notice-dismiss -- --cloud-only`。离屏测试不会启动游戏或访问真实玩家账号。
+
+启动校对沿用上述离屏专项。检查离线不请求、跨槽同进度不弹窗、损坏包不覆盖、四语双方摘要、保留本地、确认替换、旧档备份读回、退出基线和确认期间切号或改档。用 `dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --port-operation` 验证启动独占租约。
+
+以下示例在 Windows 的启动器仓库根目录用 PowerShell 7 执行。构建环境见 [快速开始](../../README.zh-CN.md#快速开始)。选择相关命令即可。测试数据只用隔离目录和合成样本，不指向日常游戏、存档或登录目录。
 
 ```powershell
 # 运行代码有变化时构建宿主

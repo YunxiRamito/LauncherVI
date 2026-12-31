@@ -60,9 +60,15 @@ public sealed partial class MainWindow
             return;
         }
 
+        await SignInAccountAsync(_modules.Token);
+    }
+
+    private async Task SignInAccountAsync(CancellationToken lifetime)
+    {
+        if (_closed || _signIn is not null || _account is not null || lifetime.IsCancellationRequested) return;
         var network = LauncherOnlineStatus.NetworkToken;
         if (LauncherOnlineStatus.AccountsDisabled || network.IsCancellationRequested) return;
-        using var attempt = new SignInAttempt(_modules.Token, network);
+        using var attempt = new SignInAttempt(lifetime, network);
         var signInToken = attempt.Token;
         var dispatcher = DispatcherQueue;
         LauncherSessionState.Snapshot? signedInSession = null;
@@ -252,8 +258,24 @@ public sealed partial class MainWindow
     private void NotifyAccountConsumers() =>
         _accountChanged.Publish(LauncherAccountClient.CanEditPreferences ? _account?.Uid : null);
 
+    private void BindCloudSaves(LauncherRepositoryPane pane)
+    {
+        pane.SaveLifetime = _modules.Save.Token;
+        pane.CaptureCloudSaves = () => LauncherCloudSaveClient.Capture(_renewal.ForRequestAsync);
+        pane.ShowCloudBackup = _infoWindowClient.BeginCloudBackup;
+        pane.ReadCloudSavesEnabled = CloudSavesEnabled;
+        pane.SetCloudSavesEnabled = enabled => _ = _modules.Save.RunAsync("saves.preference",
+            () => SetCloudSavesAsync(enabled, _modules.Save.Token));
+        pane.RefreshCloudSaveAccess();
+    }
+
     private void BindAccountConsumers()
     {
+        _accountChanged.Subscribe(_modules.Save, "account.saves", _ =>
+        {
+            _checkCloudDialog?.Invoke();
+            PreferencesPane.RefreshCloudSaveAccess();
+        });
         _accountChanged.Subscribe(_modules.Plugin, "account.plugins", _ => _pluginHost?.NotifyAccountChanged());
         _accountChanged.Subscribe(_modules.AI, "account.preferences", _ => PreferencesPane.NotifyAccountStateChanged());
         _accountChanged.Subscribe(_modules.AI, "account.ai", uid =>

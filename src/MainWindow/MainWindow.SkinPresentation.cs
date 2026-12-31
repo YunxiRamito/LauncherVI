@@ -43,6 +43,7 @@ public sealed partial class MainWindow
         PreferencesPane.ThemeIconRequested = pack => ReferenceEquals(pack, _iconPack) ? SkinBrandIcon.Source : null;
         PreferencesPane.LayoutEditRequested += EditCurrentSkin;
         PreferencesPane.SkinSectionChanged += QueueSkinPresentation;
+        PreferencesPane.OverviewPrepared += PrepareSettingsOverview;
         Root.Loaded += SkinRootLoaded;
     }
 
@@ -78,9 +79,22 @@ public sealed partial class MainWindow
         _skinPresentationQueued = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, RefreshSkinPresentation);
     }
 
+    private void PrepareSettingsOverview()
+    {
+        // The overview is visible as soon as the transition starts. Mount its
+        // ordered tiles/styles now, before the first frame, not on an idle tick.
+        if (_visiblePage == ShellPage.Settings && ActiveSkinPack?.Skin is not null)
+            ApplySkinPresentation();
+    }
+
     private void RefreshSkinPresentation()
     {
         _skinPresentationQueued = false;
+        ApplySkinPresentation();
+    }
+
+    private void ApplySkinPresentation()
+    {
         if (_closed || !Root.IsLoaded) return;
         var pack = ActiveSkinPack;
         try
@@ -165,6 +179,7 @@ public sealed partial class MainWindow
         UpdateSkinIcon(null);
         PreferencesPane.LayoutEditRequested -= EditCurrentSkin;
         PreferencesPane.SkinSectionChanged -= QueueSkinPresentation;
+        PreferencesPane.OverviewPrepared -= PrepareSettingsOverview;
         if (SkinEditorOpen) CloseSkinEditor();
         ClearSkinLayout();
         if (_skinBackground is { } background)

@@ -230,5 +230,60 @@ Check("VODKA 缺少 LARP_GAME_DIR 翻译为人话提示",
     LauncherPrecompileParsing.DescribeExitFailure(1, ["Error: no paths given and LARP_GAME_DIR is not set"]).Contains("LARP_GAME_DIR"),
     "LARP_GAME_DIR");
 
+// EngineHook prewarm 四阶段日志与计数匹配
+var ehPiecesCheck = LauncherPrecompileParsing.ParseProgress("pieces           checking update.rpf (1/12)");
+Check("EngineHook pieces checking 解析为阶段 1 进度", ehPiecesCheck is { Percent: > 0 and < 15 } && ehPiecesCheck.Value.Note.Contains("1/4"), $"got={ehPiecesCheck}");
+var ehPiecesItem = LauncherPrecompileParsing.ParseProgress("pieces           update.rpf (2/12): 600 / 1200");
+var ehPiecesCounts = LauncherPrecompileParsing.ParseCounts("pieces           update.rpf (2/12): 600 / 1200");
+Check("EngineHook pieces 进度在 0–15% 且准确加权", ehPiecesItem is { Percent: > 1.5 and < 2.5 } && ehPiecesCounts is { Current: 600, Total: 1200 }, $"got={ehPiecesItem}, counts={ehPiecesCounts}");
+Check("EngineHook pieces 完成映射为 15%", LauncherPrecompileParsing.ParseProgress("pieces         converted for these archives") is { Percent: 15 }, "15%");
+
+var ehTexItem = LauncherPrecompileParsing.ParseProgress("textures         x64a.rpf: 4250 / 8500");
+var ehTexCounts = LauncherPrecompileParsing.ParseCounts("textures         x64a.rpf: 4250 / 8500");
+Check("EngineHook textures 进度在 15–65%（50% 处应为 40%）", ehTexItem is { Percent: 40 } && ehTexCounts is { Current: 4250, Total: 8500 }, $"got={ehTexItem}, counts={ehTexCounts}");
+Check("EngineHook textures 完成映射为 65%", LauncherPrecompileParsing.ParseProgress("textures       done in 42.3 s") is { Percent: 65 }, "65%");
+
+var ehShItem = LauncherPrecompileParsing.ParseProgress("shaders          dxil: 9000 / 18000");
+var ehShCounts = LauncherPrecompileParsing.ParseCounts("shaders          dxil: 9000 / 18000");
+Check("EngineHook shaders 进度在 65–85%（50% 处应为 75%）", ehShItem is { Percent: 75 } && ehShCounts is { Current: 9000, Total: 18000 }, $"got={ehShItem}, counts={ehShCounts}");
+Check("EngineHook shaders 完成映射为 85%", LauncherPrecompileParsing.ParseProgress("shaders        precompiled for this image and translator") is { Percent: 85 }, "85%");
+
+var ehPipeItem = LauncherPrecompileParsing.ParseProgress("pipelines        7250 / 14500");
+var ehPipeCounts = LauncherPrecompileParsing.ParseCounts("pipelines        7250 / 14500");
+Check("EngineHook pipelines 进度在 85–99%（50% 处应为 92%）", ehPipeItem is { Percent: 92 } && ehPipeCounts is { Current: 7250, Total: 14500 }, $"got={ehPipeItem}, counts={ehPipeCounts}");
+Check("EngineHook prewarm pipelines 汇总映射为 99%", LauncherPrecompileParsing.ParseProgress("prewarm        pipelines: 14500 listed, 1200 created, 13300 cached") is { Percent: 99 }, "99%");
+
+// EngineHook 典型退出报错人话翻译
+Check("EngineHook ENGINEHOOK_DATA_DIR 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["Error: ENGINEHOOK_DATA_DIR is no longer read: ENGINEHOOK_HOME names the whole data folder"]).Contains("ENGINEHOOK_HOME"), "ENGINEHOOK_DATA_DIR");
+Check("EngineHook data-folder-in-game-folder 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["[data-folder-in-game-folder] cannot nest"]).Contains("游戏目录内"), "data-folder-in-game-folder");
+Check("EngineHook ags-library-missing 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["[ags-library-missing] amd_ags_x64.dll"]).Contains("amd_ags_x64.dll"), "ags-library-missing");
+Check("EngineHook ags-device-not-amd 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["[ags-device-not-amd]"]).Contains("AMD"), "ags-device-not-amd");
+Check("EngineHook gpu-upload-required 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["[gpu-upload-required]"]).Contains("Resizable BAR"), "gpu-upload-required");
+Check("EngineHook prewarm-driver-cache-new 报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["[prewarm-driver-cache-new]"]).Contains("驱动着色器缓存"), "prewarm-driver-cache-new");
+Check("EngineHook 磁盘空间不足报错翻译", LauncherPrecompileParsing.DescribeExitFailure(1, ["Error: No space left on device (os error 112)"]).Contains("200 GB"), "os error 112");
+// Suspect 离线 precompile 与 SUSPECT_PRELOAD=1 输出解析
+string suspectStepLine = "precompile: 420/12000 compiled, 420 made, 0 faulty, 12.3/s";
+var suspectPipe = LauncherPrecompileParsing.ParsePipelines(suspectStepLine);
+Check("Suspect precompile 进度行解析出管线计数与百分比",
+    suspectPipe is { Done: 420, Total: 12000, Percent: 4, MinutesLeft: null },
+    $"got={suspectPipe}");
+string suspectSummaryLine = "precompile: compiled=12000 made=11950 skipped_warm=50 faulty_skipped=0 wall_s=100.00 rate_per_s=120.0";
+var suspectSum = LauncherPrecompileParsing.ParseSuspectPrecompileSummary(suspectSummaryLine);
+var suspectSumProg = LauncherPrecompileParsing.ParseProgress(suspectSummaryLine);
+Check("Suspect precompile 完成汇总行解析为 100% 且视作预热完成",
+    suspectSum is { Compiled: 12000, Made: 11950, SkippedWarm: 50, FaultySkipped: 0 }
+    && suspectSumProg is { Percent: 100 }
+    && LauncherPrecompileParsing.IsLarpPreloadComplete(suspectSummaryLine),
+    $"sum={suspectSum}, prog={suspectSumProg}");
+Check("Suspect 首启缺少 created-pipelines.bin 跳过行被识别为空跑",
+    LauncherPrecompileParsing.IsMissingCatalogSkip(
+        "precompile: skipped (no created-pipelines.bin in G:\\cache\\DKSus17_Suspect\\pipelines yet; first boot builds on demand)")
+    && !LauncherPrecompileParsing.IsMissingCatalogSkip(suspectStepLine),
+    "skip-missing-catalog");
+Check("Suspect SUSPECT_PRELOAD=1 标准退出行被识别为预热完成",
+    LauncherPrecompileParsing.IsLarpPreloadComplete(
+        "2026-12-30T19:00:00Z INFO suspect_gpu::pipeline::make: pipelines: preload done, leaving"),
+    "suspect preload done");
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures == 0 ? 0 : 1;

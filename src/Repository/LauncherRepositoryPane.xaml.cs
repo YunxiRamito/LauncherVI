@@ -250,7 +250,14 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
         SavesRefreshText.Text = Get("savesRefreshAction");
         SaveRevealActionText.Text = Loc("savesOpenFolderAction", "打开目录");
-        SavesExportText.Text = Get("savesExportAction");
+        SavesExportText.Text = Loc("savesExportSlot", "导出槽位 ZIP");
+        SavesCloudLabel.Text = Loc("savesCloudTitle", "云存档");
+        SavesCloudEnabledLabel.Text = Loc("savesCloudEnabled", "使用云存档");
+        SavesCloudEnabledHint.Text = Get("savesCloudEnabledHint");
+        AutomationProperties.SetName(SavesCloudToggle, SavesCloudEnabledLabel.Text);
+        AutomationProperties.SetHelpText(SavesCloudToggle, SavesCloudEnabledHint.Text);
+        SaveCloudBackupLabel.Text = Loc("savesCloudBackup", "备份到云端");
+        RefreshCloudSaveAccess();
         SaveShareActionText.Text = Get("workshopSaveShareShort");
         AutomationProperties.SetName(SaveShareActionButton, Get("workshopSaveShare"));
         ToolTipService.SetToolTip(SaveShareActionButton, Get("workshopSaveShare"));
@@ -351,6 +358,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                  {
                      SavesRefreshButton, SaveRevealActionButton, SavesNoticeCloseButton, NewSaveButton, RenameProfileButton, DeleteProfileButton,
                      SaveSetActiveActionButton, SavesExportButton, SaveShareActionButton, SaveDeleteActionButton,
+                     SavesCloudButton, SaveCloudBackupButton,
                      SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesBrowseButton,
                      SavesRepairButton, SavesImportFolderButton, SavesImportToggle, NewSaveProfileButton, SaveCopyButton, SaveNoteButton,
                      SavesGameTab, SavesHistoryTab, SavesSettingsTab, SavesExpandButton, SaveDetailsClose, SaveExportAllButton,
@@ -358,6 +366,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         {
             SetFocusBrushes(button, accent, accentSoft);
         }
+        SetFocusBrushes(SavesCloudToggle, accent, accentSoft);
         SavesNoticeBanner.Background = accentSoft;
         SavesNoticeBanner.BorderBrush = line;
         SavesNoticeIcon.Foreground = onAccentSoft;
@@ -426,14 +435,15 @@ public sealed partial class LauncherRepositoryPane : UserControl
             return _focusStops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible && control.IsTabStop).ToArray();
 
         var stops = new List<Control> { SavesGameTab, SavesHistoryTab, SavesSettingsTab, SavesRefreshButton,
-            SavesImportToggle, NewSaveButton, SavesImportButton, SavesImportFolderButton, SavesNoticeCloseButton };
+            SavesImportToggle, NewSaveButton, SavesImportButton, SavesImportFolderButton,
+            SavesCloudButton, SavesCloudToggle, SavesNoticeCloseButton };
         switch (_saveTab)
         {
             case SaveTab.Game:
                 stops.Add(SavesRepairButton);
                 stops.AddRange(_saveRowStops);
                 stops.AddRange([SavesExpandButton, SaveDetailsClose, SaveSetActiveActionButton, SaveNoteButton, SaveCopyButton,
-                    SavesExportButton, SaveShareActionButton, SaveDeleteActionButton]);
+                    SavesExportButton, SaveCloudBackupButton, SaveShareActionButton, SaveDeleteActionButton]);
                 break;
             case SaveTab.History:
                 stops.AddRange([SavesBackupButton, SavesRestoreButton, SaveExportAllButton]);

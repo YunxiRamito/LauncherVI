@@ -4,7 +4,7 @@
     <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <UseWinUI>true</UseWinUI>
-    <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;themepack/**;InfoHost/**;Updates/**;tests/**;bootstrap/**;LauncherVI.PluginApi/**;plugins/**;.agents/worktrees/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;themepack/**;assets/readme/**;InfoHost/**;Updates/**;tests/**;bootstrap/**;LauncherVI.PluginApi/**;plugins/**;.agents/worktrees/**</DefaultItemExcludes>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained Condition="'$(LauncherSelfContained)' == 'true'">true</WindowsAppSDKSelfContained>
     <WindowsAppSDKSelfContained Condition="'$(LauncherSelfContained)' != 'true'">false</WindowsAppSDKSelfContained>
@@ -28,11 +28,11 @@
     <AssemblyName>LauncherVI</AssemblyName>
     <RootNamespace>LauncherVI</RootNamespace>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-    <Version>2.0.0.1</Version>
+    <Version>2.0.0.2</Version>
     <DefineConstants Condition="$(Version.Contains('-')) and '$(LauncherLegacyUpgrade)' != 'true'">$(DefineConstants);LAUNCHER_PREVIEW</DefineConstants>
     <!-- 更新、兼容性和安装器使用四段数字。展示标签保留预览序号。 -->
-    <AssemblyVersion>2.0.0.1</AssemblyVersion>
-    <FileVersion>2.0.0.1</FileVersion>
+    <AssemblyVersion>2.0.0.2</AssemblyVersion>
+    <FileVersion>2.0.0.2</FileVersion>
     <InformationalVersion>$(Version)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- 优先 PowerShell 7（pwsh），没有就退回 Windows PowerShell；两者都找不到时构建立刻失败，
@@ -61,6 +61,8 @@
     <Compile Remove="tools/**/*.cs" />
     <ApplicationDefinition Remove="InfoHost/App.xaml" />
     <Page Remove="InfoHost/**/*.xaml" />
+    <Content Remove="assets/readme/**" />
+    <None Remove="assets/readme/**" />
     <None Update="assets/launcher-vi.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="assets/themeplayer/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="assets/wallpaper-scene/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

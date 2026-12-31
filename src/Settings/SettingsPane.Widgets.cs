@@ -37,7 +37,8 @@ public sealed partial class SettingsPane
         WidgetsLockLayoutLabel.Text = WidgetText("widgetsLockLayout", "锁定排版");
         WidgetsLockLayoutDescription.Text = WidgetText("widgetsLockLayoutDescription",
             "长按小组件，待它轻微放大后拖动。锁定后仍可点按。");
-        WidgetsResetLayoutButton.Content = WidgetText("widgetsResetLayout", "复位位置");
+        string resetLabel = WidgetText("widgetsResetLayout", "复位位置");
+        WidgetsResetLayoutButton.Content = resetLabel;
 
         BuiltInWidgetsHeading.Text = WidgetText("widgetsBuiltInHeading", "内置小组件");
         WidgetDanmakuLabel.Text = WidgetText("pluginsDanmakuName", "原生弹幕");
@@ -57,7 +58,7 @@ public sealed partial class SettingsPane
             "当前没有插件注册的小组件，启用提供小组件的插件后会自动显示在这里");
 
         AutomationProperties.SetName(WidgetsLockLayoutToggle, WidgetsLockLayoutLabel.Text);
-        AutomationProperties.SetName(WidgetsResetLayoutButton, WidgetsResetLayoutButton.Content?.ToString() ?? string.Empty);
+        AutomationProperties.SetName(WidgetsResetLayoutButton, resetLabel);
         AutomationProperties.SetName(WidgetDanmakuToggle, WidgetDanmakuLabel.Text);
         AutomationProperties.SetName(WidgetPlayabilityToggle, WidgetPlayabilityLabel.Text);
         AutomationProperties.SetName(WidgetFpsToggle, WidgetFpsLabel.Text);

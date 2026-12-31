@@ -64,13 +64,22 @@ public sealed partial class UpdatePane : UserControl
     private string LocaleTextOr(string key, string zh, string hant, string en, string ja) =>
         TextOr(key, _locale switch { "zh-Hant" => hant, "en" => en, "ja" => ja, _ => zh });
 
+    private double _layoutWidthLimit = double.PositiveInfinity;
+
+    internal void SetLayoutWidthLimit(double width)
+    {
+        _layoutWidthLimit = width > 0 ? width : double.PositiveInfinity;
+        UpdateResponsiveLayout();
+    }
+
     private void UpdateResponsiveLayout()
     {
         if (HeroHeaderGrid is null)
             return;
 
         // 标题与操作区各自保留可读宽度。可安装时多一个按钮，提前整行换行。
-        bool stacked = ActualWidth > 0 && ActualWidth < (ManualPreview || InstallButton.Visibility == Visibility.Visible ? 640 : 460);
+        double width = Math.Min(ActualWidth, _layoutWidthLimit);
+        bool stacked = width > 0 && width < (ManualPreview || InstallButton.Visibility == Visibility.Visible ? 640 : 460);
         HeroHeaderGrid.RowSpacing = stacked ? 10 : 0;
         HeroCol1.Width = stacked ? new GridLength(0) : GridLength.Auto;
         Grid.SetRow(HeroActionPanel, stacked ? 1 : 0);
@@ -78,14 +87,14 @@ public sealed partial class UpdatePane : UserControl
         Grid.SetColumnSpan(HeroActionPanel, stacked ? 2 : 1);
         HeroActionPanel.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Right;
 
-        bool narrowMode = ActualWidth is > 0 and < 520;
+        bool narrowMode = width is > 0 and < 520;
         ModeLayout.RowSpacing = narrowMode ? 6 : 0;
         Grid.SetRow(UpdateModeComboBox, narrowMode ? 1 : 0);
         Grid.SetColumn(UpdateModeComboBox, narrowMode ? 0 : 1);
         Grid.SetColumnSpan(UpdateModeComboBox, narrowMode ? 2 : 1);
 
         // 每格为 ghproxy.net 与测速结果合留约 156px，另计卡片内边距与列距。
-        int columns = ActualWidth switch { > 0 and < 360 => 1, >= 360 and < 680 => 2, _ => 4 };
+        int columns = width switch { > 0 and < 360 => 1, >= 360 and < 680 => 2, _ => 4 };
         if (columns != _mirrorColumns)
         {
             _mirrorColumns = columns;

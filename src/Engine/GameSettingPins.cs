@@ -38,11 +38,28 @@ internal static partial class GameSettingPins
         _ => string.Empty,
     };
 
+    private static string SuspectVariable(string key) => key switch
+    {
+        "upscaler" => "SUSPECT_UPSCALER",
+        "upscaler_mode" => "SUSPECT_UPSCALER_SCALE",
+        "upscaler_sharpening" => "SUSPECT_SHARPENING",
+        "frame_generator" => "SUSPECT_FRAME_GENERATOR",
+        "frame_generation" => "SUSPECT_FRAME_GENERATION",
+        "reflex" => "SUSPECT_REFLEX",
+        "frame_rate" => "SUSPECT_FRAME_RATE",
+        "texture_detail" => "SUSPECT_TEXTURE_DETAIL",
+        "vram_limit" => "SUSPECT_CARD_BUDGET_PERCENT",
+        "language" => "SUSPECT_LANGUAGE",
+        _ => string.Empty,
+    };
+
     internal static string EnvKey(PortLaunchProfile profile, PortProfileOption option)
     {
         if (profile.Storage.SettingsIni is null || option.Target != "ini" || option.Section != "picture"
             || option.Kind != "select" || option.AtLaunch)
             return string.Empty;
+        if (profile.Id == "suspect")
+            return option.Key == option.TargetKey ? SuspectVariable(option.Key) : string.Empty;
         string key = profile.Id switch
         {
             "larp-upstream" or "larp-d" or "vodka" or "vodka-08" or "vodka-09" or "vodka-rdna" => option.Key,

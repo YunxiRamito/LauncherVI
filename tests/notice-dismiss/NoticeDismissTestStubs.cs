@@ -1,14 +1,24 @@
 namespace Microsoft.UI.Dispatching
 {
-    internal sealed class DispatcherQueue
+    internal sealed class DispatcherQueue : SynchronizationContext
     {
         private readonly object _sync = new();
         public bool HasThreadAccess => Monitor.IsEntered(_sync);
         public bool TryEnqueue(Action callback)
         {
-            lock (_sync) callback();
+            lock (_sync)
+            {
+                var previous = Current;
+                SetSynchronizationContext(this);
+                try { callback(); }
+                finally { SetSynchronizationContext(previous); }
+            }
             return true;
         }
+        // Never run a posted continuation inline inside the current dispatcher callback.
+        public override void Post(SendOrPostCallback callback, object? state) =>
+            ThreadPool.QueueUserWorkItem(_ => TryEnqueue(() => callback(state)));
+
         public DispatcherQueueTimer CreateTimer() => new();
     }
 
@@ -67,7 +77,12 @@ namespace LauncherVI
 {
     internal sealed class LauncherText
     {
-        public string Get(string key) => key;
+        public string Get(string key) => key switch
+        {
+            "savesCloudUploadProgress" => "Uploading: {0:F2}/{1:F2} MB",
+            "savesCloudUploadCount" => "Backed up {0}/{1}",
+            _ => key
+        };
     }
 
     internal static class PluginNotifications
@@ -88,6 +103,8 @@ namespace LauncherVI
 
     internal sealed class StarScoutReportHost
     {
+        public bool WaitForBackup { get; set; }
+        internal readonly TaskCompletionSource FirstUpdate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool Done { get; set; }
         public bool Canceled { get; set; }
         public bool Success { get; set; }

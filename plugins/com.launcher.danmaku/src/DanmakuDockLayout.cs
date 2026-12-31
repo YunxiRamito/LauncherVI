@@ -61,9 +61,31 @@ internal readonly record struct DanmakuDockLayout(Rect Button, Rect Editor)
         double inset = Math.Clamp(slot.Width - width, 0, 5);
         Rect button = new(slot.Right - inset - width, slot.Bottom - toggleSize.Height / 2, width, toggleSize.Height);
         double left = right - editor.Width;
+        // A skin can move the entire account group to the left. Do not open
+        // a detached editor on the far side of the page over the launch controls.
+        if (button.Left >= 0 && editor.Width > 0 && left >= button.Right) left = button.Left;
         double bottom = Math.Min(button.Top, slot.Bottom - 30);
         if (left < slot.Left - .5) bottom = Math.Min(bottom, slot.Top);
         return new(button, new Rect(left, Math.Max(0, bottom - gap - editor.Height), editor.Width, editor.Height));
+    }
+
+    internal bool UsesLeftColumn(double right) => Editor.Width > 0 && Editor.Right < right - .5;
+
+    internal Rect FeedBesidePanel(Rect panel, double right, double reservedTop, double panelTop,
+        double top, double left, double gap, bool scrolling)
+    {
+        // A side panel may leave only a sliver above it. Keep the whole card
+        // column on the account side, clear of the ticket and the composer.
+        if (UsesLeftColumn(right))
+        {
+            double limit = panel.Width > 0 && panel.Left - gap >= Button.Left + 210
+                ? panel.Left - gap : Editor.Right;
+            if (scrolling) return AccountFeed(limit, reservedTop, top, left, gap, true);
+            double bottom = Math.Max(0, reservedTop - gap);
+            double width = Math.Min(312, limit - Button.Left);
+            return new Rect(Button.Left, Math.Min(top, bottom), width, Math.Max(0, bottom - top));
+        }
+        return AccountFeed(right, Math.Min(panelTop, reservedTop), top, left, gap, scrolling);
     }
 
     internal static Rect AccountFeed(double right, double reservedTop, double top, double left, double gap, bool scrolling)

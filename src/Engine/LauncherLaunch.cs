@@ -89,7 +89,8 @@ internal static class LauncherLaunch
             if (plan != null || !version.Requirement.AllowsLegacyFallback) return plan;
         }
 
-        if (adapter == null || LauncherPortRegistry.IsNerrNative(installed.Repo, installed.Version))
+        if (adapter == null || LauncherPortRegistry.IsNerrNative(installed.Repo, installed.Version)
+            || LauncherPortRegistry.IsEngineHook(installed.Repo))
             return null;
         return BuildLaunch(adapter, settings, installed, GameExePath(settings),
             LauncherPrecompile.PortCacheDir(settings, installed.Repo), catalog, applySidecars);
@@ -161,6 +162,9 @@ internal static class LauncherLaunch
         if (LauncherPortRegistry.IsNerrNative(installed.Repo, installed.Version))
             return LauncherNerrNative.Launch(version, BuildContractContext(installed, settings, version),
                 applySidecars, out error);
+        if (LauncherEngineHook.IsContract(version) || LauncherPortRegistry.IsEngineHook(installed.Repo))
+            return LauncherEngineHook.Launch(version, BuildContractContext(installed, settings, version),
+                applySidecars, out error);
 
         var activeParams = settings.EffectiveParamsFor(installed.Repo);
         var record = catalog?.Find(installed.Repo);
@@ -227,6 +231,8 @@ internal static class LauncherLaunch
         }
         if (LauncherPortRegistry.IsNerrNative(installed.Repo, installed.Version))
             return LauncherNerrNative.Precompile(version, BuildContractContext(installed, settings, version), out error);
+        if (LauncherEngineHook.IsContract(version) || LauncherPortRegistry.IsEngineHook(installed.Repo))
+            return LauncherEngineHook.Precompile(version, BuildContractContext(installed, settings, version), out error);
 
         var activeParams = settings.EffectiveParamsFor(installed.Repo);
         var record = catalog?.Find(installed.Repo);
@@ -254,6 +260,8 @@ internal static class LauncherLaunch
         {
             "LARP_CACHE_DIR", "LARP_PIPELINE_CACHE_DIR", "LARP_DATA_DIR", "LARP_GAME_DIR",
             "LARP_PRELOAD", "LARP_PRELOAD_THREADS",
+            "SUSPECT_CACHE_DIR", "SUSPECT_PIPELINE_CACHE_DIR", "SUSPECT_DATA_DIR", "SUSPECT_GAME_DIR",
+            "SUSPECT_PRELOAD", "SUSPECT_PRELOAD_THREADS", "SUSPECT_NO_MODS",
             "DARNER_CACHE_DIR", "DARNER_HOME", "DARNER_WINDOW_OFFSCREEN",
             "YUKIBARE_CACHE_DIR", "YUKIBARE_HOME", "YUKIBARE_WINDOW_OFFSCREEN",
             "VICTORY_CACHE_DIR", "VICTORY_HOME", "BOGDY_CACHE_DIR", "BOGDY_DATA_DIR",
@@ -287,6 +295,13 @@ internal static class LauncherLaunch
                 settings.GameDir,
                 protectedEnv,
                 settings.Launch.Rdna4DisableUpscalerRepos.Contains(installed.Repo));
+        }
+
+        if (env.ContainsKey("SUSPECT_PRELOAD"))
+        {
+            env.Remove("SUSPECT_PIPELINE_DEMAND_ONLY");
+            if (settings.Precompile.Jobs > 0 && !env.ContainsKey("SUSPECT_PRELOAD_THREADS"))
+                env["SUSPECT_PRELOAD_THREADS"] = settings.Precompile.Jobs.ToString(CultureInfo.InvariantCulture);
         }
 
         var args = new List<string>(plan.Args);
@@ -1043,6 +1058,14 @@ internal static class LauncherLaunch
         try
         {
             candidates = [];
+            if (plan is not null
+                && plan.Env.TryGetValue(LauncherEngineHook.HomeEnvVar, out string? ehHome)
+                && !string.IsNullOrWhiteSpace(ehHome))
+            {
+                string ehCrashes = Path.Combine(ehHome, "logs", "crashes.log");
+                if (File.Exists(ehCrashes))
+                    candidates.Add((ehCrashes, Path.GetFileName(ehCrashes), File.GetLastWriteTime(ehCrashes)));
+            }
             foreach (string titleDir in Directory.EnumerateDirectories(root))
             {
                 string crashes = Path.Combine(titleDir, "crashes.log");

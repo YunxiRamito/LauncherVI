@@ -1,0 +1,82 @@
+using System.IO;
+using System.Net.Http;
+using System.Net.Sockets;
+using LauncherVI.Engine;
+
+namespace LauncherVI;
+
+internal sealed record CloudSaveConflict(SaveSlot Local, SaveSlot Cloud, int? Target,
+    DateTimeOffset UploadedAt, string LocalHash, string CloudHash);
+
+internal sealed record CloudLaunchResult(CloudSaveRun? Run, bool Stop = false, string? Notice = null);
+
+internal static class CloudSaveLaunch
+{
+    internal static async Task<CloudLaunchResult> PrepareAsync(SaveAccess access, IDisposable operation,
+        string repo, LaunchPlan plan, LauncherCloudSaveClient client, Func<bool> current,
+        Func<CloudSaveConflict, Task<bool>> confirm, CancellationToken token)
+    {
+        var settings = access.ReadSettings();
+        bool Authorized() => !token.IsCancellationRequested && current() && client.IsCurrent &&
+            CloudSaveConsent.IsEnabled(access.ReadSettings().Saves.CloudBackupOwner, LauncherAccountClient.CurrentSession.Uid);
+        if (!Authorized()) return new(null);
+        Task<CloudSaveRun?> Capture() => Task.Run(() => CloudSaveRun.Capture(access.ReadSettings(), repo, plan, token), token);
+        var run = await Capture();
+        if (run is null || !Authorized()) return new(null);
+        bool Current() => Authorized() && run.Scope.Matches(access.ReadSettings()) &&
+            LauncherOnlineStatus.Current.Mode != OnlineMode.Offline;
+        if (!Current()) return new(run);
+        const string failed = "savesCloudCompareFailed";
+        CloudLaunchResult stopped = new(null, true, "savesCloudReplaceFailed");
+        bool replacing = false;
+        try
+        {
+            // Bound only network time. The player may take as long as needed to decide.
+            using var download = CancellationTokenSource.CreateLinkedTokenSource(token);
+            download.CancelAfter(TimeSpan.FromSeconds(10));
+            var items = await client.ListAsync(download.Token);
+            var item = items.MaxBy(s => s.CreatedAt);
+            if (item is null || !Current()) return new(run);
+            if (run.Latest is not { } local) return new(run, Notice: "savesCloudNeedsProfile");
+            if (run.LatestHash is not { } localHash) return new(run, Notice: failed);
+            var bytes = await client.DownloadAsync(item, download.Token);
+            if (!Current()) return new(null);
+            // The account service hashes the ZIP. Only the payload is invariant under
+            // slot remapping, activation timestamps and header changes.
+            using var stage = await Task.Run(() => LauncherSaves.StageCloudSaveAsync(access, bytes,
+                item.Sha256, item.SlotId, settings, token, run.Scope), token);
+            var cloud = stage.Source.Slot;
+            var hash = await Task.Run(() => CloudSaveRun.Progress(cloud, token), token);
+            if (!Current()) return new(null);
+            if (hash == localHash) return new(run);
+
+            int mask = settings.Saves.ReservedManualSlots.GetValueOrDefault(stage.ReservationKey);
+            var targets = stage.Targets(mask);
+            int? target = local.IsAutosave
+                ? targets.FirstOrDefault(t => t.Existing is null)?.SlotNumber
+                : targets.FirstOrDefault(t => t.Existing?.Id == local.Id)?.SlotNumber;
+            var preview = new CloudSaveConflict(local, cloud, target, item.CreatedAt, localHash, hash);
+            if (!await confirm(preview) || target is not int number)
+                return new(Authorized() ? await Capture() : null);
+
+            replacing = true;
+            if (!Current()) return stopped;
+            // A player or another launcher could have changed which slot loads first
+            // while the dialog was visible. Never substitute a different destination.
+            var fresh = await Capture();
+            if (fresh?.Latest is not { } latest || fresh.LatestHash != localHash ||
+                !StringComparer.OrdinalIgnoreCase.Equals(latest.Dir, local.Dir) || latest.Version != local.Version ||
+                latest.Modified != local.Modified || !Current()) return stopped;
+            var imported = await stage.ImportBeforeLaunchAsync(number, operation, Current, token);
+            if (!imported.Ok) return stopped;
+            return new(await Capture());
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception error) when (error is OperationCanceledException or HttpRequestException or SocketException
+            or LauncherAuthorizationUnavailableException or IOException or InvalidDataException or InvalidOperationException
+            or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return replacing ? stopped : new(run, Notice: failed);
+        }
+    }
+}

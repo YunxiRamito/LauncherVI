@@ -42,7 +42,8 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
         if (contract is null)
         {
             if (adapter is null || version?.AllowsAdapterPrecompile == false ||
-                LauncherPortRegistry.IsNerrNative(repo, installed.Version))
+                LauncherPortRegistry.IsNerrNative(repo, installed.Version) ||
+                LauncherPortRegistry.IsEngineHook(repo))
             {
                 // 注意：这里不能标记「已编译」。
                 // 拿不到契约通常不是因为「这个仓库本来就没有预热」，而是仓库目录还没拉到、

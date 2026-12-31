@@ -190,19 +190,7 @@ public sealed partial class LauncherRepositoryPane
             });
             if (!IsCurrentSaveView(generation)) return;
             RefreshSaves();
-            ShowSavesNoticeText(result.Ok
-                ? string.Format(Get("savesFolderDone"), result.Imported, result.Replaced)
-                : result.FailureOperation switch
-                {
-                    "SaveBusy" => Get("shaderCleanupBusy"),
-                    "SaveConflict" or "SaveChanged" => Get("savesFolderChanged"),
-                    "SaveInvalid" => Get("savesFolderInvalid"),
-                    "SaveArchiveOverlap" => Get("savesFolderOverlap"),
-                    "SaveBackup" => Get("savesFolderBackupFailed"),
-                    "SaveRecovery" => string.Format(Get("savesPendingImport"), result.Error),
-                    "SaveCopy" => Get("savesFolderCopyFailed"),
-                    _ => string.Format(Get("savesFolderFailed"), result.Error),
-                });
+            ShowImportResult(result);
         }
         catch (OperationCanceledException)
         {
@@ -224,9 +212,24 @@ public sealed partial class LauncherRepositoryPane
         }
     }
 
-    private async Task<T> WithFolderProgressAsync<T>(string titleKey, Func<CancellationToken, Task<T>> start)
+    private void ShowImportResult(SaveOperationResult result) => ShowSavesNoticeText(result.Ok
+        ? string.Format(Get("savesFolderDone"), result.Imported, result.Replaced)
+        : result.FailureOperation switch
+        {
+            "SaveBusy" => Get("shaderCleanupBusy"),
+            "SaveConflict" or "SaveChanged" => Get("savesFolderChanged"),
+            "SaveInvalid" => Get("savesFolderInvalid"),
+            "SaveArchiveOverlap" => Get("savesFolderOverlap"),
+            "SaveBackup" => Get("savesFolderBackupFailed"),
+            "SaveRecovery" => string.Format(Get("savesPendingImport"), result.Error),
+            "SaveCopy" => Get("savesFolderCopyFailed"),
+            _ => string.Format(Get("savesFolderFailed"), result.Error),
+        });
+
+    private async Task<T> WithFolderProgressAsync<T>(string titleKey, Func<CancellationToken, Task<T>> start,
+        CancellationToken lifetime = default)
     {
-        using var cancellation = new CancellationTokenSource();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         var dialog = LauncherDialog.Create(XamlRoot, DialogTheme(), Get(titleKey),
             new ProgressBar { IsIndeterminate = true, Foreground = _accentBrush, Margin = new Thickness(0, 10, 0, 8) },
             closeButtonText: Get("cancel"), defaultButton: ContentDialogButton.Close);
@@ -258,7 +261,7 @@ public sealed partial class LauncherRepositoryPane
             cancellation.Cancel();
             dialog.CloseButtonText = Get("savesFolderCanceling");
         };
-        await LauncherDialog.ShowSerializedAsync(dialog, "saves");
+        await LauncherDialog.TryShowSerializedAsync(dialog, "saves", () => !lifetime.IsCancellationRequested);
         return work is null ? throw new OperationCanceledException() : await work;
     }
 
@@ -510,8 +513,12 @@ public sealed partial class LauncherRepositoryPane
     {
         var chosen = new HashSet<SaveFolderSelection> { scan.Rows[0] };
         int reservedMask = ReservedSlotMask();
-        while (await PickImportSourcesAsync(scan, chosen, picked, extraction))
+        // A clean, single-slot ZIP needs only a destination. Back still opens source review.
+        bool singleZip = extraction is not null && Path.GetExtension(picked).Equals(".zip", StringComparison.OrdinalIgnoreCase)
+            && scan.Rows.Count == 1 && scan.Invalid.Count == 0 && scan.Overlaps.Count == 0;
+        while (singleZip || await PickImportSourcesAsync(scan, chosen, picked, extraction))
         {
+            singleZip = false;
             var sources = scan.Rows.Where(chosen.Contains).ToList();
             if (sources.Count is < 1 or > LauncherSaves.ManualSlotCount) return [];
             var rows = await WithFolderProgressAsync("savesFolderScanning", ct =>
@@ -655,7 +662,8 @@ public sealed partial class LauncherRepositoryPane
     }
 
     // A null result navigates back; an empty selection cancels the whole import.
-    private async Task<List<SaveFolderSelection>?> PickImportTargetsAsync(string target, List<SlotChoices> rows)
+    private async Task<List<SaveFolderSelection>?> PickImportTargetsAsync(string target, List<SlotChoices> rows,
+        CancellationToken lifetime = default)
     {
         var list = SlotList();
         var summary = FolderLabel(string.Empty, 13);
@@ -805,7 +813,7 @@ public sealed partial class LauncherRepositoryPane
         };
         Review();
         dialog.Opened += (_, _) => AnimateSlotCard(body);
-        var answer = await LauncherDialog.ShowSerializedAsync(dialog, "saves");
+        var answer = await ShowSlotDialogAsync(dialog, lifetime);
         if (answer == ContentDialogResult.Secondary) return null;
         if (answer != ContentDialogResult.Primary || !dialog.IsPrimaryButtonEnabled) return [];
         return rows.Select(row =>

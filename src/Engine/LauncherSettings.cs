@@ -455,6 +455,9 @@ internal sealed class SaveSettings
     public string Dir { get; set; } = string.Empty;
     public string BackupDir { get; set; } = string.Empty;
     public bool AutoBackup { get; set; } = true;
+    // null = undecided, 0 = declined, positive = consent for this launcher account only.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? CloudBackupOwner { get; set; }
     public int KeepBackups { get; set; } = 10;
     public string ActiveSlot { get; set; } = string.Empty;
     // Local UI preferences only. They never become activation or migration requests.

@@ -87,6 +87,7 @@ internal static class LauncherCrashDumpCleanup
         "nerr.exe",
         "coroq.exe",
         "hustler.exe",
+        "enginehook.exe",
     ];
 
     private static readonly HashSet<string> DeniedGenericExecutables = new(Same)

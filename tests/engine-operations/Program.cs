@@ -545,6 +545,27 @@ async Task TestRestoreSafetyAsync(string archive)
         Check((await Restore(vacant)).Ok && File.ReadAllText(Path.Combine(vacant, Path.GetRelativePath(target, current))) == "aaa" &&
             HistoryIntact(), "a genuinely " + (exists ? "empty" : "missing") + " directory needs no safety backup");
     }
+
+    const string ordinary = "DKSus17/Suspect", hook = "SavageCore/EngineHook";
+    foreach (var (restored, preserved) in new[] { (ordinary, hook), (hook, ordinary) })
+    {
+        config.Ui.SelectedRepo = restored;
+        foreach (string repo in new[] { restored, preserved })
+        {
+            config.Saves.ActiveSlots[repo] = id;
+            config.Saves.PendingSlotSources[repo] = target;
+            config.Saves.PendingSlotActivations[repo] = "pending";
+        }
+        var result = await LauncherSaves.RestoreBackupAsync(
+            new SaveAccess(LauncherRuntime.PortOperation, () => LauncherRuntime.Settings), config, archive,
+            Path.Combine(dir, "separate-" + Path.GetFileName(restored)), null, default, persistSelection: () => true);
+        Check(result.Ok && !config.Saves.ActiveSlots.ContainsKey(restored) &&
+            !config.Saves.PendingSlotSources.ContainsKey(restored) && !config.Saves.PendingSlotActivations.ContainsKey(restored) &&
+            config.Saves.ActiveSlots.GetValueOrDefault(preserved) == id &&
+            config.Saves.PendingSlotSources.GetValueOrDefault(preserved) == target &&
+            config.Saves.PendingSlotActivations.GetValueOrDefault(preserved) == "pending",
+            $"restoring {restored} keeps pending selections for the separate {preserved} root");
+    }
 }
 
 try
@@ -597,6 +618,7 @@ try
         {
             using var peer = gate.TryEnterUpdate();
             Check(update != null && peer != null && gate.IsBusy, "updates share the installation");
+            Check(gate.TryEnterLaunchWrite(update!) is null, "an update cannot authorize a launch save write");
             Check(gate.TryEnter() is null, "exclusive migration cannot overlap updates");
             peer!.Dispose();
             peer.Dispose();
@@ -606,6 +628,18 @@ try
         using var afterCancel = gate.TryEnter();
         Check(afterCancel is not null, "unwound cancellation releases installation");
         Check(gate.TryEnterUpdate() is null, "updates cannot overlap an exclusive operation");
+        using var other = new LauncherPortOperation().TryEnter();
+        Check(gate.TryEnterLaunchWrite(firstOwner) is null && gate.TryEnterLaunchWrite(other!) is null,
+            "only the current owner of this installation can authorize a save write");
+        using (var write = gate.TryEnterLaunchWrite(afterCancel!))
+        {
+            Check(write is not null && gate.TryEnterLaunchWrite(afterCancel!) is null,
+                "only one save transaction can use the launch lease");
+            afterCancel!.Dispose();
+            Check(gate.IsBusy && gate.TryEnterUpdate() is null && gate.TryEnter() is null,
+                "closing the launcher cannot end exclusivity during a save rollback");
+        }
+        Check(!gate.IsBusy, "launch write releases the installation after rollback");
         if (portOnly)
         {
             Console.WriteLine($"PASS: {passed} port operation checks");

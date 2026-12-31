@@ -8,7 +8,11 @@ namespace LauncherVI;
 
 public sealed partial class SettingsPane
 {
-    private sealed record OverviewEntry(Button Button, FontIcon Icon, StackPanel Labels, TextBlock Title, TextBlock Description);
+    private sealed record OverviewEntry(Button Button, FontIcon Icon, StackPanel Labels, TextBlock Title, TextBlock Description)
+    {
+        internal Grid? Artwork { get; set; }
+        internal string Slot => "settings." + ((string)Button.Tag).ToLowerInvariant();
+    }
 
     private readonly List<OverviewEntry> _overviewEntries = [];
     private bool _showingOverview;
@@ -82,7 +86,8 @@ public sealed partial class SettingsPane
             : (Left: 20d, Width: 0d, Right: 20d);
         double headerLeft = skin ? Math.Max(8, frame.Left - (inlineBack ? 46 : 0)) : 16;
         PaneHeader.Margin = new Thickness(headerLeft, showBack ? 8 : inset, 16, showBack ? 8 : 0);
-        CategoryNavigation.Margin = new Thickness(frame.Left, inlineBack ? 8 : 0, frame.Right, showBack ? 8 : inset);
+        double bottom = (showBack ? 8 : inset) + (_overviewPreset == "album" ? 10 : 0);
+        CategoryNavigation.Margin = new Thickness(frame.Left, inlineBack ? 8 : 0, frame.Right, bottom);
         NavSearchHost.MaxWidth = skin ? frame.Width : Math.Clamp(ActualWidth * .42, 270, 368);
         double side = !skin && inlineBack ? 42 : 0;
         double gap = skin ? Math.Clamp((ActualHeight - 240) * .04, 8, 18) : Math.Clamp((ActualHeight - 240) * .065, 8, 28);
@@ -99,12 +104,14 @@ public sealed partial class SettingsPane
         var layout = SettingsOverviewLayout.Measure(width, CategoryScroll.ActualHeight, items.Length,
             CategoryScroll.XamlRoot?.RasterizationScale ?? 1, _overviewPreset);
         _overviewLayout = layout;
-        bool horizontal = layout.IconBesideText;
+        bool album = _overviewPreset == "album";
+        bool horizontal = !album && layout.IconBesideText;
         // The page already animates as a unit. Skin ordering may change grid cells
         // during the first layout pass, before the final viewport is measured.
-        while (OverviewTiles.ColumnDefinitions.Count < layout.Columns)
+        int tracks = layout.Columns * layout.TrackSpan;
+        while (OverviewTiles.ColumnDefinitions.Count < tracks)
             OverviewTiles.ColumnDefinitions.Add(new ColumnDefinition());
-        while (OverviewTiles.ColumnDefinitions.Count > layout.Columns)
+        while (OverviewTiles.ColumnDefinitions.Count > tracks)
             OverviewTiles.ColumnDefinitions.RemoveAt(OverviewTiles.ColumnDefinitions.Count - 1);
         while (OverviewTiles.RowDefinitions.Count < layout.Rows)
             OverviewTiles.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -112,15 +119,17 @@ public sealed partial class SettingsPane
             OverviewTiles.RowDefinitions.RemoveAt(OverviewTiles.RowDefinitions.Count - 1);
         bool tiles = _overviewPreset == "tiles";
         bool list = _overviewPreset == "list";
-        OverviewTiles.ColumnSpacing = horizontal && !tiles ? 8 : 12;
+        OverviewTiles.ColumnSpacing = album ? layout.RowGap : horizontal && !tiles ? 8 : 12;
         OverviewTiles.RowSpacing = layout.RowGap;
         for (int i = 0; i < items.Length; i++)
         {
             var item = items[i];
-            Grid.SetColumn(item.Button, i % layout.Columns);
+            Grid.SetColumn(item.Button, layout.Track(i, items.Length));
+            Grid.SetColumnSpan(item.Button, layout.TrackSpan);
             Grid.SetRow(item.Button, i / layout.Columns);
             item.Button.MinHeight = layout.TileMinHeight;
-            item.Button.Padding = tiles ? new Thickness(12, 4, 12, 4) : list ? new Thickness(0, 4, 12, 4)
+            item.Button.Padding = album ? new Thickness(7, 7, 7, 8)
+                : tiles ? new Thickness(12, 4, 12, 4) : list ? new Thickness(0, 4, 12, 4)
                 : horizontal ? new Thickness(10, 5, 10, 5) : new Thickness(6, 8, 6, 8);
             Grid.SetColumnSpan(item.Icon, horizontal ? 1 : 2);
             Grid.SetColumnSpan(item.Labels, horizontal ? 1 : 2);
@@ -128,6 +137,12 @@ public sealed partial class SettingsPane
             Grid.SetRow(item.Labels, horizontal ? 0 : 1);
             item.Icon.FontSize = list ? 20 : tiles ? 22 : horizontal ? 24 : Math.Clamp(Math.Round(layout.TileMinHeight * .23), 28, 36);
             item.Icon.Margin = horizontal ? new Thickness(list ? 16 : 0, 0, tiles || list ? 12 : 14, 0) : new Thickness(0, 0, 0, 9);
+            if (item.Artwork is { } art)
+            {
+                Grid.SetColumnSpan(art, horizontal ? 1 : 2);
+                art.Width = art.Height = album ? Math.Clamp(layout.TileMinHeight - 68, 58, 68) : horizontal ? 40 : 54;
+                art.Margin = horizontal ? item.Icon.Margin : new Thickness(0, 0, 0, album ? 4 : 5);
+            }
             item.Title.TextAlignment = item.Description.TextAlignment = horizontal ? TextAlignment.Left : TextAlignment.Center;
             if (!tiles && !list) item.Title.FontSize = horizontal ? 14 : 15;
         }
@@ -146,7 +161,7 @@ public sealed partial class SettingsPane
         int next = key switch
         {
             VirtualKey.Down => _overviewLayout.Below(index, items.Length),
-            VirtualKey.Up => index - columns,
+            VirtualKey.Up => _overviewLayout.Above(index, items.Length),
             VirtualKey.Left when index % columns > 0 => index - 1,
             VirtualKey.Right when (index + 1) % columns != 0 && index + 1 < items.Length => index + 1,
             _ => index

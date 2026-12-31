@@ -363,7 +363,7 @@ namespace DeepSeekHarnessLauncher
             }
         }
 
-        private static bool IsDark()
+        internal static bool IsDark()
         {
             if (_theme == ElementTheme.Dark)
             {
@@ -385,7 +385,7 @@ namespace DeepSeekHarnessLauncher
             }
         }
 
-        private static bool IsHighContrast()
+        internal static bool IsHighContrast()
         {
             try
             {

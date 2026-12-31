@@ -8,21 +8,32 @@ namespace LauncherVI.Engine;
 internal sealed class LauncherPortOperation
 {
     private readonly object _gate = new();
-    private bool _exclusive;
+    private Lease? _exclusive;
+    private Lease? _launchWrite;
     private int _updates;
 
     internal bool IsBusy
     {
-        get { lock (_gate) return _exclusive || _updates != 0; }
+        get { lock (_gate) return _exclusive != null || _launchWrite != null || _updates != 0; }
     }
 
     internal IDisposable? TryEnter()
     {
         lock (_gate)
         {
-            if (_exclusive || _updates != 0) return null;
-            _exclusive = true;
-            return new Lease(this, update: false);
+            if (_exclusive != null || _launchWrite != null || _updates != 0) return null;
+            return _exclusive = new Lease(this, update: false);
+        }
+    }
+
+    // Only the actual launch owner can lend its lease to a single save write.
+    // Keep other operations out through rollback even if launch is cancelled.
+    internal IDisposable? TryEnterLaunchWrite(IDisposable operation)
+    {
+        lock (_gate)
+        {
+            if (_exclusive == null || !ReferenceEquals(operation, _exclusive) || _launchWrite != null) return null;
+            return _launchWrite = new Lease(this, update: false);
         }
     }
 
@@ -30,7 +41,7 @@ internal sealed class LauncherPortOperation
     {
         lock (_gate)
         {
-            if (_exclusive) return null;
+            if (_exclusive != null || _launchWrite != null) return null;
             _updates++;
             return new Lease(this, update: true);
         }
@@ -47,7 +58,8 @@ internal sealed class LauncherPortOperation
                 if (_disposed) return;
                 _disposed = true;
                 if (update) owner._updates--;
-                else owner._exclusive = false;
+                else if (ReferenceEquals(this, owner._launchWrite)) owner._launchWrite = null;
+                else owner._exclusive = null;
             }
         }
     }

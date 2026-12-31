@@ -2,122 +2,155 @@
 
 # Launcher VI
 
-**面向 Windows 的桌面启动器，集中管理兼容的社区构建、部署、主题与更新。**
+**A native WinUI 3 desktop launcher for Windows — unifying community PC port builds, Star Scout telemetry, Workshop mods & themes, save management, Jingjing AI diagnostics, and multi-source signed updates.**
 
-[![版本](https://img.shields.io/github/v/release/YunxiRamito/LauncherVI?sort=date&label=版本)](https://github.com/YunxiRamito/LauncherVI/releases/latest)
+**English** | [**简体中文**](./README.zh-CN.md)
+
+[![Release](https://img.shields.io/github/v/release/YunxiRamito/LauncherVI?sort=date&label=Release)](https://github.com/YunxiRamito/LauncherVI/releases/latest)
 [![WinUI 3](https://img.shields.io/badge/UI-WinUI%203-0f6cbd)](https://learn.microsoft.com/windows/apps/winui/)
 [![Windows 10](https://img.shields.io/badge/Windows-10-0078d4)](https://www.microsoft.com/windows/windows-10-specifications)
 [![Windows 11](https://img.shields.io/badge/Windows-11-5b5fc7)](https://www.microsoft.com/windows/windows-11)
 [![.NET 8](https://img.shields.io/badge/.NET-8.0-512bd4)](https://dotnet.microsoft.com/download/dotnet/8.0)
-[![许可证](https://img.shields.io/badge/许可证-PolyForm%20Noncommercial%201.0.0-6b5cff)](./LICENSE.md)
+[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-6b5cff)](./LICENSE.md)
 [![BSC](https://img.shields.io/badge/BSC-0x2620...7777-f0b90b)](https://bscscan.com/address/0x262051be83a2f8faa363476b846214de01be7777)
 
-<img src="assets/readme/launcher-home.webp" alt="Launcher VI 主页，显示已选择的社区构建和部署操作" width="100%">
+<br>
+
+<img src="assets/readme/launcher-intro.gif" alt="Launcher VI 2.0 startup animation transitioning into the Cyber City Bay Bridge scene (24 FPS seamless loop)" width="100%">
+
+*Launcher VI 2.0 wordmark startup animation revealing the built-in **Cyber City** theme (24 FPS seamless loop).*
 
 </div>
 
 ---
 
-[开发总规范](docs/development/README.md) · [贡献指南](CONTRIBUTING.md) · [使用与开发文档](docs/README.md) · [版本记录](CHANGELOG.md) · [历史归档](docs/archive/README.md)
+[Development Guide](docs/development/README.md) · [Contributing](CONTRIBUTING.md) · [Documentation](docs/README.md) · [Changelog](CHANGELOG.md) · [Archive](docs/archive/README.md) · [中文文档 (简体中文)](./README.zh-CN.md)
 
-> [2.0 正式版](https://github.com/YunxiRamito/LauncherVI/releases/latest) 支持从 1.2.1 在启动器内更新。更早的版本请先更新到 1.2.1，再检查一次更新。独立安装的 Preview 使用单独的目录和设置，请下载正式版安装器。详见[完整更新日志](CHANGELOG.md)。
+> **Upgrading to 2.0:** [Launcher VI 2.0](https://github.com/YunxiRamito/LauncherVI/releases/latest) supports direct in-app updates from `1.2.1`. Earlier `0.x` / `1.x` versions should update to `1.2.1` first, then check for updates once more. Standalone `Launcher VI Preview` builds use a separate directory and data store — use the official stable installer for a clean install. See [Settings Upgrade Recovery](docs/settings-upgrade-recovery.md) if you ever need to restore pre-2.0 settings, and read the [full changelog](CHANGELOG.md) for details.
 
-## 项目介绍
+## Overview
 
-Launcher VI 是一款基于 WinUI 3 的 Windows 桌面客户端，将社区构建目录、账号个性化设置、部署工具、主题包、连接设置与更新信息集中在一个应用中。
+**Launcher VI** is a native Windows desktop client built with **WinUI 3** and **.NET 8**. It brings community PC port discovery, build deployment, shader/pipeline precompilation, slot-based save management, Star Scout hardware benchmarks, Workshop mods & themes, AI-assisted troubleshooting, and signed self-updates together in a single, cohesive Fluent experience.
 
-你可以在同一处选择构建、准备本地部署、管理启动器设置，并保持客户端更新。
+The release badge above tracks the latest GitHub release tag automatically.
 
-上方版本徽章会从 GitHub 自动读取按语义版本排序后的最新标签，README 中无需手动维护版本号。
+## Key Features
 
-## 主要功能
+- **Four-Page Shell & Global Search (`Ctrl+K`)** — Navigate cleanly across **Home**, **Database**, **Workshop**, and **Settings** with `Alt+Left` / mouse-back history. Press `Ctrl+K` to jump directly to any repository, Workshop item, setting, or quick action, and press `Ctrl+J` for the **Task Center** with resumable downloads and per-session bandwidth throttling.
+- **Cyber City Visual System & Theme Engine 2.0** — Ships with the built-in **Cyber City** scene suite across every page: **Bay Bridge** (Sunset in Dark mode, Sunrise in Light mode) on Home, **Nautical Chart** on Database, **Shipyard** on Workshop, and **Lighthouse** on Settings. Also supports Mica / Acrylic / Solid materials, Wallpaper Engine, custom images & videos, independent animation & UI sound presets, and `.vitheme` v2 skins (up to 128 MiB) with XML layout overrides, glass refraction, live layout editing (`Ctrl+Shift+E`), and instant safe reset (`Ctrl+Shift+F12` or `--safe-appearance`).
+  - Animated web/video themes use [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (`89.0.774.44` minimum). When unavailable, standard appearance, installed packs, and UI key sounds remain intact.
+- **Port Deployment, Launch Profiles & Recovery** — Browse community port builds, variants, hardware notes, and release metadata; deploy verified artifacts or adopt existing local port folders by EXE SHA-256; run pre-launch environment, disk-space, and GPU checks; configure per-port INI/CLI/keybind profiles (`launch-profiles.json`, hot-synced from cloud with offline fallback) with five-tier quick graphics previews; and reference **Last Known Good** configurations after unexpected exits.
+- **Database — Star Scout Benchmarks & FPS Estimator** — Inspect community Star Scout samples, repository performance, GPU benchmarks, hardware distributions, run stability, server telemetry, and personal local run history. Compare two port versions side by side, estimate FPS via **What's my FPS?**, and track top builds via the Home **PortWatch** playability leaderboard.
+- **Workshop — Mods, Mod Packs, Plugins & Themes** — Discover, filter, sort, favorite, and batch-install Workshop content with offline catalog caching:
+  - **Mod Packs** with stacked cards, mandatory/optional component toggling, per-component update/lock/skip, checksum-verified repair, and native `.vi-menu.json` configuration dialogs ([Mod Menu Guide](docs/mod-menu.md)).
+  - **Declarative & Code Plugins** powered by `LauncherVI.PluginApi` with per-plugin capability grants and drag-and-drop hot discovery ([Plugin Guide](plugins/README.md)), plus the built-in live **Danmaku** widget.
+  - **Themes 2.0** managed in **Workshop → Manage themes** with static gallery previews and local `.vitheme` import ([Theme Authoring Guide](docs/theme-v2.md)).
+- **Slot-Based Save Management** — Manage autosave and manual slots `01–15` independently, add local notes, reserve empty slots, start from the built-in prologue save, batch-import folders / ZIPs / SARC containers with conflict backups, switch save profiles ([Save Profiles Guide](docs/save-profiles.md)), and export or restore full backups.
+  - Export one slot as a ZIP or import one into a manual slot without signing in. Use a full backup to include the player profile.
+- **Cloud Saves** — Sign in and opt in before the first launch or from Game Saves. Each online launch compares the SHA-256 of your latest local progress with your most recent backup. You can review both saves before replacing anything. Keeping local progress is the default, and offline play remains available.
+  - A normal exit backs up the latest changed slot. You can also back up a slot manually, download it from the [account dashboard](https://console.ramirinko.top/admin/#/launcher/cloud-saves), or restore it to a manual slot. Existing progress is backed up before replacement. Each account can store 20 backups of up to 32 MiB each. Disabling cloud saves keeps existing backups.
+- **Jingjing AI Diagnostics & Built-In MCP** — Built-in assistant (**Jingjing**) supporting official and custom OpenAI-compatible APIs for evidence-first crash investigation (including targeted guidance for exit codes `1`, `2`, `78`, and `0x887A0004`), redacted issue drafting and public issue follow-ups, plus a zero-port stdio JSON-RPC 2.0 MCP server (`LauncherVI.exe --mcp`, see [AI & Local Files](docs/ai-local-files.md)).
+- **Multi-Source Routing, Connection Health & Signed Updates** — Select independent origins for website access, repository downloads (Cloudflare R2 & CC with automatic R2 fallback), and 8-source auto-probed launcher updates verified with RSA-PSS signatures and out-of-process `UpdateHelper` rollback protection. Degraded and offline states surface beside the account badge with automatic 60-second recovery probes and a one-click stay-offline mode for the current session.
+- **Configuration Transfer** — Export, import, share via readable transfer codes, or synchronize launcher preferences, general graphics settings, and per-port profiles across devices without ever carrying credentials, local paths, or game saves.
 
-- **浏览构建来源**：查看仓库资料、构建变体、硬件说明和发布信息。
-- **部署兼容构建**：选择构建、下载已发布的制品、验证文件并登记本地部署。
-- **个性化启动器**。可选启动器主题、壁纸引擎或自定义背景，可独立设置动画和界面音效。参阅[主题制作、安装与投稿](docs/theme-v2.md)。
-  - Windows 10 和 11 均按 WebView2 Runtime 版本检测动画支持。播放器使用本地资源映射，最低版本为 89.0.774.44。缺失或过旧时保留按键音效、已安装的包和常规外观设置。安装或更新 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) 后重启启动器，即可重新选择主题。
-- **管理连接与更新**。网站连接、仓库下载、启动器更新各自选源。仓库版本包、依赖及可选组件可使用 R2 或 CC。网站选择 IP 直连时，账号服务与官方 AI 暂停，CC 仓库按访客额度下载。切回域名线路后自动恢复。R2 不受 CC 周额度限制。CC 直连按同一 IP 共享每周用量，访客可用 1500 MB，登录验证成功后上限提高到 3000 MB。每周一北京时间 00:00 重置。自动选择时可回退 R2，手动选择 CC 时可在连接设置里查看用量并切换。启动器更新仍支持八源测速或固定首选源，并验证签名。
-- **查看连接状态**。账号旁的盾牌表示正在使用 IP 直连，或某个内置在线功能至少失败两次且 30 秒未恢复。灰色断链表示四条网站线路连续两轮都无法连接。两种模式下启动器每 60 秒重新检测连接。点击图标可查看受影响的功能、立即检测或打开连接设置。自动离线时可选「本次启动保持离线」，暂停自动重连，直到点「恢复在线」或重启启动器。此选项只作用于当前进程内的启动器请求，外部浏览器、游戏、独立 MCP 进程以及插件自行创建的网络连接仍由各自管理。
-- **首次启动**。首页的「部署仓库」和「更新仓库」只安装所选版本。安装完成后再次点击才会进入预编译或启动流程。支持专项配置的版本在首次启动时提供主站画质建议，按当前配置档过滤，确认后才应用。未开启星探时可单次查询。登录用户也可以打开 AI 草稿继续咨询。
-- **管理本地数据**：在客户端设置游戏路径、存档、缓存和部署目录。
-- **导入游戏进度**：在「设置 → 存档」选择文件夹或压缩包，勾选要导入的进度后选择手动槽位。批量导入会为每条进度推荐不同的空位，可以逐项改选。若选择已有进度，先核对任务名和时间，再点「备份并替换」。取消不会改动现有存档。
-  - 手动槽位沿用游戏编号 0–14。自动保存槽 15 可以作为来源。导入只写入手动槽位，保留原文件、现有自动存档和玩家设置。要将导入的存档设为默认，请在存档卡片上另行选择。
-  - 单独的 SARC 文件夹需要目标已有唯一可识别的玩家档案。若首次使用，请先在游戏里保存一次。多个玩家档案、损坏的容器或不匹配的清单会阻止选槽。完整备份的还原仍使用「还原备份」。
+## Screenshots
 
-## 界面截图
+### Home — Cyber City (Sunset / Dark)
 
-### 主页
+<img src="assets/readme/launcher-home.webp" alt="Launcher VI 2.0 Home screen with Cyber City Bay Bridge Sunset theme" width="100%">
 
-<img src="assets/readme/launcher-home.webp" alt="Launcher VI 主页，显示已选择的 TrustNo1/Darner 构建和一键部署按钮" width="100%">
+### Cyber City Sunrise & Core Views
 
-### 部署中
+| Cyber City — Sunrise (Light) | Database — Star Scout Overview |
+| :---: | :---: |
+| <img src="assets/readme/launcher-home-light.webp" alt="Launcher VI 2.0 Home screen with Cyber City Bay Bridge Sunrise light theme" width="100%"> | <img src="assets/readme/launcher-database.webp" alt="Launcher VI 2.0 Database view with Star Scout benchmarks and nautical chart artwork" width="100%"> |
+| **Workshop — Mods, Mod Packs & Themes** | **Settings — 14-Category Overview & Search** |
+| <img src="assets/readme/launcher-workshop.webp" alt="Launcher VI 2.0 Workshop view with shipyard banner and mod cards" width="100%"> | <img src="assets/readme/launcher-settings.webp" alt="Launcher VI 2.0 Settings overview with 14 categories and lighthouse artwork" width="100%"> |
 
-<img src="assets/readme/launcher-loading.webp" alt="Launcher VI 正在部署构建，并显示停止操作按钮" width="100%">
+## Quick Start
 
-## 快速开始
+### Install (Recommended)
 
-### 运行要求
+Download the latest self-contained Windows installer (bundles .NET 8 and Windows App Runtime 1.8 — no manual runtime setup required):
 
-- Windows 10 版本 1809 或更高版本
-- Windows 11
-- .NET 8 桌面运行时
-- 当前版本所需的 Windows App SDK 运行时
+- **GitHub Releases (Latest):** [LauncherVI Releases](https://github.com/YunxiRamito/LauncherVI/releases/latest)
+- **Direct Installer Link:** [`LauncherVI-Setup-latest.exe`](https://dl.ramirinko.top/launcher/setup/LauncherVI-Setup-latest.exe)
 
-### 从源码构建
+### Build Requirements
 
-~~~powershell
+- Windows 10 version 1809 (build 17763) or later / Windows 11 (`x64`)
+- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (release builds pin SDK `8.0.425` / runtime `8.0.31` to preserve the hot-update runtime fingerprint)
+- Windows App SDK `1.8` Runtime (for framework-dependent runs)
+- PowerShell 7 (`pwsh`) and Node.js 20+ (for resource compression and server/theme-player checks)
+
+### Build from Source
+
+```powershell
 $env:DOTNET_CLI_HOME = Join-Path $PWD '.build-state/dotnet-home'
-$env:NUGET_PACKAGES = Join-Path $PWD '.build-state/nuget-packages'
+$env:NUGET_PACKAGES  = Join-Path $PWD '.build-state/nuget-packages'
 
-dotnet build .\LauncherVI.csproj -c Debug
-~~~
+# Regenerate embedded .gz payloads whenever you edit source JSON files
+pwsh -NoProfile -File .\tools\Compress-Resources.ps1 -Root .
 
-默认构建使用框架依赖的 WinUI 配置。构建输出和 NuGet 包缓存保存在项目目录中。
+# Build with warnings as errors (matches GitHub Actions CI)
+dotnet build .\LauncherVI.csproj -c Debug -r win-x64 -warnaserror
+```
 
-### 运行定向检查
+The default `Debug` build uses the framework-dependent WinUI configuration and keeps build caches inside the repository directory.
 
-~~~powershell
-node --test .\server\test\server.test.js .\server\test\vi-console.test.js
-node --test .\server\updates\test\update-feed.test.js
-pwsh -File .\server\updates\test\deploy-plan.test.ps1
+### Run Targeted Checks
 
+```powershell
+dotnet run --project .\tests\module-isolation\ModuleIsolationChecks.csproj -c Debug
 dotnet run --project .\tests\repository-builds\RepositoryBuildChecks.csproj -c Debug
+dotnet run --project .\tests\workshop-store\WorkshopStoreChecks.csproj -c Debug
 dotnet run --project .\tests\adapter-contract\AdapterContractChecks.csproj -c Debug
 dotnet run --project .\tests\precompile-progress\PrecompileProgressChecks.csproj -c Debug
-~~~
+dotnet run --project .\tests\plugin-manifest\PluginManifestChecks.csproj -c Debug
 
-这些检查在本机运行，不会部署服务或修改生产账号。
+node --test .\server\test\server.test.js .\server\test\vi-console.test.js
+node --test .\server\updates\test\update-feed.test.js
+```
 
-## 目录结构
+All checks run locally with isolated test fixtures and never modify production accounts or live services. See [Verification Guide](docs/development/verification.md) for the complete module-to-test matrix.
 
-- <code>src/MainWindow/</code>：主页、账号区、通知、设置入口、主题和更新。
-- <code>src/Settings/</code>：通用、外观、启动参数（含端口专项配置档面板、按键录入与首次启动弹窗）、预编译、插件、创意工坊、更新与关于页。
-- <code>src/Repository/</code>：构建目录、仓库选择器、部署操作、存档和本地部署管理。
-- <code>src/Engine/</code>：目录解析、构建选择、下载、归档处理、端口专项配置档引擎（<code>LauncherPortProfiles</code> / <code>LauncherPortIniStore</code> / <code>LauncherControlsIni</code>）、适配器和部署逻辑。
-- <code>src/Widgets/</code> 管理主页小组件。卡片和弹幕按钮共用 <code>WidgetHoldGesture</code>。点按执行原操作，按住约 300 毫秒播放一次「选择」音效并轻微放大，随后拖动，松手保存相对位置。提前快速划过、原地长按和取消均不写入位置。锁定排版保留正常点按。新增卡片通过同一手势接入，避开输入框和卡片内的独立按钮。
-- <code>src/Plugins/</code>：插件托管、契约服务与声明式/代码组件加载。
-- <code>src/Connection/</code>：连接来源、代理设置和路由。
-- <code>src/Theme/</code>：主题包、播放、键盘音效和主题资源。
-  - 初始设置的合成封面为可选构建输入。发布前在本地放好官方 `.vitheme`，使用 Chrome、PowerShell 和 `playwright-core` 运行 `node tools/New-ThemePreviews.cjs`。生成的 `themepack/previews/*.jpg` 不随 Git 分发，构建时按主题 ID 和版本嵌入。缺少匹配封面时使用目录中的远程预览。
-- <code>src/Shared/</code>：账号客户端、协议激活、窗口尺寸和共享服务。
-- <code>launch-profiles.json</code>：内置端口专项启动配置档定义（经 <code>tools/Compress-Resources.ps1</code> 压缩为 <code>Resources/compiled/launch-profiles.json.gz</code> 内嵌）。
-- <code>server/</code>：配套控制台、公开介绍页和历史只读更新服务。
-- <code>Updates/</code>：八源测速与签名更新清单验证、更新助手。
-- <code>tests/</code>：客户端契约、插件清单、更新引擎和仓库部署流程的定向检查。
+## Architecture & Project Layout
 
-## 能力边界
+Launcher VI 2.0 organizes its desktop runtime around a WinUI-free **`Core`** backbone and **12 independent business modules** ([Core & 12 Business Modules](docs/development/module-architecture.md)):
 
-仓库不包含游戏可执行文件、游戏资源或未确认可再分发权利的媒体。已发布的社区构建制品仍受其上游许可证和分发条款约束。
+| Path | Responsibility |
+| --- | --- |
+| `src/Core/` | Module manager, window-scoped lifecycle, typed event bus, fault isolation, and health snapshots. |
+| `src/MainWindow/`, `src/Shell/` | Top 4-page shell, Cyber City horizon & wordmark intro, global search (`Ctrl+K`), Task Center (`Ctrl+J`), and tray host. |
+| `src/Account/` | Sign-in, token renewal, session isolation, and profile preferences. |
+| `src/Launch/`, `src/Engine/` | Pre-launch checks, port launch contracts, shader precompilation, process tracking, exit diagnosis, and port INI/controls engines. |
+| `src/Repository/` | Community port catalog, version picker, staged deployment, and local port adoption. |
+| `src/Save/` | Save profiles, slot `01–15` operations, notes, backups, and conflict-safe import/export. |
+| `src/Workshop/`, `src/Mod/` | Workshop discovery, Mod Packs, dependency resolution, component repair, and `.vi-menu.json` configuration sessions. |
+| `src/Theme/` | Cyber City scenes, `.vitheme` v2 skins, XML layout engine, live layout editor, WebView2 wallpaper/media playback, and UI sound engine. |
+| `src/Plugins/`, `LauncherVI.PluginApi/` | Plugin hosting, capability authorization, declarative `UiNode` rendering, and public plugin contract assembly. |
+| `src/Ai/`, `src/Mcp/` | Jingjing AI chat drawer, evidence-first diagnostics, issue drafting/follow-up, and stdio JSON-RPC 2.0 MCP server. |
+| `src/Connection/` | Multi-origin routing (R2 / CC / domains / IP fallback), proxy configuration, and degraded/offline state detection. |
+| `src/Widgets/` | Home widget canvas, PortWatch & FPS cards, hold-to-drag gesture (`WidgetHoldGesture`), and built-in Danmaku widget. |
+| `src/Settings/` | 14-category overview, deep settings search, personalization dialogs, configuration transfer, and upgrade recovery. |
+| `Updates/` | 8-source auto-probed update client, RSA-PSS signature & runtime fingerprint verifier, and out-of-process `UpdateHelper`. |
+| `InfoHost/` | Separate WinUI process for non-intrusive desktop toast notifications. |
+| `launch-profiles.json` | Built-in per-port launch profiles (compressed into `Resources/compiled/launch-profiles.json.gz`). |
+| `server/`, `tests/`, `docs/` | Companion management console, 50+ targeted headless/UI regression suites, and developer/authoring documentation. |
 
-更新服务只接受受信发布者签名的程序包。签名密钥、生产凭据、主机配置和正式发布制品均不存放在此源码仓库中。
+## Scope & Security Boundaries
 
-## 许可证
+- This repository contains **no game executables, game assets, or unverified third-party media**. Community port artifacts remain governed by their respective upstream licenses and distribution terms.
+- The updater only installs packages whose RSA-PSS signature, SHA-256 checksum, length, channel, and runtime fingerprint pass verification against embedded trusted keys.
+- Signing keys, API credentials, production host configurations, and raw user crash receipts are never stored in this repository.
 
-源码采用 [PolyForm 非商业许可证 1.0.0](./LICENSE.md)。第三方组件继续遵循各自的许可证。通知窗口相关声明见 [InfoHost/THIRD-PARTY-NOTICES.txt](./InfoHost/THIRD-PARTY-NOTICES.txt)。
+## License
 
-## 相关链接
+Source code is licensed under the [PolyForm Noncommercial License 1.0.0](./LICENSE.md). Third-party dependencies and assets remain under their [respective licenses](./licenses/).
 
-- [Launcher VI 介绍页](https://vi.ramirinko.top/launcher/)
-- [主题中心](https://1813561458.share.123pan.cn/123pan/posSVv-tp9Z)
-- [GitHub Releases 与标签](https://github.com/YunxiRamito/LauncherVI/tags)
-- BSC 社区代币合约（非投资建议）：`0x262051be83a2f8faa363476b846214de01be7777`（[BscScan](https://bscscan.com/address/0x262051be83a2f8faa363476b846214de01be7777)）
+## Links
+
+- [Launcher VI Official Page](https://vi.ramirinko.top/launcher/) · [Online Changelog](https://vi.ramirinko.top/changelog/)
+- [Workshop Authoring Docs](https://vi.ramirinko.top/workshop/docs/) (Plugins, Mods, Mod Menus & Themes 2.0)
+- [GitHub Releases](https://github.com/YunxiRamito/LauncherVI/releases) · [GTAHub Mirror](https://git.gtahub.st/KitamaruRamito/LauncherVI)
+- BSC Community Token Contract *(not investment advice)*: `0x262051be83a2f8faa363476b846214de01be7777` ([BscScan](https://bscscan.com/address/0x262051be83a2f8faa363476b846214de01be7777))

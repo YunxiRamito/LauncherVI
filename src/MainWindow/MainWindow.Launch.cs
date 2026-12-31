@@ -548,7 +548,7 @@ public sealed partial class MainWindow
         int launchGeneration = ++_launchFlowGeneration;
         if (repo == CustomRepositoryId)
         {
-            await LaunchCustomRepositoryAsync(fromButton);
+            await LaunchCustomRepositoryAsync(fromButton, operation);
             return;
         }
 
@@ -785,6 +785,13 @@ public sealed partial class MainWindow
                 }
             }
 
+            var (cloud, stopForSave) = await PrepareCloudSaveAsync(repo, plan, operation, token);
+            token.ThrowIfCancellationRequested();
+            if (stopForSave)
+            {
+                await FailAsync(_text.Get("launchFailedTitle"), _text.Get("savesCloudReplaceFailed"));
+                return;
+            }
             await memory.PrepareAsync("launch", _text.Get("launchStarting"), token).ConfigureAwait(true);
             token.ThrowIfCancellationRequested();
             // Capture the port's output so a refusal ("invalid value for --res", a missing
@@ -815,12 +822,15 @@ public sealed partial class MainWindow
             string runPortDir = installed.PortDir;
             var reportAttempt = attempt;
             var windowObservation = StartupWindowObservation.Unknown;
+            // Only the notices share a turn. Sampling and uploads stay independent.
+            var pairedScout = cloud != null && CanSampleRun() ? new StarScoutReportHost { WaitForBackup = true } : null;
             var run = new GameRunSampling(reportAttempt, _modules.GameLaunch, owner =>
                 WatchGameExitAsync(reportAttempt, plan, repo, larpOutput, larpGpu, sampling: owner,
                     benchmarkFpsObserver: benchmarkFpsObserver,
                     exitedBeforeWindow: windowObservation == StartupWindowObservation.ExitedBeforeWindow,
                     runVersion: runVersion, runContract: contractVersion, runPortDir: runPortDir,
-                    recoveryCapture: windowObservation == StartupWindowObservation.Seen ? recoveryCapture : null));
+                    recoveryCapture: windowObservation == StartupWindowObservation.Seen ? recoveryCapture : null,
+                    cloud: cloud, pairedScout: pairedScout));
             sampling = run;
             int gameGeneration = _stageGeneration;
             var settingsRun = attempt.Settings;
@@ -871,7 +881,7 @@ public sealed partial class MainWindow
                 feedback => scoutDispatcher.TryEnqueue(() =>
                     ShowScoutCaptureFeedback(feedback, launchGeneration, scoutEpoch)),
                 payload => run.QueueMetricsAsync(action => scoutDispatcher.TryEnqueue(action.Invoke),
-                    () => RecordPersonalMetricsAsync(reportAttempt, payload, CanSampleRun)));
+                    () => RecordPersonalMetricsAsync(reportAttempt, payload, CanSampleRun)), pairedScout);
             _ = run.ObserveSamplerAsync(sampler);
             UpdateForceStopButton();
             if (!_launchWrites.TryRecordLaunch())
@@ -1755,7 +1765,8 @@ public sealed partial class MainWindow
         GameRunSampling? sampling = null,
         FallbackFpsCollector? benchmarkFpsObserver = null, bool exitedBeforeWindow = false, string? runVersion = null,
         RepositoryVersion? runContract = null, string? runPortDir = null,
-        Task<KnownGoodRun?>? recoveryCapture = null)
+        Task<KnownGoodRun?>? recoveryCapture = null, CloudBackupSession? cloud = null,
+        StarScoutReportHost? pairedScout = null)
     {
         var lifetime = _modules.GameLaunch;
         int generation = _launchFlowGeneration;
@@ -1772,32 +1783,38 @@ public sealed partial class MainWindow
         bool custom = repo == CustomRepositoryId;
         using var flow = new GameExitFlow(attempt, lifetime, _deferredExit,
             () => CanContinueGameExit(generation), PublishSample, retried, sampling?.PreparationCompleted ?? true);
-        var observed = await flow.ObserveAsync(plan?.Exe, custom, exitedBeforeWindow, () => benchmarkFpsObserver?.EnteredWorld,
-            run =>
+        GameExitResult result;
+        try
+        {
+            var observed = await flow.ObserveAsync(plan?.Exe, custom, exitedBeforeWindow, () => benchmarkFpsObserver?.EnteredWorld,
+                run =>
+                {
+                    runVersion ??= _settingsSession.Current.FindInstalled(repo)?.Version;
+                    return RecordPersonalRun(attempt, repo, runVersion, run.Evidence.Code, run.Evidence.Seconds,
+                        run.Evidence.Ended, run.Forced, exitedBeforeWindow, plan);
+                },
+                run => LaunchRecovery.CompleteAsync(recoveryCapture, run.Evidence.Code, run.Evidence.Seconds,
+                    run.Forced, attempt.Settings.SafeMode),
+                ReleaseGameProcess);
+            if (observed is null) return;
+            result = observed.Value;
+            bool normalExit = result.PreparationCompleted && !result.Forced && result.Evidence.Code == 0 && !exitedBeforeWindow;
+            // Recovery launches skip the normal window wait. Keep the original build even on deferred quit.
+            if (normalExit && runPortDir != null) _launchWrites.RecordLaunchedDirectory(repo, runPortDir);
+            if (!flow.CanPresent) return;
+            if (!result.Crashed)
             {
-                runVersion ??= _settingsSession.Current.FindInstalled(repo)?.Version;
-                return RecordPersonalRun(attempt, repo, runVersion, run.Evidence.Code, run.Evidence.Seconds,
-                    run.Evidence.Ended, run.Forced, exitedBeforeWindow, plan);
-            },
-            run => LaunchRecovery.CompleteAsync(recoveryCapture, run.Evidence.Code, run.Evidence.Seconds,
-                run.Forced, attempt.Settings.SafeMode),
-            ReleaseGameProcess);
-        if (observed is not { } result) return;
+                SetLaunchHint(result.Forced ? _text.Get("launchForceStopped") : null);
+                RestoreFromGameMinimize();
+                if (cloud is not null && normalExit)
+                    await _modules.Save.RunAsync("saves.exit-backup", () => BackupAfterGameAsync(cloud, pairedScout));
+                return;
+            }
+        }
+        finally { _infoWindowClient.ReleaseScout(pairedScout); }
+
         var outcome = result.Evidence;
         int code = outcome.Code;
-
-        // Recovery launches skip the normal window wait. Keep the original build even on deferred quit.
-        if (result.PreparationCompleted && !result.Forced && code == 0 && runPortDir != null && !exitedBeforeWindow)
-            _launchWrites.RecordLaunchedDirectory(repo, runPortDir);
-
-        if (!flow.CanPresent) return;
-        if (!result.Crashed)
-        {
-            SetLaunchHint(result.Forced ? _text.Get("launchForceStopped") : null);
-            RestoreFromGameMinimize();
-            return;
-        }
-
         var nativeExit = LaunchCrashDiagnostics.NativeFault(outcome);
         bool startupReported = false;
         void ReportStartupExit(string? detail)
@@ -1821,8 +1838,8 @@ public sealed partial class MainWindow
                     seriesEnabled, adapter), lifetime.Token);
             });
             if (retry is not null && await flow.TryRestartAsync(() => retry.Kind == GameRetryKind.Larp
-                ? TryRestartLarpAsync(retry.Plan, repo, larpGpu, runPortDir, runVersion, runContract)
-                : RetryWithSeriesSAsync(retry.Plan, repo, runPortDir, runVersion, runContract))) return;
+                ? TryRestartLarpAsync(retry.Plan, repo, larpGpu, runPortDir, runVersion, runContract, cloud)
+                : RetryWithSeriesSAsync(retry.Plan, repo, runPortDir, runVersion, runContract, cloud))) return;
         }
 
         if (!flow.CanPresent) return;

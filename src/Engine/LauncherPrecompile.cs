@@ -324,6 +324,12 @@ internal static partial class LauncherPrecompile
     /// </summary>
     internal static string DescribeCacheChoice(LauncherSettings settings, string cacheDir, string repo)
     {
+        if (LauncherPortRegistry.IsEngineHook(repo))
+        {
+            return LauncherEngineHook.HasConvertedAssets(cacheDir)
+                ? $"缓存：{cacheDir}（已检测到 EngineHook 转换后的资产缓存，将跨版本直接续用）"
+                : $"缓存：{cacheDir}（EngineHook 首次资产转换与着色器缓存需要约 200 GB 额外磁盘空间）";
+        }
         var lines = new List<string>();
         bool isLarp = LauncherPipelineWarmup.IsLarpRepo(repo);
         long bytes = PipelineIndexBytes(cacheDir, isLarp);
@@ -575,17 +581,21 @@ internal static partial class LauncherPrecompile
                 Cause: new FileNotFoundException());
 
         LauncherPaths.EnsureDir(plan.CacheDir);
-        bool isLarp = LauncherPipelineWarmup.IsLarpRepo(job.Repo)
-            || LauncherLarpLaunch.IsPackage(plan.Exe) || plan.Env.ContainsKey("LARP_PRELOAD");
+        bool isEngineHook = LauncherEngineHook.IsPreparation(plan) || LauncherPortRegistry.IsEngineHook(job.Repo);
+        bool isLarp = !isEngineHook && (LauncherPipelineWarmup.IsLarpRepo(job.Repo)
+            || LauncherLarpLaunch.IsPackage(plan.Exe) || plan.Env.ContainsKey("LARP_PRELOAD") || plan.Env.ContainsKey("SUSPECT_PRELOAD"));
         // 开局先把"这次用的是哪个缓存、里面有没有索引"写进日志：下次现场只要看一眼这两行，
         // 就知道是端口真的没东西可热，还是我们把索引和产物又拆到了两个目录。
-        bool hadPipelineIndex = PipelineIndexBytes(plan.CacheDir, isLarp) >= 0;
+        bool hadPipelineIndex = !isEngineHook && PipelineIndexBytes(plan.CacheDir, isLarp) >= 0;
         job.Log($"预编译：{plan.Exe}");
         job.Log($"参数：{LauncherLaunch.DescribeArgv(plan.Args)}");
-        job.Log($"缓存目录：{plan.CacheDir}（{DescribePipelineIndex(plan.CacheDir, isLarp)}）");
+        string cacheStateNote = isEngineHook
+            ? (LauncherEngineHook.HasConvertedAssets(plan.CacheDir) ? "已存在 EngineHook 转换缓存，直接续用" : "首次资产转换需约 200 GB 额外磁盘空间")
+            : DescribePipelineIndex(plan.CacheDir, isLarp);
+        job.Log($"缓存目录：{plan.CacheDir}（{cacheStateNote}）");
         if (plan.Notes.Length > 0)
             job.Log(plan.Notes);
-        job.SetProgress(2, "预编译着色器与管线", Path.GetFileName(plan.Exe));
+        job.SetProgress(2, isEngineHook ? "准备 EngineHook 资产与着色器" : "预编译着色器与管线", Path.GetFileName(plan.Exe));
 
         // 日志模式：输出仍然重定向（进度解析靠它），同时每行转发一份到镜像控制台窗口。
         using var mirror = showConsole
@@ -593,8 +603,6 @@ internal static partial class LauncherPrecompile
             : null;
         if (mirror is not null)
             job.Log("日志模式：预编译输出同时显示在命令行窗口中");
-        var startInfo = LauncherProcess.StartInfo(plan.Exe, plan.Args, plan.Workdir, plan.Env);
-        using var process = new System.Diagnostics.Process { StartInfo = startInfo, EnableRaisingEvents = true };
         if (mirror is not null)
         {
             // 控制台只是观察窗口，不是这次编译的生命线（P1-4）：窗口被关、宿主退出、管道断开
@@ -627,7 +635,7 @@ internal static partial class LauncherPrecompile
             lines += 1;
             // 端口认不出任何管线时的回执。配合"开局有没有索引"就能区分两种 0：
             // 目录里压根没有索引（我们的锅，环境问题）vs 有索引但一条也没匹配上（端口自己的事）。
-            if (ZeroKnownPipelines.IsMatch(text))
+            if (ZeroKnownPipelines.IsMatch(text) || LauncherPrecompileParsing.IsMissingCatalogSkip(text))
                 sawZeroKnown = true;
             if (isLarp && LauncherPrecompileParsing.IsLarpPreloadComplete(text))
                 sawLarpPreloadDone = true;
@@ -647,7 +655,16 @@ internal static partial class LauncherPrecompile
                 || text.Contains("replacement shaders' folder", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("LARP_GAME_DIR is not set", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("--prepare-mode", StringComparison.OrdinalIgnoreCase)
-                || text.Contains("unrecognized subcommand", StringComparison.OrdinalIgnoreCase))
+                || text.Contains("unrecognized subcommand", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("ENGINEHOOK_DATA_DIR", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("data-folder-in-game-folder", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("ags-library-missing", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("device-not-amd", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("gpu-upload-required", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("prewarm-driver-cache-new", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("no space left", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("not enough space", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("os error 112", StringComparison.OrdinalIgnoreCase))
             {
                 errorLines.Add(text.Trim());
                 if (errorLines.Count > 6)
@@ -714,31 +731,49 @@ internal static partial class LauncherPrecompile
             progress?.Report(new PrecompileProgress(lastPercent, 0, 0, text));
         }
 
-        try
+        int exitCode = 0;
+        for (int attemptIndex = 0; attemptIndex < 2; attemptIndex += 1)
         {
-            await RunProcessAsync(job, process, OnLine, cancellation).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return new PrecompileRunResult(false, "已取消", plan.CacheDir, null);
-        }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            return new PrecompileRunResult(false, $"无法启动预编译程序：{error.Message}", plan.CacheDir, null,
-                Cause: error);
+            errorLines.Clear();
+            var startInfo = LauncherProcess.StartInfo(plan.Exe, plan.Args, plan.Workdir, plan.Env);
+            using var process = new System.Diagnostics.Process { StartInfo = startInfo, EnableRaisingEvents = true };
+            try
+            {
+                await RunProcessAsync(job, process, OnLine, cancellation).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return new PrecompileRunResult(false, "已取消", plan.CacheDir, null);
+            }
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                return new PrecompileRunResult(false, $"无法启动预编译程序：{error.Message}", plan.CacheDir, null,
+                    Cause: error);
+            }
+
+            exitCode = process.ExitCode;
+            if (exitCode == 0)
+                break;
+
+            if (attemptIndex == 0 && isEngineHook && LauncherEngineHook.IsDriverCacheRestart(errorLines))
+            {
+                job.Log("EngineHook 检测到显卡驱动着色器缓存首次初始化（prewarm-driver-cache-new），正在自动重新执行一次预编译…", "info");
+                continue;
+            }
+            break;
         }
 
-        if (process.ExitCode != 0)
+        if (exitCode != 0)
         {
             string detail = errorLines.Count > 0 ? $"：{errorLines[^1]}" : string.Empty;
             // 0xC0000135 / 0xC000007B 缺运行库，或退出码 1 + no recorded pipeline catalog，翻译成人话。
-            string hint = DescribeExitFailure(process.ExitCode, errorLines);
+            string hint = DescribeExitFailure(exitCode, errorLines);
             if (hint.Length > 0)
             {
                 job.Log(hint, "warn");
-                return new PrecompileRunResult(false, $"{hint}（退出码 {process.ExitCode}）{detail}", plan.CacheDir, process.ExitCode);
+                return new PrecompileRunResult(false, $"{hint}（退出码 {exitCode}）{detail}", plan.CacheDir, exitCode);
             }
-            return new PrecompileRunResult(false, $"预编译进程退出（代码 {process.ExitCode}）{detail}", plan.CacheDir, process.ExitCode);
+            return new PrecompileRunResult(false, $"预编译进程退出（代码 {exitCode}）{detail}", plan.CacheDir, exitCode);
         }
 
         bool skipWarmCredit = false;
@@ -749,6 +784,10 @@ internal static partial class LauncherPrecompile
         {
             // Native --prepare reports success through its exit code, not a legacy pipeline index.
             job.Log("Nerr Native 已完成运行时与管线准备。");
+        }
+        else if (LauncherEngineHook.IsPreparation(plan))
+        {
+            job.Log("EngineHook 已完成游戏资产转换、着色器预翻译与管线预热。");
         }
         else if (isLarp)
         {
@@ -768,7 +807,7 @@ internal static partial class LauncherPrecompile
 
         job.SetProgress(100, "预编译完成", plan.CacheDir);
         job.Log("预编译完成，缓存已就绪");
-        return new PrecompileRunResult(true, string.Empty, plan.CacheDir, process.ExitCode)
+        return new PrecompileRunResult(true, string.Empty, plan.CacheDir, exitCode)
         {
             SkipWarmCredit = skipWarmCredit,
             LarpCompleted = sawLarpPreloadDone,
@@ -781,14 +820,18 @@ internal static partial class LauncherPrecompile
     // 完成记账和下次启动都按同一份契约解析目录。相对环境变量以端口的工作目录为基准。
     internal static string PipelineDirectory(LauncherSettings settings, string repo, string cacheDir, PrecompilePlan? plan)
     {
-        if (LauncherPipelineWarmup.IsLarpRepo(repo) && plan is not null
-            && plan.Env.TryGetValue("LARP_PIPELINE_CACHE_DIR", out string? path)
-            && !string.IsNullOrWhiteSpace(path))
+        if (LauncherPipelineWarmup.IsLarpRepo(repo) && plan is not null)
         {
-            if (Path.IsPathFullyQualified(path))
-                return path;
-            if (Path.IsPathFullyQualified(plan.Workdir))
-                return Path.GetFullPath(path, plan.Workdir);
+            foreach (string envKey in new[] { "LARP_PIPELINE_CACHE_DIR", "SUSPECT_PIPELINE_CACHE_DIR" })
+            {
+                if (plan.Env.TryGetValue(envKey, out string? path) && !string.IsNullOrWhiteSpace(path))
+                {
+                    if (Path.IsPathFullyQualified(path))
+                        return path;
+                    if (Path.IsPathFullyQualified(plan.Workdir))
+                        return Path.GetFullPath(path, plan.Workdir);
+                }
+            }
         }
         return settings.PipelineWarmupDir(repo, cacheDir);
     }
@@ -827,6 +870,12 @@ internal static partial class LauncherPrecompile
         {
             settings.MarkPipelineWarmed(repo, installed.Version, pipelineDir);
             return new PrecompileCompletionResult(true, attempt, "Nerr.exe --prepare", effectiveCacheDir);
+        }
+        if (LauncherPortRegistry.IsEngineHook(repo) && LauncherEngineHook.IsPreparation(plan))
+        {
+            settings.MarkPipelineWarmed(repo, installed.Version, pipelineDir);
+            log?.Invoke("EngineHook 预编译已完成（资产转换、着色器翻译与管线预热均已就绪）", "info");
+            return new PrecompileCompletionResult(true, attempt, "enginehook.exe prewarm", effectiveCacheDir);
         }
         bool isLarpRepo = LauncherPipelineWarmup.IsLarpRepo(repo);
         var produced = LauncherPipelineWarmup.Output([pipelineDir], stageStartedAt, isLarpRepo);

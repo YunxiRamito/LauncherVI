@@ -360,6 +360,40 @@ if (args is [] or ["--rank-styles"])
                 size.Height <= 400, "history matches the editor and respects available space");
         }
     }
+    // The plugin is mounted before the first layout pass, with a zero-width viewport.
+    var initial = DanmakuDockLayout.BesideAccount(new Rect(8, 8, 0, 32), 8,
+        new Size(0, 42), 8, DanmakuDockLayout.ToggleSize(0, 0));
+    var initialBand = initial.FeedBesidePanel(default, 8, 8, 8, 8, 8, 8, false);
+    Assert(!initial.UsesLeftColumn(8) && initialBand.Right >= 0, "initial empty viewport has a valid clip");
+    foreach (double viewport in new[] { 768d, 1010d, 1152d, 1536d })
+    {
+        double right = viewport - 36;
+        var slot = new Rect(36, 66, 90, viewport * .5625 - 182);
+        var toggle = DanmakuDockLayout.ToggleSize(viewport, 450);
+        foreach (double minimum in new[] { 228d, 260d })
+        {
+            double width = DanmakuDockLayout.EditorWidth(slot, right, viewport, minimum);
+            var dock = DanmakuDockLayout.BesideAccount(slot, right, new Size(width, 48), 8, toggle);
+            Assert(dock.Editor.Left == dock.Button.Left && dock.Editor.Bottom <= dock.Button.Top - 8,
+                "left-side account opens the editor immediately above its toggle");
+            Assert(dock.Editor.Right < viewport - 340, "editor clears the right-side launch controls");
+            var panel = new Rect(right - 384, 66, 384, 410);
+            foreach (bool scrolling in new[] { false, true })
+            foreach (double ceiling in new[] { dock.Button.Top, dock.Editor.Top })
+            {
+                var feed = dock.FeedBesidePanel(panel, right, ceiling, panel.Top, 16, 8, 8, scrolling);
+                Assert(feed.Right <= panel.Left - 8 && feed.Left >= 8 && feed.Width >= 210,
+                    "incoming messages avoid the ticket");
+                Assert(dock.UsesLeftColumn(right) && (scrolling || feed.Left == dock.Button.Left),
+                    "short and long cards share the toggle's left edge with the editor open or closed");
+                var belowBoard = dock.FeedBesidePanel(panel, right, ceiling, panel.Top, 176, 8, 8, scrolling);
+                Assert(belowBoard.Top >= 176 && belowBoard.Left == feed.Left && belowBoard.Bottom == feed.Bottom,
+                    "a leaderboard shortens the left column without changing horizontal alignment");
+                Assert(feed.Top >= 16 && feed.Bottom <= ceiling - 8 && feed.Height >= 108,
+                    "a full message with name and likes fits above the composer");
+            }
+        }
+    }
     double previousWidth = 0, previousHeight = 0;
     foreach (double viewport in new[] { 626d, 842d, 1280d, 1500d, 1920d })
     {

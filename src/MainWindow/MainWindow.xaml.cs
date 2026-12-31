@@ -112,9 +112,10 @@ public sealed partial class MainWindow : Window
             LoopingMotion.Register(Root, _hostWindowState);
             ConsolePane.AttachServices(settings, jobs);
             AiChatDrawer.AttachServices(settings, managed, jobs, portOperation, repositories, gamePaths,
-                () => Volatile.Read(ref _portWatchClient)?.Current, _renewal.ForAiAsync);
+                () => Volatile.Read(ref _portWatchClient)?.Current, _renewal.ForRequestAsync);
             PreferencesPane.BindPanes(settings, gamePaths, repositories, portOperation, updateCoordinator, jobs,
-                _renewal.ForAiAsync, new(_modules.Mod, _modules.Plugin, _modules.Update, _modules.Workshop, _modules.Widgets));
+                _renewal.ForRequestAsync, new(_modules.Mod, _modules.Plugin, _modules.Update, _modules.Workshop, _modules.Widgets),
+                BindCloudSaves);
             ParamsFlyout.AttachServices(repositories, settings);
             _infoWindowClient.Attach(DispatcherQueue, _text, NoticeStyle, () => _account?.Uid ?? 0);
             Root.GotFocus += (_, e) => LauncherCrashContext.Record(LauncherCrashContext.Action.Focus, e.OriginalSource?.GetType().Name);
@@ -636,6 +637,7 @@ public sealed partial class MainWindow : Window
         // WinUI already follows the monitor DPI. An explicit percentage replaces
         // that factor rather than multiplying it (125% on a 150% monitor is 125%).
         double scale = EffectiveUiScaleFactor(width, height);
+        PreferencesPane.SetAboutAvatarScale(scale * (Root.XamlRoot?.RasterizationScale ?? 1));
         // Render 1:1 with native window DIPs when following system DPI so Viewbox never
         // introduces subpixel stretching or jagged rounded corners.
         var targetStretch = Math.Abs(scale - 1d) < 0.001

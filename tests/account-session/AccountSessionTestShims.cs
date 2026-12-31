@@ -33,6 +33,8 @@ namespace LauncherVI
     internal static class LauncherData
     {
         internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+        internal static Func<HttpRequestMessage, int, CancellationToken, Task<byte[]>> RequestAsync =
+            (_, _, _) => throw new InvalidOperationException("Unexpected HTTP request.");
     }
 
     internal static class LauncherBuildInfo

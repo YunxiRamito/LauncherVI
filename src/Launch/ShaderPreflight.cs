@@ -96,6 +96,9 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
     internal bool HasReusableLocalCache(LauncherSettings settings, string repo)
     {
         var dirs = PrecompileDirectories(settings, repo);
+        if (LauncherPortRegistry.IsEngineHook(repo))
+            return !LauncherPipelineWarmup.HasShaderIncompleteMarker(dirs.Cache)
+                && LauncherEngineHook.HasConvertedAssets(dirs.Cache);
         return LauncherPipelineWarmup.HasReusableCache(dirs.Cache, LauncherPipelineWarmup.IsLarpRepo(repo), dirs.Pipelines);
     }
 
@@ -104,6 +107,17 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
         bool isLarp = LauncherPipelineWarmup.IsLarpRepo(repo);
         var dirs = PrecompileDirectories(settings, repo);
         bool pipelineInterrupted = LauncherPipelineWarmup.HasPipelineIncompleteMarker(dirs.Cache);
+        if (LauncherPortRegistry.IsEngineHook(repo))
+        {
+            if (pipelineInterrupted)
+            {
+                job.Log("上次 EngineHook 预编译中途中断，本次接着补完剩余转换与预热");
+                return true;
+            }
+            if (settings.IsPipelineWarm(repo, version, dirs.Pipelines))
+                return false;
+            return !LauncherEngineHook.HasConvertedAssets(dirs.Cache);
+        }
         // 1) 端口的预热台账已经有内容（Darner: warm-done.txt；larp: warm-manifest-v1/v2 / blobs）。
         //    对 larp 而言，如果管线清单（drawn-pipelines.txt / created-pipelines.bin）在本次发生了变化，
         //    仍应继续走第 3 步补热新增管线，而不是被旧的 blobs 永久挡住。

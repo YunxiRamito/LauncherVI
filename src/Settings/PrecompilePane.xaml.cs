@@ -474,7 +474,8 @@ public sealed partial class PrecompilePane : UserControl
         }
 
         if (contractPlan is null && (contractVersion?.AllowsAdapterPrecompile == false ||
-            LauncherPortRegistry.IsNerrNative(repo, installed.Version)
+            LauncherPortRegistry.IsNerrNative(repo, installed.Version) ||
+            LauncherPortRegistry.IsEngineHook(repo)
             || adapter is null || !LauncherPrecompile.Support(adapter).Supported))
         {
             if (contractError.Length > 0)

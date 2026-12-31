@@ -20,7 +20,7 @@ internal static class RenewalChecks
             (_, _, _) => ++requests == 1 ? delayed.Task : Task.FromResult(LauncherRenewalOutcome.TransientFailure),
             (_, _, _) => updates++, stop.Token, TimeProvider.System);
         var previous = coordinator.ForPluginAsync(session.Token!, default);
-        var queued = coordinator.ForAiAsync(session, default);
+        var queued = coordinator.ForRequestAsync(session, default);
         await coordinator.TickAsync().WaitAsync(TimeSpan.FromSeconds(1));
         Check(requests == 1 && !queued.IsCompleted, "timer skips overlapping work");
         session = new Snapshot(10, "local-placeholder", null);
@@ -34,7 +34,7 @@ internal static class RenewalChecks
         var busy = new TaskCompletionSource<LauncherRenewalOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         coordinator = new AccountRenewal(() => profile, () => session, () => false, (_, _, _) => busy.Task,
             (_, _, _) => updates++, stop.Token, TimeProvider.System);
-        var active = coordinator.ForAiAsync(session, default);
+        var active = coordinator.ForRequestAsync(session, default);
         queued = coordinator.ForPluginAsync(session.Token!, default);
         stop.Cancel();
         Check(!await queued.WaitAsync(TimeSpan.FromSeconds(1)), "shutdown releases queued work");

@@ -152,6 +152,9 @@ internal static partial class LauncherSaves
     /// <summary>显式声明数据根的端口把存档写在 <c>&lt;dataDir&gt;/&lt;titleId&gt;/saves</c>。</summary>
     internal static bool UsesDirectDataDir(string? repo) => LauncherPortRegistry.UsesDirectDataDir(repo);
 
+    /// <summary>EngineHook 把存档写在 <c>&lt;ENGINEHOOK_HOME&gt;/saves/&lt;titleId&gt;/saves</c>。</summary>
+    internal static bool UsesEngineHookSaveLayout(string? repo) => LauncherPortRegistry.UsesEngineHookSaveLayout(repo);
+
     /// <summary>解析目录连接点 / 符号链接后的规范路径，避免如 victory → darner 的联接被当成两份重复存档。</summary>
     internal static string CanonicalPath(string path)
     {
@@ -362,7 +365,8 @@ internal static partial class LauncherSaves
         }
     }
 
-    private static SaveRoot? DescribeRootIn(string containerDir, string baseDir, bool directLayout, bool configured)
+    private static SaveRoot? DescribeRootIn(string containerDir, string baseDir, bool directLayout, bool configured,
+        string? suffixOverride = null, string? homeOverride = null)
     {
         foreach (string titleDir in SafeDirectories(containerDir))
         {
@@ -376,13 +380,13 @@ internal static partial class LauncherSaves
             DateTime modified = slots.Count == 0 ? default : slots.Max(slot => slot.Modified);
             string name = Path.GetFileName(baseDir);
             string parent = Path.GetFileName(Path.GetDirectoryName(baseDir) ?? string.Empty);
-            string suffix = directLayout ? " (larp / mandy)" : string.Empty;
+            string suffix = suffixOverride ?? (directLayout ? " (larp / mandy)" : string.Empty);
 
             return new SaveRoot
             {
                 Label = (parent == "Saved Games" ? $"文档 / {name}" : $"本地 / {name}") + suffix,
                 Base = baseDir,
-                Home = directLayout ? "direct" : name,
+                Home = homeOverride ?? (directLayout ? "direct" : name),
                 TitleId = Path.GetFileName(titleDir),
                 SavesDir = savesDir,
                 Slots = slots.Count,
@@ -401,9 +405,14 @@ internal static partial class LauncherSaves
     internal static SaveRoot? DescribeDirectRoot(string baseDir, bool configured = false) =>
         DescribeRootIn(baseDir, baseDir, directLayout: true, configured);
 
-    /// <summary>A save root is &lt;base&gt;/data/&lt;titleId&gt;/saves, or &lt;base&gt;/&lt;titleId&gt;/saves for larp.</summary>
+    /// <summary>EngineHook layout: &lt;ENGINEHOOK_HOME&gt;/saves/&lt;titleId&gt;/saves.</summary>
+    internal static SaveRoot? DescribeEngineHookRoot(string baseDir, bool configured = false) =>
+        DescribeRootIn(Path.Combine(baseDir, "saves"), baseDir, directLayout: false, configured,
+            suffixOverride: " (EngineHook)", homeOverride: "enginehook");
+
+    /// <summary>A save root is &lt;base&gt;/data/&lt;titleId&gt;/saves, &lt;base&gt;/&lt;titleId&gt;/saves for larp, or &lt;base&gt;/saves/&lt;titleId&gt;/saves for EngineHook.</summary>
     internal static SaveRoot? DescribeRoot(string baseDir, bool configured = false) =>
-        DescribeDataRoot(baseDir, configured) ?? DescribeDirectRoot(baseDir, configured);
+        DescribeDataRoot(baseDir, configured) ?? DescribeDirectRoot(baseDir, configured) ?? DescribeEngineHookRoot(baseDir, configured);
 
     /// <summary>Every save root this machine has, newest activity first (junctions deduplicated).</summary>
     internal static List<SaveRoot> DiscoverRoots(LauncherSettings? settings = null)
@@ -411,7 +420,11 @@ internal static partial class LauncherSaves
         var found = new List<SaveRoot>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        var bases = new List<string> { LauncherPaths.DataDir };
+        var bases = new List<string>
+        {
+            LauncherPaths.DataDir,
+            Path.Combine(LauncherPaths.DataDir, "enginehook"),
+        };
         if (!string.IsNullOrWhiteSpace(settings?.GameDir))
             bases.Add(settings.GameDir);
         foreach (string home in LauncherPortRegistry.KnownSaveHomes)
@@ -425,7 +438,7 @@ internal static partial class LauncherSaves
                 continue;
             string canonicalBase = CanonicalPath(baseDir);
             string resolvedBase = canonicalBase.Length > 0 ? canonicalBase : baseDir;
-            foreach (var root in new[] { DescribeDataRoot(resolvedBase), DescribeDirectRoot(resolvedBase) })
+            foreach (var root in new[] { DescribeDataRoot(resolvedBase), DescribeDirectRoot(resolvedBase), DescribeEngineHookRoot(resolvedBase) })
             {
                 if (root is null || !seen.Add(CanonicalPath(root.SavesDir)))
                     continue;
@@ -594,6 +607,8 @@ internal static partial class LauncherSaves
     // Both layouts share <home>/data so switching ports keeps the same progress.
     internal static bool RouteProfile(Dictionary<string, string> env, string home, string prefix)
     {
+        if (string.Equals(prefix, "ENGINEHOOK", StringComparison.OrdinalIgnoreCase))
+            return false;
         if (!Directory.Exists(ProfileSaves(home)))
             return false;
         bool routed = false;
@@ -644,8 +659,14 @@ internal static partial class LauncherSaves
         return string.IsNullOrWhiteSpace(repo) ? ResolveSavesDir(settings) : ManagedSavesDir(repo);
     }
 
-    private static string ManagedSavesDir(string repo) => ResolveTitleSavesDir(UsesDirectDataDir(repo)
-        ? LauncherPaths.DataDir : Path.Combine(LauncherPaths.DataDir, "data"));
+    private static string ManagedSavesDir(string repo) => ResolveTitleSavesDir(ManagedTitleRoot(repo));
+
+    private static string ManagedTitleRoot(string repo) =>
+        UsesEngineHookSaveLayout(repo)
+            ? Path.Combine(LauncherPaths.DataDir, "enginehook", "saves")
+            : UsesDirectDataDir(repo)
+                ? LauncherPaths.DataDir
+                : Path.Combine(LauncherPaths.DataDir, "data");
 
     // 其它布局只提供 titleId 提示，不能把另一端口的存档目录当成当前写入目标。
     private static string ResolveTitleSavesDir(string titleRoot)
@@ -668,6 +689,15 @@ internal static partial class LauncherSaves
                 && key.EndsWith("_DATA_DIR", StringComparison.OrdinalIgnoreCase))
             {
                 return ResolveTitleSavesDir(value);
+            }
+        }
+
+        foreach ((string key, string value) in env)
+        {
+            if (!string.IsNullOrWhiteSpace(value)
+                && key.Equals("ENGINEHOOK_HOME", StringComparison.OrdinalIgnoreCase))
+            {
+                return ResolveTitleSavesDir(Path.Combine(value, "saves"));
             }
         }
 
@@ -1176,7 +1206,9 @@ internal static partial class LauncherSaves
                         }
                         matchedInUser = true;
                     }
-                    if (matchedInUser)
+                    // A card exports only the selected slot. Legacy set exports keep
+                    // their companion containers for whole-profile restoration.
+                    if (matchedInUser && selected is null)
                     {
                         foreach (string siblingDir in SafeDirectories(userDir))
                         {
@@ -1849,9 +1881,9 @@ internal static partial class LauncherSaves
         {
             if (saves.Profile > 0) return key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
             if (key.StartsWith("profile:", StringComparison.OrdinalIgnoreCase)) return false;
-            // Original-group ports share one of two layouts, or an explicit directory.
+            // Only retire selections sharing the restored title root or an explicit directory.
             return key.Length == 0 || repo.Length == 0 || saves.Dir.Length > 0 ||
-                UsesDirectDataDir(key) == UsesDirectDataDir(repo);
+                SavePathComparer.Equals(ManagedTitleRoot(key), ManagedTitleRoot(repo));
         }
         var keys = saves.ActiveSlots.Keys.Concat(saves.PendingSlotSources.Keys)
             .Concat(saves.PendingSlotActivations.Keys).Where(AffectsTarget).Distinct(SavePathComparer).ToArray();

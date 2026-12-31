@@ -32,7 +32,7 @@ internal static class LauncherPrecompile
     internal static string PortCacheDir(LauncherSettings settings, string repo) => throw new NotSupportedException();
     internal static void ClearCache(LauncherSettings settings, string repo) => throw new NotSupportedException();
 }
-internal static class LauncherPortRegistry { internal static bool IsLarpFamily(string? repo) => false; }
+internal static class LauncherPortRegistry { internal static bool UsesLarpPipeline(string? repo) => false; }
 internal static class LauncherLocalRepository
 {
     internal const string Id = "local";

@@ -48,7 +48,8 @@ internal static class Program
 #else
         bool isStarScoutDemo = false;
 #endif
-        if (isStarScoutReport || isStarScoutDemo)
+        bool cloudBackup = args.Contains("--cloud-save-backup");
+        if (isStarScoutReport || isStarScoutDemo || cloudBackup)
         {
             string sTheme = GetOption(args, "--theme=", "Dark");
             try
@@ -60,12 +61,13 @@ internal static class Program
                     SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(dispatcher));
                     _application = new InfoApplication(string.Empty, sTheme,
                         GetOption(args, "--material=", "Mica"), GetOption(args, "--window-style=", "Windows11"),
-                        GetOption(args, "--accent=", "#D65BFF"),
-                        starScoutMode: isStarScoutDemo ? StarScoutHostMode.Demo : StarScoutHostMode.Stdin,
+                        cloudBackup ? "#F4CB7D" : GetOption(args, "--accent=", "#D65BFF"),
+                        starScoutMode: cloudBackup ? StarScoutHostMode.CloudBackup :
+                            isStarScoutDemo ? StarScoutHostMode.Demo : StarScoutHostMode.Stdin,
                         resultOnly: args.Contains("--result-only"),
                         reduceMotion: args.Contains("--reduce-motion"),
-                        scoutTitle: GetOption(args, "--title=", "星探飞船收集中"),
-                        scoutDetail: GetOption(args, "--detail=", "收集零碎的帧数碎片..."));
+                        scoutTitle: GetOption(args, "--title=", cloudBackup ? "云存档" : "星探飞船收集中"),
+                        scoutDetail: GetOption(args, "--detail=", cloudBackup ? "正在上传至云服务器: 0.00/0.00 MB" : "收集零碎的帧数碎片..."));
                 });
             }
             catch (Exception error)
@@ -111,7 +113,7 @@ internal static class Program
         args.FirstOrDefault(value => value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))?[prefix.Length..] ?? fallback;
 }
 
-internal enum StarScoutHostMode { None, Stdin, Demo }
+internal enum StarScoutHostMode { None, Stdin, Demo, CloudBackup }
 
 internal sealed record StarScoutProgressMessage(
     double Percent = 0,
@@ -121,7 +123,8 @@ internal sealed record StarScoutProgressMessage(
     string Sound = "none",
     int Volume = 50,
     bool SilentClose = false,
-    string Title = "");
+    string Title = "",
+    bool SwitchToScout = false);
 
 public sealed partial class InfoApplication : Application
 {
@@ -166,7 +169,10 @@ public sealed partial class InfoApplication : Application
         var window = CreateWindow(_reduceMotion);
         if (!_resultOnly)
         {
-            window.ShowStarScout(_scoutTitle, _scoutDetail, _starScoutMode == StarScoutHostMode.Demo ? 16 : 5);
+            if (_starScoutMode == StarScoutHostMode.CloudBackup)
+                window.Update(_scoutTitle, _scoutDetail, 0);
+            else
+                window.ShowStarScout(_scoutTitle, _scoutDetail, _starScoutMode == StarScoutHostMode.Demo ? 16 : 5);
             window.Show();
         }
         _ = _starScoutMode == StarScoutHostMode.Demo
@@ -175,7 +181,7 @@ public sealed partial class InfoApplication : Application
 
     private InfoWindow CreateWindow(bool reduceMotion)
     {
-        var window = new InfoWindow(DispatcherQueue.GetForCurrentThread(), reduceMotion);
+        var window = new InfoWindow(DispatcherQueue.GetForCurrentThread(), reduceMotion, _starScoutMode == StarScoutHostMode.CloudBackup);
         _window = window;
         _closeMonitor = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _closeMonitor.Interval = TimeSpan.FromMilliseconds(100);
@@ -269,6 +275,7 @@ public sealed partial class InfoApplication : Application
     {
         var opts = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
         bool completed = false;
+        bool cloud = _starScoutMode == StarScoutHostMode.CloudBackup;
         long lastStepTick = Environment.TickCount64;
         try
         {
@@ -288,6 +295,7 @@ public sealed partial class InfoApplication : Application
                     return;
                 }
                 if (_resultOnly && !msg.Done) continue;
+                if (msg.SwitchToScout && !msg.Done) cloud = false;
 
                 long elapsed = Environment.TickCount64 - lastStepTick;
                 int minGap = msg.Done ? 240 : 180;
@@ -300,15 +308,22 @@ public sealed partial class InfoApplication : Application
                 if (msg.Done)
                 {
                     completed = true;
-                    window.CompleteStarScout(msg.Ok, msg.Title, msg.Text);
+                    if (cloud)
+                        window.CompleteInfo(msg.Ok ? InfoOutcome.Success : InfoOutcome.Failure, _scoutTitle, msg.Text);
+                    else
+                        window.CompleteStarScout(msg.Ok, msg.Title, msg.Text);
                     if (_resultOnly) window.Show();
-                    if (msg.Ok) window.PendingAudio = NoticeSound.PlayAsync(msg.Sound, msg.Volume);
+                    if (msg.Ok && !cloud)
+                        window.PendingAudio = NoticeSound.PlayAsync(msg.Sound, msg.Volume);
                     break;
                 }
                 string stageDetail = string.IsNullOrWhiteSpace(msg.Text)
                     ? _scoutDetail
                     : msg.Text.Trim();
-                window.ShowStarScout(string.IsNullOrWhiteSpace(msg.Title) ? _scoutTitle : msg.Title, stageDetail, msg.Percent);
+                if (cloud)
+                    window.Update(_scoutTitle, stageDetail, msg.Percent);
+                else
+                    window.ShowStarScout(string.IsNullOrWhiteSpace(msg.Title) ? _scoutTitle : msg.Title, stageDetail, msg.Percent);
             }
         }
         catch { }

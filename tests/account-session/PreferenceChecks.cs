@@ -13,6 +13,9 @@ internal static class LauncherAccountClient
 {
     private static readonly Uri[] Origins = [new("https://first.invalid"), new("https://mirror.invalid")];
     internal static Snapshot CurrentSession { get; set; } = new(1, "test", null);
+    internal static IReadOnlyList<Uri> ResolveAuthOrigins() => Origins;
+    internal static string? AccessTokenFor(Snapshot login) =>
+        !LauncherOnlineStatus.Current.AccountsDisabled && login.SameLogin(CurrentSession) ? CurrentSession.Token : null;
     internal static bool IsTransientAuthStatus(HttpStatusCode? status) =>
         status is null || (int)status.Value >= 500 || status.Value == HttpStatusCode.RequestTimeout;
     internal static Func<CancellationToken, Task<LauncherAccountPreferencesResponse>> Read { get; set; } =

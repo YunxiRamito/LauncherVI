@@ -37,7 +37,10 @@ public sealed partial class SettingsPane
                 index.Add(new(category, page, title.Trim(), description, () => RevealSetting(locate()), keywords));
             }
 
-            if (button == NotificationsButton)
+            if (button == SavesButton)
+                Add(_text("savesCloudEnabled"), _text("savesCloudEnabledHint"),
+                    () => EnsureSavesPane().CloudPreferenceTarget, _text("savesCloudBackup"));
+            else if (button == NotificationsButton)
                 IndexNotificationSettings((title, help, key) => Add(title, help, () => FindNotificationSetting(key)));
             else if (button == LaunchParamsButton)
                 LaunchParamsControl.IndexLaunchSettings((title, help, key) =>

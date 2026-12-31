@@ -8,6 +8,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="CloudSaveChecks.cs" />
+    <Compile Include="../../src/Shared/LauncherCloudSaveClient.cs" />
+    <Compile Include="../../src/Connection/OnlineOperation.cs" />
     <Compile Include="../../src/Account/AccountRenewal.cs" />
     <Compile Include="../../src/Account/AccountPreferences.cs" />
     <Compile Include="../../src/Account/PreferenceRequests.cs" />

@@ -3590,7 +3590,10 @@ internal sealed class DanmakuOverlay : IDisposable
         Canvas.SetTop(_dock, _layout.Editor.Top);
         Canvas.SetZIndex(_toggleButton, 11);
 
-        double reservedTop = open ? Math.Min(panelTop, _layout.Editor.Top) : panelTop;
+        // Keep replies and history with the editor, including split layouts.
+        double reservedTop = open ? _layout.Editor.Top : _layout.Button.Top;
+        bool leftColumn = _layout.UsesLeftColumn(panelRight);
+        if (!leftColumn) reservedTop = Math.Min(reservedTop, panelTop);
         void PlaceCard(Border card, double gap)
         {
             if (card.Visibility != Visibility.Visible) return;
@@ -3604,21 +3607,21 @@ internal sealed class DanmakuOverlay : IDisposable
         PlaceCard(_thinkingDock, _quoteBar.Visibility == Visibility.Visible ? 6 : DockGap);
         PlaceCard(_reviewPeek, DockGap);
 
-        Canvas.SetLeft(_feedAnchor, Math.Max(0, panelRight - 1));
+        Canvas.SetLeft(_feedAnchor, Math.Max(0, _layout.Editor.Right - 1));
         Canvas.SetTop(_feedAnchor, reservedTop);
-        var right = _widget?.WidgetBoundsAt(1) ?? default;
-        Rect band = DanmakuDockLayout.AccountFeed(panelRight, reservedTop,
-            right.Height > 0 ? right.Top : EdgePadding, EdgePadding, BandGap, _board.IsScrolling);
+        var column = leftColumn ? slot : _widget?.WidgetBoundsAt(1) ?? default;
+        Rect band = _layout.FeedBesidePanel(_anchorRect, panelRight, reservedTop, panelTop,
+            column.Height > 0 ? column.Top : EdgePadding, EdgePadding, BandGap, _board.IsScrolling);
         _boardWindow.Clip = new RectangleGeometry
         {
-            Rect = new Rect(0, band.Top, Math.Max(0, _width), band.Height),
+            Rect = new Rect(0, band.Top, band.Right < panelRight - .5 ? band.Right : Math.Max(0, _width), band.Height),
         };
         Canvas.SetZIndex(_dock, 10);
         Canvas.SetZIndex(_thinkingDock, 9);
         Canvas.SetZIndex(_reviewPeek, 8);
         Canvas.SetZIndex(_boardWindow, 0);
 
-        _board.UpdateViewport(_width, _height, band);
+        _board.UpdateViewport(_width, _height, band, leftColumn);
         if (_historyOpen) SizeHistory();
 
         // 思考框 / 窗口尺寸一变就重算落点，而不是直接把正在输入的 @ 弹窗关掉。

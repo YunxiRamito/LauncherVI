@@ -11,7 +11,7 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private async Task<bool> RetryWithSeriesSAsync(LaunchPlan retry, string repo, string? runPortDir,
-        string? runVersion, RepositoryVersion? runContract)
+        string? runVersion, RepositoryVersion? runContract, CloudBackupSession? cloud)
     {
         int generation = _launchFlowGeneration;
         LauncherLog.Write("launch", $"Series S 重试：{repo} {LauncherLaunch.DescribeArgv(retry.Args)}");
@@ -30,7 +30,7 @@ public sealed partial class MainWindow
             _modules.GameLaunch.TryRun("game.series-s-stop", UpdateForceStopButton);
             _modules.GameLaunch.TryRun("game.series-s-hint", () => SetLaunchHint(_text.Get("launchSeriesSRetry")));
             _ = _modules.GameLaunch.ObserveAsync("game.exit", WatchGameExitAsync(attempt, retry, repo, retried: true,
-                runVersion: runVersion, runContract: runContract, runPortDir: runPortDir));
+                runVersion: runVersion, runContract: runContract, runPortDir: runPortDir, cloud: cloud));
             _modules.GameLaunch.TryRun("game.series-s-record", () =>
             {
                 if (!_launchWrites.TryRecordLaunch())
