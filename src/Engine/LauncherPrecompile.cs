@@ -619,6 +619,8 @@ internal static partial class LauncherPrecompile
         int larpPipelinePeak = 0;
         bool sawZeroKnown = false;
         bool sawLarpPreloadDone = false;
+        bool sawEngineHookCancelled = false;
+        string lastEngineHookNote = "阶段 1/4 · 正在初始化 EngineHook 预编译…";
         (int Done, int Total, int Cached, int Translated, int Pipelines, int Skipped, bool HasBreakdown)? vodkaPreparedResult = null;
         var errorLines = new List<string>();
         var startedAt = DateTime.UtcNow;
@@ -639,6 +641,8 @@ internal static partial class LauncherPrecompile
                 sawZeroKnown = true;
             if (isLarp && LauncherPrecompileParsing.IsLarpPreloadComplete(text))
                 sawLarpPreloadDone = true;
+            if (isEngineHook && LauncherPrecompileParsing.IsEngineHookCancelled(text))
+                sawEngineHookCancelled = true;
             if (LauncherPrecompileParsing.ParseVodkaPrepared(text) is { } vodkaPrepared)
             {
                 vodkaPreparedResult = vodkaPrepared;
@@ -662,8 +666,11 @@ internal static partial class LauncherPrecompile
                 || text.Contains("device-not-amd", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("gpu-upload-required", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("prewarm-driver-cache-new", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("driver-cache-over-index", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("STRICT STOP", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("no space left", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("not enough space", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("not enough disk space", StringComparison.OrdinalIgnoreCase)
                 || text.Contains("os error 112", StringComparison.OrdinalIgnoreCase))
             {
                 errorLines.Add(text.Trim());
@@ -716,7 +723,10 @@ internal static partial class LauncherPrecompile
             {
                 // Ports reprint older counters; the bar must never move backwards.
                 lastPercent = Math.Max(lastPercent, progressInfo.Percent);
-                job.SetProgress(Math.Min(92, 4 + lastPercent / 100 * 88), "预编译着色器与管线", progressInfo.Note);
+                if (isEngineHook)
+                    lastEngineHookNote = progressInfo.Note;
+                job.SetProgress(Math.Min(92, 4 + lastPercent / 100 * 88),
+                    isEngineHook ? "准备 EngineHook 资产与着色器" : "预编译着色器与管线", progressInfo.Note);
                 var counts = ParseCounts(text);
                 // Darner 每几千个着色器才打一行 "N shaders in the cache"，这行比 file X of Y 更能说明在动。
                 progress?.Report(new PrecompileProgress(lastPercent, counts?.Current ?? 0, counts?.Total ?? 0,
@@ -726,15 +736,18 @@ internal static partial class LauncherPrecompile
 
             double elapsed = (DateTime.UtcNow - startedAt).TotalSeconds;
             lastPercent = Math.Max(lastPercent, Ramp2(elapsed) * 100);
+            // EngineHook 的 stderr 会输出数千字符的 Rust tracing 配置明细，不覆盖界面上的阶段进度文案。
+            string fallbackNote = isEngineHook ? lastEngineHookNote : (text.Length > 120 ? text[..120] : text);
             job.SetProgress(Math.Min(92, Math.Max(4 + lines * 0.4, 4 + lastPercent / 100 * 88)),
-                "预编译着色器与管线", text.Length > 120 ? text[..120] : text);
-            progress?.Report(new PrecompileProgress(lastPercent, 0, 0, text));
+                isEngineHook ? "准备 EngineHook 资产与着色器" : "预编译着色器与管线", fallbackNote);
+            progress?.Report(new PrecompileProgress(lastPercent, 0, 0, fallbackNote));
         }
 
         int exitCode = 0;
         for (int attemptIndex = 0; attemptIndex < 2; attemptIndex += 1)
         {
             errorLines.Clear();
+            sawEngineHookCancelled = false;
             var startInfo = LauncherProcess.StartInfo(plan.Exe, plan.Args, plan.Workdir, plan.Env);
             using var process = new System.Diagnostics.Process { StartInfo = startInfo, EnableRaisingEvents = true };
             try
@@ -752,6 +765,11 @@ internal static partial class LauncherPrecompile
             }
 
             exitCode = process.ExitCode;
+            if (isEngineHook && sawEngineHookCancelled)
+            {
+                job.Log("EngineHook 预编译在中途被停止，保留未完成标记以便下次启动继续。", "warn");
+                return new PrecompileRunResult(false, "已取消（EngineHook 准备已中途停止，下次启动将自动续传）", plan.CacheDir, exitCode);
+            }
             if (exitCode == 0)
                 break;
 

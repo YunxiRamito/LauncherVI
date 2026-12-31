@@ -149,6 +149,19 @@ internal static class EngineHookChecks
         var postConvertLaunch = LauncherEngineHook.Launch(version, context, true, out error, TooLittleBytes);
         check(postConvertLaunch is not null, "converted assets allow launching even with <200 GB remaining: " + error);
 
+        // Converter-upgrade side generation (enginehook/assets-<16hex>) is also recognized after primary assets eviction.
+        Directory.Delete(Path.GetDirectoryName(manifestPath)!, recursive: true);
+        string sideGenDir = Path.Combine(context.CacheDir, "enginehook", "assets-0123456789abcdef");
+        Directory.CreateDirectory(sideGenDir);
+        check(!LauncherEngineHook.HasConvertedAssets(context.CacheDir), "empty side generation is not ready");
+        File.WriteAllText(Path.Combine(sideGenDir, "complete.stamp"), "ok");
+        check(LauncherEngineHook.HasConvertedAssets(context.CacheDir), "side generation complete.stamp detected");
+        check(!LauncherEngineHook.IsAssetGenerationDirName("assets-nothex12345678")
+            && !LauncherEngineHook.IsAssetGenerationDirName("assets-1234")
+            && LauncherEngineHook.IsAssetGenerationDirName("assets")
+            && LauncherEngineHook.IsAssetGenerationDirName("assets-0123456789abcdef"),
+            "generation folder naming follows enginehook-cache rules");
+
         // Missing required DLL blocks launch cleanly.
         File.Delete(Path.Combine(context.InstallDir, "dstorage.dll"));
         check(LauncherEngineHook.Launch(version, context, true, out error, PlentyBytes) is null

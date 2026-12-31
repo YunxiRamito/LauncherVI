@@ -210,7 +210,7 @@ public sealed partial class PrecompilePane : UserControl
             : LauncherPrecompile.ResolveCacheDir(settings);
         CacheOpenStatus.Visibility = Visibility.Collapsed;
         _currentCachePath = cachePath;
-        string modeScope = _loc(settings.Precompile.CacheMode == "perPort"
+        string modeScope = _loc(settings.Precompile.CacheMode == "perPort" && !LauncherPortRegistry.IsEngineHook(repo)
             ? "gameDirVersionIsolationOn"
             : "gameDirVersionIsolationOff");
         CacheLocationHint.Text = $"{_loc("gameDirShaderLabel")}（{modeScope}）· {cachePath}";

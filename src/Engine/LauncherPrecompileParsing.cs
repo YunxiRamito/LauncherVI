@@ -157,12 +157,33 @@ internal static class LauncherPrecompileParsing
     }
 
     /// <summary>
-    /// EngineHook <c>prewarm</c> 四阶段进度解析：
+    /// EngineHook 在自带进度窗口被用户取消或中止时，会打印停止行后以退出码 0 结束；
+    /// 必须识别并视为未完成，避免误把半成品资产/管线记为「预编译完成」。
+    /// </summary>
+    internal static bool IsEngineHookCancelled(string text) =>
+        text.Contains("cancelled (stopped)", StringComparison.OrdinalIgnoreCase)
+        || Regex.IsMatch(text, @"^\s*preparation\s+stopped\b", RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// EngineHook <c>prewarm</c> 四阶段进度解析（按 EngineHook 3.3 实机 stdout 与源码对齐）：
     /// 1) <c>pieces</c>（0–15%）、2) <c>textures</c>（15–65%）、3) <c>shaders</c>（65–85%）、
-    /// 4) <c>pipelines</c> / <c>prewarm pipelines:</c>（85–99%）。
+    /// 4) <c>pipelines</c> / <c>prewarm pipelines:</c>（85–99.5%）。
     /// </summary>
     internal static (double Percent, string Note)? ParseEngineHookProgress(string text)
     {
+        if (Regex.IsMatch(text, @"^\s*prewarm\s+device\s+on\b", RegexOptions.IgnoreCase))
+            return (0.5, "阶段 1/4 · 已初始化 AMD D3D12 设备");
+
+        var piecesCompact = Regex.Match(text,
+            @"^\s*pieces\s+compacting\s*:\s*([\d,]+)\s*/\s*([\d,]+)\s*MiB\b",
+            RegexOptions.IgnoreCase);
+        if (piecesCompact.Success
+            && TryParseCommaInt(piecesCompact.Groups[1].Value, out int pCompDone)
+            && TryParseCommaInt(piecesCompact.Groups[2].Value, out int pCompTotal))
+        {
+            return (15, $"阶段 1/4 · 整理归档缓存空间：{pCompDone} / {pCompTotal} MiB");
+        }
+
         var piecesItem = Regex.Match(text,
             @"^\s*pieces\s+(.+?)\s*\((\d+)\s*/\s*(\d+)\)\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b",
             RegexOptions.IgnoreCase);
@@ -192,8 +213,36 @@ internal static class LauncherPrecompileParsing
             return (pct, $"阶段 1/4 · 检查归档 {piecesCheck.Groups[1].Value.Trim()} ({checkIdx}/{checkCount})");
         }
 
+        if (Regex.IsMatch(text, @"^\s*pieces\s+checking\b", RegexOptions.IgnoreCase))
+            return (0.5, "阶段 1/4 · 正在检查游戏归档");
+
+        if (Regex.IsMatch(text, @"^\s*pieces\s+converting\b", RegexOptions.IgnoreCase))
+            return (1, "阶段 1/4 · 正在转换游戏归档");
+
         if (Regex.IsMatch(text, @"^\s*pieces\s+(?:converted|checked\s*:)", RegexOptions.IgnoreCase))
             return (15, "阶段 1/4 · 游戏归档已就绪");
+
+        var texturesCompact = Regex.Match(text,
+            @"^\s*textures\s+compacting\s*:\s*([\d,]+)\s*/\s*([\d,]+)\s*MiB\b",
+            RegexOptions.IgnoreCase);
+        if (texturesCompact.Success
+            && TryParseCommaInt(texturesCompact.Groups[1].Value, out int tCompDone)
+            && TryParseCommaInt(texturesCompact.Groups[2].Value, out int tCompTotal))
+        {
+            return (65, $"阶段 2/4 · 整理纹理缓存空间：{tCompDone} / {tCompTotal} MiB");
+        }
+
+        var prewarmStoreWalk = Regex.Match(text,
+            @"^\s*prewarm\s+store\s+walk\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b",
+            RegexOptions.IgnoreCase);
+        if (prewarmStoreWalk.Success
+            && TryParseCommaInt(prewarmStoreWalk.Groups[1].Value, out int dryDone)
+            && TryParseCommaInt(prewarmStoreWalk.Groups[2].Value, out int dryTotal)
+            && dryTotal > 0)
+        {
+            double pct = Math.Clamp(15.0 + Math.Clamp((double)dryDone / dryTotal, 0, 1) * 50.0, 15.0, 65.0);
+            return (pct, $"阶段 2/4 · 扫描流式纹理库：{dryDone} / {dryTotal}");
+        }
 
         var texturesItem = Regex.Match(text,
             @"^\s*textures\s+(.+?)\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b",
@@ -204,12 +253,21 @@ internal static class LauncherPrecompileParsing
             && texTotal > 0)
         {
             double pct = Math.Clamp(15.0 + Math.Clamp((double)texDone / texTotal, 0, 1) * 50.0, 15.0, 65.0);
-            string source = texturesItem.Groups[1].Value.Trim();
-            return (pct, $"阶段 2/4 · 转换流式纹理 {source}：{texDone} / {texTotal}");
+            string rawSource = texturesItem.Groups[1].Value.Trim();
+            string source = rawSource.ToLowerInvariant() switch
+            {
+                "store walk" => "流式纹理库",
+                "play's list" => "运行期列表",
+                _ => rawSource,
+            };
+            return (pct, $"阶段 2/4 · 转换流式纹理（{source}）：{texDone} / {texTotal}");
         }
 
         if (Regex.IsMatch(text, @"^\s*textures\s+checking\b", RegexOptions.IgnoreCase))
-            return (16, "阶段 2/4 · 检查流式纹理");
+            return (16, "阶段 2/4 · 正在检查并转换流式纹理");
+
+        if (Regex.IsMatch(text, @"^\s*textures\s+[\d,]+\s+stores\s+walked\b", RegexOptions.IgnoreCase))
+            return (64, "阶段 2/4 · 流式纹理扫描与转换汇总完成");
 
         if (Regex.IsMatch(text, @"^\s*textures\s+(?:done\s+in|converted|checked\s*:)", RegexOptions.IgnoreCase))
             return (65, "阶段 2/4 · 流式纹理已就绪");
@@ -230,7 +288,7 @@ internal static class LauncherPrecompileParsing
         if (Regex.IsMatch(text, @"^\s*shaders\s+(?:translating|checking)\b", RegexOptions.IgnoreCase))
             return (66, "阶段 3/4 · 正在扫描与翻译着色器");
 
-        if (Regex.IsMatch(text, @"^\s*shaders\s+(?:precompiled|checked\s*:)", RegexOptions.IgnoreCase))
+        if (Regex.IsMatch(text, @"^\s*shaders\s+(?:precompiled|checked\s*:|listed\s+pixel\s+forms\s*:)", RegexOptions.IgnoreCase))
             return (85, "阶段 3/4 · 着色器已预翻译");
 
         var ehPipelines = Regex.Match(text,
@@ -255,14 +313,24 @@ internal static class LauncherPrecompileParsing
             return (99, $"阶段 4/4 · 管线预热汇总：{created} / {listed}");
         }
 
+        if (Regex.IsMatch(text, @"^\s*prewarm\s+done\s+in\b", RegexOptions.IgnoreCase))
+            return (99.5, "阶段 4/4 · 资产与管线准备完成");
+
         return null;
     }
 
     private static (int Current, int Total)? ParseEngineHookCounts(string text)
     {
+        if (Regex.IsMatch(text, @"^\s*(?:pieces|textures)\s+compacting\s*:", RegexOptions.IgnoreCase))
+            return null;
+
         var pieces = Regex.Match(text, @"^\s*pieces\s+.+?\(\d+\s*/\s*\d+\)\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b", RegexOptions.IgnoreCase);
         if (pieces.Success && TryParseCommaInt(pieces.Groups[1].Value, out int pDone) && TryParseCommaInt(pieces.Groups[2].Value, out int pTotal) && pTotal > 0)
             return (pDone, pTotal);
+
+        var prewarmWalk = Regex.Match(text, @"^\s*prewarm\s+store\s+walk\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b", RegexOptions.IgnoreCase);
+        if (prewarmWalk.Success && TryParseCommaInt(prewarmWalk.Groups[1].Value, out int wDone) && TryParseCommaInt(prewarmWalk.Groups[2].Value, out int wTotal) && wTotal > 0)
+            return (wDone, wTotal);
 
         var keyed = Regex.Match(text, @"^\s*(?:textures|shaders)\s+.+?\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b", RegexOptions.IgnoreCase);
         if (keyed.Success && TryParseCommaInt(keyed.Groups[1].Value, out int kDone) && TryParseCommaInt(keyed.Groups[2].Value, out int kTotal) && kTotal > 0)
@@ -561,9 +629,14 @@ internal static class LauncherPrecompileParsing
             {
                 return "显卡驱动着色器缓存刚初始化完成，请重新执行一次预编译以完成管线预热";
             }
+            if (outputLines.Any(line => line.Contains("driver-cache-over-index", StringComparison.OrdinalIgnoreCase)))
+            {
+                return "显卡驱动管线缓存已超过单文件上限（driver-cache-over-index），但资产与着色器已完成准备";
+            }
             if (outputLines.Any(line =>
                     line.Contains("no space left", StringComparison.OrdinalIgnoreCase)
                     || line.Contains("not enough space", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("not enough disk space", StringComparison.OrdinalIgnoreCase)
                     || line.Contains("disk full", StringComparison.OrdinalIgnoreCase)
                     || line.Contains("os error 112", StringComparison.OrdinalIgnoreCase)))
             {

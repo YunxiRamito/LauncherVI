@@ -7,20 +7,22 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
 {
     internal static ShaderWarmup? Prepare(LauncherJob job, LauncherAdapter? adapter, LauncherSettings settings,
         InstalledPort installed, RepositoryVersion? version, RepositoryCatalog? catalog,
-        GameDirectoryAccess gamePaths, LaunchSettingsWrites writes, out string? caption)
+        GameDirectoryAccess gamePaths, LaunchSettingsWrites writes, out string? caption, out string? blockError)
     {
         string repo = installed.Repo;
         caption = null;
+        blockError = null;
         // 没有游戏目录就没法预热：契约里的 {gameDir} 会展开成空串，参数变成
         // `preload --all`，端口立刻报「no paths given and none configured」然后退出 0。
         // 那样既没预热、又会被当成「已完成」，用户看到的就是「一闪就显示可游玩」。
         // 只对**真的引用了游戏路径**的端口这么判：不需要外部游戏的端口照样预热，
         // 不能因为用户没配游戏目录就把一件本来能做的事跳过（issue #39 复现步骤第 4 条）。
         PrecompilePlan? contract = null;
+        string contractError = string.Empty;
         if (version is not null && version.ShaderCache.Supported && version.ShaderCache.Precompile is not null)
         {
             contract = LauncherLaunch.BuildContractPrecompilePlan(version, settings, installed, adapter, catalog,
-                out string contractError);
+                out contractError);
             if (contract is null && contractError.Length > 0)
                 job.Log("预编译契约不可用：" + contractError, "warn");
         }
@@ -41,6 +43,18 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
 
         if (contract is null)
         {
+            bool contractRequired = version?.ShaderCache.Precompile?.RequireBeforeLaunch == true
+                || LauncherEngineHook.IsContract(version)
+                || LauncherPortRegistry.IsEngineHook(repo)
+                || LauncherPortRegistry.IsNerrNative(repo, installed.Version);
+            if (contractRequired && contractError.Length > 0)
+            {
+                // 例如 EngineHook 首次资产转换缓存盘剩余空间不足 200 GB、缓存目录与游戏目录重叠、
+                // 或缺少必需运行 DLL：必须立刻以明确原因拦住启动，不能静默当作「跳过预编译」。
+                blockError = contractError;
+                return null;
+            }
+
             if (adapter is null || version?.AllowsAdapterPrecompile == false ||
                 LauncherPortRegistry.IsNerrNative(repo, installed.Version) ||
                 LauncherPortRegistry.IsEngineHook(repo))

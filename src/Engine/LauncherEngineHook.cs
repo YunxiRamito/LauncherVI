@@ -48,6 +48,21 @@ internal static class LauncherEngineHook
     internal static string ResolveSavesDir(string homeDir, string titleId = "7952987A") =>
         Path.Combine(homeDir, "saves", titleId, "saves");
 
+    internal static bool IsAssetGenerationDirName(string name)
+    {
+        if (string.Equals(name, "assets", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!name.StartsWith("assets-", StringComparison.OrdinalIgnoreCase) || name.Length != "assets-".Length + 16)
+            return false;
+        for (int i = "assets-".Length; i < name.Length; i++)
+        {
+            char c = name[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+                return false;
+        }
+        return true;
+    }
+
     internal static bool HasConvertedAssets(string cacheDir)
     {
         if (string.IsNullOrWhiteSpace(cacheDir))
@@ -55,8 +70,24 @@ internal static class LauncherEngineHook
         try
         {
             // Interrupted conversion can leave partial assets before the store is published.
-            return LauncherPaths.TryResolveFileInside(cacheDir, "enginehook/assets/store.manifest", out string manifest)
-                && new FileInfo(manifest).Length > 0;
+            // Check both the primary generation (enginehook/assets) and converter-upgrade
+            // side generations (enginehook/assets-<16hex>) for a non-empty store.manifest or complete.stamp.
+            if (HasPublishedAssetFiles(cacheDir, "enginehook/assets"))
+                return true;
+
+            string ehDir = Path.Combine(Path.GetFullPath(cacheDir), "enginehook");
+            if (!Directory.Exists(ehDir) || LauncherPaths.HasReparsePoint(Path.GetPathRoot(ehDir)!, ehDir))
+                return false;
+
+            foreach (string sub in Directory.EnumerateDirectories(ehDir))
+            {
+                string name = Path.GetFileName(sub);
+                if (!string.Equals(name, "assets", StringComparison.OrdinalIgnoreCase)
+                    && IsAssetGenerationDirName(name)
+                    && HasPublishedAssetFiles(cacheDir, $"enginehook/{name}"))
+                    return true;
+            }
+            return false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
                                        or NotSupportedException or PathTooLongException)
@@ -64,6 +95,12 @@ internal static class LauncherEngineHook
             return false;
         }
     }
+
+    private static bool HasPublishedAssetFiles(string cacheDir, string relativeDir) =>
+        (LauncherPaths.TryResolveFileInside(cacheDir, relativeDir + "/store.manifest", out string manifest)
+            && new FileInfo(manifest).Length > 0)
+        || (LauncherPaths.TryResolveFileInside(cacheDir, relativeDir + "/complete.stamp", out string stamp)
+            && new FileInfo(stamp).Length > 0);
 
     internal static bool TryGetAvailableFreeSpace(string path, out long availableBytes)
     {

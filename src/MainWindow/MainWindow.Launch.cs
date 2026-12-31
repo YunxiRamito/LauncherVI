@@ -200,6 +200,15 @@ public sealed partial class MainWindow
             return;
         }
 
+        if (LauncherPrecompileParsing.ParseEngineHookProgress(line) is { } engineHookProgress)
+        {
+            double ehPct = Math.Clamp(engineHookProgress.Percent, 0, 100);
+            double overall = ShaderBandEnd + ehPct * (99 - ShaderBandEnd) / 100;
+            double? shownEh = GateProgress($"eh {engineHookProgress.Note}", overall);
+            Report(engineHookProgress.Note, shownEh, ehPct);
+            return;
+        }
+
         var parsed = LauncherPrecompile.ParseProgress(line);
         var counts = LauncherPrecompile.ParseCounts(line);
         if (parsed is null && counts is null)
@@ -1060,7 +1069,8 @@ public sealed partial class MainWindow
         settings = _settingsSession.Current;
         // 更新版本后按契约与本地已有缓存判断是否可直接复用，避免无谓提示重跑着色器。
         bool unsupported = VersionFor(repo, port.Version) is { ShaderCache.Supported: false };
-        if (unsupported || (settings.Precompile.CacheMode != "perPort" && _shaderPreflight.HasReusableLocalCache(settings, repo)))
+        if (unsupported || ((settings.Precompile.CacheMode != "perPort" || LauncherPortRegistry.IsEngineHook(repo))
+            && _shaderPreflight.HasReusableLocalCache(settings, repo)))
         {
             if (!_repositories.Registration.TryMarkCache(port, settings, unsupported))
                 job.Log("仓库已安装，着色器状态未保存，下次启动时重新检查", "warn");
@@ -1112,13 +1122,20 @@ public sealed partial class MainWindow
         job.SetProgress(VerifyBandEnd, "编译着色器");
 
         var warmup = ShaderWarmup.Prepare(job, adapter, settings, installed, VersionFor(repo, installed.Version),
-            _repositories.Current, _gamePaths, _launchWrites, out string? caption);
+            _repositories.Current, _gamePaths, _launchWrites, out string? caption, out string? blockError);
         if (warmup is null)
         {
+            if (!string.IsNullOrEmpty(blockError))
+            {
+                ReportLaunchJobFailure(job, "precompile", blockError, operation: "Required");
+                await FailAsync(_text.Get("launchFailedTitle"), blockError).ConfigureAwait(true);
+                return PrecompileOutcome.Aborted;
+            }
             if (caption is not null) UpdateStageCaption(caption);
             return PrecompileOutcome.Skipped;
         }
         var contract = warmup.Contract;
+        bool isEngineHook = LauncherEngineHook.IsPreparation(contract) || LauncherPortRegistry.IsEngineHook(repo);
         double band = ShaderBandEnd - VerifyBandEnd;
         var stageStartedAt = DateTime.UtcNow;
         int shaderGeneration = _stageGeneration;
@@ -1132,6 +1149,17 @@ public sealed partial class MainWindow
                 !ReferenceEquals(_preparation.Job, job) || job.State != LauncherJobState.Running)
                 return;
             double percent = VerifyBandEnd + band * Math.Clamp(value.Percent, 0, 100) / 100;
+            if (isEngineHook)
+            {
+                // EngineHook prewarm 含 4 阶段（归档 / 纹理 / 着色器 / 管线），直接展示阶段文案与单调总进度，
+                // 避免每切换一个归档或阶段时进度条退回 0% 且丢失阶段标题。
+                string ehText = !string.IsNullOrWhiteSpace(value.Note) ? value.Note : _text.Get("launchPrecompiling");
+                double ehShown = Math.Clamp(value.Percent, 0, 100);
+                UpdateStageCaption(ehText, ehShown);
+                shaderTask.ReportStatus(ehText, ehShown);
+                job.SetProgress(percent, "准备 EngineHook 资产与着色器", ehText);
+                return;
+            }
             // 着色器计数（N shaders in the cache）优先：它才是端口真正在推进的那个数。
             // 管线阶段优先：着色器翻译完之后，才是这段几万条管线的活。
             string text;

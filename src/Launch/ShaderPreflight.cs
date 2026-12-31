@@ -73,7 +73,8 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
             return true;
         if (versionFor(repo, version) is { ShaderCache.Supported: false })
             return true;
-        if (settings.Precompile.CacheMode != "perPort" && HasReusableLocalCache(settings, repo))
+        if ((settings.Precompile.CacheMode != "perPort" || LauncherPortRegistry.IsEngineHook(repo))
+            && HasReusableLocalCache(settings, repo))
             return true;
         return false;
     }
