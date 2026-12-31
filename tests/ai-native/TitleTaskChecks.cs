@@ -54,6 +54,31 @@ public sealed partial class AiChatDrawerPane
             .Where(p => p.IsOpen).SelectMany(p => VisualDescendants<Button>(p.Child))
             .FirstOrDefault(b => AutomationProperties.GetAutomationId(b) == "ConsoleButton");
         await Until(() => tasks.IsActivityFlyoutOpen && ConsoleEntry()?.ActualWidth > 0, "log action available in task center");
+        var view = VisualTreeHelper.GetOpenPopupsForXamlRoot(host.XamlRoot).Where(p => p.IsOpen)
+            .SelectMany(p => VisualDescendants<TaskCenterView>(p.Child)).Single();
+        await view.CheckTrayAsync(tasks, text);
+        tasks.Refresh(text, null, 0, 1);
+        await Until(() => !view.TrayVisible && VisualDescendants<Button>(view)
+            .Any(b => Visible(b) && AutomationProperties.GetAutomationId(b) == "ModUpdateChip"),
+            "pending Mod replaces the empty artwork");
+        tasks.Refresh(text, null, 0, 0);
+        bool pauseRequested = false, cancelRequested = false;
+        tasks.PauseTaskRequested += (id, pause) => pauseRequested = id == item.Id && pause;
+        tasks.CancelTaskRequested += id => cancelRequested = id == item.Id;
+        var queue = Enumerable.Range(1, 12).Select(i => item with { Id = $"queue{i}", IsQueued = true }).Prepend(item).ToArray();
+        tasks.RefreshActivity(text, queue, new Dictionary<string, bool> { [item.Id] = false }, 5);
+        await Until(() => !view.TrayVisible && view.LimitText == "5 MiB/s" && view.QueueExtent > 0 &&
+            view.FooterFits,
+            "a long queue scrolls independently of the footer");
+        Button Command(string id) => VisualDescendants<Button>(view).Single(b => AutomationProperties.GetAutomationId(b) == id);
+        Press(Command("TaskPause_test"));
+        Press(Command("TaskCancel_test"));
+        await Until(() => pauseRequested && cancelRequested, "icon commands route to the active transfer");
+        tasks.RefreshActivity(text, [item], new Dictionary<string, bool> { [item.Id] = true }, 0);
+        await Until(() => AutomationProperties.GetName(Command("TaskPause_test")).Contains(text.Get("taskCenterResume")),
+            "paused transfer exposes the localized resume command");
+        Activity();
+        await Until(() => view.TrayVisible && view.QueueExtent == 0, "empty tray returns after queue removal");
         Press(ConsoleEntry()!);
         await Until(() => opened == 1 && !tasks.IsActivityFlyoutOpen && Visible(more), "log action dismisses the flyout once");
         var console = new LauncherConsolePane();
@@ -66,11 +91,50 @@ public sealed partial class AiChatDrawerPane
 
 public sealed partial class LauncherConsolePane
 {
+    private async Task CheckFooterAsync()
+    {
+        double Center(FrameworkElement item) => item.TransformToVisual(LogFooter).TransformPoint(default).Y + item.ActualHeight / 2;
+        bool Fits(FrameworkElement item)
+        {
+            var origin = item.TransformToVisual(LogFooter).TransformPoint(default);
+            return item.ActualWidth > 0 && origin.X >= -1 && origin.X + item.ActualWidth <= LogFooter.ActualWidth + 1 &&
+                origin.Y + item.ActualHeight <= LogFooter.ActualHeight + 1;
+        }
+        FrameworkElement[] controls = [LevelPicker, LevelLabel, ClearButton, ExportButton, CopyButton, CancelAllButton];
+        foreach (var language in new[] { "en", "ja", "zh-Hant", "zh-CN" })
+        {
+            ApplyLocalization(new LauncherText(System.Globalization.CultureInfo.GetCultureInfo(language), language));
+            CancelAllButton.Visibility = Visibility.Visible;
+            LogFooter.Width = 610;
+            UpdateLayout();
+            await AiChatDrawerPane.Until(() => controls.All(item => Fits(item) && Math.Abs(Center(item) - Center(LevelPicker)) < 1.1) &&
+                LevelPicker.CornerRadius.TopLeft > 0 && LevelPicker.CornerRadius.TopLeft == CopyButton.CornerRadius.TopLeft,
+                $"{language} rounded filter and log commands share a center line");
+            LogFooter.Width = 260;
+            UpdateLayout();
+            await AiChatDrawerPane.Until(() => controls.All(Fits) && Center(CancelAllButton) > Center(LevelPicker) + 30,
+                $"{language} narrow log footer wraps without clipping");
+        }
+        LogFooter.ClearValue(WidthProperty);
+        UpdateCancelState();
+        LauncherCornerStyle.Sweep(LogFooter, false);
+        await AiChatDrawerPane.Until(() => LevelPicker.CornerRadius.TopLeft == 0, "square log filter preference");
+        LauncherCornerStyle.Sweep(LogFooter, true);
+        await AiChatDrawerPane.Until(() => LevelPicker.CornerRadius.TopLeft > 0, "rounded log filter restored");
+        LevelPicker.IsDropDownOpen = true;
+        await AiChatDrawerPane.Until(() => LevelPicker.IsDropDownOpen && LevelAll.IsLoaded &&
+            VisualTreeHelper.GetChild(LevelPicker, 0) is FrameworkElement root &&
+            root.FindName("PopupBorder") is Border { ActualHeight: > 0 } border &&
+            border.CornerRadius.TopLeft == LevelPicker.CornerRadius.TopLeft, "log menu matches the filter corners");
+        LevelPicker.IsDropDownOpen = false;
+    }
+
     internal async Task CheckLogReadingAsync(Button button)
     {
         Open(button, reduceMotion: true);
         await AiChatDrawerPane.Until(() => _loaded && OutputScroller.ViewportHeight > 0, "log surface ready");
         StopPump();
+        await CheckFooterAsync();
         _previousLines.Clear();
         _currentLines.Clear();
         _currentLines.AddRange(Enumerable.Range(0, 150).Select(i => $"[info] {i}"));
@@ -109,5 +173,31 @@ public sealed partial class LauncherConsolePane
         await AiChatDrawerPane.Until(() => CurrentBody.Children.Count == 172, "all levels restore cached lines");
         Dismiss();
         await AiChatDrawerPane.Until(() => !IsOpen && Visibility == Visibility.Collapsed, "log pane dismissed");
+    }
+}
+
+public sealed partial class TaskCenterView
+{
+    internal bool TrayVisible => EmptyState.Visibility == Visibility.Visible;
+    internal string LimitText => LimitLabel.Text;
+    internal double QueueExtent => TaskScroll.ScrollableHeight;
+    internal bool FooterFits => Footer.TransformToVisual(this).TransformPoint(default).Y + Footer.ActualHeight <= ActualHeight + 1;
+
+    internal async Task CheckTrayAsync(LauncherTitleUpdates tasks, LauncherText text)
+    {
+        await AiChatDrawerPane.Until(() => TrayVisible && Illustration.ActualHeight > 0 &&
+            ConsoleAction.Foreground is SolidColorBrush brush && ReferenceEquals(brush, Sparkles.Stroke) &&
+            LimitLabel.Text == text.Get("taskCenterUnlimited"), "empty tray, accent and compact speed label");
+        foreach (var language in new[] { "en", "ja", "zh-Hant", "zh-CN" })
+        {
+            var strings = new LauncherText(System.Globalization.CultureInfo.GetCultureInfo(language), language);
+            tasks.Refresh(strings, null, 0, 0);
+            UpdateLayout();
+            await AiChatDrawerPane.Until(() => EmptyLabel.Text == strings.Get("taskCenterEmpty") &&
+                LimitAction.ActualWidth + UpdatesAction.ActualWidth <= Footer.ActualWidth - 16 &&
+                TitleLabel.ActualWidth + ConsoleAction.ActualWidth <= ActualWidth &&
+                AutomationProperties.GetName(LimitAction).Contains(strings.Get("taskCenterUnlimited")),
+                $"{language} task header and footer fit and announce the limit");
+        }
     }
 }

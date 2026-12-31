@@ -47,6 +47,23 @@ internal sealed class SaveSlot
         _ => AutosavePrefixPattern.IsMatch(Title),
     };
 
+    internal bool HasHeaderTitle { get; init; }
+
+    // 与工坊一致，只认游戏载入标题末尾的百分比，不把清单回退名称当进度。
+    private static readonly Regex ProgressSuffix = new(
+        @"(?:^|\s|[(（])\s*([0-9]{1,3}(?:[.,][0-9]+)?)\s*[%％]\s*[)）]?\s*$", RegexOptions.Compiled);
+
+    internal (string Title, double? Percent) DisplayProgress()
+    {
+        string title = CleanTitle;
+        if (!HasHeaderTitle || title.Length == 0 || title.Any(char.IsControl)) return (title, null);
+        var match = ProgressSuffix.Match(title);
+        if (!match.Success || !double.TryParse(match.Groups[1].Value.Replace(',', '.'), NumberStyles.AllowDecimalPoint,
+            CultureInfo.InvariantCulture, out double value) || value > 100) return (title, null);
+        string mission = title[..match.Index].Trim();
+        return (Regex.IsMatch(mission, @"^SARC[0-9]+(?:~[0-9a-f]{16})?$", RegexOptions.IgnoreCase) ? "" : mission, value);
+    }
+
     internal string CleanTitle
     {
         get
@@ -277,15 +294,13 @@ internal static partial class LauncherSaves
 
         var manifest = ReadManifest(Path.Combine(version.Value.Dir, "manifest"));
         string title = ReadTitle(Path.Combine(version.Value.Dir, "1"));
-        if (title.Length == 0)
-            title = manifest.Count > 0 ? manifest[0] : Path.GetFileName(slotDir);
-
         return new SaveSlot
         {
             Id = Path.GetFileName(slotDir),
             Dir = slotDir,
             Version = version.Value.Name,
-            Title = title,
+            HasHeaderTitle = title.Length > 0,
+            Title = title.Length > 0 ? title : manifest.FirstOrDefault() ?? Path.GetFileName(slotDir),
             Size = info.Length,
             Modified = info.LastWriteTimeUtc,
             Manifest = manifest,
@@ -341,6 +356,7 @@ internal static partial class LauncherSaves
                         Dir = slot.Dir,
                         Version = slot.Version,
                         Title = slot.Title,
+                        HasHeaderTitle = slot.HasHeaderTitle,
                         Size = slot.Size,
                         Modified = slot.Modified,
                         Provider = provider,

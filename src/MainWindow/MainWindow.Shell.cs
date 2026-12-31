@@ -492,6 +492,7 @@ public sealed partial class MainWindow
         int ticket = ++_navigationGeneration;
         HideFramePreview();
         if (RepositoryPicker.IsOpen) RepositoryPickerPanel.Dismiss();
+        if (SavePickerPanel.IsOpen) SavePickerPanel.Dismiss();
         if (ConsolePane.IsOpen) ConsolePane.Dismiss();
         if (AiChatDrawer.IsOpen) AiChatDrawer.Dismiss();
         if (ParamsFlyout.IsOpen) ParamsFlyout.Dismiss();

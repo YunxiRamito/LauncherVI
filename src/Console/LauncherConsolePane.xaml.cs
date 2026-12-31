@@ -116,6 +116,14 @@ public sealed partial class LauncherConsolePane : UserControl
             else
                 ApplySurfaceEffects();
         });
+        LevelPicker.DropDownOpened += (_, _) =>
+        {
+            // 下拉列表在独立的 Popup 中，模板不绑定 ComboBox.CornerRadius。
+            if (VisualTreeHelper.GetChildrenCount(LevelPicker) > 0 &&
+                VisualTreeHelper.GetChild(LevelPicker, 0) is FrameworkElement root &&
+                root.FindName("PopupBorder") is Border border)
+                border.CornerRadius = LevelPicker.CornerRadius;
+        };
         LevelPicker.SelectedIndex = 0;
         LevelPicker.SelectionChanged += (_, _) =>
         {

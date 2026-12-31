@@ -104,7 +104,8 @@ public sealed partial class MainWindow
 
     private bool TryReturnInShell()
     {
-        if (RepositoryPicker.IsOpen) RepositoryPickerPanel.GoBack();
+        if (SavePickerPanel.IsOpen) SavePickerPanel.RequestBack();
+        else if (RepositoryPicker.IsOpen) RepositoryPickerPanel.GoBack();
         else if (ParamsFlyout.IsOpen) ParamsFlyout.Dismiss();
         else if (AiChatDrawer.IsOpen) AiChatDrawer.Dismiss();
         else if (ConsolePane.IsOpen) ConsolePane.Dismiss();

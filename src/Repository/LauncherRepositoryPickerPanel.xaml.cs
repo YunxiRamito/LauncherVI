@@ -86,9 +86,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private readonly LauncherOverlayBlur? _overlayBlur;
     private readonly bool _useManualPicker;
 
-    /// <summary>遮罩可见时的不透明度。半透明观感由背板画刷自身提供。</summary>
-    private const double ScrimTargetOpacity = 1.0;
-
     private const double MinPreferredSheetWidth = 420;
     private double _anchorWidth = MinPreferredSheetWidth;
     private double _anchorRightMargin = 22;
@@ -2468,51 +2465,25 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         FitSheetToWindow();
     }
 
-    /// <summary>
-    /// 面板高度跟着窗口走：窗口矮的时候底边距收紧、面板上限压到可用高度，
-    /// 让列表自己变成"内部可滚动"而不是被窗口裁掉。
-    /// </summary>
+    internal (Brush? Accent, Brush? Soft, Brush? Muted) ShareSheetAppearance(Border peer, Grid scrim)
+    {
+        if (_useManualPicker) return default;
+        scrim.Background = ScrimTint;
+        void Bind(DependencyProperty property, string path) => peer.SetBinding(property,
+            new Microsoft.UI.Xaml.Data.Binding { Source = Sheet, Path = new PropertyPath(path) });
+        Bind(Border.BackgroundProperty, nameof(Border.Background));
+        Bind(Border.BorderBrushProperty, nameof(Border.BorderBrush));
+        Bind(Border.BorderThicknessProperty, nameof(Border.BorderThickness));
+        Bind(Border.CornerRadiusProperty, nameof(Border.CornerRadius));
+        return ((Brush)Resources["PanelAccentBrush"], (Brush)Resources["PanelAccentSoftBrush"], (Brush)Resources["PanelMutedBrush"]);
+    }
+
     private void FitSheetToWindow()
     {
         if (Stopping) return;
-        double height = ActualHeight > 0
-            ? ActualHeight
-            : (Parent as FrameworkElement)?.ActualHeight is > 0 and double parentHeight
-                ? parentHeight
-                : XamlRoot?.Size.Height ?? 0;
-        if (height <= 0)
-            return;
-
-        // 优先使用外壳实测的底部按钮区上缘距离，彻底杜绝浮窗压住主窗口底部启动按钮。
-        double bottomGap = _anchorBottomGap > 0
-            ? Math.Min(_anchorBottomGap, Math.Max(12, height - 188))
-            : Math.Clamp(height * 0.18, 12, 100);
-        double top = 4;
-        if (_anchorTop.HasValue)
-        {
-            top = Math.Clamp(_anchorTop.Value, 4, Math.Max(4, height - 188));
-            bottomGap = 4;
-        }
-        double maxHeight = Math.Max(180, height - bottomGap - top);
-        Sheet.MaxHeight = maxHeight;
-        if (!double.IsNaN(Sheet.Height) && Sheet.Height > maxHeight)
-            Sheet.Height = maxHeight;
-
-        double width = ActualWidth > 0
-            ? ActualWidth
-            : (Parent as FrameworkElement)?.ActualWidth is > 0 and double parentWidth
-                ? parentWidth
-                : XamlRoot?.Size.Width ?? 0;
-        // On a narrow home dock the list needs more room than its trigger. Grow
-        // toward the center of the window, keeping the left edges aligned.
         double targetWidth = Math.Max(_anchorWidth, MinPreferredSheetWidth);
-        double right = Math.Max(12, _anchorRightMargin - (targetWidth - _anchorWidth));
-        if (width > 0)
-            targetWidth = Math.Min(targetWidth, Math.Max(0, width - right - 12));
-        Sheet.Width = targetWidth;
-        Sheet.VerticalAlignment = _anchorTop.HasValue ? VerticalAlignment.Top : VerticalAlignment.Bottom;
-        Sheet.Margin = new Thickness(0, top, right, bottomGap);
-
+        double right = _anchorRightMargin - (targetWidth - _anchorWidth);
+        new LauncherPickerDock(right, _anchorBottomGap, _anchorTop).Arrange(this, Sheet, targetWidth);
         if (Visibility == Visibility.Visible && !_closing)
             ScheduleSheetHeightSync(animate: false);
     }
@@ -2955,13 +2926,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         storyboard.Begin();
     }
 
-    private void ApplySheetState(bool open)
-    {
-        Scrim.Opacity = open ? ScrimTargetOpacity : 0;
-        Sheet.Opacity = open ? 1 : 0;
-        SheetMotion.Y = open ? 0 : LauncherButtonMotion.SheetOffset;
-        SheetScale.ScaleX = SheetScale.ScaleY = open ? 1 : LauncherButtonMotion.SheetScale;
-    }
+    private void ApplySheetState(bool open) => LauncherButtonMotion.SetSheetState(Sheet, SheetScale, SheetMotion, open, Scrim);
 
     private void CompleteSheetAnimation(bool opening, int generation)
     {

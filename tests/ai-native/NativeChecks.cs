@@ -160,10 +160,12 @@ public partial class App : Application
             bool cloud = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_CLOUD_SAVES_ONLY") == "1";
             bool gallery = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_EXTRA_GALLERY_ONLY") == "1";
             bool tasks = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_TITLE_TASKS_ONLY") == "1";
-            if (tasks || gallery || cloud || packMenu || Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_PLUGINS_ONLY") == "1")
+            bool savePicker = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_SAVE_PICKER_ONLY") == "1";
+            if (savePicker || tasks || gallery || cloud || packMenu || Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_PLUGINS_ONLY") == "1")
             {
                 _host = new Window();
-                if (tasks) await AiChatDrawerPane.CheckTitleTasksAsync(_host);
+                if (savePicker) await LauncherSavePickerPanel.CheckAsync(_host);
+                else if (tasks) await AiChatDrawerPane.CheckTitleTasksAsync(_host);
                 else if (gallery) await AiChatDrawerPane.CheckExtraGalleryAsync(_host);
                 else if (cloud) await LauncherRepositoryPane.CheckCloudSavesAsync(_host);
                 else if (packMenu) await ModsPane.CheckPackMenuAsync(_host);

@@ -52,7 +52,7 @@ public sealed partial class MainWindow
         // 插件的 ShowNotice 走启动器自己的通知窗，和账号、更新用的是同一处。
         _hostWindowState.NoticeHandler = (title, detail) => ShowLauncherNotice("plugins.general", title, detail);
 
-        foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, AiChatDrawer, RepositoryPickerPanel })
+        foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, AiChatDrawer, RepositoryPickerPanel, SavePickerPanel })
             panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
 
         PluginOverlayHost.SizeChanged += (_, _) =>
@@ -88,11 +88,14 @@ public sealed partial class MainWindow
         if (sender is FrameworkElement panel)
             Engine.LauncherCrashContext.Record(panel.Visibility == Visibility.Visible
                 ? Engine.LauncherCrashContext.Action.Open : Engine.LauncherCrashContext.Action.Close, panel.GetType().Name);
+        // 标题栏和协议跳转可以直接打开另一块面板，不能在它下面保留过期的选档请求。
+        if (SavePickerPanel.IsOpen && sender is FrameworkElement { Visibility: Visibility.Visible } other &&
+            !ReferenceEquals(other, SavePickerPanel)) SavePickerPanel.Dismiss();
         bool open = PreferencesPane.Visibility == Visibility.Visible
             || ConsolePane.Visibility == Visibility.Visible
             || ParamsFlyout.Visibility == Visibility.Visible
             || AiChatDrawer.Visibility == Visibility.Visible
-            || RepositoryPickerPanel.Visibility == Visibility.Visible;
+            || SavePickerPanel.IsOpen || RepositoryPickerPanel.Visibility == Visibility.Visible;
         if (open == _overlayPanelsOpen)
             return;
         _overlayPanelsOpen = open;

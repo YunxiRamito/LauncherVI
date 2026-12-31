@@ -133,8 +133,9 @@ public sealed partial class MainWindow : Window
                 repositories.Publish, _icons, _modules.Repository.Token);
             _modules.Repository.OnClose("repository.picker", RepositoryPickerPanel.Shutdown);
             RepositoryPickerPanel.Name = nameof(RepositoryPickerPanel);
-            Canvas.SetZIndex(RepositoryPickerPanel, 8);
-            ScaledContent.Children.Insert(ScaledContent.Children.IndexOf(ParamsFlyout), RepositoryPickerPanel);
+            Canvas.SetZIndex(RepositoryPickerPanel, Canvas.GetZIndex(SavePickerPanel));
+            ScaledContent.Children.Insert(ScaledContent.Children.IndexOf(SavePickerPanel), RepositoryPickerPanel);
+            SavePickerPanel.ShareAppearance(RepositoryPickerPanel);
             ConfigureNativeTitleBar();
             ConfigureSpatialNavigation();
             _modules.Connection.Start("InitializeOnlineStatusUi", () => InitializeOnlineStatusUi());
@@ -301,6 +302,18 @@ public sealed partial class MainWindow : Window
             ParamsFlyout.Dismissed += OnOverlayDismissed;
             AiChatDrawer.Dismissed += OnOverlayDismissed;
             RepositoryPickerPanel.Dismissed += OnOverlayDismissed;
+            SavePickerPanel.Dismissed += OnOverlayDismissed;
+            SavePickerPanel.Dismissed += (_, _) =>
+            {
+                if (!MainInteractionBlocked && SavePickerButton.IsEnabled) SavePickerButton.Focus(FocusState.Programmatic);
+            };
+            SavePickerPanel.SoundRequested += (_, id) => PlayThemeSound(id);
+            SavePickerPanel.ManageRequested += () =>
+            {
+                if (MainInteractionBlocked) return;
+                PlayThemeSound("selected");
+                OpenSettingsCategory(PreferencesPane.SelectSavesCategory, SavePickerButton, "savesSection");
+            };
             RepositoryPickerPanel.Dismissed += (_, _) => ApplyPendingRepositoryRefresh();
             ParamsFlyout.ParamsChanged += (_, _) => UpdateLaunchHint();
             ParamsFlyout.WorkshopRequested += publish =>
@@ -343,10 +356,12 @@ public sealed partial class MainWindow : Window
             ContentViewport.SizeChanged += (_, args) => ResizeScaledContent(args.NewSize.Width, args.NewSize.Height);
             ParamsFlyout.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => SyncHomePanelShade());
             ConsolePane.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => SyncHomePanelShade());
-            RepositoryPickerPanel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) =>
+            RepositoryPickerPanel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, PickerVisibilityChanged);
+            SavePickerPanel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, PickerVisibilityChanged);
+            void PickerVisibilityChanged(DependencyObject sender, DependencyProperty property)
             {
                 SyncHomePanelShade();
-                bool open = RepositoryPickerPanel.Visibility == Visibility.Visible;
+                bool open = RepositoryPickerPanel.Visibility == Visibility.Visible || SavePickerPanel.IsOpen;
                 // 面板打开时底层触发卡片完全被盖住；隐藏之以避免焦点霜化 1.03x 放大时从浮窗右下角露边。
                 RepositoryStatusRow.Opacity = open ? 0 : 1;
                 RepositoryStatusRow.IsHitTestVisible = !open;
@@ -355,7 +370,7 @@ public sealed partial class MainWindow : Window
                     SetMainInteractive(false);
                     SyncRepositoryPickerAnchor();
                 }
-            });
+            }
             ControlPanel.Loaded += (_, _) =>
             {
                 UpdateFocusTargets();
@@ -804,6 +819,7 @@ public sealed partial class MainWindow : Window
                 ? ControlPanel.Width
                 : ControlPanel.MaxWidth;
         double rightMargin = BottomDock.Margin.Right;
+        double? saveRight = null;
         double bottomGap = 0;
         // XML may reparent the selector and the editor can transform it in place. Measure
         // the real row in the popup's coordinate space, including the applied transform.
@@ -839,12 +855,19 @@ public sealed partial class MainWindow : Window
                     if (launchBounds.Height > 0)
                         bottomGap = Math.Max(0, ScaledContent.ActualHeight - launchBounds.Top) + 6;
                 }
+                if (SavePickerPanel.IsOpen && SavePickerButton.IsLoaded && SavePickerButton.ActualWidth > 0)
+                {
+                    var saveBounds = SavePickerButton.TransformToVisual(ScaledContent)
+                        .TransformBounds(new Rect(0, 0, SavePickerButton.ActualWidth, SavePickerButton.ActualHeight));
+                    saveRight = ScaledContent.ActualWidth - saveBounds.Right;
+                }
             }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException)
             {
             }
         }
         RepositoryPickerPanel.SetDockAnchor(width, rightMargin, bottomGap, top);
+        SavePickerPanel.SetDockAnchor(new LauncherPickerDock(saveRight ?? rightMargin, bottomGap, top));
     }
 
     private async void Root_Loaded(object sender, RoutedEventArgs args)
@@ -1139,6 +1162,13 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void RepositoryPanel_GlobalPreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (!args.Handled && SavePickerPanel.IsOpen &&
+            args.Key is VirtualKey.Escape or VirtualKey.Back or VirtualKey.GamepadB or VirtualKey.GoBack && ShellOwnsShortcut())
+        {
+            args.Handled = true;
+            SavePickerPanel.RequestBack();
+            return;
+        }
         if (args.Handled || !RepositoryPicker.IsOpen || Root.XamlRoot is not { } root)
             return;
         if (args.Key is not (VirtualKey.Escape or VirtualKey.Back))
@@ -1164,7 +1194,7 @@ public sealed partial class MainWindow : Window
     // The in-place progress indicator deliberately leaves ForceStopButton accessible.
     // Only full-screen playback and overlaid panes own all home interactions.
     private bool TransientOverlayOpen => ConsolePane.IsOpen || ParamsFlyout.IsOpen
-        || AiChatDrawer.IsOpen || RepositoryPicker.IsOpen;
+        || AiChatDrawer.IsOpen || RepositoryPicker.IsOpen || SavePickerPanel.IsOpen;
 
     private bool MainOverlayOpen => PreferencesPane.IsOpen || TransientOverlayOpen;
 
