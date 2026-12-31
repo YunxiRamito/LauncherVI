@@ -90,6 +90,7 @@ public sealed partial class MainWindow
     private void InitializeFramePreview()
     {
         BindFramePreview(RepositoryPicker.FocusTargetButton);
+        BindFramePreview(SavePickerButton);
         RepositoryPickerPanel.VersionRowChanged += (row, bind) =>
         {
             if (ReferenceEquals(row, _frameAnchor)) HideFramePreview();
@@ -174,7 +175,7 @@ public sealed partial class MainWindow
 
     private BuildTarget? PreviewTarget(Control anchor)
     {
-        if (!OnLaunchPage) return null;
+        if (!_frameSettings.EnableFps || SavePickerPanel.IsOpen || _visiblePage is not (ShellPage.Home or ShellPage.Launch)) return null;
         if (anchor == RepositoryPicker.FocusTargetButton)
         {
             if (RepositoryPicker.IsOpen || _homeRepository.Length == 0 || _homeRepository == CustomRepositoryId) return null;
@@ -198,7 +199,7 @@ public sealed partial class MainWindow
             return;
         }
         HideFramePreview();
-        if (!_frameSettings.EnableFps || !anchor.IsLoaded || PreviewTarget(anchor) is null || _closed) return;
+        if (!anchor.IsLoaded || _closed || (anchor != SavePickerButton && PreviewTarget(anchor) is null)) return;
         _frameAnchor = anchor;
         SchedulePreview(false);
     }
@@ -240,8 +241,7 @@ public sealed partial class MainWindow
     {
         if (_frameAnchor is not { IsLoaded: true, ActualWidth: > 0 } anchor || _closed || _startupHomePending ||
             _themePlaybackHidesCaption || _launchLoadingScreenOpen || _hiddenInTray || _hostWindowState.IsMinimized ||
-            PreferencesPane.IsOpen || ParamsFlyout.IsOpen || ConsolePane.IsOpen || AiChatDrawer.IsOpen ||
-            PreviewTarget(anchor) is not { } target || !_frameSettings.EnableFps)
+            PreferencesPane.IsOpen || ParamsFlyout.IsOpen || ConsolePane.IsOpen || AiChatDrawer.IsOpen || SavePickerPanel.IsOpen)
         {
             HideFramePreview();
             return;
@@ -252,7 +252,19 @@ public sealed partial class MainWindow
             HideFramePreview();
             return;
         }
-        RenderFrameStats(target, _portWatchClient?.Current);
+        bool save = anchor == SavePickerButton;
+        if (save && _visiblePage == ShellPage.Home && !RepositoryPicker.IsOpen)
+            RenderSavePreview();
+        else if (!save && PreviewTarget(anchor) is { } target)
+            RenderFrameStats(target, _portWatchClient?.Current);
+        else
+        {
+            HideFramePreview();
+            return;
+        }
+        FrameBody.Visibility = save ? Visibility.Collapsed : Visibility.Visible;
+        SavePreviewBody.Visibility = save ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(FramePreview, save ? "HomeSavePreview" : "VersionFpsPreview");
         PlaceFramePreview(anchor, rect);
         if (FramePreview.Visibility != Visibility.Visible) return;
         if (anchor.FocusState == FocusState.Keyboard && FrameworkElementAutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
@@ -277,6 +289,14 @@ public sealed partial class MainWindow
         }
         FramePreview.Measure(new Size(FramePreview.Width, FramePreview.MaxHeight));
         var card = FramePreview.DesiredSize;
+        bool home = _visiblePage == ShellPage.Home && (anchor == SavePickerButton || anchor == RepositoryPicker.FocusTargetButton);
+        if (home && rect.Top - top >= card.Height + gap)
+        {
+            double left = anchor == SavePickerButton ? rect.Right - card.Width : rect.Left;
+            FramePreview.Margin = new Thickness(Math.Clamp(left, edge, Math.Max(edge, right - card.Width)),
+                rect.Top - gap - card.Height, 0, 0);
+            return;
+        }
         bool strip = anchor.Tag is BuildTarget;
         // Hold a single position alongside the version strip while comparing builds.
         Rect row = strip ? BuildChoices.TransformToVisual(Root).TransformBounds(
@@ -326,15 +346,40 @@ public sealed partial class MainWindow
             Math.Clamp(y, top, Math.Max(top, bottom - card.Height)), 0, 0);
     }
 
+    private void RenderSavePreview()
+    {
+        bool available = CanPickHomeSave();
+        var choice = available ? _continueSave.Featured : null;
+        var entry = choice is null ? null : SaveEntry(choice);
+        SavePreviewTitle.Text = entry is null ? _text.Get("continueSavePickSlot") :
+            entry.Subtitle.Length == 0 ? entry.Heading : $"{entry.Heading}  ·  {entry.Subtitle}";
+        SavePreviewGroup.Text = choice is null ? "" : $"{choice.Label}  ·  {choice.Slot.SizeLabel.Replace(' ', ' ')}";
+        SavePreviewGroup.Visibility = choice is null ? Visibility.Collapsed : Visibility.Visible;
+        SavePreviewPercent.Text = entry?.ProgressLabel ?? "";
+        SavePreviewPercent.Visibility = SavePreviewPercent.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SavePreviewDetails.Text = choice is null ? (available ? SaveSummary() : _text.Get("homeSaveEmpty")) :
+            choice.IsActive ? string.Format(_text.Get("homeSavePending"), SlotLabel(choice.Slot)) + "\n" + choice.Slot.ModifiedLabel :
+                string.Format(_text.Get("homeSaveModified"), choice.Slot.ModifiedLabel);
+        ApplyPreviewStyle(_homeRepository, SavePreviewPercent);
+        AutomationProperties.SetName(FramePreview, string.Join(" ", SavePreviewTitle.Text, SavePreviewGroup.Text,
+            SavePreviewPercent.Text, SavePreviewDetails.Text));
+    }
+
+    private void ApplyPreviewStyle(string repo, TextBlock value)
+    {
+        var accent = _horizonEnabled && !HasChosenAccent && repo.Length > 0 ? RepositoryColors.Highlight(repo, _shellPalette.IsDark) : _shellPalette.AccentStrong;
+        var surface = _highContrast ? _shellPalette.Surface : LauncherPalette.Mix(_shellPalette.Surface, accent, .046);
+        FramePreview.Background = new SolidColorBrush(surface);
+        value.Foreground = new SolidColorBrush(LauncherPalette.ReadableAccent(accent, surface, _shellPalette.Text));
+        LauncherWidgetsSurface.SetPreviewSkinStyle(FramePreview, value,
+            EffectiveWidgetStyle, _shellPalette, _highContrast, _skinPolicy.Radius);
+    }
+
     private void RenderFrameStats(BuildTarget target, PortWatchSnapshot? snapshot)
     {
         string gpu = string.IsNullOrWhiteSpace(_frameSettings.GpuOverride) ? _localGpu : _frameSettings.GpuOverride.Trim();
         var (version, reference) = PortWatchParser.ForPreview(snapshot, target.Repo, target.Name, gpu);
-        var accent = _horizonEnabled && !HasChosenAccent ? RepositoryColors.Highlight(target.Repo, _shellPalette.IsDark) : _shellPalette.AccentStrong;
-        var surface = _highContrast ? _shellPalette.Surface : LauncherPalette.Mix(_shellPalette.Surface, accent, .046);
-        var tone = LauncherPalette.ReadableAccent(accent, surface, _shellPalette.Text);
-        FramePreview.Background = new SolidColorBrush(surface);
-        FrameRate.Foreground = new SolidColorBrush(tone);
+        ApplyPreviewStyle(target.Repo, FrameRate);
         FrameVersion.Text = $"{target.Repo}  ·  {target.Name}";
         FrameKind.Text = _text.Get(version is null ? "frameNoSamples" : "frameAverage");
         if (version is null && reference is null && snapshot?.SiteStats?.Repos
@@ -351,8 +396,6 @@ public sealed partial class MainWindow
         bool hasDevice = estimate is not null || reference is not null;
         FrameGpu.Visibility = hasDevice ? Visibility.Visible : Visibility.Collapsed;
         FrameDevice.Text = hasDevice ? gpu : "";
-        LauncherWidgetsSurface.SetPreviewSkinStyle(FramePreview, FrameRate,
-            EffectiveWidgetStyle, _shellPalette, _highContrast, _skinPolicy.Radius);
         FrameEstimate.Foreground = FrameRate.Foreground;
         FrameEstimate.Visibility = estimate.HasValue ? Visibility.Visible : Visibility.Collapsed;
         FrameEstimate.Text = estimate.HasValue ? string.Format(_text.Get("frameEstimate"), estimate.Value) : "";

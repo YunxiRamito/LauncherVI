@@ -35,9 +35,9 @@ public sealed partial class LauncherSavePickerPanel
         };
         await Until(() => titles.All(t => new Engine.SaveSlot { Title = t.Text, HasHeaderTitle = true }.DisplayProgress() == (t.Title, t.Percent)) &&
             new Engine.SaveSlot { Title = "fallback 80%" }.DisplayProgress().Percent is null, "only valid header percentages become progress");
-        void Fill(int count, int check) => picker.SetRows(Enumerable.Range(0, count).Select(i =>
-            new Entry($"HomeSaveSlot{i:D2}", $"存档 {i + 1:D2}", i == 1 ? "整装待发" : "", i == 1 ? 42.5 : null,
-                "2026-12-31 19:03", i == check ? "Selected" : null, () => selected = picker.IsOpen ? -2 : i)), "Empty", "Manage", "{0} 个存档");
+        void Fill(int count, int check) => picker.SetRows(Enumerable.Range(0, count).Reverse().Select(i =>
+            new Entry($"HomeSaveSlot{i:D2}", i, i == 15 ? "自动保存" : $"存档 {i + 1:D2}", i is 1 or 15 ? "整装待发" : "", i == 1 ? 42.5 : null,
+                "2026-12-31 19:03", i == check ? "Selected" : null, () => selected = picker.IsOpen ? -2 : i)), "Empty", "Manage");
         bool Checked(int index) => picker.Slots.Children[index] is Button { Content: SavePickerRow content } button &&
             content.FindName("Check") is Viewbox { Visibility: Visibility.Visible, Child: SymbolIcon { Symbol: Symbol.Accept } } &&
             AutomationProperties.GetItemStatus(button) == "Selected";
@@ -49,15 +49,45 @@ public sealed partial class LauncherSavePickerPanel
         await Until(() => ReferenceEquals(picker.Sheet.Background, surface) && picker.Sheet.BorderThickness.Left == 0 &&
             picker.Scrim.Background.Opacity == 0 && !VisualTreeHelper.GetOpenPopupsForXamlRoot(host.XamlRoot).Any(p => p.IsOpen),
             "save and repository share the surface without a popup");
-        await Until(() => Checked(1) && Enumerable.Range(0, 16).Count(Checked) == 1 &&
-            picker.Slots.Children[1] is Button { FocusState: not FocusState.Unfocused }, "only the current slot is checked and focused");
+        await Until(() => Checked(2) && Enumerable.Range(0, 16).Count(Checked) == 1 &&
+            picker.Slots.Children[2] is Button { FocusState: not FocusState.Unfocused }, "only the current slot is checked and focused");
         SavePickerRow Row(int index) => (SavePickerRow)((Button)picker.Slots.Children[index]).Content;
-        await Until(() => Row(0).FindName("Headline") is TextBlock { Text: "存档 01" } &&
-            Row(0).FindName("Progress") is StackPanel { Visibility: Visibility.Collapsed } &&
-            Row(1).FindName("Headline") is TextBlock { Text: "整装待发" } &&
-            Row(1).FindName("NumberLabel") is TextBlock { Text: "存档 02" } &&
-            Row(1).FindName("Progress") is StackPanel progress && progress.Children[0] is ProgressRing { IsIndeterminate: false, Value: 42.5 } &&
-            picker.CountLabel.Text == "16 个存档", "mission first, number fallback, optional determinate progress and count");
+        await Until(() => Row(0).FindName("Headline") is TextBlock { Text: "自动保存" } &&
+            Row(0).FindName("NumberLabel") is TextBlock { Text: "整装待发" } &&
+            Row(0).FindName("AutoGlyph") is FontIcon { Visibility: Visibility.Visible } &&
+            Enumerable.Range(1, 15).All(i => Row(i).FindName("AutoGlyph") is FontIcon { Visibility: Visibility.Collapsed } &&
+                AutomationProperties.GetAutomationId(picker.Slots.Children[i]) == $"HomeSaveSlot{i - 1:D2}"),
+            "autosave alone gets the refresh icon and precedes manual saves in numeric order");
+        await Until(() => Row(1).FindName("Headline") is TextBlock { Text: "存档 01" } &&
+            Row(1).FindName("Progress") is StackPanel { Visibility: Visibility.Collapsed } &&
+            Row(2).FindName("Headline") is TextBlock { Text: "整装待发" } &&
+            Row(2).FindName("NumberLabel") is TextBlock { Text: "存档 02" } &&
+            Row(2).FindName("Progress") is StackPanel progress && progress.Children[0] is ProgressRing { IsIndeterminate: false, Value: 42.5 },
+            "mission first, number fallback and optional progress");
+        bool Shown(string name) => picker.CloudIndicator.FindName(name) is UIElement { Opacity: 1 };
+        bool cloud = false;
+        picker.CloudRequested += () => picker.SetCloud(cloud = !cloud, false, "Cloud", "Hint");
+        picker.SetCloud(false, false, "Cloud", "Hint");
+        await Until(() => Shown("CloudOutline") && Shown("OffLabel") && !Shown("CloudFill"), "cloud starts outlined and off");
+        Press(picker.CloudCommand);
+        await Until(() => cloud && Shown("CloudFill") && Shown("OnLabel") && !Shown("OffLabel") && picker.IsOpen && selected == -1,
+            "cloud activation settles on solid ON without selecting a save");
+        Press(picker.CloudCommand);
+        Press(picker.CloudCommand);
+        Press(picker.CloudCommand);
+        await Until(() => !cloud && Shown("CloudOutline") && Shown("OffLabel") && !Shown("OnLabel"), "cloud transition reverses cleanly");
+        foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
+        {
+            picker.RequestedTheme = theme;
+            var accent = new SolidColorBrush(theme == ElementTheme.Light ? Microsoft.UI.Colors.MidnightBlue : Microsoft.UI.Colors.Gold);
+            var muted = new SolidColorBrush(theme == ElementTheme.Light ? Microsoft.UI.Colors.Gray : Microsoft.UI.Colors.Silver);
+            picker.CloudIndicator.SetState(true, true, accent, muted);
+            await Until(() => Shown("OnLabel") && picker.CloudIndicator.FindName("CloudFill") is Microsoft.UI.Xaml.Shapes.Path fill &&
+                ReferenceEquals(fill.Fill, accent) && picker.CloudIndicator.FindName("CloudSweep") is UIElement { Opacity: 0 }, $"{theme} reduced motion ON");
+            picker.CloudIndicator.SetState(false, true, accent, muted);
+            await Until(() => Shown("OffLabel") && picker.CloudIndicator.FindName("OffLabel") is TextBlock off &&
+                ReferenceEquals(off.Foreground, muted), $"{theme} muted OFF");
+        }
         repository.ApplyCornerStyle(false);
         await Until(() => picker.Sheet.CornerRadius.TopLeft == 0, "window corner preference reaches both sheets");
         repository.ApplyCornerStyle(true);
@@ -67,6 +97,13 @@ public sealed partial class LauncherSavePickerPanel
         host.Width = 290;
         await Until(() => picker.Sheet.Width == 220 && picker.Sheet.Margin.Right == 58 &&
             picker.Sheet.CornerRadius.TopLeft > 0, "narrow dock keeps both insets");
+        await Until(() => Math.Abs(picker.CloudCommand.ActualWidth - picker.Manage.ActualWidth) <= 1 &&
+            Math.Abs(picker.CloudCommand.ActualHeight - picker.Manage.ActualHeight) <= 1 &&
+            picker.CloudCommand.ActualWidth >= 90, "equal cloud and manage targets on a narrow sheet");
+        picker.SetCloudFeedback("Offline");
+        await Until(() => picker.CloudFeedback.ActualHeight > 0 && picker.CloudFeedback.Visibility == Visibility.Visible,
+            "cloud action can give visible inline feedback");
+        picker.SetCloudFeedback("");
         Fill(3, 2);
         await Until(() => Checked(2) && !Checked(1) && picker.Scroller.ScrollableHeight == 0,
             "asynchronous refresh replaces rows and checkmark");

@@ -12,6 +12,60 @@ public sealed partial class MainWindow
     private bool CloudSavesEnabled() => LauncherCloudSaveClient.Capture(_renewal.ForRequestAsync) is not null &&
         CloudSaveConsent.IsEnabled(_settingsSession.Current.Saves.CloudBackupOwner, LauncherAccountClient.CurrentSession.Uid);
 
+    private void RefreshPickerCloud() => SavePickerPanel.SetCloud(CloudSavesEnabled(),
+        !ShellMotion || _reduceMotion || _highContrast, _text.Get("savesCloudEnabled"), _text.Get("savesCloudEnabledHint"));
+
+    private bool _pickerCloudBusy;
+
+    private void TogglePickerCloud()
+    {
+        if (_closed || _pickerCloudBusy || _launchInFlight || GameSettingsSession.IsRunning || !SavePickerPanel.IsOpen) return;
+        _ = _modules.Save.RunAsync("saves.preference", TogglePickerCloudAsync);
+    }
+
+    private async Task TogglePickerCloudAsync()
+    {
+        var token = _modules.Save.Token;
+        if (_pickerCloudBusy || token.IsCancellationRequested || !SavePickerPanel.IsOpen) return;
+        _pickerCloudBusy = true;
+        try
+        {
+            bool enable = !CloudSavesEnabled();
+            SavePickerPanel.SetCloudFeedback("");
+            if (enable && LauncherCloudSaveClient.Capture(_renewal.ForRequestAsync) is null)
+            {
+                string? reason = LauncherOnlineStatus.AccountsDisabled ? "accountIpDisabled" :
+                    LauncherOnlineStatus.ManualOffline || LauncherOnlineStatus.NetworkToken.IsCancellationRequested ? "contentCheckOffline" :
+                    _cloudSignInPending || _signIn is not null ? "accountWaiting" : _account is not null ? "accountUnavailable" : null;
+                if (reason is not null)
+                {
+                    SavePickerPanel.SetCloudFeedback(_text.Get(reason));
+                    return;
+                }
+                if (Root.XamlRoot is not { } root) return;
+                var theme = LauncherDialogTheme.FromPalette(GetShellPalette(), _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+                var dialog = LauncherDialog.Create(root, theme, _text.Get("savesCloudTitle"),
+                    LauncherDialog.Scroll(LauncherDialog.Text(_text.Get("savesCloudAskBody"), theme)),
+                    primaryButtonText: _text.Get("savesCloudSignInEnable"), closeButtonText: _text.Get("cancel"),
+                    defaultButton: ContentDialogButton.Close);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(dialog, "HomeSaveCloudConsent");
+                AttachDialogBackSound(dialog);
+                bool Current() => !_closed && !token.IsCancellationRequested && SavePickerPanel.IsOpen &&
+                    _account is null && _signIn is null && !GameSettingsSession.IsRunning && !_launchInFlight;
+                if (await LauncherDialog.TryShowSerializedAsync(dialog, "saves", Current) != ContentDialogResult.Primary || !Current()) return;
+                SavePickerPanel.SetCloudFeedback(_text.Get("accountWaiting"));
+            }
+            await SetCloudSavesAsync(enable, token);
+            if (!_closed && SavePickerPanel.IsOpen && !token.IsCancellationRequested)
+            {
+                RefreshPickerCloud();
+                SavePickerPanel.SetCloudFeedback(CloudSavesEnabled() == enable ? "" :
+                    _text.Get(_account is null ? "accountUnavailable" : "savesCloudChoiceFailed"));
+            }
+        }
+        finally { _pickerCloudBusy = false; }
+    }
+
     private async Task SetCloudSavesAsync(bool enabled, CancellationToken token)
     {
         if (_closed || token.IsCancellationRequested || _cloudSignInPending) return;
@@ -41,6 +95,7 @@ public sealed partial class MainWindow
         }
         else ShowLauncherNotice("saves.preference", _text.Get("savesCloudTitle"), _text.Get("savesCloudChoiceFailed"));
         PreferencesPane.RefreshCloudSaveAccess();
+        if (SavePickerPanel.IsOpen) RefreshPickerCloud();
     }
 
     private async Task AskCloudSavesAsync(CancellationToken token)

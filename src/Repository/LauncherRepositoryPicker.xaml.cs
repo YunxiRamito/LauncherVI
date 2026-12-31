@@ -183,7 +183,7 @@ public sealed partial class LauncherRepositoryPicker : UserControl
             ? repo : title;
         AutomationProperties.SetName(PickerButton, label);
         AutomationProperties.SetHelpText(PickerButton, fullName == title ? string.Empty : fullName);
-        ToolTipService.SetToolTip(PickerButton, detail.Length == 0 ? fullName : $"{fullName}\n{detail}");
+        ToolTipService.SetToolTip(IconHost, detail.Length == 0 ? fullName : $"{fullName}\n{detail}");
     }
 
     /// <summary>Render the chosen project, or the placeholder when nothing is selected.</summary>

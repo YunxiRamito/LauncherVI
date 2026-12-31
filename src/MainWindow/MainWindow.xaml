@@ -800,13 +800,17 @@
                                 AutomationProperties.AutomationId="SavePickerButton">
                             <StackPanel Orientation="Horizontal" Spacing="6" AutomationProperties.AccessibilityView="Raw">
                                 <Grid Width="29" Height="28">
-                                    <Path Width="18" Height="18" VerticalAlignment="Center" HorizontalAlignment="Left"
-                                          Stroke="{Binding Foreground, ElementName=SavePickerButton}" StrokeThickness="1.25"
-                                          StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                          Data="M8,16.25 H3 Q1.75,16.25 1.75,15 V3 Q1.75,1.75 3,1.75 H12.5 L16.25,5.5 V8.5 M5,2 V6 Q5,6.75 5.75,6.75 H11 Q11.75,6.75 11.75,6 V2 M5,16 V11 Q5,10 6,10 H8" />
+                                    <Grid x:Name="SaveBadgeDisk" Width="18" Height="18" VerticalAlignment="Center" HorizontalAlignment="Left">
+                                        <Path Stroke="{Binding Foreground, ElementName=SavePickerButton}" StrokeThickness="1.25"
+                                              StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              Data="M3,16.25 Q1.75,16.25 1.75,15 V3 Q1.75,1.75 3,1.75 H12.5 L16.25,5.5 V15 Q16.25,16.25 15,16.25 Z M5,2 V6 Q5,6.75 5.75,6.75 H11 Q11.75,6.75 11.75,6 V2 M5,16 V11 Q5,10 6,10 H12 Q13,10 13,11 V16">
+                                            <Path.RenderTransform><ScaleTransform x:Name="SaveBadgeDiskScale" ScaleX="0.65" ScaleY="0.65" /></Path.RenderTransform>
+                                        </Path>
+                                    </Grid>
                                     <TextBlock x:Name="SaveBadgeText" Foreground="{StaticResource GreetingAccentBrush}"
+                                               Loaded="SaveBadge_Loaded" Unloaded="SaveBadge_Unloaded" SizeChanged="SaveBadge_SizeChanged"
                                                HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="10,0,0,0"
-                                               FontSize="11" FontWeight="Bold" IsTextScaleFactorEnabled="False"
+                                               FontFamily="Segoe UI" FontSize="11" FontWeight="Bold" IsTextScaleFactorEnabled="False"
                                                AutomationProperties.AutomationId="SaveBadgeText" />
                                 </Grid>
                                 <FontIcon Glyph="&#xE70E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" />
@@ -1108,6 +1112,14 @@
                 AutomationProperties.AutomationId="VersionFpsPreview" AutomationProperties.LiveSetting="Polite">
             <ScrollViewer x:Name="FrameScroll" IsTabStop="False" VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+            <Grid>
+            <StackPanel x:Name="SavePreviewBody" Visibility="Collapsed" Spacing="4">
+                <TextBlock x:Name="SavePreviewTitle" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{StaticResource TextBrush}" />
+                <TextBlock x:Name="SavePreviewGroup" FontSize="12" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" />
+                <TextBlock x:Name="SavePreviewPercent" FontSize="26" FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI" />
+                <Rectangle Height="1" Margin="0,3" Fill="{StaticResource LineBrush}" />
+                <TextBlock x:Name="SavePreviewDetails" FontSize="13" TextWrapping="Wrap" Foreground="{StaticResource TextBrush}" />
+            </StackPanel>
             <StackPanel x:Name="FrameBody" Spacing="4">
                 <TextBlock x:Name="FrameVersion" FontSize="13" Foreground="{StaticResource TextBrush}"
                            FontWeight="SemiBold" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/>
@@ -1127,6 +1139,7 @@
                     <TextBlock x:Name="FrameReference" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
                 </StackPanel>
             </StackPanel>
+            </Grid>
             </ScrollViewer>
         </Border>
         <!-- Present in the very first XAML tree, below onboarding and playback.

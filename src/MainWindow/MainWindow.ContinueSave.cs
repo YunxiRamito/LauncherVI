@@ -61,7 +61,7 @@ public sealed partial class MainWindow
     {
         var slot = choice.Slot;
         var (title, percent) = slot.DisplayProgress();
-        return new($"HomeSaveSlot{slot.SlotNumber:D2}", SlotLabel(slot), title, percent, slot.ModifiedLabel,
+        return new($"HomeSaveSlot{slot.SlotNumber:D2}", slot.SlotNumber!.Value, SlotLabel(slot), title, percent, slot.ModifiedLabel,
             status, () => SelectHomeSave(choice));
     }
 
@@ -74,11 +74,13 @@ public sealed partial class MainWindow
         if (SavePickerButton is null) return;
         var slot = _continueSave.Featured?.Slot;
         SaveBadgeText.Text = slot is null ? "—" : slot.IsAutosave ? "AU" : LauncherSaves.ManualSlotLabel(slot.SlotNumber!.Value);
+        RefreshSaveBadgeMask();
         var title = _text.Get("continueSavePickSlot");
         string summary = SaveSummary();
         AutomationProperties.SetName(SavePickerButton, title);
         AutomationProperties.SetItemStatus(SavePickerButton, summary);
-        ToolTipService.SetToolTip(SavePickerButton, title);
+        if (_frameAnchor == SavePickerButton && !_frameClosing && FramePreview.Visibility == Visibility.Visible)
+            DisplayFramePreview();
         SavePickerButton.IsEnabled = !_launchInFlight && !GameSettingsSession.IsRunning;
         if (SavePickerPanel.IsOpen) FillSavePicker();
         _spatialCentersValid = false;
@@ -96,6 +98,7 @@ public sealed partial class MainWindow
         if (MainInteractionBlocked || _launchInFlight || GameSettingsSession.IsRunning || !SavePickerButton.IsLoaded) return;
         HideFramePreview();
         if (_pickerPalettePending) ApplyRepositoryPickerPalette(_shellPalette, _highContrast);
+        SavePickerPanel.SetCloudFeedback(_cloudSignInPending ? _text.Get("accountWaiting") : "");
         FillSavePicker();
         PlayThemeSound("selected");
         SavePickerPanel.Show(!ShellMotion || _reduceMotion);
@@ -108,7 +111,8 @@ public sealed partial class MainWindow
         string summary = available ? SaveSummary() : _text.Get("homeSaveEmpty");
         SavePickerPanel.SetRows(available ? _continueSave.Options.Select(option =>
             SaveEntry(option, ReferenceEquals(option, selected) ? summary : null)) : [],
-            summary, _text.Get("continueSaveOpenManager"), _text.Get("homeSaveCount"));
+            summary, _text.Get("continueSaveOpenManager"));
+        RefreshPickerCloud();
     }
 
     private void SelectHomeSave(LauncherSaves.SlotChoice option)

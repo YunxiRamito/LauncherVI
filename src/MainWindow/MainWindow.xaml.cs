@@ -308,6 +308,7 @@ public sealed partial class MainWindow : Window
                 if (!MainInteractionBlocked && SavePickerButton.IsEnabled) SavePickerButton.Focus(FocusState.Programmatic);
             };
             SavePickerPanel.SoundRequested += (_, id) => PlayThemeSound(id);
+            SavePickerPanel.CloudRequested += TogglePickerCloud;
             SavePickerPanel.ManageRequested += () =>
             {
                 if (MainInteractionBlocked) return;

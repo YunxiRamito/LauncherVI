@@ -9,10 +9,13 @@ namespace LauncherVI;
 
 public sealed partial class LauncherSavePickerPanel : UserControl
 {
-    internal sealed record Entry(string Id, string Number, string Title, double? Percent, string Time, string? SelectedStatus, Action Choose)
+    internal sealed record Entry(string Id, int SlotNumber, string Number, string Title, double? Percent, string Time, string? SelectedStatus, Action Choose)
     {
+        internal bool IsAuto => SlotNumber == Engine.LauncherSaves.ManualSlotCount;
+        internal string Heading => IsAuto || Title.Length == 0 ? Number : Title;
+        internal string Subtitle => IsAuto || Title.Length == 0 ? Title : Number;
         internal string ProgressLabel => Percent is double value ? $"{value:0.##}%" : "";
-        internal string Label => string.Join(" · ", new[] { Title, Number, ProgressLabel, Time }.Where(s => s.Length > 0));
+        internal string Label => string.Join(" · ", new[] { Heading, Subtitle, ProgressLabel, Time }.Where(s => s.Length > 0));
     }
 
     private Microsoft.UI.Xaml.Media.Brush? _accent, _soft, _muted;
@@ -20,6 +23,29 @@ public sealed partial class LauncherSavePickerPanel : UserControl
     internal event EventHandler? Dismissed;
     internal event EventHandler<string>? SoundRequested;
     internal event Action? ManageRequested;
+    internal event Action? CloudRequested;
+
+    internal void SetCloud(bool enabled, bool reduceMotion, string label, string hint)
+    {
+        CloudIndicator.SetState(enabled, reduceMotion, _accent ?? Foreground, _muted ?? Foreground);
+        AutomationProperties.SetName(CloudCommand, label);
+        AutomationProperties.SetItemStatus(CloudCommand, enabled ? "ON" : "OFF");
+        AutomationProperties.SetHelpText(CloudCommand, hint);
+        ToolTipService.SetToolTip(CloudCommand, hint);
+    }
+
+    internal void SetCloudFeedback(string message)
+    {
+        CloudFeedback.Text = message;
+        CloudFeedback.Foreground = Foreground;
+        CloudFeedback.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void Cloud_Click(object sender, RoutedEventArgs args)
+    {
+        if (IsOpen && !_closing) CloudRequested?.Invoke();
+    }
+
     private Storyboard? _motion;
     private bool _reduceMotion, _closing;
     private Action? _afterClose;
@@ -42,7 +68,7 @@ public sealed partial class LauncherSavePickerPanel : UserControl
 
     private void FitSheet() => _dock.Arrange(this, Sheet, 320, alignRight: true);
 
-    internal void SetRows(IEnumerable<Entry> entries, string empty, string manage, string countFormat)
+    internal void SetRows(IEnumerable<Entry> entries, string empty, string manage)
     {
         if (_closing) return;
         string? previous = IsOpen && XamlRoot is { } root && FocusManager.GetFocusedElement(root) is Button current
@@ -51,9 +77,9 @@ public sealed partial class LauncherSavePickerPanel : UserControl
         ManageLabel.Text = manage;
         AutomationProperties.SetName(Manage, manage);
         Manage.Foreground = Foreground;
-        CountLabel.Foreground = _muted ?? Foreground;
-        Button? target = previous == "HomeSaveManage" ? Manage : null;
-        foreach (var entry in entries)
+        Button? target = previous switch { "HomeSaveManage" => Manage, "HomeSaveCloud" => CloudCommand, _ => null };
+        // 只改变显示次序，不改变首页按待选或最近写入决定的角标。
+        foreach (var entry in entries.OrderByDescending(e => e.IsAuto).ThenBy(e => e.SlotNumber))
         {
             var content = new SavePickerRow { Foreground = Foreground };
             var row = new Button { Style = (Style)Resources["SaveCommand"], Content = content, Foreground = Foreground };
@@ -66,7 +92,6 @@ public sealed partial class LauncherSavePickerPanel : UserControl
             Slots.Children.Add(row);
             if (previous == entry.Id || (previous is null && entry.SelectedStatus is not null)) target = row;
         }
-        CountLabel.Text = string.Format(countFormat, Slots.Children.Count);
         if (Slots.Children.Count == 0)
             Slots.Children.Add(new TextBlock { Text = empty, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8, 7, 8, 7) });
         target ??= Slots.Children.OfType<Button>().FirstOrDefault() ?? Manage;
@@ -153,7 +178,7 @@ public sealed partial class LauncherSavePickerPanel : UserControl
         if (args.Key is not (VirtualKey.Up or VirtualKey.Down or VirtualKey.Home or VirtualKey.End
             or VirtualKey.GamepadDPadUp or VirtualKey.GamepadDPadDown or VirtualKey.GamepadLeftThumbstickUp
             or VirtualKey.GamepadLeftThumbstickDown)) return;
-        var rows = Slots.Children.OfType<Button>().Append(Manage).ToList();
+        var rows = Slots.Children.OfType<Button>().Append(CloudCommand).Append(Manage).ToList();
         int index = FocusManager.GetFocusedElement(XamlRoot) is Button button ? rows.IndexOf(button) : -1;
         int next = args.Key switch
         {

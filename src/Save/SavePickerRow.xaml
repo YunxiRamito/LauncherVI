@@ -16,11 +16,13 @@
                 Width="3" CornerRadius="1.5" />
         <Grid HorizontalAlignment="Left">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition x:Name="HeadlineColumn" Width="*" />
+                <ColumnDefinition x:Name="SubtitleColumn" Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBlock x:Name="Headline" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-            <TextBlock x:Name="NumberLabel" Grid.Column="1" FontSize="12" Margin="6,0,0,0" VerticalAlignment="Center" />
+            <FontIcon x:Name="AutoGlyph" Glyph="&#xE895;" FontSize="13" VerticalAlignment="Center" Margin="0,0,6,0" Visibility="Collapsed" />
+            <TextBlock x:Name="Headline" Grid.Column="1" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+            <TextBlock x:Name="NumberLabel" Grid.Column="2" FontSize="12" Margin="6,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
         </Grid>
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>

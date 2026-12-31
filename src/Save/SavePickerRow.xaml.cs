@@ -10,11 +10,19 @@ public sealed partial class SavePickerRow : UserControl
 
     internal void Populate(LauncherSavePickerPanel.Entry entry, Button owner, Brush accent, Brush muted)
     {
-        Headline.IsTextTrimmedChanged += (text, _) => ToolTipService.SetToolTip(owner, text.IsTextTrimmed ? entry.Label : null);
-        bool named = entry.Title.Length > 0;
-        Headline.Text = named ? entry.Title : entry.Number;
-        NumberLabel.Text = entry.Number;
-        NumberLabel.Visibility = named ? Visibility.Visible : Visibility.Collapsed;
+        void UpdateHint() => ToolTipService.SetToolTip(owner, Headline.IsTextTrimmed || NumberLabel.IsTextTrimmed ? entry.Label : null);
+        Headline.IsTextTrimmedChanged += (_, _) => UpdateHint();
+        NumberLabel.IsTextTrimmedChanged += (_, _) => UpdateHint();
+        Headline.Text = entry.Heading;
+        NumberLabel.Text = entry.Subtitle;
+        NumberLabel.Visibility = entry.Subtitle.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (entry.IsAuto)
+        {
+            AutoGlyph.Visibility = Visibility.Visible;
+            AutoGlyph.Foreground = accent;
+            HeadlineColumn.Width = GridLength.Auto;
+            SubtitleColumn.Width = new GridLength(1, GridUnitType.Star);
+        }
         Timestamp.Text = entry.Time;
         Timestamp.Foreground = NumberLabel.Foreground = muted;
         Indicator.Background = CheckIcon.Foreground = accent;
