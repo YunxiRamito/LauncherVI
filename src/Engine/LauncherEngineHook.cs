@@ -11,7 +11,7 @@ namespace LauncherVI.Engine;
 internal static class LauncherEngineHook
 {
     internal const string ContractName = "enginehook-v1";
-    internal static readonly Version MinimumVersion = new(2, 1, 0, 0);
+    internal static readonly Version MinimumVersion = new(2, 0, 0, 3);
     internal const long RequiredExtraSpaceBytes = 200L * 1024 * 1024 * 1024;
     internal const string HomeFolderName = "enginehook";
     internal const string HomeEnvVar = "ENGINEHOOK_HOME";

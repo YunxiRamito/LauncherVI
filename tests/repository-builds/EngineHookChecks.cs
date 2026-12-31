@@ -187,7 +187,7 @@ internal static class EngineHookChecks
         return new RepositoryVersion
         {
             Name = "3.3",
-            Requirement = new RepositoryLaunchRequirement("2.1.0", LauncherEngineHook.ContractName, true),
+            Requirement = new RepositoryLaunchRequirement("2.0.0.3", LauncherEngineHook.ContractName, true),
             Executable = new RepositoryBuildAsset { EntryPoint = "enginehook.exe" },
             Launch = new RepositoryLaunchSpec
             {
@@ -220,10 +220,10 @@ internal static class EngineHookChecks
 
         check(current.IsLauncherCompatible
             && current.Requirement.Contract == LauncherEngineHook.ContractName
-            && current.MinLauncherVersion == "2.1.0"
-            && !RepositoryLaunchRequirement.Read(Repo, current.ContractSource!.Value.Version, new Version(2, 0, 0, 1)).Allowed
-            && RepositoryLaunchRequirement.Read(Repo, current.ContractSource!.Value.Version, new Version(2, 1, 0, 0)).Allowed,
-            "enginehook-v1 contract gated at 2.1.0");
+            && current.MinLauncherVersion == "2.0.0.3"
+            && !RepositoryLaunchRequirement.Read(Repo, current.ContractSource!.Value.Version, new Version(2, 0, 0, 2)).Allowed
+            && RepositoryLaunchRequirement.Read(Repo, current.ContractSource!.Value.Version, new Version(2, 0, 0, 3)).Allowed,
+            "enginehook-v1 contract gated at 2.0.0.3");
 
         check(repo.Description("zh-CN").Contains("200", StringComparison.Ordinal)
             && repo.Description("en").Contains("200", StringComparison.Ordinal),
