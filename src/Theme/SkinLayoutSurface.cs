@@ -71,7 +71,8 @@ internal sealed class SkinLayoutSurface : Panel
 }
 
 internal sealed record SkinLayoutSlot(FrameworkElement Element, FrameworkElement Face,
-    bool Editable = true, TextBlock? Label = null, Action<SkinLayoutScope, Brush>? ApplyInk = null);
+    bool Editable = true, TextBlock? Label = null, Action<SkinLayoutScope, Brush>? ApplyInk = null,
+    Panel? SourcePanel = null, UIElement? VisibilityOwner = null);
 
 /// <summary>Reverses only values installed by this layout. A later native state change wins.</summary>
 internal sealed class SkinLayoutScope : IDisposable
@@ -137,9 +138,12 @@ internal sealed class SkinLayoutScope : IDisposable
 
     // Move the existing component as a unit so all its automation IDs, validation, handlers,
     // dynamic state, focus targets and native safety checks survive both adoption and restoration.
-    internal Grid? Move(FrameworkElement element, Grid destination, SkinLayoutNode node)
+    internal Grid? Move(SkinLayoutSlot slot, Grid destination, SkinLayoutNode node)
     {
-        if (element.Parent is not Panel parent) return null;
+        var element = slot.Element;
+        // A ScrollViewer can own the content before WinUI connects its visual tree.
+        // Only use a host-supplied panel, and verify membership before moving anything.
+        if ((element.Parent ?? slot.SourcePanel) is not Panel parent) return null;
         int index = parent.Children.IndexOf(element);
         if (index < 0) return null;
         var holder = new Grid();
@@ -151,6 +155,8 @@ internal sealed class SkinLayoutScope : IDisposable
         {
             if (current is UIElement visual) ancestors.Add(visual);
         }
+        if (slot.VisibilityOwner is { } owner && !ancestors.Contains(owner))
+            ancestors.Add(owner);
         void SyncVisibility(DependencyObject? sender, DependencyProperty? property) =>
             holder.Visibility = ancestors.All(item => item.Visibility == Visibility.Visible)
                 ? Visibility.Visible : Visibility.Collapsed;
