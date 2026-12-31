@@ -9,7 +9,8 @@ using Windows.System;
 
 namespace LauncherVI;
 
-internal enum ShellPage { Home, Launch, Workshop, Settings }
+// Stable keyboard IDs. The physical order is defined by ShellLinks and the active skin.
+internal enum ShellPage { Home, Launch, Workshop, Settings, Multiplayer }
 
 // Centre the three page titles in the same row as the workshop tabs.
 internal static class ShellPageHeader
@@ -68,7 +69,7 @@ public sealed partial class MainWindow
 
     private void InitializeShell()
     {
-        _links = [NavHome, NavLaunch, NavWorkshop, NavSettings];
+        _links = [NavHome, NavLaunch, NavWorkshop, NavSettings, NavMultiplayer];
         for (int i = 0; i < _links.Length; i++)
         {
             var button = _links[i];
@@ -120,6 +121,8 @@ public sealed partial class MainWindow
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated) HideFramePreview();
         };
+        RepositoryPickerPanel.Dismissed += (_, _) => MultiplayerRepositoryClosed();
+        _modules.GameLaunch.OnClose("multiplayer.page", LeaveMultiplayerPage);
         _modules.Core.OnClose("Shell", () =>
         {
             ++_navigationGeneration;
@@ -146,7 +149,8 @@ public sealed partial class MainWindow
             Root.XamlRoot is not { } root || FocusManager.GetFocusedElement(root) is not Button source) return;
         var key = ShellDirectionKey(args.Key);
         if (key is not (VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down) ||
-            _spatialControls.Contains(source) || (source.Parent != ShellLinks && (!OnLaunchPage || MainInteractionBlocked)) ||
+            _spatialControls.Contains(source) || (source.Parent != ShellLinks &&
+                (_visiblePage is not (ShellPage.Launch or ShellPage.Multiplayer) || MainInteractionBlocked)) ||
             !CanReceiveShellFocus(source) || !ShellOwnsShortcut()) return;
         if (ShellNeighbor(source, key) is not { } next)
         {
@@ -198,7 +202,7 @@ public sealed partial class MainWindow
 
     private Control? ShellNeighbor(Button source, VirtualKey key)
     {
-        // Physical navigation follows the visible strip. _links keeps the stable page IDs for Ctrl+1..4.
+        // Physical navigation follows the visible strip. _links keeps the stable page IDs for Ctrl+1..5.
         if (source.Parent == ShellLinks)
         {
             if (key == (SideNavigationActive ? VirtualKey.Up : VirtualKey.Left)) return AdjacentButton(ShellLinks, source, -1);
@@ -209,12 +213,25 @@ public sealed partial class MainWindow
             if (MainOverlayOpen) return null;
             if (_shellEntry is { } entry && entry.Navigation == _navigationGeneration &&
                 entry.Target.TryGetTarget(out var previous) && CanReceiveShellFocus(previous)) return previous;
+            if (_visiblePage == ShellPage.Multiplayer) return MultiplayerEdgeButton();
             if (DatabaseHost.Visibility == Visibility.Visible)
                 return AvailableButton(_scoutTabs.ElementAtOrDefault((int)_scoutSection).Tab)
                     ?? _scoutTabs.Select(item => item.Tab).FirstOrDefault(CanReceiveShellFocus) ?? AvailableButton(DatabaseRefresh);
             if (OnLaunchPage) return ReachableShelfButton() ?? AvailableButton(ShelfBrowse);
             return BottomNavigationActive ? HomeActionTarget ?? FirstDockButton ?? HomeMenuTarget
                 : HomeMenuTarget ?? HomeActionTarget ?? FirstDockButton;
+        }
+        if (_visiblePage == ShellPage.Multiplayer && !MainInteractionBlocked)
+        {
+            if (_mpView == MultiplayerView.Choice)
+            {
+                if (source == MpOfficial && key == VirtualKey.Right) return AvailableButton(MpExplore);
+                if (source == MpExplore && key == VirtualKey.Left) return AvailableButton(MpOfficial);
+            }
+            var edge = SideNavigationActive ? VirtualKey.Left : BottomNavigationActive ? VirtualKey.Down : VirtualKey.Up;
+            if (key != edge) return null;
+            return source == MultiplayerEdgeButton() || (_mpView == MultiplayerView.Choice && source == MpExplore)
+                ? ActiveShellLink : null;
         }
         if (!OnLaunchPage || MainInteractionBlocked) return null;
         if (SideNavigationActive && key == VirtualKey.Left &&
@@ -266,6 +283,16 @@ public sealed partial class MainWindow
         };
     }
 
+    private bool _shellIconsOnly;
+
+    private Button? MultiplayerEdgeButton() => _mpView switch
+    {
+        MultiplayerView.Choice => AvailableButton(MpOfficial) ?? AvailableButton(MpExplore),
+        MultiplayerView.Official when BottomNavigationActive => AvailableButton(MultiplayerJoin) ?? AvailableButton(MultiplayerPicker),
+        MultiplayerView.Explore when BottomNavigationActive => AvailableButton(MpConnect) ?? AvailableButton(MpBack),
+        _ => AvailableButton(MpBack)
+    };
+
     private LauncherThemePack? _shellArtPack;
     private bool _shellArtVisible;
     private void RefreshShellArtwork(double width)
@@ -277,31 +304,32 @@ public sealed partial class MainWindow
         if (ReferenceEquals(_shellArtPack, pack) && _shellArtVisible == visible) return;
         _shellArtPack = pack;
         _shellArtVisible = visible;
-        SetShellLabels(SideNavigationActive);
+        SetShellLabels(SideNavigationActive, _shellIconsOnly);
     }
 
-    private void SetShellLabels(bool vertical)
+    private void SetShellLabels(bool vertical, bool iconsOnly = false)
     {
-        string[] titles = ["shellHome", "shellLaunch", "workshopSection", "settings"];
-        string[] slots = ["navigation.home", "navigation.database", "navigation.workshop", "navigation.settings"];
-        string[] glyphs = ["\uE80F", "\uE9D9", "\uE719", "\uE713"];
+        _shellIconsOnly = iconsOnly;
+        string[] titles = ["shellHome", "shellLaunch", "workshopSection", "settings", "shellMultiplayer"];
+        string[] slots = ["navigation.home", "navigation.database", "navigation.workshop", "navigation.settings", "navigation.multiplayer"];
+        string[] glyphs = ["\uE80F", "\uE9D9", "\uE719", "\uE713", "\uE716"];
         for (int i = 0; i < _links.Length; i++)
         {
             string label = _text.Get(titles[i]);
             var art = _shellArtVisible ? SkinSlotArt.Create(_shellArtPack, slots[i], glyphs[i], 27) : null;
-            if (art is not null)
+            if (art is not null && !iconsOnly)
             {
                 var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
                 row.Children.Add(art);
                 row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
                 _links[i].Content = row;
             }
-            else if (vertical)
+            else if (vertical || iconsOnly)
             {
                 var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
                 row.Children.Add(new FontIcon { Glyph = glyphs[i], FontSize = 16,
                     FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") });
-                row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+                if (!iconsOnly) row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
                 _links[i].Content = row;
             }
             else _links[i].Content = label;
@@ -373,6 +401,10 @@ public sealed partial class MainWindow
         TitleBar.ColumnDefinitions[2].MinWidth = tools;
         double available = width - CaptionInset.Width.Value - tools;
         double fixedLeft = gutter + TitleBarContent.ColumnSpacing;
+        // At high DPI five translated labels may no longer fit even without the brand.
+        // Keep shortcut tooltips and screen-reader names on the compact strip.
+        bool iconsOnly = !DetachedNavigation && available - fixedLeft < 340;
+        if (iconsOnly != _shellIconsOnly) SetShellLabels(SideNavigationActive, iconsOnly);
         VersionBadge.Visibility = width < 870 ? Visibility.Collapsed : Visibility.Visible;
         BrandFit.MaxWidth = double.PositiveInfinity;
         TitleBrand.Measure(space);
@@ -431,6 +463,7 @@ public sealed partial class MainWindow
     {
         bool move = page != _visiblePage;
         if (move) RememberShellPage(page);
+        if (move && _visiblePage == ShellPage.Multiplayer) LeaveMultiplayerPage();
         bool settingsChanged = (_visiblePage == ShellPage.Settings) != (page == ShellPage.Settings);
         _visiblePage = page;
         if (settingsChanged) UpdateWallpaperPlaybackState();
@@ -438,6 +471,9 @@ public sealed partial class MainWindow
         // WinUI can apply the parent fade to each child separately. Keep the
         // underlying page arranged for a fast return, but out of the blend.
         Stage.Opacity = page == ShellPage.Home ? 1 : 0;
+        MultiplayerPane.Visibility = page == ShellPage.Multiplayer ? Visibility.Visible : Visibility.Collapsed;
+        MultiplayerPane.IsHitTestVisible = page == ShellPage.Multiplayer && !MainInteractionBlocked;
+        if (page == ShellPage.Multiplayer) RefreshMultiplayerPage();
         // Repository and save settings share the database tab but own the entire content area.
         DatabaseHost.Opacity = page == ShellPage.Launch && !PreferencesPane.IsOpen ? 1 : 0;
         DatabaseHost.IsHitTestVisible = page == ShellPage.Launch &&
@@ -449,10 +485,12 @@ public sealed partial class MainWindow
         {
             var link = _links[i];
             bool selected = (ShellPage)i == page;
-            link.Foreground = (Brush)Root.Resources[selected ? "GreetingAccentBrush" : "TextBrush"];
+            if (!PosterTitle || DetachedNavigation || _mpTitle is null)
+                link.Foreground = (Brush)Root.Resources[selected ? "GreetingAccentBrush" : "TextBrush"];
             link.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
             AutomationProperties.SetItemStatus(link, selected ? _text.Get("shellActive") : string.Empty);
         }
+        SyncPosterTitle();
         // A same-page refresh rewrites the native foreground without remounting the layout.
         if (!move && _skinStyleScope is not null) RefreshSkinVisuals();
         PositionPageMark(move);
@@ -490,6 +528,7 @@ public sealed partial class MainWindow
         if (_closed || RequiredUpdateBlocking || _startupHomePending || _themePlaybackHidesCaption || _launchLoadingScreenOpen
             || _customRepositoryDialogOpen || PreferencesPane.HasOpenTransientPopup) return;
         int ticket = ++_navigationGeneration;
+        if (!MpVisible && page != ShellPage.Multiplayer) ReleasePoster();
         HideFramePreview();
         if (RepositoryPicker.IsOpen) RepositoryPickerPanel.Dismiss();
         if (ConsolePane.IsOpen) ConsolePane.Dismiss();
@@ -508,11 +547,22 @@ public sealed partial class MainWindow
         // Settle the previous transition before capturing the next outgoing frame.
         FinishPageMotion();
         if (direction != 0) StopEntrance(DatabaseBody);
-        var outgoing = direction != 0 && ShellMotion && PagePreset != SkinMotionPreset.None
-            ? await _pageCapture.CaptureAsync(ContentViewport) : null;
+        // The full-bleed host lives outside ContentViewport. Arrange it invisibly
+        // while the departing page is still live. Never wait for a directory request.
+        bool enteringPoster = direction != 0 && page == ShellPage.Multiplayer && !_highContrast;
+        Task? firstPaint = enteringPoster ? MountPoster().FirstPaint : null;
+        var departing = direction != 0 && ShellMotion && PagePreset != SkinMotionPreset.None
+            ? _pageCapture.CaptureAsync(ContentViewport) : null;
+        if (firstPaint is { IsCompleted: false })
+            await Task.WhenAny(firstPaint, Task.Delay(350));
+        var outgoing = departing is null ? null : await departing;
         if (ticket != _navigationGeneration || _closed || RequiredUpdateBlocking || previous != _visiblePage || _startupHomePending ||
             _themePlaybackHidesCaption || _launchLoadingScreenOpen || _customRepositoryDialogOpen ||
-            PreferencesPane.HasOpenTransientPopup) return;
+            PreferencesPane.HasOpenTransientPopup)
+        {
+            if (enteringPoster && ticket == _navigationGeneration && !MpVisible) ReleasePoster();
+            return;
+        }
         FinishPageMotion();
         // Opening a section also cancels any previous in-flight dismissal.
         if (page is ShellPage.Workshop or ShellPage.Settings)
@@ -567,7 +617,20 @@ public sealed partial class MainWindow
     private void AnimatePage(int direction, RenderTargetBitmap? outgoing)
     {
         var preset = PagePreset;
-        if (direction == 0 || !ShellMotion || preset == SkinMotionPreset.None) return;
+        if (direction == 0) return;
+        bool animate = ShellMotion && preset != SkinMotionPreset.None;
+        bool blendPoster = false;
+        if (MpVisible && _mpPoster is { } poster)
+        {
+            if (poster.FirstPaint.IsCompleted)
+            {
+                MpArtHost.OpacityTransition = null;
+                MpArtHost.Opacity = 1;
+                blendPoster = animate && PosterMotionEnabled;
+            }
+            else _ = RevealLatePosterAsync(poster);
+        }
+        if (!animate) return;
         var spec = SkinMotionPolicy.Spec(preset);
         var story = new Storyboard { FillBehavior = FillBehavior.HoldEnd };
         _pageMotion = story;
@@ -591,8 +654,10 @@ public sealed partial class MainWindow
             var incoming = PageTransform();
             PageMotionHost.RenderTransform = incoming;
             Move(incoming, entering: true);
-            SkinMotionEffects.Tween(story, PageMotionHost, "Opacity", outgoing is null ? .65 : .20, 1,
-                preset == SkinMotionPreset.Native ? 167 : spec.EnterMs, spec);
+            int enterMs = preset == SkinMotionPreset.Native ? 167 : spec.EnterMs;
+            SkinMotionEffects.Tween(story, PageMotionHost, "Opacity", outgoing is null ? .65 : .20, 1, enterMs, spec);
+            if (blendPoster)
+                SkinMotionEffects.Tween(story, MpArtHost, "Opacity", 0, 1, enterMs, spec);
 
             CompositeTransform PageTransform() => new()
             {

@@ -5,7 +5,7 @@ namespace LauncherVI;
 
 internal static class UrsaActivatorChecks
 {
-    private static void VerifyInstallation(string root, string prefix)
+    private static void VerifyInstallation(string root, string prefix, string layout = "ursa-v1")
     {
         // Synthetic data only. No process, licensing server or actual game files.
         const string name = "Ursa_卡密激活器.exe";
@@ -16,7 +16,7 @@ internal static class UrsaActivatorChecks
         File.WriteAllBytes(executable, [1, 2, 3]);
         var record = new WorkshopInstalledRecord
         {
-            Kind = "mod", Id = "community.ursa", SourceType = "workshop", PackLayout = "ursa-v1",
+            Kind = "mod", Id = "community.ursa", SourceType = "workshop", PackLayout = layout,
             InstalledPath = root, PackTargetPrefix = prefix, InstallId = Guid.NewGuid().ToString("N"),
             Sha256 = new string('a', 64), Files = [relative],
             FileHashes = new() { [relative] = LauncherWorkshopStore.ComputeFileSha256(executable) },
@@ -50,7 +50,7 @@ internal static class UrsaActivatorChecks
         core.Files.Add(relative);
         ExpectLock(true);
 
-        string license = Path.Combine(directory, "mods", "ursa_4s", "ursa_seat.lic");
+        string license = Path.Combine(directory, layout == "ursa-v2" ? "ursa_data/4s" : "mods/ursa_4s", "ursa_seat.lic");
         Directory.CreateDirectory(Path.GetDirectoryName(license)!);
         ExpectStatus("待检查");
         WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.NotActivated);
@@ -93,6 +93,7 @@ internal static class UrsaActivatorChecks
         {
             VerifyInstallation(Path.Combine(temp, "root-layout"), "");
             VerifyInstallation(Path.Combine(temp, "bin-layout"), "bin");
+            VerifyInstallation(Path.Combine(temp, "isolated-layout"), "bin", "ursa-v2");
             string? mode = null;
             string? token = null;
             int forcedExit = int.MinValue;

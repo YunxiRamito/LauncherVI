@@ -7,7 +7,7 @@ public sealed partial class WorkshopPane
 {
     private const string UrsaActivatorName = "Ursa_卡密激活器.exe";
     internal static bool IsUrsaInstallation(WorkshopInstalledRecord record) =>
-        record is { Kind: "mod", Id: "community.ursa", SourceType: "workshop", PackLayout: "ursa-v1",
+        record is { Kind: "mod", Id: "community.ursa", SourceType: "workshop", PackLayout: "ursa-v1" or "ursa-v2",
             InstalledPath.Length: > 0, PackTargetPrefix: null or "" or "bin", PackComponents.Count: > 0 } &&
         Path.IsPathFullyQualified(record.InstalledPath);
 
@@ -16,8 +16,9 @@ public sealed partial class WorkshopPane
     private static string InstalledUrsaDirectory(WorkshopInstalledRecord record) =>
         record.PackTargetPrefix == "bin" ? Path.Combine(record.InstalledPath, "bin") : record.InstalledPath;
 
-    private static string UrsaLicensePath(string directory) =>
-        Path.Combine(directory, "mods", "ursa_4s", "ursa_seat.lic");
+    private static string UrsaLicensePath(WorkshopInstalledRecord record) =>
+        Path.Combine(InstalledUrsaDirectory(record),
+            record.PackLayout == "ursa-v2" ? "ursa_data/4s" : "mods/ursa_4s", "ursa_seat.lic");
 
     private static FileStream? LockInstalledActivator(WorkshopItem item, WorkshopInstalledRecord record,
         CancellationToken cancellation)
@@ -31,6 +32,7 @@ public sealed partial class WorkshopPane
             installed.PackTargetPrefix != record.PackTargetPrefix || installed.InstalledAt != record.InstalledAt ||
             installed.Sha256 != record.Sha256 || installed.TargetBuildId != record.TargetBuildId ||
             installed.TargetVersion != record.TargetVersion || item.Pack is not { } pack ||
+            installed.PackLayout != record.PackLayout || installed.PackLayout != pack.Layout ||
             !item.TargetRepos.Contains(installed.TargetRepo, StringComparer.OrdinalIgnoreCase)) return null;
 
         var target = LauncherWorkshopStore.LoadDeployedBuilds()
@@ -53,7 +55,7 @@ public sealed partial class WorkshopPane
             record.FileHashes is null || !record.FileHashes.TryGetValue(member, out var expected) ||
             expected is not { Length: 64 }) return null;
         string directory = InstalledUrsaDirectory(record);
-        string license = UrsaLicensePath(directory);
+        string license = UrsaLicensePath(record);
         if (LauncherPaths.HasReparsePoint(Path.GetPathRoot(directory)!, directory) ||
             LauncherPaths.HasReparsePoint(directory, Path.GetDirectoryName(license)!) ||
             Directory.Exists(license) || (File.Exists(license) && !LauncherPaths.TryResolveFileInside(directory, license, out _)) ||
@@ -100,7 +102,7 @@ public sealed partial class WorkshopPane
     internal static void CachePackLicense(WorkshopInstalledRecord record, UrsaActivatorCli.State state)
     {
         if (!IsUrsaInstallation(record)) return;
-        string path = UrsaLicensePath(InstalledUrsaDirectory(record));
+        string path = UrsaLicensePath(record);
         lock (LicenseChecks)
         {
             LicenseChecks.Remove(path);
@@ -114,7 +116,7 @@ public sealed partial class WorkshopPane
     internal static string PackLicenseLabel(WorkshopInstalledRecord record, string language)
     {
         if (!IsUrsaInstallation(record)) return "";
-        string path = UrsaLicensePath(InstalledUrsaDirectory(record));
+        string path = UrsaLicensePath(record);
         lock (LicenseChecks)
         {
             // Cold rows do no I/O. A verified row checks metadata for one known

@@ -12,7 +12,7 @@ public sealed partial class WorkshopPane
     private bool _packActivationOpen;
 
     private static bool CanShowPackActivation(WorkshopItem item) =>
-        item is { Kind: "mod", Id: "community.ursa", Pack: { Layout: "ursa-v1", ActivationProvider: "ursa" } };
+        item is { Kind: "mod", Id: "community.ursa", Pack: { IsUrsa: true, ActivationProvider: "ursa" } };
 
     private string PackActivationLabel(WorkshopItem item) => CanShowPackActivation(item)
         ? PackText("激活 Ursa", "啟用 Ursa", "Activate Ursa", "Ursa を有効化")

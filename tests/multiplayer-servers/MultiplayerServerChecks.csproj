@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Launch/MultiplayerServer.cs" Link="MultiplayerServer.cs" />
+    <Compile Include="../../src/Launch/MultiplayerDirectory.cs" Link="MultiplayerDirectory.cs" />
+    <Compile Include="../../src/Launch/MultiplayerClient.cs" Link="MultiplayerClient.cs" />
+  </ItemGroup>
+</Project>

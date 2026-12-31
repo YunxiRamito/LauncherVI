@@ -9,7 +9,7 @@ internal static class WorkshopPackChecks
     internal static async Task VerifyFixtureAsync(string root, string draft, string directory)
     {
         var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(File.ReadAllText(draft)).Items.Single();
-        if (item.Pack is not { Layout: "ursa-v1", ActivationProvider: "ursa" } pack)
+        if (item.Pack is not { Layout: "ursa-v1" or "ursa-v2", ActivationProvider: "ursa" } pack)
             throw new InvalidDataException("Expected the reviewed vehicle pack layout.");
         var archives = new Dictionary<string, string>();
         foreach (string path in Directory.EnumerateFiles(directory, "*.zip"))
@@ -110,6 +110,17 @@ internal static class WorkshopPackChecks
             }
         })!;
         var larpItem = Parse(larpEntry).Single();
+        var isolated = larpEntry.DeepClone();
+        isolated["pack"]!["layout"] = "ursa-v2";
+        isolated["pack"]!.AsObject().Remove("targetProfiles");
+        isolated["targetRepos"] = new JsonArray("skuza-oss/vodka", "recompdev/tequila", "TrustNo1/Darner");
+        Check(Parse(isolated).Single().Pack is { Layout: "ursa-v2", Targets.Count: 3 },
+            "The isolated Ursa core must support its three standard targets.");
+        isolated["targetRepos"] = new JsonArray("skuza-oss/vodka-continued");
+        Check(Parse(isolated).Count == 0, "Additional targets require explicit profiles.");
+        isolated["targetRepos"] = new JsonArray("TrustNo1/Darner");
+        isolated["id"] = "community.other";
+        Check(Parse(isolated).Count == 0, "Other mods cannot claim the Ursa layout.");
         Check(larpItem.Pack?.Targets?["gamingwithhomie/larp"].Prefix == "bin",
             "Explicit Ursa target capability is retained");
         var missingProfile = larpEntry.DeepClone();

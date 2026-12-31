@@ -24,6 +24,7 @@ public sealed partial class MainWindow
                 ShellPage.Settings => "settings",
                 ShellPage.Workshop => "workshop",
                 ShellPage.Launch => "database",
+                ShellPage.Multiplayer => "multiplayer",
                 _ => "home",
             };
             if (PreferencesPane.IsOpen && PreferencesPane.CurrentSkinSection is { Length: > 0 } section)

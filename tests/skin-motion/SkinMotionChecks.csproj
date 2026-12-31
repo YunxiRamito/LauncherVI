@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Theme/SkinMotionPolicy.cs" Link="SkinMotionPolicy.cs" />
+    <Compile Include="../../src/Theme/MultiplayerTransition.cs" Link="MultiplayerTransition.cs" />
   </ItemGroup>
 </Project>

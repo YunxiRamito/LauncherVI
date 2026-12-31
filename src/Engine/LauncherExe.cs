@@ -219,6 +219,10 @@ internal static class LauncherExe
         LauncherConsoleMirror? mirror = showConsole ? LauncherConsoleMirror.Start(Path.GetFileName(fileName)) : null;
 
         var process = new TrackedProcess(info, mirror);
+        // SixM may echo its target to stdout or stderr. Mask before both the optional
+        // console mirror and the launcher's persistent game-output sink.
+        string? joinAddress = environment?.GetValueOrDefault("SIXM_LAUNCH_JOIN");
+        string? joinHost = joinAddress?.Split(':', 2)[0];
         void Relay(string? line)
         {
             if (line is null)
@@ -229,6 +233,14 @@ internal static class LauncherExe
             }
             if (string.IsNullOrWhiteSpace(line))
                 return;
+            if (!string.IsNullOrEmpty(joinAddress))
+            {
+                line = line.Replace(joinAddress, "[server]", StringComparison.OrdinalIgnoreCase);
+                if (joinHost?.Contains('.') == true)
+                    line = line.Replace(joinHost, "[server]", StringComparison.OrdinalIgnoreCase);
+                // A DNS target may also be echoed as a resolved IPv4 address.
+                line = Regex.Replace(line, @"(?<!\d)(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]{1,5})?(?!\d)", "[server]");
+            }
             mirror?.Write(line);
             sink(line);
         }

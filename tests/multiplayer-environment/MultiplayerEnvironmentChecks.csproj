@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Launch/MultiplayerEnvironment.cs" Link="MultiplayerEnvironment.cs" />
+    <Compile Include="../../src/Launch/MultiplayerComponentHashes.cs" Link="MultiplayerComponentHashes.cs" />
+  </ItemGroup>
+</Project>

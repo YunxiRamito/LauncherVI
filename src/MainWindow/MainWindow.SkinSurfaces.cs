@@ -15,7 +15,7 @@ public sealed partial class MainWindow
         if (area == "settings" && PreferencesPane.IsSettingsOverview)
             PreferencesPane.ApplyOverviewGlass(Material(), scope);
 
-        // Share one backdrop across the four tabs. The detached navigation has its
+        // Share one backdrop across the tabs. The detached navigation has its
         // own full strip and must leave the Win32 title-bar drag regions untouched.
         if (DetachedNavigation) return;
         var backdrop = new Border
