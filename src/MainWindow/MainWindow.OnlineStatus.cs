@@ -153,7 +153,8 @@ public sealed partial class MainWindow
         bool both = network && _showPermissionWarning;
         string title = network ? OnlineStatusTitle.Text : PermissionTitle.Text;
         string reason = network ? OnlineStatusReason.Text : PermissionReason.Text;
-        InstallWarningText.Text = both ? OnlineText("2 项异常", "2 項異常", "2 issues", "問題 2 件") : title;
+        InstallWarningText.Text = both ? OnlineText("2 项异常", "2 項異常", "2 issues", "問題 2 件")
+            : network ? $"{title} · {reason.Split('\n')[0]}" : title;
         if (both)
         {
             title = $"{PermissionTitle.Text} · {title}";
@@ -272,9 +273,36 @@ public sealed partial class MainWindow
     private string OnlineText(string zh, string hant, string en, string ja) =>
         _text.Language switch { "zh-Hant" => hant, "en" => en, "ja" => ja, _ => zh };
 
+    private void UpdateHomeHint()
+    {
+        if (_closed || LaunchHintHost is null) return;
+        bool warning = InstallWarningButton.Visibility == Visibility.Visible;
+        bool failed = !warning && _titleUpdates?.HasUnseenFailure == true;
+        LaunchHintHost.Visibility = warning || failed ? Visibility.Collapsed : Visibility.Visible;
+        TaskWarningButton.Visibility = failed ? Visibility.Visible : Visibility.Collapsed;
+        if (failed)
+        {
+            TaskWarningText.Text = _text.Get("homeTaskFailed");
+            AutomationProperties.SetName(TaskWarningButton, TaskWarningText.Text);
+            ToolTipService.SetToolTip(TaskWarningButton, TaskWarningText.Text);
+        }
+    }
+
+    private void TaskWarning_Click(object sender, RoutedEventArgs args)
+    {
+        if (_titleUpdates is not null) ShowTaskCenterAt(_titleUpdates.Buttons[0]);
+    }
+
+    private void TaskWarning_KeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Handled || args.Key is not (VirtualKey.Enter or VirtualKey.GamepadA or VirtualKey.Space)) return;
+        args.Handled = true;
+        if (!args.KeyStatus.WasKeyDown) TaskWarning_Click(sender, new RoutedEventArgs());
+    }
+
     private void HomeWarning_KeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Handled || args.Key != VirtualKey.Enter) return;
+        if (args.Handled || args.Key is not (VirtualKey.Enter or VirtualKey.GamepadA or VirtualKey.Space)) return;
         args.Handled = true;
         if (!args.KeyStatus.WasKeyDown && !OnlineStatusFlyout.IsOpen) OnlineStatusFlyout.ShowAt(InstallWarningButton);
     }
@@ -392,6 +420,7 @@ public sealed partial class MainWindow
         if (show)
         {
             InstallWarningButton.Visibility = Visibility.Visible;
+            UpdateHomeHint();
         }
         else
         {
@@ -404,6 +433,7 @@ public sealed partial class MainWindow
         {
             InstallWarningButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             InstallWarningButton.Opacity = 1;
+            UpdateHomeHint();
             UpdateFocusTargets();
         }
         if (_reduceMotion || _highContrast || _appearance.MotionEffects == AppearanceMotionEffects.Speed || !RepositoryStatusRow.IsLoaded)

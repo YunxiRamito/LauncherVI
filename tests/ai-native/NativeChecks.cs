@@ -147,7 +147,7 @@ public partial class App : Application
         pane.AttachServices(settings, ManagedSettings.Create(), runtime.Jobs, runtime.PortOperation,
             repositories, game, static () => null, offline);
         pane.DeepSettingsPane.BindPanes(settings, game, repositories, runtime.PortOperation,
-            runtime.UpdateCoordinator, runtime.Jobs, offline, receivers);
+            runtime.UpdateCoordinator, runtime.Jobs, offline, receivers, LauncherSettingsChanges.EditExtras);
         return pane;
     }
 
@@ -158,10 +158,12 @@ public partial class App : Application
             if (LauncherPaths.DataDir != Path.Combine(Program.Root, "fixture")) throw new Exception("Isolation check");
             bool packMenu = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_MOD_PACK_MENU_ONLY") == "1";
             bool cloud = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_CLOUD_SAVES_ONLY") == "1";
-            if (cloud || packMenu || Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_PLUGINS_ONLY") == "1")
+            bool gallery = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_EXTRA_GALLERY_ONLY") == "1";
+            if (gallery || cloud || packMenu || Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_PLUGINS_ONLY") == "1")
             {
                 _host = new Window();
-                if (cloud) await LauncherRepositoryPane.CheckCloudSavesAsync(_host);
+                if (gallery) await AiChatDrawerPane.CheckExtraGalleryAsync(_host);
+                else if (cloud) await LauncherRepositoryPane.CheckCloudSavesAsync(_host);
                 else if (packMenu) await ModsPane.CheckPackMenuAsync(_host);
                 else await PluginsPane.CheckPluginModesAsync(_host);
                 Program.Record("PASS native UI");

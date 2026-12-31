@@ -82,7 +82,8 @@ public sealed partial class MainWindow
         string consoleLabel = _text.Get("consoleHeading");
         AutomationProperties.SetName(ConsoleButton, consoleLabel);
         ToolTipService.SetToolTip(ConsoleButton, consoleLabel);
-        ApplyContinueSaveLocalization();
+        UpdateSavePicker();
+        UpdateHomeHint();
     }
 
     private void ApplyConfiguration(LauncherConfiguration config, bool deferPanelLoad = false)

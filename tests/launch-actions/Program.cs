@@ -76,15 +76,14 @@ async Task CheckContinueAsync()
     });
     var action = new ContinueSave();
     string? selected = repo;
-    Task Refresh(Func<int, string>? label = null, CancellationToken token = default) =>
-        action.RefreshAsync(access, () => selected, label ?? (id => $"group {id}"), () => clears++, () => changes++, token);
+    Task Refresh(Func<int, string>? label = null, CancellationToken token = default, Func<string?>? route = null) =>
+        action.RefreshAsync(access, () => selected, label ?? (id => $"group {id}"), () => clears++, () => changes++, token,
+            route ?? (() => LauncherSaves.ResolveSavesDirFor(settings, repo)));
     await Refresh();
-    Check(action.Options.Select(x => x.Slot.Id).SequenceEqual([active, newer]) && action.Options[0].IsActive,
-        "Prefer the active slot and reject ambiguous cross-player IDs");
+    Check(action.Options.Select(x => x.Slot.Id).SequenceEqual([newer, active]) && !action.Options.Any(x => x.IsActive),
+        "A consumed selection loses priority to the latest write; ambiguous IDs stay hidden");
     Check(File.Exists(rollback) && writes == 0 && clears == 1 && changes == 1, "Scan never repairs or writes");
-    Check(action.Select(access, repo, action.Options[0]) == ContinueSave.Selection.Ready && writes == 0,
-        "Already-active selection does not write");
-    var candidate = action.Options[1];
+    var candidate = action.Options[0];
     Check(action.Select(access, repo, candidate) == ContinueSave.Selection.Failed && writes == 1 &&
         LauncherSaves.ActiveSlotFor(settings, repo) == active && settings.Saves.PendingSlotActivations.Count == 0,
         "Denied persistence rolls back the selection");
@@ -94,7 +93,23 @@ async Task CheckContinueAsync()
         "Changed save is rejected before persistence");
     await Refresh();
     Check(action.Select(access, repo, action.Options[1]) == ContinueSave.Selection.Ready && writes == 2 &&
-        LauncherSaves.ActiveSlotFor(settings, repo) == newer, "Successful selection is scoped to the current repository");
+        LauncherSaves.PendingSlotSourceFor(settings, repo) == saves && LauncherSaves.ActiveSlotFor(settings, repo) == active,
+        "Reselecting a consumed slot queues it for the next launch");
+    await Refresh();
+    Check(action.Featured?.Slot.Id == active && action.HasPending && action.Options[0].IsActive,
+        "A pending selection wins even when another file has a later timestamp");
+    var runtime = Path.Combine(root, "runtime", "7952987A", "saves");
+    const string auto = "SARC0015~4444444444444444";
+    Slot(runtime, auto);
+    await Refresh(route: () => runtime);
+    Check(action.Featured is null && action.HasPending && action.Options.Single().Slot.IsAutosave,
+        "A pending source outside the runtime must not mark a local slot as selected");
+    LauncherSaves.ClearPendingSlot(settings, repo, () => true);
+    await Refresh(route: () => runtime);
+    Check(action.Featured?.Slot.IsAutosave == true && !action.HasPending && writes == 2,
+        "After consumption, follow the actual runtime's newest write without persisting it");
+    await Refresh(route: () => null);
+    Check(!action.RouteAvailable && action.Options.Count == 0, "Unknown route cannot fall back to a configured recovery source");
     settings.Saves.Profile = 1;
     string profile = LauncherSaves.ProfileSaves(LauncherSaves.ProfileHome(LauncherSaves.ProfilesDir, 1));
     Slot(profile, active);

@@ -59,6 +59,36 @@ internal static class RepositoryExtras
         new((value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             StringComparer.OrdinalIgnoreCase);
 
+    private const string ChoicePrefix = StateKeyPrefix + "selection.";
+    internal static string ChoiceScope(string version, string buildId) => ChoicePrefix +
+        Convert.ToHexString(JsonSerializer.SerializeToUtf8Bytes(new[] { version.ToUpperInvariant(), buildId.ToUpperInvariant() })) + ".";
+
+    internal static Dictionary<string, string> ChoicesFor(IReadOnlyDictionary<string, string> profile,
+        string scope, bool allowLegacy = false)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in profile)
+            if (key.StartsWith(scope, StringComparison.OrdinalIgnoreCase)) result[key[scope.Length..]] = value;
+        // 老配置没有构建号，只在原有活动版本首次读取时沿用，不能给新部署的版本套用。
+        if (allowLegacy && !profile.Keys.Any(k => k.StartsWith(ChoicePrefix, StringComparison.OrdinalIgnoreCase)))
+            foreach (string key in new[] { RememberKey, ChosenKey, UnchosenKey })
+                if (profile.TryGetValue(key, out var value)) result[key] = value;
+        return result;
+    }
+
+    internal static void SaveChoices(Dictionary<string, string> profile, string scope,
+        IReadOnlyDictionary<string, string> choices)
+    {
+        foreach (var key in profile.Keys.Where(k => k.StartsWith(scope, StringComparison.OrdinalIgnoreCase)).ToArray())
+            profile.Remove(key);
+        foreach (var (key, value) in choices) profile[scope + key] = value;
+    }
+
+    internal static bool HasChoices(IReadOnlyDictionary<string, string> profile) => profile.Any(pair =>
+        pair.Value == "1" && (pair.Key.Equals(RememberKey, StringComparison.OrdinalIgnoreCase) ||
+        pair.Key.StartsWith(ChoicePrefix, StringComparison.OrdinalIgnoreCase) &&
+        pair.Key.EndsWith("." + RememberKey, StringComparison.OrdinalIgnoreCase)));
+
     internal static HashSet<string>? MigrationExclusions(IReadOnlyDictionary<string, string> profile)
     {
         if (profile.GetValueOrDefault(RememberKey) != "1") return null;
@@ -69,7 +99,8 @@ internal static class RepositoryExtras
 
     /// <summary>remember / chosen / unchosen are user preferences, not per-component install state.</summary>
     internal static bool IsExtraPreferenceKey(string key) =>
-        string.Equals(key, RememberKey, StringComparison.OrdinalIgnoreCase)
+        key.StartsWith(ChoicePrefix, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(key, RememberKey, StringComparison.OrdinalIgnoreCase)
         || string.Equals(key, ChosenKey, StringComparison.OrdinalIgnoreCase)
         || string.Equals(key, UnchosenKey, StringComparison.OrdinalIgnoreCase);
 

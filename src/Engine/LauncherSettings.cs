@@ -1285,7 +1285,11 @@ internal sealed class LauncherSettings
                 continue;
             }
             var cleaned = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var entry in profile.Value.Take(64))
+            // 组件状态按构建累积，不能挤掉后面的启动参数或截断另一构建的选择。
+            static bool Component(KeyValuePair<string, string> entry) =>
+                entry.Key.StartsWith("extra.", StringComparison.OrdinalIgnoreCase);
+            foreach (var entry in profile.Value.Where(e => !Component(e)).Take(64)
+                         .Concat(profile.Value.Where(Component).Take(2048)))
             {
                 string key = Clean(entry.Key);
                 string value = Clean(entry.Value);

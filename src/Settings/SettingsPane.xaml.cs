@@ -27,7 +27,7 @@ public sealed partial class SettingsPane : UserControl
     internal void BindPanes(WindowSettings settings, GameDirectoryAccess paths, RepositoryAccess repositories,
         Engine.LauncherPortOperation ports, Engine.LauncherUpdateCoordinator updates, Engine.LauncherJobManager jobs,
         Ai.AiProtocolClient.RenewSession renew, WorkshopReceivers receivers,
-        Action<LauncherRepositoryPane>? bindCloudSaves = null)
+        Func<string, Action<Dictionary<string, string>>, bool> editExtras, Action<LauncherRepositoryPane>? bindCloudSaves = null)
     {
         AiIntegrationControl.Renew = renew;
         _presetService = new(settings.Read, repositories.Read, ports, settings.TryCommit);
@@ -44,7 +44,7 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.AttachServices(ports, updates, repositories, settings);
         BindWorkshopNotifications(receivers);
         PrecompileControl.AttachServices(jobs, ports, updates, paths, repositories, settings);
-        _bindManage = pane => pane.AttachServices(ports, updates, repositories, settings);
+        _bindManage = pane => pane.AttachServices(ports, updates, repositories, settings, jobs, new LaunchExtraChoices(editExtras));
         AttachServices(updates, settings);
     }
 

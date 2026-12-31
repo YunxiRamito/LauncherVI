@@ -6,25 +6,30 @@ internal readonly record struct LaunchSavePreparation(bool ProfileUnavailable, S
 {
     internal bool CanSkip => Failure?.FailureOperation is "SaveConflict" or "SaveSourceMissing" or "SaveInvalid";
 
+    // Preview gets an isolated plan. At launch, mutate only the plan passed to the game.
+    internal static string? Route(int profile, Dictionary<string, string> environment, string executable)
+    {
+        if (profile == 0) return LauncherSaves.ResolveRuntimeSavesDir(environment, LauncherPaths.DataDir);
+        string home = LauncherSaves.ProfileHome(LauncherSaves.ProfilesDir, profile);
+        if (!LauncherSaves.RouteProfile(environment, home, LauncherVersionContract.PortEnvPrefix(executable)))
+            return null;
+        string runtime = LauncherSaves.ResolveRuntimeSavesDir(environment, LauncherPaths.DataDir);
+        return StringComparer.OrdinalIgnoreCase.Equals(runtime, LauncherSaves.ProfileSaves(home)) ? runtime : null;
+    }
+
     internal static LaunchSavePreparation Apply(LauncherSettings settings, string repo,
         Dictionary<string, string> environment, string executable, Func<bool> persist,
         Action<string> log, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         string slot = LauncherSaves.ActiveSlotFor(settings, repo);
-        string directory;
         int profile = settings.Saves.Profile;
-        if (profile > 0)
-        {
-            string home = LauncherSaves.ProfileHome(LauncherSaves.ProfilesDir, profile);
-            if (!LauncherSaves.RouteProfile(environment, home, LauncherVersionContract.PortEnvPrefix(executable)))
-                return new(true, null);
-            directory = LauncherSaves.ProfileSaves(home);
-        }
-        else directory = LauncherSaves.ResolveRuntimeSavesDir(environment, LauncherPaths.DataDir);
+        string? directory = Route(profile, environment, executable);
+        if (directory is null) return new(true, null);
 
         token.ThrowIfCancellationRequested();
-        var pending = LauncherSaves.ApplyPendingSlot(settings, repo, directory, persist);
+        // Choosing a slot is not consent to replace progress in another runtime directory.
+        var pending = LauncherSaves.ApplyPendingSlot(settings, repo, directory, persist, createOnly: true);
         if (pending is { Ok: false }) return new(false, pending);
         if (pending is not null)
             log($"已从选中的来源同步存档：{slot} → {directory}");

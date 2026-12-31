@@ -612,7 +612,12 @@ internal static partial class LauncherSaves
         if (!Directory.Exists(ProfileSaves(home)))
             return false;
         bool routed = false;
-        foreach (string port in new[] { prefix, "LARP", "LEONIDA", "DARNER" })
+        // Old plans can contain both the real contract key and a synthesized exe alias.
+        bool suspect = prefix is "SUSPECT" or "SUSPECTCLASSIC" or "VICTORYSUSPECT";
+        string[] ports = suspect
+            ? ["SUSPECT", "SUSPECTCLASSIC", "VICTORYSUSPECT"]
+            : [prefix, "LARP", "LEONIDA", "DARNER"];
+        foreach (string port in ports)
         {
             if (env.ContainsKey(port + "_DATA_DIR"))
             {
@@ -625,6 +630,7 @@ internal static partial class LauncherSaves
                 routed = true;
             }
         }
+        if (suspect && routed) env["SUSPECT_DATA_DIR"] = Path.Combine(home, "data");
         return routed;
     }
 
@@ -668,19 +674,19 @@ internal static partial class LauncherSaves
                 ? LauncherPaths.DataDir
                 : Path.Combine(LauncherPaths.DataDir, "data");
 
-    // 其它布局只提供 titleId 提示，不能把另一端口的存档目录当成当前写入目标。
+    // Never infer the title from another port when this runtime is still empty.
     private static string ResolveTitleSavesDir(string titleRoot)
     {
-        if (DescribeDirectRoot(titleRoot) is { } root)
-            return root.SavesDir;
-
-        string titleId = DiscoverRoots().Select(r => r.TitleId).FirstOrDefault(id => id.Length > 0) ?? "7952987A";
-        return Path.Combine(titleRoot, titleId, "saves");
+        string known = Path.Combine(titleRoot, "7952987A", "saves");
+        return Directory.Exists(known) ? known : DescribeDirectRoot(titleRoot)?.SavesDir ?? known;
     }
 
     /// <summary>根据启动计划的 *_DATA_DIR / *_HOME 环境变量解析游戏进程实际读取的 saves 目录。</summary>
     internal static string ResolveRuntimeSavesDir(IReadOnlyDictionary<string, string> env, string defaultDataDir)
     {
+        // A synthesized SUSPECTCLASSIC_DATA_DIR can precede the port's actual key.
+        if (env.TryGetValue("SUSPECT_DATA_DIR", out var suspect) && !string.IsNullOrWhiteSpace(suspect))
+            return ResolveTitleSavesDir(suspect);
         // 所有声明 *_DATA_DIR 的端口（larp / larp-amd / DelusionFix / CNF-Larp / mandy / ReVIctory / foxhound / jaxe）
         // 均直接在 <*_DATA_DIR>/<titleId>/saves 下读写存档（不再额外套一层 data/）。
         foreach ((string key, string value) in env)
@@ -1493,7 +1499,7 @@ internal static partial class LauncherSaves
     // allows only the settings commit to be retried, even if the game has since written
     // new progress. A crash without proof of completion requires explicit reselection.
     internal static SaveOperationResult? ApplyPendingSlot(LauncherSettings settings, string repo,
-        string targetSavesDir, Func<bool> persist)
+        string targetSavesDir, Func<bool> persist, bool createOnly = false)
     {
         var saves = settings.Saves;
         string key = PendingKey(saves, repo);
@@ -1547,6 +1553,18 @@ internal static partial class LauncherSaves
                     return Conflict("source-" + (sourceFailure ?? "invalid"));
                 if (sourceSlot is null)
                     return SaveOperationResult.Fail("在选中的来源目录找不到该存档槽。", "SaveSourceMissing", "source-missing");
+                if (!same && createOnly)
+                {
+                    // An absent exact ID is not sufficient: a damaged save, tombstone or
+                    // rollback with the same number still belongs to the runtime player.
+                    string destination = Path.Combine(to, sourceSlot);
+                    string account = Path.GetDirectoryName(destination)!;
+                    if (targetSlot is not null || ContainerNumber(slot) is not int number ||
+                        !UniqueFolderProfile(to, Path.GetFileName(Path.GetDirectoryName(account)!), Path.GetFileName(account), default) ||
+                        (Directory.Exists(account) && Directory.EnumerateFileSystemEntries(account)
+                            .Any(entry => ContainerNumber(Path.GetFileName(entry)) == number)))
+                        return Conflict("target-occupied");
+                }
                 if (!same && targetSlot != null)
                 {
                     if (!sourceSlot.Equals(targetSlot, StringComparison.OrdinalIgnoreCase))
@@ -1564,7 +1582,7 @@ internal static partial class LauncherSaves
                     return PersistFailed();
                 }
                 operation = "SaveCopy";
-                var result = EnsureSlotInSavesDir(from, to, slot);
+                var result = EnsureSlotInSavesDir(from, to, slot, createOnly: createOnly || targetSlot is null);
                 if (!result.Ok) return SaveOperationResult.Fail(result.Error, operation);
                 operation = "SavePersist";
                 LauncherPaths.WriteAllTextAtomic(marker, Proof(id, sourceSlot));

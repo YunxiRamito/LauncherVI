@@ -32,7 +32,7 @@ public sealed partial class MainWindow
         resources["OverlayCornerRadius"] = new CornerRadius(rounded ? _skinPolicy.Radius ?? OverlayDesignCornerRadius : 0);
 
         // ② 代码里显式设过的圆角：原值用常量登记，不去读控件当时的值（那一刻可能已经被折成 0）。
-        foreach (var button in new[] { LaunchButton, ForceStopButton, ContinueSaveButton })
+        foreach (var button in new[] { LaunchButton, ForceStopButton })
             ApplyDesignCornerRadius(button, Control.CornerRadiusProperty, HomeCorners.Card, rounded);
         ApplyDesignCornerRadius(LaunchProgressCard, Border.CornerRadiusProperty, HomeCorners.Card, rounded);
         ApplyDesignCornerRadius(ParamsButton, Control.CornerRadiusProperty,

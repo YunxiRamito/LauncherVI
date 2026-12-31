@@ -28,6 +28,8 @@ internal sealed class LauncherSettings
 
 internal static class RepositoryExtras
 {
+    internal static string ChoiceScope(string version, string build) => version + ":" + build;
+    internal static IReadOnlyDictionary<string, string> ChoicesFor(IReadOnlyDictionary<string, string> profile, string scope) => profile;
     internal const string ChosenKey = "chosen";
     internal static HashSet<string> ParseIdList(string? value) => [];
     internal static HashSet<string>? MigrationExclusions(IReadOnlyDictionary<string, string> profile) => null;

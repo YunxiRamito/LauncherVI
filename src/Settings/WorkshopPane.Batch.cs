@@ -10,7 +10,7 @@ namespace LauncherVI;
 internal static class WorkshopBatch
 {
     internal static bool Supports(WorkshopItem item, ModTargetBuild build) =>
-        item.Kind == "mod" && item.TryPackage(out _) && LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
+        item.Kind == "mod" && item.Pack is null && item.TryPackage(out _) && LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
         LauncherWorkshopStore.IsCompatibleWorkshopPackage(item) &&
         (item.TargetRepos.Count == 0 || item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase)) &&
         LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, build) &&
@@ -19,7 +19,8 @@ internal static class WorkshopBatch
     internal static async Task<string> InstallAsync(LauncherUpdateCoordinator coordinator, IReadOnlyList<WorkshopItem> selection, ModTargetBuild target,
         IReadOnlyList<WorkshopItem> catalog, LauncherText text, Action<string> status, CancellationToken token,
         Func<string, int, IProgress<double>>? onStep = null, Action<int, int, int>? onCompleted = null,
-        IDictionary<string, LauncherUpdateCoordinator.UpdateTaskHandle>? preQueuedHandles = null)
+        IDictionary<string, LauncherUpdateCoordinator.UpdateTaskHandle>? preQueuedHandles = null,
+        IReadOnlyDictionary<string, string[]>? packSelections = null)
     {
         using var cache = DownloadPackageCache.BeginBatch();
         string language = text.Language;
@@ -66,7 +67,11 @@ internal static class WorkshopBatch
                 slot = await coordinator.AcquireSlotAsync(itemCts.Token).ConfigureAwait(true);
                 itemCts.Token.ThrowIfCancellationRequested();
 
-                if (!LauncherWorkshopStore.LoadDeployedBuilds().Contains(target) || !Supports(item, target))
+                // Packs may only be explicit deployment roots, never implicit batch dependencies.
+                var components = packSelections?.GetValueOrDefault(item.Id);
+                bool supported = item.Pack is null ? Supports(item, target) :
+                    components is { Length: > 0 } && LauncherWorkshopStore.SupportsDeploymentPack(item, target);
+                if (!LauncherWorkshopStore.LoadDeployedBuilds().Contains(target) || !supported)
                 {
                     string msg = text.Get("workshopModUpdateChanged");
                     rootTask.Complete(false, msg);
@@ -88,7 +93,8 @@ internal static class WorkshopBatch
                 var graph = LauncherWorkshopCatalogParser.ResolveDependencies(item, catalog, active);
                 var order = graph.MissingDependencies.Append(item).ToList();
                 if (graph.CycleDetected || graph.UnresolvedDependencyIds.Count != 0 ||
-                    order.Any(dep => !Supports(dep, target) || existing.Any(r => r.Id.Equals(dep.Id, StringComparison.OrdinalIgnoreCase))))
+                    graph.MissingDependencies.Any(dep => !Supports(dep, target) ||
+                        existing.Any(r => r.Id.Equals(dep.Id, StringComparison.OrdinalIgnoreCase))))
                 {
                     string msg = text.Get("workshopModUpdateDependency");
                     rootTask.Complete(false, msg);
@@ -116,18 +122,31 @@ internal static class WorkshopBatch
                 {
                     using var stepSlot = await coordinator.AcquireSlotAsync(stepToken).ConfigureAwait(true);
                     stepToken.ThrowIfCancellationRequested();
-                    string source = DownloadPackageCache.Contains(step.PackageSha256, step.SizeBytes)
-                        ? text.Get("modsFromCache") : text.Get("workshopDownloading");
+                    string source = step.Pack != null ? text.Get("workshopInstall") :
+                        DownloadPackageCache.Contains(step.PackageSha256, step.SizeBytes)
+                            ? text.Get("modsFromCache") : text.Get("workshopDownloading");
                     var stepTitle = step.LocalizedTitle(language);
                     var label = stepTitle + " · " + source;
                     status(label);
                     var progress = handle == rootTask ? onStep?.Invoke(label, itemIndex) : null;
                     handle.ReportStatus(source);
                     using var byteScope = LauncherWorkshopStore.PushByteProgress((r, t) => handle.ReportBytes(r, t));
-                    var result = await LauncherWorkshopStore.SyncModUnderOperationAsync(step, [target], [], progress, stepToken,
-                        language: language, dependencyCatalog: catalog);
-                    if (!result.Ok) return result.Summary;
-                    if (result.InstalledCount > 0)
+                    bool installed;
+                    if (step.Pack != null)
+                    {
+                        var result = await LauncherWorkshopStore.InstallDeploymentPackUnderOperationAsync(
+                            step, target, components, language, stepToken);
+                        if (!result.Ok) return result.Message;
+                        installed = result.DownloadedComponentCount > 0;
+                    }
+                    else
+                    {
+                        var result = await LauncherWorkshopStore.SyncModUnderOperationAsync(step, [target], [], progress, stepToken,
+                            language: language, dependencyCatalog: catalog);
+                        if (!result.Ok) return result.Summary;
+                        installed = result.InstalledCount > 0;
+                    }
+                    if (installed)
                         _ = LauncherWorkshopClient.ReportDownloadAsync(step.Id, step.Kind, CancellationToken.None);
                     return null;
                 }

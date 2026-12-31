@@ -12,7 +12,7 @@ public sealed partial class MainWindow
     // A separate profile row needs room for the native title, widget and chat editor
     // as well as the repository and action rows. Never move the user's widgets to fit it.
     private bool NeedsCompactCenter => ScaledContent.Height > 0 &&
-        AvailableHomeHeight < 392 + ContinueSaveHeight;
+        AvailableHomeHeight < 392 + HomeHintRow.Height.Value;
 
     private double AvailableHomeHeight =>
         _visiblePage == ShellPage.Home && LauncherAnnouncementBar.Visibility == Visibility.Visible
@@ -114,7 +114,7 @@ public sealed partial class MainWindow
         scope.Set(InstallWarningButton, Control.ForegroundProperty, ink);
         scope.Set(InstallWarningButton, Control.PaddingProperty, new Thickness(7, 0, 7, 0));
         scope.Set(RepositoryPicker, FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Stretch);
-        foreach (var button in new[] { ParamsButton, HomeGraphics, HomeRepository, HomeSaves })
+        foreach (var button in new[] { SavePickerButton, TaskWarningButton, ParamsButton, HomeGraphics, HomeRepository, HomeSaves })
         {
             ApplySkinButtonSurface(button, scope, bevel: layout == "centered");
             scope.Set(button, Control.BackgroundProperty, GlassEnabled && button == ParamsButton

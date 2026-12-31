@@ -591,7 +591,7 @@ public sealed partial class MainWindow
         {
             var memory = new LaunchMemory(job, _text, CleanMemoryBeforeGameAsync, detail =>
                 _modules.GameLaunch.TryRun("launch.memory.notice", () => ShowLauncherNotice("memory.low", _text.Get("memoryLowNoticeTitle"), detail)));
-            RefreshContinueSaveCard();
+            RefreshHomeSaves();
             // Measure before the stop action takes part of the button's width.
             if (fromButton && installAction is null) ExpandLaunchButton();
             UpdateForceStopButton();
@@ -1226,7 +1226,9 @@ public sealed partial class MainWindow
     {
         if (VersionFor(repo, installed.Version) is not { } version)
             return true;
-        if (deployment is null && version.Extras.Count == 0 && !version.InvalidRequiredExtras)
+        bool firstUse = !installed.IsAdopted && !string.Equals(installed.PortDir,
+            _settingsSession.Current.Stats.LastLaunchedDirectory(repo), StringComparison.OrdinalIgnoreCase);
+        if (deployment is null && !firstUse && version.Extras.Count == 0 && !version.InvalidRequiredExtras)
             return true;
         var context = BuildContractContext(installed, version);
         var required = new LaunchRequiredExtras(_updateCoordinator, _extraChoices, _settingsSession.Read,
@@ -1236,7 +1238,7 @@ public sealed partial class MainWindow
             }, AskAdoptedMissingExtrasAsync, AskRequiredExtraAsync, StartStage,
             caption => SetGameLaunchLoadingStatus(caption, null), StopStage);
         return await required.EnsureAsync(job, installed, repo, requiredExtras, token, version,
-            context, deployment is not null, (resolved, environment) => EnsureOptionalExtrasAsync(
+            context, deployment is not null || firstUse, (resolved, environment) => EnsureOptionalExtrasAsync(
                 job, installed, repo, version, context, resolved, environment, token, deployment));
     }
 
@@ -1312,113 +1314,27 @@ public sealed partial class MainWindow
         _extraChoices.Begin(_launchFlowGeneration);
 
         var settings = _settingsSession.Current;
-        string exe = Path.Combine(installed.PortDir, installed.Exe);
-
-        var detectedDone = new List<(string Id, string State)>();
-        var staleLegacySkips = new List<string>();
-        var pending = new List<PendingRepositoryExtra>();
-        var gpus = LauncherGpuInventory.Detect();
-
-        foreach (RepositoryExtra extra in version.Extras)
-        {
-            token.ThrowIfCancellationRequested();
-            if (extra.Required) continue;
-            // An offline repository snapshot may still advertise the former Workshop component.
-            if (extra.Id.Equals(LauncherWorkshopStore.EmotesExtra, StringComparison.OrdinalIgnoreCase)) continue;
-
-            // 契约说这个档位用不着（dlss = off、fgType = off 之类），那就别下。
-            if (extra.SettingKey.Length > 0
-                && resolved.TryGetValue(extra.SettingKey, out string? current)
-                && extra.SkipWhen.Any(skip => string.Equals(skip, current, StringComparison.OrdinalIgnoreCase)))
-                continue;
-
-            if (RepositoryExtras.ShouldSkipForGpu(extra, resolved, gpus, out string gpuSkipReason))
-            {
-                job.Log($"可选文件 {extra.Id}：{gpuSkipReason}", "debug");
-                continue;
-            }
-
-            string target = LauncherVersionContract.Expand(extra.Target, context);
-            if (target.Length == 0)
-            {
-                job.Log($"可选文件 {extra.Id}：契约的 target 展开为空（{extra.Target}），跳过", "warn");
-                continue;
-            }
-
-            string state = _extraChoices.ExtraState(settings, repo, extra.Id);
-            bool isSeedExtra = RepositoryExtras.IsPipelineSeedExtra(extra);
-            if (await RepositoryExtras.IsOptionalInstalledForLaunchAsync(state, target, extra, installed.PortDir, token))
-            {
-                job.Log($"可选文件 {extra.Id}：已就绪（{target}）", "debug");
-                if (!isSeedExtra && extra.Source is not { Files.Count: > 0 }
-                    && !RepositoryExtras.IsSettledState(state, target, extra.Marker))
-                    detectedDone.Add((extra.Id, RepositoryExtras.DoneState));
-                continue;
-            }
-
-            // 兼容旧版：旧版点过「不再提示」会留下 extra.<id>=skip，旧版下载偶发失败会留下 failed@ 30 分钟退避；
-            // 自动清掉这些历史标记，允许玩家重新点击启动时立刻重试补全必选/可选组件。
-            if (RepositoryExtras.IsSkipState(state)
-                || state.StartsWith("failed@", StringComparison.OrdinalIgnoreCase))
-            {
-                staleLegacySkips.Add(extra.Id);
-                job.Log($"可选文件 {extra.Id}：已清除旧版跳过/失败退避标记，重新加入本次组件勾选清单", "info");
-            }
-
-            if (_extraChoices.Skipped(repo, extra.Id))
-            {
-                job.Log($"可选文件 {extra.Id}：本次启动已暂时跳过或刚尝试失败，不再重复提示", "debug");
-                continue;
-            }
-
-            string extraTitle = Localized(extra.Titles, extra.Id);
-            string extraBody = Localized(extra.Bodies, string.Empty);
-            long extraBytes = RepositoryExtras.ExtraSizeBytes(extra);
-            if (extra.Source is { } source && DownloadPackageCache.Contains(source.Sha256, source.SizeBytes))
-            {
-                extraBody = _text.Get("modsFromCache") + " · " + extraBody;
-                extraBytes = 0;
-            }
-            pending.Add(new PendingRepositoryExtra(extra, target, isSeedExtra, extraTitle, extraBody, extraBytes));
-        }
-
-        if (staleLegacySkips.Count > 0)
-            _extraChoices.ClearExtraStates(repo, staleLegacySkips);
-        if (detectedDone.Count > 0)
-            _extraChoices.MarkExtraStates(repo, detectedDone);
-
-        var mods = deployment == null ? null :
-            await DeploymentMods.AddChoicesAsync(_updateCoordinator, _settingsSession.Current, deployment, _text, pending, token);
+        var build = deployment ?? LauncherInstalledBuilds.Load().FirstOrDefault(item =>
+            LauncherRepositoryInstall.Same(item.Repo, repo) && LauncherRepositoryInstall.Same(item.Version, installed.Version)
+            && LauncherRepositoryInstall.Same(item.Directory, installed.PortDir));
+        var choices = _extraChoices.ForBuild(installed.Version, build?.BuildId ?? "", deployment is null);
+        var batch = new OptionalExtraBatch(_updateCoordinator, choices, _text, _settingsSession.Read, installed, version, context);
+        var pending = await batch.ScanAsync(settings, resolved, build, job, token, deploying: deployment != null);
         if (pending.Count == 0)
             return true;
 
         if (_closed)
             return false;
 
-        IReadOnlyList<PendingRepositoryExtra>? selectedMods = null;
         IReadOnlyList<PendingRepositoryExtra> toInstall = [];
         IReadOnlyList<PendingRepositoryExtra>? rememberSelected = null;
         IReadOnlyList<PendingRepositoryExtra>? rememberUnselected = null;
-        bool rememberChoice = string.Equals(_extraChoices.ProfileValue(settings, repo, RepositoryExtras.RememberKey), "1",
-            StringComparison.OrdinalIgnoreCase);
-        if (rememberChoice)
+        var chosen = choices.Restore(settings, repo, pending, _text.Language);
+        if (chosen != null)
         {
-            // 记住过就直接沿用上次的勾选，不再弹清单：明确勾过的装，明确取消的跳过，
-            // 契约后来新增的条目按类别默认（组件装、Mod 不装）。
-            HashSet<string> chosen = RepositoryExtras.ParseIdList(_extraChoices.ProfileValue(settings, repo, RepositoryExtras.ChosenKey));
-            HashSet<string> unchosen = RepositoryExtras.ParseIdList(_extraChoices.ProfileValue(settings, repo, RepositoryExtras.UnchosenKey));
-            var remembered = new List<PendingRepositoryExtra>(pending.Count);
-            foreach (PendingRepositoryExtra item in pending)
-            {
-                bool install = chosen.Contains(item.Extra.Id)
-                               || (!unchosen.Contains(item.Extra.Id) && (!item.Extra.IsMod || item.DefaultMigration));
-                if (install)
-                    remembered.Add(item);
-                else
-                    _extraChoices.Skip(repo, item.Extra.Id);
-            }
-            toInstall = remembered;
-            job.Log($"可选组件：沿用记住的勾选（装 {remembered.Count} / 跳过 {pending.Count - remembered.Count}），不再弹窗", "info");
+            toInstall = pending.Where(item => chosen.Contains(item.Extra.Id)).ToArray();
+            foreach (var item in pending.Where(item => !chosen.Contains(item.Extra.Id))) choices.Skip(repo, item.Extra.Id);
+            job.Log($"可选组件：沿用 {installed.Version} {build?.BuildId} 的勾选（装 {toInstall.Count} / 跳过 {pending.Count - toInstall.Count}）");
         }
         else if (Root.XamlRoot is { } xamlRoot)
         {
@@ -1434,7 +1350,7 @@ public sealed partial class MainWindow
                     var theme = LauncherDialogTheme.FromPalette(_palette,
                         _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
                     selection = await RepositoryExtrasDialog.ShowAsync(
-                        xamlRoot, pending, _text, theme, DispatcherQueue, token).ConfigureAwait(true);
+                        xamlRoot, pending, _text, theme, DispatcherQueue, token, $"{repo} · {version.DisplayName} {build?.BuildId}").ConfigureAwait(true);
                 }
                 catch (Exception error) when (error is System.Runtime.InteropServices.COMException
                                                   or InvalidOperationException)
@@ -1445,7 +1361,7 @@ public sealed partial class MainWindow
                     LauncherLog.Write("extras", $"可选组件弹窗未能打开：{error.Message}");
                     job.Log($"可选组件弹窗未能打开（{error.Message}），本次暂时跳过安装", "warn");
                     foreach (PendingRepositoryExtra item in pending)
-                        _extraChoices.Skip(repo, item.Extra.Id);
+                        choices.Skip(repo, item.Extra.Id);
                     return true;
                 }
             }
@@ -1458,7 +1374,7 @@ public sealed partial class MainWindow
             {
                 foreach (PendingRepositoryExtra item in pending)
                 {
-                    _extraChoices.Skip(repo, item.Extra.Id);
+                    choices.Skip(repo, item.Extra.Id);
                     job.Log($"可选文件 {item.Extra.Id}：用户选择暂时跳过，本次继续启动", "info");
                 }
                 return true;
@@ -1468,7 +1384,7 @@ public sealed partial class MainWindow
             {
                 foreach (PendingRepositoryExtra item in selection.Unselected)
                 {
-                    _extraChoices.Skip(repo, item.Extra.Id);
+                    choices.Skip(repo, item.Extra.Id);
                     job.Log($"可选文件 {item.Extra.Id}：用户取消勾选，本次跳过安装", "info");
                 }
             }
@@ -1482,94 +1398,46 @@ public sealed partial class MainWindow
             }
         }
 
-        if (mods != null)
+        if (!await batch.TargetsValidAsync(toInstall, token))
         {
-            var selected = toInstall;
-            toInstall = selected.Where(p => p.ModId == null).ToList();
-            if (selected.Any(p => p.ModId != null))
-            {
-                // Install repository runtimes before adding workshop files (especially SDL).
-                selectedMods = selected;
-            }
+            job.Log("可选文件目标与必需文件目标冲突，已停止安装以避免覆盖文件", "error");
+            if (chosen != null && !choices.ClearRememberedExtraChoice(repo))
+                job.Log("无法清除冲突选择，请在仓库设置里重新应用", "warn");
+            return false;
         }
-        if (toInstall.Count == 0 && selectedMods == null)
-        {
-            if (rememberSelected is not null && rememberUnselected is not null)
-            {
-                if (_extraChoices.RememberExtraChoice(repo, rememberSelected, rememberUnselected))
-                    job.Log("可选组件：已记住这次勾选，下次启动不再询问", "info");
-                else
-                    job.Log("可选组件：保存记住的勾选失败，下次启动仍会询问", "warn");
-            }
-            return true;
-        }
-
-        if (toInstall.Count > 0)
-        {
-            var requiredTargets = version.Extras.Where(item => item.Required)
-                .Select(item => (Extra: item, Target: LauncherVersionContract.Expand(item.Target, context)))
-                .ToArray();
-            var optionalFileTargets = toInstall
-                .Where(item => item.Extra.Source is { Files.Count: > 0 })
-                .Select(item => (Extra: item.Extra, Target: item.Target))
-                .ToArray();
-            if (optionalFileTargets.Length > 0
-                && !await RepositoryExtras.FileTargetsValidAsync(requiredTargets, optionalFileTargets,
-                    installed.PortDir, token))
-            {
-                job.Log("可选文件目标与必需文件目标冲突，已停止安装以避免覆盖文件", "error");
-                if (rememberChoice)
-                {
-                    bool cleared = _extraChoices.ClearRememberedExtraChoice(repo);
-                    job.Log(cleared
-                        ? "已清除这组记住的勾选，下次启动会重新询问可选组件"
-                        : "当前会话已清除这组记住的勾选，但无法保存清除结果；请在设置里恢复询问后重试",
-                        "warn");
-                }
-                return false;
-            }
-        }
-
+        token.ThrowIfCancellationRequested();
+        if (_closed) return false;
         if (rememberSelected is not null && rememberUnselected is not null)
         {
-            if (_extraChoices.RememberExtraChoice(repo, rememberSelected, rememberUnselected))
+            if (choices.RememberExtraChoice(repo, rememberSelected, rememberUnselected))
                 job.Log("可选组件：已记住这次勾选，下次启动不再询问", "info");
             else
                 job.Log("可选组件：保存记住的勾选失败，下次启动仍会询问", "warn");
         }
 
+        if (toInstall.Count == 0) return true;
         using var unifiedBatch = BeginUnifiedDownloadBatch();
-        var downloads = new LaunchExtraDownloads(_updateCoordinator, _extraChoices, _text, _settingsSession.Read);
-        string? hint = await downloads.InstallAsync(job, repo, installed, exe,
-            toInstall.Select(item => (item.Extra, item.Target, Localized(item.Extra.Titles, item.Extra.Id))),
-            contractEnvironment, token);
-        if (hint is not null) SetLaunchHint(hint);
-
-
-        if (mods != null && selectedMods != null)
+        try
         {
-            try
+            var (hint, warnings) = await batch.InstallAsync(job, toInstall, contractEnvironment, message =>
             {
-                var warnings = await mods.ApplyAsync(selectedMods, message =>
-                {
-                    StartStage(message);
-                    SetGameLaunchLoadingStatus(message, null);
-                    job.Log(message);
-                }, token);
-                if (warnings != null && !_closed)
-                {
-                    job.Log(warnings, "warn");
-                    using (EnterPreLaunchDialogScope()) await ShowErrorDialogAsync(_text.Get("settingsWorkshop"), warnings);
-                }
-            }
-            finally
+                StartStage(message);
+                SetGameLaunchLoadingStatus(message, null);
+                job.Log(message);
+            }, token);
+            if (hint != null) SetLaunchHint(hint);
+            if (warnings != null && !_closed)
             {
-                StopStage();
-                ReportModTransfers(job, repo, mods.Transfers);
+                job.Log(warnings, "warn");
+                using (EnterPreLaunchDialogScope()) await ShowErrorDialogAsync(_text.Get("settingsWorkshop"), warnings);
             }
+            return true;
         }
-        StopStage();
-        return true;
+        finally
+        {
+            StopStage();
+            if (batch.Mods is { Transfers.Count: > 0 } mods) ReportModTransfers(job, repo, mods.Transfers);
+        }
     }
 
     /// <summary>四语文案：按当前语言，退回简中，再退回给定兜底。</summary>
@@ -1770,6 +1638,7 @@ public sealed partial class MainWindow
     {
         var lifetime = _modules.GameLaunch;
         int generation = _launchFlowGeneration;
+        int saveProfile = _settingsSession.Current.Saves.Profile;
         void PublishSample(int? exitCode, bool forced, string? summary)
         {
             if (sampling is null) return;
@@ -1802,6 +1671,10 @@ public sealed partial class MainWindow
             // Recovery launches skip the normal window wait. Keep the original build even on deferred quit.
             if (normalExit && runPortDir != null) _launchWrites.RecordLaunchedDirectory(repo, runPortDir);
             if (!flow.CanPresent) return;
+            // A trial or recovery plan may differ from the next launch preview.
+            if (!custom && plan is not null && SelectedRepository == repo && _settingsSession.Current.Saves.Profile == saveProfile &&
+                _settingsSession.Current.FindInstalled(repo) is { } installed && installed.Version == runVersion && installed.PortDir == runPortDir)
+                RefreshHomeSaves(plan);
             if (!result.Crashed)
             {
                 SetLaunchHint(result.Forced ? _text.Get("launchForceStopped") : null);
@@ -2113,7 +1986,7 @@ public sealed partial class MainWindow
     {
         if (LaunchLabel is null || RepositoryPickerPanel is null)
             return;
-        RefreshContinueSaveCard();
+        RefreshHomeSaves();
         // 启动流程进行中时按钮文案由加载态接管（「启动游戏中」），
         // 这里再刷一次会把「编译着色器」之类的中间态写回去，看起来像流程断了。
         if (_launchInFlight)

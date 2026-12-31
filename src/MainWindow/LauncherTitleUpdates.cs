@@ -20,11 +20,11 @@ internal sealed class LauncherTitleUpdates
     private sealed record TaskRow(Section Owner, Border Card, TextBlock Title, TextBlock Status, TextBlock Detail,
         ProgressBar Bar, Button Cancel, Button Pause, Button Retry);
 
-    private readonly Grid _host;
     private readonly Button _button;
+    private readonly FontIcon _download = Icon("\uE896", 17);
     private readonly TextBlock _count;
-    private readonly Border _track;
-    private readonly ScaleTransform _progress = new() { ScaleX = 0 };
+    private readonly ProgressRing _progress;
+    private readonly TextBlock _percent;
     private readonly bool _reduceMotion;
     private readonly Flyout _flyout = new();
     private readonly ScrollViewer _scroll = new()
@@ -51,10 +51,11 @@ internal sealed class LauncherTitleUpdates
     private IReadOnlyList<UpdateTaskSnapshot> _tasks = [];
     private IReadOnlyDictionary<string, bool> _pausable = new Dictionary<string, bool>();
     private LauncherText? _text;
-    private bool _homeAnchor;
     private readonly HashSet<string> _seenErrors = new(StringComparer.Ordinal);
 
     internal Button[] Buttons { get; }
+    internal bool HasUnseenFailure { get; private set; }
+    internal event Action? FailureVisibilityChanged;
     internal bool IsActivityFlyoutOpen => _flyout.IsOpen;
     internal event Action<TitleUpdateKind>? Requested;
     internal event Action? ClearCompletedRequested;
@@ -66,21 +67,24 @@ internal sealed class LauncherTitleUpdates
 
     internal LauncherTitleUpdates(Grid host, Style style, Brush iconBrush, bool reduceMotion)
     {
-        _host = host;
         _reduceMotion = reduceMotion;
-        var icon = Icon("\uE896", 17);
         _count = new TextBlock
         {
             FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
             Foreground = iconBrush, Margin = new Thickness(0, -2, 0, 0),
         };
-        _track = new Border
+        _progress = new ProgressRing
         {
-            Height = 2, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(3, 0, 3, 0),
-            Background = iconBrush, RenderTransformOrigin = new(0, .5), RenderTransform = _progress,
+            IsIndeterminate = false, IsActive = false, Width = 28, Height = 28,
+            Foreground = iconBrush, Visibility = Visibility.Collapsed,
         };
-        var content = new Grid { Children = { icon, _count, _track } };
+        _percent = new TextBlock
+        {
+            FontSize = 9, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, IsTextScaleFactorEnabled = false,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        };
+        var content = new Grid { Children = { _download, _count, _progress, _percent } };
         AutomationProperties.SetAccessibilityView(content, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         _button = new Button
         {
@@ -92,6 +96,12 @@ internal sealed class LauncherTitleUpdates
         AutomationProperties.SetAutomationId(_button, "UpdateActivityChip");
         AutomationProperties.SetAcceleratorKey(_button, "Ctrl+J");
         _button.Click += (_, _) => OpenRequested?.Invoke(_button);
+        _button.KeyDown += (_, args) =>
+        {
+            if (args.Handled || args.Key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space or Windows.System.VirtualKey.GamepadA)) return;
+            args.Handled = true;
+            if (!args.KeyStatus.WasKeyDown) OpenRequested?.Invoke(_button);
+        };
         host.Children.Add(_button);
         Buttons = [_button];
         if (!reduceMotion) LauncherButtonMotion.AttachFade(host, milliseconds: 180);
@@ -108,7 +118,6 @@ internal sealed class LauncherTitleUpdates
         };
         _flyout.Closed += (_, _) =>
         {
-            _homeAnchor = false;
             // Avoid holding live progress animations while the flyout is closed.
             foreach (var row in _rows.Values) row.Bar.IsIndeterminate = false;
             RefreshButton();
@@ -201,7 +210,6 @@ internal sealed class LauncherTitleUpdates
     {
         if (_flyout.IsOpen) { _flyout.Hide(); return; }
         if (anchor.XamlRoot is not { } root || !anchor.IsLoaded) return;
-        _homeAnchor = home;
         _scroll.Width = Math.Clamp(root.Size.Width - 80, 240, 360);
         _scroll.MaxHeight = Math.Clamp(root.Size.Height - 112, 130, 460);
         _flyout.Placement = home ? FlyoutPlacementMode.TopEdgeAlignedLeft : FlyoutPlacementMode.Bottom;
@@ -290,14 +298,22 @@ internal sealed class LauncherTitleUpdates
         int active = _tasks.Count(t => t.IsActive);
         int failed = _tasks.Count(t => t.IsError && !_seenErrors.Contains(t.Id));
         int count = active > 0 ? active : _pendingCount;
-        bool visible = count > 0 || failed > 0 || _homeAnchor;
-        _host.Visibility = _button.Visibility = Visible(visible);
+        if (HasUnseenFailure != (failed > 0))
+        {
+            HasUnseenFailure = failed > 0;
+            FailureVisibilityChanged?.Invoke();
+        }
         _empty.Visibility = Visible(_tasks.Count == 0 && _pendingCount == 0);
-        if (!visible) return;
 
         _count.Text = count switch { 0 when failed > 0 => "!", 0 => "", > 9 => "9+", _ => count.ToString() };
-        _track.Visibility = Visible(active > 0);
-        _progress.ScaleX = active == 0 ? 0 : Math.Clamp(_tasks.Where(t => t.IsActive).Average(t => t.Percent) / 100, 0, 1);
+        _count.Visibility = _download.Visibility = Visible(active == 0);
+        _progress.Visibility = _percent.Visibility = Visible(active > 0);
+        _progress.IsActive = active > 0;
+        if (active > 0)
+        {
+            _progress.Value = Math.Clamp(_tasks.Where(t => t.IsActive).Average(t => t.Percent), 0, 100);
+            _percent.Text = $"{_progress.Value:0}%";
+        }
         string summary = active > 0 ? string.Format(text.Get("taskCenterRunning"), active)
             : _pendingCount > 0 ? string.Format(text.Get("updatesAvailableSummary"), _pendingCount)
             : failed > 0 ? string.Format(text.Get("taskCenterFailed"), failed) : "";

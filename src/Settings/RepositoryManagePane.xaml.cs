@@ -16,32 +16,21 @@ using Windows.UI.ViewManagement;
 
 namespace LauncherVI;
 
-/// <summary>
-/// 设置页 →「仓库」：本机已安装仓库与版本管理页（Fluent 2 主从双栏布局）。
-/// <para>
-/// 左侧展示本机已安装的仓库列表，右侧展示选中仓库的身份信息、磁盘占用、着色器缓存选项，
-/// 以及完整的「已安装版本」清单——支持对任意小版本直接执行「设为当前」「打开目录」「卸载此版本」，
-/// 同时保留右上角的「卸载整个仓库」入口。
-/// </para>
-/// <para>
-/// 键盘：左侧列表使用平台 <see cref="ListView"/> 处理 ↑↓ / Home / End / PageUp / PageDown；
-/// 按 → 或 Enter 从左侧进入右侧详情操作区（触发 <see cref="ForwardRequested"/>），
-/// 在右侧按 ← / Backspace / Esc 回到左侧列表（触发 <see cref="BackRequested"/>），
-/// 焦点回到左侧后再按 Esc / Backspace 则交还设置页返回分类列表。
-/// </para>
-/// </summary>
 public sealed partial class RepositoryManagePane : UserControl
 {
     private Engine.LauncherPortOperation _deployment = null!;
     private Engine.LauncherUpdateCoordinator _transfers = null!;
     private RepositoryAccess _repos = null!;
     private WindowSettings _access = null!;
-    internal void AttachServices(Engine.LauncherPortOperation deployment, Engine.LauncherUpdateCoordinator transfers, RepositoryAccess repos, WindowSettings access)
+    internal void AttachServices(Engine.LauncherPortOperation deployment, Engine.LauncherUpdateCoordinator transfers, RepositoryAccess repos, WindowSettings access,
+        LauncherJobManager jobs, LaunchExtraChoices choices)
     {
         _deployment = deployment;
         _transfers = transfers;
         _repos = repos;
         _access = access;
+        _jobs = jobs;
+        _choices = choices;
     }
 
     /// <summary>一个已装小版本（同一版本名下的多个构建合在一起）。</summary>
@@ -84,6 +73,7 @@ public sealed partial class RepositoryManagePane : UserControl
         internal long InstallBytes { get; set; }
         internal long ShaderBytes { get; set; }
         internal bool UsingSharedShaderFallback { get; set; }
+        internal List<InstalledBuild> Targets { get; } = [];
         internal List<LocalVersion> Versions { get; } = [];
 
         /// <summary>整仓卸载时可删除的仓库级 + 各版本专属着色器缓存目录（不含跨仓库共享根）。</summary>
@@ -213,6 +203,7 @@ public sealed partial class RepositoryManagePane : UserControl
         AutomationProperties.SetName(UninstallButton, _loc("repoManageUninstallRepo"));
         ToolTipService.SetToolTip(UninstallButton, _loc("repoManageUninstallRepo"));
         ApplyHealthLocalization();
+        LocalizeConfig();
 
         // A language change needs fresh titles but not a new disk usage scan.
         if (!_active) return;
@@ -297,6 +288,7 @@ public sealed partial class RepositoryManagePane : UserControl
     {
         if (!_active) return;
         _active = false;
+        ResetConfig();
         _measurement?.Cancel();
         _catalogFetch?.Cancel();
         _catalogFetch = null;
@@ -305,7 +297,6 @@ public sealed partial class RepositoryManagePane : UserControl
     }
 
     /// <summary>页面被切到前台：重新扫一遍本地状态并播进场动画。</summary>
-    private bool _activatedOnce;
 
     internal void Activate(bool reduceMotion)
     {
@@ -313,9 +304,7 @@ public sealed partial class RepositoryManagePane : UserControl
         _active = true;
         _reduceMotion = reduceMotion;
         ApplyCornerStyle(LauncherDialogTheme.RoundedFromResources(), rebuild: false);
-        if (_activatedOnce && _repositories.Count > 0)
-            return;
-        _activatedOnce = true;
+        if (_activeTarget != null) return;
         Reload();
         AnimateEntrance(reduceMotion);
         // 站点目录只用来补标题 / 图标 / "有更新"，拿不到照常显示仓库 id；失败下次进页再试一次。
@@ -349,12 +338,8 @@ public sealed partial class RepositoryManagePane : UserControl
         Add(EmptyHealthCheckCancelButton);
         if (DetailCard.Visibility == Visibility.Visible)
         {
-            Add(OpenFolderButton);
-            Add(UninstallButton);
-            Add(HealthCheckRunButton);
-            Add(HealthCheckCancelButton);
-            foreach (var btn in _versionActionButtons)
-                Add(btn);
+            Add(Sections);
+            stops.AddRange(DetailFocusStops());
         }
         return stops.ToArray();
     }
@@ -433,6 +418,7 @@ public sealed partial class RepositoryManagePane : UserControl
 
             foreach (var build in builds.Where(entry => Same(entry.Repo, repo)))
             {
+                repository.Targets.Add(build);
                 var version = repository.Versions.FirstOrDefault(entry => Same(entry.Version, build.Version));
                 if (version is null)
                 {
@@ -827,6 +813,7 @@ public sealed partial class RepositoryManagePane : UserControl
         var repository = _repositories.FirstOrDefault(entry => Same(entry.Repo, _focusRepo));
         DetailCard.Visibility = repository is null ? Visibility.Collapsed : Visibility.Visible;
         UpdateSplitLayout();
+        BindTargets(repository);
         if (repository is null)
         {
             VersionsHost.Children.Clear();
@@ -886,7 +873,7 @@ public sealed partial class RepositoryManagePane : UserControl
             ? _loc("repoManageDetailMissing")
             : _loc("repoManageDetailHint");
 
-        OpenFolderButton.IsEnabled = !_busy && !repository.FolderMissing;
+        OpenFolderButton.IsEnabled = !_busy && (!repository.FolderMissing || _activeTarget != null);
         UninstallButton.IsEnabled = !_busy && (repository.CurrentVersion.Length > 0 || repository.Versions.Count > 0);
 
         // 已安装版本清单
@@ -1244,10 +1231,10 @@ public sealed partial class RepositoryManagePane : UserControl
         }
 
         bool detailVisible = DetailCard.Visibility == Visibility.Visible;
-        bool hideSingleRepoList = detailVisible && _repositories.Count == 1 && string.IsNullOrWhiteSpace(SearchBox.Text);
-        ListCard.Visibility = hideSingleRepoList ? Visibility.Collapsed : Visibility.Visible;
-        bool stacked = ActualWidth > 0 && ActualWidth < 720;
-        List.MaxHeight = stacked ? 260 : 520;
+        bool stacked = ActualWidth > 0 && ActualWidth < 630;
+        List.MaxHeight = stacked ? 128 : 268;
+        DescriptionText.Visibility = stacked ? Visibility.Collapsed : Visibility.Visible;
+        RefreshButtonText.Visibility = ImportLocalButtonText.Visibility = stacked ? Visibility.Collapsed : Visibility.Visible;
 
         if (!detailVisible)
         {
@@ -1256,17 +1243,6 @@ public sealed partial class RepositoryManagePane : UserControl
             Grid.SetRow(ListCard, 0);
             Grid.SetColumn(ListCard, 0);
             Grid.SetColumnSpan(ListCard, 2);
-            return;
-        }
-
-        if (hideSingleRepoList)
-        {
-            SplitCol0.Width = new GridLength(0);
-            SplitCol1.Width = new GridLength(1, GridUnitType.Star);
-            Grid.SetRow(DetailCard, 0);
-            Grid.SetColumn(DetailCard, 0);
-            Grid.SetColumnSpan(DetailCard, 2);
-            UpdateDetailResponsiveLayout();
             return;
         }
 
@@ -1283,8 +1259,8 @@ public sealed partial class RepositoryManagePane : UserControl
         }
         else
         {
-            SplitCol0.Width = new GridLength(0.82, GridUnitType.Star);
-            SplitCol1.Width = new GridLength(1.18, GridUnitType.Star);
+            SplitCol0.Width = new GridLength(216);
+            SplitCol1.Width = new GridLength(1, GridUnitType.Star);
             Grid.SetRow(ListCard, 0);
             Grid.SetColumn(ListCard, 0);
             Grid.SetColumnSpan(ListCard, 1);
@@ -1303,7 +1279,7 @@ public sealed partial class RepositoryManagePane : UserControl
 
         double detailWidth = DetailCard.ActualWidth;
         if (detailWidth <= 0 && ActualWidth > 0)
-            detailWidth = ActualWidth < 720 || ListCard.Visibility != Visibility.Visible ? ActualWidth : ActualWidth * 0.58;
+            detailWidth = ActualWidth < 630 || ListCard.Visibility != Visibility.Visible ? ActualWidth : ActualWidth - 228;
 
         bool stackHeaderActions = detailWidth > 0 && detailWidth < 490;
         if (stackHeaderActions)
@@ -1403,7 +1379,10 @@ public sealed partial class RepositoryManagePane : UserControl
     {
         if (_busy)
             return;
+        ResetConfig();
+        _catalog = _repos.Current ?? _catalog;
         Reload();
+        _ = FetchCatalogAsync();
         Notice(_loc("repoManageRefreshed"));
     }
 
@@ -1415,6 +1394,12 @@ public sealed partial class RepositoryManagePane : UserControl
         var repository = _repositories.FirstOrDefault(entry => Same(entry.Repo, _focusRepo));
         if (repository is null)
             return;
+        if (ConfigPanel.Visibility == Visibility.Visible && _activeTarget is { } target)
+        {
+            if (Directory.Exists(target.Directory)) LauncherPaths.RevealInExplorer(target.Directory);
+            else Notice(_loc("repoManageFolderMissing"));
+            return;
+        }
         string? targetDir = !string.IsNullOrWhiteSpace(repository.PrimaryDirectory)
                             && System.IO.Directory.Exists(repository.PrimaryDirectory)
             ? repository.PrimaryDirectory
@@ -1459,6 +1444,8 @@ public sealed partial class RepositoryManagePane : UserControl
 
     private void Pane_KeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (args.Handled || IsFocusIn(Sections) || IsFocusIn(BuildPicker) ||
+            IsFocusIn(ConfigPanel) && args.Key != VirtualKey.Escape) return;
         bool inList = IsFocusIn(List);
         bool inDetail = IsFocusInDetail();
         bool inSearch = ReferenceEquals(FocusedElement(), SearchBox);
@@ -1568,11 +1555,19 @@ public sealed partial class RepositoryManagePane : UserControl
         }
 
         Add(OpenFolderButton);
-        Add(UninstallButton);
-        Add(HealthCheckRunButton);
-        Add(HealthCheckCancelButton);
-        foreach (var btn in _versionActionButtons)
-            Add(btn);
+        if (ConfigPanel.Visibility == Visibility.Visible)
+        {
+            Add(BuildPicker);
+            if (ConfigCommands.Visibility == Visibility.Visible) Add(ApplyConfig);
+            AddConfigStops(ConfigPanel, list);
+        }
+        else
+        {
+            Add(HealthCheckRunButton);
+            Add(HealthCheckCancelButton);
+            foreach (var btn in _versionActionButtons) Add(btn);
+            Add(UninstallButton);
+        }
         return list.ToArray();
     }
 

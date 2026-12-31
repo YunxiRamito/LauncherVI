@@ -1202,14 +1202,22 @@ async Task TestExtrasAsync()
     Check(offline.Ok && File.Exists(Path.Combine(cacheTarget, "shader-replace", "a.compute.dxil")) &&
         File.Exists(legacyPackage), "legacy archive hit uses actual extractor without a network request");
 
+    LauncherInstalledBuilds.Record(new InstalledBuild
+    {
+        Repo = "gamingwithhomie/larp", Version = "20261208_1", BuildId = "alternate",
+        Directory = verADir + "-other", FileName = "larp.exe",
+    });
     var logsA = new List<string>();
     var outcomeA = RepositoryExtras.ExtractArchive(extra, extra.Source, extrasArchivePath, verADir,
         (line, _) => logsA.Add(line), CancellationToken.None, "gamingwithhomie/larp", "20261208_1", zipSha);
     Check(outcomeA.Ok, "version A extracts extras cleanly");
     Check(RepositoryExtras.IsSettledState(RepositoryExtras.DoneState, verADir, "shader-replace"),
         "IsSettledState becomes true once the shader-replace directory marker exists");
-    var recordedA = LauncherInstalledBuilds.Load()
-        .FirstOrDefault(item => item.Repo == "gamingwithhomie/larp" && item.Version == "20261208_1");
+    var buildsA = LauncherInstalledBuilds.Load()
+        .Where(item => item.Repo == "gamingwithhomie/larp" && item.Version == "20261208_1").ToArray();
+    Check(buildsA.Single(item => item.BuildId == "alternate").Extras is null,
+        "extracting a component does not register it against another build of the same version");
+    var recordedA = buildsA.Single(item => item.BuildId == "universal");
     Check(recordedA?.Extras is not null
           && recordedA.Extras.TryGetValue("shaders", out var manifestA)
           && manifestA.SourceSha256 == zipSha

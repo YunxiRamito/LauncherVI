@@ -31,6 +31,7 @@ public sealed partial class MainWindow
             (Microsoft.UI.Xaml.Media.Brush)Root.Resources["GreetingAccentBrush"],
             _reduceMotion);
         _titleUpdates.OpenRequested += ShowTaskCenterAt;
+        _titleUpdates.FailureVisibilityChanged += UpdateHomeHint;
         PreferencesPane.TaskCenterRequested += ShowTaskCenterAt;
         _titleUpdates.Requested += OnTitleUpdateRequested;
         _titleUpdates.RetryRequested += ReviewFailedTask;
@@ -68,6 +69,7 @@ public sealed partial class MainWindow
         LauncherDownloadGate.ActivityChanged += OnUpdateCoordinatorChanged;
         _modules.Update.OnClose("TitleUpdates", () =>
         {
+            _titleUpdates.FailureVisibilityChanged -= UpdateHomeHint;
             _hostWindowState.MinimizedChanged -= TaskSurfaceChanged;
             _updateCoordinator.Changed -= OnUpdateCoordinatorChanged;
             LauncherDownloadGate.ActivityChanged -= OnUpdateCoordinatorChanged;

@@ -47,9 +47,8 @@ public sealed partial class MainWindow
     private void RefreshSelectedFps()
     {
         string repo = _homeRepository;
-        if (!_frameSettings.EnableFps || repo.Length == 0 || repo == CustomRepositoryId)
+        if (!OnLaunchPage || !_frameSettings.EnableFps || repo.Length == 0 || repo == CustomRepositoryId)
         {
-            RepositoryPicker.SetFrameSummary("");
             _compactFps = SelectedKind.Text = SelectedRate.Text = SelectedSource.Text = "";
             PositionSelectedFps();
             return;
@@ -77,10 +76,6 @@ public sealed partial class MainWindow
         SelectedRate.Text = rate > 0 ? $"{(estimate.HasValue ? "≈ " : "")}{rate:0.#} FPS" : "";
         SelectedSource.Text = source;
         _compactFps = $"{SelectedRate.Text}  {SelectedKind.Text}".Trim();
-        // Distinguish a device/project fallback from a measured version average.
-        string summary = rate is not > 0 ? _text.Get("dockEmpty") :
-            version is null ? $"≈ {SelectedRate.Text}" : SelectedRate.Text;
-        RepositoryPicker.SetFrameSummary(OnLaunchPage ? "" : summary, _compactFps);
         AutomationProperties.SetName(SelectedFps, $"{repo} {name} {_compactFps} {source}");
         PositionSelectedFps();
     }
@@ -179,6 +174,7 @@ public sealed partial class MainWindow
 
     private BuildTarget? PreviewTarget(Control anchor)
     {
+        if (!OnLaunchPage) return null;
         if (anchor == RepositoryPicker.FocusTargetButton)
         {
             if (RepositoryPicker.IsOpen || _homeRepository.Length == 0 || _homeRepository == CustomRepositoryId) return null;

@@ -14,7 +14,7 @@ internal sealed class LaunchRequiredExtras(
 {
     internal async Task<bool> EnsureAsync(LauncherJob job, InstalledPort installed, string repo,
         RequiredExtraPolicy requiredExtras, CancellationToken token, RepositoryVersion version,
-        VersionContractContext context, bool deploying,
+        VersionContractContext context, bool includeWorkshop,
         Func<IReadOnlyDictionary<string, string>, IReadOnlyDictionary<string, string>, Task<bool>> optional)
     {
         var required = version.Extras.Where(item => item.Required)
@@ -75,7 +75,7 @@ internal sealed class LaunchRequiredExtras(
 
         var resolved = LauncherVersionContract.ResolveSettings(version, context);
         var environment = LauncherVersionContract.BuildLaunchEnvironment(version, context, resolved);
-        if ((deploying || version.Extras.Any(item => !item.Required))
+        if ((includeWorkshop || version.Extras.Any(item => !item.Required))
             && !await optional(resolved, environment))
             return false;
 

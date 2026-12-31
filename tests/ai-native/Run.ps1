@@ -1,7 +1,7 @@
 # Run only via the managed workspace runner. Never instrument the shipping executable.
-param([switch]$IssueOnly, [switch]$EvidenceOnly, [switch]$PluginsOnly, [switch]$ModPackMenuOnly, [switch]$CloudSavesOnly)
+param([switch]$IssueOnly, [switch]$EvidenceOnly, [switch]$PluginsOnly, [switch]$ModPackMenuOnly, [switch]$CloudSavesOnly, [switch]$ExtraGalleryOnly)
 $ErrorActionPreference = 'Stop'
-$paneCount = [int]$PluginsOnly.IsPresent + [int]$ModPackMenuOnly.IsPresent + [int]$CloudSavesOnly.IsPresent
+$paneCount = [int]$PluginsOnly.IsPresent + [int]$ModPackMenuOnly.IsPresent + [int]$CloudSavesOnly.IsPresent + [int]$ExtraGalleryOnly.IsPresent
 if ($paneCount -gt 1 -or ($paneCount -and ($IssueOnly -or $EvidenceOnly))) {
     throw 'Choose only one settings pane or the AI probe.'
 }
@@ -40,6 +40,7 @@ Copy-Item -LiteralPath "$PSScriptRoot/NativeChecks.cs" -Destination "$test/src/A
 Copy-Item -LiteralPath "$PSScriptRoot/PluginModeChecks.cs" -Destination "$test/src/App/PluginModeChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/ModPackMenuChecks.cs" -Destination "$test/src/App/ModPackMenuChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/CloudSaveChecks.cs" -Destination "$test/src/App/CloudSaveChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/ExtraGalleryChecks.cs" -Destination "$test/src/App/ExtraGalleryChecks.cs"
 Set-Location -LiteralPath $test
 dotnet build LauncherVI.csproj -c Debug -p:Platform=x64 -p:NuGetAudit=false -p:UseSharedCompilation=false --disable-build-servers --verbosity quiet
 if ($LASTEXITCODE) { throw 'Isolated WinUI build failed.' }
@@ -52,6 +53,7 @@ $assembly = [IO.Path]::ChangeExtension($exe, '.dll')
 $env:LAUNCHER_VI_TEST_PLUGINS_ONLY = if ($PluginsOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_MOD_PACK_MENU_ONLY = if ($ModPackMenuOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_CLOUD_SAVES_ONLY = if ($CloudSavesOnly) { '1' } else { $null }
+$env:LAUNCHER_VI_TEST_EXTRA_GALLERY_ONLY = if ($ExtraGalleryOnly) { '1' } else { $null }
 if ($paneCount) {
     $env:LAUNCHER_VI_DECLARATIVE_ONLY = $null
     $env:LAUNCHER_VI_PROBE = '1'

@@ -672,6 +672,8 @@ internal static class LauncherVersionContract
     internal static string PortEnvPrefix(string portExe)
     {
         string name = Path.GetFileNameWithoutExtension(portExe.Length > 0 ? portExe : "port").ToUpperInvariant();
+        // The two Suspect entry points share the contract, not their executable names.
+        if (name is "SUSPECT-CLASSIC" or "VICTORY-SUSPECT") return "SUSPECT";
         var cleaned = new char[name.Length];
         int length = 0;
         foreach (char c in name)

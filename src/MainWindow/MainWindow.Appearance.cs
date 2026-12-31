@@ -768,7 +768,7 @@ public sealed partial class MainWindow
             {
                 UpdateWallpaperPlaybackState();
                 SyncBackgroundTimers();
-                RefreshContinueSaveCard();
+                if (GameSettingsSession.IsRunning) RefreshHomeSaves();
             }
         });
     }

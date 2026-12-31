@@ -43,6 +43,22 @@ internal sealed record PreparedLaunch(LaunchPlan Plan, LauncherSettings Settings
 
 internal static class GameLaunchPlanner
 {
+    // Same contract, adapter fallback and profile routing as Prepare, without sidecars,
+    // GPU probing, parameter commits, or launching a process. Run the probe off the UI thread.
+    internal static Func<string?> PreviewSaveRoute(LauncherSettings settings, InstalledPort installed,
+        LauncherAdapter? adapter, RepositoryVersion? contract, RepositoryCatalog? catalog)
+    {
+        int profile = settings.Saves.Profile;
+        var snapshot = settings.WithIsolatedParameters(installed.Repo);
+        return () =>
+        {
+            var plan = LauncherLaunch.PlanFor(contract, snapshot, installed, adapter, catalog, applySidecars: false, out _);
+            if (plan is null) return null;
+            plan = LauncherLarpLaunch.Prepare(plan, null, LauncherLaunch.GameExePath(snapshot), LauncherPaths.DataDir);
+            return LaunchSavePreparation.Route(profile, plan.Env, plan.Exe);
+        };
+    }
+
     internal static PreparedLaunch? Prepare(LauncherJob job, string repo, LauncherSettings settings,
         InstalledPort installed, LauncherAdapter? adapter, RepositoryVersion? contractVersion,
         PortLaunchProfile? portProfile, LaunchTrial? trial, RepositoryCatalog? catalog, WindowSettings access,

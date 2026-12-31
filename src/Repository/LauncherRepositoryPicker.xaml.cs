@@ -120,7 +120,6 @@ public sealed partial class LauncherRepositoryPicker : UserControl
         scope.OnReset(() => _skinInk = previous);
         scope.Set(TitleText, TextBlock.ForegroundProperty, ink);
         scope.Set(DetailText, TextBlock.ForegroundProperty, ink);
-        scope.Set(HomeFrameSummary, TextBlock.ForegroundProperty, ink);
         scope.Set(Chevron, IconElement.ForegroundProperty, ink);
         scope.Set(IconFallback, IconElement.ForegroundProperty, ink);
     }
@@ -172,16 +171,9 @@ public sealed partial class LauncherRepositoryPicker : UserControl
         TitleText.Foreground = _skinInk ?? text;
         DetailText.Foreground = _skinInk ?? muted;
         Chevron.Foreground = _skinInk ?? text;
-        HomeFrameSummary.Foreground = IconFallback.Foreground = _skinInk ?? accent;
+        IconFallback.Foreground = _skinInk ?? accent;
         UpdateBadge.BorderBrush = surface;
         UpdateBadge.Background = _highContrast ? text : (Brush)Resources["PickerUpdateBrush"];
-    }
-
-    internal void SetFrameSummary(string summary, string status = "")
-    {
-        HomeFrameSummary.Text = summary;
-        HomeFrameSummary.Visibility = summary.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetItemStatus(PickerButton, summary.Length > 0 ? status : "");
     }
 
     private void SetSelectionDescription(string title, string detail)
@@ -191,8 +183,7 @@ public sealed partial class LauncherRepositoryPicker : UserControl
             ? repo : title;
         AutomationProperties.SetName(PickerButton, label);
         AutomationProperties.SetHelpText(PickerButton, fullName == title ? string.Empty : fullName);
-        // The rest of the button already opens the frame-rate preview on hover.
-        ToolTipService.SetToolTip(IconHost, detail.Length == 0 ? fullName : $"{fullName}\n{detail}");
+        ToolTipService.SetToolTip(PickerButton, detail.Length == 0 ? fullName : $"{fullName}\n{detail}");
     }
 
     /// <summary>Render the chosen project, or the placeholder when nothing is selected.</summary>
@@ -254,10 +245,10 @@ public sealed partial class LauncherRepositoryPicker : UserControl
     /// </summary>
     private void PickerButton_KeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space))
+        if (args.Key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space or Windows.System.VirtualKey.GamepadA))
             return;
         args.Handled = true;
-        TogglePanel();
+        if (!args.KeyStatus.WasKeyDown) TogglePanel();
     }
 
     private void TogglePanel()

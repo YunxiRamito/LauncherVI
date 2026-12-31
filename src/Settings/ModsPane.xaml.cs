@@ -322,8 +322,7 @@ public sealed partial class ModsPane : UserControl
         var settings = _access.Current;
 
         var remembered = settings.Ui.LaunchProfiles
-            .Where(entry => entry.Value.TryGetValue(RepositoryExtras.RememberKey, out string? flag)
-                            && string.Equals(flag, "1", StringComparison.OrdinalIgnoreCase))
+            .Where(entry => RepositoryExtras.HasChoices(entry.Value))
             .Select(entry => entry.Key)
             .OrderBy(repo => repo, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -367,17 +366,16 @@ public sealed partial class ModsPane : UserControl
 
     private void RestoreExtraPrompt(string repo)
     {
-        var settings = _access.Current;
         if (repo.Length == 0)
             return;
 
-        var kept = settings.LaunchProfileFor(repo)
-            .Where(entry => !string.Equals(entry.Key, RepositoryExtras.RememberKey, StringComparison.OrdinalIgnoreCase)
-                            && !string.Equals(entry.Key, RepositoryExtras.ChosenKey, StringComparison.OrdinalIgnoreCase)
-                            && !string.Equals(entry.Key, RepositoryExtras.UnchosenKey, StringComparison.OrdinalIgnoreCase))
-            .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.OrdinalIgnoreCase);
-        settings.SaveLaunchProfile(repo, kept);
-        _access.Save();
+        if (!_access.TryCommit(draft =>
+        {
+            var kept = draft.LaunchProfileFor(repo).Where(entry => !RepositoryExtras.IsExtraPreferenceKey(entry.Key))
+                .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.OrdinalIgnoreCase);
+            draft.SaveLaunchProfile(repo, kept);
+            return true;
+        }, (live, draft) => live.SaveLaunchProfile(repo, draft.LaunchProfileFor(repo)))) return;
         SoundRequested?.Invoke(this, "click");
         RenderResults();
     }
