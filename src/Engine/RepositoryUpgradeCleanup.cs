@@ -1,6 +1,8 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 using static LauncherVI.Engine.LauncherRepositoryInstall;
 
 namespace LauncherVI.Engine;
@@ -91,18 +93,75 @@ internal sealed record RepositoryUpgradeCleanup(InstalledBuild Previous, Install
     internal async Task<RepositoryRemovalOutcome> ExecuteAsync(LauncherSettings settings, VersionRemovalPlan plan)
     {
         using var cache = DownloadPackageCache.BeginBatch();
-        string path = Path.Combine(Previous.Directory, Previous.FileName);
-        if (!MatchesPlan(plan) || !CanRemove(settings) || DownloadPackageCache.Overlaps(Previous.Directory) ||
-            !await RepositoryDownloader.MatchesAsync(Path.Combine(Current.Directory, Current.FileName), Current.Sha256, CancellationToken.None).ConfigureAwait(false) ||
-            !await RepositoryDownloader.MatchesAsync(path, Previous.Sha256, CancellationToken.None).ConfigureAwait(false))
+        if (!OperatingSystem.IsWindows() || !MatchesPlan(plan) || !CanRemove(settings) || DownloadPackageCache.Overlaps(Previous.Directory))
             throw new IOException("旧版本或当前版本无法核实，已保留旧版。");
 
-        var fresh = Plan(settings, Previous, Current, plan.DiskPlan.Protection!);
-        if (!MatchesPlan(fresh) || !CanRemove(settings)) throw new IOException("确认后安装目录已变化，已保留旧版。");
+        // 哈希校验和删除必须使用同一份句柄。先锁定两份文件和父目录，避免校验期间替换任一版本。
+        using var currentDirectory = OpenLocked(Current.Directory, directory: true, remove: false);
+        using var previousDirectory = OpenLocked(Previous.Directory, directory: true, remove: true);
+        const int fileIdInfo = 18;
+        if (!GetFileInformationByHandleEx(previousDirectory, fileIdInfo, out var id, 24) || Stamp(id) != DirectoryStamp)
+            throw new IOException("确认后安装目录已变化，已保留旧版。");
 
-        // 禁止递归清理：确认后新出现的文件也绝不能被顺带删除。
-        File.Delete(path);
-        Directory.Delete(Previous.Directory, recursive: false);
+        using var current = OpenLocked(Path.Combine(Current.Directory, Current.FileName), directory: false, remove: false);
+        using var currentFile = new FileStream(current, FileAccess.Read);
+        using (var previous = OpenLocked(Path.Combine(Previous.Directory, Previous.FileName), directory: false, remove: true))
+        using (var previousFile = new FileStream(previous, FileAccess.Read))
+        {
+            if (!await MatchesAsync(currentFile, Current).ConfigureAwait(false) ||
+                !await MatchesAsync(previousFile, Previous).ConfigureAwait(false))
+                throw new IOException("旧版本或当前版本无法核实，已保留旧版。");
+
+            var fresh = Plan(settings, Previous, Current, plan.DiskPlan.Protection!);
+            if (!MatchesPlan(fresh) || !CanRemove(settings)) throw new IOException("确认后安装目录已变化，已保留旧版。");
+            MarkForDeletion(previous);
+        }
+        // 只标记已确认的原目录。若新增文件，系统拒绝移除非空目录，不按路径回退或递归。
+        MarkForDeletion(previousDirectory);
         return new(true, "", [Previous.Directory], []);
     }
+
+    private static async Task<bool> MatchesAsync(FileStream file, InstalledBuild build) =>
+        file.Length == build.SizeBytes &&
+        Same(Convert.ToHexString(await SHA256.HashDataAsync(file).ConfigureAwait(false)), build.Sha256);
+
+    private static SafeFileHandle OpenLocked(string path, bool directory, bool remove)
+    {
+        const uint readAttributes = 0x80, read = 0x80000000, delete = 0x10000, openExisting = 3;
+        const uint openReparsePoint = 0x00200000, backupSemantics = 0x02000000, sequential = 0x08000000;
+        var handle = CreateFileW(path, (directory ? readAttributes : read) | (remove ? delete : 0),
+            directory ? FileShare.Read : FileShare.None, IntPtr.Zero, openExisting,
+            openReparsePoint | (directory ? backupSemantics : sequential), IntPtr.Zero);
+        try
+        {
+            if (handle.IsInvalid || (File.GetAttributes(handle) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) !=
+                (directory ? FileAttributes.Directory : 0))
+                throw new IOException("无法锁定原始安装目录和文件，已保留旧版。");
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    private static void MarkForDeletion(SafeFileHandle handle)
+    {
+        const int fileDispositionInfo = 4;
+        byte delete = 1;
+        if (!SetFileInformationByHandle(handle, fileDispositionInfo, ref delete, sizeof(byte)))
+            throw new IOException("无法删除已确认的旧版本文件或空目录。");
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass,
+        out RemovalDirectoryId id, uint size);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int infoClass, ref byte delete, uint size);
 }
