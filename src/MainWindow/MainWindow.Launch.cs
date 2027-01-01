@@ -1078,8 +1078,11 @@ public sealed partial class MainWindow
         {
             await exit.WatchAsync(attempt, plan, repo, larpOutput, larpGpu, retried, sampling, benchmarkFpsObserver,
             exitedBeforeWindow, runVersion, runContract, runPortDir, recoveryCapture,
-            (run, version) => RecordPersonalRun(attempt, repo, version, run.Evidence.Code, run.Evidence.Seconds,
-                run.Evidence.Ended, run.Forced, exitedBeforeWindow),
+            (run, version) => exitedBeforeWindow && run.Evidence.Code == 0 &&
+                plan is not null && CnfStartupObserver.Matches(repo, plan.Exe)
+                ? Task.CompletedTask
+                : RecordPersonalRun(attempt, repo, version, run.Evidence.Code, run.Evidence.Seconds,
+                    run.Evidence.Ended, run.Forced, exitedBeforeWindow),
             multiplayer ? null : (retry, version) => RestartGameAsync(retry, repo, larpGpu, runPortDir, version, runContract, cloud),
             new GameExitActions(() => _settingsSession.Current.Launch.ExitAfterGame, ExitFromTray,
                 pairedScout?.Closed ?? Task.CompletedTask,

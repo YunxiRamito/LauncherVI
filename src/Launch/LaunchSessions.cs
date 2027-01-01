@@ -56,7 +56,8 @@ internal sealed class LaunchSessions(TimeProvider clock, Action<LaunchSessionInf
         if (Current != target || Stops.Requested(target)) return false;
         // A hidden preparation dialog cannot receive Process.CloseMainWindow.
         // Capture its request on the owner thread before starting the worker.
-        send ??= Active?.PreparationClose;
+        var preparationClose = send is null ? Active?.PreparationClose : null;
+        send ??= preparationClose;
         Stops.Begin(target);
         bool sent = false;
         try
@@ -76,7 +77,10 @@ internal sealed class LaunchSessions(TimeProvider clock, Action<LaunchSessionInf
         finally
         {
             // Exit or wrapper handoff may already have removed this request.
-            if (Stops.Requested(target)) Stops.Record(target, sent, Environment.TickCount64);
+            // The audio window can disappear between the click and dispatch.
+            // A missed cancellation must not arm a forced stop of the new game window.
+            if (preparationClose != null && !sent) Stops.Clear(target);
+            else if (Stops.Requested(target)) Stops.Record(target, sent, Environment.TickCount64);
         }
     }
 

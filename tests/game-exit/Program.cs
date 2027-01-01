@@ -207,6 +207,10 @@ foreach (var (code, forced, world) in new[] { (0, false, false), (1, true, false
     using var run = new Replay(1);
     var process = run.Attempt.Process!;
     int calls = 0;
+    run.Attempt.PreparationClose = _ => false;
+    Check(!await run.Sessions.RequestCloseAsync(process, default) && !run.Attempt.CloseRequested &&
+        run.Sessions.Stops.ActionFor(process, long.MaxValue) == GameSettingsSession.StopAction.Close,
+        "a disappearing audio dialog cannot arm a forced stop for the game");
     run.Attempt.PreparationClose = target => target == process && ++calls == 1;
     Check(await run.Sessions.RequestCloseAsync(process, default) && calls == 1 && run.Attempt.CloseRequested,
         "CNF stop uses the active preparation dialog");

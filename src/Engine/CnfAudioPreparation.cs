@@ -113,10 +113,16 @@ internal sealed class CnfAudioPreparation : IDisposable
 
     internal bool Cancel()
     {
-        if (_cancelSent || _owned is not { } dialog || IsWindowVisible(dialog.Window) ||
-            Identify(dialog.Window) != dialog) return false;
-        // CNF handles IDCANCEL in WM_COMMAND, including its partial cache and shutdown.
-        return _cancelSent = PostMessageW(dialog.Window, WmCommand, IdCancel, dialog.Cancel);
+        if (_cancelSent || _owned is not { } dialog) return false;
+        // SW_HIDE may still be queued. IDCANCEL is safe as soon as this
+        // exact dialog is owned, even before Windows updates its visibility.
+        if (Identify(dialog.Window) == dialog && PostMessageW(dialog.Window, WmCommand, IdCancel, dialog.Cancel))
+        {
+            _cancelSent = true;
+            return true;
+        }
+        Release();
+        return false;
     }
 
     internal bool Attached => _owned is not null;

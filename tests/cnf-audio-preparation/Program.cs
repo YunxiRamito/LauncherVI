@@ -25,7 +25,8 @@ Check(CnfStartupObserver.Matches("recklessfish/cnf-v2", @"D:\Ports\CNF.EXE")
 using var invalid = new CnfAudioPreparation(-1);
 Check(invalid.Poll() is null && !invalid.Cancel(), "Invalid PID");
 
-foreach (string scenario in new[] { "game", "foreign", "wrong-bar", "range", "hidden", "restore", "release", "timeout", "cancel", "handoff", "fallback", "observe-cancel" })
+foreach (string scenario in new[] { "game", "foreign", "wrong-bar", "range", "hidden", "restore", "release", "timeout", "cancel", "handoff", "fallback", "observe-cancel",
+    "native-cancel", "pending-cancel", "failed" })
 {
     var start = new ProcessStartInfo(scenario == "foreign" ? "dotnet" : Path.Combine(AppContext.BaseDirectory, "cnf.exe"))
     {
@@ -38,18 +39,34 @@ foreach (string scenario in new[] { "game", "foreign", "wrong-bar", "range", "hi
     try
     {
         nint hwnd = nint.Parse(child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)).Result!);
-        if (scenario is "handoff" or "fallback" or "observe-cancel")
+        if (scenario is "handoff" or "fallback" or "observe-cancel" or "native-cancel" or "pending-cancel" or "failed")
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
             int? last = null;
+            Task nativeCancel = Task.CompletedTask;
             var observed = await CnfStartupObserver.ObserveAsync(child, (percent, cancel) =>
             {
+                if (scenario == "pending-cancel" && cancel != null)
+                {
+                    Check(percent == null && cancel(child), "Cancel while asynchronous hide is pending");
+                    return Task.FromResult(true);
+                }
                 if (percent is not null)
                 {
                     last = percent;
                     Check(!FakeDialog.IsWindowVisible(hwnd), "Read from hidden audio dialog");
                     if (scenario == "observe-cancel")
                         Check(cancel != null && cancel(child), "Forward cancellation to this launch");
+                    else if (scenario is "native-cancel" or "failed")
+                    {
+                        // Have the dialog handle its own Cancel after the launcher returns it.
+                        nativeCancel = Task.Run(() =>
+                        {
+                            WaitFor(() => FakeDialog.IsWindowVisible(hwnd), "Restore before native cancellation");
+                            Check(FakeDialog.PostMessageW(hwnd, 0x8003, 0, 0), "Schedule native cancellation");
+                        });
+                        return Task.FromResult(false);
+                    }
                     else if (scenario == "handoff")
                         Check(FakeDialog.PostMessageW(hwnd, 0x8002, 0, 0), "Transition to game");
                     else
@@ -60,13 +77,16 @@ foreach (string scenario in new[] { "game", "foreign", "wrong-bar", "range", "hi
                 }
                 return Task.FromResult(true);
             }, timeout.Token);
-            Check(last == 37, "Actual audio progress");
-            Check(observed == (scenario switch
+            await nativeCancel;
+            Check(scenario == "pending-cancel" ? last is null : last == 37, "Actual audio progress");
+            Check(observed.Cancelled == (scenario is "observe-cancel" or "native-cancel" or "pending-cancel" or "fallback"),
+                "Distinguish early failure, native cancellation and shutdown: " + scenario);
+            Check(observed.Window == (scenario switch
             {
                 "handoff" => StartupWindowObservation.Seen,
-                "observe-cancel" => StartupWindowObservation.ExitedBeforeWindow,
-                _ => StartupWindowObservation.Unknown
-            }), "Audio is not a game window: " + scenario);
+                "fallback" => StartupWindowObservation.Unknown,
+                _ => StartupWindowObservation.ExitedBeforeWindow
+            }), $"Audio is not a game window: {scenario}, observed {observed}");
             if (scenario == "fallback")
                 WaitFor(() => FakeDialog.IsWindowVisible(hwnd), "Restore on presentation loss");
             continue;
@@ -151,6 +171,11 @@ static class FakeDialog
         while (GetMessageW(out var message, 0, 0, 0) > 0)
         {
             if (message.Id == 0x111 && message.WParam == 2 && message.LParam == cancel) return;
+            if (message.Id == 0x8003)
+            {
+                if (mode == "failed") Environment.Exit(3);
+                PostMessageW(window, 0x111, 2, cancel);
+            }
             if (message.Id == 0x8002)
             {
                 DestroyWindow(window);
