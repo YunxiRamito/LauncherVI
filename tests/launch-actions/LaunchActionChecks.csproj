@@ -21,6 +21,7 @@
     <Compile Include="../../src/Engine/LauncherPortRegistry.cs" />
     <Compile Include="../../src/Engine/LauncherPortOperation.cs" />
     <Compile Include="../../src/Engine/LauncherSaves.cs" />
+    <Compile Include="../../src/Engine/PortSaveEnvironment.cs" />
     <Compile Include="../../src/Engine/LauncherSaves.Folders.cs" />
     <Compile Include="../../src/Engine/LauncherInstalledBuilds.cs" />
     <Compile Include="../../src/Engine/LauncherPipelineWarmup.cs" />

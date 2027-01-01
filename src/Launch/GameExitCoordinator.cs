@@ -102,10 +102,17 @@ internal sealed class GameExitCoordinator(OperationReports reports, ModuleLifeti
         await flow.PresentAsync(() => hintChanged(null), restore, exitedBeforeWindow, null);
         if (!flow.CanPresent) return;
         GameCrashAnalysis? analysis = null;
+        Rdna4UpscalerCrashFix? rdna4Fix = null;
+        if (result.StartupFailure && plan is not null && LauncherLarpLaunch.IsRdna4Target(repo, plan.Exe)
+            && !LauncherPortRegistry.IsNerrNative(repo, runVersion ?? runContract?.Name)
+            && !LauncherEngineHook.IsContract(runContract) && !LauncherPortRegistry.IsEngineHook(repo))
+            lifetime.TryRun("game.upscaler-fix", () => rdna4Fix = new(repo,
+                LauncherPortProfiles.ResolveForRepo(repo, runContract, portDir: runPortDir)));
         if (plan is not null)
             await lifetime.RunAsync("game.crash-analysis", async () =>
                 analysis = await GameCrashAnalysis.CollectAsync(outcome, plan, repo, result.StartupFailure, larpOutput,
-                    larpGpu, runContract, runPortDir, benchmarkFpsObserver?.DetectedErrorSummary, text,
+                    larpGpu, runContract, runPortDir, rdna4Fix is { } fix ? GameSettingPins.Rdna4UpscalerKey(fix.Profile) : null,
+                    benchmarkFpsObserver?.DetectedErrorSummary, text,
                     flow.PublishSample, ReportStartupExit, lifetime.Token));
         if (!flow.CanPresent) return;
         if (analysis is null || plan is null)
@@ -120,10 +127,7 @@ internal sealed class GameExitCoordinator(OperationReports reports, ModuleLifeti
 
         lifetime.TryRun("game.crash-cleanup", cleanup);
         var (reason, detail, offerUpscalerFix, dialogEvidence) = analysis;
-        Rdna4UpscalerCrashFix? rdna4Fix = null;
-        if (offerUpscalerFix)
-            lifetime.TryRun("game.upscaler-fix", () => rdna4Fix = new(repo,
-                LauncherPortProfiles.ResolveForRepo(repo, portDir: settings().FindInstalled(repo)?.PortDir)));
+        if (!offerUpscalerFix) rdna4Fix = null;
         string diagnosticReport = LaunchCrashDiagnostics.BuildCrashDiagnosticReport(
             settings(), repo, code, detail, custom ? null : plan);
         NvidiaProfileCrashFix? nvFix = null;

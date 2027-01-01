@@ -28,16 +28,42 @@ internal sealed class AiDialogEvidence
     private AiDialogEvidence(string summary) => _summary = summary;
     internal string Summary() => _summary;
 
-    private static readonly Regex PublicLocation = new(
-        @"\A(?<module>(?:(?:larp|darner|victory|revictory|leonida|mandy|vodka|tequila|nerr|bogdy|suspect)-image(?:-[0-9a-f]{1,16})?(?:\.dll)?|(?:ntdll|kernelbase|kernel32|dxgi|d3d12|d3d12core|ucrtbase|vcruntime140|nvwgf2umx|amdxc64)\.dll))\+0x(?<offset>[0-9a-f]{1,16})\z",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+    // Keep public evidence independent of the installed ports and any downloaded catalog.
+    private static bool IsPortImagePrefix(ReadOnlySpan<char> name) => name is
+        "larp" or "darner" or "victory" or "revictory" or "leonida" or "mandy" or
+        "vodka" or "vodka-continued" or "tequila" or "clancy" or "beer" or
+        "coroq-engine" or "coroq" or "yukibare" or "enginehook" or "nerr" or "bogdy" or "suspect";
+
+    private static bool IsAsciiHex(ReadOnlySpan<char> span)
+    {
+        if (span.Length is < 1 or > 16) return false;
+        foreach (char c in span)
+            if (!char.IsAsciiHexDigit(c)) return false;
+        return true;
+    }
+
+    private static bool IsAllowedModule(string module)
+    {
+        if (module is "ntdll.dll" or "kernelbase.dll" or "kernel32.dll" or "dxgi.dll" or "d3d12.dll"
+            or "d3d12core.dll" or "ucrtbase.dll" or "vcruntime140.dll" or "nvwgf2umx.dll" or "amdxc64.dll")
+            return true;
+        ReadOnlySpan<char> stem = module.AsSpan();
+        if (stem.EndsWith(".dll", StringComparison.Ordinal)) stem = stem[..^4];
+        int idx = stem.IndexOf("-image", StringComparison.Ordinal);
+        if (idx <= 0 || !IsPortImagePrefix(stem[..idx])) return false;
+        var tail = stem[(idx + "-image".Length)..];
+        return tail.IsEmpty || (tail[0] == '-' && IsAsciiHex(tail[1..]));
+    }
 
     internal static string? Location(string? raw)
     {
         if (raw is not { Length: > 0 and <= 100 } || !raw.All(char.IsAscii)) return null;
-        var match = PublicLocation.Match(raw);
-        return match.Success ? match.Groups["module"].Value.ToLowerInvariant() + "+0x" +
-            match.Groups["offset"].Value.ToUpperInvariant() : null;
+        int sep = raw.IndexOf("+0x", StringComparison.OrdinalIgnoreCase);
+        if (sep <= 0) return null;
+        ReadOnlySpan<char> offset = raw.AsSpan(sep + 3);
+        if (!IsAsciiHex(offset)) return null;
+        string module = raw[..sep].ToLowerInvariant();
+        return IsAllowedModule(module) ? module + "+0x" + offset.ToString().ToUpperInvariant() : null;
     }
 
     internal static AiDialogEvidence? FromExit(int exitCode, string? gameException, string? gameFrame,

@@ -219,7 +219,7 @@ internal static class LauncherLaunch
             CurrentThemeContext(),
             applySidecars,
             protectedEnv,
-            settings.Launch.Rdna4DisableUpscalerRepos.Contains(installed.Repo));
+            LauncherLarpLaunch.Rdna4Enabled(installed.Repo, settings.Launch.Rdna4DisableUpscalerRepos, plan.Exe));
     }
 
     /// <summary>
@@ -301,7 +301,7 @@ internal static class LauncherLaunch
                 LauncherPaths.DataDir,
                 settings.GameDir,
                 protectedEnv,
-                settings.Launch.Rdna4DisableUpscalerRepos.Contains(installed.Repo));
+                LauncherLarpLaunch.Rdna4Enabled(installed.Repo, settings.Launch.Rdna4DisableUpscalerRepos, plan.Exe));
         }
 
         if (env.ContainsKey("SUSPECT_PRELOAD"))
@@ -863,7 +863,7 @@ internal static class LauncherLaunch
             CurrentThemeContext(),
             applySidecars,
             protectedEnv,
-            settings.Launch.Rdna4DisableUpscalerRepos.Contains(installed.Repo));
+            LauncherLarpLaunch.Rdna4Enabled(installed.Repo, settings.Launch.Rdna4DisableUpscalerRepos, plan.Exe));
     }
 
     /// <summary>上一次因为"游戏路径占位符展开为空"落过的那句日志（同一条只写一次，预览刷新不会刷屏）。</summary>

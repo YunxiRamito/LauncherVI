@@ -51,6 +51,8 @@ jobs:
             }
           }
           Write-Host 'PASS: all Resources/compiled/*.gz payloads match their JSON sources.'
+          python -B -X utf8 tools/sync-port-profiles.py --profiles launch-profiles.json --validate-only
+          if ($LASTEXITCODE -ne 0) { throw 'Port profile validation failed' }
 
       - name: Verify startup resource error handling
         shell: pwsh

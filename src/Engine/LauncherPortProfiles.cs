@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -492,7 +493,7 @@ internal static class LauncherPortProfiles
                 }
 
                 online.Complete(false);
-                IReadOnlyList<PortLaunchProfile> parsed = ParseCloudCatalog(body);
+                IReadOnlyList<PortLaunchProfile> parsed = ParseCloudCatalog(body, bodyHash);
                 if (parsed.Count == 0)
                 {
                     const string invalidReason = "云端专项配置档为空或格式无效";
@@ -574,10 +575,18 @@ internal static class LauncherPortProfiles
             return null;
 
         // Published 0.9 builds still reference the 0.8 profile, including in offline snapshots.
-        bool use09 = string.Equals(repo?.Trim(), "skuza-oss/vodka", StringComparison.OrdinalIgnoreCase)
-            && version is not null && (Is09(version.Name) || Is09(version.Label));
-        static bool Is09(string value) => value.TrimStart('v', 'V').StartsWith("0.9.", StringComparison.Ordinal);
-        PortLaunchProfile? variant = use09 ? FindById("vodka-09", catalog) : null;
+        // Vodka Continued 1.x and larp-nomesh-patch 0.10.x also upgrade off legacy vodka-08/vodka snapshots.
+        string? trimmedRepoKey = repo?.Trim();
+        static bool IsPrefix(string value, string prefix) => value.TrimStart('v', 'V').StartsWith(prefix, StringComparison.Ordinal);
+        bool use09 = string.Equals(trimmedRepoKey, "skuza-oss/vodka", StringComparison.OrdinalIgnoreCase)
+            && version is not null && (IsPrefix(version.Name, "0.9.") || IsPrefix(version.Label, "0.9."));
+        bool useVodkaContinued = version is not null && (
+            (string.Equals(trimmedRepoKey, "ClemEsBot1/vodka-continued", StringComparison.OrdinalIgnoreCase)
+             && (IsPrefix(version.Name, "1.") || IsPrefix(version.Label, "1.")))
+            || (string.Equals(trimmedRepoKey, "cgz12345/larp-nomesh-patch", StringComparison.OrdinalIgnoreCase)
+                && (IsPrefix(version.Name, "0.10.") || IsPrefix(version.Label, "0.10."))));
+        PortLaunchProfile? variant = use09 ? FindById("vodka-09", catalog)
+            : useVodkaContinued ? FindById("vodka-continued", catalog) : null;
         string? overrideJson = version?.LaunchProfileJson ?? record?.LaunchProfileJson ?? ReadDiskOverrideJson(portDir);
         if (!string.IsNullOrWhiteSpace(overrideJson))
         {
@@ -666,7 +675,7 @@ internal static class LauncherPortProfiles
         // F10 may save the explicit engine default instead of omitting the INI entry.
         if (option.DefaultAlias.Length > 0 && trimmed.Equals(option.DefaultAlias, StringComparison.OrdinalIgnoreCase))
             return option.DefaultValue;
-        if (profile.Id == "vodka-09" && option.Key is "streamBudget" or "cardBudget"
+        if (profile.Id is "vodka-09" or "vodka-continued" && option.Key is "streamBudget" or "cardBudget"
             && (!int.TryParse(trimmed, out int mb) || (option.Min is { } min && mb < min)))
             return option.DefaultValue;
         if (trimmed.Length == 0 && !option.Nullable)
@@ -754,7 +763,7 @@ internal static class LauncherPortProfiles
         foreach (PortProfileOption option in profile.AllOptions())
         {
             if (!string.Equals(option.Target, "env", StringComparison.OrdinalIgnoreCase)
-                || option.SpecialRule.Length > 0 || (profile.Id == "vodka-09" && option.Key == "rain_fix"))
+                || option.SpecialRule.Length > 0 || (profile.Id is "vodka-09" or "vodka-continued" && option.Key == "rain_fix"))
                 continue;
             if (!EvaluateCondition(option.DependsOn, ValueOf))
                 continue;
@@ -1276,27 +1285,56 @@ internal static class LauncherPortProfiles
         return result;
     }
 
-    internal static IReadOnlyList<PortLaunchProfile> ParseCloudCatalog(string json)
+    private static readonly FrozenSet<string> BundledSupplementIds = new[]
     {
+        "vodka-09", "vodka-continued", "victory-bogdy", "vodka-rdna",
+        "beer", "larp-more-better", "larp-sandwich", "gimzzy-larp", "nerr-6",
+        "clancy", "tequila", "darner", "vividia", "yukibare", "coroq",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    // Only the two unmodified official snapshots (CRLF release file or LF Git blob)
+    // predate the bundled fixes. A custom catalog can use exactly the same IDs.
+    private static bool IsSupersededCatalog(string bodyHash) => bodyHash is
+        // v2.0.0.2
+        "666C6877E658D16B736DF86C9E1EC4E93740294D72F69C3DB6F6B02DDA778D9D" or
+        "A774C86F924F7FE093E8D3536D21060C80C3A6DAA48E0DD8220001670AC71562" or
+        // Initial 2027-01-01 catalog
+        "40B16D6C31CE1B33A4FA33A796A306A5D70FC3D898C84C783F076F9AF866499B" or
+        "8586AD682A33251DE2FD21E1F649EA0E07BE9BAB971BD27DBBCBD157ACAEF95A";
+
+    internal static IReadOnlyList<PortLaunchProfile> ParseCloudCatalog(string json) =>
+        ParseCloudCatalog(json, HashCatalogBody(json));
+
+    private static IReadOnlyList<PortLaunchProfile> ParseCloudCatalog(string json, string bodyHash)
+    {
+        if (IsSupersededCatalog(bodyHash) && ParseEmbeddedCatalog(ReadEmbeddedCatalog()) is { Count: > 0 } current)
+            return current;
+
         var profiles = ParseCatalog(json);
-        // The pre-0.9 cloud catalog can arrive after startup or from disk. Retain
-        // its 0.8 edits when building the variant. Explicit cloud profiles win.
-        if (FindById("vodka-08", profiles) is not { } basis
-            || (FindById("vodka-09", profiles) is not null
-                && FindById("victory-bogdy", profiles) is not null
-                && FindById("vodka-rdna", profiles) is not null))
+        // Never turn an invalid response into a successful refresh. Supplemental
+        // variants require their actual parent, independent profiles do not.
+        if (profiles.Count == 0 || BundledSupplementIds.All(id => FindById(id, profiles) is not null))
             return profiles;
 
         var embedded = ReadEmbeddedCatalog();
         if (embedded.IsEmpty || JsonNode.Parse(embedded.Span)?["profiles"] is not JsonArray bundled)
             return profiles;
+        // A wholly custom catalog replaces the bundled set. A partial one can
+        // keep any bundled ID, including a standalone profile without VODKA.
+        if (!bundled.OfType<JsonObject>().Any(node => FindById(Text(node["id"]), profiles) is not null))
+            return profiles;
+
         var result = profiles.ToList();
         foreach (JsonObject node in bundled.OfType<JsonObject>())
         {
             string id = Text(node["id"]);
-            if (FindById(id, profiles) is not null) continue;
-            if (id == "vodka-09") result.Add(MergeOverride(basis, node));
-            if (id is "victory-bogdy" or "vodka-rdna" && ParseProfile(node) is { } bundledProfile)
+            if (!BundledSupplementIds.Contains(id) || FindById(id, result) is not null)
+                continue;
+            string parent = Text(node["extends"]);
+            PortLaunchProfile? bundledProfile = parent.Length == 0
+                ? ParseProfile(node)
+                : FindById(parent, result) is { } basis ? MergeOverride(basis, node) : null;
+            if (bundledProfile is not null)
                 result.Add(bundledProfile);
         }
         return result;
@@ -1393,14 +1431,15 @@ internal static class LauncherPortProfiles
             }
 
             string json = File.ReadAllText(dataPath, Encoding.UTF8);
-            IReadOnlyList<PortLaunchProfile> parsed = ParseCloudCatalog(json);
+            // Metadata can be stale after a local edit or an interrupted cache write.
+            string bodyHash = HashCatalogBody(json);
+            IReadOnlyList<PortLaunchProfile> parsed = ParseCloudCatalog(json, bodyHash);
             if (parsed.Count == 0)
                 return false;
 
             profiles = parsed;
             etag = Text(metaObj["etag"]) is { Length: > 0 } e ? e : null;
-            string metaHash = Text(metaObj["contentHash"]);
-            contentHash = metaHash.Length > 0 ? metaHash : HashCatalogBody(json);
+            contentHash = bodyHash;
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
@@ -1493,7 +1532,9 @@ internal static class LauncherPortProfiles
         PortLaunchProfile? variant, string? repo, string? version, out PortLaunchProfile? profile)
     {
         PortLaunchProfile? Lookup(string id) =>
-            variant is not null && id.Equals("vodka-08", StringComparison.OrdinalIgnoreCase)
+            variant is not null && (id.Equals("vodka-08", StringComparison.OrdinalIgnoreCase)
+                || (variant.Id.Equals("vodka-continued", StringComparison.OrdinalIgnoreCase)
+                    && id.Equals("vodka", StringComparison.OrdinalIgnoreCase)))
                 ? variant : FindById(id, catalog);
 
         profile = null;

@@ -53,16 +53,66 @@ internal static partial class GameSettingPins
         _ => string.Empty,
     };
 
+    private static string PrefixedVariable(string prefix, string key, bool supportsFsrVersion = false,
+        bool supportsAntiLag = false, bool supportsExtended = false) => key switch
+    {
+        "upscaler" => $"{prefix}_UPSCALER",
+        "upscaler_mode" => $"{prefix}_UPSCALER_SCALE",
+        "upscaler_sharpening" => $"{prefix}_SHARPENING",
+        "fsr_version" when supportsFsrVersion => $"{prefix}_FSR_VERSION",
+        "anti_lag" when supportsAntiLag => $"{prefix}_ANTI_LAG",
+        "frame_generator" => $"{prefix}_FRAME_GENERATOR",
+        "frame_generation" => $"{prefix}_FRAME_GENERATION",
+        "reflex" => $"{prefix}_REFLEX",
+        "frame_rate" => $"{prefix}_FRAME_RATE",
+        "texture_detail" when supportsExtended => $"{prefix}_TEXTURE_DETAIL",
+        "vram_limit" when supportsExtended => $"{prefix}_CARD_BUDGET_PERCENT",
+        "language" when supportsExtended => $"{prefix}_LANGUAGE",
+        _ => string.Empty,
+    };
+
+    private static string ClancyVariable(string key) => key switch
+    {
+        "upscaler" => "CLANCY_UPSCALER",
+        "upscaler_mode" => "CLANCY_UPSCALER_SCALE",
+        "upscaler_sharpening" => "CLANCY_SHARPENING",
+        "fsr_version" => "CLANCY_FSR_VERSION",
+        "frame_generator" => "CLANCY_FRAME_GENERATOR",
+        "frame_generation" => "CLANCY_FRAME_GENERATION",
+        "reflex" => "CLANCY_REFLEX",
+        "frame_rate" => "CLANCY_FRAME_RATE",
+        "texture_detail" => "CLANCY_TEXTURE_DETAIL",
+        "language" => "CLANCY_LANGUAGE",
+        _ => string.Empty,
+    };
+
     internal static string EnvKey(PortLaunchProfile profile, PortProfileOption option)
     {
+        // Bogdy reads this F10 option on restart and accepts the matching process override.
+        // Keep other restart-only options out of the pin editor.
         if (profile.Storage.SettingsIni is null || option.Target != "ini" || option.Section != "picture"
-            || option.Kind != "select" || option.AtLaunch)
+            || option.Kind != "select" || (option.AtLaunch && !(profile.Id == "victory-bogdy" && option.Key == "upscaler")))
             return string.Empty;
         if (profile.Id == "suspect")
             return option.Key == option.TargetKey ? SuspectVariable(option.Key) : string.Empty;
+        if (profile.Id == "beer")
+            return option.Key == option.TargetKey ? PrefixedVariable("BEER", option.Key, supportsExtended: true) : string.Empty;
+        if (profile.Id == "clancy")
+            return option.Key == option.TargetKey ? ClancyVariable(option.Key) : string.Empty;
+        if (profile.Id == "darner")
+            return option.Key == option.TargetKey ? PrefixedVariable("DARNER", option.Key, supportsExtended: true) : string.Empty;
+        if (profile.Id == "vividia")
+            return option.Key == option.TargetKey ? PrefixedVariable("VICTORY", option.Key, supportsExtended: true) : string.Empty;
+        if (profile.Id == "victory-bogdy")
+            return option.Key == option.TargetKey ? PrefixedVariable("BOGDY", option.Key, supportsExtended: true) : string.Empty;
+        if (profile.Id == "yukibare")
+            return option.Key == option.TargetKey ? PrefixedVariable("YUKIBARE", option.Key, supportsExtended: true) : string.Empty;
+        if (profile.Id is "larp-more-better" or "larp-sandwich" or "gimzzy-larp" or "nerr-6")
+            return option.Key == option.TargetKey ? PrefixedVariable("LARP", option.Key, supportsExtended: true) : string.Empty;
         string key = profile.Id switch
         {
-            "larp-upstream" or "larp-d" or "vodka" or "vodka-08" or "vodka-09" or "vodka-rdna" => option.Key,
+            "larp-upstream" or "larp-d" or "vodka" or "vodka-08" or "vodka-09" or "vodka-rdna"
+                or "vodka-continued" or "tequila" => option.Key,
             NerrId => NerrKey(option.Key),
             _ => string.Empty,
         };
@@ -71,6 +121,23 @@ internal static partial class GameSettingPins
 
     internal static bool CanPin(PortLaunchProfile profile, PortProfileOption option) =>
         EnvKey(profile, option).Length > 0;
+
+    internal static IEnumerable<string> RuntimeKeys(PortLaunchProfile profile) =>
+        profile.AllOptions().Select(option => EnvKey(profile, option)).Where(name => name.Length > 0);
+
+    // Only these LARP-family profiles have a verified off switch. A similar name or
+    // a shared pipeline layout (Beer, Suspect) does not imply the same crash recovery.
+    internal static string? Rdna4UpscalerKey(PortLaunchProfile? profile)
+    {
+        if (profile is null) return "LARP_UPSCALER";
+        foreach (var option in profile.AllOptions())
+        {
+            if (option.TargetKey != "upscaler" || !option.Choices.Any(choice => choice.Value == "off")) continue;
+            string name = EnvKey(profile, option);
+            if (name is "LARP_UPSCALER" or "CLANCY_UPSCALER" or "BOGDY_UPSCALER") return name;
+        }
+        return null;
+    }
 
     internal static bool CanPinValue(PortLaunchProfile profile, PortProfileOption option, string value) =>
         !string.IsNullOrWhiteSpace(value)
@@ -115,17 +182,23 @@ internal static partial class GameSettingPins
         Dictionary<string, string> env, IReadOnlySet<string>? protectedKeys, bool disableUpscaler,
         IReadOnlyList<string>? args = null)
     {
-        if (stored.Count == 0) return 0;
         int added = 0;
+        bool Available(string name) => protectedKeys?.Contains(name, StringComparer.OrdinalIgnoreCase) != true
+            && ExplicitValue(name, env, args) is null;
+        // Launch and precompile share this projection. A saved workaround also applies
+        // when no pin has been set, and releasing it restores the original pin.
+        if (disableUpscaler && Rdna4UpscalerKey(profile) is { } key && Available(key))
+        {
+            env[key] = "off";
+            added++;
+        }
+        if (stored.Count == 0) return added;
         foreach (var option in profile.AllOptions())
         {
             if (PinnedValue(profile, option, stored) is not { } value) continue;
             string name = EnvKey(profile, option);
             // Explicit --set, contract values and compatibility workarounds win.
-            if ((disableUpscaler && name == "LARP_UPSCALER")
-                || protectedKeys?.Contains(name, StringComparer.OrdinalIgnoreCase) == true
-                || ExplicitValue(name, env, args) is not null)
-                continue;
+            if (!Available(name)) continue;
             env[name] = value;
             added++;
         }

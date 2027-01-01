@@ -29,6 +29,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)../LauncherVI.PluginApi/Mods.cs" Link="Mods.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../LauncherVI.PluginApi/PluginSettings.cs" Link="PluginSettings.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherVersionContract.cs" Link="LauncherVersionContract.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/PortSaveEnvironment.cs" Link="PortSaveEnvironment.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherInstalledBuilds.cs" Link="LauncherInstalledBuilds.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherPipelineWarmup.cs" Link="LauncherPipelineWarmup.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherPortIniStore.cs" Link="LauncherPortIniStore.cs" />

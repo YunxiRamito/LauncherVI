@@ -43,9 +43,14 @@ internal static class AiDeepSettings
         return new(kind, key, value, slot == "secondary");
     }
 
-    private static bool Supported(PortProfileOption o, bool overlay)
+    private static bool Supported(string profileId, PortProfileOption o, bool overlay)
     {
         if (o.Kind is not ("select" or "toggle") || o.DependsOn != null || o.SpecialRule.Length != 0) return false;
+        if (Same(profileId, "coroq"))
+            return !overlay && o.Target == "env" && (o.Key, o.TargetKey) is
+                ("upscaler", "COROQ_UPSCALER") or ("upscaler_mode", "COROQ_UPSCALER_SCALE") or
+                ("frame_rate", "COROQ_FRAME_RATE") or ("texture_detail", "COROQ_TEXTURE_DETAIL") or
+                ("reflex", "COROQ_REFLEX") or ("ray_reconstruction", "COROQ_DLSS_RR");
         if (overlay) return o.Target == "env" && (o.Key, o.TargetKey) is
             ("perfOverlay" or "extra_perf_overlay", "LARP_PERF_OVERLAY") or ("fpsLine", "LEONIDA_FPS_LINE");
         if (o.Target == "ini") return o.Kind == "select" && o.TargetKey == o.Key &&
@@ -71,7 +76,7 @@ internal static class AiDeepSettings
         o.Choices.Select(c => c.Value).Where(Safe).Take(24).ToArray();
 
     internal static PortProfileOption[] Options(PortLaunchProfile profile, Request request) =>
-        profile.AllOptions().Where(o => Supported(o, request.Kind == "fps_display") &&
+        profile.AllOptions().Where(o => Supported(profile.Id, o, request.Kind == "fps_display") &&
             (request.Key.Length == 0 || Same(o.Key, request.Key))).ToArray();
 
     internal static Result Graphics(Request request, PortLaunchProfile profile, PortProfileOption[] options,

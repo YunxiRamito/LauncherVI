@@ -63,10 +63,16 @@ internal static class LauncherLarpLaunch
         && Path.GetDirectoryName(exe) is { Length: > 0 } bin
         && Directory.Exists(Path.Combine(bin, "shader-replace"));
 
-    internal static bool IsVodkaPackage(string exe) =>
-        string.Equals(Path.GetFileName(exe), "vodka.exe", StringComparison.OrdinalIgnoreCase)
-        && Path.GetDirectoryName(exe) is { Length: > 0 } bin
-        && Directory.Exists(Path.Combine(bin, "shader-replace"));
+    internal static bool IsVodkaPackage(string exe)
+    {
+        string name = Path.GetFileName(exe);
+        bool matched = string.Equals(name, "vodka.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "vodka-continued.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "tequila.exe", StringComparison.OrdinalIgnoreCase);
+        return matched
+            && Path.GetDirectoryName(exe) is { Length: > 0 } bin
+            && Directory.Exists(Path.Combine(bin, "shader-replace"));
+    }
 
     internal static GpuAdapter? SelectGpu(IReadOnlyList<GpuAdapter> adapters)
     {
@@ -431,15 +437,15 @@ internal static class LauncherLarpLaunch
         string? detail,
         IReadOnlyDictionary<string, string>? env,
         bool startupExit,
-        IReadOnlyList<GpuAdapter>? adapters = null)
+        IReadOnlyList<GpuAdapter>? adapters = null,
+        string? upscalerKey = "LARP_UPSCALER",
+        IReadOnlyList<string>? args = null)
     {
         var gpuList = adapters ?? LauncherGpuInventory.Detect();
         if (!string.Equals(SelectGpu(gpuList)?.Architecture, "RDNA 4", StringComparison.OrdinalIgnoreCase))
             return Rdna4CrashKind.None;
 
-        bool isLarpFamily = LauncherPortRegistry.IsLarpFamily(repo)
-            || (!string.IsNullOrEmpty(exe) && IsPackage(exe));
-        if (!isLarpFamily)
+        if (!IsRdna4Target(repo, exe))
             return Rdna4CrashKind.None;
 
         uint code = unchecked((uint)exitCode);
@@ -465,9 +471,10 @@ internal static class LauncherLarpLaunch
             return Rdna4CrashKind.None;
 
         bool isBreakpoint = code == 0x80000003 || Contains(text, "0x80000003");
-        bool upscalerAlreadyOff = env is not null
-            && env.TryGetValue("LARP_UPSCALER", out string? upscaler)
-            && string.Equals(upscaler.Trim(), "off", StringComparison.OrdinalIgnoreCase);
+        if (upscalerKey is null || LaunchPlan.ArgumentValue(upscalerKey, args) is not null)
+            return Rdna4CrashKind.None;
+        bool upscalerAlreadyOff = env?.Any(pair => pair.Key.Equals(upscalerKey, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(pair.Value.Trim(), "off", StringComparison.OrdinalIgnoreCase)) == true;
         if (isBreakpoint && !upscalerAlreadyOff)
             return Rdna4CrashKind.UpscalerInitBreakpoint;
 
@@ -476,8 +483,14 @@ internal static class LauncherLarpLaunch
 
     internal const string DisableUpscalerProfileKey = "disableUpscalerEnv";
 
+    internal static bool IsRdna4Target(string? repo, string? exe) =>
+        LauncherPortRegistry.IsLarpFamily(repo) || (!string.IsNullOrEmpty(exe) && IsPackage(exe));
+
+    internal static bool Rdna4Enabled(string? repo, IReadOnlySet<string> repos, string? exe = null) =>
+        !string.IsNullOrWhiteSpace(repo) && repos.Contains(repo.Trim()) && IsRdna4Target(repo, exe);
+
     /// <summary>
-    /// 为指定仓库启用 AMD RDNA 4 的 <c>LARP_UPSCALER=off</c> 规避：
+    /// 保存当前仓库的 AMD RDNA 4 禁用超分选项。
     /// 命中专项配置档且包含 <c>disableUpscalerEnv</c> 时写入配置档字典，否则记录到 <paramref name="rdna4DisableUpscalerRepos"/>。
     /// </summary>
     internal static bool EnableUpscalerOffWorkaround(
@@ -503,14 +516,15 @@ internal static class LauncherLarpLaunch
         return true;
     }
 
-    /// <summary>把无配置档仓库保存的 RDNA 4 禁用超分规避合入启动计划。</summary>
+    /// <summary>仅为没有配置档的旧版 LARP 仓库补入规避。专项配置档已在合并图钉时处理。</summary>
     internal static LaunchPlan ApplyRdna4Workaround(
         LaunchPlan plan,
         string? repo,
-        IReadOnlySet<string> rdna4DisableUpscalerRepos)
+        IReadOnlySet<string> rdna4DisableUpscalerRepos,
+        PortLaunchProfile? profile = null)
     {
-        if (string.IsNullOrWhiteSpace(repo)
-            || !rdna4DisableUpscalerRepos.Contains(repo.Trim()))
+        if (profile is not null || !Rdna4Enabled(repo, rdna4DisableUpscalerRepos, plan.Exe)
+            || LaunchPlan.ArgumentValue("LARP_UPSCALER", plan.Args) is not null)
             return plan;
 
         var env = CopyEnvironment(plan);

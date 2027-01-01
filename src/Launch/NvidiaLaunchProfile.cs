@@ -13,7 +13,7 @@ internal static class NvidiaLaunchProfile
     {
         var owner = settings.Current;
         bool Current() => open() && ReferenceEquals(settings.Current, owner);
-        if (!args.Contains("run", StringComparer.Ordinal) || !LauncherNvidiaProfile.IsCandidatePort(repo, exe))
+        if (!LauncherNvidiaProfile.CanProbeBeforeLaunch(repo, exe, args))
             return;
 
         var adapters = await Task.Run(() => LauncherGpuInventory.Detect(), token);

@@ -627,27 +627,7 @@ internal static partial class LauncherSaves
             return false;
         if (!Directory.Exists(ProfileSaves(home)))
             return false;
-        bool routed = false;
-        // Old plans can contain both the real contract key and a synthesized exe alias.
-        bool suspect = prefix is "SUSPECT" or "SUSPECTCLASSIC" or "VICTORYSUSPECT";
-        string[] ports = suspect
-            ? ["SUSPECT", "SUSPECTCLASSIC", "VICTORYSUSPECT"]
-            : [prefix, "LARP", "LEONIDA", "DARNER"];
-        foreach (string port in ports)
-        {
-            if (env.ContainsKey(port + "_DATA_DIR"))
-            {
-                env[port + "_DATA_DIR"] = Path.Combine(home, "data");
-                routed = true;
-            }
-            if (env.ContainsKey(port + "_HOME"))
-            {
-                env[port + "_HOME"] = home;
-                routed = true;
-            }
-        }
-        if (suspect && routed) env["SUSPECT_DATA_DIR"] = Path.Combine(home, "data");
-        return routed;
+        return PortSaveEnvironment.RouteProfile(env, home, prefix);
     }
 
     internal static string ResolveSavesDir(LauncherSettings? settings)
@@ -700,19 +680,8 @@ internal static partial class LauncherSaves
     /// <summary>根据启动计划的 *_DATA_DIR / *_HOME 环境变量解析游戏进程实际读取的 saves 目录。</summary>
     internal static string ResolveRuntimeSavesDir(IReadOnlyDictionary<string, string> env, string defaultDataDir)
     {
-        // A synthesized SUSPECTCLASSIC_DATA_DIR can precede the port's actual key.
-        if (env.TryGetValue("SUSPECT_DATA_DIR", out var suspect) && !string.IsNullOrWhiteSpace(suspect))
-            return ResolveTitleSavesDir(suspect);
-        // 所有声明 *_DATA_DIR 的端口（larp / larp-amd / DelusionFix / CNF-Larp / mandy / ReVIctory / foxhound / jaxe）
-        // 均直接在 <*_DATA_DIR>/<titleId>/saves 下读写存档（不再额外套一层 data/）。
-        foreach ((string key, string value) in env)
-        {
-            if (!string.IsNullOrWhiteSpace(value)
-                && key.EndsWith("_DATA_DIR", StringComparison.OrdinalIgnoreCase))
-            {
-                return ResolveTitleSavesDir(value);
-            }
-        }
+        if (!PortSaveEnvironment.TryDataRoot(env, out var root)) return string.Empty;
+        if (root is not null) return ResolveTitleSavesDir(root);
 
         foreach ((string key, string value) in env)
         {

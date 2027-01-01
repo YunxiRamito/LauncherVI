@@ -48,17 +48,18 @@ internal sealed class GameSettingControls(WindowSettings access)
         var stored = settings.PortProfileValuesFor(repo);
         if (GameSettingPins.CanPin(profile, option))
         {
-            if (GameSettingPins.PinnedValue(profile, option, stored) is not null)
-                return (TextOr(text, "gamePinBadgeLocked", locale, "已锁定", "已鎖定", "Locked", "ロック中"), true, false);
-
             string envKey = GameSettingPins.EnvKey(profile, option);
-            if (settings.Launch.Rdna4DisableUpscalerRepos.Contains(repo) &&
-                string.Equals(envKey, "LARP_UPSCALER", StringComparison.OrdinalIgnoreCase))
-                return (TextOr(text, "gamePinBadgeCompat", locale, "兼容覆盖", "相容覆蓋", "Compat override", "互換上書き"), true, false);
-
             var parameters = settings.EffectiveParamsFor(repo);
             if (parameters.ExtraSets.Any(e => e.Enabled && string.Equals(e.Name.Trim(), envKey, StringComparison.OrdinalIgnoreCase)))
                 return (TextOr(text, "gamePinBadgeExtraSet", locale, "额外开关覆盖", "額外開關覆蓋", "Extra switch", "追加スイッチ上書き"), true, false);
+
+            if (envKey == GameSettingPins.Rdna4UpscalerKey(profile) &&
+                (LauncherLarpLaunch.Rdna4Enabled(repo, settings.Launch.Rdna4DisableUpscalerRepos)
+                    || EnabledWorkaround(profile, stored)?.TargetKey == envKey))
+                return (TextOr(text, "gamePinBadgeCompat", locale, "兼容覆盖", "相容覆蓋", "Compat override", "互換上書き"), true, false);
+
+            if (GameSettingPins.PinnedValue(profile, option, stored) is not null)
+                return (TextOr(text, "gamePinBadgeLocked", locale, "已锁定", "已鎖定", "Locked", "ロック中"), true, false);
 
             if (Environment.GetEnvironmentVariable(envKey) is { Length: > 0 })
                 return (TextOr(text, "gamePinBadgeSystemEnv", locale, "系统环境变量", "系統環境變數", "System env", "システム環境変数"), true, false);
@@ -166,6 +167,11 @@ internal sealed class GameSettingControls(WindowSettings access)
         return grid;
     }
 
+    private static PortProfileOption? EnabledWorkaround(PortLaunchProfile profile, IReadOnlyDictionary<string, string> stored) =>
+        profile.FindOption(LauncherLarpLaunch.DisableUpscalerProfileKey) is { Target: "env" } option &&
+        option.TargetKey == GameSettingPins.Rdna4UpscalerKey(profile) &&
+        stored.TryGetValue(option.Key, out var value) && LauncherPortProfiles.IsTruthy(value) ? option : null;
+
     private List<Override> Sources(string repo, PortLaunchProfile profile, string locale, Func<string, string> text)
     {
         var items = new List<Override>();
@@ -184,11 +190,11 @@ internal sealed class GameSettingControls(WindowSettings access)
                 draft => GameSettingPins.SetPin(draft, repo, profile, option, null), true));
         }
         if (keys.Count == 0) return items;
-        if (settings.Launch.Rdna4DisableUpscalerRepos.Contains(repo))
-            items.Add(new($"AMD RDNA 4 · LARP_UPSCALER · {text("gamePinCompat")}",
+        if (LauncherLarpLaunch.Rdna4Enabled(repo, settings.Launch.Rdna4DisableUpscalerRepos)
+            && GameSettingPins.Rdna4UpscalerKey(profile) is { } upscaler)
+            items.Add(new($"AMD RDNA 4 · {upscaler} · {text("gamePinCompat")}",
                 draft => draft.Launch.Rdna4DisableUpscalerRepos.Remove(repo)));
-        if (profile.FindOption("disableUpscalerEnv") is { TargetKey: "LARP_UPSCALER" } workaround
-            && stored.TryGetValue(workaround.Key, out string? enabled) && LauncherPortProfiles.IsTruthy(enabled))
+        if (EnabledWorkaround(profile, stored) is { } workaround)
             items.Add(new($"{workaround.Label(locale)} · {text("gamePinCompat")}",
                 draft => draft.SetPortProfileValue(repo, workaround.Key, null)));
         foreach (var entry in parameters.ExtraSets.Where(e => e.Enabled && keys.Contains(e.Name.Trim())))

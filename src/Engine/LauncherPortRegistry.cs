@@ -37,9 +37,15 @@ internal static class LauncherPortRegistry
     internal static bool UsesVersionIsolatedCache(string? repo, string mode) =>
         mode == "perPort" && !IsEngineHook(repo);
 
-    // Suspect shares the pipeline layout, not LARP launch arguments or crash recovery.
-    internal static bool UsesLarpPipeline(string? repo) =>
-        IsLarpFamily(repo) || RepositoryName(repo).Equals("Suspect", StringComparison.OrdinalIgnoreCase);
+    // Suspect and Beer share the pipeline layout, not LARP launch arguments or crash recovery.
+    internal static bool UsesLarpPipeline(string? repo)
+    {
+        if (IsLarpFamily(repo))
+            return true;
+        string name = RepositoryName(repo);
+        return name.Equals("Suspect", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Beer", StringComparison.OrdinalIgnoreCase);
+    }
 
     internal static bool UsesEngineHookSaveLayout(string? repo) => IsEngineHook(repo);
 
@@ -48,6 +54,12 @@ internal static class LauncherPortRegistry
     [
         "larp",
         "vodka",
+        "vodka-continued",
+        "tequila",
+        "clancy",
+        "beer",
+        "coroq-engine",
+        "yukibare",
         "minixs",
         "darner",
         "victory",
@@ -67,15 +79,18 @@ internal static class LauncherPortRegistry
     /// <summary>存档 home 目录名：<c>Saved Games\&lt;home&gt;</c> 或 <c>LocalAppData\&lt;home&gt;</c>。</summary>
     internal static readonly string[] KnownSaveHomes =
     [
-        "darner", "KLBF Lab", "victory", "ScarlettPort", "leonida", "ztrx", "larp", "jaxe", "foxhound", "enginehook", "Suspect",
+        "darner", "KLBF Lab", "victory", "ScarlettPort", "leonida", "ztrx", "larp", "jaxe", "foxhound", "enginehook", "Suspect", "beer", "Coroq", "yukibare",
     ];
 
     /// <summary>仓库名 → 存档 home。顺序有意义：先命中先用。</summary>
     private static readonly (Regex Pattern, string Home)[] SaveHomeHints =
     [
         (new Regex(@"(^|/)enginehook$", RegexOptions.IgnoreCase | RegexOptions.Compiled), "enginehook"),
-        (new Regex(@"(larp|delusion|vodka|minixs|\bnerr\b|nerr-)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "larp"),
+        (new Regex(@"(larp|delusion|vodka|minixs|\bnerr\b|nerr-|tequila)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "larp"),
         (new Regex("suspect", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Suspect"),
+        (new Regex(@"(^|/)beer$", RegexOptions.IgnoreCase | RegexOptions.Compiled), "beer"),
+        (new Regex(@"(^|/)coroq$", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Coroq"),
+        (new Regex(@"(^|/)yukibare$", RegexOptions.IgnoreCase | RegexOptions.Compiled), "yukibare"),
         (new Regex("(mandy|leonida)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "leonida"),
         (new Regex("jaxe", RegexOptions.IgnoreCase | RegexOptions.Compiled), "jaxe"),
         (new Regex("foxhound", RegexOptions.IgnoreCase | RegexOptions.Compiled), "victory"),
@@ -83,7 +98,7 @@ internal static class LauncherPortRegistry
         (new Regex("klbf", RegexOptions.IgnoreCase | RegexOptions.Compiled), "KLBF Lab"),
         (new Regex("scarlett", RegexOptions.IgnoreCase | RegexOptions.Compiled), "ScarlettPort"),
         (new Regex("ztrx", RegexOptions.IgnoreCase | RegexOptions.Compiled), "ztrx"),
-        (new Regex("(victory|victoria|vice-?tay|yuk1|lnx|vi$|^vi)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "victory"),
+        (new Regex("(victory|victoria|vividia|vice-?tay|yuk1|lnx|vi$|^vi)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "victory"),
     ];
 
     /// <summary>无窗口运行的候选入口：仓库名命中正则时，用哪个 exe、带什么参数。</summary>
@@ -106,7 +121,7 @@ internal static class LauncherPortRegistry
             "victory play <exe>"),
     ];
 
-    /// <summary>larp 家族（larp / larp-amd / Larp-D / CNF-Larp / DelusionFix / VODKA / MiniXS / nerr / GimzzyLarp / larpcity-neo / victory-bogdy 等）。</summary>
+    /// <summary>larp 家族（larp / larp-amd / Larp-D / CNF-Larp / DelusionFix / VODKA / Tequila / LarpSandwich / MiniXS / nerr / GimzzyLarp / larpcity-neo / victory-bogdy 等）。</summary>
     internal static bool IsLarpFamily(string? repo)
     {
         string name = RepositoryName(repo);
@@ -116,10 +131,12 @@ internal static class LauncherPortRegistry
             || name.StartsWith("larpcity", StringComparison.OrdinalIgnoreCase)
             || name.EndsWith("-larp", StringComparison.OrdinalIgnoreCase)
             || name.EndsWith("larp", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("LarpSandwich", StringComparison.OrdinalIgnoreCase)
             || name.Equals("DelusionFix", StringComparison.OrdinalIgnoreCase)
             || name.Equals("vodka", StringComparison.OrdinalIgnoreCase)
             || name.Equals("vodka-continued", StringComparison.OrdinalIgnoreCase)
             || name.Equals("vodka-rdna", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("tequila", StringComparison.OrdinalIgnoreCase)
             || name.Equals("MiniXS", StringComparison.OrdinalIgnoreCase)
             || name.Equals("nerr-kodachrome", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("nerr-", StringComparison.OrdinalIgnoreCase)
@@ -141,9 +158,9 @@ internal static class LauncherPortRegistry
     }
 
     /// <summary>
-    /// 显式设置 <c>*_DATA_DIR</c> 的端口（larp 全系与 ProjectLeonida/mandy）把存档直接写在
+    /// 显式设置 <c>*_DATA_DIR={dataDir}</c> 的端口（larp 全系、ProjectLeonida/mandy、Beer 与 Coroq）把存档直接写在
     /// <c>&lt;dataDir&gt;/&lt;titleId&gt;/saves</c>，中间不套 <c>data/</c>。
     /// </summary>
     internal static bool UsesDirectDataDir(string? repo) =>
-        SaveHomeFor(repo) is "larp" or "leonida";
+        SaveHomeFor(repo) is "larp" or "leonida" or "beer" or "Coroq";
 }

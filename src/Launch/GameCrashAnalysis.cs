@@ -6,7 +6,7 @@ internal sealed record GameCrashAnalysis(string Reason, string Detail, bool Offe
 {
     internal static async Task<GameCrashAnalysis> CollectAsync(GameExitObservation exit, LaunchPlan plan,
         string repo, bool startupExit, LauncherLarpLaunch.Output? larpOutput, GpuAdapter? larpGpu,
-        RepositoryVersion? runContract, string? runPortDir, string? observedError, Func<string, string> localize,
+        RepositoryVersion? runContract, string? runPortDir, string? upscalerKey, string? observedError, Func<string, string> localize,
         Action<string> publishSummary, Action<string?> reportEarlyExit, CancellationToken token)
     {
         int code = exit.Code;
@@ -86,7 +86,7 @@ internal sealed record GameCrashAnalysis(string Reason, string Detail, bool Offe
             detail += "\n" + string.Join("\n", plan.Notes);
 
         var rdna4Kind = LauncherLarpLaunch.DiagnoseRdna4Crash(
-            repo, plan.Exe, code, larpFailures, detail, plan.Env, startupExit);
+            repo, plan.Exe, code, larpFailures, detail, plan.Env, startupExit, upscalerKey: upscalerKey, args: plan.Args);
         if (rdna4Kind == LauncherLarpLaunch.Rdna4CrashKind.UpscalerInitBreakpoint)
         {
             reason = localize("rdna4UpscalerCrashReason");

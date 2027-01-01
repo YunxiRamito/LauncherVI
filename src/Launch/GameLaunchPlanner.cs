@@ -83,6 +83,7 @@ internal sealed record LaunchPlanSelection(PreparedLaunch Prepared, PortLaunchPr
             {
                 attempt = await begin(Target.Version);
                 register(attempt);
+                if (Profile is not null) attempt.Settings.TrackProfileKeys(GameSettingPins.RuntimeKeys(Profile));
                 return attempt.IsVisible;
             }, token)) return null;
 
@@ -206,7 +207,7 @@ internal static class GameLaunchPlanner
         if (!nerrNative && !engineHook)
         {
             plan = LauncherLarpLaunch.Prepare(plan, larpGpu, LauncherLaunch.GameExePath(planSettings), LauncherPaths.DataDir);
-            plan = LauncherLarpLaunch.ApplyRdna4Workaround(plan, repo, settings.Launch.Rdna4DisableUpscalerRepos);
+            plan = LauncherLarpLaunch.ApplyRdna4Workaround(plan, repo, planSettings.Launch.Rdna4DisableUpscalerRepos, portProfile);
         }
         return new(plan, planSettings, nerrNative, isLarpFamily, larpGpu) { EngineHook = engineHook };
     }

@@ -117,6 +117,28 @@ live.Ui.SelectedRepo = repo;
 live.SaveLaunchProfile(repo, new Dictionary<string, string> { ["fps"] = "60", ["extra.keep"] = "1" });
 Check(Store.Save(live), "initial save");
 {
+    const string upstream = "gamingwithhomie/larp";
+    const string alternate = "larpcity/larp";
+    const string beer = "Beer-XOF/Beer";
+    var colors = new LauncherSettings();
+    colors.SetPortProfileValue(upstream, "panel_color", "navy");
+    colors.SetPortProfileValue(alternate, "panel_color", "plum");
+    colors.SetPortProfileValue(alternate, "extra_panel_color", "wine");
+    colors.SetPortProfileValue(beer, "panel_color", "navy");
+    colors.Normalize().Normalize();
+    Check(colors.GetPortProfileValue(upstream, "extra_panel_color") == "navy"
+          && colors.GetPortProfileValue(upstream, "panel_color") is null, "migrate upstream panel color only once");
+    Check(colors.GetPortProfileValue(alternate, "extra_panel_color") == "wine"
+          && colors.GetPortProfileValue(alternate, "panel_color") is null, "preserve the existing ten-color selection");
+    Check(colors.GetPortProfileValue(beer, "panel_color") == "navy"
+          && colors.GetPortProfileValue(beer, "extra_panel_color") is null, "retain another port's own panel color");
+    colors.SetPortProfileValue(upstream, "extra_panel_color", null);
+    colors.SetPortProfileValue(upstream, "panel_color", "default");
+    Check(colors.Normalize().PortProfileValuesFor(upstream).Count == 0, "default cannot revive an old panel color");
+    colors.SetPortProfileValue(upstream, "panel_color", "custom");
+    Check(colors.Normalize().GetPortProfileValue(upstream, "panel_color") == "custom", "leave custom palettes alone");
+}
+{
     string gameFolder = Path.Combine(LauncherPaths.DataDir, "directory");
     Check(!Changes.SelectGameDirectory(new LauncherSettings(), gameFolder), "directory rejects obsolete settings");
     live.Precompile.Compiled["probe"] = "pending";

@@ -239,7 +239,7 @@ public sealed partial class MainWindow
                 }
                 else
                 {
-                    LauncherLog.Write("launch", $"用户已在崩溃弹窗中为 {rdnaFix.Repo} 启用 AMD RDNA 4 禁用超分规避（LARP_UPSCALER=off）");
+                    LauncherLog.Write("launch", $"用户已在崩溃弹窗中为 {rdnaFix.Repo} 启用 AMD RDNA 4 禁用超分规避");
                     fixButton.IsEnabled = false;
                     fixStatus.Text = _text.Get("rdna4UpscalerCrashAppliedNotice");
                     fixStatus.Visibility = Visibility.Visible;
