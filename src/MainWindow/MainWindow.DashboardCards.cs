@@ -310,6 +310,7 @@ public sealed partial class MainWindow
         string? pageIndicator = null;
         string? previousName = null;
         string? nextName = null;
+        string? openUrl = null;
         int archiveItemCount = 0;
 
         switch (kind)
@@ -330,6 +331,7 @@ public sealed partial class MainWindow
                 var timeline = snapshot?.Timeline ?? Array.Empty<LauncherDashboardEvent>();
                 var timelineIndex = timeline.Count == 0 ? 0 : Math.Clamp(_dashboardTimelinePageIndex, 0, timeline.Count - 1);
                 var timelineEvent = timeline.Count == 0 ? null : timeline[timelineIndex];
+                openUrl = timelineEvent?.Url;
                 primary = timelineEvent?.Title ?? _text.Get("dashboardTimelineUnavailable");
                 detail = FormatDashboardDate(timelineEvent?.Date);
                 if (timeline.Count > 1)
@@ -377,13 +379,6 @@ public sealed partial class MainWindow
                 break;
         }
 
-        string? openUrl = kind switch
-        {
-            DashboardCardKind.Timeline => _dashboardSnapshot?.Timeline is { Count: > 0 } events
-                ? events[Math.Clamp(_dashboardTimelinePageIndex, 0, events.Count - 1)].Url
-                : null,
-            _ => null,
-        };
         bool changed = card.SetContent(title, primary, detail, glyph, stale, compactPrimary, progress,
             pageIndicator, previousName, nextName, archiveItemCount, openUrl);
         return animateChange && changed;
