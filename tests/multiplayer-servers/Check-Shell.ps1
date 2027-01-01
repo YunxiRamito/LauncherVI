@@ -12,6 +12,19 @@ $ids = foreach ($button in $links) {
 if (($ids -join ',') -cne 'NavHome,NavMultiplayer,NavLaunch,NavWorkshop,NavSettings') {
     throw "Unexpected navigation order: $ids"
 }
+$visible = $links.Where({ $_.GetAttribute('Visibility') -ne 'Collapsed' })
+if (($visible.'AutomationProperties.AutomationId' -join ',') -cne 'NavHome,NavLaunch,NavWorkshop,NavSettings') {
+    throw 'Only the four public navigation links should be visible'
+}
+$shell = Get-Content -Raw -LiteralPath "$root/src/MainWindow/MainWindow.Shell.cs"
+$palette = Get-Content -Raw -LiteralPath "$root/src/MainWindow/MainWindow.CommandPaletteSources.cs"
+if ($shell -notmatch 'MultiplayerPageEnabled => NavMultiplayer.Visibility == Visibility.Visible' -or
+    $shell -notmatch '_links = MultiplayerPageEnabled\s*\?\s*\[NavHome, NavLaunch, NavWorkshop, NavSettings, NavMultiplayer\]\s*:\s*\[NavHome, NavLaunch, NavWorkshop, NavSettings\]' -or
+    $palette -notmatch 'if \(MultiplayerPageEnabled\)\s*Shortcut\("shellMultiplayer"' -or
+    $shell -notmatch 'NavigateToAsync\(ShellPage page[^\{]+\{\s*if \(page == ShellPage.Multiplayer && !MultiplayerPageEnabled\) return;' -or
+    $shell -notmatch 'SelectPageMark\(ShellPage page\)\s*\{\s*if \(page == ShellPage.Multiplayer && !MultiplayerPageEnabled\) return;') {
+    throw 'The disabled page must not register Ctrl+5, appear in commands, preload its poster or activate'
+}
 $pane = $windows.SelectSingleNode("//*[@x:Name='ScaledContent']/*[@x:Name='MultiplayerPane']", $names)
 if ($pane.GetAttribute('Visibility') -ne 'Collapsed') { throw 'Multiplayer should be hidden on startup' }
 $commands = @{
@@ -130,4 +143,4 @@ foreach ($lang in 'zh-CN','zh-Hant','en','ja') {
         if ([string]::IsNullOrWhiteSpace($strings[$lang][$key])) { throw "Missing $lang label $key" }
     }
 }
-"Multiplayer shell passed. Five tabs, transparent title, three views, fourteen commands, two fields, nine assets, $($keys.Count) keys in four languages."
+"Multiplayer shell passed. Four public tabs, multiplayer disabled, three retained views, fourteen commands, two fields, nine assets, $($keys.Count) keys in four languages."

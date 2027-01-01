@@ -236,7 +236,8 @@ internal static partial class LauncherSaves
     private static bool TrySaveTarget(string target, LauncherSettings settings, out string full, out List<SaveSlot> slots)
     {
         slots = [];
-        if (!TryLocalSavePath(target, out full, allowMissing: true) || InsideSaveContainer(full)) return false;
+        if (!TryLocalSavePath(target, out full, allowMissing: true) || IsCnf(settings.Ui.SelectedRepo) ||
+            InCnfSaves(full) || InsideSaveContainer(full)) return false;
         // A new port may not have run yet. Only allow creation of its own standard
         // title tree. A missing custom directory is never recreated implicitly.
         if (!Directory.Exists(full))

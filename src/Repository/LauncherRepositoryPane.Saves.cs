@@ -401,7 +401,9 @@ public sealed partial class LauncherRepositoryPane
             && live.Saves.KeepBackups == snapshot.Saves.KeepBackups;
     }
 
-    private bool CanUseSelectedSlot => _selectedSaveView is { IsLocal: true, Choice.Ambiguous: false };
+    private bool CnfSaveView => _access is not null && LauncherSaves.IsCnf(_access.Current.Ui.SelectedRepo);
+
+    private bool CanUseSelectedSlot => !CnfSaveView && _selectedSaveView is { IsLocal: true, Choice.Ambiguous: false };
 
     private void UpdateSaveWorkButtons()
     {
@@ -410,6 +412,7 @@ public sealed partial class LauncherRepositoryPane
         bool idle = !_savesBusy && !_readingSlots;
         // Keep Refresh and Browse usable on failure, but never act on rows from an old scan.
         bool ready = idle && SaveRowsCurrent;
+        bool writable = ready && !CnfSaveView;
         SaveRevealActionButton.IsEnabled = ready && ResolveRevealDir().Length > 0;
         foreach (var card in _saveRowStops) card.IsEnabled = ready;
         bool selected = ready && _selectedSaveId.Length > 0;
@@ -418,25 +421,25 @@ public sealed partial class LauncherRepositoryPane
         SaveNoteButton.IsEnabled = selected && CanUseSelectedSlot;
         SaveCopyButton.IsEnabled = selected && CanUseSelectedSlot && _occupiedManualSlots.Contains(false);
         SavesExportButton.IsEnabled = selected;
-        SavesCloudButton.IsEnabled = SavesCloudToggle.IsEnabled = idle;
+        SavesCloudButton.IsEnabled = SavesCloudToggle.IsEnabled = idle && !CnfSaveView;
         SaveCloudBackupButton.IsEnabled = selected && CanUseSelectedSlot;
         SaveExportAllButton.IsEnabled = ready && _canBackup;
-        NewSaveButton.IsEnabled = ready && _occupiedManualSlots.Contains(false);
-        SavesImportToggle.IsEnabled = ready;
+        NewSaveButton.IsEnabled = writable && _occupiedManualSlots.Contains(false);
+        SavesImportToggle.IsEnabled = writable;
         SavesReadProgress.IsIndeterminate = _readingSlots;
         SavesReadProgress.Visibility = _readingSlots ? Visibility.Visible : Visibility.Collapsed;
         SetSaveHistoryEnabled(ready);
         SavesBackupButton.IsEnabled = ready && _canBackup;
-        SavesImportButton.IsEnabled = SavesImportFolderButton.IsEnabled = SavesRestoreButton.IsEnabled = ready;
-        SavesRepairButton.IsEnabled = ready;
+        SavesImportButton.IsEnabled = SavesImportFolderButton.IsEnabled = SavesRestoreButton.IsEnabled = writable;
+        SavesRepairButton.IsEnabled = writable;
         bool original = _access.Current.Saves.Profile == 0;
         SavesRefreshButton.IsEnabled = idle;
-        SavesBrowseButton.IsEnabled = idle && original;
-        SaveProfiles.IsEnabled = NewSaveProfileButton.IsEnabled = RenameProfileButton.IsEnabled = idle;
+        SavesBrowseButton.IsEnabled = idle && original && !CnfSaveView;
+        SaveProfiles.IsEnabled = NewSaveProfileButton.IsEnabled = RenameProfileButton.IsEnabled = idle && !CnfSaveView;
         SaveDetailsClose.IsEnabled = idle;
         SavesExpandButton.IsEnabled = ready;
         SavesGameTab.IsEnabled = SavesHistoryTab.IsEnabled = SavesSettingsTab.IsEnabled = !_savesBusy;
-        DeleteProfileButton.IsEnabled = idle && !original;
+        DeleteProfileButton.IsEnabled = idle && !original && !CnfSaveView;
     }
 
     private bool BeginSaveWork(bool requireRows = true)
