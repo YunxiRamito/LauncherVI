@@ -36,6 +36,21 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
     public string? SelectedKeySoundPackId { get; init; }
     // Persist the user's choices independently of the active theme's recommendations.
     public string SoundMode { get; init; } = "theme";
+    // The last provider can still be populated after switching back to follow-theme.
+    // Remember the mode explicitly instead of treating any saved profile as manual.
+    public bool ResumeManualSound { get; init; }
+
+    internal LauncherAppearanceSettings WithSoundEnabled(bool enabled)
+    {
+        if (enabled == (SoundMode != "off")) return this;
+        if (!enabled) return this with { SoundMode = "off", ResumeManualSound = SoundMode == "manual" };
+        return this with
+        {
+            SoundMode = ResumeManualSound && !string.IsNullOrEmpty(SelectedKeySoundProfileId) ? "manual" : "theme",
+            ResumeManualSound = false
+        };
+    }
+
     public string IntroMotion { get; init; } = "theme";
     public string LoadingMotion { get; init; } = "theme";
     public string PageMotion { get; init; } = "theme";
@@ -157,10 +172,10 @@ internal static partial class LauncherAppearanceFile
     {
         [JsonExtensionData]
         public Dictionary<string, JsonElement>? AdditionalPreferences { get; init; }
-        // Missing and explicit null both mean no UI sounds.
         public string? SelectedKeySoundProfileId { get; init; }
         public string? SelectedKeySoundPackId { get; init; }
         public JsonElement? SoundMode { get; init; }
+        public JsonElement? ResumeManualSound { get; init; }
         public JsonElement? IntroMotion { get; init; }
         public JsonElement? LoadingMotion { get; init; }
         public JsonElement? PageMotion { get; init; }
@@ -210,8 +225,9 @@ internal static partial class LauncherAppearanceFile
             // redirect it to an installed pack with the same profile name.
             string? profile = stored.SelectedKeySoundProfileId is { Length: > 0 and <= 64 } id ? id : null;
             string? provider = stored.SelectedKeySoundPackId is { Length: > 0 and <= 64 } packId ? packId : null;
-            if (provider == ThemeSoundSelection.BuiltInPackId ||
-                (provider is null && profile == LauncherThemeDefaults.SoundProfileId))
+            if (provider is null && profile == LauncherThemeDefaults.SoundProfileId)
+                provider = ThemeSoundSelection.BuiltInPackId;
+            else if (provider == ThemeSoundSelection.BuiltInPackId && profile != LauncherThemeDefaults.SoundProfileId)
                 profile = null;
 
             var mode = stored.ScaleMode ?? (stored.UiScale.HasValue ? AppearanceScaleMode.Custom : defaults.ScaleMode);
@@ -260,6 +276,8 @@ internal static partial class LauncherAppearanceFile
                 SoundMode = stored.SoundMode is null
                     ? profile is not null ? "manual" : stored.ActiveThemePackId is { Length: > 0 } ? "off" : "theme"
                     : LauncherAppearanceSettings.NormalizeSoundMode(Choice(stored.SoundMode)),
+                ResumeManualSound = Choice(stored.SoundMode) == "off" && profile is not null &&
+                    stored.ResumeManualSound is { ValueKind: JsonValueKind.True },
                 IntroMotion = MediaPreset(stored.IntroMotion, stored.UseLauncherIntro),
                 LoadingMotion = MediaPreset(stored.LoadingMotion, stored.UseGameLoadingScreen),
                 PageMotion = LauncherAppearanceSettings.NormalizeMotionPreset(Choice(stored.PageMotion)),
@@ -530,17 +548,14 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
     /// </summary>
     internal const byte StatusTintAlpha = 0x22;
 
-    /// <summary>
-    /// 仓库行状态标签「可部署」的颜色。以强调色的可读版本（<see cref="AccentStrong"/>）为起点，
-    /// 再按标签自身那层淡底校一次 4.5:1 —— 换主题色 / 深浅主题都跟着走，面板不必自己挑色。
-    /// </summary>
-    internal Color DeployableStatus => Semantic(AccentStrong);
+    // 下载蓝与安装绿、仅本地的琥珀色分开，避免跟随壁纸强调色后撞色。
+    internal Color DeployableStatus => Semantic(IsDark ? Rgb(0x9CCAFF) : Rgb(0x0C559B));
 
     /// <summary>
     /// 「已部署」的低饱和绿。深色主题用亮一点的起点，浅色主题用暗一点的起点，
     /// 再统一朝正文色混到与标签淡底 4.5:1 —— 只靠一个色值在两种主题里必然有一边糊掉。
     /// </summary>
-    internal Color InstalledStatus => Semantic(IsDark ? Rgb(0x4F9E78) : Rgb(0x2F6B4F));
+    internal Color InstalledStatus => Semantic(IsDark ? Rgb(0x7AE2B7) : Rgb(0x056443));
 
     /// <summary>
     /// 仓库列表「New」红标。同理分深浅两套起点，保证在白底与深色底上都是 ≥4.5:1 的红，

@@ -6,10 +6,10 @@ namespace LauncherVI;
 internal sealed class LaunchMemory(LauncherJob job, LauncherText text, Func<CancellationToken, string?, Task> clean,
     Action<string> warn, Func<SystemMemoryHeadroom?> readMemory)
 {
-    internal static async Task CleanAsync(bool enabled, CancellationToken token, Action starting, Action resume)
+    internal static async Task CleanAsync(MemoryCleanupMode mode, CancellationToken token, Action starting, Action resume)
     {
         bool started = false;
-        var result = await LauncherMemoryCleanup.BeforeGameAsync(enabled, token, onStarting: () =>
+        var result = await LauncherMemoryCleanup.BeforeGameAsync(mode, token, onStarting: () =>
         {
             started = true;
             starting();
@@ -24,21 +24,24 @@ internal sealed class LaunchMemory(LauncherJob job, LauncherText text, Func<Canc
     private bool _cleaned;
     private bool _warned;
 
-    internal async Task PrepareAsync(string stageLabel, string nextStageText, CancellationToken token)
+    internal Task CheckBeforeCompileAsync(CancellationToken token) => PrepareAsync(false, null, token);
+    internal Task BeforeGameAsync(string nextStageText, CancellationToken token) => PrepareAsync(true, nextStageText, token);
+
+    private async Task PrepareAsync(bool launch, string? nextStageText, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         await _gate.WaitAsync(token).ConfigureAwait(true);
         try
         {
-            await PrepareCoreAsync(stageLabel, nextStageText, token).ConfigureAwait(true);
+            await PrepareCoreAsync(launch, nextStageText, token).ConfigureAwait(true);
         }
         finally { _gate.Release(); }
     }
 
-    private async Task PrepareCoreAsync(string stageLabel, string nextStageText, CancellationToken token)
+    private async Task PrepareCoreAsync(bool launch, string? nextStageText, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!_cleaned)
+        if (launch && !_cleaned)
         {
             await clean(token, nextStageText).ConfigureAwait(true);
             token.ThrowIfCancellationRequested();
@@ -50,6 +53,7 @@ internal sealed class LaunchMemory(LauncherJob job, LauncherText text, Func<Canc
         var level = LauncherMemoryCleanup.EvaluateMemoryHeadroom(sample);
         if (level == MemoryHeadroomLevel.Healthy || sample is not { } mem)
             return;
+        string stageLabel = launch ? "launch" : "precompile";
         string availPhys = LauncherMemoryCleanup.FormatGiB(mem.AvailablePhysicalBytes);
         string availCommit = LauncherMemoryCleanup.FormatGiB(mem.AvailablePageFileBytes);
         string totalPhys = LauncherMemoryCleanup.FormatGiB(mem.TotalPhysicalBytes);

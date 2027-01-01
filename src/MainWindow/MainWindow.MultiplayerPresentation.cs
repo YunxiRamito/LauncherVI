@@ -54,7 +54,7 @@ public sealed partial class MainWindow
             scope.Set(ShellBrand.Inlines[^1], Microsoft.UI.Xaml.Documents.TextElement.ForegroundProperty, accent);
             scope.Set(VersionBadgeText, TextBlock.ForegroundProperty, muted);
             scope.Set(AiTitleButton, Control.ForegroundProperty, accent);
-            scope.Set(ConsoleButton, Control.ForegroundProperty, text);
+            scope.Set(MoreButton, Control.ForegroundProperty, text);
             foreach (var mark in new[] { MinimizeMark, MaximizeMark, CloseMark })
                 scope.Set(mark, IconElement.ForegroundProperty, text);
             if (!DetachedNavigation)

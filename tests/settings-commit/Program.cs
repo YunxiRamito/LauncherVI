@@ -387,10 +387,21 @@ Check(windowSettings.Profiles.SetProfileValue(repo, "sample", "yes") && live.Not
         "old and new settings return to the launcher after a game");
     Check(!windowSettings.Edit(s => s.Launch.ExitAfterGame = true) && !live.Launch.ExitAfterGame &&
         !Store.Load(false).Launch.ExitAfterGame, "rejected exit preference leaves live and saved choices unchanged");
+    Check(!windowSettings.Edit(s => s.Launch.MemoryCleanup = MemoryCleanupMode.Always) &&
+        live.Launch.MemoryCleanup == MemoryCleanupMode.LowMemory &&
+        Store.Load(false).Launch.MemoryCleanup == MemoryCleanupMode.LowMemory,
+        "rejected memory cleanup opt-in leaves the saved and live default unchanged");
     LauncherPaths.Denied = false;
     Check(windowSettings.Edit(s => s.Launch.ExitAfterGame = true) && live.Launch.ExitAfterGame &&
         Store.Load(false).Launch.ExitAfterGame && live.Notifications.Volume == 77 &&
         Store.Load(false).Notifications.Volume == 80, "exit preference persists without flushing pending volume");
+    foreach (var cleanupMode in new[] { MemoryCleanupMode.Always, MemoryCleanupMode.Off, MemoryCleanupMode.LowMemory })
+    {
+        Check(windowSettings.Edit(s => s.Launch.MemoryCleanup = cleanupMode) && live.Launch.MemoryCleanup == cleanupMode &&
+            Store.Load(false).Launch.MemoryCleanup == cleanupMode && live.Launch.ExitAfterGame &&
+            Store.Load(false).Launch.ExitAfterGame && live.Notifications.Volume == 77 &&
+            Store.Load(false).Notifications.Volume == 80, $"memory cleanup {cleanupMode} preserves exit intent and pending volume");
+    }
     Check(windowSettings.Edit(s => s.Launch.ExitAfterGame = legacyLaunch.ExitAfterGame) &&
         !live.Launch.ExitAfterGame && !Store.Load(false).Launch.ExitAfterGame &&
         live.Launch.OneClickLaunch == original, "resetting the exit choice preserves other launch preferences");
@@ -418,6 +429,26 @@ Check(windowSettings.Profiles.SetProfileValue(repo, "sample", "yes") && live.Not
     LauncherPaths.Denied = false;
     Check(reset() && !reset() && profile.Count == 1 && profile["quality"] == "high" &&
         Store.Load(false).LaunchProfileFor(resetRepo)["quality"] == "medium", "extra reset commits only remembered choices once");
+    string scope = RepositoryExtras.ChoiceScope("v2", "gpu");
+    Check(Changes.EditExtras(resetRepo, values =>
+    {
+        values[scope + RepositoryExtras.RememberKey] = "1";
+        values[scope + RepositoryExtras.ChosenKey] = "mod:pack";
+        values[scope + "pack.mod:pack"] = "base,extra";
+        values[scope + RepositoryExtras.ModsKey] = "0";
+        values[RepositoryExtras.RemoveOldKey] = "1";
+        values[RepositoryExtras.StateKey("build." + scope + "runtime")] = "done";
+    }), "seed build-specific choices and independent switches");
+    var scopedReset = windowSettings.CaptureExtraReset(live, resetRepo);
+    var scoped = live.Ui.LaunchProfiles[resetRepo];
+    scoped[scope + "pack.mod:pack"] = "new";
+    Check(!scopedReset(), "changed pack selection invalidates an open reset prompt");
+    scoped[scope + "pack.mod:pack"] = "base,extra";
+    Check(scopedReset() && !scopedReset() && !RepositoryExtras.HasChoices(scoped) &&
+        !scoped.ContainsKey(scope + "pack.mod:pack") && scoped[scope + RepositoryExtras.ModsKey] == "0" &&
+        scoped[RepositoryExtras.RemoveOldKey] == "1" && scoped[RepositoryExtras.StateKey("build." + scope + "runtime")] == "done" &&
+        !RepositoryExtras.HasChoices(Store.Load(false).LaunchProfileFor(resetRepo)),
+        "reset only choices, preserving build switches, upgrade preference and completed files");
 }
 
 foreach (bool reverse in new[] { false, true })

@@ -1,0 +1,102 @@
+<UserControl
+    x:Class="LauncherVI.TaskCenterView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsTabStop="False" AutomationProperties.AutomationId="TaskCenterPanel">
+    <Grid x:Name="Surface">
+        <Grid.Resources>
+            <Style x:Key="Command" TargetType="Button">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Padding" Value="8,4" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="MinHeight" Value="30" />
+                <Setter Property="CornerRadius" Value="6" />
+            </Style>
+            <Style x:Key="CommandGlyph" TargetType="FontIcon">
+                <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets" />
+                <Setter Property="FontSize" Value="15" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="AutomationProperties.AccessibilityView" Value="Raw" />
+            </Style>
+        </Grid.Resources>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid Margin="15,9,9,3" ColumnSpacing="6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="TitleLabel" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"
+                       VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2" />
+            <Button x:Name="ConsoleAction" Grid.Column="1" Style="{StaticResource Command}"
+                    AutomationProperties.AutomationId="ConsoleButton">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon Glyph="&#xE756;" Style="{StaticResource CommandGlyph}" />
+                    <TextBlock x:Name="ConsoleLabel" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+        </Grid>
+        <ScrollViewer x:Name="TaskScroll" Grid.Row="1" IsTabStop="False"
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      HorizontalScrollMode="Disabled" AutomationProperties.AutomationId="TaskCenterScroll">
+            <StackPanel x:Name="Sections" Padding="14,4,14,15" Spacing="10">
+                <StackPanel x:Name="EmptyState" Spacing="3" Margin="0,0,0,3"
+                            AutomationProperties.AutomationId="TaskCenterEmpty">
+                    <Viewbox x:Name="Illustration" Height="56" IsHitTestVisible="False"
+                             HorizontalAlignment="Center" AutomationProperties.AccessibilityView="Raw">
+                        <Canvas Width="142" Height="85">
+                            <Ellipse x:Name="ShadowOval" Canvas.Left="25" Canvas.Top="66" Width="92" Height="12" Opacity="0.14" />
+                            <Path x:Name="TrayBack" Data="M38,48 L46,29 H96 L104,48 V64 H38 Z" StrokeThickness="1.6" />
+                            <Rectangle x:Name="RearSheet" Canvas.Left="53" Canvas.Top="18" Width="43" Height="42"
+                                       RadiusX="5" RadiusY="5" RenderTransformOrigin="0.5,0.5">
+                                <Rectangle.RenderTransform><RotateTransform Angle="10" /></Rectangle.RenderTransform>
+                            </Rectangle>
+                            <Rectangle Canvas.Left="49" Canvas.Top="15" Width="41" Height="45" RadiusX="5" RadiusY="5"
+                                       RenderTransformOrigin="0.5,0.5">
+                                <Rectangle.RenderTransform><RotateTransform Angle="-8" /></Rectangle.RenderTransform>
+                                <Rectangle.Fill>
+                                    <LinearGradientBrush EndPoint="1,1">
+                                        <GradientStop x:Name="PaperStart" Offset="0" />
+                                        <GradientStop x:Name="PaperEnd" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Rectangle.Fill>
+                            </Rectangle>
+                            <Path x:Name="CheckMark" Data="M61,33 L67,38 L77,25" StrokeThickness="3.5"
+                                  StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                            <Path x:Name="TrayFront" Data="M35,46 H57 L62,54 H79 L84,46 H106 V63 Q106,68 101,68 H40 Q35,68 35,63 Z"
+                                  StrokeThickness="1.8" StrokeLineJoin="Round" />
+                            <Path x:Name="Sparkles" Data="M22,31 H31 M26.5,26.5 V35.5 M108,17 H118 M113,12 V22 M115,56 H121 M118,53 V59 M38,15 H40"
+                                  StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                        </Canvas>
+                    </Viewbox>
+                    <TextBlock x:Name="EmptyLabel" FontSize="12" TextAlignment="Center" TextWrapping="Wrap" />
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+        <Grid x:Name="Footer" Grid.Row="2" BorderThickness="0,1,0,0" Padding="8,4" ColumnSpacing="4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Button x:Name="LimitAction" Style="{StaticResource Command}" HorizontalAlignment="Left"
+                    AutomationProperties.AutomationId="TaskCenterLimit">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon Glyph="&#xE9D9;" Style="{StaticResource CommandGlyph}" />
+                    <TextBlock x:Name="LimitLabel" VerticalAlignment="Center" />
+                    <FontIcon Glyph="&#xE70D;" Style="{StaticResource CommandGlyph}" FontSize="10" />
+                </StackPanel>
+            </Button>
+            <Button x:Name="UpdatesAction" Grid.Column="1" Style="{StaticResource Command}"
+                    AutomationProperties.AutomationId="TaskCenterUpdates">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon Glyph="&#xE895;" Style="{StaticResource CommandGlyph}" />
+                    <TextBlock x:Name="UpdatesLabel" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+        </Grid>
+    </Grid>
+</UserControl>

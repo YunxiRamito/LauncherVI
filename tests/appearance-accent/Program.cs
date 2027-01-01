@@ -6,6 +6,54 @@ static void Check(bool pass, string message)
     if (!pass) throw new InvalidOperationException(message);
 }
 
+static void CheckSoundPreferences()
+{
+    var directory = Directory.CreateTempSubdirectory("launcher-sound-");
+    string? previous = Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR");
+    Environment.SetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR", directory.FullName);
+    try
+    {
+        var session = new LauncherAppearanceSession();
+        LauncherAppearanceSettings Load(string json)
+        {
+            File.WriteAllText(LauncherAppearanceFile.FilePath(), json);
+            return session.Reload();
+        }
+        Check(session.Reload().SoundMode == "theme" && Load("{}").SoundMode == "theme", "new and missing settings follow theme");
+        foreach (string json in new[]
+        {
+            """{"selectedKeySoundProfileId":"gta-vi"}""",
+            """{"selectedKeySoundProfileId":"gta-vi","selectedKeySoundPackId":"@builtin"}"""
+        })
+            Check(Load(json) is { SoundMode: "manual", SelectedKeySoundProfileId: "gta-vi", SelectedKeySoundPackId: "@builtin" },
+                "legacy GTA VI never binds to a matching installed provider");
+        Check(Load("""{"selectedKeySoundProfileId":"gta-vi","selectedKeySoundPackId":"custom"}""") is
+            { SoundMode: "manual", SelectedKeySoundPackId: "custom" }, "keep a pinned same-name provider");
+        Check(Load("""{"soundMode":"off","selectedKeySoundProfileId":"gta-vi","selectedKeySoundPackId":"@builtin"}""") is
+            { SoundMode: "off" } muted && muted.WithSoundEnabled(true).SoundMode == "theme", "legacy mute has no implicit manual resume");
+        foreach (string mode in new[] { "manual", "theme" })
+        {
+            var current = Load($$"""{"soundMode":"{{mode}}","selectedKeySoundProfileId":"night","selectedKeySoundPackId":"midnight"}""");
+            Check(current.WithSoundEnabled(true) == current, "enable is idempotent");
+            Check(session.Commit(current, current.WithSoundEnabled(false)).Saved, "mute commits");
+            var off = session.Reload();
+            Check(off.SoundMode == "off" && off.WithSoundEnabled(false) == off, "mute survives restart and repeated mute");
+            Check(session.Commit(off, off.WithSoundEnabled(true)).Saved, "unmute commits");
+            var restored = session.Reload();
+            Check(restored.SoundMode == mode && (mode != "manual" || restored.KeySound == current.KeySound),
+                "restore the actual mode, not stale identifiers");
+        }
+        Console.WriteLine("PASS sound defaults, migration, provider pinning and mute across restarts");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR", previous);
+        directory.Delete(recursive: true);
+    }
+}
+
+if (!args.Contains("--writes-only")) CheckSoundPreferences();
+if (args.Contains("--sounds")) return;
 AppearanceWriteChecks.Run();
 if (args.Contains("--writes-only")) return;
 
@@ -205,5 +253,5 @@ namespace LauncherVI
         internal static void RemoveImportedCopy(string? source) => Released.Add(source);
     }
     record ThemeSoundSelection(string? ProfileId, string? PackId) { public const string BuiltInPackId = "@builtin"; }
-    static class LauncherThemeDefaults { public const string SoundProfileId = "builtin"; }
+    static class LauncherThemeDefaults { public const string SoundProfileId = "gta-vi"; }
 }

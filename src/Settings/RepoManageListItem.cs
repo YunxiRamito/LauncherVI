@@ -46,15 +46,28 @@ internal sealed class RepoManageListItem : INotifyPropertyChanged
 
     internal string Repo { get; init; } = string.Empty;
     internal string Title { get; init; } = string.Empty;
-    internal string CurrentLine { get; init; } = string.Empty;
+    private string _currentLine = string.Empty;
+    internal string CurrentLine
+    {
+        get => _currentLine;
+        set
+        {
+            if (_currentLine == value) return;
+            _currentLine = value;
+            PropertyChanged?.Invoke(this, new(nameof(CurrentLine)));
+            PropertyChanged?.Invoke(this, new(nameof(PickerName)));
+        }
+    }
+    internal string PickerId => AutomationId + "_Build";
+    internal string PickerLabel { get; init; } = string.Empty;
+    internal string PickerName => $"{Title} · {CurrentLine}\n{PickerLabel}";
+    internal Visibility PickerVisibility { get; init; }
     internal string MetaLine { get; init; } = string.Empty;
     internal string Status { get; init; } = string.Empty;
     internal string Brands { get; init; } = string.Empty;
     internal string SearchHaystack { get; init; } = string.Empty;
     internal ImageSource? Icon { get; init; }
 
-    internal Brush? StatusBrush { get; init; }
-    internal Brush? StatusBackground { get; init; }
     internal Brush? NormalCardBrush { get; init; }
     internal Brush? HoverCardBrush { get; init; }
     internal Brush? SelectedCardBrush { get; init; }

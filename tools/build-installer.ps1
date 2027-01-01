@@ -7,7 +7,9 @@ param(
     # Optional local rehearsal only. This never changes the signed update payload.
     [string]$FontBaseline = '',
     [switch]$BuildFontPatch,
-    [switch]$LegacyUpgrade
+    [switch]$LegacyUpgrade,
+    # 仅在确认再分发许可后传入仓库外的五音目录，源码构建不含媒体。
+    [string]$LicensedUiSoundDirectory = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -82,6 +84,26 @@ $whaleSprite = 'assets/themeplayer/ai/danmaku-whale-level-2.png'
 if (-not (Test-Path -LiteralPath (Join-Path $appDir $whaleSprite) -PathType Leaf)) {
     throw "发布产物缺少 AI 思考动画资源 $whaleSprite"
 }
+function Copy-LauncherUiSounds([string]$Source, [string]$AppDirectory) {
+    $destination = Join-Path $AppDirectory 'assets/sounds'
+    if (Test-Path -LiteralPath $destination) { throw '发布目录中存在来源不明的内置音效。' }
+    if (!$Source) { return }
+    $files = foreach ($id in 'select', 'selected', 'progress', 'back', 'toggle') {
+        $file = Get-Item -LiteralPath (Join-Path $Source "$id.mp3") -ErrorAction Stop
+        if ($file.PSIsContainer -or $file.Length -eq 0 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "无效的界面音效：$id.mp3"
+        }
+        $file
+    }
+    $null = New-Item -ItemType Directory -Path (Join-Path $destination 'gta-vi') -Force
+    foreach ($file in $files) {
+        $entry = 'assets/sounds/gta-vi/' + $file.Name
+        [IO.File]::Copy($file.FullName, (Join-Path $AppDirectory $entry))
+        $entry
+    }
+}
+
+$uiSounds = @(Copy-LauncherUiSounds $LicensedUiSoundDirectory $appDir)
 $appFiles = Get-ChildItem $appDir -Recurse -File
 Write-Host ("   产物：{0} 个文件 / {1:N1} MB（自包含 ✓）" -f $appFiles.Count, (($appFiles | Measure-Object Length -Sum).Sum / 1MB))
 
@@ -177,12 +199,13 @@ finally { $archive.Dispose() }
 if ($zipEntries | Where-Object { $_.Replace('\', '/').StartsWith('plugins/com.launcher.danmaku/', [StringComparison]::OrdinalIgnoreCase) }) {
     throw 'Installer payload still contains the obsolete danmaku plugin.'
 }
-foreach ($requiredEntry in $requiredInZip) {
+foreach ($requiredEntry in ($requiredInZip + $uiSounds)) {
     if ($zipEntries -notcontains $requiredEntry) { throw "更新包缺少 $requiredEntry（更新完会缺文件）：$zip" }
 }
 foreach ($entry in $zipEntries) {
-    if ($entry.Replace('\', '/').StartsWith('assets/sounds/', [StringComparison]::OrdinalIgnoreCase)) {
-        throw "更新包包含已移除的启动器内置音效：$entry"
+    if ($entry.Replace('\', '/').StartsWith('assets/sounds/', [StringComparison]::OrdinalIgnoreCase) -and
+        $uiSounds -cnotcontains $entry) {
+        throw "更新包包含未指定的界面音效：$entry"
     }
     if ($forbiddenInZip -contains (Split-Path $entry -Leaf)) {
         throw ("更新包里带了运行时文件 {0}：自更新包只放启动器自有文件，运行时用安装目录里那份。" -f $entry +

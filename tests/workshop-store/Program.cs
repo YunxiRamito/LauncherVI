@@ -84,6 +84,12 @@ try
         WorkshopPackChecks.Run();
         return 0;
     }
+    if (args is ["--pack-deployment"])
+    {
+        await PackDeploymentChecks.RunAsync(testRoot);
+        Console.WriteLine("PASS  Workshop pack selection and deployment");
+        return 0;
+    }
     if (args is ["--packs"] || args.Length == 0)
     {
         WorkshopPackChecks.Run();

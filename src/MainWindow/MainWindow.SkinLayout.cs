@@ -119,7 +119,7 @@ public sealed partial class MainWindow
                 if (GlassEnabled && area == "home")
                 {
                     foreach (var face in new FrameworkElement[] { LaunchButton, RepositoryPicker.FocusTargetButton,
-                        GreetingAvatarButton, ParamsButton, InstallWarningButton })
+                        GreetingAvatarButton, ParamsButton, SavePickerButton, InstallWarningButton, TaskWarningButton })
                         SkinLiquidLens.Attach(face, SkinBackdropHost, pack, dark, styles, page);
                 }
                 if (skin is not null && area == "home") MeasureRepositoryName();
@@ -225,7 +225,7 @@ public sealed partial class MainWindow
         var slots = new Dictionary<string, SkinLayoutSlot>(StringComparer.Ordinal)
         {
             ["titlebar.assistant"] = new(AiTitleButton, AiTitleButton, false),
-            ["titlebar.console"] = new(ConsoleButton, ConsoleButton, false),
+            ["titlebar.console"] = new(MoreButton, MoreButton, false),
             ["navigation.home"] = new(NavHome, NavHome, false),
             ["navigation.database"] = new(NavLaunch, NavLaunch, false),
             ["navigation.workshop"] = new(NavWorkshop, NavWorkshop, false),
@@ -238,7 +238,8 @@ public sealed partial class MainWindow
                 ApplyInk: RepositoryPicker.SetSkinInk));
             slots.Add("home.title", new(RepositoryIdentity, RepositoryHeadline));
             slots.Add("home.profile", new(HomeProfile, GreetingAvatarButton, ApplyInk: SetProfileInk));
-            slots.Add("home.continue", new(ContinueSaveCard, ContinueSaveButton, true, ContinueSaveTitle));
+            // Keep existing skins' slot id, now attached to the compact save selector.
+            slots.Add("home.continue", new(SavePickerButton, SavePickerButton));
             slots.Add("home.menu", new(HomeMenu, HomeMenu));
             if (PluginSurfaceHost.Content is LauncherWidgetsSurface widgets)
                 slots.Add("home.widgets", new(widgets.SkinWidgetFrame, widgets.SkinWidgetFace));
@@ -297,7 +298,6 @@ public sealed partial class MainWindow
     private void SetLaunchInk(SkinLayoutScope scope, Brush ink)
     {
         scope.Set(LaunchGlyph, IconElement.ForegroundProperty, ink);
-        scope.Set(LaunchHint, TextBlock.ForegroundProperty, ink);
         scope.Set(LaunchProgressBar, Control.ForegroundProperty, ink);
     }
 
@@ -486,7 +486,8 @@ public sealed partial class MainWindow
     private void ApplySkinButtonSurface(Button button, SkinLayoutScope scope, bool bevel = false)
     {
         bool glass = WantsGlass && (button == LaunchButton || button == GreetingAvatarButton ||
-            button == RepositoryPicker.FocusTargetButton || button == ParamsButton || button == InstallWarningButton);
+            button == RepositoryPicker.FocusTargetButton || button == ParamsButton || button == SavePickerButton ||
+            button == InstallWarningButton || button == TaskWarningButton);
         var template = (ControlTemplate)Root.Resources[glass ? "SkinGlassButtonTemplate" :
             bevel ? "SkinBevelButtonTemplate" : "SkinSurfaceButtonTemplate"];
         if (button.Template == template) return;

@@ -157,6 +157,7 @@ internal static partial class LauncherSaves
             {
                 Id = slot.Name, Dir = slot.FullName, Provider = slot.Parent!.Parent!.Name, User = slot.Parent.Name,
                 Version = latest.Name, Manifest = manifest, Modified = blob.LastWriteTimeUtc, Size = blob.Length,
+                HasHeaderTitle = title.Length > 0,
                 Title = title.Length > 0 ? title : manifest.FirstOrDefault() ?? slot.Name,
             };
         }

@@ -61,6 +61,7 @@ public sealed partial class MainWindow
             (Brush)Root.Resources["RepositoryDeployableBrush"],
             (Brush)Root.Resources["RepositoryInstalledBrush"],
             (Brush)Root.Resources["RepositoryNewBadgeBrush"]);
+        if (SavePickerPanel.IsOpen) FillSavePicker();
     }
 
     internal void ApplyDashboardCardsPalette(Brush surface, Brush line, Brush text, Brush muted,        Brush accent, Brush accentSoft)

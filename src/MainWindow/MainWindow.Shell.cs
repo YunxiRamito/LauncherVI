@@ -384,7 +384,7 @@ public sealed partial class MainWindow
             NavMark.Height = markerHeight;
             LauncherCornerStyle.Apply(NavMark, Border.CornerRadiusProperty, new CornerRadius(1.5));
         }
-        AiTitleButton.MaxWidth = ConsoleButton.MaxWidth = 36 + 24 * t;
+        AiTitleButton.MaxWidth = MoreButton.MaxWidth = 36 + 24 * t;
 
         // Measure the localized links without the previous frame's column constraints.
         var space = new Windows.Foundation.Size(double.PositiveInfinity, TitleBarContainer.MinHeight);
@@ -539,6 +539,7 @@ public sealed partial class MainWindow
         if (!MpVisible && page != ShellPage.Multiplayer) ReleasePoster();
         HideFramePreview();
         if (RepositoryPicker.IsOpen) RepositoryPickerPanel.Dismiss();
+        if (SavePickerPanel.IsOpen) SavePickerPanel.Dismiss();
         if (ConsolePane.IsOpen) ConsolePane.Dismiss();
         if (AiChatDrawer.IsOpen) AiChatDrawer.Dismiss();
         if (ParamsFlyout.IsOpen) ParamsFlyout.Dismiss();

@@ -32,6 +32,7 @@ internal sealed class CloudSaveSession(WindowSettings settings, SaveAccess acces
     private bool _signingIn;
     private CancellationTokenSource? _exitBackup;
 
+    internal bool SigningIn => _signingIn;
     internal bool ShouldAsk => CloudSaveConsent.ShouldAsk(settings.Current.Saves.CloudBackupOwner);
     internal bool Enabled() => capture() is { } client &&
         CloudSaveConsent.IsEnabled(settings.Current.Saves.CloudBackupOwner, client.Uid);

@@ -447,14 +447,33 @@
                                 <Border x:Name="MemoryCleanupCard" Style="{StaticResource AppearanceCardStyle}">
                                     <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                         <StackPanel Spacing="3" VerticalAlignment="Center">
                                             <TextBlock x:Name="MemoryCleanupLabel" Style="{StaticResource AppearanceLabelStyle}" TextWrapping="Wrap"/>
                                             <TextBlock x:Name="MemoryCleanupDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
                                         </StackPanel>
-                                        <ToggleSwitch x:Name="MemoryCleanupToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                        <local:LauncherComboBox x:Name="MemoryCleanupComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                  SelectionChanged="MemoryCleanupComboBox_SelectionChanged" AutomationProperties.AutomationId="MemoryCleanupComboBox">
+                                            <ComboBoxItem Tag="off"/>
+                                            <ComboBoxItem Tag="low"/>
+                                            <ComboBoxItem Tag="always"/>
+                                        </local:LauncherComboBox>
+                                        <InfoBar x:Name="MemoryCleanupSaveError" Grid.Row="2" Grid.ColumnSpan="2" Severity="Error"
+                                                 IsOpen="False" IsClosable="False" AutomationProperties.LiveSetting="Polite"
+                                                 AutomationProperties.AutomationId="MemoryCleanupSaveError"/>
+                                    </Grid>
+                                </Border>
+                                <Border x:Name="LogModeCard" Style="{StaticResource AppearanceCardStyle}">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                        <StackPanel Spacing="3" VerticalAlignment="Center">
+                                            <TextBlock x:Name="LogModeLabel" Style="{StaticResource AppearanceLabelStyle}" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="LogModeDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
+                                        </StackPanel>
+                                        <ToggleSwitch x:Name="LogModeToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
                                                       HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                      Toggled="MemoryCleanupToggle_Toggled" AutomationProperties.AutomationId="MemoryCleanupToggle"/>
+                                                      Toggled="LogModeToggle_Toggled" AutomationProperties.AutomationId="LogModeToggle"/>
                                     </Grid>
                                 </Border>
                                 <Border x:Name="OneClickLaunchCard" Style="{StaticResource AppearanceCardStyle}">

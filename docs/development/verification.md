@@ -8,6 +8,8 @@
 
 ## 按改动选最小验证
 
+「启动游戏前清理内存」用 `dotnet run --project tests/engine-operations/deploy -- --memory` 验证旧配置、有效物理内存阈值、取消与拒绝。该入口模拟申请和清理，不执行系统清理。用 `dotnet run --project tests/settings-commit` 和 `dotnet run --project tests/settings-search` 验证持久化、拒写与四语搜索。下方 `-CloudSavesOnly` 离屏用例同时覆盖游戏退出与内存清理两个下拉框、宽窄布局、保存回滚和还原默认值。
+
 按 [模块归属](module-architecture.md) 选择专项。改动 Core 或跨模块事件时运行 [模块隔离](../../tests/module-isolation/) 并检查故障接收方、解绑和迟到任务。改动选档、旧着色器或自定义启动时运行 [启动动作](../../tests/launch-actions/)，进程与退出重试使用 [游戏退出](../../tests/game-exit/)。修改插件入口时，配合 [宿主探针](../../tests/plugin-manifest/host/) 验证授权撤销与热替换。命令和窗口故障注入步骤见[模块交接](module-isolation-handoff.md#接手步骤)。
 
 | 改动 | 至少观察到的结果 | 相关检查入口 |

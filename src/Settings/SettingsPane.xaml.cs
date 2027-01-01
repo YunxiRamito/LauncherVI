@@ -27,7 +27,7 @@ public sealed partial class SettingsPane : UserControl
     internal void BindPanes(WindowSettings settings, GameDirectoryAccess paths, RepositoryAccess repositories,
         Engine.LauncherPortOperation ports, Engine.LauncherUpdateCoordinator updates, Engine.LauncherJobManager jobs,
         Ai.AiProtocolClient.RenewSession renew, OperationReports reports, WorkshopReceivers receivers,
-        Action<LauncherRepositoryPane>? bindCloudSaves = null)
+        Func<string, Action<Dictionary<string, string>>, bool> editExtras, Action<LauncherRepositoryPane>? bindCloudSaves = null)
     {
         AiIntegrationControl.Renew = renew;
         _presetService = new(settings.Read, repositories.Read, ports, settings.TryCommit);
@@ -44,7 +44,7 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.AttachServices(ports, updates, repositories, settings);
         BindWorkshopNotifications(receivers);
         PrecompileControl.AttachServices(jobs, ports, updates, paths, repositories, settings, reports);
-        _bindManage = pane => pane.AttachServices(ports, updates, repositories, settings);
+        _bindManage = pane => pane.AttachServices(ports, updates, repositories, settings, jobs, new LaunchExtraChoices(editExtras));
         AttachServices(updates, settings);
     }
 
@@ -414,12 +414,12 @@ public sealed partial class SettingsPane : UserControl
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, MotionEffectsComboBox];
         _appearanceCards = [ThemeCard, WindowStyleCard, ThemeKeySoundCard];
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
-        // 语言 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 游戏结束后 → 内存清理 → 一键启动。
+        // 语言 → 窗口比例 → 记住窗口位置 → 界面缩放 → 托盘行为 → 游戏结束后 → 内存清理 → 日志模式 → 一键启动。
         _generalAppearanceFields = [LanguageSelector,
             WindowRatioComboBox, RememberWindowBoundsToggle, UiScaleModeComboBox, UiScaleNumberBox,
-            TrayCloseComboBox, GameExitComboBox, MemoryCleanupToggle, OneClickLaunchToggle];
+            TrayCloseComboBox, GameExitComboBox, MemoryCleanupComboBox, LogModeToggle, OneClickLaunchToggle];
         _generalAppearanceCards = [LanguageCard, WindowRatioCard, RememberWindowBoundsCard, ScaleCard,
-            TrayBehaviorCard, GameExitCard, MemoryCleanupCard, OneClickLaunchCard];
+            TrayBehaviorCard, GameExitCard, MemoryCleanupCard, LogModeCard, OneClickLaunchCard];
         InitializePanelControls();
         _sliderRepeatTimer = DispatcherQueue.CreateTimer();
         _sliderRepeatTimer.Interval = TimeSpan.FromMilliseconds(50);
@@ -1263,8 +1263,14 @@ public sealed partial class SettingsPane : UserControl
         AutomationProperties.SetHelpText(GameExitComboBox, GameExitDescription.Text);
         MemoryCleanupLabel.Text = _text("memoryCleanupLabel");
         MemoryCleanupDescription.Text = _text("memoryCleanupDescription");
-        AutomationProperties.SetName(MemoryCleanupToggle, MemoryCleanupLabel.Text);
-        AutomationProperties.SetHelpText(MemoryCleanupToggle, MemoryCleanupDescription.Text);
+        MemoryCleanupSaveError.Message = _text("memoryCleanupSaveFailed");
+        SetItemText(MemoryCleanupComboBox, Enum.GetValues<MemoryCleanupMode>().Select(MemoryCleanupKey).ToArray());
+        AutomationProperties.SetLabeledBy(MemoryCleanupComboBox, MemoryCleanupLabel);
+        AutomationProperties.SetHelpText(MemoryCleanupComboBox, MemoryCleanupDescription.Text);
+        LogModeLabel.Text = _text("consoleLogMode");
+        LogModeDescription.Text = _text("consoleLogModeHint");
+        AutomationProperties.SetName(LogModeToggle, LogModeLabel.Text);
+        AutomationProperties.SetHelpText(LogModeToggle, LogModeDescription.Text);
         SetItemText(ThemeComboBox, ["appearanceLight", "appearanceDark", "appearanceSystem"]);
         ApplyPersonalizationDescription();
         SetItemText(WindowStyleComboBox, ["appearanceWindowStyle", "appearanceWindowStyle"], ["Windows 10", "Windows 11"]);
@@ -1297,46 +1303,51 @@ public sealed partial class SettingsPane : UserControl
             comboBox.SelectedValue = selectedValue;
     }
 
-    private void GameExitComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    private void GameExitComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) =>
+        SaveGeneralChoice(GameExitComboBox, GameExitSaveError, launch => launch.ExitAfterGame ? 1 : 0,
+            (launch, index) => launch.ExitAfterGame = index == 1);
+
+    private static string MemoryCleanupKey(MemoryCleanupMode mode) => mode switch
     {
-        if (!_appearanceReady || GameExitComboBox.SelectedIndex is not (0 or 1))
-            return;
-        bool exit = GameExitComboBox.SelectedIndex == 1;
-        if (exit == _access.Current.Launch.ExitAfterGame)
-            return;
-        bool saved = _access.Edit(settings => settings.Launch.ExitAfterGame = exit);
-        if (!saved)
-            GameExitComboBox.SelectedIndex = _access.Current.Launch.ExitAfterGame ? 1 : 0;
-        GameExitSaveError.IsOpen = !saved;
+        MemoryCleanupMode.Off => "memoryCleanupOff",
+        MemoryCleanupMode.Always => "memoryCleanupAlways",
+        _ => "memoryCleanupLow"
+    };
+
+    private void MemoryCleanupComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args) =>
+        SaveGeneralChoice(MemoryCleanupComboBox, MemoryCleanupSaveError, launch => (int)launch.MemoryCleanup,
+            (launch, index) => launch.MemoryCleanup = (MemoryCleanupMode)index);
+
+    private void SaveGeneralChoice(ComboBox combo, InfoBar error, Func<LaunchSettings, int> read,
+        Action<LaunchSettings, int> write)
+    {
+        if (!_appearanceReady) return;
+        int index = combo.SelectedIndex;
+        if (index < 0 || index >= combo.Items.Count || index == read(_access.Current.Launch)) return;
+        bool saved = _access.Edit(settings => write(settings.Launch, index));
+        if (!saved) combo.SelectedIndex = read(_access.Current.Launch);
+        error.IsOpen = !saved;
     }
 
-    private void MemoryCleanupToggle_Toggled(object sender, RoutedEventArgs args)
+    private void LogModeToggle_Toggled(object sender, RoutedEventArgs args) =>
+        SaveGeneralToggle(LogModeToggle, s => s.Ui.LogMode, (s, v) => s.Ui.LogMode = v);
+
+    private void SaveGeneralToggle(ToggleSwitch toggle, Func<LauncherSettings, bool> read, Action<LauncherSettings, bool> write)
     {
-        if (!_appearanceReady || MemoryCleanupToggle.IsOn == _access.Current.Launch.CleanMemoryBeforeGame)
+        if (!_appearanceReady || toggle.IsOn == read(_access.Current))
             return;
-        bool enabled = MemoryCleanupToggle.IsOn;
-        if (!_access.Edit(settings => settings.Launch.CleanMemoryBeforeGame = enabled))
+        bool enabled = toggle.IsOn;
+        if (!_access.Edit(s => write(s, enabled)))
         {
-            MemoryCleanupToggle.IsOn = _access.Current.Launch.CleanMemoryBeforeGame;
+            toggle.IsOn = read(_access.Current);
             SetAppearanceSaveFailed(true);
             return;
         }
         NotificationSoundRequested?.Invoke(this, "toggle");
     }
 
-    private void OneClickLaunchToggle_Toggled(object sender, RoutedEventArgs args)
-    {
-        if (!_appearanceReady || OneClickLaunchToggle.IsOn == _access.Current.Launch.OneClickLaunch)
-            return;
-        bool enabled = OneClickLaunchToggle.IsOn;
-        if (!_access.Edit(settings => settings.Launch.OneClickLaunch = enabled))
-        {
-            OneClickLaunchToggle.IsOn = _access.Current.Launch.OneClickLaunch;
-            SetAppearanceSaveFailed(true);
-            return;
-        }
-        NotificationSoundRequested?.Invoke(this, "toggle");
-    }
+    private void OneClickLaunchToggle_Toggled(object sender, RoutedEventArgs args) =>
+        SaveGeneralToggle(OneClickLaunchToggle, s => s.Launch.OneClickLaunch, (s, v) => s.Launch.OneClickLaunch = v);
 
     private void RememberWindowBoundsToggle_Toggled(object sender, RoutedEventArgs args)
     {
@@ -1382,6 +1393,17 @@ public sealed partial class SettingsPane : UserControl
             if (comboBox.Items[i] is ComboBoxItem item) item.Content = fallback is not null && i < fallback.Length ? fallback[i] : _text(keys[i]);
     }
 
+    private void SyncGeneralLaunchControls()
+    {
+        var settings = _access.Current;
+        GameExitComboBox.SelectedIndex = settings.Launch.ExitAfterGame ? 1 : 0;
+        GameExitSaveError.IsOpen = false;
+        MemoryCleanupComboBox.SelectedIndex = (int)settings.Launch.MemoryCleanup;
+        MemoryCleanupSaveError.IsOpen = false;
+        LogModeToggle.IsOn = settings.Ui.LogMode;
+        OneClickLaunchToggle.IsOn = settings.Launch.OneClickLaunch;
+    }
+
     private void UpdateAppearanceControls()
     {
         _appearanceReady = false;
@@ -1393,10 +1415,7 @@ public sealed partial class SettingsPane : UserControl
             _ => 0,
         };
         RememberWindowBoundsToggle.IsOn = _appearance.RememberWindowBounds;
-        GameExitComboBox.SelectedIndex = _access.Current.Launch.ExitAfterGame ? 1 : 0;
-        GameExitSaveError.IsOpen = false;
-        MemoryCleanupToggle.IsOn = _access.Current.Launch.CleanMemoryBeforeGame;
-        OneClickLaunchToggle.IsOn = _access.Current.Launch.OneClickLaunch;
+        SyncGeneralLaunchControls();
         SyncTrayCloseToggle();
         UiScaleModeComboBox.SelectedIndex = _appearance.ScaleMode switch
         {
@@ -2480,6 +2499,7 @@ public sealed partial class SettingsPane : UserControl
         }
         if (general)
         {
+            SyncGeneralLaunchControls();
             GeneralSettingsScrollViewer.ChangeView(null, 0, null, true);
         }
         if (widgets)

@@ -77,10 +77,9 @@ public sealed partial class MainWindow
         string paramsLabel = _text.Get("homePortParams");
         AutomationProperties.SetName(ParamsButton, paramsLabel);
         ToolTipService.SetToolTip(ParamsButton, paramsLabel);
-        string consoleLabel = _text.Get("consoleHeading");
-        AutomationProperties.SetName(ConsoleButton, consoleLabel);
-        ToolTipService.SetToolTip(ConsoleButton, consoleLabel);
-        ApplyContinueSaveLocalization();
+        RefreshTitleUpdates();
+        UpdateSavePicker();
+        UpdateHomeHint();
     }
 
     private void ApplyConfiguration(LauncherConfiguration config, bool deferPanelLoad = false)

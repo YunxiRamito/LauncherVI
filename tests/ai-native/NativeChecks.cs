@@ -156,7 +156,7 @@ public partial class App : Application
         pane.AttachServices(settings, ManagedSettings.Create(), runtime.Jobs, runtime.PortOperation,
             repositories, game, ranking ?? (() => null), offline, () => settings);
         pane.DeepSettingsPane.BindPanes(settings, game, repositories, runtime.PortOperation,
-            runtime.UpdateCoordinator, runtime.Jobs, offline, new(receivers.Update, settings.Read, repositories.Read, () => throw new InvalidOperationException("offline")), receivers);
+            runtime.UpdateCoordinator, runtime.Jobs, offline, new(receivers.Update, settings.Read, repositories.Read, () => throw new InvalidOperationException("offline")), receivers, LauncherSettingsChanges.EditExtras);
         return pane;
     }
 
@@ -190,11 +190,19 @@ public partial class App : Application
             bool cloud = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_CLOUD_SAVES_ONLY") == "1";
             bool updates = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_UPDATES_ONLY") == "1";
             bool layout = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_SKIN_LAYOUT_ONLY") == "1";
-            if (updates || cloud || packMenu || layout || Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_PLUGINS_ONLY") == "1")
+            bool gallery = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_EXTRA_GALLERY_ONLY") == "1";
+            bool tasks = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_TITLE_TASKS_ONLY") == "1";
+            bool savePicker = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_SAVE_PICKER_ONLY") == "1";
+            bool badges = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_VERSION_BADGES_ONLY") == "1";
+            if (layout || updates || badges || savePicker || tasks || gallery || cloud || packMenu || Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_PLUGINS_ONLY") == "1")
             {
                 _host = new Window();
                 if (layout) await new SettingsPane().CheckFirstOverviewLayoutAsync(_host);
                 else if (updates) await UpdatePane.CheckPreferencesAsync(_host);
+                else if (badges) await LauncherRepositoryPickerPanel.CheckVersionBadgesAsync(_host);
+                else if (savePicker) await LauncherSavePickerPanel.CheckAsync(_host);
+                else if (tasks) await AiChatDrawerPane.CheckTitleTasksAsync(_host);
+                else if (gallery) await AiChatDrawerPane.CheckExtraGalleryAsync(_host);
                 else if (cloud) await LauncherRepositoryPane.CheckCloudSavesAsync(_host);
                 else if (packMenu) await ModsPane.CheckPackMenuAsync(_host);
                 else await PluginsPane.CheckPluginModesAsync(_host);
@@ -218,8 +226,13 @@ public partial class App : Application
             _host.AppWindow.IsShownInSwitchers = false;
             _host.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(-30000, -30000, 1040, 760));
             _host.AppWindow.Show(false);
-            await AiChatDrawerPane.CheckLoopingMotionAsync(root, state);
-            await pane.CheckNativeAsync(entry);
+            if (Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_SESSIONS_ONLY") == "1")
+                await pane.CheckSessionsAsync(entry);
+            else
+            {
+                await AiChatDrawerPane.CheckLoopingMotionAsync(root, state);
+                await pane.CheckNativeAsync(entry);
+            }
             Program.Record("PASS native UI");
             _host.Close();
             Exit();
@@ -270,6 +283,60 @@ public sealed partial class AiChatDrawerPane
         var peer = FrameworkElementAutomationPeer.CreatePeerForElement(button) ?? new ButtonAutomationPeer(button);
         ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
     }
+    private async Task CheckSessionDisclosureAsync()
+    {
+        _settings = _settings with { Mode = AiServiceMode.Official };
+        await ResetConversationAsync();
+        await Until(() => NoticePage.Visibility == Visibility.Visible && !IsConversationSessionsOpen &&
+            SessionRail.Visibility == Visibility.Collapsed && !GetDrawerFocusStops().Contains(InputBox),
+            "official notice blocks session list and input");
+        // 只模拟已获确认的页面状态，不写入账号、提醒记录或请求官方接口。
+        _officialAcknowledged = true;
+        SynchronizeOfficialDisclosure();
+        await Until(() => IsConversationSessionsOpen && NoticePage.Visibility == Visibility.Collapsed,
+            "leaving the notice restores the inline rail");
+    }
+
+    internal async Task CheckSessionsAsync(Button entry)
+    {
+        LauncherOnlineStatus.SetManualOffline(true);
+        ApplyLocalization(new LauncherText(CultureInfo.GetCultureInfo("zh-CN"), "zh-CN"));
+        Width = 860;
+        Open(entry, false);
+        if (!_reduceMotion && (IntroMask.Visibility != Visibility.Visible || IsConversationSessionsOpen ||
+            _activeStoryboard?.Children.Count != 5)) throw new InvalidOperationException("Unexpected opening sequence.");
+        await Until(() => _drawerSettled && IntroMask.Visibility == Visibility.Collapsed && IsConversationSessionsOpen &&
+            _sessionsAnimation == null && SessionRail.ActualWidth > 240 && PaneSurface.ActualWidth > _paneWidth + 240 &&
+            SessionsDismissLayer.Visibility == Visibility.Collapsed && GetDrawerFocusStops().Contains(InputBox) &&
+            GetDrawerFocusStops().Contains(NewChatButton), "stars finish before the inline rail and keyboard can reach both columns");
+        Press(NewChatButton);
+        await Until(() => IsConversationSessionsOpen && !_isResettingConversation, "new chat keeps the inline rail");
+        Press(CollapseSessionsButton);
+        await Until(() => !IsConversationSessionsOpen && SessionRail.Visibility == Visibility.Collapsed &&
+            _windowSettings.Current.Ui.AiSessionsCollapsed && LauncherSettingsStore.Load(persistMigration: false).Ui.AiSessionsCollapsed,
+            "explicit collapse persisted");
+        Dismiss();
+        await Until(() => !IsOpen, "drawer closes to its anchor");
+        Open(entry, true);
+        await Until(() => _drawerSettled && !IsConversationSessionsOpen && ConversationSessionsButton.IsLoaded,
+            "reopen respects collapsed preference with reduced motion");
+        Press(ConversationSessionsButton);
+        await Until(() => IsConversationSessionsOpen && !LauncherSettingsStore.Load(persistMigration: false).Ui.AiSessionsCollapsed,
+            "expansion persisted");
+        Width = 420;
+        await Until(() => !_sessionsBeside && !IsConversationSessionsOpen && InputBox.IsEnabled,
+            "narrow mode keeps the composer clear");
+        Press(ConversationSessionsButton);
+        await Until(() => IsConversationSessionsOpen && SessionsDismissLayer.Visibility == Visibility.Visible &&
+            !GetDrawerFocusStops().Contains(InputBox), "narrow user-initiated overlay");
+        ReturnToChat();
+        Width = 860;
+        await Until(() => IsConversationSessionsOpen && _sessionsBeside, "narrow mode does not overwrite desktop preference");
+        await CheckSessionDisclosureAsync();
+        Dismiss();
+        await Until(() => !IsOpen && !IsConversationSessionsOpen, "dismiss cleans up both columns");
+    }
+
     internal async Task CheckNativeAsync(Button entry)
     {
         var dispatched = new List<string?>();

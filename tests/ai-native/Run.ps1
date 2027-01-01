@@ -2,6 +2,8 @@
 param(
     [switch]$IssueOnly, [switch]$EvidenceOnly, [switch]$PluginsOnly, [switch]$ModPackMenuOnly,
     [switch]$CloudSavesOnly, [switch]$RankingOnly, [switch]$UpdatesOnly,
+    [switch]$ExtraGalleryOnly, [switch]$SessionsOnly, [switch]$TitleTasksOnly,
+    [switch]$SavePickerOnly, [switch]$VersionBadgesOnly,
     [switch]$SkinLayoutOnly, [switch]$MultiplayerMediaOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -53,6 +55,10 @@ Copy-Item -LiteralPath "$PSScriptRoot/NativeChecks.cs" -Destination "$test/src/A
 Copy-Item -LiteralPath "$PSScriptRoot/PluginModeChecks.cs" -Destination "$test/src/App/PluginModeChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/ModPackMenuChecks.cs" -Destination "$test/src/App/ModPackMenuChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/CloudSaveChecks.cs" -Destination "$test/src/App/CloudSaveChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/ExtraGalleryChecks.cs" -Destination "$test/src/App/ExtraGalleryChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/TitleTaskChecks.cs" -Destination "$test/src/App/TitleTaskChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/SavePickerChecks.cs" -Destination "$test/src/App/SavePickerChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/VersionBadgeChecks.cs" -Destination "$test/src/App/VersionBadgeChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/RankingChecks.cs" -Destination "$test/src/App/RankingChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/UpdateChecks.cs" -Destination "$test/src/App/UpdateChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/SkinLayoutChecks.cs" -Destination "$test/src/App/SkinLayoutChecks.cs"
@@ -71,6 +77,11 @@ $assembly = [IO.Path]::ChangeExtension($exe, '.dll')
 $env:LAUNCHER_VI_TEST_PLUGINS_ONLY = if ($PluginsOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_MOD_PACK_MENU_ONLY = if ($ModPackMenuOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_CLOUD_SAVES_ONLY = if ($CloudSavesOnly) { '1' } else { $null }
+$env:LAUNCHER_VI_TEST_EXTRA_GALLERY_ONLY = if ($ExtraGalleryOnly) { '1' } else { $null }
+$env:LAUNCHER_VI_TEST_SESSIONS_ONLY = if ($SessionsOnly) { "1" } else { $null }
+$env:LAUNCHER_VI_TEST_TITLE_TASKS_ONLY = if ($TitleTasksOnly) { "1" } else { $null }
+$env:LAUNCHER_VI_TEST_SAVE_PICKER_ONLY = if ($SavePickerOnly) { "1" } else { $null }
+$env:LAUNCHER_VI_TEST_VERSION_BADGES_ONLY = if ($VersionBadgesOnly) { "1" } else { $null }
 $env:LAUNCHER_VI_TEST_RANKING_ONLY = if ($RankingOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_UPDATES_ONLY = if ($UpdatesOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_SKIN_LAYOUT_ONLY = if ($SkinLayoutOnly) { '1' } else { $null }

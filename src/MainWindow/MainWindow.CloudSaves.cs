@@ -8,6 +8,60 @@ public sealed partial class MainWindow
     private readonly Func<LauncherCloudSaveClient?> _captureCloud;
     private readonly CloudSaveSession _cloud;
 
+    private void RefreshPickerCloud() => SavePickerPanel.SetCloud(_cloud.Enabled(),
+        !ShellMotion || _reduceMotion || _highContrast, _text.Get("savesCloudEnabled"), _text.Get("savesCloudEnabledHint"));
+
+    private bool _pickerCloudBusy;
+
+    private void TogglePickerCloud()
+    {
+        if (_closed || _pickerCloudBusy || _launchInFlight || _settingsSession.Game.IsRunning || !SavePickerPanel.IsOpen) return;
+        _ = _modules.Save.RunAsync("saves.preference", TogglePickerCloudAsync);
+    }
+
+    private async Task TogglePickerCloudAsync()
+    {
+        var token = _modules.Save.Token;
+        if (_pickerCloudBusy || token.IsCancellationRequested || !SavePickerPanel.IsOpen) return;
+        _pickerCloudBusy = true;
+        try
+        {
+            bool enable = !_cloud.Enabled();
+            SavePickerPanel.SetCloudFeedback("");
+            if (enable && _captureCloud() is null)
+            {
+                string? reason = _network.AccountsDisabled ? "accountIpDisabled" :
+                    _network.ManualOffline || _network.NetworkToken.IsCancellationRequested ? "contentCheckOffline" :
+                    _cloud.SigningIn || _signIn.Busy ? "accountWaiting" : _account is not null ? "accountUnavailable" : null;
+                if (reason is not null)
+                {
+                    SavePickerPanel.SetCloudFeedback(_text.Get(reason));
+                    return;
+                }
+                if (Root.XamlRoot is not { } root) return;
+                var theme = LauncherDialogTheme.FromPalette(GetShellPalette(), _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+                var dialog = LauncherDialog.Create(root, theme, _text.Get("savesCloudTitle"),
+                    LauncherDialog.Scroll(LauncherDialog.Text(_text.Get("savesCloudAskBody"), theme)),
+                    primaryButtonText: _text.Get("savesCloudSignInEnable"), closeButtonText: _text.Get("cancel"),
+                    defaultButton: ContentDialogButton.Close);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(dialog, "HomeSaveCloudConsent");
+                AttachDialogBackSound(dialog);
+                bool Current() => !_closed && !token.IsCancellationRequested && SavePickerPanel.IsOpen &&
+                    _account is null && !_signIn.Busy && !_settingsSession.Game.IsRunning && !_launchInFlight;
+                if (await LauncherDialog.TryShowSerializedAsync(dialog, "saves", Current, cancellation: token) != ContentDialogResult.Primary || !Current()) return;
+                SavePickerPanel.SetCloudFeedback(_text.Get("accountWaiting"));
+            }
+            await _cloud.SetAsync(enable, token);
+            if (!_closed && SavePickerPanel.IsOpen && !token.IsCancellationRequested)
+            {
+                RefreshPickerCloud();
+                SavePickerPanel.SetCloudFeedback(_cloud.Enabled() == enable ? "" :
+                    _text.Get(_account is null ? "accountUnavailable" : "savesCloudChoiceFailed"));
+            }
+        }
+        finally { _pickerCloudBusy = false; }
+    }
+
     private async Task<long?> CloudLoginAsync(CancellationToken token)
     {
         if (_network.AccountsDisabled || _network.ManualOffline || _account is not null || _signIn.Busy)

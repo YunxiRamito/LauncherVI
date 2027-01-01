@@ -90,7 +90,7 @@ internal sealed class LauncherAppearanceSession
         }
 
         var scale = Pick(x => (x.ScaleMode, x.UiScale));
-        var sound = Pick(x => (x.SelectedKeySoundProfileId, x.SelectedKeySoundPackId));
+        var sound = Pick(x => (x.SelectedKeySoundProfileId, x.SelectedKeySoundPackId, x.SoundMode, x.ResumeManualSound));
         var accent = Pick(x => (x.AccentMode, x.LauncherAccentId));
         var wallpaper = Pick(x => (x.WallpaperMode, x.WallpaperSource, x.WallpaperKind, x.WallpaperTitle));
         var result = latest with
@@ -107,7 +107,8 @@ internal sealed class LauncherAppearanceSession
             UseThemeColorOverride = Pick(x => x.UseThemeColorOverride),
             SelectedKeySoundPackId = sound.SelectedKeySoundPackId,
             SelectedKeySoundProfileId = sound.SelectedKeySoundProfileId,
-            SoundMode = Pick(x => x.SoundMode),
+            SoundMode = sound.SoundMode,
+            ResumeManualSound = sound.ResumeManualSound,
             IntroMotion = Pick(x => x.IntroMotion),
             UseLauncherIntro = Pick(x => x.UseLauncherIntro),
             LoadingMotion = Pick(x => x.LoadingMotion),

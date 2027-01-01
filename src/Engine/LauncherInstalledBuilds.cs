@@ -295,7 +295,7 @@ internal static class LauncherInstalledBuilds
 
     /// <summary>
     /// 把某版本刚落盘好的 extras 清单记进 <c>launcher-builds.json</c>。
-    /// 同一版本若登记了多个 build，会同步写到这些记录里；找不到对应版本记录时返回 false（不抛异常）。
+    /// 同一版本可能有多个构建，只有目标目录所属的构建可以登记这份清单。
     /// </summary>
     internal static bool RecordExtraManifest(string repo, string version, string extraId, InstalledExtraManifest manifest)
     {
@@ -311,6 +311,10 @@ internal static class LauncherInstalledBuilds
                 if (!string.Equals(item.Repo, repo, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(item.Version, version, StringComparison.OrdinalIgnoreCase))
                     continue;
+                string root = NormalizeDir(item.Directory);
+                string target = NormalizeDir(manifest.Target);
+                if (root.Length == 0 || !string.Equals(root, target, StringComparison.OrdinalIgnoreCase) &&
+                    !target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
                 item.Extras ??= new Dictionary<string, InstalledExtraManifest>(StringComparer.OrdinalIgnoreCase);
                 item.Extras[extraId] = manifest;
                 updated = true;

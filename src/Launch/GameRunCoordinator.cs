@@ -102,7 +102,7 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
         }
         var handoff = await selected.HandoffAsync(stages, job, repo, installed, request.Trial, recovery,
             PrepareSavesAsync,
-            () => memory.PrepareAsync("launch", viewPlan.Text("launchStarting"), token),
+            () => memory.BeforeGameAsync(viewPlan.Text("launchStarting"), token),
             version => begin(selected.Plan, version), owner => _attempt = owner, token, captureRecovery: multiplayer is null);
         if (handoff is not { } ready) return;
         var run = ready.Run;

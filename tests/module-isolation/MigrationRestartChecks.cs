@@ -14,13 +14,18 @@ internal static class MigrationRestartChecks
         check(await restart.RunAsync(No, No, default, _ => new ProcessStartInfo(Guid.NewGuid().ToString())) == Result.Failed,
             "missing helper keeps window");
         if (!OperatingSystem.IsWindows()) return;
-        var receipt = Path.GetTempFileName();
+        var receipt = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
         ProcessStartInfo Probe(string? exe)
         {
             var info = MigrationRestart.CreateHelper(exe);
             info.Environment["RECEIPT"] = receipt;
-            info.ArgumentList[^1] = info.ArgumentList[^1].Split("if ($inputPipe")[0] +
-                "[IO.File]::WriteAllText($env:RECEIPT, [string]$inputPipe.ReadByte())";
+            // Do not let a polling reader lock the file while the helper is opening it for write.
+            // Publish only after the entire reply has been written and the file has been closed.
+            info.ArgumentList[^1] = info.ArgumentList[^1].Split("if ($inputPipe")[0] + """
+                $pending = $env:RECEIPT + '.pending'
+                [IO.File]::WriteAllText($pending, [string]$inputPipe.ReadByte())
+                [IO.File]::Move($pending, $env:RECEIPT)
+                """;
             return info;
         }
         async Task<bool> Received(string expected)
@@ -31,9 +36,10 @@ internal static class MigrationRestartChecks
                 await Task.Delay(30, deadline.Token);
                 try
                 {
-                    if (File.ReadAllText(receipt) != expected) continue;
-                    File.WriteAllText(receipt, "");
-                    return true;
+                    if (!File.Exists(receipt)) continue;
+                    string result = File.ReadAllText(receipt);
+                    File.Delete(receipt);
+                    return result == expected;
                 }
                 catch (IOException) { }
             }
@@ -53,6 +59,10 @@ internal static class MigrationRestartChecks
             check(await restart.RunAsync(No, No, default, Probe) == Result.Ready && await Received("1"),
                 "restart retry commits once");
         }
-        finally { File.Delete(receipt); }
+        finally
+        {
+            File.Delete(receipt);
+            File.Delete(receipt + ".pending");
+        }
     }
 }

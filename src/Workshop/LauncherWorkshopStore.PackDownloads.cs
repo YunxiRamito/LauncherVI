@@ -5,16 +5,45 @@ namespace LauncherVI;
 
 internal static partial class LauncherWorkshopStore
 {
-    internal static async Task<WorkshopOperationResult> InstallPackAsync(WorkshopItem item, ModTargetBuild target,
+    private static bool PackSupportsBuild(WorkshopItem item, ModTargetBuild target) =>
+        item is { Kind: "mod", PackageMode: "mod-pack", Pack: not null } &&
+        item.TargetRepos.Contains(target.Repo, StringComparer.OrdinalIgnoreCase) &&
+        SupportsWorkshopBuild(item.Id, target) && IsCompatibleWorkshopPackage(item);
+
+    internal static bool SupportsDeploymentPack(WorkshopItem item, ModTargetBuild target) =>
+        item.Pack is { Components: [{ Required: true }, ..] } pack && PackSupportsBuild(item, target) &&
+        LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
+        (pack.Layout == "mods-dir" || pack.Layout == "ursa-v1" && item.Id == "community.ursa" && SupportsUrsaPackTarget(pack, target)) &&
+        pack.Components.All(c => LauncherWorkshopCatalogParser.TryPackage(c.PackageUrl, "", c.SizeBytes, c.Sha256, out _));
+
+    // Launch and deployment already own the exclusive port lease. Only a fresh, explicitly
+    // selected pack can use this path; publication still acquires the repository write lock.
+    internal static Task<WorkshopOperationResult> InstallDeploymentPackUnderOperationAsync(WorkshopItem item,
+        ModTargetBuild target, string[]? selected, string language, CancellationToken cancellation,
+        Action<long, long>? report = null)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (!SupportsDeploymentPack(item, target) || selected is not { Length: > 0 } ||
+            item.Pack!.Components.Any(c => c.Required && !selected.Contains(c.Id, StringComparer.OrdinalIgnoreCase)))
+            return Task.FromResult(RepairChanged(language));
+        return InstallPackCoreAsync(item, target, null, selected, [], language, cancellation, underOperation: true, report: report);
+    }
+
+    internal static Task<WorkshopOperationResult> InstallPackAsync(WorkshopItem item, ModTargetBuild target,
         WorkshopInstalledRecord? previous, IEnumerable<string> selected, IEnumerable<string> pinned,
         string language, CancellationToken cancellation, IEnumerable<string>? skip = null,
         IEnumerable<string>? repair = null, bool repairOnly = false, bool keepInstalled = false,
+        Action<long, long>? report = null) =>
+        InstallPackCoreAsync(item, target, previous, selected, pinned, language, cancellation, false,
+            skip, repair, repairOnly, keepInstalled, report);
+
+    private static async Task<WorkshopOperationResult> InstallPackCoreAsync(WorkshopItem item, ModTargetBuild target,
+        WorkshopInstalledRecord? previous, IEnumerable<string> selected, IEnumerable<string> pinned,
+        string language, CancellationToken cancellation, bool underOperation, IEnumerable<string>? skip = null,
+        IEnumerable<string>? repair = null, bool repairOnly = false, bool keepInstalled = false,
         Action<long, long>? report = null)
     {
-        if (item is not { Kind: "mod", PackageMode: "mod-pack", Pack: { } pack } ||
-            !item.TargetRepos.Contains(target.Repo, StringComparer.OrdinalIgnoreCase) ||
-            !SupportsWorkshopBuild(item.Id, target) || !IsCompatibleWorkshopPackage(item) ||
-            !LoadDeployedBuilds().Contains(target))
+        if (item.Pack is not { } pack || !PackSupportsBuild(item, target) || !LoadDeployedBuilds().Contains(target))
             return new(false, InvalidPackageNotice(language));
         if (pack.IsUrsa && !SupportsUrsaPackTarget(pack, target))
             return new(false, Loc(language, "此端口暂不支持 Ursa 的安装布局。", "此連接埠暫不支援 Ursa 的安裝配置。",
@@ -28,8 +57,8 @@ internal static partial class LauncherWorkshopStore
             (previous.PackTargetPrefix ?? "") != (UrsaTargetProfile(pack, target)?.Prefix ?? "")))
             return RepairChanged(language);
 
-        using var operation = TryBeginModUpdate();
-        if (operation == null) return new(false, OperationBusy(language));
+        using var operation = underOperation ? null : TryBeginModUpdate();
+        if (!underOperation && operation == null) return new(false, OperationBusy(language));
         WorkshopPackPlan plan;
         try
         {

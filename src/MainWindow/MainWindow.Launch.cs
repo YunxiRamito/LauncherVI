@@ -338,7 +338,7 @@ public sealed partial class MainWindow
         {
             if (_inlineLaunchLoading || _launchLoadingScreenOpen) StartStage(caption);
         }
-        return LaunchMemory.CleanAsync(_settingsSession.Current.Launch.CleanMemoryBeforeGame, token,
+        return LaunchMemory.CleanAsync(_settingsSession.Current.Launch.MemoryCleanup, token,
             () => ShowStage(_text.Get("memoryCleanupStage")),
             () => ShowStage(nextStageText ?? _text.Get("launchStarting")));
     }
@@ -433,7 +433,7 @@ public sealed partial class MainWindow
                 _modules.GameLaunch.TryRun("launch.memory.notice", () => ShowLauncherNotice("memory.low", _text.Get("memoryLowNoticeTitle"), detail)),
                 LauncherMemoryCleanup.ReadMemoryHeadroom);
             await stages.PresentAsync(_modules.GameLaunch, fromButton && installAction is null,
-                () => _modules.Save.TryRun("launch.card", RefreshContinueSaveCard),
+                () => _modules.Save.TryRun("launch.card", () => RefreshHomeSaves()),
                 ExpandLaunchButton, UpdateForceStopButton,
                 () => _modules.Theme.RunAsync("launch.loading", () => BeginGameLaunchLoadingAsync(installAction)),
                 AwaitLaunchPaintAsync, token);
@@ -744,7 +744,8 @@ public sealed partial class MainWindow
     {
         if (VersionFor(repo, installed.Version) is not { } version)
             return true;
-        if (deployment is null && version.Extras.Count == 0 && !version.InvalidRequiredExtras)
+        bool firstUse = LaunchOptionalExtras.FirstUse(_settingsSession.Current, installed);
+        if (deployment is null && !firstUse && version.Extras.Count == 0 && !version.InvalidRequiredExtras)
             return true;
         var context = BuildContractContext(installed, version);
         int generation = _preparation.Generation;
@@ -753,7 +754,7 @@ public sealed partial class MainWindow
         bool Current() => CanContinueGameExit(generation) && !token.IsCancellationRequested &&
             _preparation.CanProcessExtras(generation, job, portUpdate) && unchanged();
         var optional = new LaunchOptionalExtras(_updateCoordinator, choices, _settingsSession.Read,
-            _text, Localized, Current, ChooseExtrasAsync, BeginUnifiedDownloadBatch, hint => SetLaunchHint(hint),
+            _text, Current, ChooseExtrasAsync, BeginUnifiedDownloadBatch, hint => SetLaunchHint(hint),
             message => { StartStage(message); SetGameLaunchLoadingStatus(message, null); }, StopStage,
             async warnings =>
             {
@@ -766,7 +767,7 @@ public sealed partial class MainWindow
             }, AskAdoptedMissingExtrasAsync, AskRequiredExtraAsync, StartStage,
             caption => SetGameLaunchLoadingStatus(caption, null), StopStage);
         return await required.EnsureAsync(job, installed, repo, requiredExtras, token, version,
-            context, deployment is not null, (resolved, environment) => optional.EnsureAsync(generation,
+            context, deployment is not null || firstUse, (resolved, environment) => optional.EnsureAsync(generation,
                 job, installed, repo, version, context, resolved, environment, token, deployment));
     }
 
@@ -820,13 +821,13 @@ public sealed partial class MainWindow
     }
 
     private async Task<RepositoryExtrasSelection?> ChooseExtrasAsync(
-        IReadOnlyList<PendingRepositoryExtra> pending, CancellationToken token)
+        IReadOnlyList<PendingRepositoryExtra> pending, string title, CancellationToken token)
     {
         if (Root.XamlRoot is not { } root) return null;
         StartStage(TextOrFallback("extraBatchWaitingStatus", "等待选择可选组件"));
         using var scope = EnterPreLaunchDialogScope();
         var theme = LauncherDialogTheme.FromPalette(_palette, _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-        return await RepositoryExtrasDialog.ShowAsync(root, pending, _text, theme, DispatcherQueue, token);
+        return await RepositoryExtrasDialog.ShowAsync(root, pending, _text, theme, DispatcherQueue, token, title);
     }
 
     /// <summary>四语文案：按当前语言，退回简中，再退回给定兜底。</summary>
@@ -1025,9 +1026,22 @@ public sealed partial class MainWindow
         StarScoutReportHost? pairedScout = null, bool multiplayer = false)
     {
         int generation = _preparation.Generation;
+        Func<bool>? matchesSaveTarget = null;
+        if (plan is not null && repo != CustomRepositoryId)
+            _modules.Save.TryRun("saves.capture-exit", () =>
+                matchesSaveTarget = ContinueSave.CaptureExitTarget(_settingsSession, repo, runVersion, runPortDir));
+        void Release(LaunchSessions.Attempt ended, int? code, double? seconds)
+        {
+            ReleaseGameProcess(ended, code, seconds);
+            if (plan is null || matchesSaveTarget is not { } matches || !CanContinueGameExit(generation)) return;
+            _modules.Save.TryRun("saves.exit", () =>
+            {
+                if (SelectedRepository == repo && matches()) RefreshHomeSaves(plan);
+            });
+        }
         var exit = new GameExitCoordinator(_operationReports, _modules.GameLaunch, _deferredExit, () => CanContinueGameExit(generation),
             () => _settingsSession.Current, _repositories.AdapterFor, _launchWrites.RecordLaunchedDirectory,
-            _text.Get, ReleaseGameProcess, () => ScheduleAutoCleanCrashDumps("crash-collect"),
+            _text.Get, Release, () => ScheduleAutoCleanCrashDumps("crash-collect"),
             hint => SetLaunchHint(hint), RestoreFromGameMinimize,
             (summary, report, current) => ShowErrorDialogAsync(_text.Get("launchExitTitle"), summary, report, canShow: current),
             (crash, current) => ShowGameCrashDialogAsync(crash.Reason, crash.Code, crash.Report,
@@ -1254,7 +1268,7 @@ public sealed partial class MainWindow
         if (LaunchLabel is null || RepositoryPickerPanel is null)
             return;
         _localChecks.Refresh(SelectedRepository);
-        RefreshContinueSaveCard();
+        RefreshHomeSaves();
         // 启动流程进行中时按钮文案由加载态接管（「启动游戏中」），
         // 这里再刷一次会把「编译着色器」之类的中间态写回去，看起来像流程断了。
         if (_launchInFlight)
