@@ -100,7 +100,14 @@ internal static class CustomModTargetChecks
                 foreach (string changed in new[] { otherExe, sibling })
                 {
                     Store.CustomModExecutable = changed;
-                    Require(Store.VisibleModRecords(registry.Load()).Count == 0, "old EXE still shown as active");
+                    var tracked = registry.Load();
+                    Require(Store.VisibleModRecords(tracked).Count == 0, "old EXE still shown as active");
+                    if (changed == sibling && !loader)
+                    {
+                        var sharedFolder = (Path.Combine(dir, "mods"), Store.CustomModBuild());
+                        Require(LauncherLocalMods.DiscoverInstalled([sharedFolder], tracked, true).Count == 0,
+                            "a sibling EXE's managed DLL must not appear as a loose file");
+                    }
                     Require(!Store.MatchesTargetBuild(installed, Selected()) && !Install(package, target).Ok &&
                         !Store.SetModEnabled(installed, false, registry, _ => null).Ok &&
                         !Store.UninstallModRecord(installed, registry, _ => null).Ok && registry.Load().Single().Enabled &&

@@ -271,8 +271,9 @@ public sealed partial class ModsPane : UserControl
                 var builds = LauncherInstalledBuilds.Load();
                 var available = builds.Where(b => !string.IsNullOrWhiteSpace(b.Directory) && Directory.Exists(b.Directory)).ToList();
                 if (LauncherWorkshopStore.CustomModBuild() is { } custom) available.Add(custom);
-                var records = LauncherWorkshopStore.VisibleModRecords(LauncherWorkshopRegistry.Default().Load());
-                var mods = records.Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase)).ToList();
+                var records = LauncherWorkshopRegistry.Default().Load();
+                var mods = LauncherWorkshopStore.VisibleModRecords(records)
+                    .Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase)).ToList();
                 var configurable = ModConfigSession.ConfigurableRows(mods);
                 var extras = ModMenu.ExtraMenus(builds).ToArray();
                 var health = new Dictionary<WorkshopInstalledRecord, ModHealth>();
@@ -289,6 +290,7 @@ public sealed partial class ModsPane : UserControl
             _displayCatalog ??= data.preview;
             RebuildFolderOptions(reset, data.available, data.game);
             _inventory = data.mods;
+            _trackedFilesInventory = data.records;
             ReadInstalledPlugins(data.records);
             ResolveCompanionHints();
             _configurableRows = data.configurable;
@@ -735,7 +737,7 @@ public sealed partial class ModsPane : UserControl
         {
             var roots = _folders.Where(f => f.Path.Length != 0 && (_showAllBuilds || f == folder))
                 .Select(f => (f.Path, f.Build)).ToArray();
-            var inventory = _inventory.ToArray();
+            var inventory = _trackedFilesInventory;
             var entries = await Task.Run(() => LauncherLocalMods.DiscoverInstalled(roots, inventory, includeArchives: true)
                 .Select(f => (Root: Path.GetDirectoryName(f.Path)!, f.Path)).ToList());
             if (!Current()) return;
@@ -793,7 +795,7 @@ public sealed partial class ModsPane : UserControl
 
     private List<(string Root, string Path)> LocalEntries() =>
         LauncherLocalMods.DiscoverInstalled(_folders.Where(f => f.Path.Length != 0 && (_showAllBuilds || f == SelectedFolder()))
-            .Select(f => (f.Path, f.Build)), _inventory, includeArchives: true)
+            .Select(f => (f.Path, f.Build)), _trackedFilesInventory, includeArchives: true)
             .Select(f => (Path.GetDirectoryName(f.Path)!, f.Path)).ToList();
 
     /// <summary>

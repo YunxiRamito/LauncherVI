@@ -11,6 +11,8 @@ public sealed partial class ModsPane
     private readonly bool ModMotionEnabled = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
     private readonly Dictionary<WorkshopInstalledRecord, ModHealth> _health = [];
     private List<WorkshopInstalledRecord> _inventory = [];
+    // Hidden installations still own their files when another EXE shares the folder.
+    private IReadOnlyList<WorkshopInstalledRecord> _trackedFilesInventory = [];
     private HashSet<WorkshopInstalledRecord> _configurableRows = [];
     private Action? _refreshModTitles;
     private WorkshopInstalledRecord[] _scope = [];
