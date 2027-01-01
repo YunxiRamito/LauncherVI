@@ -17,6 +17,7 @@ internal sealed class ExtraGalleryTiles(LauncherDialogTheme theme)
     internal sealed record Tile(ButtonBase Button, Border Badge, FontIcon Glyph, TextBlock Size);
 
     private readonly SemaphoreSlim _slots = new(3);
+    private readonly WorkshopPreviewCache _previews = new();
     private readonly SolidColorBrush _surface = new(theme.Surface);
     private readonly SolidColorBrush _line = new(theme.Line);
     private readonly SolidColorBrush _accent = new(theme.Accent);
@@ -171,7 +172,7 @@ internal sealed class ExtraGalleryTiles(LauncherDialogTheme theme)
                 await _slots.WaitAsync(request.Token);
                 try
                 {
-                    using var bitmap = await LauncherWorkshopClient.LoadPreviewAsync(source, request.Token);
+                    using var bitmap = await LauncherWorkshopClient.LoadPreviewAsync(_previews, source, request.Token);
                     if (bitmap == null || request.IsCancellationRequested || !frame.IsLoaded) return;
                     var image = new WriteableBitmap(bitmap.PixelWidth, bitmap.PixelHeight);
                     bitmap.CopyToBuffer(image.PixelBuffer);

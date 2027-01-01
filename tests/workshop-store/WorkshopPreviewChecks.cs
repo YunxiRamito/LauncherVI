@@ -276,5 +276,24 @@ internal sealed class WorkshopPreviewChecks : HttpMessageHandler
         var wrongOrigin = mod with { PreviewImage = new Uri($"https://example.org/workshop/previews/{hash}.png") };
         using var blocked = await cache.LoadAsync(wrongOrigin, online, default);
         Require(blocked == null && server.Calls == 9, "cache hits still require an approved image origin");
+
+        // Only a bounded set of unpinned URLs can skip HTTP revalidation in one gallery.
+        const int limit = WorkshopPreviewCache.ValidationLimit;
+        var gallery = Enumerable.Range(0, limit + 1).Select(i =>
+            theme with { PreviewImage = new Uri(theme.PreviewImage!, $"gallery-{i}.png") }).ToArray();
+        int calls = server.Calls;
+        foreach (var entry in gallery)
+        {
+            using var image = await cache.LoadAsync(entry, online, default);
+            Require(image?.PixelWidth == 2, "gallery preview loads");
+        }
+        calls += gallery.Length;
+        Require(server.Calls == calls, "each new gallery URL fetched once");
+        server.Status = HttpStatusCode.NotModified;
+        using var recent = await cache.LoadAsync(gallery[^1], online, default);
+        Require(recent?.PixelWidth == 2 && server.Calls == calls, "recent URL skips revalidation");
+        using var oldest = await cache.LoadAsync(gallery[0], online, default);
+        Require(oldest?.PixelWidth == 2 && server.Calls == calls + 1 && server._ifModifiedSince == server._modified,
+            "oldest URL revalidates without discarding the cached image");
     }
 }

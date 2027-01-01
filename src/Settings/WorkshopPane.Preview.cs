@@ -11,6 +11,7 @@ namespace LauncherVI;
 public sealed partial class WorkshopPane
 {
     private readonly SemaphoreSlim _previewSlots = new(3);
+    private readonly WorkshopPreviewCache _previews = new();
     private readonly Dictionary<Uri, WriteableBitmap> _previewCache = [];
 
     internal void ClearPreviewCache() => _previewCache.Clear();
@@ -118,7 +119,7 @@ public sealed partial class WorkshopPane
         try
         {
             if (pinned && _previewCache.TryGetValue(url, out cached)) return cached;
-            using var decoded = await LauncherWorkshopClient.LoadPreviewAsync(item, token);
+            using var decoded = await LauncherWorkshopClient.LoadPreviewAsync(_previews, item, token);
             if (decoded is null) return null;
             token.ThrowIfCancellationRequested();
             var image = new WriteableBitmap(decoded.PixelWidth, decoded.PixelHeight);

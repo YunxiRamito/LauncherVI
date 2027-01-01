@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -12,8 +11,12 @@ namespace LauncherVI;
 internal sealed class WorkshopPreviewCache(string directory)
 {
     private const long Budget = 128L * 1024 * 1024;
+    internal const int ValidationLimit = 128;
     private readonly SemaphoreSlim[] _gates = Enumerable.Range(0, 32).Select(_ => new SemaphoreSlim(1)).ToArray();
-    private readonly ConcurrentDictionary<Uri, (string Version, string Updated, byte[] Digest, long At)> _checked = new();
+    private readonly Dictionary<Uri, (string Version, string Updated, byte[] Digest, long At)> _checked = new();
+
+    // Galleries share the atomic disk format, never mutable process-wide state.
+    internal WorkshopPreviewCache() : this(Path.Combine(LauncherPaths.CacheDir, "workshop-previews")) { }
 
     // Only the publisher's previews/<sha256> convention pins the image. Package
     // hashes and versions can stay unchanged when just the artwork is replaced.
@@ -23,10 +26,24 @@ internal sealed class WorkshopPreviewCache(string directory)
         return HostedDownloads.Digest(name) && url.Segments is [.., "previews/", _] ? name.ToUpperInvariant() : null;
     }
 
-    private bool IsCurrent(WorkshopItem item, byte[] digest) =>
-        _checked.TryGetValue(item.PreviewImage!, out var check) && check.Digest.AsSpan().SequenceEqual(digest) &&
-        check.Version == item.Version && check.Updated == item.UpdatedAt &&
-        Environment.TickCount64 - check.At < TimeSpan.FromMinutes(10).TotalMilliseconds;
+    private bool IsCurrent(WorkshopItem item, byte[] digest)
+    {
+        lock (_checked)
+            return _checked.TryGetValue(item.PreviewImage!, out var check) && check.Digest.AsSpan().SequenceEqual(digest) &&
+                check.Version == item.Version && check.Updated == item.UpdatedAt &&
+                Environment.TickCount64 - check.At < TimeSpan.FromMinutes(10).TotalMilliseconds;
+    }
+
+    private void Remember(WorkshopItem item, byte[] digest)
+    {
+        var url = item.PreviewImage!;
+        lock (_checked)
+        {
+            if (_checked.Count >= ValidationLimit && !_checked.ContainsKey(url))
+                _checked.Remove(_checked.MinBy(pair => pair.Value.At).Key);
+            _checked[url] = (item.Version, item.UpdatedAt, digest, Environment.TickCount64);
+        }
+    }
 
     internal Task<SoftwareBitmap?> LoadAsync(WorkshopItem item, HttpClient? client, CancellationToken token) =>
         Task.Run(async () =>
@@ -52,7 +69,7 @@ internal sealed class WorkshopPreviewCache(string directory)
                 {
                     token.ThrowIfCancellationRequested();
                     if (!ReferenceEquals(artwork, cached)) Store(file, artwork);
-                    if (expected == null) _checked[url] = (item.Version, item.UpdatedAt, artwork.Digest, Environment.TickCount64);
+                    if (expected == null) Remember(item, artwork.Digest);
                     return decoded;
                 }
                 catch

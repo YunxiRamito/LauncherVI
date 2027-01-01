@@ -16,19 +16,19 @@ internal static class LauncherWorkshopClient
     private static string ExtensionsCacheFile => Path.Combine(LauncherPaths.CacheDir, "workshop-extensions.json");
     private static string ThemePreviewFile => Path.Combine(LauncherPaths.CacheDir, "workshop-themes.json");
     private static string SkinPreviewFile => Path.Combine(LauncherPaths.CacheDir, "workshop-themes-v2.json");
-    private static readonly WorkshopPreviewCache Previews = new(Path.Combine(LauncherPaths.CacheDir, "workshop-previews"));
 
-    internal static async Task<Windows.Graphics.Imaging.SoftwareBitmap?> LoadPreviewAsync(WorkshopItem item, CancellationToken token)
+    internal static async Task<Windows.Graphics.Imaging.SoftwareBitmap?> LoadPreviewAsync(
+        WorkshopPreviewCache previews, WorkshopItem item, CancellationToken token)
     {
         if (LauncherOnlineStatus.Current.Mode == OnlineMode.Offline)
-            return await Previews.LoadAsync(item, null, token).ConfigureAwait(false);
+            return await previews.LoadAsync(item, null, token).ConfigureAwait(false);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, LauncherOnlineStatus.NetworkToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
         handler.AllowAutoRedirect = false;
         using var client = new HttpClient(OnlineOperation.Guard(handler)) { MaxResponseContentBufferSize = WorkshopPreview.MaxBytes };
-        return await Previews.LoadAsync(item, client, timeout.Token).ConfigureAwait(false);
+        return await previews.LoadAsync(item, client, timeout.Token).ConfigureAwait(false);
     }
 
     internal static IReadOnlyList<WorkshopItem>? ReadCachedCatalogPreview()
