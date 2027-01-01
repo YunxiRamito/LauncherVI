@@ -108,6 +108,45 @@ internal static class CloudSaveChecks
         await client.DeleteAsync(item, default);
         Check(calls == 5, "delete acknowledged");
 
+        const string format = "cnf-v1";
+        const string repo = "recklessfish/cnf-v2";
+        var cnf = client.ForRepository(repo);
+        var native = item with { Format = format };
+        Check(ReferenceEquals(cnf, cnf.ForRepository(repo.ToUpperInvariant())) &&
+            ReferenceEquals(client, client.ForRepository("recklessfish/CNF-Larp")), "only standalone CNF uses a separate format");
+        var methods = new List<HttpMethod>();
+        LauncherData.RequestAsync = (message, _, _) =>
+        {
+            Check(message.Headers.GetValues("X-Save-Format").Single() == format, "CNF request pins native format");
+            methods.Add(message.Method);
+            if (message.Method == HttpMethod.Post)
+            {
+                Check(message.Headers.GetValues("X-Save-Slot").Single() == item.SlotId, "native slot identity");
+                return Task.FromResult(Json(new { ok = true, format, item = native }));
+            }
+            if (message.Method == HttpMethod.Delete) return Task.FromResult(Json(new { ok = true, format }));
+            return Task.FromResult(message.RequestUri!.AbsolutePath == path
+                ? Json(new { ok = true, format, items = new[] { native } }) : archive);
+        };
+        Check(await cnf.UploadAsync(item.SlotId, archive, default) == native &&
+            (await cnf.ListAsync(default)).Single() == native &&
+            archive.SequenceEqual(await cnf.DownloadAsync(native, default)), "CNF upload, list and verified download");
+        await cnf.DeleteAsync(native, default);
+        await Reject<InvalidDataException>(() => cnf.DeleteAsync(item, default), "CNF refuses a generic deletion");
+        await Reject<InvalidDataException>(() => client.DownloadAsync(native, default), "generic client refuses CNF download");
+        Check(methods.SequenceEqual([HttpMethod.Post, HttpMethod.Get, HttpMethod.Get, HttpMethod.Delete]),
+            "mismatched items rejected before sending a request");
+        LauncherData.RequestAsync = (_, _, _) => Task.FromResult(Json(new { ok = true, items = Array.Empty<object>() }));
+        await Reject<InvalidDataException>(() => cnf.ListAsync(default), "unmarked empty list from an old gateway");
+        LauncherData.RequestAsync = (_, _, _) => Task.FromResult(Json(new { ok = true, format, items = new[] { item } }));
+        await Reject<InvalidDataException>(() => cnf.ListAsync(default), "generic record in a CNF list");
+        LauncherData.RequestAsync = (message, _, _) =>
+        {
+            Check(!message.Headers.Contains("X-Save-Format"), "switching back leaves generic requests unchanged");
+            return Task.FromResult(list);
+        };
+        Check((await cnf.ForRepository("other/cnf-v2").ListAsync(default)).Single() == item, "generic list restored");
+
         using var interrupted = new CancellationTokenSource();
         using var body = new MemoryStream();
         LauncherData.RequestAsync = async (message, _, token) =>

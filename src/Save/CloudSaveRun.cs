@@ -22,9 +22,15 @@ internal sealed class CloudSaveRun
     internal string? LatestHash { get; private set; }
     private readonly string? _player;
     private readonly HashSet<string> _before = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, Change> _nativeSlots = [];
     private CloudSaveRun(Binding destination, string? player) => (Destination, _player) = (destination, player);
 
     internal bool Matches(LauncherSettings settings) => Destination.Matches(settings);
+    internal Change? NativeSlot(int number) => _nativeSlots.GetValueOrDefault(number);
+
+    internal bool SameNativeTarget(CloudSaveRun other, int number) =>
+        StringComparer.OrdinalIgnoreCase.Equals(_player, other._player) &&
+        (NativeSlot(number)?.Matches(other.NativeSlot(number)) ?? other.NativeSlot(number) is null);
 
     internal static CloudSaveRun? Capture(LauncherSettings settings, string repo, LaunchPlan plan, CancellationToken ct) =>
         Capture(settings, repo, plan, ct, out _);
@@ -34,12 +40,15 @@ internal sealed class CloudSaveRun
     {
         unavailable = null;
         ct.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(repo) || repo != settings.Ui.SelectedRepo || LauncherSaves.IsCnf(repo)) return null;
+        if (string.IsNullOrWhiteSpace(repo) || repo != settings.Ui.SelectedRepo) return null;
         try
         {
             var scope = WorkshopSaveScope.Capture(settings);
-            string runtime = LauncherSaves.ResolveRuntimeSavesDir(plan.Env, LauncherPaths.DataDir);
-            if (scope.Repo != repo ||
+            bool native = LauncherSaves.IsCnf(repo);
+            string runtime = native ? LauncherSaves.CnfSavesDir :
+                LauncherSaves.ResolveRuntimeSavesDir(plan.Env, LauncherPaths.DataDir);
+            if (scope.Repo != repo || string.IsNullOrEmpty(runtime) ||
+                native != StringComparer.OrdinalIgnoreCase.Equals(runtime, LauncherSaves.CnfSavesDir) ||
                 !StringComparer.OrdinalIgnoreCase.Equals(Path.TrimEndingDirectorySeparator(scope.Root), runtime)) return null;
             unavailable = new(scope, settings.Ui.SelectedVersion, settings.FindInstalled(repo)?.Version);
             if (LauncherSaves.CloudRunSlots(runtime, ct) is not { } baseline) return null;
@@ -49,9 +58,15 @@ internal sealed class CloudSaveRun
             };
             foreach (var slot in baseline.Slots)
             {
-                if (slot.Size > LauncherSaves.CloudPackageLimit) continue;
+                if (slot.Size > LauncherSaves.CloudPackageLimit)
+                {
+                    if (native) return null; // Never treat an unscanned native destination as empty.
+                    continue;
+                }
                 string hash = Progress(slot, ct);
                 run._before.Add(hash);
+                if (native && (slot.SlotNumber is not int number || !run._nativeSlots.TryAdd(number, new(slot, hash))))
+                    return null;
                 if (slot == run.Latest) run.LatestHash = hash;
             }
             if (!run.Matches(settings)) return null;
@@ -71,10 +86,11 @@ internal sealed class CloudSaveRun
         // including replacements with the same size, version and timestamp.
         internal byte[] Pack(SaveAccess access, LauncherSettings owner, WorkshopSaveScope scope, CancellationToken ct)
         {
-            var bytes = LauncherSaves.PackCloudSave(access, owner, scope, Slot, ct);
+            var bytes = LauncherSaves.PackCloudSave(access, owner, scope, Slot, ct, automatic: true);
             ct.ThrowIfCancellationRequested();
             using var archive = new ZipArchive(new MemoryStream(bytes, writable: false), ZipArchiveMode.Read);
-            using var data = archive.GetEntry("0")?.Open() ?? throw new InvalidDataException("Missing save payload.");
+            using var data = archive.GetEntry(LauncherSaves.CloudDataEntry(Slot))?.Open()
+                ?? throw new InvalidDataException("Missing save payload.");
             if (Convert.ToHexString(SHA256.HashData(data)) != Hash) throw new WorkshopSaveChangedException();
             return bytes;
         }
@@ -102,7 +118,7 @@ internal sealed class CloudSaveRun
     internal static string Progress(SaveSlot slot, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        using var input = File.OpenRead(Path.Combine(slot.Dir, slot.Version, "0"));
+        using var input = File.OpenRead(LauncherSaves.CloudDataPath(slot));
         if (input.Length != slot.Size) throw new InvalidDataException("Save changed during scan.");
         var hash = SHA256.HashData(input);
         ct.ThrowIfCancellationRequested();

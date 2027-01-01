@@ -360,7 +360,8 @@ public sealed partial class LauncherRepositoryPane
         SavesSelectedMeta.Text = _selectedSaveView?.MetaText.Text ?? string.Empty;
         SavesSelectionBar.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
         SaveSetActiveActionButton.Visibility = SaveNoteButton.Visibility = SaveCopyButton.Visibility =
-            SaveCloudBackupButton.Visibility = SaveShareActionButton.Visibility = CanUseSelectedSlot ? Visibility.Visible : Visibility.Collapsed;
+            SaveShareActionButton.Visibility = CanUseSelectedSlot ? Visibility.Visible : Visibility.Collapsed;
+        SaveCloudBackupButton.Visibility = CanBackupSelectedSlot ? Visibility.Visible : Visibility.Collapsed;
         SaveDeleteActionButton.Visibility = CanUseSelectedSlot && _selectedSaveView?.IsAutosave == false
             ? Visibility.Visible : Visibility.Collapsed;
         ConfigureResponsiveSavesLayout(SavesSection.ActualWidth);
@@ -403,7 +404,9 @@ public sealed partial class LauncherRepositoryPane
 
     private bool CnfSaveView => _access is not null && LauncherSaves.IsCnf(_access.Current.Ui.SelectedRepo);
 
-    private bool CanUseSelectedSlot => !CnfSaveView && _selectedSaveView is { IsLocal: true, Choice.Ambiguous: false };
+    private bool CanUseSelectedSlot => !CnfSaveView && CanBackupSelectedSlot;
+
+    private bool CanBackupSelectedSlot => _selectedSaveView is { IsLocal: true, Choice.Ambiguous: false };
 
     private void UpdateSaveWorkButtons()
     {
@@ -421,8 +424,8 @@ public sealed partial class LauncherRepositoryPane
         SaveNoteButton.IsEnabled = selected && CanUseSelectedSlot;
         SaveCopyButton.IsEnabled = selected && CanUseSelectedSlot && _occupiedManualSlots.Contains(false);
         SavesExportButton.IsEnabled = selected;
-        SavesCloudButton.IsEnabled = SavesCloudToggle.IsEnabled = idle && !CnfSaveView;
-        SaveCloudBackupButton.IsEnabled = selected && CanUseSelectedSlot;
+        SavesCloudButton.IsEnabled = SavesCloudToggle.IsEnabled = idle;
+        SaveCloudBackupButton.IsEnabled = selected && CanBackupSelectedSlot;
         SaveExportAllButton.IsEnabled = ready && _canBackup;
         NewSaveButton.IsEnabled = writable && _occupiedManualSlots.Contains(false);
         SavesImportToggle.IsEnabled = writable;
@@ -430,7 +433,8 @@ public sealed partial class LauncherRepositoryPane
         SavesReadProgress.Visibility = _readingSlots ? Visibility.Visible : Visibility.Collapsed;
         SetSaveHistoryEnabled(ready);
         SavesBackupButton.IsEnabled = ready && _canBackup;
-        SavesImportButton.IsEnabled = SavesImportFolderButton.IsEnabled = SavesRestoreButton.IsEnabled = writable;
+        SavesImportButton.IsEnabled = SavesImportFolderButton.IsEnabled = writable;
+        SavesRestoreButton.IsEnabled = ready;
         SavesRepairButton.IsEnabled = writable;
         bool original = _access.Current.Saves.Profile == 0;
         SavesRefreshButton.IsEnabled = idle;
@@ -630,7 +634,9 @@ public sealed partial class LauncherRepositoryPane
                 ShowSavesNotice("shaderCleanupBusy");
                 return;
             }
-            if (!CanWriteSaveArchive(settings, target))
+            bool cnf = LauncherSaves.IsCnf(snapshot.Ui.SelectedRepo);
+            // Native saves use the fixed player path, even when an unrelated custom folder is configured.
+            if (!cnf && !CanWriteSaveArchive(settings, target))
                 return;
 
             var backupInfo = await Task.Run(() => LauncherSaves.InspectBackup(archive)).ConfigureAwait(true);
@@ -666,6 +672,11 @@ public sealed partial class LauncherRepositoryPane
                 return;
             }
 
+            if (cnf != (backupInfo.Status == "cnf"))
+            {
+                ShowSavesNotice("savesCnfWrongFormat");
+                return;
+            }
             var theme = DialogTheme();
             var confirmBody = new StackPanel { Spacing = 8 };
             confirmBody.Children.Add(LauncherDialog.Text(
@@ -690,10 +701,11 @@ public sealed partial class LauncherRepositoryPane
                     theme with { Text = (_dangerBrush as SolidColorBrush)?.Color ?? theme.Accent }));
             }
             confirmBody.Children.Add(LauncherDialog.Text(
-                Loc("savesRestoreConfirmBackupNote", "还原会替换当前存档组的全部进度。备份中没有的槽位将从当前组移除。启动器会先备份现有进度，备份失败时停止还原。"),
+                cnf ? Get("savesCnfRestoreNote") : Loc("savesRestoreConfirmBackupNote", "还原会替换当前存档组的全部进度。备份中没有的槽位将从当前组移除。启动器会先备份现有进度，备份失败时停止还原。"),
                 theme with { Text = theme.Muted }, fontSize: 12));
-            confirmBody.Children.Add(LauncherDialog.Text(Get("savesRestoreSelectionNote"),
-                theme with { Text = theme.Muted }, fontSize: 12));
+            if (!cnf)
+                confirmBody.Children.Add(LauncherDialog.Text(Get("savesRestoreSelectionNote"),
+                    theme with { Text = theme.Muted }, fontSize: 12));
 
             var confirmDialog = LauncherDialog.Create(
                 XamlRoot,
@@ -729,20 +741,9 @@ public sealed partial class LauncherRepositoryPane
             ShowSavesNotice("savesRestoreWorking");
             var result = await TrackSaveAsync("savesRestoreAction", () => LauncherSaves.RestoreBackupAsync(_saveAccess,
                 settings, archive, target, null, CancellationToken.None, StillCurrent,
-                persistSelection: () => _access.PersistSaveSelection(settings, false), confirmed: backupInfo));
-            if (!IsCurrentSaveView(generation)) return;
-            ShowSavesNoticeText(result.Ok
-                ? string.Format(Get("savesRestoreDone"), result.Imported)
-                : result.FailureOperation switch
-                {
-                    "SaveBusy" => Get("shaderCleanupBusy"),
-                    "SaveChanged" => Get("savesFolderChanged"),
-                    "SaveInvalid" => Get("savesRestoreInvalidTarget"),
-                    "SaveMultipleRoots" => Get("savesRestoreMultiRoot"),
-                    "SavePersist" => Get("savesSelectionSaveFailed"),
-                    "SaveBackup" => Get("savesRestoreBackupFailed"),
-                    _ => result.Error,
-                });
+                persistSelection: cnf ? null : () => _access.PersistSaveSelection(settings, false), confirmed: backupInfo));
+            if (!IsCurrentSaveView(generation) || !SameSaveContext(snapshot)) return;
+            ShowRestoreResult(result);
             RefreshSaves();
         }
         catch (OperationCanceledException)
@@ -755,6 +756,19 @@ public sealed partial class LauncherRepositoryPane
         }
         finally { EndSaveWork(); }
     }
+
+    private void ShowRestoreResult(SaveOperationResult result) => ShowSavesNoticeText(result.Ok
+        ? string.Format(Get("savesRestoreDone"), result.Imported)
+        : result.FailureOperation switch
+        {
+            "SaveBusy" => Get("shaderCleanupBusy"),
+            "SaveChanged" or "SaveConflict" => Get("savesFolderChanged"),
+            "SaveInvalid" => Get(CnfSaveView ? "savesCloudCnfBlocked" : "savesRestoreInvalidTarget"),
+            "SaveMultipleRoots" => Get("savesRestoreMultiRoot"),
+            "SavePersist" => Get("savesSelectionSaveFailed"),
+            "SaveBackup" => Get("savesRestoreBackupFailed"),
+            _ => result.Error,
+        });
 
     /// <summary>Queue the selected source for the next launch, when the port's actual save root is known.</summary>
     internal bool MarkActiveSlot(string sourceSavesDir, string slotId, bool refreshUi = true)

@@ -156,6 +156,7 @@ public sealed partial class LauncherRepositoryPane
         grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         string title = $"{local.ToString("T", CultureInfo.CurrentCulture)}  ·  {HistoryLabel(entry.File)}";
+        if (info.Status == "cnf") title = "CNF · " + title;
         string status = info.Status switch
         {
             "ok" or "cnf" => string.Format(CultureInfo.CurrentCulture, Loc("savesHistorySlots", "{0} 个槽位"), info.SlotCount),
@@ -168,7 +169,7 @@ public sealed partial class LauncherRepositoryPane
         content.Children.Add(HistoryText($"{status}  ·  {LauncherPaths.FormatBytes(archive.Bytes)}"));
         ToolTipService.SetToolTip(content, Path.GetFileName(entry.File));
         grid.Children.Add(content);
-        if (info.Status == "ok" && !CnfSaveView)
+        if (info.Status == (CnfSaveView ? "cnf" : "ok"))
         {
             var restore = HistoryButton(Loc("savesHistoryRestore", "还原"),
                 $"SavesHistoryRestore_{archive.WrittenUtc.Ticks}_{_saveHistoryStops.Count}");
