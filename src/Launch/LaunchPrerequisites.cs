@@ -58,8 +58,9 @@ internal sealed class LaunchPrerequisites(LaunchStages stages, WindowSettings ac
     internal bool NeedsCompile(string repo, InstalledPort port, LauncherAdapter? adapter)
     {
         var settings = access.Current;
-        return settings.Precompile.OnLaunch &&
-            ShaderPreflight.SupportsLaunchPrecompile(versionFor(repo, port.Version), adapter, settings, repo, port.Version)
+        var contract = versionFor(repo, port.Version);
+        return ShaderPreflight.AutoEnabled(settings, repo, port.Version, contract) &&
+            ShaderPreflight.SupportsLaunchPrecompile(contract, adapter, settings, repo, port.Version)
             && !shaders.ShadersReady(settings, repo, port.Version);
     }
 
@@ -100,10 +101,20 @@ internal sealed class LaunchPrerequisites(LaunchStages stages, WindowSettings ac
             {
                 EnsureTarget();
                 // Surface the required-plan error before memory preparation or a cached/unsupported shortcut.
+                var contract = versionFor(repo, Port().Version);
+                // Extras can refresh the catalogue, or the user can switch the preference
+                // while downloads run. Re-evaluate before accepting a previous opt-out.
+                if (!ReferenceEquals(check.Contract, contract) ||
+                    check.Auto != ShaderPreflight.AutoEnabled(access.Current, repo, Port().Version, contract))
+                    check = shaders.BeforeExtras(job, access.Current, Port(), adapter, access, writes);
                 bool invalidPlan = access.Current.Precompile.OnLaunch && LauncherVersionContract.RequiredPrecompileError(
-                    versionFor(repo, Port().Version), repo, Port().Version, PrecompileText.FromSettings(access.Current.Ui.Language)) != null;
+                    contract, repo, Port().Version, PrecompileText.FromSettings(access.Current.Ui.Language)) != null;
                 if (!invalidPlan && !shaders.AfterExtras(check, job, access.Current, Port(), writes))
-                    return (PrecompileOutcome.Skipped, check.Translated);
+                {
+                    bool optedOut = !check.Auto
+                        && !LauncherVersionContract.RequiresPrecompileContract(contract, repo, Port().Version);
+                    return (optedOut ? PrecompileOutcome.SkippedByUser : PrecompileOutcome.Skipped, check.Translated);
+                }
                 compiled = true;
                 if (!invalidPlan) await prepareMemory();
                 EnsureTarget();
@@ -113,6 +124,8 @@ internal sealed class LaunchPrerequisites(LaunchStages stages, WindowSettings ac
 
         var port = Port();
         var contract = versionFor(repo, port.Version);
+        if (stages.ShaderPrecompileSkippedByUser && ShaderWarmup.RequiresContract(contract, port))
+            throw new LaunchSupersededException(token);
         step = await stages.ConfirmProfileAsync(compiled, null,
             () => !ReferenceEquals(check.Contract, contract), () => extrasReady(port), token,
             () => ReferenceEquals(contract, versionFor(repo, port.Version)));

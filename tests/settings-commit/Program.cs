@@ -117,6 +117,22 @@ live.Ui.SelectedRepo = repo;
 live.SaveLaunchProfile(repo, new Dictionary<string, string> { ["fps"] = "60", ["extra.keep"] = "1" });
 Check(Store.Save(live), "initial save");
 {
+    const string port = "naixue2233/yukibare";
+    var previous = new LauncherSettings().Normalize();
+    Check(previous.Precompile.OnLaunch && !previous.Precompile.SkipsOnLaunch(port), "no skip by default");
+    live.Precompile.SetSkipOnLaunch("  " + port.ToUpperInvariant() + "  ", true);
+    live.Precompile.SetSkipOnLaunch(port, true);
+    live.Precompile.SetSkipOnLaunch(LauncherLocalRepository.Id, true);
+    live.Precompile.SetSkipOnLaunch("", true);
+    Check(Store.Save(live), "save per-repository skip");
+    var roundtrip = Store.Load(false).Precompile;
+    Check(roundtrip.OnLaunch && roundtrip.SkipOnLaunchRepos.Count == 1 && roundtrip.SkipsOnLaunch(port)
+        && !roundtrip.SkipsOnLaunch(repo) && roundtrip.Compiled.Count == 0 && roundtrip.Unsupported.Count == 0
+        && roundtrip.PipelineWarm.Count == 0, "skip is case-insensitive, scoped and independent of cache receipts");
+    live.Precompile.SetSkipOnLaunch(port, false);
+    Check(Store.Save(live) && !Store.Load(false).Precompile.SkipsOnLaunch(port), "opt back into auto precompile");
+}
+{
     const string upstream = "gamingwithhomie/larp";
     const string alternate = "larpcity/larp";
     const string beer = "Beer-XOF/Beer";

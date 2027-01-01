@@ -824,10 +824,15 @@
                             <TextBlock x:Name="LaunchProgressDetailText" FontSize="12" Foreground="{StaticResource MutedBrush}"
                                        TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" Visibility="Collapsed"
                                        AutomationProperties.AutomationId="LaunchProgressDetailText" />
-                            <ProgressBar x:Name="LaunchCardProgressBar" Height="5" MinHeight="4" MaxHeight="5"
-                                         HorizontalAlignment="Stretch" Minimum="0" Maximum="100"
-                                         Foreground="{StaticResource AccentBrush}" Background="{StaticResource BadgeBrush}"
-                                         IsIndeterminate="True" AutomationProperties.AutomationId="LaunchCardProgressBar" />
+                            <Grid ColumnDefinitions="*,Auto">
+                                <ProgressBar x:Name="LaunchCardProgressBar" Height="5" MinHeight="4" MaxHeight="5"
+                                             HorizontalAlignment="Stretch" VerticalAlignment="Center" Minimum="0" Maximum="100"
+                                             Foreground="{StaticResource AccentBrush}" Background="{StaticResource BadgeBrush}"
+                                             IsIndeterminate="True" AutomationProperties.AutomationId="LaunchCardProgressBar" />
+                                <Button x:Name="SkipShaderButton" Grid.Column="1" Style="{StaticResource HomeCommand}"
+                                        Margin="10,0,0,0" Height="30" FontSize="12" Visibility="Collapsed"
+                                        AutomationProperties.AutomationId="SkipShaderButton" Click="SkipShader_Click" />
+                            </Grid>
                         </StackPanel>
                     </Border>
 
@@ -1484,6 +1489,9 @@
         </Border>
         <!-- The player has its own viewport; the launcher shell can fade and resize independently. -->
         <local:LauncherThemePlayback x:Name="ThemePlayback" Grid.Row="1" Canvas.ZIndex="20" />
+        <Button x:Name="ThemeSkipShaderButton" Grid.Row="1" Canvas.ZIndex="21" Margin="16"
+                Style="{StaticResource HomeCommand}" HorizontalAlignment="Right" VerticalAlignment="Top"
+                Visibility="Collapsed" AutomationProperties.AutomationId="ThemeSkipShaderButton" Click="SkipShader_Click" />
         <Border x:Name="WelcomeDrag" Grid.RowSpan="2" Canvas.ZIndex="19" VerticalAlignment="Top"
                 Height="28" Background="Transparent" Visibility="Collapsed" PointerPressed="WelcomeDragPressed" />
         <Grid x:Name="WelcomeHost" Grid.RowSpan="2" Canvas.ZIndex="18" Visibility="Collapsed"

@@ -317,6 +317,9 @@ public sealed partial class SettingsPane
                 "used" => "precompileModeUsed", "all" => "precompileModeAll", _ => "precompileModeAuto"
             });
             Add(_text("precompileOnLaunchLabel"), p.OnLaunch, initial.OnLaunch, Toggle, (target, v) => target.Precompile.OnLaunch = v);
+            foreach (string repo in p.SkipOnLaunchRepos.OrderBy(id => id, StringComparer.OrdinalIgnoreCase))
+                Add($"{_text("precompileSkipRepoLabel")} · {repo}", true, false, Toggle,
+                    (target, v) => target.Precompile.SetSkipOnLaunch(repo, v));
             Add(_text("precompileJobsLabel"), p.Jobs, initial.Jobs, v => v.ToString(), (target, v) => target.Precompile.Jobs = v);
             Add(_text("precompileModeLabel"), p.Mode, initial.Mode, Strategy, (target, v) => target.Precompile.Mode = v);
         }

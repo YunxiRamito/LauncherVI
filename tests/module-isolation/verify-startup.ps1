@@ -99,6 +99,10 @@ foreach ($module in $modules) {
     $info.EnvironmentVariables['LAUNCHER_CONNECTION_DIR'] = $data.FullName
     $info.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $data.FullName 'webview'
     $info.EnvironmentVariables['LAUNCHER_VI_PROBE'] = 'repository'
+    if ($PortBatch -or $Overlay) {
+        # A real notification area would otherwise open the interactive exit dialog on CloseMainWindow.
+        '{"closeAction":"exit"}' | Set-Content -LiteralPath (Join-Path $data.FullName 'tray-preferences.json') -Encoding utf8
+    }
     if ($DanmakuReload) {
         '{"closeAction":"exit"}' | Set-Content -LiteralPath "$data/tray-preferences.json" -Encoding utf8
         '{"schema":1,"welcomePending":false,"welcomeSeen":["theme","scout","directory"],"telemetry":{"consentState":"declined","consentVersion":2}}' |
@@ -121,8 +125,6 @@ foreach ($module in $modules) {
         $info.EnvironmentVariables['LAUNCHER_VI_PROBE'] = 'port-batch'
         $info.EnvironmentVariables.Remove('LAUNCHER_VI_FAIL_START')
     } elseif ($Overlay) {
-        # A real notification area would otherwise open the interactive exit dialog on CloseMainWindow.
-        '{"closeAction":"exit"}' | Set-Content -LiteralPath (Join-Path $data.FullName 'tray-preferences.json') -Encoding utf8
         $info.EnvironmentVariables['LAUNCHER_VI_PROBE'] = 'overlay'
         $info.EnvironmentVariables['LAUNCHER_VI_PROBE_DANMAKU'] = if ($WorkerDanmaku) { '1' } else { '0' }
         $info.EnvironmentVariables['LAUNCHER_VI_PROBE_REMOTE'] = if ($RemoteOverlay) { '1' } else { '0' }

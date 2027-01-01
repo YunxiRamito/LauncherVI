@@ -6,6 +6,12 @@ namespace LauncherVI;
 internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> versionFor,
     Func<LauncherSettings, string, string, string, bool> markWarmed)
 {
+    // A repository preference is not a cache receipt or a statement about support.
+    // Recheck the actual installed version: an upgrade may require preparation.
+    internal static bool AutoEnabled(LauncherSettings settings, string repo, string version, RepositoryVersion? contract) =>
+        settings.Precompile.OnLaunch && (!settings.Precompile.SkipsOnLaunch(repo) ||
+            LauncherVersionContract.RequiresPrecompileContract(contract, repo, version));
+
     internal static bool SupportsLaunchPrecompile(RepositoryVersion? contract, LauncherAdapter? adapter,
         LauncherSettings settings, string repo, string version) =>
         contract is { IsLauncherCompatible: true, ShaderCache: { Supported: true, Precompile: not null } } ||
@@ -13,7 +19,7 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
             contract is not { ShaderCache.Supported: false } && !settings.IsPrecompileUnsupported(repo, version)
             && adapter is not null && LauncherPrecompile.Support(adapter).Supported);
 
-    internal readonly record struct Check(RepositoryVersion? Contract, bool Supported, bool Translated, bool Pending);
+    internal readonly record struct Check(RepositoryVersion? Contract, bool Supported, bool Translated, bool Pending, bool Auto);
 
     internal Check BeforeExtras(LauncherJob job, LauncherSettings settings, InstalledPort installed,
         LauncherAdapter? adapter, WindowSettings access, LaunchSettingsWrites writes)
@@ -27,22 +33,23 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
                 job.Log("无法保存预编译支持状态", "warn");
         }
         bool canPrecompile = SupportsLaunchPrecompile(installedContract, adapter, settings, repo, installed.Version);
-        bool shadersTranslated = ShadersReady(access.Current, repo, installed.Version);
+        bool auto = AutoEnabled(settings, repo, installed.Version, installedContract);
+        bool shadersTranslated = auto && canPrecompile && ShadersReady(access.Current, repo, installed.Version);
         // 翻译过一次不再翻译，但管线预热是另一件事：它得等端口攒出"已知管线"，所以有补跑窗口。
         bool pipelinesPending = false;
-        if (settings.Precompile.OnLaunch && canPrecompile && shadersTranslated)
+        if (shadersTranslated)
             pipelinesPending = PipelineWarmupPending(job, settings, repo, installed.Version);
-        bool needsCompile = settings.Precompile.OnLaunch
+        bool needsCompile = auto
             && canPrecompile && (!shadersTranslated || pipelinesPending);
 
-        return new(installedContract, canPrecompile, shadersTranslated, needsCompile);
+        return new(installedContract, canPrecompile, shadersTranslated, needsCompile, auto);
     }
 
     internal bool AfterExtras(Check check, LauncherJob job, LauncherSettings settings, InstalledPort installed,
         LaunchSettingsWrites writes)
     {
         string repo = installed.Repo;
-        var (installedContract, canPrecompile, shadersTranslated, needsCompile) = check;
+        var (installedContract, canPrecompile, shadersTranslated, needsCompile, _) = check;
         if (installedContract is { ShaderCache.Supported: false })
         {
             needsCompile = false;
@@ -53,7 +60,13 @@ internal sealed class ShaderPreflight(Func<string, string, RepositoryVersion?> v
                 job.Log("云端契约声明该版本无需离线预编译，已跳过并直接启动游戏");
             }
         }
-        else if (settings.Precompile.OnLaunch && canPrecompile && !needsCompile && shadersTranslated)
+        else if (!AutoEnabled(settings, repo, installed.Version, installedContract))
+        {
+            if (settings.Precompile.SkipsOnLaunch(repo))
+                job.Log($"按仓库设置跳过 {repo} 的自动着色器预编译和管线预热");
+            return false;
+        }
+        else if (canPrecompile && !needsCompile && shadersTranslated)
         {
             // extras 若刚合并了新的社区管线种子（drawn-pipelines.txt），索引指纹会变：复查一次是否需要补热。
             needsCompile = PipelineWarmupPending(job, settings, repo, installed.Version);

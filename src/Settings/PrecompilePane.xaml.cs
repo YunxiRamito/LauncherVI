@@ -99,6 +99,7 @@ public sealed partial class PrecompilePane : UserControl
     private Func<string, string> _loc = key => key;
     private string _locale = "zh-CN";
     private bool _loading = true;
+    private (string Repo, string Version) _skipTarget = ("", "");
     private LauncherJob? _job;
     private RepositoryCatalog? _catalog;
     private bool _fetchingCatalog;
@@ -133,6 +134,8 @@ public sealed partial class PrecompilePane : UserControl
         ModeTitle.Text = _loc("precompileModeTitle");
         OnLaunchLabel.Text = _loc("precompileOnLaunchLabel");
         AutomationProperties.SetLabeledBy(OnLaunchToggle, OnLaunchLabel);
+        SkipRepoLabel.Text = _loc("precompileSkipRepoLabel");
+        AutomationProperties.SetLabeledBy(SkipRepoToggle, SkipRepoLabel);
         ModeHint.Text = _loc("precompileModeHint");
         ModeLabel.Text = _loc("precompileModeLabel");
         AutomationProperties.SetLabeledBy(ModeSelector, ModeLabel);
@@ -181,15 +184,18 @@ public sealed partial class PrecompilePane : UserControl
     private void OnLaunchRow_SizeChanged(object sender, SizeChangedEventArgs args)
     {
         bool stacked = args.NewSize.Width < 476;
-        Grid.SetColumnSpan(OnLaunchLabel, stacked ? 2 : 1);
-        Grid.SetRow(OnLaunchToggle, stacked ? 1 : 0);
-        Grid.SetColumn(OnLaunchToggle, stacked ? 0 : 1);
-        OnLaunchToggle.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        bool skipRow = ReferenceEquals(sender, SkipRepoRow);
+        FrameworkElement label = skipRow ? SkipRepoText : OnLaunchLabel;
+        var toggle = skipRow ? SkipRepoToggle : OnLaunchToggle;
+        Grid.SetColumnSpan(label, stacked ? 2 : 1);
+        Grid.SetRow(toggle, stacked ? 1 : 0);
+        Grid.SetColumn(toggle, stacked ? 0 : 1);
+        toggle.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Right;
     }
 
     internal Control[] FocusStops()
     {
-        List<Control> stops = [OnLaunchToggle, ModeSelector, ManageCacheDirButton, OpenCacheDirButton,
+        List<Control> stops = [OnLaunchToggle, SkipRepoToggle, ModeSelector, ManageCacheDirButton, OpenCacheDirButton,
             RunButton, NvidiaProfileApplyButton, NvidiaProfileRecheckButton, AdvancedExpander];
         if (AdvancedExpander.IsExpanded)
             stops.AddRange([JobsBox, ArgsBox, ClearShadersButton]);
@@ -318,8 +324,39 @@ public sealed partial class PrecompilePane : UserControl
         return match ?? record.LatestCompatible ?? record.Versions.FirstOrDefault();
     }
 
+    private bool RequiresPreparation(LauncherSettings settings, string repo)
+    {
+        // The next launch may deploy a selected version other than the one used by Run now.
+        string version = settings.Ui.SelectedVersion;
+        if (version.Length == 0) version = settings.FindInstalled(repo)?.Version ?? "";
+        var record = (_repos.Current ?? _catalog)?.Find(repo);
+        var contract = version.Length == 0 ? record?.LatestCompatible : record?.Versions.FirstOrDefault(
+            item => string.Equals(item.Name, version, StringComparison.OrdinalIgnoreCase));
+        return LauncherVersionContract.RequiresPrecompileContract(contract, repo, contract?.Name ?? version);
+    }
+
+    private void RefreshSkipRepo(bool saveFailed = false)
+    {
+        var settings = _access.Current;
+        string repo = settings.Ui.SelectedRepo;
+        _skipTarget = (repo, settings.Ui.SelectedVersion);
+        bool applicable = PrecompileSettings.CanSkipOnLaunch(repo);
+        bool required = applicable && RequiresPreparation(settings, repo);
+        SkipRepoToggle.IsEnabled = applicable && !required && settings.Precompile.OnLaunch;
+        _loading = true;
+        try { SkipRepoToggle.IsOn = settings.Precompile.SkipsOnLaunch(repo); }
+        finally { _loading = false; }
+        SkipRepoDetail.Text = !applicable
+            ? _loc(repo.Length == 0 ? "precompileNoRepo" : "precompileLocalUnsupported")
+            : string.Format(CultureInfo.CurrentCulture, _loc(required ? "precompileSkipRepoRequired" :
+                settings.Precompile.OnLaunch ? "precompileSkipRepoHint" : "precompileSkipRepoOff"), repo);
+        if (saveFailed) SkipRepoDetail.Text += " " + _loc("updatePreferenceSaveFailed");
+        AutomationProperties.SetHelpText(SkipRepoToggle, SkipRepoDetail.Text);
+    }
+
     private void UpdateSupport()
     {
+        RefreshSkipRepo();
         SupportStatus.Style = (Style)Resources["PaneHintStyle"];
         RunButton.Content = _loc(_job is null ? "precompileRun" : "cancel");
         if (_job is { } running)
@@ -416,6 +453,28 @@ public sealed partial class PrecompilePane : UserControl
         if (_loading) return;
         bool enabled = OnLaunchToggle.IsOn;
         EditPrecompile(p => p.OnLaunch = enabled, p => OnLaunchToggle.IsOn = p.OnLaunch);
+        RefreshSkipRepo();
+    }
+
+    private void SkipRepo_Toggled(object sender, RoutedEventArgs args)
+    {
+        if (_loading) return;
+        var owner = _access.Current;
+        var target = _skipTarget;
+        bool skip = SkipRepoToggle.IsOn;
+        bool Matches(LauncherSettings s) => (s.Ui.SelectedRepo, s.Ui.SelectedVersion) == target && s.Precompile.OnLaunch;
+        if (!SkipRepoToggle.IsEnabled || !Matches(owner) || RequiresPreparation(owner, target.Repo))
+        {
+            RefreshSkipRepo();
+            return;
+        }
+        bool saved = _access.TryCommit(draft =>
+        {
+            if (!ReferenceEquals(owner, _access.Current) || !Matches(owner) || !Matches(draft)) return false;
+            draft.Precompile.SetSkipOnLaunch(target.Repo, skip);
+            return true;
+        }, (live, _) => live.Precompile.SetSkipOnLaunch(target.Repo, skip));
+        RefreshSkipRepo(saveFailed: !saved);
     }
 
     private void Mode_Changed(object sender, SelectionChangedEventArgs args)

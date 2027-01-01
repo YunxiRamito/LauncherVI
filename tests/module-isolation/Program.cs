@@ -333,6 +333,21 @@ Check(ShaderOutcome.Resolve(false, true, default) == PrecompileOutcome.Aborted, 
 Check(ShaderOutcome.Resolve(false, false, default) == PrecompileOutcome.Skipped, "optional shader failure allows launch");
 Check(ShaderOutcome.Resolve(true, true, default) == PrecompileOutcome.Succeeded, "required shader completion");
 Check(ShaderOutcome.Resolve(true, false, new CancellationToken(true)) == PrecompileOutcome.Aborted, "cancel supersedes compiler result");
+foreach (string stop in new[] { "skip", "required", "launch", "task", "disposed" })
+{
+    using var launch = new CancellationTokenSource();
+    using var task = new CancellationTokenSource();
+    using var compiler = new ShaderCancellation(launch.Token, task.Token, stop == "required");
+    var shaderToken = compiler.Token;
+    if (stop == "disposed") compiler.Dispose();
+    compiler.Skip();
+    compiler.Skip();
+    Check(!launch.IsCancellationRequested && !task.IsCancellationRequested, "skip affects only the compiler");
+    if (stop == "launch") launch.Cancel();
+    if (stop == "task") task.Cancel();
+    Check(compiler.CanContinue == (stop == "skip") &&
+        shaderToken.IsCancellationRequested == (stop is not ("required" or "disposed")), "skip arbitration: " + stop);
+}
 
 using (var attempt = new SignInAttempt(default, default))
 {
@@ -497,6 +512,8 @@ static async Task<LaunchStep> ReplayStages(bool oneClick = false, bool trial = f
     if (deploy && oneClick) Check(events.SequenceEqual(["install", "deployed", "recheck", "cache", "extras", "compile"]),
         "deploy precedes game path, cache and extras precede compiler");
     if (!extras) Check(!events.Contains("compile"), "no compilation after cancelled extras");
+    Check(stages.ShaderPrecompileSkippedByUser == (events.Contains("compile") && outcome == PrecompileOutcome.SkippedByUser),
+        "only a user opt-out suppresses native preload");
     return result;
 }
 Check(await ReplayStages(missing: true) == LaunchStep.Deployed, "vanished installation never implicitly launches");
@@ -505,6 +522,9 @@ Check(await ReplayStages(deploy: true, oneClick: true) == LaunchStep.Ready, "one
 Check(await ReplayStages() == LaunchStep.Compiled, "manual compile stops before launch");
 Check(await ReplayStages(translated: true) == LaunchStep.Ready, "pipeline-only warmup continues");
 Check(await ReplayStages(outcome: PrecompileOutcome.Skipped) == LaunchStep.Ready, "optional failure continues");
+Check(await ReplayStages(outcome: PrecompileOutcome.SkippedByUser) == LaunchStep.Ready, "skip continues without another click");
+Check(await ReplayStages(oneClick: true, deploy: true, outcome: PrecompileOutcome.SkippedByUser) == LaunchStep.Ready,
+    "skip after one-click deployment continues");
 Check(await ReplayStages(extras: false) == LaunchStep.ExtrasCancelled, "extras cancellation");
 Check(await ReplayStages(trial: true) == LaunchStep.Ready, "trial uses installed port");
 try { await ReplayStages(trial: true, repair: true); throw new Exception("trial repair allowed"); }

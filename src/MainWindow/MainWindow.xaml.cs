@@ -1346,7 +1346,7 @@ public sealed partial class MainWindow : Window
         {
             HomeGraphics, HomeRepository, HomeSaves, LauncherAnnouncementDetails,
             GreetingAvatarButton, RepositoryPicker.FocusTargetButton, SavePickerButton,
-            InstallWarningButton, TaskWarningButton, LaunchButton, ForceStopButton,
+            InstallWarningButton, TaskWarningButton, SkipShaderButton, LaunchButton, ForceStopButton,
             ParamsButton, AiTitleButton, MoreButton
         });
         foreach (var item in HomeMenu.Children.OfType<Button>())
@@ -1360,6 +1360,7 @@ public sealed partial class MainWindow : Window
         _mainFocusFrost.Attach(InstallWarningButton);
         _mainFocusFrost.Attach(LaunchButton, isPrimaryAccent: true);
         _mainFocusFrost.Attach(ForceStopButton);
+        _mainFocusFrost.Attach(SkipShaderButton);
         _mainFocusFrost.Attach(ParamsButton);
         // Caption commands use the same rectangular states as the native window controls.
         _mainFocusFrost.Attach(DatabaseRefresh);

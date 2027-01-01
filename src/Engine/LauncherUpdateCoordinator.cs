@@ -264,6 +264,14 @@ internal sealed class LauncherUpdateCoordinator(Func<int> concurrencyLimit)
             _owner.CompleteEntry(_entry, ok: false, status, cancelled: true);
         }
 
+        // A skip may continue the parent launch, but never after task-centre cancellation won.
+        internal bool TrySkip(string status)
+        {
+            if (!_owner.CompleteEntry(_entry, ok: false, status, cancelled: true, requirePending: true)) return false;
+            _disposed = true;
+            return true;
+        }
+
         internal void ReportBytes(long received, long total) => ReportBytes(received, total, restart: false);
 
         internal void ReportBytes(long received, long total, bool restart)
