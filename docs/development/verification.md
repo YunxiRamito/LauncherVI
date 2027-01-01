@@ -24,6 +24,8 @@
 
 ## 本地命令
 
+检查「游戏结束后」时，运行 `dotnet run --project tests/game-exit` 和 `dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --workshop-saves`。前者覆盖退出、重试、关闭和过期结果，后者用合成存档验证基线不可读、变更检查、换号和上传取消。运行 `dotnet run --project tests/notice-dismiss` 检查云备份与星探共用窗口、全屏重排和独立通知的关闭顺序。下方离屏云存档命令也检查四语设置、窄屏布局、拒写回滚与失败对话框。
+
 云存档使用合成账号与进度。在工作区运行器中执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -CloudSavesOnly`，验证首次询问、存档页、登录引导、回环上传、恢复和切号。账号、单槽写入和通知分别使用 `dotnet run --project tests/account-session -- --cloud-saves-only`、`dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --save-folders`、`dotnet run --project tests/notice-dismiss -- --cloud-only`。离屏测试不会启动游戏或访问真实玩家账号。
 
 启动校对沿用上述离屏专项。检查离线不请求、跨槽同进度不弹窗、损坏包不覆盖、四语双方摘要、保留本地、确认替换、旧档备份读回、退出基线和确认期间切号或改档。用 `dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --port-operation` 验证启动独占租约。

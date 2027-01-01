@@ -10,7 +10,7 @@ if (args.Length >= 2 && args[0] == "--mock-host")
 {
     string mode = args[1];
     string pipeName = args.Length >= 3 ? args[2] : "";
-    if (mode is "paired" or "paired-early" or "scout-only")
+    if (mode is "paired" or "paired-early" or "paired-hold" or "scout-only")
     {
         bool paired = mode != "scout-only";
         if (pipeName != (paired ? "--cloud-save-backup" : "--star-scout-report") ||
@@ -33,8 +33,16 @@ if (args.Length >= 2 && args[0] == "--mock-host")
             }
             string? sound = root.GetProperty("sound").GetString();
             if (done)
-                return switched == paired && !transition && title == "noticeScoutSent" && root.GetProperty("ok").GetBoolean()
-                    && sound == (mode == "paired-early" ? "none" : "scout") ? 0 : 13;
+            {
+                if (switched != paired || transition || title != "noticeScoutSent" || !root.GetProperty("ok").GetBoolean()
+                    || sound != (mode == "paired-early" ? "none" : "scout")) return 13;
+                if (mode == "paired-hold")
+                {
+                    Console.WriteLine("result");
+                    if (Console.ReadLine() != "dismiss") return 16;
+                }
+                return 0;
+            }
             if (!uploaded || switched || !transition || title != "noticeScoutTitle" || sound != "none" ||
                 (mode == "paired" && root.GetProperty("percent").GetInt32() != 85)) return 14;
             switched = true;
@@ -76,7 +84,7 @@ if (args.Length >= 2 && args[0] == "--mock-host")
     {
         return 42;
     }
-    if (mode is "deliver" or "visible-hang" or "no-visible" or "ai-preview")
+    if (mode is "deliver" or "visible-hang" or "no-visible" or "ai-preview" or "tracked-hold")
     {
         using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.In);
         client.Connect(5000);
@@ -98,6 +106,7 @@ if (args.Length >= 2 && args[0] == "--mock-host")
         }
         Console.WriteLine("visible");
         Console.Out.Flush();
+        if (mode == "tracked-hold") return Console.ReadLine() == "dismiss" ? 0 : 17;
         Thread.Sleep(mode == "deliver" ? 80 : 20_000);
         return 0;
     }
@@ -119,6 +128,7 @@ static Process MakeSelfHost(string mode)
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
+            RedirectStandardInput = mode == "tracked-hold",
         }
     };
     if (Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
@@ -198,23 +208,22 @@ foreach (string timing in new[] { "normal", "early", "late", "fullscreen" })
     LauncherRuntime.Settings.Notifications.Volume = 80;
     LauncherRuntime.Settings.Notifications.ScoutSound = !early;
     if (timing == "fullscreen") LauncherRuntime.Settings.Notifications.AvoidFullscreen = FullscreenApp.IsActive = true;
-    var scout = new StarScoutReportHost { WaitForBackup = true, Percent = late ? 0 : 15 };
-    void UpdateScout(int percent) => client.Dispatch(() =>
+    using var scout = new StarScoutReportHost(client) { WaitForBackup = true };
+    void UpdateScout(int percent)
     {
-        scout.Percent = percent;
-        scout.Done = scout.Success = percent == 100;
-        client.ScoutChanged(scout);
-    });
-    if (!late) client.ScoutChanged(scout);
+        if (percent == 100) scout.Complete(true, "");
+        else scout.SendProgress(percent, "");
+    }
+    if (!late) UpdateScout(15);
     Assert(calls == 0 && client.QueuedNoticeCount == 0, "Scout overtook the backup decision");
-    var (report, finish) = client.BeginCloudBackup(scout);
+    var (report, finish) = client.BeginCloudBackup(scout, out var closed);
     report(580_000, 1_000_000);
     if (timing == "fullscreen")
     {
         UpdateScout(100);
         finish(true);
         client.ReleaseScout(scout);
-        Assert(calls == 0, "Fullscreen did not defer paired notices");
+        Assert(calls == 0 && !closed.IsCompleted && !scout.Closed.IsCompleted, "Fullscreen did not defer paired notices");
         FullscreenApp.IsActive = false;
         client.Dispatch(client.Pump);
     }
@@ -237,6 +246,7 @@ foreach (string timing in new[] { "normal", "early", "late", "fullscreen" })
         UpdateScout(100);
     }
     Assert(await exited.Task.WaitAsync(TimeSpan.FromSeconds(8)) == 0, "Invalid cloud-to-scout frame order or audio");
+    await Task.WhenAll(closed, scout.Closed).WaitAsync(TimeSpan.FromSeconds(3));
     Assert(await WaitUntilAsync(() => !client.HasActiveNotice, 5000) && calls == 1 && client.QueuedNoticeCount == 0,
         $"Scout replayed after the handoff ({timing})");
 }
@@ -249,14 +259,16 @@ foreach (bool failed in new[] { false, true })
         ? BackupHost("pack-failed", backupExit) : BackupHost("scout-only", scoutExit));
     LauncherRuntime.Settings.Notifications.Volume = 80;
     LauncherRuntime.Settings.Notifications.ScoutSound = true;
-    var scout = new StarScoutReportHost { WaitForBackup = true, Percent = 100, Done = true, Success = true };
-    client.ScoutChanged(scout);
-    Assert(calls == 0, "A completed scout overtook the backup decision");
-    if (failed) client.BeginCloudBackup(scout).Finish(false);
+    using var scout = new StarScoutReportHost(client) { WaitForBackup = true };
+    scout.Complete(true, "");
+    Assert(calls == 0 && !scout.Closed.IsCompleted, "A completed scout overtook the backup decision");
+    Task closed = Task.CompletedTask;
+    if (failed) client.BeginCloudBackup(scout, out closed).Finish(false);
     client.ReleaseScout(scout);
     if (failed) Assert(await backupExit.Task.WaitAsync(TimeSpan.FromSeconds(8)) == 0, "Scout hid the failure result");
     Assert(await scoutExit.Task.WaitAsync(TimeSpan.FromSeconds(8)) == 0 && calls == (failed ? 2 : 1),
         "Failed or unchanged save stranded the scout result");
+    await Task.WhenAll(closed, scout.Closed).WaitAsync(TimeSpan.FromSeconds(3));
 }
 Console.WriteLine("PASS cloud-to-scout: progress, early completion, late start, fullscreen, sound preference, failed and unchanged backup");
 
@@ -269,27 +281,25 @@ foreach (string scenario in new[] { "success", "failure", "canceled-scout", "dis
     using var client = NewClient(() => { calls++; return mock = BackupHost(success ? "backup-ok" : "backup-failed", exited); });
     LauncherRuntime.Settings.Notifications.Volume = 100;
     LauncherRuntime.Settings.Notifications.ScoutSound = true;
-    StarScoutReportHost? scout = scenario is "success" or "failure" ? null : new() { WaitForBackup = true, Percent = 85 };
+    using StarScoutReportHost? scout = scenario is "success" or "failure" ? null : new(client) { WaitForBackup = true };
     if (scenario == "disabled-progress") LauncherRuntime.Settings.Notifications.DisabledIds.Add("scout.progress");
     if (scenario == "disabled-result") LauncherRuntime.Settings.Notifications.DisabledIds.Add("scout.success");
-    var (report, finish) = scout == null ? client.BeginCloudBackup() : client.BeginCloudBackup(scout);
+    var (report, finish) = client.BeginCloudBackup(scout, out var closed);
     report(580_000, 1_000_000);
     Assert(await WaitUntilAsync(() => client.ActiveNoticeVisible && client.ActiveNoticePid != null, 5000), "Cloud backup did not start InfoHost");
     Assert(await mock!.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)) == "1", "Missing upload progress");
     report(1_000_000, 1_000_000);
     Assert(await mock.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)) == "2", "Missing final byte count");
-    if (scout != null) client.Dispatch(() =>
-    {
-        scout.Canceled = scenario == "canceled-scout";
-        scout.Success = scenario == "disabled-result";
-        scout.Done = scout.Canceled || scout.Success;
-        client.ScoutChanged(scout);
-    });
+    if (scenario == "canceled-scout") scout!.Dispose();
+    if (scenario == "disabled-result") scout!.Complete(true, "");
+    if (scenario == "disabled-progress") scout!.SendProgress(85, "");
     finish(success);
     finish(!success);
     if (scout != null) client.ReleaseScout(scout);
     Assert(await exited.Task.WaitAsync(TimeSpan.FromSeconds(8)) == 0 && calls == 1, "Backup did not show the confirmed result exactly once");
     Assert(await WaitUntilAsync(() => !client.HasActiveNotice, 5000) && calls == 1, "Canceled or disabled scout replayed");
+    scout?.Dispose();
+    await Task.WhenAll(closed, scout?.Closed ?? Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(3));
 }
 {
     var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -302,21 +312,205 @@ foreach (string scenario in new[] { "success", "failure", "canceled-scout", "dis
     using var client = NewClient(() => { calls++; return MakeSelfHost("stall"); });
     var settings = LauncherRuntime.Settings.Notifications;
     settings.Quiet = true;
-    client.BeginCloudBackup().Finish(true);
+    client.BeginCloudBackup(null, out var muted).Finish(true);
+    await muted.WaitAsync(TimeSpan.FromSeconds(2));
     Assert(calls == 0, "Muted backup started InfoHost");
     settings.Quiet = false;
-    var cancel = client.BeginCloudBackup();
+    var cancel = client.BeginCloudBackup(null, out var cancelled);
     cancel.Report(0, 100);
     Assert(await WaitUntilAsync(() => client.ActiveNoticeVisible, 5000), "Cancelled upload did not start");
+    int pid = client.ActiveNoticePid!.Value;
     cancel.Finish(null);
+    await cancelled.WaitAsync(TimeSpan.FromSeconds(3));
+    Assert(HostGone(pid), "Cloud close was reported before the canceled host exited");
     Assert(await WaitUntilAsync(() => !client.HasActiveNotice, 3000), "Cancelled backup kept InfoHost open");
-    var late = client.BeginCloudBackup();
+    var late = client.BeginCloudBackup(null, out var signedOut);
     client.ResetAccount();
     late.Finish(true);
+    await signedOut.WaitAsync(TimeSpan.FromSeconds(3));
     Assert(await WaitUntilAsync(() => !client.HasActiveNotice, 3000) && calls == 2, "Backup outlived login");
     Console.WriteLine("PASS cloud backup: started, confirmed, failed, cancelled, muted and signed out");
-    if (args.Contains("--cloud-only")) return 0;
 }
+
+// The same InfoHost may finish drawing the result well after both producers finish.
+{
+    int calls = 0;
+    Process? paired = null;
+    using var client = NewClient(() => ++calls == 1 ? paired = MakeSelfHost("paired-hold") : MakeSelfHost("stall"));
+    LauncherRuntime.Settings.Notifications.ScoutSound = true;
+    using var scout = new StarScoutReportHost(client) { WaitForBackup = true };
+    var backup = client.BeginCloudBackup(scout, out var cloudClosed);
+    Task scoutClosed = scout.Closed;
+    backup.Report(58, 100);
+    Assert(await WaitUntilAsync(() => client.ActiveNoticeVisible, 5000), "Missing paired host");
+    Assert(await paired!.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)) == "cloud", "Missing cloud frame");
+    int pid = paired.Id;
+    scout.Complete(true, "");
+    backup.Finish(true);
+    client.ReleaseScout(scout);
+    Assert(await paired.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)) == "scout" &&
+           await paired.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)) == "result", "Missing paired result");
+    client.Enqueue("ports.done", "Unrelated", "");
+    using var cancel = new CancellationTokenSource();
+    cancel.Cancel();
+    try { await scoutClosed.WaitAsync(cancel.Token); throw new Exception("Unexpected completed scout"); }
+    catch (OperationCanceledException) { }
+    Assert(!cloudClosed.IsCompleted && !scoutClosed.IsCompleted, "A result frame or canceled waiter closed the shared host");
+    await paired.StandardInput.WriteLineAsync("dismiss");
+    await Task.WhenAll(cloudClosed, scoutClosed).WaitAsync(TimeSpan.FromSeconds(3));
+    Assert(HostGone(pid) && await WaitUntilAsync(() => calls == 2 && client.HasActiveNotice, 2000),
+        "A pending unrelated notice delayed the pair or the host was still alive");
+}
+{
+    using var client = NewClient(() => throw new IOException("Simulated host startup failure"));
+    using var scout = new StarScoutReportHost(client);
+    scout.Complete(false, "");
+    client.BeginCloudBackup(null, out var failed).Finish(false);
+    await Task.WhenAll(failed, scout.Closed, client.EnqueueTrackedAsync("scout.capture", "Capture", "Failed"))
+        .WaitAsync(TimeSpan.FromSeconds(2));
+    Assert(!client.HasActiveNotice, "Startup failure retained a host");
+    using var skipped = new StarScoutReportHost(client) { WaitForBackup = true };
+    skipped.Dispose();
+    await skipped.Closed.WaitAsync(TimeSpan.FromSeconds(2));
+    client.ReleaseScout(skipped);
+    Assert(!client.HasActiveNotice, "An ineligible scout reached the queue");
+}
+{
+    var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var client = NewClient(() => BackupHost("scout-only", exited));
+    var settings = LauncherRuntime.Settings.Notifications;
+    settings.ScoutSound = true;
+    settings.DisabledIds.Add("scout.progress");
+    using var scout = new StarScoutReportHost(client);
+    scout.SendProgress(20, "");
+    Assert(!scout.Closed.IsCompleted && !client.HasActiveNotice,
+        "A hidden progress frame closed the run before its enabled result");
+    scout.Complete(true, "");
+    await scout.Closed.WaitAsync(TimeSpan.FromSeconds(5));
+    Assert(await exited.Task.WaitAsync(TimeSpan.FromSeconds(2)) == 0, "Standalone result was not shown");
+}
+{
+    using var client = NewClient(() => MakeSelfHost("stall"));
+    using var scout = new StarScoutReportHost(client);
+    scout.SendProgress(50, "");
+    Assert(await WaitUntilAsync(() => client.ActiveNoticeVisible, 5000), "Standalone scout did not appear");
+    int pid = client.ActiveNoticePid!.Value;
+    scout.Dispose();
+    await scout.Closed.WaitAsync(TimeSpan.FromSeconds(3));
+    Assert(HostGone(pid) && !client.HasActiveNotice, "Canceling a visible scout left its host running");
+}
+{
+    using var client = NewClient(() => throw new Exception("A blocked host must not run"));
+    var settings = LauncherRuntime.Settings.Notifications;
+    settings.AvoidFullscreen = FullscreenApp.IsActive = true;
+    using var first = new StarScoutReportHost(client);
+    using var second = new StarScoutReportHost(client);
+    first.Complete(true, "");
+    second.Complete(false, "");
+    await first.Closed.WaitAsync(TimeSpan.FromSeconds(2));
+    client.BeginCloudBackup(null, out var replaced).Finish(true);
+    var pending = client.BeginCloudBackup(null, out var queued);
+    await replaced.WaitAsync(TimeSpan.FromSeconds(2));
+    Assert(!queued.IsCompleted && !second.Closed.IsCompleted && client.QueuedNoticeCount == 2, "Replacement settled a newer notice");
+    settings.DisabledIds.Add("scout.failure");
+    client.Dispatch(client.Pump);
+    await second.Closed.WaitAsync(TimeSpan.FromSeconds(2));
+    for (int i = 0; i < 128; i++) client.Enqueue("ports." + i, "Other", "");
+    await queued.WaitAsync(TimeSpan.FromSeconds(2));
+    pending.Finish(true);
+    Assert(client.QueuedNoticeCount == 128, "Evicted backup was requeued");
+}
+{
+    using var client = NewClient(() => MakeSelfHost("stall"));
+    var backup = client.BeginCloudBackup(null, out var closed);
+    backup.Report(1, 10);
+    Assert(await WaitUntilAsync(() => client.ActiveNoticeVisible, 5000), "Missing deferral fixture");
+    LauncherRuntime.Settings.Notifications.AvoidFullscreen = FullscreenApp.IsActive = true;
+    client.Dispatch(client.Pump);
+    Assert(await WaitUntilAsync(() => !client.HasActiveNotice && client.QueuedNoticeCount == 1, 4000) && !closed.IsCompleted,
+        "The first process exiting must not close a requeued backup");
+    backup.Finish(null);
+    await closed.WaitAsync(TimeSpan.FromSeconds(2));
+    Assert(client.QueuedNoticeCount == 0, "Canceled deferred backup remained queued");
+}
+{
+    using var client = NewClient(() => MakeSelfHost("stall"));
+    using var scout = new StarScoutReportHost(client) { WaitForBackup = true };
+    Task waiting = scout.Closed;
+    client.BeginCloudBackup(scout, out var unopened);
+    client.Dispose();
+    client.BeginCloudBackup(null, out var afterShutdown).Finish(false);
+    await Task.WhenAll(unopened, waiting, afterShutdown).WaitAsync(TimeSpan.FromSeconds(2));
+}
+{
+    using var client = NewClient(() => throw new Exception("Rejected dispatch reached a host"));
+    client.Attach(new DispatcherQueue { Accepting = false }, new LauncherText(),
+        () => new NoticeAppearance("Dark", "Mica", "Windows11", "#FF5C9D", true), () => 1);
+    using var scout = new StarScoutReportHost(client);
+    scout.Complete(true, "");
+    client.BeginCloudBackup(scout, out var closed).Finish(true);
+    await Task.WhenAll(closed, scout.Closed, client.EnqueueTrackedAsync("scout.capture", "Capture", "Rejected"))
+        .WaitAsync(TimeSpan.FromSeconds(2));
+}
+Console.WriteLine("PASS scoped notice close receipts: shared process, cancellation, drop, requeue and shutdown");
+{
+    int calls = 0;
+    Process? held = null;
+    using var client = NewClient(() => ++calls == 1 ? held = MakeSelfHost("tracked-hold") : MakeSelfHost("stall"));
+    var first = client.EnqueueTrackedAsync("scout.capture", "Capture", "Ready");
+    var duplicate = client.EnqueueTrackedAsync("scout.capture", "Capture", "Ready");
+    client.Enqueue("ports.done", "Unrelated", "");
+    Assert(await WaitUntilAsync(() => client.ActiveNoticeVisible, 5000), "Capture notice was not shown");
+    int pid = held!.Id;
+    Assert(!first.IsCompleted && !duplicate.IsCompleted && client.QueuedNoticeCount == 1,
+        "A visible duplicate did not share the active notice");
+    await held.StandardInput.WriteLineAsync("dismiss");
+    await Task.WhenAll(first, duplicate).WaitAsync(TimeSpan.FromSeconds(3));
+    Assert(HostGone(pid) && await WaitUntilAsync(() => calls == 2 && client.HasActiveNotice, 2000),
+        "Capture wait ended before host exit or included the unrelated notice");
+}
+{
+    int calls = 0;
+    using var client = NewClient(() => MakeSelfHost(++calls == 1 ? "visible-hang" : "deliver"));
+    var tracked = client.EnqueueTrackedAsync("scout.capture", "Capture", "Ready");
+    Assert(await WaitUntilAsync(() => client.ActiveNoticeVisible, 5000), "Missing capture deferral fixture");
+    LauncherRuntime.Settings.Notifications.AvoidFullscreen = FullscreenApp.IsActive = true;
+    client.Dispatch(client.Pump);
+    var merged = client.EnqueueTrackedAsync("scout.capture", "Capture", "Ready");
+    client.Enqueue("scout.capture", "Capture", "Ready");
+    Assert(await WaitUntilAsync(() => !client.HasActiveNotice && client.QueuedNoticeCount == 1, 4000) &&
+           !tracked.IsCompleted && !merged.IsCompleted, "Full-screen replay lost a capture waiter");
+    FullscreenApp.IsActive = false;
+    client.Dispatch(client.Pump);
+    await Task.WhenAll(tracked, merged).WaitAsync(TimeSpan.FromSeconds(5));
+    Assert(calls == 2 && !client.HasActiveNotice, "A queued duplicate ran twice or did not resume");
+}
+{
+    using var client = NewClient(() => throw new Exception("A blocked capture must not run"));
+    var settings = LauncherRuntime.Settings.Notifications;
+    settings.AvoidFullscreen = FullscreenApp.IsActive = true;
+    var obsolete = client.EnqueueTrackedAsync("scout.capture", "Capture", "Old");
+    var latest = client.EnqueueTrackedAsync("scout.capture", "Capture", "New");
+    await obsolete.WaitAsync(TimeSpan.FromSeconds(2));
+    Assert(!latest.IsCompleted && client.QueuedNoticeCount == 1, "Replacement closed the latest capture");
+    settings.DisabledIds.Add("scout.capture");
+    client.Dispatch(client.Pump);
+    await Task.WhenAll(latest, client.EnqueueTrackedAsync("scout.capture", "Capture", "Muted"),
+        client.EnqueueTrackedAsync("ports.done", "", "")).WaitAsync(TimeSpan.FromSeconds(2));
+    Assert(client.QueuedNoticeCount == 0, "Disabled or invalid capture remained queued");
+    settings.DisabledIds.Clear();
+    client.Enqueue("ports.available", "Updates", "New", () => throw new Exception("Snapshot never appeared"));
+    var snapshot = client.EnqueueTrackedAsync("ports.available", "Updates", "New");
+    Assert(!snapshot.IsCompleted && client.ClearPendingSnapshot("ports.available"),
+        "Tracking a queued duplicate displaced the snapshot acknowledgement");
+    await snapshot.WaitAsync(TimeSpan.FromSeconds(2));
+    var pending = client.EnqueueTrackedAsync("scout.capture", "Capture", "Pending");
+    client.Dispose();
+    await Task.WhenAll(pending, client.EnqueueTrackedAsync("scout.capture", "Capture", "Closed"))
+        .WaitAsync(TimeSpan.FromSeconds(2));
+}
+Console.WriteLine("PASS tracked notices: duplicates, unrelated queue, full-screen replay, replacement, mute and shutdown");
+if (args.Contains("--cloud-only")) return 0;
 
 {
     int calls = 0;
