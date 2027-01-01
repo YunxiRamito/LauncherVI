@@ -4,6 +4,17 @@ using System.Text.Json;
 
 namespace LauncherVI;
 
+internal sealed partial class OnlineOperation
+{
+    internal static CancellationToken CatalogSession;
+    internal static readonly System.Collections.Concurrent.ConcurrentQueue<bool> CatalogResults = new();
+    static partial void CaptureSession(ref CancellationToken token) => token = CatalogSession;
+    static partial void Publish(OnlineFeature feature, bool success, CancellationToken token)
+    {
+        if (feature == OnlineFeature.Themes && token == CatalogSession) CatalogResults.Enqueue(success);
+    }
+}
+
 internal static partial class RepositoryDownloadRoutes
 {
     internal static Func<HttpMessageHandler>? TestMirror;
@@ -229,6 +240,7 @@ internal static partial class Program
             if (args.Contains("--loading-video"))
                 return 0;
             CheckWelcomePlan();
+            await CheckWelcomeThemeSelectionAsync(testRoot);
             CheckWelcomeCovers();
             await CheckWelcomePreviewsAsync();
             await CheckWelcomeThemeAsync(testRoot);
@@ -863,7 +875,7 @@ internal static partial class Program
         {
             var entry = (await client.FetchAsync(token)).Packs.Single();
             batch.BeginItem();
-            await LauncherThemeDefaults.InstallWelcomeThemeAsync(client, store, entry, cache, batch, token);
+            await ThemePackageInstall.RunAsync(client, store, entry, cache, batch, token);
         }
         await AssertThrowsAsync<OperationCanceledException>(() => Install(new CancellationToken(true)),
             "cancelled welcome installation cannot install a theme");
@@ -966,10 +978,14 @@ internal static partial class Program
         static HttpResponseMessage Json(object value) => new() { Content = new StringContent(JsonSerializer.Serialize(value)) };
         string scenario = "empty";
         int v2Requests = 0;
+        using var midRead = new CancellationTokenSource();
+        using var nextSession = new CancellationTokenSource();
         using var feeds = new HttpClient(new RouteHandler(request =>
         {
             bool v2 = request.RequestUri!.AbsolutePath.EndsWith("themes-v2.json", StringComparison.Ordinal);
             if (v2) v2Requests++;
+            if (v2 && scenario == "cancel-second") midRead.Cancel();
+            if (v2 && scenario == "reconnect") OnlineOperation.CatalogSession = nextSession.Token;
             if (scenario == "offline" || scenario == (v2 ? "no-v2" : "no-classic"))
                 throw new HttpRequestException("offline");
             if (!v2) return Json(new { packs = scenario == "empty" ? Array.Empty<object>() : new object[] { pack } });
@@ -989,17 +1005,52 @@ internal static partial class Program
         Assert(!both.Partial && both.Packs.Count == 2 && both.Packs.Single(p => p.Id == "demo").ThemeSchema == 1,
             "classic IDs stay reserved across feeds");
         scenario = "no-classic";
+        OnlineOperation.CatalogResults.Clear();
         var modern = await combined.FetchCombinedAsync(default);
         Assert(modern.Partial && modern.Packs.Count == 2, "v2 still available without classic");
         scenario = "no-v2";
         var classic = await combined.FetchCombinedAsync(default);
         Assert(classic.Partial && classic.Packs.Single().Id == "demo", "classic still available without v2");
+        Assert(OnlineOperation.CatalogResults.SequenceEqual([true, true]),
+            "each partial result reports exactly one healthy theme operation");
         int before = v2Requests;
+        int observed = 0;
         var isolated = await new LauncherThemeCatalogClient(feeds, LauncherThemeCatalog.DefaultUrl + "?custom=1")
-            .FetchCombinedAsync(default);
-        Assert(!isolated.Partial && isolated.Packs.Count == 1 && before == v2Requests, "custom feed stays isolated");
+            .FetchCombinedAsync(default, (_, _) => observed++, (_, _) => observed++);
+        Assert(!isolated.Partial && isolated.Packs.Count == 1 && before == v2Requests && observed == 0,
+            "custom feed stays isolated from official routes and cache");
+        scenario = "cancel-second";
+        await AssertThrowsAsync<OperationCanceledException>(() => combined.FetchCombinedAsync(midRead.Token,
+            (_, _) => observed++, (_, _) => observed++), "cancellation while the second feed is loading");
+        Assert(observed == 0, "a cancelled pair never publishes its first result");
+        scenario = "reconnect";
+        OnlineOperation.CatalogResults.Clear();
+        try
+        {
+            await AssertThrowsAsync<LauncherThemeCatalogException>(() => combined.FetchCombinedAsync(default,
+                (_, _) => observed++, (_, _) => observed++), "reconnect rejects a stale theme response");
+            Assert(observed == 0 && OnlineOperation.CatalogResults.Count == 0,
+                "an old session cannot write caches or affect the current network status");
+        }
+        finally { OnlineOperation.CatalogSession = default; }
+        scenario = "no-classic";
+        var callbacks = new List<string>();
+        var resilient = await combined.FetchCombinedAsync(default, (modernFeed, _) =>
+        {
+            callbacks.Add(modernFeed ? "cached-v2" : "cached-classic");
+            throw new IOException("cache is unavailable");
+        }, (modernFeed, _) =>
+        {
+            callbacks.Add(modernFeed ? "failed-v2" : "failed-classic");
+            throw new InvalidOperationException("diagnostics are unavailable");
+        });
+        Assert(resilient.Partial && resilient.Packs.Count == 2 &&
+            callbacks.SequenceEqual(["failed-classic", "cached-v2"]),
+            "observer errors do not retry or discard a healthy directory");
         scenario = "offline";
+        OnlineOperation.CatalogResults.Clear();
         await AssertThrowsAsync<LauncherThemeCatalogException>(() => combined.FetchCombinedAsync(default), "both feeds failed");
+        Assert(OnlineOperation.CatalogResults.SequenceEqual([false]), "a whole outage reports one failure");
         await AssertThrowsAsync<OperationCanceledException>(() => combined.FetchCombinedAsync(new CancellationToken(true)),
             "combined fetch propagates cancellation");
 

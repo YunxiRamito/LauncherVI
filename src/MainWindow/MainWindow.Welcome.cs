@@ -508,13 +508,14 @@ public sealed partial class MainWindow
         if (_closed || Root.XamlRoot is not { } root || _themePackStore is not { } store)
             return;
 
-        var batch = _welcomeSource.Downloads(store, WelcomeThemeDownloads);
-        var useSounds = WelcomeUseThemeSounds;
+        var (downloads, applyId) = _welcomeThemes.Confirm(_installedThemePacks, LauncherThemeCatalog.ResolveUrl(), _incompatibleThemes);
+        var batch = _welcomeSource.Downloads(store, downloads, () => !_closed && !_themeCatalog.ScanPending && !_themeStoreUnavailable);
+        var useSounds = _welcomeUseThemeSounds;
         if (batch.Pending.Count > 0) PreserveKeySoundSource();
         var theme = LauncherDialogTheme.FromPalette(_palette,
             _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
         bool Current() => !_closed && !_modules.Theme.Token.IsCancellationRequested && Root.XamlRoot == root;
-        var selected = await batch.RunAsync(WelcomeApplyThemeId, ShowDownloadAsync,
+        var selected = await batch.RunAsync(applyId, ShowDownloadAsync,
             () => UpdateThemeInventoryAsync(BeginThemeScan()), ConfirmRetryAsync,
             id => _installedThemePacks.Any(pack => pack.Id == id), Current);
         if (selected != null && Current()) PreferencesPane.ApplyWelcomeTheme(selected, useSounds);

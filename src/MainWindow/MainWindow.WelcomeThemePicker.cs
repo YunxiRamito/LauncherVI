@@ -14,18 +14,10 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    private readonly Dictionary<string, LauncherThemeCatalogEntry> _welcomeThemeChoices = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _welcomeThemeSelected = new(StringComparer.Ordinal);
+    private WelcomeThemeSelection _welcomeThemes = new();
     private CancellationTokenSource? _welcomeThemePickerCancellation;
-    private string? _welcomeApplyThemeId;
     private bool _welcomeUseThemeSounds;
     private int _welcomeThemePickerGeneration;
-
-    private IReadOnlyList<LauncherThemeCatalogEntry> WelcomeThemeDownloads =>
-        _welcomeThemeSelected.Where(id => !_installedThemePacks.Any(pack => pack.Id == id))
-            .Where(_welcomeThemeChoices.ContainsKey).Select(id => _welcomeThemeChoices[id]).ToArray();
-    private string? WelcomeApplyThemeId => _welcomeApplyThemeId;
-    private bool WelcomeUseThemeSounds => _welcomeUseThemeSounds;
 
     private void StopWelcomeThemePicker()
     {
@@ -36,17 +28,13 @@ public sealed partial class MainWindow
     private FrameworkElement CreateWelcomeThemePicker(LauncherDialogTheme theme)
     {
         StopWelcomeThemePicker();
-        _welcomeThemeChoices.Clear();
-        _welcomeThemeSelected.Clear();
-        _welcomeApplyThemeId = null;
+        var selection = _welcomeThemes = new WelcomeThemeSelection();
         _welcomeUseThemeSounds = _appearance.SoundMode == "theme" && LauncherThemeDefaults.HasBuiltInSounds();
         _welcomeThemePickerCancellation = CancellationTokenSource.CreateLinkedTokenSource(_modules.Theme.Token);
         var previews = _welcomeSource.Previews();
         var cancellation = _welcomeThemePickerCancellation.Token;
         int generation = _welcomeThemePickerGeneration;
         bool Current() => !_closed && !cancellation.IsCancellationRequested && generation == _welcomeThemePickerGeneration;
-        bool Installed(string id) => _installedThemePacks.Any(pack => pack.Id == id);
-        bool Compatible(LauncherThemeCatalogEntry entry) => LauncherVersionRequirement.Allows(entry.MinLauncherVersion);
         var controls = new Dictionary<string, (CheckBox Download, CheckBox Apply, Border Card)>();
         bool updating = false;
 
@@ -109,44 +97,41 @@ public sealed partial class MainWindow
             updating = true;
             try
             {
+                var (downloads, applyId) = selection.Confirm(_installedThemePacks, LauncherThemeCatalog.ResolveUrl(), _incompatibleThemes);
                 foreach (var (id, row) in controls)
                 {
-                    row.Download.IsChecked = _welcomeThemeSelected.Contains(id);
-                    row.Apply.IsChecked = _welcomeApplyThemeId == id;
-                    row.Card.BorderBrush = new SolidColorBrush(_welcomeApplyThemeId == id ? theme.Accent : theme.Line);
-                    row.Card.Background = new SolidColorBrush(!_highContrast && (_welcomeThemeSelected.Contains(id) || _welcomeApplyThemeId == id) ? _shellPalette.AccentSoft : theme.Surface);
+                    row.Download.IsChecked = selection.Selected(id);
+                    row.Apply.IsChecked = applyId == id;
+                    row.Card.BorderBrush = new SolidColorBrush(applyId == id ? theme.Accent : theme.Line);
+                    row.Card.Background = new SolidColorBrush(!_highContrast && (selection.Selected(id) || applyId == id) ? _shellPalette.AccentSoft : theme.Surface);
                 }
-                var downloads = WelcomeThemeDownloads;
                 total.Text = string.Format(CultureInfo.CurrentCulture, _text.Get("welcomeThemeSelectionFormat"), downloads.Count,
                     WelcomeThemeSize(downloads.Sum(entry => entry.SizeBytes)));
-                current.Text = _welcomeApplyThemeId is { } selected && _welcomeThemeChoices.TryGetValue(selected, out var entry)
+                current.Text = applyId != null && selection.Apply is { } entry
                     ? string.Format(CultureInfo.CurrentCulture, _text.Get("welcomeThemeCurrentFormat"), entry.DisplayName)
                     : _text.Get("welcomeThemeNoCurrent");
                 // The offline and loading states have no selection to manage yet.
                 // Installed themes remain usable even if refreshing the catalog fails.
-                bool downloadable = _themePackStore is not null &&
-                    _welcomeThemeChoices.Values.Any(entry => !Installed(entry.Id) && Compatible(entry));
-                bool selectedAny = _welcomeThemeSelected.Count != 0 || _welcomeApplyThemeId is not null;
+                bool downloadable = _themePackStore is not null && selection.Choices.Any(selection.Downloadable);
+                bool selectedAny = downloads.Count != 0 || applyId is not null;
                 hint.Visibility = total.Visibility = all.Visibility = downloadable ? Visibility.Visible : Visibility.Collapsed;
                 all.IsEnabled = downloadable;
                 clear.IsEnabled = selectedAny;
                 clear.Visibility = downloadable || selectedAny ? Visibility.Visible : Visibility.Collapsed;
                 actions.Visibility = retry.Visibility == Visibility.Visible || clear.Visibility == Visibility.Visible
                     ? Visibility.Visible : Visibility.Collapsed;
-                current.Visibility = sounds.Visibility = downloadable || _welcomeApplyThemeId is not null
+                current.Visibility = sounds.Visibility = downloadable || applyId is not null
                     ? Visibility.Visible : Visibility.Collapsed;
                 list.Visibility = controls.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-                sounds.IsEnabled = _welcomeApplyThemeId is not null;
+                sounds.IsEnabled = applyId is not null;
             }
             finally { updating = false; }
         }
 
         void AddCard(LauncherThemeCatalogEntry entry)
         {
-            if (_welcomeThemeChoices.ContainsKey(entry.Id)) return;
-            _welcomeThemeChoices[entry.Id] = entry;
-            bool installed = Installed(entry.Id);
-            bool compatible = Compatible(entry);
+            bool installed = selection.Installed(entry.Id);
+            bool compatible = selection.Compatible(entry);
             var title = LauncherDialog.Text(entry.DisplayName, theme, fontSize: 16);
             title.FontWeight = FontWeights.SemiBold;
             title.MaxLines = 2;
@@ -164,7 +149,12 @@ public sealed partial class MainWindow
             var heading = new StackPanel { Spacing = 2, Children = { title, size } };
             var details = new StackPanel { Spacing = 5, Children = { heading, options } };
             if (!compatible)
-                details.Children.Add(LauncherDialog.Text(LauncherVersionRequirement.Label(entry.MinLauncherVersion, _text.Language), theme with { Text = theme.Muted }, fontSize: 12));
+            {
+                var blocked = selection.Blocked(entry.Id);
+                var reason = blocked?.UnsupportedFormat == true ? _text.Get("themePackInstallUnsupported")
+                    : LauncherVersionRequirement.Label(blocked?.MinLauncherVersion ?? entry.MinLauncherVersion, _text.Language);
+                details.Children.Add(LauncherDialog.Text(reason, theme with { Text = theme.Muted }, fontSize: 12));
+            }
 
             var placeholder = LauncherDialog.Text(_text.Get("welcomeThemePreviewMissing"), theme with { Text = theme.Muted }, fontSize: 12);
             placeholder.HorizontalAlignment = HorizontalAlignment.Center;
@@ -196,9 +186,8 @@ public sealed partial class MainWindow
             card.Loaded += (_, _) => WelcomeThemeFade(card);
             void SelectDownload()
             {
-                if (updating) return;
-                if (download.IsChecked == true) _welcomeThemeSelected.Add(entry.Id);
-                else { _welcomeThemeSelected.Remove(entry.Id); if (_welcomeApplyThemeId == entry.Id) _welcomeApplyThemeId = null; }
+                if (updating || !Current()) return;
+                selection.SetDownload(entry, download.IsChecked == true);
                 PlayThemeSound("toggle"); UpdateSelection(); WelcomeThemeFade(card);
             }
             download.Click += (_, _) => SelectDownload();
@@ -213,9 +202,8 @@ public sealed partial class MainWindow
             };
             apply.Click += (_, _) =>
             {
-                if (updating) return;
-                _welcomeApplyThemeId = apply.IsChecked == true ? entry.Id : null;
-                if (_welcomeApplyThemeId is not null && !installed) _welcomeThemeSelected.Add(entry.Id);
+                if (updating || !Current()) return;
+                selection.SetApply(entry, apply.IsChecked == true);
                 PlayThemeSound("toggle"); UpdateSelection(); WelcomeThemeFade(card);
             };
             if (preview.Visibility == Visibility.Visible)
@@ -224,16 +212,17 @@ public sealed partial class MainWindow
 
         all.Click += (_, _) =>
         {
-            foreach (var entry in _welcomeThemeChoices.Values.Where(entry => Compatible(entry) && !Installed(entry.Id)))
-                if (_themePackStore is not null) _welcomeThemeSelected.Add(entry.Id);
+            if (!Current() || _themePackStore is null) return;
+            foreach (var entry in selection.Choices) selection.SetDownload(entry, true);
             PlayThemeSound("toggle"); UpdateSelection();
         };
-        clear.Click += (_, _) => { _welcomeThemeSelected.Clear(); _welcomeApplyThemeId = null; PlayThemeSound("back"); UpdateSelection(); };
-        void AddInstalled()
+        clear.Click += (_, _) => { selection.Clear(); PlayThemeSound("back"); UpdateSelection(); };
+        void ShowCatalog(LauncherThemeCatalog? catalog)
         {
-            foreach (var pack in _installedThemePacks)
-                AddCard(new LauncherThemeCatalogEntry(pack.Id, pack.DisplayName, pack.GameVariant, "installed", 0, new string('0', 64),
-                    new Uri("https://example.invalid/installed"), null, new Dictionary<string, string>()));
+            selection.Refresh(catalog, _installedThemePacks, _incompatibleThemes);
+            list.Children.Clear(); controls.Clear();
+            foreach (var entry in selection.Choices) AddCard(entry);
+            LayoutCards(list.ActualWidth > 0 ? list.ActualWidth : WelcomeHost.ActualWidth);
         }
         bool loading = false;
         bool loaded = false;
@@ -249,27 +238,24 @@ public sealed partial class MainWindow
                 var catalog = await client.FetchCombinedAsync(cancellation);
                 if (!Current()) return;
                 loaded = true;
-                // Replace local placeholder rows with the catalogue's real metadata.
-                list.Children.Clear(); controls.Clear(); _welcomeThemeChoices.Clear();
-                foreach (var entry in catalog.Packs) AddCard(entry);
-                AddInstalled();
-                LayoutCards(list.ActualWidth);
+                ShowCatalog(catalog);
                 status.Text = catalog.Partial ? _text.Get("workshopThemesPartial")
                     : list.Children.Count == 0 ? _text.Get("welcomeThemeNoThemes") : "";
                 status.Visibility = catalog.Partial || list.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 retry.Visibility = catalog.Partial ? Visibility.Visible : Visibility.Collapsed;
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-            catch (Exception error) when (error is LauncherThemeCatalogException or HttpRequestException or IOException or ArgumentException or InvalidOperationException)
+            catch (Exception error) when (error is LauncherThemeCatalogException or HttpRequestException or IOException or InvalidDataException or ArgumentException or InvalidOperationException)
             {
                 if (!Current()) return;
+                ShowCatalog(null);
                 status.Text = _text.Get(controls.Count == 0 ? "welcomeThemeOffline" : "welcomeThemeLocalOnly");
                 retry.Visibility = Visibility.Visible;
             }
             finally { loading = false; if (Current()) { retry.IsEnabled = true; UpdateSelection(); LauncherCornerStyle.Sweep(body); } }
         }
         retry.Click += (_, _) => { PlayThemeSound("selected"); _ = _modules.Theme.RunAsync("welcome.catalog", Load); };
-        AddInstalled(); LayoutCards(WelcomeHost.ActualWidth); UpdateSelection();
+        ShowCatalog(null); UpdateSelection();
         body.Loaded += (_, _) => { if (Current() && !loaded && !loading && retry.Visibility != Visibility.Visible) _ = _modules.Theme.RunAsync("welcome.catalog", Load); };
         LauncherCornerStyle.Sweep(body);
         return body;

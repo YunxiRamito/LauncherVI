@@ -137,6 +137,12 @@ public sealed partial class MainWindow
                 return;
 
             picking = false;
+            if (_themeCatalog.ScanPending)
+            {
+                PreferencesPane.SetThemePackStatus(_text.Get("themePackInstallFailed"), error: true);
+                PlayThemeSound("error");
+                return;
+            }
             PreferencesPane.SetThemePackStatus(_text.Get("themePackInstalling"));
             var installed = await ImportThemeAsync(selectedPath);
             if (_closed || _modules.Stopping) return;
