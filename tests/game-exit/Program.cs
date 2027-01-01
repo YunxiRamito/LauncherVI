@@ -565,6 +565,7 @@ foreach (var scenario in new[] { "hint", "restore", "backup", "close", "replace"
 }
 
 await GameRunSamplingChecks.RunAsync(Check);
+await GameExitCompletionChecks.RunAsync(Check);
 Check(Replay.AllGames.Count > 0 && Replay.AllGames.All(game => !game.IsRunning), "all settings sessions released");
 Console.WriteLine($"Game exit checks passed: {checks}");
 

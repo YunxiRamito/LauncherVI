@@ -426,17 +426,41 @@
                                         </local:LauncherComboBox>
                                     </Grid>
                                 </Border>
+                                <Border x:Name="GameExitCard" Style="{StaticResource AppearanceCardStyle}">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                        <StackPanel Spacing="3" VerticalAlignment="Center">
+                                            <TextBlock x:Name="GameExitLabel" Style="{StaticResource AppearanceLabelStyle}" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="GameExitDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
+                                        </StackPanel>
+                                        <local:LauncherComboBox x:Name="GameExitComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                  SelectionChanged="GameExitComboBox_SelectionChanged" AutomationProperties.AutomationId="GameExitComboBox">
+                                            <ComboBoxItem Tag="show"/>
+                                            <ComboBoxItem Tag="exit"/>
+                                        </local:LauncherComboBox>
+                                        <InfoBar x:Name="GameExitSaveError" Grid.Row="2" Grid.ColumnSpan="2" Severity="Error"
+                                                 IsOpen="False" IsClosable="False" AutomationProperties.LiveSetting="Polite"
+                                                 AutomationProperties.AutomationId="GameExitSaveError"/>
+                                    </Grid>
+                                </Border>
                                 <Border x:Name="MemoryCleanupCard" Style="{StaticResource AppearanceCardStyle}">
                                     <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                         <StackPanel Spacing="3" VerticalAlignment="Center">
                                             <TextBlock x:Name="MemoryCleanupLabel" Style="{StaticResource AppearanceLabelStyle}" TextWrapping="Wrap"/>
                                             <TextBlock x:Name="MemoryCleanupDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
                                         </StackPanel>
-                                        <ToggleSwitch x:Name="MemoryCleanupToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
-                                                      HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                      Toggled="MemoryCleanupToggle_Toggled" AutomationProperties.AutomationId="MemoryCleanupToggle"/>
+                                        <local:LauncherComboBox x:Name="MemoryCleanupComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                                  SelectionChanged="MemoryCleanupComboBox_SelectionChanged" AutomationProperties.AutomationId="MemoryCleanupComboBox">
+                                            <ComboBoxItem Tag="off"/>
+                                            <ComboBoxItem Tag="low"/>
+                                            <ComboBoxItem Tag="always"/>
+                                        </local:LauncherComboBox>
+                                        <InfoBar x:Name="MemoryCleanupSaveError" Grid.Row="2" Grid.ColumnSpan="2" Severity="Error"
+                                                 IsOpen="False" IsClosable="False" AutomationProperties.LiveSetting="Polite"
+                                                 AutomationProperties.AutomationId="MemoryCleanupSaveError"/>
                                     </Grid>
                                 </Border>
                                 <Border x:Name="LogModeCard" Style="{StaticResource AppearanceCardStyle}">

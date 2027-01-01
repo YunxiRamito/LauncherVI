@@ -8,6 +8,8 @@
 
 ## 按改动选最小验证
 
+「启动游戏前清理内存」用 `dotnet run --project tests/engine-operations/deploy -- --memory` 验证旧配置、有效物理内存阈值、取消与拒绝。该入口模拟申请和清理，不执行系统清理。用 `dotnet run --project tests/settings-commit` 和 `dotnet run --project tests/settings-search` 验证持久化、拒写与四语搜索。下方 `-CloudSavesOnly` 离屏用例同时覆盖游戏退出与内存清理两个下拉框、宽窄布局、保存回滚和还原默认值。
+
 按 [模块归属](module-architecture.md) 选择专项。改动 Core 或跨模块事件时运行 [模块隔离](../../tests/module-isolation/) 并检查故障接收方、解绑和迟到任务。改动选档、旧着色器或自定义启动时运行 [启动动作](../../tests/launch-actions/)，进程与退出重试使用 [游戏退出](../../tests/game-exit/)。修改插件入口时，配合 [宿主探针](../../tests/plugin-manifest/host/) 验证授权撤销与热替换。命令和窗口故障注入步骤见[模块交接](module-isolation-handoff.md#接手步骤)。
 
 | 改动 | 至少观察到的结果 | 相关检查入口 |
@@ -23,6 +25,8 @@
 这张表说明要验证的行为。链接是测试入口，不能据此认定每种组合已有自动覆盖。补新用例时确认测试项目会编译该文件，运行入口也确实执行到断言。显式列出 `Compile` 的项目需同时检查项目文件和调用点。
 
 ## 本地命令
+
+检查「游戏结束后」时，运行 `dotnet run --project tests/game-exit` 和 `dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --workshop-saves`。前者覆盖退出、重试、关闭和过期结果，后者用合成存档验证基线不可读、变更检查、换号和上传取消。运行 `dotnet run --project tests/notice-dismiss` 检查云备份与星探共用窗口、全屏重排和独立通知的关闭顺序。下方离屏云存档命令也检查四语设置、窄屏布局、拒写回滚与失败对话框。
 
 云存档使用合成账号与进度。在工作区运行器中执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -CloudSavesOnly`，验证首次询问、存档页、登录引导、回环上传、恢复和切号。账号、单槽写入和通知分别使用 `dotnet run --project tests/account-session -- --cloud-saves-only`、`dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --save-folders`、`dotnet run --project tests/notice-dismiss -- --cloud-only`。离屏测试不会启动游戏或访问真实玩家账号。
 

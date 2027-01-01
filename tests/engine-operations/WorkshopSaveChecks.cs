@@ -296,8 +296,8 @@ internal static class WorkshopSaveChecks
             ?? throw new Exception("missing game-start baseline");
         var first = Start();
         string autosave = Path.Combine(Make(runRoot, "current", 15, 1), "0");
-        check(first.LatestChange(runSettings, default) is { IsAutosave: true } &&
-            first.LatestChange(runSettings, default) is null, "first save after an empty start is backed up only once");
+        check(first.LatestChange(runSettings, default) is { Slot.IsAutosave: true } initial &&
+            initial.Matches(first.LatestChange(runSettings, default)), "a scan alone does not consume the first save");
         var noChange = Start();
         File.SetLastWriteTimeUtc(autosave, savedAt);
         string duplicate = Path.Combine(Make(runRoot, "current", 1, 1), "0");
@@ -306,25 +306,32 @@ internal static class WorkshopSaveChecks
         var changed = Start();
         File.WriteAllText(autosave, "ASAV data-9");
         File.SetLastWriteTimeUtc(autosave, savedAt);
-        check(changed.LatestChange(runSettings, default) is { IsAutosave: true },
+        check(changed.LatestChange(runSettings, default) is { Slot.IsAutosave: true },
             "changed progress is detected even with the same size, version and timestamp");
         var newest = Start();
         File.WriteAllText(autosave, "ASAV data-7");
         File.SetLastWriteTimeUtc(autosave, savedAt);
         File.WriteAllText(duplicate, "ASAV data-8");
         File.SetLastWriteTimeUtc(duplicate, savedAt.AddSeconds(1));
-        check(newest.LatestChange(runSettings, default)?.SlotNumber == 1,
+        check(newest.LatestChange(runSettings, default)?.Slot.SlotNumber == 1,
             "normal exit chooses the newest changed slot, including manual progress");
+        bool Invalidated(CloudSaveRun run)
+        {
+            try { run.LatestChange(runSettings, default); return false; }
+            catch (WorkshopSaveChangedException) { return true; }
+        }
+        await CloudBackupChecks.RunAsync(runSettings, plan, autosave, check);
         var moved = Start();
         runSettings.Saves.Dir = target;
-        check(CloudSaveRun.Capture(runSettings, "run-port", plan, default) is null &&
-            moved.LatestChange(runSettings, default) is null,
+        check(CloudSaveRun.Capture(runSettings, "run-port", plan, default, out var unrelated) is null && unrelated is null &&
+            Invalidated(moved),
             "a different configured directory cannot supply an unrelated backup");
         runSettings.Saves.Dir = runRoot;
         var ambiguous = Start();
         Make(runRoot, "other", 4, 3);
-        check(ambiguous.LatestChange(runSettings, default) is null &&
-            CloudSaveRun.Capture(runSettings, "run-port", plan, default) is null,
+        check(Invalidated(ambiguous) &&
+            CloudSaveRun.Capture(runSettings, "run-port", plan, default, out var unreadable) is null &&
+            unreadable?.Matches(runSettings) == true,
             "unattended backups never guess between two players");
     }
 }

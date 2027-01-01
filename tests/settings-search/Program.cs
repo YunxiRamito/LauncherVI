@@ -265,18 +265,33 @@ foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
     var window = new SettingSearchResult(0, page, text["settingsRememberWindowBounds"],
         text["settingsRememberWindowBoundsDescription"], Activate);
     var tray = new SettingSearchResult(0, page, text["settingsTrayCloseLabel"], "", Activate, text["settingsTrayCloseTray"]);
+    var gameExit = new SettingSearchResult(0, page, text["settingsGameExitLabel"], text["settingsGameExitDescription"],
+        Activate, string.Join(" ", text["settingsGameExitShow"], text["settingsGameExitQuit"]));
+    var cleanup = new SettingSearchResult(0, page, text["memoryCleanupLabel"], text["memoryCleanupDescription"],
+        Activate, string.Join(" ", text["memoryCleanupOff"], text["memoryCleanupLow"], text["memoryCleanupAlways"]));
     List<SettingSearchResult> items =
     [
         new(0, page, page, text["settingsOverviewGeneral"], null, window.Title),
         window, tray,
         new(1, text["notifications"], text["noticeQuietMode"], text["noticeQuietHelp"], Activate),
-        new(2, text["precompile"], text["precompileOnLaunchLabel"], "", Activate)
+        new(2, text["precompile"], text["precompileOnLaunchLabel"], "", Activate),
+        gameExit, cleanup
     ];
     SettingSearchResult[] Search(string query) => SettingSearchResult.Find(items, query);
     Check(Search(window.Title)[0] == window, language + " exact setting before category keyword");
     Check(Search(page + "　" + window.Title)[0] == window, language + " category and label");
     Check(Search(window.Description).Contains(window), language + " description");
     Check(Search(tray.Keywords).Contains(tray), language + " fixed choice");
+    Check(Search(gameExit.Title).First() == gameExit && Search(gameExit.Description).Contains(gameExit) &&
+        Search(text["settingsGameExitShow"]).Contains(gameExit) && Search(text["settingsGameExitQuit"]).Contains(gameExit),
+        language + " find the game exit preference by its title, description and either action");
+    Check(Search(cleanup.Title).First() == cleanup && Search(cleanup.Description).Contains(cleanup) &&
+        new[] { "memoryCleanupOff", "memoryCleanupLow", "memoryCleanupAlways" }
+            .All(key => Search(text[key]).Contains(cleanup)),
+        language + " find memory cleanup by title, description and all three choices");
+    foreach (string key in new[] { "settingsGameExitSaveFailed", "gameExitCloudFailedTitle", "gameExitCloudFailedBody",
+        "gameExitCloudRetry", "gameExitAnyway", "gameExitReturn", "gameExitCloudUnavailable" })
+        Check(!string.IsNullOrWhiteSpace(text[key]) && text[key] != key, language + " localized " + key);
     Check(Search(items[3].Title)[0] == items[3], language + " notification");
     Check(Search(items[4].Title)[0] == items[4], language + " switch header");
     foreach (var (key, help) in new[] { ("savesSection", "settingsOverviewSaves"), ("repositorySection", "settingsOverviewRepository") })
@@ -336,6 +351,23 @@ foreach (var pane in new[] { "SettingsPane", "PrecompilePane", "GameDirectoryPan
     if (pane == "SettingsPane")
     {
         XElement Named(string id) => elements.Single(e => (string?)e.Attribute(x + "Name") == id);
+        var gameExit = Named("GameExitComboBox");
+        Check(gameExit.Name.LocalName == "LauncherComboBox" &&
+              (string?)gameExit.Attribute("AutomationProperties.AutomationId") == "GameExitComboBox" &&
+              gameExit.Ancestors().Contains(Named("GeneralSettingsContent")) &&
+              gameExit.Elements().Select(e => (string?)e.Attribute("Tag")).SequenceEqual(["show", "exit"]) &&
+              Named("GameExitLabel").Parent == Named("GameExitDescription").Parent &&
+              Named("GameExitLabel").Parent?.Parent == gameExit.Parent,
+              "General provides one labeled, non-wheel game exit picker with the safe choice first");
+        var cleanup = Named("MemoryCleanupComboBox");
+        Check(cleanup.Name.LocalName == "LauncherComboBox" &&
+              (string?)cleanup.Attribute("AutomationProperties.AutomationId") == "MemoryCleanupComboBox" &&
+              cleanup.Ancestors().Contains(Named("GeneralSettingsContent")) &&
+              cleanup.Elements().Select(e => (string?)e.Attribute("Tag")).SequenceEqual(["off", "low", "always"]) &&
+              Named("MemoryCleanupLabel").Parent == Named("MemoryCleanupDescription").Parent &&
+              Named("MemoryCleanupLabel").Parent?.Parent == cleanup.Parent &&
+              Named("MemoryCleanupSaveError").Parent == cleanup.Parent,
+              "General offers a labeled three-way memory policy and an inline save error");
         var host = Named("DialHost");
         var gutter = Named("DialGutter");
         Check(gutter.Parent == Named("ContentArea") && (string?)gutter.Attribute("Width") == "0" &&

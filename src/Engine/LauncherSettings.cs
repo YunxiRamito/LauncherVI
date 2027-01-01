@@ -252,12 +252,31 @@ internal sealed class SilentOverride
     public List<string> ArgsTemplate { get; set; } = [];
 }
 
+internal enum MemoryCleanupMode { Off, LowMemory, Always }
+
 internal sealed class LaunchSettings
 {
     public bool Silent { get; set; } = true;
     public Dictionary<string, SilentOverride> SilentOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool SingleInstance { get; set; } = true;
+    // Older launchers read this switch. A missing or true switch retains the
+    // original low-memory policy unless the user has explicitly opted in.
     public bool CleanMemoryBeforeGame { get; set; } = true;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CleanMemoryEveryLaunch { get; set; }
+    [JsonIgnore]
+    public MemoryCleanupMode MemoryCleanup
+    {
+        get => !CleanMemoryBeforeGame ? MemoryCleanupMode.Off :
+            CleanMemoryEveryLaunch ? MemoryCleanupMode.Always : MemoryCleanupMode.LowMemory;
+        set
+        {
+            CleanMemoryBeforeGame = value != MemoryCleanupMode.Off;
+            CleanMemoryEveryLaunch = value == MemoryCleanupMode.Always;
+        }
+    }
+    /// <summary>仅在游戏正常结束并完成收尾后退出启动器。旧配置默认返回主界面。</summary>
+    public bool ExitAfterGame { get; set; }
     /// <summary>开启后，首次部署或更新完端口会自动衔接着色器预编译并启动游戏；关闭（默认）时安装与启动分离。</summary>
     public bool OneClickLaunch { get; set; }
     public bool AutoRetrySeriesS { get; set; } = true;

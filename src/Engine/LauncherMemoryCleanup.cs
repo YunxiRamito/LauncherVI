@@ -8,7 +8,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace LauncherVI.Engine;
 
-internal enum MemoryCleanupResult { Disabled, Completed, Declined, Unavailable, TimedOut }
+internal enum MemoryCleanupResult { Disabled, Skipped, Completed, Declined, Unavailable, TimedOut }
 
 internal enum MemoryHeadroomLevel { Healthy, Low, Critical }
 
@@ -64,12 +64,26 @@ internal static class LauncherMemoryCleanup
     internal static string FormatGiB(ulong bytes) =>
         (bytes / (double)(1UL << 30)).ToString("0.0", CultureInfo.InvariantCulture);
 
-    // Headroom affects warnings only. Each enabled game launch requests one helper.
-    internal static async Task<MemoryCleanupResult> BeforeGameAsync(bool enabled, CancellationToken token,
-        Func<CancellationToken, Task<int>>? start = null, Action? onStarting = null)
+    // Commit pressure can warrant a warning, but only measured physical memory
+    // below the threshold may request elevation in the default mode.
+    internal static bool NeedsCleanup(SystemMemoryHeadroom? sample) =>
+        sample is { TotalPhysicalBytes: > 0, AvailablePhysicalBytes: < LowPhysicalBytes } mem &&
+        mem.AvailablePhysicalBytes <= mem.TotalPhysicalBytes;
+
+    internal static async Task<MemoryCleanupResult> BeforeGameAsync(MemoryCleanupMode mode, CancellationToken token,
+        Func<CancellationToken, Task<int>>? start = null, Action? onStarting = null,
+        Func<SystemMemoryHeadroom?>? readMemory = null)
     {
         token.ThrowIfCancellationRequested();
-        if (!enabled) return MemoryCleanupResult.Disabled;
+        if (mode == MemoryCleanupMode.Off) return MemoryCleanupResult.Disabled;
+        if (mode != MemoryCleanupMode.Always)
+        {
+            SystemMemoryHeadroom? sample;
+            try { sample = (readMemory ?? ReadMemoryHeadroom)(); }
+            catch (Exception) { sample = null; }
+            token.ThrowIfCancellationRequested();
+            if (mode != MemoryCleanupMode.LowMemory || !NeedsCleanup(sample)) return MemoryCleanupResult.Skipped;
+        }
         onStarting?.Invoke();
         token.ThrowIfCancellationRequested();
         MemoryCleanupResult result;

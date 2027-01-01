@@ -1,6 +1,18 @@
 using System.IO.Compression;
 using LauncherVI.Engine;
 
+if (args is ["--memory"])
+{
+    int checks = 0;
+    await MemoryCleanupChecks.RunAsync((ok, message) =>
+    {
+        if (!ok) throw new InvalidOperationException(message);
+        checks++;
+    });
+    Console.WriteLine($"PASS: {checks} simulated memory checks");
+    return;
+}
+
 if (args.Length != 1 || !Path.IsPathFullyQualified(args[0]))
     throw new ArgumentException("Pass an absolute temporary directory on the project drive.");
 

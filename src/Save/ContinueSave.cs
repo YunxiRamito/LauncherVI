@@ -21,6 +21,18 @@ internal sealed class ContinueSave
 
     private Context? _context;
     private int _generation;
+
+    // The completed plan can point at a trial or recovery directory. A later
+    // install at the same path must use its own preview, even at the same version.
+    internal static Func<bool>? CaptureExitTarget(WindowSettings access, string repo,
+        string? runVersion, string? portDirectory)
+    {
+        var expected = Context.Capture(access.Current, repo);
+        if (string.IsNullOrWhiteSpace(portDirectory) || expected.PortDir != portDirectory ||
+            expected.Version != runVersion) return null;
+        return () => !access.Game.IsRunning && Context.Capture(access.Current, repo) == expected;
+    }
+
     internal IReadOnlyList<LauncherSaves.SlotChoice> Options { get; private set; } = [];
     internal bool HasPending => _context is { Pending.Length: > 0 };
     internal bool RouteAvailable { get; private set; }

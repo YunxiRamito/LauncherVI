@@ -11,5 +11,6 @@
     <Compile Include="NoticeDismissTestStubs.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="../../src/Shared/LauncherInfoWindowClient.cs" Link="LauncherInfoWindowClient.cs" />
+    <Compile Include="../../src/Shared/LauncherInfoWindowClient.Scout.cs" Link="LauncherInfoWindowClient.Scout.cs" />
   </ItemGroup>
 </Project>

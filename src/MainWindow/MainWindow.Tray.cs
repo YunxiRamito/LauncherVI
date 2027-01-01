@@ -65,7 +65,7 @@ public sealed partial class MainWindow
         // 关机/注销时不能把关闭拦成“收进托盘”，也不应在此时交接更新。
         if (_exitRequested || Environment.HasShutdownStarted)
             return;
-        if (_tray is null && !_settingsSession.Game.IsRunning && !HasPendingTasks)
+        if (_tray is null && !_settingsSession.Game.IsRunning && !_deferredExit.Finishing && !HasPendingTasks)
         {
             _exitRequested = true;
             return;
@@ -74,7 +74,7 @@ public sealed partial class MainWindow
         args.Cancel = true;
 
         // 已经弹着确认框时再点 X 直接忽略，避免叠出好几个对话框。
-        if (_closePromptOpen || _taskExitPromptOpen)
+        if (_closePromptOpen || _taskExitPromptOpen || _gameExitPromptOpen)
             return;
 
         _ = _modules.Core.RunAsync("PromptClose", () => PromptCloseAsync());
@@ -209,7 +209,11 @@ public sealed partial class MainWindow
             tray.EnsureAttached();
             if (tray.IsAttached) Engine.LauncherLog.Write("tray", "通知区图标已恢复");
         }
-        if (!_hiddenInTray && !IsWindowMinimized()) _deferredExit.Cancel();
+        if (!_hiddenInTray && !IsWindowMinimized() && !_gameExitPromptOpen && (_minimizedForGame || _deferredExit.Pending))
+        {
+            _minimizedForGame = false;
+            _deferredExit.Cancel();
+        }
     }
 
     private void Window_TrayClosed()
@@ -267,10 +271,14 @@ public sealed partial class MainWindow
 
     internal void ShowFromTray()
     {
-        if (_closed)
-            return;
-
+        if (_closed) return;
         _deferredExit.Cancel();
+        _minimizedForGame = false;
+        ShowLauncherWindow();
+    }
+
+    private void ShowLauncherWindow()
+    {
         _trayLifetime.Restore();
         StopTrayMemoryTimer();
 
@@ -361,7 +369,8 @@ public sealed partial class MainWindow
 
     private void RequestExit(bool warnedAboutTasks)
     {
-        if (_exitRequested || _closed) return;
+        if (_exitRequested || _closed || _gameExitPromptOpen) return;
+        bool wasWaiting = _deferredExit.Pending || _deferredExit.Finishing;
         var decision = _deferredExit.Decide(Environment.HasShutdownStarted, warnedAboutTasks, () => HasPendingTasks);
         if (decision == GameSettingsSession.DeferredExit.Decision.Confirm)
         {
@@ -379,7 +388,7 @@ public sealed partial class MainWindow
             {
                 _trayHintShown = true;
                 HideToTray();
-                _tray?.Notify("Launcher VI", ExitAfterGameLabel);
+                if (!wasWaiting) _tray?.Notify("Launcher VI", ExitAfterGameLabel);
             }
             else
             {
