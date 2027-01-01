@@ -29,7 +29,7 @@ internal sealed class GameExitCoordinator(OperationReports reports, ModuleLifeti
         FallbackFpsCollector? benchmarkFpsObserver, bool exitedBeforeWindow, string? runVersion,
         RepositoryVersion? runContract, string? runPortDir,
         Task<KnownGoodRun?>? recoveryCapture, Func<GameExitResult, string?, Task> record,
-        Func<GameExitRetry, string?, Task<bool>> restart, GameExitActions actions)
+        Func<GameExitRetry, string?, Task<bool>>? restart, GameExitActions actions)
     {
         void PublishSample(int? exitCode, bool forced, string? summary)
         {
@@ -84,7 +84,7 @@ internal sealed class GameExitCoordinator(OperationReports reports, ModuleLifeti
                 elapsedSeconds: outcome.Seconds, nativeExit: nativeExit, runVersion: runVersion));
         }
 
-        if (result.CanRetry && plan is not null)
+        if (restart is not null && result.CanRetry && plan is not null)
         {
             GameExitRetry? retry = null;
             await lifetime.RunAsync("game.retry-plan", async () =>

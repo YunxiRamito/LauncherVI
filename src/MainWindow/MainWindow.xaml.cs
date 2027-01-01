@@ -205,6 +205,12 @@ public sealed partial class MainWindow : Window
             RepositoryPickerPanel = LauncherRepositoryPickerPanel.CreateForShell(_updateStartup.Probing,
                 repositories.Publish, _icons, _modules.Repository.Token);
             _modules.Repository.OnClose("repository.picker", RepositoryPickerPanel.Shutdown);
+            _multiplayer = new(_modules.GameLaunch, network, () => MultiplayerIdentity.Capture(identity, preferences),
+                new(settings, repositories, portOperation, updateCoordinator, network,
+                    () => new(SelectedRepository, RepositoryPickerPanel.SelectedVersion), () => jobs.Active().Count > 0),
+                new(() => MpBusy, () => _text.Language, ShowMultiplayerSelection, PaintMultiplayer, MpError,
+                    () => PlayThemeSound("select"), SignInMultiplayerAsync, ShowMultiplayerStatusAsync,
+                    AskMultiplayerAnswersAsync, TrustMultiplayerAsync, PickMultiplayerSourceAsync, LaunchMultiplayerAsync));
             RepositoryPickerPanel.Name = nameof(RepositoryPickerPanel);
             Canvas.SetZIndex(RepositoryPickerPanel, Canvas.GetZIndex(SavePickerPanel));
             ScaledContent.Children.Insert(ScaledContent.Children.IndexOf(SavePickerPanel), RepositoryPickerPanel);
@@ -1302,7 +1308,9 @@ public sealed partial class MainWindow : Window
     {
         if (_closed) return;
         enabled = enabled && !MainInteractionBlocked;
-        Stage.IsHitTestVisible = enabled;
+        Stage.IsHitTestVisible = enabled && _visiblePage != ShellPage.Multiplayer;
+        MultiplayerPane.IsHitTestVisible = enabled && _visiblePage == ShellPage.Multiplayer;
+        enabled = enabled && _visiblePage != ShellPage.Multiplayer;
         LauncherAnnouncementBar.IsEnabled = enabled && _barNotice is not null && _visiblePage == ShellPage.Home;
         DatabaseHost.IsHitTestVisible = enabled && OnLaunchPage &&
             DatabaseHost.Visibility == Visibility.Visible;

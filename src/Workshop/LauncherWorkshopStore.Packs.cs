@@ -15,20 +15,110 @@ internal static partial class LauncherWorkshopStore
         ".png", ".jpg", ".jpeg", ".webp", ".dds", ".wav", ".ogg"
     };
 
-    private static readonly string[] UrsaBinaries =
-        ["winmm.dll", "native/winmm.dll", "plugins/ursa_core.asi", "Ursa_卡密激活器.exe"];
+    private static readonly string[] UrsaSharedBinaries = ["winmm.dll", "native/winmm.dll", "Ursa_卡密激活器.exe"];
+    private static readonly string[] UrsaLegacyBinaries = [.. UrsaSharedBinaries, "plugins/ursa_core.asi"];
+    private static readonly string[] UrsaIsolatedBinaries =
+        [.. UrsaSharedBinaries, "mods/UrsaBootstrap.dll", "ursa_data/ursa_engine_v061.dll"];
+
+    // Both generations use ursa-v1. Select one complete file contract from the
+    // installed or incoming core, never from the contents of an individual ZIP.
+    internal static bool IsolatedUrsaCore(string version) =>
+        !string.IsNullOrEmpty(version) && LauncherVersionRequirement.Parse(version) >= new Version(0, 6, 1);
+
+    private static string[] UrsaBinaries(bool isolated) => isolated ? UrsaIsolatedBinaries : UrsaLegacyBinaries;
+
+    private static bool UrsaMergedTable(string path) =>
+        path.Equals("ursa_data/vfs/stream/rvr_generated/lights_and_vehicleinfo.zmt", StringComparison.OrdinalIgnoreCase) ||
+        path.Equals("ursa_data/vfs/platform/data/vehiclehandling.zmt", StringComparison.OrdinalIgnoreCase);
+
+    // A bin-profile pack records paths from the build root. Another Mod may
+    // already own the same physical file from a bin or bin/mods inventory.
+    private static bool SharesDeploymentRoot(WorkshopInstalledRecord? target, string root, string otherRoot) =>
+        LauncherWorkshopRegistry.MatchesBuildPath(otherRoot, root) ||
+        (target is { Id: "community.ursa", PackLayout: "ursa-v1" or "ursa-v2", PackTargetPrefix: "bin" } &&
+            LauncherWorkshopRegistry.MatchesBuildPath(otherRoot, Path.Combine(root, "bin")));
+
+    // Call only after validating the installed inventory. An incoming manifest
+    // cannot establish ownership of a pre-existing file, even at these two paths.
+    private static bool OwnedUrsaMergedTable(WorkshopInstalledRecord record, string rel) =>
+        record is { Id: "community.ursa", Kind: "mod", SourceType: "workshop",
+            PackLayout: "ursa-v1" or "ursa-v2", PackComponents: [var core, ..] } &&
+        (record.PackTargetPrefix == "bin"
+            ? rel.StartsWith("bin/", StringComparison.OrdinalIgnoreCase) && UrsaMergedTable(rel[4..])
+            : UrsaMergedTable(rel)) &&
+        (record.PackLayout == "ursa-v2" || IsolatedUrsaCore(core.Version)) &&
+        core.Files.Contains(rel, StringComparer.OrdinalIgnoreCase) &&
+        HostedDownloads.Digest(record.FileHashes.GetValueOrDefault(rel));
+
+    private static readonly string[] UrsaV2Binaries =
+        ["winmm.dll", "mods/UrsaBootstrap.dll", "ursa_data/ursa_engine_v061.dll", "Ursa_卡密激活器.exe"];
+
+    private static readonly HashSet<string> UrsaV2Data = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".zft", ".zmt", ".zdr", ".ztd", ".zdd", ".zbn", ".zcd", ".ztx", ".json", ".toml",
+        ".ini", ".cfg", ".txt", ".png", ".jpg", ".jpeg", ".webp", ".dds", ".bin", ".wav",
+        ".ogg", ".dat", ".xml"
+    };
+
+    // SixM belongs to multiplayer. The pack owns only the reviewed Ursa binaries.
+    private static bool UrsaV2Allowed(string path, bool core, bool installed)
+    {
+        const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
+        if (UrsaV2Binaries.Contains(path, StringComparer.OrdinalIgnoreCase) ||
+            path == "安装与卡密激活说明.txt" || installed && path == "runtime/winmm.dll")
+            return core;
+        if (!path.StartsWith("ursa_data/", ignoreCase) ||
+            path.StartsWith("ursa_data/backup_legacy/", ignoreCase) ||
+            (!core && UrsaMergedTable(path))) return false;
+        if (UrsaV2Data.Contains(Path.GetExtension(path))) return true;
+        return core && (path.Equals("ursa_data/tools/apply_gpu_preset.ps1", ignoreCase) ||
+            path.StartsWith("ursa_data/f8_zh/", ignoreCase) &&
+            Path.GetExtension(path).ToLowerInvariant() is ".html" or ".js" or ".css");
+    }
+
+    // Called under the repository lease and inventory gate, after normal overwrite checks.
+    // A loose legacy core is user data. Keep the backup even if later registration fails.
+    private static string? QuarantineLegacyUrsa(string root, string? targetPrefix, HashSet<string> foreign)
+    {
+        string prefix = targetPrefix == "bin" ? "bin/" : "";
+        var moves = new List<(string Source, string Backup)>();
+        foreach (string folder in new[] { "plugins", "mods" })
+        {
+            string source = $"{prefix}{folder}/ursa_core.asi";
+            string path = CheckedSlot(root, source);
+            if (!Occupied(path)) continue;
+            if (foreign.Contains(path)) return source;
+            string backup = $"{prefix}ursa_data/backup_legacy/{folder}-{Guid.NewGuid():N}.asi.bak";
+            if (Occupied(CheckedSlot(root, backup))) return backup;
+            moves.Add((source, backup));
+        }
+        int moved = 0;
+        try
+        {
+            foreach (var (source, backup) in moves)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(CheckedSlot(root, backup))!);
+                File.Move(CheckedSlot(root, source), CheckedSlot(root, backup));
+                moved++;
+            }
+        }
+        catch
+        {
+            while (moved > 0)
+            {
+                var (source, backup) = moves[--moved];
+                File.Move(CheckedSlot(root, backup), CheckedSlot(root, source));
+            }
+            throw;
+        }
+        return null;
+    }
 
     private static WorkshopPackTarget? UrsaTargetProfile(WorkshopPack pack, ModTargetBuild target,
         string? root = null)
     {
-        if (pack.Layout != "ursa-v1") return null;
-        WorkshopPackTarget? profile = null;
-        if (pack.Targets is not null && pack.Targets.TryGetValue(target.Repo, out var declared))
-            profile = declared;
-        else if (target.Repo.Equals("skuza-oss/vodka", StringComparison.OrdinalIgnoreCase))
-            profile = new WorkshopPackTarget("", true, "0.9.6");
-        else if (target.Repo.Equals("recompdev/tequila", StringComparison.OrdinalIgnoreCase))
-            profile = new WorkshopPackTarget("", false, "");
+        if (!pack.IsUrsa) return null;
+        var profile = pack.Targets?.GetValueOrDefault(target.Repo) ?? WorkshopPack.DefaultTarget(pack.Layout, target.Repo);
         if (profile is null) return null;
         if (profile.Prefix == "bin" && !Directory.Exists(Path.Combine(root ?? target.Directory, "bin")))
             return null;
@@ -49,23 +139,44 @@ internal static partial class LauncherWorkshopStore
         return profile?.Prefix == "bin" ? Path.Combine(target.Directory, "bin") : target.Directory;
     }
 
-    private enum PackFileRole { Data, ModsCore, UrsaCore }
+    private enum PackFileRole { Data, ModsCore, UrsaCore, UrsaData, UrsaV2Core, UrsaV2Data }
 
     // Use manifest order, never selection/download order. A required add-on is still data-only.
     private static PackFileRole PackRole(string layout, bool first, bool? required) => (layout, first, required) switch
     {
         ("mods-dir", true, true) => PackFileRole.ModsCore,
         ("ursa-v1", true, _) => PackFileRole.UrsaCore,
+        ("ursa-v1", false, _) => PackFileRole.UrsaData,
+        ("ursa-v2", true, _) => PackFileRole.UrsaV2Core,
+        ("ursa-v2", false, _) => PackFileRole.UrsaV2Data,
         _ => PackFileRole.Data
     };
 
-    private static bool PackPathAllowed(string path, PackFileRole role, bool installed, string? targetPrefix = null)
+    private static bool PackPathAllowed(string path, PackFileRole role, bool isolatedUrsa, bool installed,
+        string? targetPrefix = null)
     {
         if (!LocalModMigration.SafeRelative(path)) return false;
         if (targetPrefix == "bin")
         {
             if (!path.StartsWith("bin/", StringComparison.OrdinalIgnoreCase)) return false;
             path = path[4..];
+        }
+        if (role is PackFileRole.UrsaCore or PackFileRole.UrsaData or PackFileRole.UrsaV2Core or PackFileRole.UrsaV2Data)
+        {
+            // Never claim runtime state, including on a clean install or under another prefix.
+            if (Path.GetFileName(path).ToLowerInvariant() is "ursa_seat.lic" or "ursa_garage_store.json" or
+                "ursa_plate_seals.json" or "ui_settings.json" or "ursa_perf_mode.json") return false;
+            if (role is PackFileRole.UrsaV2Core or PackFileRole.UrsaV2Data)
+                return UrsaV2Allowed(path, role == PackFileRole.UrsaV2Core, installed);
+            bool core = role == PackFileRole.UrsaCore;
+            if (core && (UrsaBinaries(isolatedUrsa).Contains(path, StringComparer.OrdinalIgnoreCase) ||
+                (!isolatedUrsa && path == "安装与卡密激活说明.txt") || (installed && path == "runtime/winmm.dll")))
+                return true;
+            if (isolatedUrsa)
+                return (path.StartsWith("ursa_data/vfs/", StringComparison.OrdinalIgnoreCase) ||
+                        path.StartsWith("ursa_data/4s/", StringComparison.OrdinalIgnoreCase)) &&
+                    (core || !UrsaMergedTable(path)) &&
+                    Path.GetExtension(path).ToLowerInvariant() is ".zft" or ".zdr" or ".zmt" or ".json" or ".png";
         }
         const string mods = "mods/";
         if (path.StartsWith(mods, StringComparison.OrdinalIgnoreCase))
@@ -77,8 +188,7 @@ internal static partial class LauncherWorkshopStore
             return role == PackFileRole.ModsCore && extension.Equals(".dll", StringComparison.OrdinalIgnoreCase) &&
                 leaf.Length > extension.Length && !leaf.Contains('/') && leaf.Length + DisabledSuffix.Length <= 255;
         }
-        return role == PackFileRole.UrsaCore && (UrsaBinaries.Contains(path, StringComparer.OrdinalIgnoreCase) ||
-            path == "安装与卡密激活说明.txt" || (installed && path == "runtime/winmm.dll"));
+        return false;
     }
 
     // Discovery and download preflight must agree on the existing ledger. Missing
@@ -91,11 +201,15 @@ internal static partial class LauncherWorkshopStore
     internal static bool ValidPackInventory(WorkshopInstalledRecord record)
     {
         if (record.PackComponents is not { Count: > 0 } components ||
-            record.PackLayout is not ("mods-dir" or "ursa-v1") ||
-            (record.PackLayout == "ursa-v1" && record.Id != "community.ursa") ||
+            record.PackLayout is not ("mods-dir" or "ursa-v1" or "ursa-v2") ||
+            (WorkshopPack.IsUrsaLayout(record.PackLayout) && record.Id != "community.ursa") ||
             record.PackTargetPrefix is not (null or "" or "bin") ||
             (record.PackLayout == "mods-dir" && !string.IsNullOrEmpty(record.PackTargetPrefix)) ||
             record.Files.Count != record.FileHashes.Count) return false;
+        bool ursa = WorkshopPack.IsUrsaLayout(record.PackLayout);
+        if (ursa && (components[0] is not { Version.Length: > 0 } core || core.Required == false ||
+            LauncherVersionRequirement.Parse(core.Version) is null)) return false;
+        bool isolatedUrsa = record.PackLayout == "ursa-v1" && IsolatedUrsaCore(components[0].Version);
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < components.Count; i++)
@@ -105,20 +219,29 @@ internal static partial class LauncherWorkshopStore
             var role = PackRole(record.PackLayout, i == 0, part.Required);
             foreach (string rel in part.Files)
             {
-                if (string.IsNullOrEmpty(rel) || !PackPathAllowed(rel, role, installed: true, record.PackTargetPrefix) ||
+                if (string.IsNullOrEmpty(rel) || !PackPathAllowed(rel, role, isolatedUrsa, installed: true, record.PackTargetPrefix) ||
                     !files.Add(rel) || record.FileHashes.GetValueOrDefault(rel) is not { Length: 64 })
                     return false;
             }
         }
         if (files.Count != record.Files.Count || !files.SetEquals(record.Files)) return false;
-        if (record.PackLayout != "mods-dir") return true;
+        if (ursa)
+        {
+            string prefix = record.PackTargetPrefix == "bin" ? "bin/" : "";
+            bool v2 = record.PackLayout == "ursa-v2";
+            var binaries = v2 ? UrsaV2Binaries : UrsaBinaries(isolatedUrsa);
+            if (!binaries.All(name => components[0].Files.Contains(prefix + name, StringComparer.OrdinalIgnoreCase)) ||
+                v2 && (components[0].Required != true || record.ProxyFiles is not [var proxy] ||
+                    !string.Equals(proxy, prefix + "winmm.dll", StringComparison.OrdinalIgnoreCase))) return false;
+        }
+        else if (record.ProxyFiles is not { Count: 0 }) return false;
         // Enable also consumes DisabledFiles directly. A data-only pack owns no such slots.
         if (!files.Any(IsToggleablePlugin)) return record.DisabledFiles is { Count: 0 };
 
         // Older data-only packs have no required flag. A native core must have a complete
         // digest-bound component ledger and exactly the active/disabled slots it owns.
         if (record is not { Kind: "mod", SourceType: "workshop", InstallLayout: LauncherWorkshopCatalogParser.LayoutModsDir,
-                ProxyFiles.Count: 0, DisabledFiles: { } disabled } ||
+                DisabledFiles: { } disabled } ||
             string.IsNullOrWhiteSpace(components[0].Id) || !HostedDownloads.Digest(components[0].Sha256) ||
             !string.Equals(record.Sha256, PackDigest(record), StringComparison.OrdinalIgnoreCase)) return false;
         var remaining = new HashSet<string>(disabled, StringComparer.OrdinalIgnoreCase);
@@ -151,6 +274,7 @@ internal static partial class LauncherWorkshopStore
     {
         var staged = new List<StagedPartFile>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool isolatedUrsa = pack.Layout == "ursa-v1" && IsolatedUrsaCore(pack.Components[0].Version);
         long remaining = 8L << 30;
         int remainingEntries = 16384;
         foreach (var part in plan.Downloads)
@@ -171,10 +295,11 @@ internal static partial class LauncherWorkshopStore
                 string rel = entry.FullName.Replace('\\', '/');
                 bool directory = rel.EndsWith('/');
                 if (--remainingEntries < 0 || entry.Length > remaining ||
+                    (pack.Layout == "ursa-v2" && entry.FullName.Contains('\\')) ||
                     ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000 ||
                     (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0 ||
                     (directory ? entry.Length != 0 || !LocalModMigration.SafeRelative(rel[..^1])
-                        : !PackPathAllowed(rel, role, installed: false) || !names.Add(rel)))
+                        : !PackPathAllowed(rel, role, isolatedUrsa, installed: false) || !names.Add(rel)))
                     throw new InvalidDataException("Invalid component archive member.");
                 if (directory) continue;
                 remaining -= entry.Length;
@@ -182,7 +307,9 @@ internal static partial class LauncherWorkshopStore
                 ExtractChecked(entry, file);
                 staged.Add(new(part.Id, rel, file, ComputeFileSha256(file)));
             }
-            if (start == staged.Count || (role == PackFileRole.UrsaCore && !UrsaBinaries.All(names.Contains)))
+            if (start == staged.Count || (role == PackFileRole.UrsaCore &&
+                (!part.Required || !UrsaBinaries(isolatedUrsa).All(names.Contains))) ||
+                (role == PackFileRole.UrsaV2Core && (!part.Required || !UrsaV2Binaries.All(names.Contains))))
                 throw new InvalidDataException("Incomplete component.");
         }
         return staged;
@@ -195,7 +322,6 @@ internal static partial class LauncherWorkshopStore
     private static WorkshopInstalledRecord ClonePackRecord(WorkshopInstalledRecord previous)
     {
         var next = CloneRecord(previous);
-        next.PackTargetPrefix = previous.PackTargetPrefix;
         next.PluginRollbackHash = previous.PluginRollbackHash;
         next.InstalledAt = DateTimeOffset.UtcNow.ToString("O");
         return next;
@@ -236,9 +362,9 @@ internal static partial class LauncherWorkshopStore
         LauncherWorkshopRegistry? registry = null, Func<string, string?>? runningProcessChecker = null)
     {
         if (item is not { Kind: "mod", PackageMode: "mod-pack", Pack: { } pack } ||
-            pack.Layout is not ("mods-dir" or "ursa-v1") || pack.Components.Count == 0 ||
+            pack.Layout is not ("mods-dir" or "ursa-v1" or "ursa-v2") || pack.Components.Count == 0 ||
             (item.TargetRepos.Count > 0 && !item.TargetRepos.Contains(target.Repo, StringComparer.OrdinalIgnoreCase)) ||
-            (pack.Layout == "ursa-v1" && (item.Id != "community.ursa" ||
+            (pack.IsUrsa && (item.Id != "community.ursa" || pack.ActivationProvider != "ursa" ||
                 UrsaTargetProfile(pack, target) is null)))
             return RepairChanged(language);
 
@@ -316,7 +442,11 @@ internal static partial class LauncherWorkshopStore
             configured.PackComponents = [.. local.Retained];
             foreach (var removed in local.Removed)
                 foreach (string rel in removed.Files) configured.FileHashes.Remove(rel);
-            return CommitSelection(configured);
+            // A missing legacy car file must not prevent unpinning the old
+            // installation. A preference change neither writes nor adopts files.
+            bool preferencesOnly = previous.PackLayout == "ursa-v1" && local.Removed.Count == 0 &&
+                !IsolatedUrsaCore(previous.PackComponents![0].Version);
+            return CommitSelection(configured, preferencesOnly);
         }
 
         if (item.Pack is not { } pack || previous != null && (previous.PackLayout != pack.Layout ||
@@ -324,7 +454,7 @@ internal static partial class LauncherWorkshopStore
             return RepairChanged(language);
         if (MissingDependency(records, target, item.Id, item.EffectiveDependencies) is { } missing)
             return DependencyMissing(language, missing);
-        bool ursa = pack.Layout == "ursa-v1";
+        bool ursa = pack.IsUrsa;
         WorkshopPackTarget? ursaProfile = ursa ? UrsaTargetProfile(pack, target, root) : null;
         if (ursa && ursaProfile is null) return RepairChanged(language);
         if (ursa && ursaProfile!.RuntimeProxy &&
@@ -332,7 +462,7 @@ internal static partial class LauncherWorkshopStore
             version >= (LauncherVersionRequirement.Parse(ursaProfile.RuntimeProxyMinVersion) ?? new Version(0, 0)) &&
             (plan.RepairOnly
                 ? previous?.Files.Contains(UrsaTargetPath(ursaProfile, "runtime/winmm.dll"), comparer) == true
-                : Directory.Exists(Path.Combine(root, "runtime"))) &&
+                : Directory.Exists(Path.Combine(root, UrsaTargetPath(ursaProfile, "runtime")))) &&
             staged.SingleOrDefault(f => comparer.Equals(f.Path, "winmm.dll")) is { } proxy)
             staged.Add(proxy with { Path = "runtime/winmm.dll" });
         if (ursa && ursaProfile!.Prefix.Length > 0)
@@ -366,7 +496,8 @@ internal static partial class LauncherWorkshopStore
                     string path = CheckedSlot(root, LauncherModRollback.RecordedPath(previous, rel));
                     if (foreign.Contains(Path.GetFullPath(Path.Combine(root, rel)))) return Conflict(rel);
                     if (!Occupied(path)) missingFiles.Add(file);
-                    else if (!MatchesFile(root, path, file.Digest)) modifiedFiles.Add(rel);
+                    else if (!OwnedUrsaMergedTable(previous, rel) && !MatchesFile(root, path, file.Digest))
+                        modifiedFiles.Add(rel);
                 }
                 if (missingFiles.Count == start) return RepairChanged(language);
             }
@@ -435,7 +566,7 @@ internal static partial class LauncherWorkshopStore
             return RepairChanged(language);
         return CommitSelection(next);
 
-        WorkshopOperationResult CommitSelection(WorkshopInstalledRecord candidate)
+        WorkshopOperationResult CommitSelection(WorkshopInstalledRecord candidate, bool preferencesOnly = false)
         {
             candidate.Files = [.. candidate.FileHashes.Keys];
             if (!candidate.Enabled)
@@ -457,7 +588,7 @@ internal static partial class LauncherWorkshopStore
                     if (keep)
                     {
                         // Do not hash, overwrite or re-adopt a locally edited retained component.
-                        if (!File.Exists(path)) return Conflict(rel);
+                        if (!File.Exists(path) && (!preferencesOnly || Occupied(path))) return Conflict(rel);
                         continue;
                     }
                     if (!Occupied(path))
@@ -467,7 +598,11 @@ internal static partial class LauncherWorkshopStore
                     }
                     if (KeepConfig(rel)) continue;
                     string digest = previous!.FileHashes[rel];
-                    if (!MatchesFile(root, path, digest)) return Conflict(rel);
+                    // The engine merges extra vehicles into these two tables. Bind
+                    // the transaction to the observed bytes so rollback restores
+                    // the player's exact pre-update tables, not the ZIP defaults.
+                    if (OwnedUrsaMergedTable(previous, rel)) digest = ComputeFileSha256(path);
+                    else if (!MatchesFile(root, path, digest)) return Conflict(rel);
                     owned.Add(path, digest);
                 }
             }
@@ -498,6 +633,9 @@ internal static partial class LauncherWorkshopStore
             if (!CurrentDeploymentTarget(target) || registry.InventoryStamp() != stamp) return RepairChanged(language);
             if (record.Enabled && record.PackLayout == "mods-dir" && LoaderConflict(root, changes.Select(f => f.Path)))
                 return new(false, LoaderConflictMessage(language));
+            if (item != null && record.PackLayout == "ursa-v2" && changes.Count > 0 &&
+                QuarantineLegacyUrsa(root, record.PackTargetPrefix, foreign) is { } blocked)
+                return Conflict(blocked);
             var publication = new ModPublication(root, "");
             try
             {

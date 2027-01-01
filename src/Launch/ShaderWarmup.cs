@@ -5,12 +5,25 @@ namespace LauncherVI;
 
 internal sealed record ShaderWarmup(PrecompilePlan? Contract)
 {
+    internal static bool RequiresContract(RepositoryVersion? version, InstalledPort installed) =>
+        LauncherVersionContract.RequiresPrecompileContract(version, installed.Repo, installed.Version);
+
     internal static ShaderWarmup? Prepare(LauncherJob job, LauncherAdapter? adapter, LauncherSettings settings,
         InstalledPort installed, RepositoryVersion? version, RepositoryCatalog? catalog,
-        GameDirectoryAccess gamePaths, LaunchSettingsWrites writes, out string? caption)
+        GameDirectoryAccess gamePaths, LaunchSettingsWrites writes, out string? caption, out string? blockError)
     {
         string repo = installed.Repo;
         caption = null;
+        var words = PrecompileText.FromSettings(settings.Ui.Language);
+        blockError = LauncherVersionContract.RequiredPrecompileError(version, repo, installed.Version, words);
+        if (blockError != null) return null;
+        bool required = RequiresContract(version, installed);
+        if (required && version != null && (LauncherVersionContract.PrecompileNeedsGamePath(version)
+            || LauncherPortRegistry.IsNerrNative(repo, installed.Version)) && !gamePaths.GameReady())
+        {
+            blockError = words.GameDirectoryRequired;
+            return null;
+        }
         // 没有游戏目录就没法预热：契约里的 {gameDir} 会展开成空串，参数变成
         // `preload --all`，端口立刻报「no paths given and none configured」然后退出 0。
         // 那样既没预热、又会被当成「已完成」，用户看到的就是「一闪就显示可游玩」。
@@ -23,6 +36,12 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
                 out string contractError);
             if (contract is null && contractError.Length > 0)
                 job.Log("预编译契约不可用：" + contractError, "warn");
+            // A failed required plan must not fall through to the missing-directory or adapter fallback.
+            if (contract is null && required)
+            {
+                blockError = contractError.Length > 0 ? contractError : words.MissingContract;
+                return null;
+            }
         }
 
         // 这份预编译契约到底要不要游戏路径：契约里写了 {gameExe}/{gameDir} 才需要。
@@ -33,8 +52,14 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
             : true;
         if (warmupNeedsGame && !gamePaths.GameReady())
         {
+            if (required)
+            {
+                blockError = words.GameDirectoryRequired;
+                return null;
+            }
             job.Log("未设置游戏目录，跳过着色器预热（在「设置 → 游戏目录」里指定后会自动补上）", "warn");
-            caption = "未设置游戏目录，跳过着色器预热";
+            caption = words.Pick("未设置游戏目录，跳过着色器预热", "未設定遊戲目錄，略過著色器預熱",
+                "Shader warm-up skipped. No game folder is selected.", "ゲームフォルダーが未設定のため、シェーダーの準備をスキップしました。");
             // 这里不能算「已就绪」：ShadersReady 保持 false，状态行因此显示「着色器未预热（缺游戏目录）」。
             return null;
         }
@@ -95,7 +120,8 @@ internal sealed record ShaderWarmup(PrecompilePlan? Contract)
         // 第三项曾经是 CacheDir，被当成退出码打进日志（"预编译进程退出码 C:\…\home\cache"），
         // 现场只能猜那一趟到底跑没跑。真正的退出码在第四项里。
         var precompileResult = contract is not null
-            ? await LauncherPrecompile.RunPlanAsync(job, contract, token, progress, showConsole).ConfigureAwait(true)
+            ? await LauncherPrecompile.RunPlanAsync(job, contract, token, progress, showConsole,
+                PrecompileText.FromSettings(settings.Ui.Language)).ConfigureAwait(true)
             : await LauncherPrecompile.RunAsync(job, adapter!, settings, installed,
                 gamePaths.GameExePath(), token, progress, showConsole).ConfigureAwait(true);
         session.Check();

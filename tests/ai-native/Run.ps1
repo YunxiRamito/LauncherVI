@@ -1,9 +1,17 @@
 # Run only via the managed workspace runner. Never instrument the shipping executable.
-param([switch]$IssueOnly, [switch]$EvidenceOnly, [switch]$PluginsOnly, [switch]$ModPackMenuOnly, [switch]$CloudSavesOnly, [switch]$ExtraGalleryOnly, [switch]$SessionsOnly, [switch]$TitleTasksOnly, [switch]$SavePickerOnly, [switch]$VersionBadgesOnly, [switch]$RankingOnly, [switch]$UpdatesOnly)
+param(
+    [switch]$IssueOnly, [switch]$EvidenceOnly, [switch]$PluginsOnly, [switch]$ModPackMenuOnly,
+    [switch]$CloudSavesOnly, [switch]$RankingOnly, [switch]$UpdatesOnly,
+    [switch]$ExtraGalleryOnly, [switch]$SessionsOnly, [switch]$TitleTasksOnly,
+    [switch]$SavePickerOnly, [switch]$VersionBadgesOnly,
+    [switch]$SkinLayoutOnly, [switch]$MultiplayerMediaOnly
+)
 $ErrorActionPreference = 'Stop'
-$paneCount = [int]$PluginsOnly.IsPresent + [int]$ModPackMenuOnly.IsPresent + [int]$CloudSavesOnly.IsPresent + [int]$ExtraGalleryOnly.IsPresent + [int]$SessionsOnly.IsPresent + [int]$TitleTasksOnly.IsPresent + [int]$SavePickerOnly.IsPresent + [int]$VersionBadgesOnly.IsPresent + [int]$RankingOnly.IsPresent + [int]$UpdatesOnly.IsPresent
+$paneCount = @($PSBoundParameters.GetEnumerator() | Where-Object {
+    $_.Key -like '*Only' -and $_.Key -notin 'IssueOnly','EvidenceOnly' -and $_.Value.IsPresent
+}).Count
 if ($paneCount -gt 1 -or ($paneCount -and ($IssueOnly -or $EvidenceOnly))) {
-    throw 'Choose only one settings pane or the AI probe.'
+    throw 'Choose only one native check or the AI probe.'
 }
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
 if (!$env:GTAVI_TMP -or !$env:GTAVI_ROOT) { throw 'Use the workspace runner.' }
@@ -23,6 +31,10 @@ $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $tmp 'webview'
 # publishing hooks, single instance, tray, protocol registration or updater.
 $files = git -C $root -c core.quotePath=false ls-files -- src Resources/compiled Resources/mod-config-profiles.json Resources/legacy-workshop-files.tsv Resources/prologue.save Resources/LauncherWordmark.svg LauncherVI.PluginApi Updates LauncherVI.csproj bootstrap/Runtime.props app.manifest assets/launcher-vi.ico 'tools/*.targets'
 if ($LASTEXITCODE) { throw 'Cannot read source manifest' }
+if ($MultiplayerMediaOnly) {
+    $files += @(git -C $root -c core.quotePath=false ls-files -- 'Resources/Multiplayer/*.png')
+    if ($LASTEXITCODE) { throw 'Cannot read the multiplayer poster manifest.' }
+}
 foreach ($name in $files) {
     if ($name -match '^(Updates/(test|UpdateHelper)/|src/App/(Program|App.xaml).cs$)') { continue }
     $src = Join-Path $root $name
@@ -33,6 +45,9 @@ foreach ($name in $files) {
 $csproj = Join-Path $test 'LauncherVI.csproj'
 [xml]$xml = Get-Content -LiteralPath $csproj -Raw
 foreach ($item in $xml.SelectNodes('//Target|//ProjectReference[@ReferenceOutputAssembly="false"]|//Content|//None')) {
+    if ($MultiplayerMediaOnly -and $item.LocalName -eq 'Content' -and
+        ($item.GetAttribute('Include') -eq 'Resources/Multiplayer/*.png' -or
+         $item.GetAttribute('Remove') -eq 'Resources/Multiplayer/*.png')) { continue }
     [void]$item.ParentNode.RemoveChild($item)
 }
 $xml.Save($csproj)
@@ -46,6 +61,8 @@ Copy-Item -LiteralPath "$PSScriptRoot/SavePickerChecks.cs" -Destination "$test/s
 Copy-Item -LiteralPath "$PSScriptRoot/VersionBadgeChecks.cs" -Destination "$test/src/App/VersionBadgeChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/RankingChecks.cs" -Destination "$test/src/App/RankingChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/UpdateChecks.cs" -Destination "$test/src/App/UpdateChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/SkinLayoutChecks.cs" -Destination "$test/src/App/SkinLayoutChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/MultiplayerMediaChecks.cs" -Destination "$test/src/App/MultiplayerMediaChecks.cs"
 Set-Location -LiteralPath $test
 dotnet build LauncherVI.csproj -c Debug -p:Platform=x64 -p:NuGetAudit=false -p:UseSharedCompilation=false --disable-build-servers --verbosity quiet
 if ($LASTEXITCODE) { throw 'Isolated WinUI build failed.' }
@@ -67,6 +84,8 @@ $env:LAUNCHER_VI_TEST_SAVE_PICKER_ONLY = if ($SavePickerOnly) { "1" } else { $nu
 $env:LAUNCHER_VI_TEST_VERSION_BADGES_ONLY = if ($VersionBadgesOnly) { "1" } else { $null }
 $env:LAUNCHER_VI_TEST_RANKING_ONLY = if ($RankingOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_UPDATES_ONLY = if ($UpdatesOnly) { '1' } else { $null }
+$env:LAUNCHER_VI_TEST_SKIN_LAYOUT_ONLY = if ($SkinLayoutOnly) { '1' } else { $null }
+$env:LAUNCHER_VI_TEST_MULTIPLAYER_MEDIA_ONLY = if ($MultiplayerMediaOnly) { '1' } else { $null }
 if ($paneCount) {
     $env:LAUNCHER_VI_DECLARATIVE_ONLY = $null
     $env:LAUNCHER_VI_PROBE = '1'
@@ -98,6 +117,9 @@ try {
 }
 if ($child.ExitCode -or !(Test-Path -LiteralPath $report) -or (Get-Content -LiteralPath $report -Tail 1) -ne 'PASS native UI') {
     throw "Isolated UI test failed ($($child.ExitCode))."
+}
+if ($MultiplayerMediaOnly -and !(Select-String -LiteralPath $report -Pattern '^PASS multiplayer media$' -Quiet)) {
+    throw 'Missing multiplayer media checks.'
 }
 if ($PluginsOnly) {
     $lines = Get-Content -LiteralPath $report

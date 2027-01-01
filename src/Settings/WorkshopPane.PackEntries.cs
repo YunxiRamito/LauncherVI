@@ -26,9 +26,9 @@ public sealed partial class WorkshopPane
 
     private static bool MatchesPackLayout(WorkshopPack pack, ModTargetBuild build, WorkshopInstalledRecord installed) =>
         installed.PackLayout == pack.Layout &&
-        (pack.Layout != "ursa-v1" || (installed.PackTargetPrefix is null or "" or "bin" &&
+        (!pack.IsUrsa || (installed.PackTargetPrefix is null or "" or "bin" &&
             LauncherWorkshopRegistry.SameNormalizedPath(
-                LauncherWorkshopStore.UrsaInstallDirectory(pack, build), InstalledUrsaDirectory(installed))));
+                LauncherWorkshopStore.UrsaInstallDirectory(pack, build), UrsaLicenseSession.InstalledUrsaDirectory(installed))));
 
     // The installed tab can be the first page opened. Resolve its record against a
     // verified live catalog without navigating away from this build or resetting filters.

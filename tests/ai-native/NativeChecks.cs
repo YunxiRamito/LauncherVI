@@ -165,6 +165,18 @@ public partial class App : Application
         try {
             Program.Record(LauncherIntegrity.Describe());
             if (LauncherPaths.DataDir != Path.Combine(Program.Root, "fixture")) throw new Exception("Isolation check");
+            if (Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_MULTIPLAYER_MEDIA_ONLY") == "1")
+            {
+                _host = new Window();
+                try
+                {
+                    await MultiplayerMediaChecks.RunAsync(_host);
+                    Program.Record("PASS native UI");
+                }
+                finally { _host.Close(); }
+                Exit();
+                return;
+            }
             if (Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_RANKING_ONLY") == "1")
             {
                 _host = new Window();
@@ -177,14 +189,16 @@ public partial class App : Application
             bool packMenu = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_MOD_PACK_MENU_ONLY") == "1";
             bool cloud = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_CLOUD_SAVES_ONLY") == "1";
             bool updates = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_UPDATES_ONLY") == "1";
+            bool layout = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_SKIN_LAYOUT_ONLY") == "1";
             bool gallery = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_EXTRA_GALLERY_ONLY") == "1";
             bool tasks = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_TITLE_TASKS_ONLY") == "1";
             bool savePicker = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_SAVE_PICKER_ONLY") == "1";
             bool badges = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_VERSION_BADGES_ONLY") == "1";
-            if (updates || badges || savePicker || tasks || gallery || cloud || packMenu || Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_PLUGINS_ONLY") == "1")
+            if (layout || updates || badges || savePicker || tasks || gallery || cloud || packMenu || Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_PLUGINS_ONLY") == "1")
             {
                 _host = new Window();
-                if (updates) await UpdatePane.CheckPreferencesAsync(_host);
+                if (layout) await new SettingsPane().CheckFirstOverviewLayoutAsync(_host);
+                else if (updates) await UpdatePane.CheckPreferencesAsync(_host);
                 else if (badges) await LauncherRepositoryPickerPanel.CheckVersionBadgesAsync(_host);
                 else if (savePicker) await LauncherSavePickerPanel.CheckAsync(_host);
                 else if (tasks) await AiChatDrawerPane.CheckTitleTasksAsync(_host);
