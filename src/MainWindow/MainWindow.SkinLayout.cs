@@ -405,6 +405,13 @@ public sealed partial class MainWindow
             {
                 if (!slots.TryGetValue(node.Id, out var slot)) return null;
                 if (slot.Face is Button button) templates.Add((button, node.Template));
+                if (node.Id == "home.launch" && node.Anchor == "center")
+                {
+                    // Center status and warnings within the same native dock as the controls.
+                    scope.Set(LaunchHint, TextBlock.TextAlignmentProperty, TextAlignment.Center);
+                    scope.Set(TaskWarningButton, FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+                    scope.Set(InstallWarningButton, FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+                }
                 if (node.Id == "home.menu")
                 {
                     if (!ReferenceEquals(_homeArtPack, ActiveSkinPack)) SetHomeShortcutLabels(ActiveSkinPack);
