@@ -19,6 +19,7 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     private NotificationSettings Settings => readNotifications();
     private readonly List<Item> _queue = [];
     private readonly CancellationTokenSource _shutdown = new();
+    private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private DispatcherQueue _dispatcher = null!;
     private DispatcherQueueTimer _timer = null!;
     private LauncherText _text = null!;
@@ -28,7 +29,7 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     private Process? _preview;
     private string? _playing;
     private long _nextTone;
-    private bool _disposed;
+    private volatile bool _disposed;
     private bool _pumping, _pumpAgain;
 #if MODULE_FAULT_TESTS
     internal int? VisibleHostPid => _active is { Visible: true, Host: { HasExited: false } host } ? host.Id : null;
@@ -87,6 +88,8 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
         internal CancellationTokenSource? Run;
         internal StarScoutReportHost? Scout;
         internal CloudBackupNotice? CloudBackup;
+        // Keep completion on the item across full-screen deferral or a backup-to-Scout handoff.
+        internal Action? OnClosed;
         internal void Report(bool deferred)
         {
             var callbacks = Receipts.ToArray();
@@ -107,11 +110,16 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
         _timer.Tick += (_, _) => Pump();
     }
 
-    internal void Dispatch(Action action)
+    internal Task UntilShutdown(Task closed) => Task.WhenAny(closed, _stopped.Task);
+
+    internal void Dispatch(Action action) => TryDispatch(action);
+
+    internal bool TryDispatch(Action action)
     {
-        if (_disposed) return;
-        if (_dispatcher.HasThreadAccess) action();
-        else _dispatcher.TryEnqueue(() => { if (!_disposed) action(); });
+        if (_disposed || _dispatcher is null) return false;
+        if (!_dispatcher.HasThreadAccess) return _dispatcher.TryEnqueue(() => { if (!_disposed) action(); });
+        action();
+        return true;
     }
 
     public void Mention(string messageId, string sender, string original, bool everyone, Action<bool>? delivery)
@@ -137,15 +145,29 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     // One progress window per explicit backup. Never include account, path or save data in the host arguments.
     internal (Action<long, long> Report, Action<bool?> Finish) BeginCloudBackup() => BeginCloudBackup(null);
 
-    internal (Action<long, long> Report, Action<bool?> Finish) BeginCloudBackup(StarScoutReportHost? scout)
+    internal (Action<long, long> Report, Action<bool?> Finish) BeginCloudBackup(StarScoutReportHost? scout) =>
+        BeginCloudBackup(scout, out _);
+
+    internal (Action<long, long> Report, Action<bool?> Finish) BeginCloudBackup(StarScoutReportHost? scout, out Task closed)
     {
+        if (_disposed || _dispatcher is null)
+        {
+            closed = Task.CompletedTask;
+            return (static (_, _) => { }, static _ => { });
+        }
         var backup = new CloudBackupNotice(scout);
-        var item = new Item("saves.cloud", _text.Get("savesCloudTitle"), "") { CloudBackup = backup };
-        Dispatch(() =>
+        var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        closed = UntilShutdown(signal.Task);
+        var item = new Item("saves.cloud", _text.Get("savesCloudTitle"), "")
+        {
+            CloudBackup = backup,
+            OnClosed = () => signal.TrySetResult()
+        };
+        if (!TryDispatch(() =>
         {
             RemoveNotices(i => i.CloudBackup != null);
             Add(item);
-        });
+        })) signal.TrySetResult();
         void Finish(bool? outcome) => Dispatch(() =>
         {
             if (backup.Result.TrySetResult(outcome) && outcome is null)
@@ -157,9 +179,40 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     private string UploadDetail(long sent, long total) => string.Format(System.Globalization.CultureInfo.InvariantCulture,
         _text.Get("savesCloudUploadProgress"), sent / 1_000_000d, total / 1_000_000d);
 
+    private void CloseIfIdle(StarScoutReportHost scout)
+    {
+        // A progress frame can be replaced, deferred or disabled before the final result.
+        if (scout.Done && (!scout.WaitForBackup || scout.Canceled) &&
+            _active?.Scout != scout && !_queue.Any(item => item.Scout == scout))
+            scout.CloseNotice();
+    }
+
+    private void Retire(Item item)
+    {
+        if (item.OnClosed == null && item.Scout == null) return;
+        // A full-screen transition can leave this item both queued and still closing.
+        if (_active == item || _queue.Contains(item)) return;
+        item.OnClosed?.Invoke();
+        if (item.Scout is { } scout) CloseIfIdle(scout);
+    }
+
+    private bool DropQueued(Predicate<Item> match)
+    {
+        bool removed = false;
+        for (int i = _queue.Count - 1; i >= 0; i--)
+        {
+            var item = _queue[i];
+            if (!match(item)) continue;
+            _queue.RemoveAt(i);
+            removed = true;
+            Retire(item);
+        }
+        return removed;
+    }
+
     private void RemoveNotices(Predicate<Item> match)
     {
-        _queue.RemoveAll(match);
+        DropQueued(match);
         if (_active is { } item && match(item)) Dismiss(item);
     }
 
@@ -167,7 +220,7 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     // including an InfoHost that is still waiting for its pipe connection.
     internal bool ClearPendingSnapshot(string id)
     {
-        bool removed = _queue.RemoveAll(item => item.Id == id && item.OnVisible != null) > 0;
+        bool removed = DropQueued(item => item.Id == id && item.OnVisible != null);
         if (_active is { Closing: false, Visible: false, OnVisible: not null } active && active.Id == id)
         {
             Dismiss(active);
@@ -178,14 +231,24 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
 
     internal void Enqueue(string id, string title, string detail) => Enqueue(id, title, detail, null);
 
-    internal void Enqueue(string id, string title, string detail, Action? onVisible)
+    internal void Enqueue(string id, string title, string detail, Action? onVisible) =>
+        TryEnqueueNotice(id, title, detail, onVisible, null);
+
+    internal Task EnqueueTrackedAsync(string id, string title, string detail)
     {
-        if (string.IsNullOrWhiteSpace(title) || title.Length > 256 || detail is null || detail.Length > 4096) return;
-        Dispatch(() =>
+        var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return TryEnqueueNotice(id, title, detail, null, () => signal.TrySetResult())
+            ? UntilShutdown(signal.Task) : Task.CompletedTask;
+    }
+
+    private bool TryEnqueueNotice(string id, string title, string detail, Action? onVisible, Action? onClosed)
+    {
+        if (string.IsNullOrWhiteSpace(title) || title.Length > 256 || detail is null || detail.Length > 4096) return false;
+        return TryDispatch(() =>
         {
             if (onVisible != null)
                 ClearPendingSnapshot(id);
-            Add(new(id, title, detail) { OnVisible = onVisible });
+            Add(new(id, title, detail) { OnVisible = onVisible, OnClosed = onClosed });
         });
     }
 
@@ -194,24 +257,47 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
 
     private void Add(Item item)
     {
-        if (!Allowed(item)) return;
+        if (!Allowed(item)) { Retire(item); return; }
         bool blocked = Blocked;
         if (_active is { Closing: false } current && !item.Mention && item.Scout == null &&
             current.Id == item.Id && current.Title == item.Title && current.Detail == item.Detail &&
-            (item.OnVisible != null || item.Time - current.Time < 3500)) return;
+            (item.OnVisible != null || item.Time - current.Time < 3500))
+        {
+            current.OnClosed += item.OnClosed;
+            return;
+        }
         var old = _queue.LastOrDefault(x => (x.Id == item.Id || (blocked && item.Scout != null && x.Scout != null))
             && (blocked || (item.Time - x.Time < 3500 && (item.Mention ? x.Sender == item.Sender :
                  item.Title == x.Title && item.Detail == x.Detail))));
         if (old != null)
         {
+            // An identical ordinary notice shares the queued display, even if its previous
+            // host is still closing. Different text supersedes the old notice instead.
+            if ((item.OnClosed != null || old.OnClosed != null) &&
+                !item.Mention && item.Scout == null && old.Scout == null &&
+                item.CloudBackup == null && old.CloudBackup == null &&
+                item.Title == old.Title && item.Detail == old.Detail)
+            {
+                old.OnClosed += item.OnClosed;
+                old.OnVisible = item.OnVisible ?? old.OnVisible;
+                old.Time = item.Time;
+                Pump();
+                return;
+            }
             item.Receipts.AddRange(old.Receipts);
             item.Count += old.Count;
             item.Played |= old.Played;
             _queue[_queue.IndexOf(old)] = item;
+            Retire(old);
         }
         else
         {
-            if (_queue.Count >= 128) _queue.RemoveAt(0);
+            if (_queue.Count >= 128)
+            {
+                var dropped = _queue[0];
+                _queue.RemoveAt(0);
+                Retire(dropped);
+            }
             _queue.Add(item);
         }
         if (!_timer.IsRunning) _timer.Start();
@@ -255,7 +341,7 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     private void PumpOnce()
     {
         bool blocked = Blocked;
-        _queue.RemoveAll(item => !Allowed(item));
+        DropQueued(item => !Allowed(item));
         if (blocked)
         {
             // 回执可以同步重置账号、合并或移除队列项。
@@ -331,22 +417,31 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
         }
         catch (Exception ex)
         {
-            if (process is not null) Kill(process);
+            if (process is not null)
+            {
+                if (item.OnClosed != null || item.Scout != null) await StopTrackedHostAsync(process);
+                else Kill(process);
+            }
             if (!_disposed && !item.Closing && !run.IsCancellationRequested)
                 Trace.TraceWarning("InfoHost: " + ex.GetType().Name);
         }
         finally
         {
             process?.Dispose();
-            Dispatch(() =>
+            if (!TryDispatch(() =>
             {
                 // 全屏延迟会复用同一个 Item。旧任务只能释放它自己的这一轮。
                 if (_active != item || item.Run != run) return;
                 item.Run = null;
                 item.Host = null;
                 _active = null;
+                Retire(item);
                 Pump();
-            });
+            }))
+            {
+                item.OnClosed?.Invoke();
+                item.Scout?.CloseNotice();
+            }
         }
     }
 
@@ -378,8 +473,9 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
         cancellation.ThrowIfCancellationRequested();
         if (!soundOnly && (item.Closing || Blocked || !Allowed(item) || _queue.Contains(item)))
         {
-            Kill(process);
             if (!item.Closing && Blocked && Allowed(item) && !_queue.Contains(item)) { _queue.Insert(0, item); Defer(item); }
+            if (item.OnClosed != null) await StopTrackedHostAsync(process);
+            else Kill(process);
             return;
         }
         var payload = new { Command = "Notice", item.Title, item.Detail, NoticeId = Guid.NewGuid().ToString("N"),
@@ -433,12 +529,12 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     internal void ReleaseScout(StarScoutReportHost? scout)
     {
         if (scout == null) return;
-        Dispatch(() =>
+        if (!TryDispatch(() =>
         {
             if (!scout.WaitForBackup) return;
             scout.WaitForBackup = false;
             if (scout.Percent > 0 || scout.Done) ScoutChanged(scout);
-        });
+        })) scout.CloseNotice();
     }
 
     private static string ScoutId(StarScoutReportHost scout) =>
@@ -446,29 +542,28 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
 
     internal void ScoutChanged(StarScoutReportHost scout)
     {
-        Dispatch(() =>
+        // StarScoutReportHost and ReleaseScout marshal the entire state change to this dispatcher.
+        scout.FirstUpdate.TrySetResult();
+        if (scout.Canceled)
         {
-            scout.FirstUpdate.TrySetResult();
-            if (scout.WaitForBackup) return;
-            if (scout.Done && scout.Canceled)
-            {
-                _queue.RemoveAll(i => i.Scout == scout);
-                if (_active?.Scout == scout) Dismiss(_active);
-                return;
-            }
-            string id = ScoutId(scout);
-            if (_active?.Scout == scout && !_queue.Contains(_active) && !Blocked && _active.Host is { } host)
-            {
-                _active.Id = id;
-                if (!Settings.Allows(id)) { Dismiss(_active); return; }
-                SendScout(host, scout);
-                if (scout.Done) _active.Played = true;
-                return;
-            }
-            _queue.RemoveAll(i => i.Scout == scout);
-            if (!scout.Done && Blocked) return;
-            Add(new(id, "", "") { Scout = scout });
-        });
+            RemoveNotices(i => i.Scout == scout);
+            CloseIfIdle(scout);
+            return;
+        }
+        if (scout.WaitForBackup) return;
+        string id = ScoutId(scout);
+        if (_active?.Scout == scout && !_active.Closing && !_queue.Contains(_active) && !Blocked && _active.Host is { } host)
+        {
+            _active.Id = id;
+            if (!Settings.Allows(id)) { Dismiss(_active); return; }
+            SendScout(host, scout);
+            if (scout.Done) _active.Played = true;
+            return;
+        }
+        // Transfer the pending snapshot without closing the run between frames.
+        _queue.RemoveAll(i => i.Scout == scout);
+        if (!scout.Done && Blocked) return;
+        Add(new(id, "", "") { Scout = scout });
     }
 
     private async Task RunCloudBackupAsync(Item item, Process host, NoticeAppearance style, CloudBackupNotice backup,
@@ -539,7 +634,7 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
         }
         if (ok is null || item.Closing || _disposed || !Allowed(item))
         {
-            Kill(host);
+            await StopTrackedHostAsync(host);
             return;
         }
         // Both manual and exit backups send exactly one slot per request.
@@ -594,6 +689,17 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
         catch (Exception error) when (error is IOException or InvalidOperationException) { }
     }
 
+    private static async Task StopTrackedHostAsync(Process process)
+    {
+        try
+        {
+            if (process.HasExited) return;
+            process.Kill();
+            await process.WaitForExitAsync();
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+    }
+
     private static void Kill(Process p)
     {
         try { if (!p.HasExited) p.Kill(); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
@@ -639,6 +745,7 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
         if (_active?.Host is { } p) Kill(p);
         _active = null;
         if (_preview != null) Kill(_preview);
+        _stopped.TrySetResult();
         _shutdown.Dispose();
     }
 }
