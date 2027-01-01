@@ -135,6 +135,10 @@ git diff --stat -- Resources/compiled
 
 在工作区运行器中执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -SkinLayoutOnly`。测试会在设置页接入窗口之前移动原生分类按钮，搜索和清空搜索后核对可见性，连续两次恢复顺序与尺寸，再用错误的容器请求移动。仅在临时宿主里运行，不读取真实主题和用户设置。
 
+### 普通 Mod 压缩包
+
+按[目录约定](workshop-zip-layout.md)运行 `dotnet run --project tests/workshop-store -- --zip-layout` 及 `--file-preview`。本地包和工坊包都要核对实际路径、预览冲突与卸载结果。
+
 ### 主题目录与安装
 
 - 双源读取、部分可用、取消和换线用 `dotnet run --project tests/themepack-store -- --catalog-routes`。向导勾选、同 ID 抢先安装、下载后清单失效和更新目标变化用 `--welcome`。不兼容格式、卸载确认和本地导入用 `--skin`。

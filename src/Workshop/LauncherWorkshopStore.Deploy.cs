@@ -884,6 +884,10 @@ internal static partial class LauncherWorkshopStore
         bool vise = deployMode == ResolvedModDeployMode.VisePlugins;
         if (vise || workshopId == ViceHookId)
             MapUpstreamEntries(workshopId, validEntries, archive);
+        else if (!migration && deployMode is ResolvedModDeployMode.NativeModsDir or ResolvedModDeployMode.DllLoaderDir &&
+            NativePlugin(workshopId) is null && !NeedsViceHookBridge(workshopId) && !IsXboxTrigger(workshopId) &&
+            workshopId is not (EmotesId or "PandaMart"))
+            NormalizeNativeZip(archive, validEntries, proxySet);
         if (vise && ViseEntries(validEntries.Select(f => f.NormName).ToArray()).Length == 0)
             throw new InvalidDataException("VISE ZIP: expected plugins/*.asi or scripts/*.luau.");
         bool hasModsFolder = validEntries.Any(e => e.NormName.StartsWith("mods/", StringComparison.OrdinalIgnoreCase));
