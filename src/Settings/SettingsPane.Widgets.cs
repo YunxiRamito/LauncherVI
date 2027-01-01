@@ -232,17 +232,21 @@ public sealed partial class SettingsPane
     private void WidgetsResetLayoutButton_Click(object sender, RoutedEventArgs args) =>
         _widgetsResetRequested.Publish(EventArgs.Empty);
 
-    private void SyncDanmakuWidget()
+    internal void SyncDanmakuWidget()
     {
+        if (WidgetDanmakuToggle is null) return;
         var widget = _pluginHost?.DanmakuWidget;
         _widgetsSyncing = true;
         try
         {
             WidgetDanmakuToggle.IsEnabled = widget is not null;
             WidgetDanmakuToggle.IsOn = widget?.Enabled == true;
-            WidgetDanmakuDescription.Text = widget is null || (!widget.UserDisabled && !widget.Enabled)
-                ? WidgetText("widgetDanmakuUnavailable", "原生弹幕未能加载，请检查启动器安装是否完整。")
-                : WidgetText("pluginsDanmakuDescription", "默认开启，联网收发主页弹幕。可随时关闭。");
+            WidgetDanmakuDescription.Text = widget switch
+            {
+                null => WidgetText("widgetDanmakuUnavailable", "原生弹幕未能加载，请检查启动器安装是否完整。"),
+                { UserDisabled: false, Enabled: false } => WidgetText("widgetDanmakuRetry", "弹幕未能加载，请重新打开开关再试。"),
+                _ => WidgetText("pluginsDanmakuDescription", "默认开启，联网收发主页弹幕。可随时关闭。")
+            };
             WidgetDanmakuSettingsButton.Visibility = widget?.Manifest.Settings is null
                 ? Visibility.Collapsed : Visibility.Visible;
             WidgetDanmakuSettingsButton.Content = widget?.Manifest.Settings?.TitleFor(_launcherText?.Language ?? "zh-CN");

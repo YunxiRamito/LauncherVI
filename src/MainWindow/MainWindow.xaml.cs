@@ -995,6 +995,14 @@ public sealed partial class MainWindow : Window
 
         if (_listener.NotificationProbe)
         {
+#if MODULE_FAULT_TESTS
+            if (Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE_DANMAKU_RELOAD") == "1")
+            {
+                InitializeHomeCanvas();
+                _ = _modules.Widgets.RunAsync("danmaku.reload", ProbeDanmakuReloadAsync);
+                return;
+            }
+#endif
 #if DEBUG
             var companionProbe = Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE");
             if (companionProbe is "companion" or "companion-mod")

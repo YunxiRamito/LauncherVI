@@ -127,6 +127,8 @@ public sealed partial class MainWindow
         });
         if (id == PluginStartupPolicy.DanmakuId)
         {
+            if (host.DanmakuWidget is { Enabled: false, UserDisabled: false })
+                _modules.Widgets.TryRun("plugin.danmaku.status", PreferencesPane.SyncDanmakuWidget);
             _modules.Account.TryRun("plugin.badges", () => RefreshNicknameRankBadges());
             _modules.Widgets.TryRun("plugin.rankStyles", () => PreferencesPane.RefreshRankStyles());
             return;

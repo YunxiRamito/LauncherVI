@@ -9,6 +9,81 @@ using Rect = Windows.Foundation.Rect;
 
 namespace LauncherVI;
 
+public sealed partial class MainWindow
+{
+    private async Task ProbeDanmakuReloadAsync()
+    {
+        var host = _pluginHost!;
+        var token = _modules.Widgets.Token;
+        string stall = System.IO.Path.Combine(LauncherPaths.DataDir, "stall-danmaku");
+        async Task WaitFor(Func<bool> condition, string step)
+        {
+            for (int i = 0; i < 240 && !condition(); i++) await Task.Delay(100, token);
+            if (!condition()) throw new InvalidOperationException(step);
+            LauncherLog.Write("modules", $"Danmaku reload: {step}");
+        }
+        bool Visible() => _overlayMounts.Any(m => m.Plugin == host.DanmakuWidget &&
+            m.Plugin.Worker is { PresentedFrames: > 0 } && m.Element is Border
+            { IsLoaded: true, Visibility: Visibility.Visible, Child: Grid grid } &&
+            grid.Children[1] is Button { Visibility: Visibility.Visible, ActualWidth: > 0 }) &&
+            DanmakuSeparator.Visibility == Visibility.Visible;
+        bool Detached() => !_overlayMounts.Any(m => m.Plugin.IsDanmakuWidget) &&
+            DanmakuSeparator.Visibility == Visibility.Collapsed;
+        const string preference = "plugin:com.launcher.danmaku:enabled";
+        await WaitFor(Visible, "first frame");
+        PreferencesPane.RefreshWidgetsPage();
+        var toggle = (ToggleSwitch)PreferencesPane.FindName("WidgetDanmakuToggle");
+        void Toggle(bool enabled)
+        {
+            if (!toggle.IsEnabled || toggle.IsOn == enabled) throw new InvalidOperationException("Unexpected switch state");
+            toggle.IsOn = enabled;
+            if (host.DanmakuWidget?.Enabled != enabled) throw new InvalidOperationException("Toggle failed");
+        }
+        foreach (bool timeout in new[] { false, true })
+        {
+            var old = host.DanmakuWidget;
+            Toggle(false);
+            await Task.Delay(1000, token);
+            if (!Detached() || old?.Worker != null) throw new InvalidOperationException("Stale worker");
+            if (timeout) System.IO.File.WriteAllText(stall, "");
+            Toggle(true);
+            var started = host.DanmakuWidget;
+            await WaitFor(Visible, timeout ? "recovered" : "reopened");
+            if (host.DanmakuWidget == old || timeout && (System.IO.File.Exists(stall) || started == host.DanmakuWidget))
+                throw new InvalidOperationException("Expected a new session");
+        }
+        Toggle(false);
+        System.IO.File.WriteAllText(stall, "");
+        Toggle(true);
+        await WaitFor(() => !System.IO.File.Exists(stall), "first stall");
+        System.IO.File.WriteAllText(stall, "");
+        await WaitFor(() => !System.IO.File.Exists(stall), "retry stalled");
+        await WaitFor(() => host.DanmakuWidget is { Enabled: false, UserDisabled: false, Worker: null } &&
+            !toggle.IsOn && Detached() && host.GetPreference(preference, false), "retry exhausted");
+        await Task.Delay(1500, token);
+        Toggle(true);
+        await WaitFor(Visible, "manual recovery");
+
+        var running = host.DanmakuWidget!;
+        running.Worker!.ProbeDanmakuFault("hang");
+        await WaitFor(() => running.Worker == null && host.DanmakuWidget == running && !toggle.IsOn &&
+            Detached(), "runtime timeout did not restart");
+        Toggle(true);
+        await WaitFor(Visible, "manual recovery after runtime timeout");
+
+        Toggle(false);
+        System.IO.File.WriteAllText(stall, "");
+        Toggle(true);
+        await WaitFor(() => !System.IO.File.Exists(stall), "cancel during startup");
+        Toggle(false);
+        await Task.Delay(1500, token);
+        if (host.DanmakuWidget is not { UserDisabled: true, Worker: null } || toggle.IsOn ||
+            !Detached() || host.GetPreference(preference, true))
+            throw new InvalidOperationException("Disabled widget restarted");
+        LauncherLog.Write("modules", "Danmaku reload passed");
+    }
+}
+
 internal sealed class OverlayReplay(
     CancellationToken token, LauncherPluginHost plugins, LauncherThemePackStore store, Func<bool> installedTheme, IReadOnlyList<OverlayMount> mounts, Action<OverlayMount> remount,
     Action<OverlayMount> syncStyle, Func<bool> panelsOpen, Action<bool> setPanelsOpen, Action syncGeometry,
