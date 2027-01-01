@@ -6,7 +6,7 @@ namespace LauncherVI;
 internal static partial class LauncherWorkshopStore
 {
     private static bool PackSupportsBuild(WorkshopItem item, ModTargetBuild target) =>
-        item is { Kind: "mod", PackageMode: "mod-pack", Pack: not null } &&
+        !target.IsCustom && item is { Kind: "mod", PackageMode: "mod-pack", Pack: not null } &&
         item.TargetRepos.Contains(target.Repo, StringComparer.OrdinalIgnoreCase) &&
         SupportsWorkshopBuild(item.Id, target) && IsCompatibleWorkshopPackage(item);
 

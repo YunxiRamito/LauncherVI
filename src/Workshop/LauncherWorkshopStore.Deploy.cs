@@ -61,18 +61,31 @@ internal static partial class LauncherWorkshopStore
         return roots.Select(n => n.ToLowerInvariant()).Order(StringComparer.Ordinal).ToArray();
     }
 
-    internal static bool IsLocalViseZip(string path)
+    private static string LocalZipLayout(ZipArchive archive, out string[] plugins, out List<string> proxies)
     {
-        if (!path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) return false;
+        plugins = ViseEntries(archive);
+        proxies = archive.Entries.Where(e => e.Name.Length != 0 &&
+                e.FullName.Replace('\\', '/').TrimStart('/').StartsWith("proxy/", StringComparison.OrdinalIgnoreCase))
+            .Select(e => e.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (plugins.Length != 0) return LauncherWorkshopCatalogParser.LayoutVisePlugins;
+        return proxies.Count != 0 ? LauncherWorkshopCatalogParser.LayoutAutoLarp : LauncherWorkshopCatalogParser.LayoutModsDir;
+    }
+
+    internal static bool IsLocalViseZip(string path) => LocalImportLayout(path) == LauncherWorkshopCatalogParser.LayoutVisePlugins;
+
+    internal static string LocalImportLayout(string path)
+    {
+        const string normal = LauncherWorkshopCatalogParser.LayoutModsDir;
+        if (!path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) return normal;
         try
         {
-            if (new FileInfo(path).Length > MaxPackageBytes) return false;
+            if (new FileInfo(path).Length > MaxPackageBytes) return normal;
             using var archive = ZipFile.OpenRead(path);
-            return ViseEntries(archive).Length > 0;
+            return LocalZipLayout(archive, out _, out _);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            return false; // Import will report the archive error.
+            return normal; // Import will report the archive error.
         }
     }
 
@@ -252,7 +265,7 @@ internal static partial class LauncherWorkshopStore
         {
             if (sync != null && !SyncCurrent(sync, registry.ReadInventory())) return new(false, SyncChanged(language));
             if (LegacyExtraPending(id, target)) return new(false, LegacyExtraNotice(language));
-            if (!SupportsWorkshopBuild(id, target))
+            if (!SupportsWorkshopBuild(id, target) || target.IsCustom && (migration != null || !CustomLayout(id, installLayout)))
                 return new(false, Loc(language, "此 Mod 不支持所选仓库版本。", "此 Mod 不支援所選儲存庫版本。",
                     "This mod does not support the selected build.", "選択したビルドはこの Mod に対応していません。"));
             var required = dependencies ?? [];
@@ -342,6 +355,7 @@ internal static partial class LauncherWorkshopStore
         var matches = records.Where(r => LauncherWorkshopRegistry.MatchesModTarget(r, "mod", id, target.Repo, baseFull)).ToArray();
         if (matches.Length > 1) return RepairChanged(language);
         var previous = matches.SingleOrDefault();
+        if (target.IsCustom && previous != null && !MatchesTargetBuild(previous, target)) return RepairChanged(language);
         // Only the component planner can replace a pack or retire one of its files.
         if (previous?.PackComponents != null || previous?.PackLayout != null) return RepairChanged(language);
         if (repair != null && (previous == null || !SameInstall(repair, previous) ||
@@ -418,7 +432,7 @@ internal static partial class LauncherWorkshopStore
                 registry.Load().Any(r => IsXboxTrigger(r.Id) && ClaimsTriggerSlot(r, baseFull)))
                 return TriggerConflict(language);
 
-            if (plannedFiles.Count == 0)
+            if (plannedFiles.Count == 0 || target.IsCustom && !plannedFiles.Any(f => IsToggleablePlugin(f.TargetRel)))
             {
                 return new WorkshopOperationResult(false, Loc(language,
                     "压缩包中没有适用于该仓库布局的 Mod 文件。",
@@ -719,6 +733,7 @@ internal static partial class LauncherWorkshopStore
             {
                 var writes = plannedFiles.Where(f => !keepConfigs.Contains(f.TargetRel))
                     .Select(f => LauncherModRollback.RecordedPath(modRecord, f.TargetRel)).ToArray();
+                if (target.IsCustom && !CurrentDeploymentTarget(target)) return RepairChanged(language);
                 publication.Begin(registry, inventoryStamp, target, modRecord, owned, writes);
             }
             foreach (var pf in plannedFiles)
@@ -813,6 +828,7 @@ internal static partial class LauncherWorkshopStore
     {
         token.ThrowIfCancellationRequested();
         if (item.Kind != "mod" || targets.Count == 0 || !item.TryPackage(out var uri) || uri is null ||
+            targets.Any(t => t.IsCustom && (!SupportsCustomMod(item) || !CurrentDeploymentTarget(t))) ||
             !LauncherVersionRequirement.Allows(item.MinLauncherVersion) || !IsCompatibleWorkshopPackage(item))
             throw new InvalidDataException();
         using var stage = new PackageStage();
@@ -838,7 +854,8 @@ internal static partial class LauncherWorkshopStore
                 BuildZipDeployPlan(stage.Package, "", mode, prefix, proxies, files, runtime,
                     HasWheelFonts("workshop", item.Id, item.Version, download.Sha256), item.Id, runtime ? item.Version : null);
             else files.Add(("", SingleFileTarget(mode, name), false, ""));
-            if (files.Count == 0) throw new InvalidDataException();
+            if (files.Count == 0 || target.IsCustom && !files.Any(f => IsToggleablePlugin(f.TargetRel)))
+                throw new InvalidDataException();
             var added = new List<string>();
             var existing = new List<string>();
             foreach (var file in files)

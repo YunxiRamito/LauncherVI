@@ -67,8 +67,8 @@ internal sealed class WorkshopInstallPreview
             {
                 string root = item.InstallLayout == LauncherWorkshopCatalogParser.LayoutAppDataMods
                     ? LauncherWorkshopStore.ResolveAppDataModsDir(build.Repo, item.Id) : build.Directory;
-                labels.Add(build.Repo + "  " + root);
-                if (item.TargetRepos.Count > 0 && !item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase))
+                labels.Add(WorkshopModDialogs.TargetLabel(build, _loc) + "  " + root);
+                if ((build.IsCustom || item.TargetRepos.Count > 0) && !item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase))
                     labels.Add(_loc("workshopPreviewUnverified", "作者未声明支持此仓库。"));
             }
             _panel.Children.Add(LauncherDialog.Text(string.Join("\n", labels), _theme));
@@ -96,8 +96,10 @@ internal sealed class WorkshopInstallPreview
         }
         foreach (var record in removals)
         {
+            string target = record.TargetRepo == LauncherLocalRepository.Id
+                ? _loc("customRepository", "自定义仓库") + " · " + record.InstalledPath : record.TargetRepo;
             var title = string.Format(CultureInfo.CurrentCulture, _loc("workshopPreviewRemove",
-                "卸载 {0}，已登记 {1} 个文件"), record.TargetRepo, record.Files.Count);
+                "卸载 {0}，已登记 {1} 个文件"), target, record.Files.Count);
             AddFiles(_panel, title, record.Files, "Remove_" + record.Id + "_" + record.TargetBuildId);
         }
         LauncherCornerStyle.Sweep(View, _theme.Rounded);
@@ -161,7 +163,7 @@ internal sealed class WorkshopInstallPreview
             foreach (var plan in plans)
             {
                 var target = item.Id + "_" + plan.Build.Repo + "_" + plan.Build.BuildId;
-                results.Children.Add(LauncherDialog.Text(plan.Build.Repo + "  " + plan.Build.Version, _theme));
+                results.Children.Add(LauncherDialog.Text(WorkshopModDialogs.TargetLabel(plan.Build, _loc) + "  " + plan.Build.Version, _theme));
                 if (plan.Existing.Length != 0)
                     AddFiles(results, string.Format(CultureInfo.CurrentCulture, _loc("workshopPreviewExisting",
                         "已有同名文件（{0}）"), plan.Existing.Length), plan.Existing, "Existing_" + target);

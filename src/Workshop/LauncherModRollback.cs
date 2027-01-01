@@ -348,6 +348,7 @@ internal static partial class LauncherWorkshopStore
         var matches = records.Where(r => LauncherWorkshopRegistry.MatchesModTarget(
             r, "mod", expected.Id, expected.TargetRepo, expected.InstalledPath)).ToArray();
         if (matches is not [var current] || !SameInstall(current, expected) ||
+            !IsCurrentCustomRecord(current) || !IsCurrentCustomRecord(previous) ||
             ModInstallId(current) != ModInstallId(expected) || current.SourceType != "workshop" ||
             GetModHealth(current) != ModHealth.Ready)
             throw new InvalidDataException("安装状态已改变，请刷新后重试。");

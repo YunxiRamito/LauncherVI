@@ -244,6 +244,11 @@ try
             () => CompanionPluginChecks.Run(testRoot));
         if (args.Length != 0) return failed == 0 ? 0 : 1;
     }
+    if (args.Length == 0 || args is ["--custom-target"])
+    {
+        Check("Manual custom EXE target discovery and mod lifecycle", () => CustomModTargetChecks.Run(testRoot));
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args.Length == 0 || args is ["--mod-sync"])
     {
         Check("Mod sync preview, protection, repair and cache", () => ModSyncChecks.Run(testRoot));

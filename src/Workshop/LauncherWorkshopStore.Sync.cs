@@ -29,7 +29,7 @@ internal static partial class LauncherWorkshopStore
         var comparer = StringComparer.OrdinalIgnoreCase;
         var selected = selection.DistinctBy(r => r.Id, comparer).ToDictionary(r => r.Id, comparer);
         var packages = catalog.Where(i => i.Kind == "mod").DistinctBy(i => i.Id, comparer).ToDictionary(i => i.Id, comparer);
-        var builds = LoadDeployedBuilds();
+        var builds = LoadManualModTargets();
         var sourceBuild = builds.FirstOrDefault(b => selection.All(r => MatchesTargetBuild(r, b)));
         var reg = registry ?? LauncherWorkshopRegistry.Default();
         List<WorkshopInstalledRecord> records;
@@ -74,6 +74,7 @@ internal static partial class LauncherWorkshopStore
                         (requested != null && (src == null || !SameInstall(requested, src) || GetModHealth(src) != ModHealth.Ready)))
                         return Block(SyncChanged(language));
                     if (src?.PackComponents != null || prior?.PackComponents != null || item?.Pack != null ||
+                        (target.IsCustom && (item == null || !SupportsCustomMod(item) || src?.SourceType == "local")) ||
                         LauncherWorkshopRegistry.SameNormalizedPath(sourceBuild.Directory, target.Directory) ||
                         src?.InstallLayout == LauncherWorkshopCatalogParser.LayoutAppDataMods ||
                         item?.InstallLayout == LauncherWorkshopCatalogParser.LayoutAppDataMods ||
@@ -133,6 +134,7 @@ internal static partial class LauncherWorkshopStore
                         WorkshopModConflict.Find(item, target, records, planned) != null))
                         return Block(conflict);
 
+                    if (target.IsCustom && action == "repair") return Block(incompatible);
                     // Catalog eligibility governs new installs and toggles. A previously registered
                     // build can still use the same local repair as RepairMod, with no layout or state change.
                     if (item is { TargetRepos.Count: > 0 } && !item.TargetRepos.Contains(target.Repo, comparer) &&
@@ -228,7 +230,7 @@ internal static partial class LauncherWorkshopStore
     private static bool SyncCurrent(ModSyncStep step, IReadOnlyList<WorkshopInstalledRecord> records)
     {
         if (SkippedUpgrade(step)) return false;
-        var builds = LoadDeployedBuilds();
+        var builds = LoadManualModTargets();
         if (!builds.Contains(step.Target) || !LauncherPaths.TryResolveFileInside(step.Target.Directory, step.Target.FileName, out _))
             return false;
         if (step.Source is { } src && (!records.Any(r => SameInstall(r, src) && r.SourceType == src.SourceType &&

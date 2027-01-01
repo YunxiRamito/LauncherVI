@@ -34,6 +34,7 @@ internal sealed class ModConfigSession : IDisposable
 
     private static bool IsWorkshopMod(WorkshopInstalledRecord record) =>
         record is { Kind: "mod", SourceType: "workshop" } &&
+        LauncherWorkshopStore.IsCurrentCustomRecord(record) &&
         (record is { PackComponents: null, PackLayout: null } || LauncherWorkshopStore.ValidPackInventory(record));
 
     // The inventory only needs to know which rows get a button. Each dialog resolves a
