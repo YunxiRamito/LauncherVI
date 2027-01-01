@@ -17,6 +17,7 @@ internal sealed class ThemeCatalogSession
     private LauncherThemePackStore EnsureStore() => Store ??= new LauncherThemePackStore();
 
     internal ThemeInventory Current { get; private set; } = new(0, true, [], []);
+    internal bool ScanPending => Current.Version != _version;
 
     internal bool Publish(ThemeInventory snapshot, CancellationToken token)
     {
@@ -31,6 +32,15 @@ internal sealed class ThemeCatalogSession
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime, request);
         var token = linked.Token;
         token.ThrowIfCancellationRequested();
+        // A pending scan owns the next inventory. Never overwrite its result with a
+        // local or plugin import. A retry can recover from a failed inventory read.
+        if (ScanPending) return null;
+        if (Current.Version == 0 || !Current.Available)
+        {
+            var scan = ScanAsync(lifetime);
+            if (!await publish(scan) || !ReferenceEquals(Current, await scan) ||
+                !Current.Available || !IsCurrent(Current, token)) return null;
+        }
         var store = EnsureStore();
         var installed = await Task.Run(() => store.InstallArchiveAsync(path, token), token);
         // After a disk commit the catalog must catch up even if the caller has gone away.

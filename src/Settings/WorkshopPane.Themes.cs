@@ -21,7 +21,7 @@ public sealed partial class WorkshopPane
 
     private void ThemeBatch_Click(object sender, RoutedEventArgs e)
     {
-        if (_removingThemes) return;
+        if (_themeReadFailed || _removingThemes) return;
         SoundRequested?.Invoke(this, "toggle");
         _themeBatchMode = !_themeBatchMode;
         RenderInstalledThemes();
@@ -97,6 +97,13 @@ public sealed partial class WorkshopPane
     private readonly Dictionary<string, LauncherThemePack> _installedThemes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, LauncherThemePackIncompatibility> _unsupportedThemes = new(StringComparer.OrdinalIgnoreCase);
 
+    private string ThemeReadError => T("themePackInvalidInstalled", "已安装主题包无法读取，请重新安装或移除损坏的主题包。");
+    private string UnsupportedThemeFormat => T("themePackInstallUnsupported", "当前版本不支持此主题格式。");
+    private string IncompatibleThemeMessage(LauncherThemePackIncompatibility pack) => pack.UnsupportedFormat
+        ? UnsupportedThemeFormat
+        : string.Format(CultureInfo.CurrentCulture, T("skinIncompatibleInstalled", "已停用“{0}”，需要 Launcher VI {1} 或更高版本。"),
+            pack.DisplayName, pack.MinLauncherVersion);
+
     internal event Action<string>? ThemeRemoveRequested;
     internal event Action? BrowseThemesRequested;
     internal event Action? ImportThemeRequested;
@@ -137,10 +144,18 @@ public sealed partial class WorkshopPane
         _unsupportedThemes.Clear();
         _installedThemeIds.Clear();
         _themeReadFailed = storeUnavailable;
-        foreach (var pack in packs) _installedThemes[pack.Id] = pack;
-        foreach (var pack in incompatible) _unsupportedThemes[pack.Id] = pack;
-        _installedThemeIds.UnionWith(_installedThemes.Keys);
-        _installedThemeIds.UnionWith(_unsupportedThemes.Keys);
+        if (!storeUnavailable)
+        {
+            foreach (var pack in packs) _installedThemes[pack.Id] = pack;
+            foreach (var pack in incompatible) _unsupportedThemes[pack.Id] = pack;
+            _installedThemeIds.UnionWith(_installedThemes.Keys);
+            _installedThemeIds.UnionWith(_unsupportedThemes.Keys);
+        }
+        else
+        {
+            _themeBatchMode = false;
+            ThemeManagementStatus.Visibility = Visibility.Collapsed;
+        }
         // An imported pack need not have a workshop history record. Invalidate the
         // card cache even when the other inventory files are byte-for-byte unchanged.
         _cardsComplete = false;
@@ -189,6 +204,7 @@ public sealed partial class WorkshopPane
 
     private void ImportTheme_Click(object sender, RoutedEventArgs e)
     {
+        if (!_themeManagement || _themeReadFailed || _removingThemes || _lifetime.IsCancellationRequested) return;
         SoundRequested?.Invoke(this, "select");
         ImportThemeRequested?.Invoke();
     }
@@ -204,6 +220,42 @@ public sealed partial class WorkshopPane
     internal bool ThemeBusy(string id) =>
         _states.TryGetValue(ItemKey("theme", id), out var state) && state.Busy;
 
+    // The direct install and Mod dependency paths share the same live catalog and
+    // local inventory. A dependency never authorizes replacing an existing theme.
+    private async Task<string?> InstallThemePackageAsync(WorkshopItem item, IProgress<LauncherThemeDownloadProgress> progress,
+        CancellationToken cancellation, bool allowUpgrade)
+    {
+        if (_themeStore is not { } store || _themeClient is not { } client || item.ThemeEntry is not { } entry)
+            return T("workshopThemeUnavailable", "主题包商店暂不可用。");
+        var lifetime = _lifetime;
+        var expected = allowUpgrade ? _installedThemes.GetValueOrDefault(item.Id) : null;
+        bool Current() => lifetime == _lifetime && !lifetime.IsCancellationRequested && ReferenceEquals(store, _themeStore) &&
+            !_removingThemes && InstallationBlock(item) is null && _installedThemeIds.Contains(item.Id) == (expected != null) &&
+            _installedThemes.GetValueOrDefault(item.Id)?.ManifestDigest == expected?.ManifestDigest;
+
+        try
+        {
+            var installed = await ThemePackageInstall.RunAsync(client, store, entry,
+                Path.Combine(LauncherPaths.CacheDir, "theme-packs"), progress, cancellation, Current, expected?.ManifestDigest);
+            if (lifetime.IsCancellationRequested || lifetime != _lifetime) throw new OperationCanceledException(lifetime);
+            _installedThemeIds.Add(installed.Id);
+            return null;
+        }
+        catch (LauncherThemePackChangedException)
+        {
+            return InstallationBlock(item) ?? T("workshopModUpdateChanged", "安装状态已改变，请重新检查更新。");
+        }
+        catch (LauncherThemePackVersionException error)
+        {
+            return error.Requirement.UnsupportedFormat ? UnsupportedThemeFormat
+                : LauncherVersionRequirement.Label(error.MinLauncherVersion, _language);
+        }
+        catch (LauncherThemePackAlreadyInstalledException)
+        {
+            return T("themePackInstallConflict", "此主题已安装。请先卸载当前版本再安装。");
+        }
+    }
+
     private void RenderInstalledThemes()
     {
         if (!_themeManagement || _lifetime.IsCancellationRequested) return;
@@ -215,7 +267,7 @@ public sealed partial class WorkshopPane
         ThemeBatchButton.Content = _themeBatchMode ? T("cancel", "取消") : T("themeBatchMode", "批量管理");
         ThemeBatchButton.IsEnabled = !_removingThemes && (_themeBatchMode ||
             _installedThemeIds.Any(id => id != _activeThemeId && !ThemeBusy(id)));
-        ImportThemeButton.IsEnabled = !_removingThemes;
+        ImportThemeButton.IsEnabled = !_themeReadFailed && !_removingThemes;
         ThemeBatchHost.Child = batch?.Tools;
         ThemeBatchHost.Visibility = batch is null ? Visibility.Collapsed : Visibility.Visible;
         if (batch is not null)
@@ -225,11 +277,11 @@ public sealed partial class WorkshopPane
         }
         InstalledThemesHost.Children.Clear();
         int count = _installedThemes.Count + _unsupportedThemes.Count;
-        InstalledThemesSummary.Text = count == 0
+        InstalledThemesSummary.Text = _themeReadFailed ? ThemeReadError : count == 0
             ? T("workshopNoInstalledThemes", "还没有安装主题。可从工坊下载，也可导入本地主题包。")
             : string.Format(CultureInfo.CurrentCulture, T("workshopInstalledThemes", "已安装 {0} 个主题"), count);
-        var themes = _installedThemes.Values.Select(p => (p.Id, p.DisplayName, p.MinLauncherVersion))
-            .Concat(_unsupportedThemes.Values.Select(p => (p.Id, p.DisplayName, p.MinLauncherVersion)));
+        var themes = _installedThemes.Values.Select(p => (p.Id, p.DisplayName))
+            .Concat(_unsupportedThemes.Values.Select(p => (p.Id, p.DisplayName)));
         foreach (var pack in themes.OrderByDescending(p => p.Id == _activeThemeId).ThenBy(p => p.DisplayName, StringComparer.CurrentCultureIgnoreCase))
         {
             var installed = _installedThemes.GetValueOrDefault(pack.Id);
@@ -253,9 +305,7 @@ public sealed partial class WorkshopPane
             if (tags.Length != 0 || blocked)
                 body.Children.Add(new TextBlock
                 {
-                    Text = unavailable is not null
-                        ? string.Format(T("skinIncompatibleInstalled", "已停用“{0}”，需要 Launcher VI {1} 或更高版本。"),
-                            pack.DisplayName, pack.MinLauncherVersion)
+                    Text = unavailable is not null ? IncompatibleThemeMessage(unavailable)
                         : blocked ? ThemeUnavailableMessage : tags,
                     Foreground = _mutedBrush, FontSize = 12, TextWrapping = TextWrapping.Wrap,
                 });

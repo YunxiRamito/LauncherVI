@@ -99,6 +99,11 @@ internal sealed class LauncherThemeCatalogEntry
     internal long SizeBytes { get; }
     internal string Sha256 { get; }
     internal Uri Url { get; }
+    internal Uri? CatalogOrigin { get; init; }
+    internal bool BelongsTo(string source) => CatalogOrigin is { } origin &&
+        (origin.OriginalString == source || source == LauncherThemeCatalog.DefaultUrl &&
+            origin.OriginalString == LauncherCatalogRoutes.ThemeV2Url) &&
+        Url.GetLeftPart(UriPartial.Authority) == origin.GetLeftPart(UriPartial.Authority);
     internal string Author { get; }
     internal string MinLauncherVersion { get; }
 
@@ -155,7 +160,20 @@ internal sealed class LauncherThemeCatalog
         Skipped = skipped;
     }
 
-    /// <summary>Entries that passed validation, ordered by display name.</summary>
+    internal bool Partial { get; private init; }
+
+    // Classic IDs are reserved. Never redirect an installed theme to another publisher.
+    internal static LauncherThemeCatalog Merge(LauncherThemeCatalog? classic, LauncherThemeCatalog? modern)
+    {
+        var packs = (classic?.Packs ?? []).Concat(modern?.Packs ?? [])
+            .DistinctBy(pack => pack.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+        return new LauncherThemeCatalog(packs, (classic?.Skipped ?? 0) + (modern?.Skipped ?? 0))
+        {
+            Partial = classic is null || modern is null
+        };
+    }
+
+    /// <summary>Entries that passed validation, ordered by display name within each directory.</summary>
     internal IReadOnlyList<LauncherThemeCatalogEntry> Packs { get; }
 
     /// <summary>How many entries the document contained but validation rejected.</summary>
@@ -307,6 +325,7 @@ internal sealed class LauncherThemeCatalog
         return new LauncherThemeCatalogEntry(id, displayName, gameVariant, version, sizeBytes,
             sha256.ToLowerInvariant(), url, previews.FirstOrDefault(), ReadDescription(item), author, LauncherVersionRequirement.Read(item))
         {
+            CatalogOrigin = origin,
             ThemeSchema = themeSchema,
             Featured = item.TryGetProperty("featured", out var featured) && featured.ValueKind == JsonValueKind.True,
             PublishedAt = TryString(item, "publishedAt", out var published) && published.Length <= 40 &&
@@ -543,6 +562,62 @@ internal sealed class LauncherThemeCatalogClient
     }
 
     internal string CatalogUrl => _catalogUrl.AbsoluteUri;
+    internal bool Owns(LauncherThemeCatalogEntry entry) => entry.BelongsTo(_catalogUrl.OriginalString);
+
+    internal async Task<LauncherThemeCatalog> FetchCombinedAsync(CancellationToken cancellation,
+        Action<bool, string>? cache = null, Action<bool, Exception>? reportFailure = null)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (_catalogUrl.OriginalString != LauncherThemeCatalog.DefaultUrl)
+            return await FetchAsync(cancellation).ConfigureAwait(false);
+
+        using var online = new OnlineOperation(OnlineFeature.Themes, cancellation);
+        var session = OnlineOperation.SessionToken;
+        async Task<(LauncherThemeCatalog? Catalog, string? Text, Exception? Error)> ReadAsync(LauncherThemeCatalogClient client)
+        {
+            try
+            {
+                var document = await client.FetchDocumentAsync(cancellation, session).ConfigureAwait(false);
+                return (document.Catalog, document.Text, null);
+            }
+            catch (Exception error) when (error is LauncherThemeCatalogException or HttpRequestException
+                or IOException or InvalidDataException or InvalidOperationException or ArgumentException)
+            {
+                return (null, null, error);
+            }
+        }
+
+        var catalogs = await Task.WhenAll(ReadAsync(this),
+            ReadAsync(new LauncherThemeCatalogClient(_client, LauncherCatalogRoutes.ThemeV2Url)))
+            .ConfigureAwait(false);
+        // One logical request owns both reads. Never publish half of a cancelled refresh,
+        // or let cache and diagnostic failures change the network result.
+        for (int i = 0; i < catalogs.Length; i++)
+        {
+            CheckCurrent(cancellation, session);
+            if (catalogs[i].Error is { } error && reportFailure != null) Notify(() => reportFailure(i == 1, error));
+            else if (catalogs[i].Text is { } text && cache != null) Notify(() => cache(i == 1, text));
+        }
+        CheckCurrent(cancellation, session);
+        bool available = catalogs.Any(result => result.Catalog != null);
+        online.Complete(available);
+        if (!available)
+            throw new LauncherThemeCatalogException("Both theme directories are unavailable.");
+        return LauncherThemeCatalog.Merge(catalogs[0].Catalog, catalogs[1].Catalog);
+    }
+
+    private static void Notify(Action observer)
+    {
+        try { observer(); }
+        catch (Exception) { /* Optional observers cannot invalidate a verified catalogue. */ }
+    }
+
+    private static void CheckCurrent(CancellationToken cancellation, CancellationToken session)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (session.IsCancellationRequested || session != OnlineOperation.SessionToken)
+            throw new LauncherThemeCatalogException("The theme catalogue session has ended.");
+    }
 
     /// <exception cref="LauncherThemeCatalogException">The request, the status or the document is unusable.</exception>
     /// <exception cref="OperationCanceledException">The caller cancelled the request.</exception>
@@ -550,6 +625,26 @@ internal sealed class LauncherThemeCatalogClient
     {
         using var online = new OnlineOperation(OnlineFeature.Themes, cancellation);
         var session = OnlineOperation.SessionToken;
+        try
+        {
+            var document = await FetchDocumentAsync(cancellation, session).ConfigureAwait(false);
+            CheckCurrent(cancellation, session);
+            if (rememberOfficialCatalog != null && document.Text is { } text)
+                Notify(() => rememberOfficialCatalog(text));
+            CheckCurrent(cancellation, session);
+            online.Complete(true);
+            return document.Catalog;
+        }
+        catch (LauncherThemeCatalogException)
+        {
+            online.Complete(false);
+            throw;
+        }
+    }
+
+    private async Task<(LauncherThemeCatalog Catalog, string? Text)> FetchDocumentAsync(
+        CancellationToken cancellation, CancellationToken session)
+    {
         var routes = LauncherCatalogRoutes.Themes(_catalogUrl);
         bool official = _catalogUrl.OriginalString is LauncherThemeCatalog.DefaultUrl or LauncherCatalogRoutes.ThemeV2Url;
         var client = official ? RepositoryDownloadRoutes.PackageClient(_client) : _client;
@@ -576,9 +671,7 @@ internal sealed class LauncherThemeCatalogClient
                 if (official && catalog.Packs.Count == 0 && catalog.Skipped > 0)
                     throw new InvalidDataException("The theme catalogue contained no valid entries.");
                 cancellation.ThrowIfCancellationRequested();
-                if (official && !session.IsCancellationRequested) rememberOfficialCatalog?.Invoke(text);
-                online.Complete(true);
-                return catalog;
+                return (catalog, official ? text : null);
             }
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
             {
@@ -592,7 +685,6 @@ internal sealed class LauncherThemeCatalogClient
             }
         }
         cancellation.ThrowIfCancellationRequested();
-        online.Complete(false);
         throw failure ?? new LauncherThemeCatalogException("The theme catalogue is offline.");
     }
 
@@ -963,6 +1055,9 @@ internal sealed class LauncherThemeCatalogClient
 internal sealed class LauncherThemeInstallRecords
 {
     private const int RecordSchemaVersion = 1;
+    // The welcome flow and workshop can finish transfers on different workers.
+    // Atomic file replacement alone does not serialize their read-modify-write cycles.
+    private static readonly object WriteLock = new();
     private readonly string _path;
 
     internal LauncherThemeInstallRecords(string path)
@@ -1021,28 +1116,37 @@ internal sealed class LauncherThemeInstallRecords
         if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(version))
             return;
 
-        var records = new Dictionary<string, RecordedInstall>(ReadAll(), StringComparer.Ordinal);
-        records[id] = new RecordedInstall { Version = version, InstalledAt = installedAt.ToUniversalTime().ToString("o") };
-        Write(records);
+        lock (WriteLock)
+        {
+            var records = new Dictionary<string, RecordedInstall>(ReadAll(), StringComparer.Ordinal);
+            records[id] = new RecordedInstall { Version = version, InstalledAt = installedAt.ToUniversalTime().ToString("o") };
+            Write(records);
+        }
     }
 
     internal void Forget(string id)
     {
-        var records = new Dictionary<string, RecordedInstall>(ReadAll(), StringComparer.Ordinal);
-        if (records.Remove(id)) Write(records);
+        lock (WriteLock)
+        {
+            var records = new Dictionary<string, RecordedInstall>(ReadAll(), StringComparer.Ordinal);
+            if (records.Remove(id)) Write(records);
+        }
     }
 
     /// <summary>Drops records whose theme directory no longer exists.</summary>
     internal void Prune(IEnumerable<string> installedIds)
     {
         var keep = new HashSet<string>(installedIds, StringComparer.Ordinal);
-        var records = new Dictionary<string, RecordedInstall>(ReadAll(), StringComparer.Ordinal);
-        if (records.Keys.All(keep.Contains))
-            return;
+        lock (WriteLock)
+        {
+            var records = new Dictionary<string, RecordedInstall>(ReadAll(), StringComparer.Ordinal);
+            if (records.Keys.All(keep.Contains))
+                return;
 
-        foreach (var id in records.Keys.Where(id => !keep.Contains(id)).ToArray())
-            records.Remove(id);
-        Write(records);
+            foreach (var id in records.Keys.Where(id => !keep.Contains(id)).ToArray())
+                records.Remove(id);
+            Write(records);
+        }
     }
 
     private void Write(IReadOnlyDictionary<string, RecordedInstall> records)

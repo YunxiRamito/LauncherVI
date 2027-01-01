@@ -55,6 +55,7 @@ public sealed partial class SettingsPane
     /// <summary>把主题 store 交给创意工坊控件（在线主题包统一由创意工坊管理）。</summary>
     internal void InitializeThemeStore(LauncherThemePackStore? store, CancellationToken lifetime)
     {
+        ThemePackInstallButton.IsEnabled = false;
         WorkshopControl.InitializeThemeStore(store, lifetime);
     }
 
@@ -77,6 +78,7 @@ public sealed partial class SettingsPane
     {
         _themePacks = themePacks;
         _incompatibleThemes = incompatible;
+        ThemePackInstallButton.IsEnabled = !storeUnavailable;
         WorkshopControl.SetInstalledThemePacks(_themePacks, incompatible, storeUnavailable);
         UpdateThemePackControls();
     }
@@ -324,7 +326,7 @@ public sealed partial class SettingsPane
 
     private void ThemePackInstallButton_Click(object sender, RoutedEventArgs args)
     {
-        ThemePackInstallRequested?.Invoke(this, EventArgs.Empty);
+        if (ThemePackInstallButton.IsEnabled) ThemePackInstallRequested?.Invoke(this, EventArgs.Empty);
     }
 
     private void ThemePackPreviewIntroButton_Click(object sender, RoutedEventArgs args)
@@ -390,7 +392,8 @@ public sealed partial class SettingsPane
         foreach (var pack in _themePacks)
             if (pack == selected || !CanApplyTheme(pack)) AddRemoval(pack.Id, pack.DisplayName);
         foreach (var blocked in _incompatibleThemes)
-            AddRemoval(blocked.Id, string.Format(_text("skinIncompatibleInstalled"), blocked.DisplayName, blocked.MinLauncherVersion));
+            AddRemoval(blocked.Id, blocked.UnsupportedFormat ? blocked.DisplayName + " · " + _text("themePackInstallUnsupported")
+                : string.Format(_text("skinIncompatibleInstalled"), blocked.DisplayName, blocked.MinLauncherVersion));
         if (menu.Items.Count == 0) return;
         menu.Opened += (_, _) =>
         {

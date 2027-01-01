@@ -300,7 +300,8 @@ public sealed partial class SettingsPane
         }), label);
         if (active == BackgroundSource.Launcher &&
             _incompatibleThemes.FirstOrDefault(pack => pack.Id == _appearance.ActiveThemePackId) is { } blocked)
-            summary = string.Format(_text("skinIncompatibleInstalled"), blocked.DisplayName, blocked.MinLauncherVersion);
+            summary = blocked.UnsupportedFormat ? blocked.DisplayName + " · " + _text("themePackInstallUnsupported")
+                : string.Format(_text("skinIncompatibleInstalled"), blocked.DisplayName, blocked.MinLauncherVersion);
         BackgroundSummaryText.Text = summary;
         AutomationProperties.SetItemStatus(BackgroundSummaryButton, string.Empty);
         AutomationProperties.SetName(BackgroundSummaryButton, $"{_text("skinTheme")}\n{summary}");

@@ -109,34 +109,6 @@ internal static class LauncherThemeDefaults
             }
         }
     }
-
-    internal static async Task InstallWelcomeThemeAsync(LauncherThemeCatalogClient client,
-        LauncherThemePackStore store, LauncherThemeCatalogEntry entry, string cache,
-        IProgress<LauncherThemeDownloadProgress>? progress, CancellationToken cancellation)
-    {
-        // Keep the workshop's cached archives separate. A concurrent import is never replaced.
-        string staging = Path.Combine(cache, $"first-theme-{Guid.NewGuid():N}");
-        string? archive = null;
-        try
-        {
-            archive = await client.DownloadAsync(entry, staging, progress, cancellation).ConfigureAwait(false);
-            await store.InstallArchiveAsync(archive, entry.Id, cancellation, entry.ThemeSchema, entry.Tags,
-                entry.MinLauncherVersion).ConfigureAwait(false);
-            new LauncherThemeInstallRecords(Path.Combine(cache, "installed.json"))
-                .Record(entry.Id, entry.Version, DateTimeOffset.UtcNow);
-        }
-        finally
-        {
-            try
-            {
-                if (archive is not null)
-                    File.Delete(archive);
-                if (Directory.Exists(staging))
-                    Directory.Delete(staging);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        }
-    }
 }
 
 // One instance per download attempt. The client reports cumulative bytes for
@@ -171,12 +143,12 @@ internal sealed class WelcomeThemeSource(Func<System.Net.Http.HttpClient> client
 {
     internal WelcomeThemePreviews Previews() => new(client);
     internal LauncherThemeCatalogClient Catalog() => new(client());
-    internal WelcomeThemeBatch Downloads(LauncherThemePackStore store, IReadOnlyList<LauncherThemeCatalogEntry> selection) =>
-        new(Catalog(), store, cache(), selection);
+    internal WelcomeThemeBatch Downloads(LauncherThemePackStore store, IReadOnlyList<LauncherThemeCatalogEntry> selection,
+        Func<bool> current) => new(Catalog(), store, cache(), selection, current);
 }
 
 internal sealed class WelcomeThemeBatch(LauncherThemeCatalogClient client, LauncherThemePackStore store,
-    string cache, IReadOnlyList<LauncherThemeCatalogEntry> selection)
+    string cache, IReadOnlyList<LauncherThemeCatalogEntry> selection, Func<bool>? canInstall = null)
 {
     internal IReadOnlyList<LauncherThemeCatalogEntry> Pending { get; private set; } = selection.ToArray();
 
@@ -200,7 +172,9 @@ internal sealed class WelcomeThemeBatch(LauncherThemeCatalogClient client, Launc
                 if (!current()) return null;
                 if (!retry) break;
             }
-            return applyId is not null && installed(applyId) ? applyId : null;
+            // A concurrent import can make the ID appear installed even when this download failed.
+            return applyId is not null && !Pending.Any(entry => entry.Id == applyId) && installed(applyId)
+                ? applyId : null;
         }
         finally { _running = false; }
     }
@@ -218,7 +192,7 @@ internal sealed class WelcomeThemeBatch(LauncherThemeCatalogClient client, Launc
             show(i + 1, entry.DisplayName);
             try
             {
-                await LauncherThemeDefaults.InstallWelcomeThemeAsync(client, store, entry, cache, progress, token);
+                await ThemePackageInstall.RunAsync(client, store, entry, cache, progress, token, canInstall);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
             catch (Exception error) when (ThemeCatalogSession.IsStoreError(error) || error is InvalidDataException or
