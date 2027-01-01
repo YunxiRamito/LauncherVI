@@ -49,8 +49,13 @@ content = project.findall(f".//Content[@Include='{sprite}']")
 check(len(content) == 1 and content[0].get('CopyToPublishDirectory') in ('Always', 'PreserveNewest'),
       'Release publishes the PNG as Content, including when the SDK excludes it from None')
 installer = (root/'tools/build-installer.ps1').read_text('utf-8')
-check(f"$whaleSprite = '{sprite}'" in installer and 'Join-Path $appDir $whaleSprite' in installer
-      and '$whaleSprite' in installer.partition('$requiredInZip = @(')[2].partition(')')[0],
+payload = (root/'tools/LauncherPayload.ps1').read_text('utf-8')
+validator = payload.partition('function Assert-LauncherAppOnlyZip {')[2].partition('\n}')[0]
+required = validator.partition('$requiredInZip = @(')[2].partition(')')[0]
+check(f"$script:LauncherWhaleSprite = '{sprite}'" in payload
+      and "Test-Path -LiteralPath (Join-Path $appDir $script:LauncherWhaleSprite) -PathType Leaf" in installer
+      and 'Assert-LauncherAppOnlyZip -Path $zip -Payload $payloadSplit' in installer
+      and '$script:LauncherWhaleSprite' in required and '$seen.Contains($requiredEntry)' in validator,
       'Installer checks the whale sprite in both the publish directory and the update ZIP')
 start = code.partition('private void StartActivity(')[2].partition('private void ShowActivityTerminal(')[0]
 check('bool entering = !_activityActive ||' in start.partition('_activityActive = true;')[0]

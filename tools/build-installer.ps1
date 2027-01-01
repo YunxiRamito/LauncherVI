@@ -80,9 +80,9 @@ $runtimeConfig = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $appDir
 if (-not $runtimeConfig.runtimeOptions.includedFrameworks) {
     throw "LauncherVI.runtimeconfig.json 没有 includedFrameworks：这次发布是框架依赖的，不能当自包含包发。"
 }
-$whaleSprite = 'assets/themeplayer/ai/danmaku-whale-level-2.png'
-if (-not (Test-Path -LiteralPath (Join-Path $appDir $whaleSprite) -PathType Leaf)) {
-    throw "发布产物缺少 AI 思考动画资源 $whaleSprite"
+. (Join-Path $PSScriptRoot 'LauncherPayload.ps1')
+if (-not (Test-Path -LiteralPath (Join-Path $appDir $script:LauncherWhaleSprite) -PathType Leaf)) {
+    throw "发布产物缺少 AI 思考动画资源 $script:LauncherWhaleSprite"
 }
 function Copy-LauncherUiSounds([string]$Source, [string]$AppDirectory) {
     $destination = Join-Path $AppDirectory 'assets/sounds'
@@ -141,7 +141,6 @@ if ($LegacyUpgrade) {
 }
 
 Write-Host "== 4/5 自更新包（zip，只放启动器自己的东西）"
-. (Join-Path $PSScriptRoot 'LauncherPayload.ps1')
 # 自更新包不带运行时（用户明确的硬需求）：zip 里只有启动器自己的东西，.NET 运行时 /
 # Windows App SDK / Windows SDK 投影仍然用安装目录里已经装好的那一份，
 # 覆盖式更新不会删它们。首次安装靠 setup exe，那份是完整自包含。
@@ -167,53 +166,7 @@ $zipInfo = Write-LauncherAppOnlyZip -Payload $payloadSplit -Destination $zip
 Write-Host ("   更新包：{0} 个文件 / 未压缩 {1:N1} MB -> {2:N1} MB" -f
     $zipInfo.Count, ($zipInfo.Bytes / 1MB), ((Get-Item $zip).Length / 1MB))
 
-# 第二道自包含闸，语义随发布方式改了：
-#   以前 zip 就是整套 payload，所以闸是「根上必须有 hostfxr/WindowsAppRuntime」。
-#   现在 zip 只带启动器自有文件、运行时取安装目录里那一份，于是同一道闸反过来钉：
-#     带了运行时   → 分类跑偏，zip 白胖几百 MB，而且和「不带运行时」的要求直接冲突
-#     缺自有文件   → 更新完缺 dll / 缺 InfoHost，用户升上去就是个坏安装
-$forbiddenInZip = @(
-    'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll', 'Microsoft.WindowsAppRuntime.dll',
-    'Microsoft.ui.xaml.dll', 'Microsoft.Windows.SDK.NET.dll', 'onnxruntime.dll', 'DirectML.dll'
-)
-$requiredInZip = @(
-    'LICENSE.md', 'Resources/Horizon/Avenue.png', 'Resources/fonts/Audiowide-Regular.ttf',
-    'Resources/Multiplayer/Bayside.png', 'Resources/Multiplayer/Coast.png', 'Resources/Multiplayer/Coupe.png',
-    'Resources/Multiplayer/Lettering.png', 'Resources/Multiplayer/Motel.png', 'Resources/Multiplayer/Promenade.png',
-    'Resources/Multiplayer/Shorelines.png', 'Resources/Multiplayer/Ursa.png', 'Resources/Multiplayer/Vignettes.png',
-    $whaleSprite,
-    'licenses/fluentui-system-icons.txt', 'licenses/webwallgl.txt',
-    'LauncherVI.exe', 'LauncherVI.dll', 'LauncherVI.deps.json', 'LauncherVI.runtimeconfig.json',
-    'LauncherVI.pri', 'src/App/App.xbf', 'App.xbf', 'Markdig.dll',
-    'LauncherVI.InfoHost.exe', 'LauncherVI.InfoHost.dll', 'LauncherVI.InfoHost.pri',
-    'LauncherVI.UpdateHelper.exe', 'LauncherVI.UpdateHelper.dll', 'LauncherVI.UpdateHelper.files',
-    'widgets/com.launcher.danmaku/plugin.json',
-    'widgets/com.launcher.danmaku/LauncherV.Danmaku.dll',
-    'widgets/com.launcher.danmaku/LauncherV.Danmaku.deps.json',
-    'widgets/com.launcher.danmaku/assets/whale/whale_001.png',
-    'assets/themeplayer/index.html', 'assets/wallpaper-scene/index.html', 'assets/wallpaper-scene/scene.js', 'assets/wallpaper-scene/video.html', 'Microsoft.Web.WebView2.Core.dll'
-)
-$archive = [IO.Compression.ZipFile]::OpenRead($zip)
-try { $zipEntries = @($archive.Entries | ForEach-Object { $_.FullName }) }
-finally { $archive.Dispose() }
-if ($zipEntries | Where-Object { $_.Replace('\', '/').StartsWith('plugins/com.launcher.danmaku/', [StringComparison]::OrdinalIgnoreCase) }) {
-    throw 'Installer payload still contains the obsolete danmaku plugin.'
-}
-foreach ($requiredEntry in ($requiredInZip + $uiSounds)) {
-    if ($zipEntries -notcontains $requiredEntry) { throw "更新包缺少 $requiredEntry（更新完会缺文件）：$zip" }
-}
-foreach ($entry in $zipEntries) {
-    if ($entry.Replace('\', '/').StartsWith('assets/sounds/', [StringComparison]::OrdinalIgnoreCase) -and
-        $uiSounds -cnotcontains $entry) {
-        throw "更新包包含未指定的界面音效：$entry"
-    }
-    if ($forbiddenInZip -contains (Split-Path $entry -Leaf)) {
-        throw ("更新包里带了运行时文件 {0}：自更新包只放启动器自有文件，运行时用安装目录里那份。" -f $entry +
-            '检查 tools\LauncherPayload.ps1 的分类表。')
-    }
-}
-
-Assert-LauncherZipFonts -Path $zip -Inventory $fontInventory
+Assert-LauncherAppOnlyZip -Path $zip -Payload $payloadSplit -FontInventory $fontInventory -UiSounds $uiSounds
 if ($requiredFonts.Count -eq 6) {
     $testZip = Write-LauncherOfflineFontTestZip -Payload $payloadSplit -Current $fontInventory -Baseline $baselineInventory
     Write-Host ("   字体离线演练通过，压缩后减少 {0:N0} 字节。测试包不签名，不进入 feed。" -f

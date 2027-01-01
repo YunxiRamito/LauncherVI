@@ -6,6 +6,8 @@
 
 从改动可能造成的用户损失选择检查。只改文档时核对命令、链接和公开范围。改动运行代码时，先复现原问题，再用同一输入验证修复。每项测试说明它能证明什么。
 
+合入 `main` 须通过 [CI 工作流](../../.github/workflows/ci.yml) 的 `build-and-test`，并保持分支与最新的 `main` 同步。[合并规则](https://github.com/YunxiRamito/LauncherVI/rules/31027677) 只接受 GitHub Actions 报告的同名检查。改工作流时保留这个任务名和所有 PR 的触发条件。若必须更名，先让新旧任务同时运行，再迁移必需检查并移除旧名称。
+
 ## 按改动选最小验证
 
 修改内置端口配置档后，在仓库根目录运行 `python -B -X utf8 tools/sync-port-profiles.py --profiles launch-profiles.json --validate-only`。这一步只读本地 JSON，检查四语选项、继承关系和同一环境变量的重复赋值。随后在 PowerShell 7 运行 `& ./tools/Compress-Resources.ps1 -Root (Get-Location).Path`，提交源码与对应的压缩资源。生成完整目录需要另外提供 schema、Clancy 目录、上游源码和二进制核对结果，详见脚本的 `--help`。
@@ -171,6 +173,18 @@ try {
 运行 `./bootstrap/Publish-Host.ps1 -PublishDir $workerBin -VerifyOnly` 可只读比对运行时版本与各文件摘要。2.0.0.2 的热更新基线为 .NET 8.0.31。修复目录使用 `bootstrap/refresh-runtime-catalog.py` 从微软发布元数据、对应的 win-x64 ZIP 和干净的自包含目录生成。CI 的 Release 自包含检查也会逐项比对。
 
 核对历史基线时，用该版本发布包内的 `LauncherVI.Updates.dll` 调用 `UpdateRuntimeIdentity.Capture`，传入保留语言资源子目录的完整安装副本，再与签名更新清单的 `runtime` 比较。单拷 WinUI DLL 会漏掉 `.mui` 版本资源。v2.0.0.2 标签下的源码修复清单曾写 8.0.34，该文件未随正式包分发。实发版本及已签名的更新清单对应 8.0.31。增量更新不会替换运行时，切换补丁版本须另行安排完整安装包迁移。
+
+### 热更新包与回滚
+
+在 Windows 仓库根目录，用 PowerShell 7 运行以下命令。建议先将 `GTAVI_TMP` 指向空的项目盘临时目录，避免过长的路径影响助手进程启动。
+
+```powershell
+pwsh -NoProfile -File tools/Test-InstalledRuntime.ps1 -Configuration Release
+```
+
+1. 发布自包含的 x64 应用，校验修复清单中的文件和摘要。分别用客户端与打包脚本读取 .NET、WinUI、Windows SDK 版本，再与[已发布客户端基线](../../tests/shared-updater/Program.cs)比对。升级运行时须同时评估旧客户端的安装包迁移方案。
+2. 复用安装器的打包函数生成完整的应用 ZIP，检查必需资源、字体与许可文件。逐项对比路径、长度和 SHA-256，拒绝运行时文件、重复项、缺失或多余的文件。
+3. 使用一次性测试密钥、隔离目录和无界面探针，依次模拟启动失败回滚、重试成功和备份回收。检查应用文件、保留的用户文件和运行时。脚本会打印输出位置，不需要正式签名密钥或线上更新源。该检查不覆盖安装器交互、真实桌面启动或历史版本实机升级。
 
 ### 真实托盘与延迟退出
 

@@ -6,25 +6,41 @@ using System.Text;
 using System.Text.Json;
 using LauncherVI.Updates;
 
+// Independent of the SDK and repair catalog. This is the identity in the signed
+// 1.2.1 and 2.0.0 through 2.0.0.2 update manifests, including WinUI's .mui files.
+const string ReleasedRuntime = "net=8.0.3126.42015;winui=3.1.8.2503;sdk=10.0.22621.55";
+
 if (args is ["--health-probe", ..])
 {
     string[] protocolArgs = ["--launchervi-health-v1", .. args.Skip(1)];
     return await UpdateHealthReporter.ReportIfRequestedAsync(protocolArgs) ? 0 : 2;
 }
 
-if (args.Length != 1)
+bool checkPackage = args is [_, "--app-zip", _, "--runtime", _];
+if (args.Length != 1 && !checkPackage)
 {
-    Console.Error.WriteLine("Usage: SharedUpdaterChecks <dist-directory>");
+    Console.Error.WriteLine("Usage: SharedUpdaterChecks <dist-directory> [--app-zip <zip> --runtime <manifest-identity>]");
     return 2;
 }
 
 string dist = Path.GetFullPath(args[0]);
-string scratch = Path.Combine(Path.GetDirectoryName(dist)!, ".shared-updater-test-" + Guid.NewGuid().ToString("N"));
+if (checkPackage)
+{
+    string captured = UpdateRuntimeIdentity.Capture(dist);
+    Require(captured == args[4], $"Client and packager disagree about the runtime: {captured} vs {args[4]}");
+    Require(captured == ReleasedRuntime,
+        $"The released clients require {ReleasedRuntime}, but the new package targets {captured}. Plan an installer migration first.");
+    Console.WriteLine($"PASS: client and packager match the published runtime {captured}");
+}
+// Avoid nesting the staged executable below a long build output path on Windows.
+string temp = Environment.GetEnvironmentVariable("GTAVI_TMP") is { Length: > 0 } local && Path.IsPathFullyQualified(local)
+    ? local : Path.GetDirectoryName(dist)!;
+string scratch = Path.Combine(temp, ".vi-update-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(scratch);
 try
 {
     await CheckPublishedHelper(dist, scratch);
-    await CheckTransaction(scratch);
+    await CheckTransaction(scratch, checkPackage ? args[2] : null);
     Console.WriteLine("PASS: published helper payload, independent self-contained startup, app-only overlay (runtime untouched), legacy info-host prune, production health protocol, rollback, and runtime identity");
     return 0;
 }
@@ -89,16 +105,18 @@ static async Task CheckPublishedHelper(string dist, string scratch)
     Require(!Directory.Exists(staged.DirectoryPath), "production staging did not clean after helper exit");
 }
 
-static async Task CheckTransaction(string scratch)
+static async Task CheckTransaction(string scratch, string? appZip)
 {
     using RSA signingKey = RSA.Create(2048);
     Uri primary = new("https://primary.invalid/api/launcher/updates/stable/latest");
     Uri mirror = new("https://mirror.invalid/api/launcher/updates/stable/latest");
-    byte[] package = MakeZip();
+    // The envelope, old installation and health process are local fixtures. CI
+    // exercises the actual ZIP bytes made by the installer packaging functions.
+    byte[] package = appZip is null ? MakeZip() : await File.ReadAllBytesAsync(appZip);
     byte[] body = JsonSerializer.SerializeToUtf8Bytes(new
     {
         schema = 1, version = "0.1.1.1", channel = "stable", packageFile = "LauncherVI-0.1.1.1.zip",
-        runtime = "net=8.0.3126.42015;winui=3.1.8.2503;sdk=10.0.22621.55",
+        runtime = ReleasedRuntime,
         sizeBytes = package.Length, sha256 = Convert.ToHexString(SHA256.HashData(package)).ToLowerInvariant(),
         publishedAt = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture)
     });
@@ -124,33 +142,47 @@ static async Task CheckTransaction(string scratch)
     string legacy = Path.Combine(install, "info-host");
     Directory.CreateDirectory(legacy);
     await File.WriteAllTextAsync(Path.Combine(legacy, "LauncherVI.InfoHost.exe"), "stale-infohost");
-    string oldExe = Path.Combine(install, "LauncherVI.exe");
+    string userFile = Path.Combine(install, "user-plugin.ini");
+    await File.WriteAllTextAsync(userFile, "player-data");
+    var before = Snapshot(install);
+    UpdateHelperStaging stagedForRollback = await UpdateHelperStaging.CreateAsync(Path.Combine(scratch, "staging-source"), stagingParent);
+    using FileStream activeLock = UpdateHelperStaging.OpenActiveLock(stagedForRollback.DirectoryPath);
+    Directory.SetLastWriteTimeUtc(stagedForRollback.DirectoryPath, DateTime.UtcNow.AddMinutes(-20));
+    bool rejected = false;
+    await Reject<InvalidOperationException>(() => updater.ApplyZipAsync(release, packagePath, install, "0.1.1.0",
+        async (path, token) =>
+        {
+            VerifyOverlay(packagePath, path);
+            bool ready = await ProductionHealthProbe(path, token, shouldConfirm: false);
+            rejected = !ready;
+            return ready;
+        }));
+    Require(rejected, "update failed before the negative health check");
+    var restored = Snapshot(install);
+    Require(restored.Count == before.Count && before.All(pair => restored.GetValueOrDefault(pair.Key) == pair.Value),
+        "failed health check did not restore every old file and remove every new file");
+    Require(!File.Exists(UpdateWatchdog.GetPendingUpdatePath(install)), "rollback left a pending update");
+
     string backup = await updater.ApplyZipAsync(release, packagePath, install, "0.1.1.0",
         (path, token) => ProductionHealthProbe(path, token, shouldConfirm: true));
-    Require(await File.ReadAllTextAsync(oldExe) == "new-launcher", "transaction did not replace LauncherVI.exe");
+    VerifyOverlay(packagePath, install);
+    if (appZip is null)
+    {
+        Require(await File.ReadAllTextAsync(Path.Combine(install, "LauncherVI.exe")) == "new-launcher", "launcher was not replaced");
+        Require(await File.ReadAllTextAsync(Path.Combine(install, "plugins", "extra.dll")) == "extra-plugin", "plugin was not added");
+    }
+    Require(await File.ReadAllTextAsync(userFile) == "player-data", "update changed an unmanaged file");
     // 自更新包不带运行时：覆盖之后运行时文件必须原封不动，连 mtime 都不许动。
     Require(await File.ReadAllTextAsync(Path.Combine(install, "coreclr.dll")) == "old-runtime",
         "app-only update must not touch the installed runtime files");
     Require(File.GetLastWriteTimeUtc(runtimeFile) == runtimeStamp,
         "app-only update must leave the runtime file timestamps untouched");
-    Require(await File.ReadAllTextAsync(Path.Combine(install, "plugins", "extra.dll")) == "extra-plugin",
-        "app-only update must add files from the package");
     Require(!Directory.Exists(legacy), "app-only update must prune the legacy info-host directory");
     Require(await File.ReadAllTextAsync(Path.Combine(backup, "LauncherVI.exe")) == "old-launcher", "success did not retain the previous install tree");
     Require(Directory.Exists(Path.Combine(backup, "info-host")),
         "keep the old layout recoverable until the new application passes its observation period");
     Require(UpdateWatchdog.TryPromotePendingUpdate(install, release.ComparableVersion)
         && !Directory.Exists(backup), "promotion must reclaim the backup including the old layout");
-    await File.WriteAllTextAsync(oldExe, "rollback-source");
-    File.Delete(Path.Combine(install, "plugins", "extra.dll"));
-    UpdateHelperStaging stagedForRollback = await UpdateHelperStaging.CreateAsync(Path.Combine(scratch, "staging-source"), stagingParent);
-    FileStream activeLock = UpdateHelperStaging.OpenActiveLock(stagedForRollback.DirectoryPath);
-    Directory.SetLastWriteTimeUtc(stagedForRollback.DirectoryPath, DateTime.UtcNow.AddMinutes(-20));
-    await Reject<InvalidOperationException>(() => updater.ApplyZipAsync(release, packagePath, install, "0.1.1.0",
-        (path, token) => ProductionHealthProbe(path, token, shouldConfirm: false)));
-    Require(await File.ReadAllTextAsync(oldExe) == "rollback-source", "failed health confirmation did not restore the original install");
-    Require(!File.Exists(Path.Combine(install, "plugins", "extra.dll")), "rollback did not remove the files created by the failed update");
-    Require(await File.ReadAllTextAsync(Path.Combine(install, "coreclr.dll")) == "old-runtime", "rollback touched the runtime files");
     UpdateHelperStaging.CleanupStale(stagingParent, "helper-", TimeSpan.FromMinutes(10));
     Require(Directory.Exists(stagedForRollback.DirectoryPath), "stale cleanup removed a helper tree with an active lock");
     activeLock.Dispose();
@@ -165,9 +197,33 @@ static async Task CheckTransaction(string scratch)
     Require(UpdateRuntimeIdentity.Normalize("garbage") == string.Empty, "invalid versions must not yield an identity");
     Require(UpdateRuntimeIdentity.Capture(Path.Combine(scratch, "no-runtime-here")) == string.Empty,
         "a directory without runtime files must not produce an identity");
-    Require(!UpdateRuntimeIdentity.Matches(string.Empty, "net=8.0.3126.42015;winui=3.1.8.2503;sdk=10.0.22621.55"),
+    Require(!UpdateRuntimeIdentity.Matches(string.Empty, ReleasedRuntime),
         "an empty identity must never match a manifest");
     Require(UpdateRuntimeIdentity.Matches("net=1;winui=2;sdk=3", "net=1;winui=2;sdk=3"), "identical identities must match");
+}
+
+static Dictionary<string, string> Snapshot(string root) =>
+    Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).ToDictionary(
+        file => Path.GetRelativePath(root, file).Replace('\\', '/'),
+        file =>
+        {
+            using var input = File.OpenRead(file);
+            return Convert.ToHexString(SHA256.HashData(input));
+        }, StringComparer.OrdinalIgnoreCase);
+
+static void VerifyOverlay(string packagePath, string install)
+{
+    var actual = Snapshot(install);
+    using var archive = ZipFile.OpenRead(packagePath);
+    Require(archive.GetEntry("LauncherVI.exe") != null && archive.Entries.Count > 1,
+        "test package must replace the launcher and add files");
+    foreach (var entry in archive.Entries)
+    {
+        using var input = entry.Open();
+        Require(actual.GetValueOrDefault(entry.FullName) == Convert.ToHexString(SHA256.HashData(input)),
+            $"overlay differs from package: {entry.FullName}");
+    }
+    Console.WriteLine($"PASS: {archive.Entries.Count} ZIP entries match the applied files");
 }
 
 static async Task<bool> ProductionHealthProbe(string install, CancellationToken cancellationToken, bool shouldConfirm)
@@ -180,7 +236,7 @@ static async Task<bool> ProductionHealthProbe(string install, CancellationToken 
     string probe = Environment.ProcessPath ?? throw new Exception("Test harness apphost path is unavailable.");
     using Process child = Process.Start(new ProcessStartInfo(probe)
     {
-        UseShellExecute = false, WorkingDirectory = install,
+        UseShellExecute = false, WorkingDirectory = install, CreateNoWindow = true,
         ArgumentList = { "--health-probe", pipeName, nonce, version }
     }) ?? throw new Exception("Could not start no-UI health probe.");
     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -195,7 +251,9 @@ static async Task<bool> ProductionHealthProbe(string install, CancellationToken 
     await pipe.WriteAsync(Encoding.ASCII.GetBytes(shouldConfirm ? "READY\n" : "REJECT\n"), timeout.Token);
     await pipe.FlushAsync(timeout.Token);
     await child.WaitForExitAsync(timeout.Token);
-    return shouldConfirm && child.ExitCode == 0;
+    int expectedExit = shouldConfirm ? 0 : 2;
+    Require(child.ExitCode == expectedExit, $"health probe exited with {child.ExitCode}, expected {expectedExit}");
+    return shouldConfirm;
 }
 
 static async Task<byte[]> ReadLine(Stream stream, int limit, CancellationToken cancellationToken)

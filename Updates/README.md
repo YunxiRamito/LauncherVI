@@ -68,7 +68,9 @@
 
 更新助手已接入设置页更新流程。发行包内只交付其 apphost、托管入口、依赖描述和 `LauncherVI.UpdateHelper.files`；.NET 文件与主程序位于同一目录。更新前按构建生成的清单把助手运行环境复制到安装目录以外的独立位置，不从远端另下助手。临时空间不足时停止，不先退出或删除当前安装。启动器健康确认和回滚逻辑保持独立于新包。仍不承诺停电时无缝恢复：覆盖过程中被改写的文件逐个原地替换，中途掉电会留下「部分文件是新版」的状态；备份目录保留以便恢复。
 
-专项验证：在 Windows 上对刚发布的 x64 包运行 `tests/shared-updater/Run-Checks.ps1 -Dist <包目录>`（不打开 Launcher UI）。更新清单/签名/八源测速/固定源回退/代理与直连来源归属/重定向白名单测试使用锁定 .NET 8 SDK（`8.0.425`）运行 `dotnet run --project Updates/test/UpdateChecks.csproj -c Release -- <项目内专用临时目录>`。
+在 Windows 仓库根目录运行 `pwsh -NoProfile -File tools/Test-InstalledRuntime.ps1 -Configuration Release`，复现 CI 的[热更新包与回滚检查](../docs/development/verification.md#热更新包与回滚)。已有 x64 发布目录时，可用 `dotnet run --project tests/shared-updater/SharedUpdaterChecks.csproj -c Release -- <包目录>` 运行小型模拟包用例。两种方式均不打开启动器主界面。
+
+更新清单、签名、八源测速、固定源回退、代理与直连来源归属、重定向白名单测试使用锁定的 .NET 8 SDK（`8.0.425`），运行 `dotnet run --project Updates/test/UpdateChecks.csproj -c Release -- <项目内专用临时目录>`。
 
 通过 127.0.0.1:7890 查阅 [Velopack](https://github.com/velopack/velopack) 的安装、更新和重启边界，并参考本机 Dafeiyu-Go 的 UpdateMetadataReader、UpdateSupport、InstallerUpdateService。未引入 Velopack 包，也未复用 Dafeiyu-Go 的未签名回退路径。
 

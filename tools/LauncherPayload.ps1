@@ -15,6 +15,8 @@
 
 Set-StrictMode -Version Latest
 
+$script:LauncherWhaleSprite = 'assets/themeplayer/ai/danmaku-whale-level-2.png'
+
 # 判断某个相对路径属于「启动器自有」还是「运行时/SDK」。
 $script:AppFileNames = @(
     'LICENSE.md'
@@ -364,4 +366,92 @@ function Write-LauncherAppOnlyZip {
     $total = (($Payload.App | ForEach-Object { (Get-Item -LiteralPath (Join-Path $Payload.Root $_)).Length } |
             Measure-Object -Sum).Sum)
     [pscustomobject]@{ Path = $Destination; Count = $Payload.App.Count; Bytes = $total }
+}
+
+# Confirm the bytes as well as the names, so a truncated or stale file cannot
+# pass the same check as the self-contained publication it came from.
+function Assert-LauncherZipEntryContent {
+    param(
+        [Parameter(Mandatory)][IO.Compression.ZipArchiveEntry]$Entry,
+        [Parameter(Mandatory)][string]$Source
+    )
+    $file = Get-Item -LiteralPath $Source -ErrorAction Stop
+    if ($Entry.Length -ne $file.Length) { throw "更新包文件长度与发布产物不一致：$($Entry.FullName)" }
+    $stream = $Entry.Open()
+    try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256 -ErrorAction Stop).Hash }
+    finally { $stream.Dispose() }
+    if ($digest -cne (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256 -ErrorAction Stop).Hash) {
+        throw "更新包文件内容与发布产物不一致：$($Entry.FullName)"
+    }
+}
+
+# Shared by CI and the full app-only update. The optional font patch has a
+# different inventory and continues to use Assert-LauncherZipFonts -WithoutFonts.
+function Assert-LauncherAppOnlyZip {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)]$Payload,
+        [Parameter(Mandatory)]$FontInventory,
+        [AllowEmptyCollection()][string[]]$UiSounds = @()
+    )
+
+    $forbiddenInZip = @(
+        'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll', 'Microsoft.WindowsAppRuntime.dll',
+        'Microsoft.ui.xaml.dll', 'Microsoft.Windows.SDK.NET.dll', 'onnxruntime.dll', 'DirectML.dll'
+    )
+    $requiredInZip = @(
+        'LICENSE.md', 'Resources/Horizon/Avenue.png', 'Resources/fonts/Audiowide-Regular.ttf',
+        'Resources/Multiplayer/Bayside.png', 'Resources/Multiplayer/Coast.png', 'Resources/Multiplayer/Coupe.png',
+        'Resources/Multiplayer/Lettering.png', 'Resources/Multiplayer/Motel.png', 'Resources/Multiplayer/Promenade.png',
+        'Resources/Multiplayer/Shorelines.png', 'Resources/Multiplayer/Ursa.png', 'Resources/Multiplayer/Vignettes.png',
+        $script:LauncherWhaleSprite,
+        'licenses/fluentui-system-icons.txt', 'licenses/webwallgl.txt',
+        'LauncherVI.exe', 'LauncherVI.dll', 'LauncherVI.deps.json', 'LauncherVI.runtimeconfig.json',
+        'LauncherVI.pri', 'src/App/App.xbf', 'App.xbf', 'Markdig.dll',
+        'LauncherVI.InfoHost.exe', 'LauncherVI.InfoHost.dll', 'LauncherVI.InfoHost.pri',
+        'LauncherVI.UpdateHelper.exe', 'LauncherVI.UpdateHelper.dll', 'LauncherVI.UpdateHelper.files',
+        'widgets/com.launcher.danmaku/plugin.json',
+        'widgets/com.launcher.danmaku/LauncherV.Danmaku.dll',
+        'widgets/com.launcher.danmaku/LauncherV.Danmaku.deps.json',
+        'widgets/com.launcher.danmaku/assets/whale/whale_001.png',
+        'assets/themeplayer/index.html', 'assets/wallpaper-scene/index.html', 'assets/wallpaper-scene/scene.js', 'assets/wallpaper-scene/video.html', 'Microsoft.Web.WebView2.Core.dll'
+    )
+
+    # App names must exactly match the writer's forward-slash paths. Windows
+    # also treats case-only or slash-only variants as the same extraction target.
+    $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($relative in $Payload.App) {
+        if (!$expected.Add($relative.Replace('\', '/'))) { throw "发布产物包含重复路径：$relative" }
+    }
+    $runtime = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($relative in $Payload.Runtime) { [void]$runtime.Add($relative.Replace('\', '/')) }
+
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        foreach ($item in $archive.Entries) {
+            $entry = $item.FullName.Replace('\', '/')
+            if (!$seen.Add($entry)) { throw "更新包包含重复路径：$entry" }
+            if ($entry.StartsWith('plugins/com.launcher.danmaku/', [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Installer payload still contains the obsolete danmaku plugin.'
+            }
+            if ($entry.StartsWith('assets/sounds/', [StringComparison]::OrdinalIgnoreCase) -and
+                $UiSounds -cnotcontains $entry) {
+                throw "更新包包含未指定的界面音效：$entry"
+            }
+            if ($runtime.Contains($entry) -or $forbiddenInZip -contains [IO.Path]::GetFileName($entry)) {
+                throw ("更新包里带了运行时文件 {0}：自更新包只放启动器自有文件，运行时用安装目录里那份。" -f $entry +
+                    '检查 tools\LauncherPayload.ps1 的分类表。')
+            }
+            if (!$expected.Remove($item.FullName)) { throw "更新包包含发布清单以外的文件：$entry" }
+            Assert-LauncherZipEntryContent -Entry $item -Source (Join-Path $Payload.Root $entry)
+        }
+    }
+    finally { $archive.Dispose() }
+
+    foreach ($requiredEntry in ($requiredInZip + $UiSounds)) {
+        if (!$seen.Contains($requiredEntry)) { throw "更新包缺少 $requiredEntry（更新完会缺文件）：$Path" }
+    }
+    if ($expected.Count) { throw "更新包缺少发布清单中的文件：$($expected -join ', ')" }
+    Assert-LauncherZipFonts -Path $Path -Inventory $FontInventory
 }
