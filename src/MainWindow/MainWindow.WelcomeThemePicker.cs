@@ -246,7 +246,7 @@ public sealed partial class MainWindow
             try
             {
                 var client = _welcomeSource.Catalog();
-                var catalog = await client.FetchAsync(cancellation);
+                var catalog = await client.FetchCombinedAsync(cancellation);
                 if (!Current()) return;
                 loaded = true;
                 // Replace local placeholder rows with the catalogue's real metadata.
@@ -254,9 +254,10 @@ public sealed partial class MainWindow
                 foreach (var entry in catalog.Packs) AddCard(entry);
                 AddInstalled();
                 LayoutCards(list.ActualWidth);
-                status.Text = list.Children.Count == 0 ? _text.Get("welcomeThemeNoThemes") : "";
-                status.Visibility = list.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                retry.Visibility = Visibility.Collapsed;
+                status.Text = catalog.Partial ? _text.Get("workshopThemesPartial")
+                    : list.Children.Count == 0 ? _text.Get("welcomeThemeNoThemes") : "";
+                status.Visibility = catalog.Partial || list.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                retry.Visibility = catalog.Partial ? Visibility.Visible : Visibility.Collapsed;
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             catch (Exception error) when (error is LauncherThemeCatalogException or HttpRequestException or IOException or ArgumentException or InvalidOperationException)

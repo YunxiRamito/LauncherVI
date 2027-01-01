@@ -155,7 +155,20 @@ internal sealed class LauncherThemeCatalog
         Skipped = skipped;
     }
 
-    /// <summary>Entries that passed validation, ordered by display name.</summary>
+    internal bool Partial { get; private init; }
+
+    // Classic IDs are reserved. Never redirect an installed theme to another publisher.
+    internal static LauncherThemeCatalog Merge(LauncherThemeCatalog? classic, LauncherThemeCatalog? modern)
+    {
+        var packs = (classic?.Packs ?? []).Concat(modern?.Packs ?? [])
+            .DistinctBy(pack => pack.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+        return new LauncherThemeCatalog(packs, (classic?.Skipped ?? 0) + (modern?.Skipped ?? 0))
+        {
+            Partial = classic is null || modern is null
+        };
+    }
+
+    /// <summary>Entries that passed validation, ordered by display name within each directory.</summary>
     internal IReadOnlyList<LauncherThemeCatalogEntry> Packs { get; }
 
     /// <summary>How many entries the document contained but validation rejected.</summary>
@@ -543,6 +556,37 @@ internal sealed class LauncherThemeCatalogClient
     }
 
     internal string CatalogUrl => _catalogUrl.AbsoluteUri;
+
+    internal async Task<LauncherThemeCatalog> FetchCombinedAsync(CancellationToken cancellation,
+        Action<bool, string>? cache = null, Action<bool, Exception>? reportFailure = null)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (_catalogUrl.OriginalString != LauncherThemeCatalog.DefaultUrl)
+            return await FetchAsync(cancellation).ConfigureAwait(false);
+
+        async Task<LauncherThemeCatalog?> ReadAsync(LauncherThemeCatalogClient client, bool modern)
+        {
+            try
+            {
+                return await client.FetchAsync(cancellation, cache is null ? null : text => cache(modern, text))
+                    .ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is LauncherThemeCatalogException or HttpRequestException
+                or IOException or InvalidDataException or InvalidOperationException or ArgumentException)
+            {
+                reportFailure?.Invoke(modern, error);
+                return null;
+            }
+        }
+
+        var catalogs = await Task.WhenAll(ReadAsync(this, false),
+            ReadAsync(new LauncherThemeCatalogClient(_client, LauncherCatalogRoutes.ThemeV2Url), true))
+            .ConfigureAwait(false);
+        cancellation.ThrowIfCancellationRequested();
+        if (catalogs[0] is null && catalogs[1] is null)
+            throw new LauncherThemeCatalogException("Both theme directories are unavailable.");
+        return LauncherThemeCatalog.Merge(catalogs[0], catalogs[1]);
+    }
 
     /// <exception cref="LauncherThemeCatalogException">The request, the status or the document is unusable.</exception>
     /// <exception cref="OperationCanceledException">The caller cancelled the request.</exception>

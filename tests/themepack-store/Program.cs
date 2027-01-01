@@ -964,6 +964,45 @@ internal static partial class Program
         var pack = new { id = "demo", displayName = "Demo", gameVariant = "vi", version = "1",
             sizeBytes = bytes.Length, url = key, sha256 };
         static HttpResponseMessage Json(object value) => new() { Content = new StringContent(JsonSerializer.Serialize(value)) };
+        string scenario = "empty";
+        int v2Requests = 0;
+        using var feeds = new HttpClient(new RouteHandler(request =>
+        {
+            bool v2 = request.RequestUri!.AbsolutePath.EndsWith("themes-v2.json", StringComparison.Ordinal);
+            if (v2) v2Requests++;
+            if (scenario == "offline" || scenario == (v2 ? "no-v2" : "no-classic"))
+                throw new HttpRequestException("offline");
+            if (!v2) return Json(new { packs = scenario == "empty" ? Array.Empty<object>() : new object[] { pack } });
+            return Json(new { packs = new[] {
+                new { id = "coast", displayName = "Coast", themeSchema = 2, version = "1", sizeBytes = bytes.Length,
+                    url = "theme-packs/coast/1/coast.vitheme", sha256 },
+                new { id = "demo", displayName = "Duplicate", themeSchema = 2, version = "1", sizeBytes = bytes.Length,
+                    url = key, sha256 }
+            } });
+        }));
+        var combined = new LauncherThemeCatalogClient(feeds, LauncherThemeCatalog.DefaultUrl);
+        var empty = await combined.FetchCombinedAsync(default);
+        Assert(!empty.Partial && empty.Packs.Count == 2 && empty.Packs.All(p => p.ThemeSchema == 2),
+            "empty classic feed still lists v2 themes");
+        scenario = "both";
+        var both = await combined.FetchCombinedAsync(default);
+        Assert(!both.Partial && both.Packs.Count == 2 && both.Packs.Single(p => p.Id == "demo").ThemeSchema == 1,
+            "classic IDs stay reserved across feeds");
+        scenario = "no-classic";
+        var modern = await combined.FetchCombinedAsync(default);
+        Assert(modern.Partial && modern.Packs.Count == 2, "v2 still available without classic");
+        scenario = "no-v2";
+        var classic = await combined.FetchCombinedAsync(default);
+        Assert(classic.Partial && classic.Packs.Single().Id == "demo", "classic still available without v2");
+        int before = v2Requests;
+        var isolated = await new LauncherThemeCatalogClient(feeds, LauncherThemeCatalog.DefaultUrl + "?custom=1")
+            .FetchCombinedAsync(default);
+        Assert(!isolated.Partial && isolated.Packs.Count == 1 && before == v2Requests, "custom feed stays isolated");
+        scenario = "offline";
+        await AssertThrowsAsync<LauncherThemeCatalogException>(() => combined.FetchCombinedAsync(default), "both feeds failed");
+        await AssertThrowsAsync<OperationCanceledException>(() => combined.FetchCombinedAsync(new CancellationToken(true)),
+            "combined fetch propagates cancellation");
+
         using var cancel = new CancellationTokenSource();
         string mode = "tls";
         int origins = 0, mirrors = 0, quota = 0, tickets = 0, downloads = 0;

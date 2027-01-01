@@ -253,7 +253,8 @@ public sealed partial class WorkshopPane
             if (tags.Length != 0 || blocked)
                 body.Children.Add(new TextBlock
                 {
-                    Text = unavailable is not null
+                    Text = unavailable?.UnsupportedFormat == true ? T("themePackInstallUnsupported", "当前版本不支持此主题格式。")
+                        : unavailable is not null
                         ? string.Format(T("skinIncompatibleInstalled", "已停用“{0}”，需要 Launcher VI {1} 或更高版本。"),
                             pack.DisplayName, pack.MinLauncherVersion)
                         : blocked ? ThemeUnavailableMessage : tags,

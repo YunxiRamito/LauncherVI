@@ -1238,7 +1238,7 @@ public sealed partial class WorkshopPane : UserControl
             if (!InLibraryView(item)) return false;
             // Hide stale legacy listings if a newer schema with this ID is already installed.
             int schemaChange = CompareToInstalledTheme(item);
-            if (item.Kind == "theme" && (_themeReadFailed || schemaChange < 0)) return false;
+            if (item.Kind == "theme" && schemaChange < 0) return false;
             if (_kindFilter != "all" && !string.Equals(item.Kind, _kindFilter, StringComparison.OrdinalIgnoreCase))
                 return false;
             if (_kindFilter == "mod" && PacksOnlyCheckBox.IsChecked == true && item.Pack is null)
@@ -2201,7 +2201,8 @@ public sealed partial class WorkshopPane : UserControl
                     if (_unsupportedThemes.TryGetValue(dep.Id, out var requirement))
                     {
                         state.IsError = true;
-                        state.Message = string.Format(T("skinIncompatibleInstalled", "已停用“{0}”，需要 Launcher VI {1} 或更高版本。"),
+                        state.Message = requirement.UnsupportedFormat ? T("themePackInstallUnsupported", "当前版本不支持此主题格式。")
+                            : string.Format(T("skinIncompatibleInstalled", "已停用“{0}”，需要 Launcher VI {1} 或更高版本。"),
                             requirement.DisplayName, requirement.MinLauncherVersion);
                         return;
                     }
@@ -2511,6 +2512,8 @@ public sealed partial class WorkshopPane : UserControl
 
     private string? InstallationBlock(WorkshopItem item, bool installedMod = false)
     {
+        if (item.Kind == "theme" && _themeReadFailed)
+            return T("themePackInvalidInstalled", "已安装主题包无法读取。");
         if (!CanInstallCatalogItem(item)) return CatalogReadOnlyMessage;
         if (item.IsThemeBlocked(LauncherThemeSupport.IsSupported)) return ThemeUnavailableMessage;
         if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))

@@ -864,6 +864,17 @@ public sealed partial class ConnectionPane : UserControl
         }
     }
 
+    private static async Task<string> CheckThemeCatalogAsync(CancellationToken token)
+    {
+        bool partial = false;
+        var status = await CheckCatalogAsync(async ct =>
+        {
+            var client = new LauncherThemeCatalogClient(Engine.LauncherHttpAccess.Client);
+            partial = (await client.FetchCombinedAsync(ct).ConfigureAwait(false)).Partial;
+        }, token).ConfigureAwait(false);
+        return partial ? "catalogPartial" : status;
+    }
+
     private async Task RunSiteLatencyProbeAsync(CancellationTokenSource cancellation, LauncherConnectionSettings measuredSettings, bool checkCatalogs)
     {
         try
@@ -880,7 +891,7 @@ public sealed partial class ConnectionPane : UserControl
                 CheckCatalogAsync(ct => new Engine.RepositoryDownloader(Engine.LauncherHttpAccess.Client)
                     .FetchCatalogAsync(ct, allowOffline: false), token),
                 CheckCatalogAsync(LauncherWorkshopClient.FetchExtensionsAsync, token),
-                CheckCatalogAsync(ct => new LauncherThemeCatalogClient(Engine.LauncherHttpAccess.Client).FetchAsync(ct), token));
+                CheckThemeCatalogAsync(token));
             if (token.IsCancellationRequested) return;
             _catalogStatusKeys = statuses;
         }

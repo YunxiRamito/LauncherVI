@@ -97,6 +97,17 @@ internal static partial class Program
             Assert(current.LoadInstalled().Single().Id == peer.Id && Directory.Exists(backup),
                 "recovery never treats an unavailable live theme as proof its backup is redundant");
 
+            File.WriteAllText(manifest, """{"schemaVersion":2,"id":"future-theme","skin":{"appearance":{"sceneControl":true}}}""");
+            Assert(current.TryLoadInstalled(out available, out blocked) && available.Single().Id == peer.Id &&
+                blocked.Single() is { UnsupportedFormat: true, ManifestDigest.Length: 64 },
+                "an unsupported installed skin does not hide its valid peer");
+            AssertThrows<LauncherThemePackVersionException>(() => current.Uninstall(id),
+                "unsupported skin requires exact removal confirmation");
+            var unsupported = Path.Combine(root, "unsupported.vitheme");
+            System.IO.Compression.ZipFile.CreateFromDirectory(raised.RootPath, unsupported);
+            await AssertThrowsAsync<LauncherThemePackValidationException>(() => current.InstallArchiveAsync(unsupported),
+                "unsupported skin is never accepted from an archive");
+
             // A future launcher may write fields the old deserializer cannot understand.
             File.WriteAllText(manifest, """{"id":"future-theme","minLauncherVersion":"3.0","futureFeature":true}""");
             Assert(current.TryLoadInstalled(out available, out blocked) && blocked.Single().Id == id &&

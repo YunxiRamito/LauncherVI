@@ -190,14 +190,14 @@ internal sealed class LauncherThemePackValidationException : LauncherThemePackSt
 }
 
 // Metadata only. A newer version's settings, markup and assets must never reach a renderer.
-internal sealed record LauncherThemePackIncompatibility(string Id, string DisplayName, string MinLauncherVersion, string ManifestDigest = "");
+internal sealed record LauncherThemePackIncompatibility(string Id, string DisplayName, string MinLauncherVersion, string ManifestDigest = "", bool UnsupportedFormat = false);
 
 internal sealed class LauncherThemePackVersionException : LauncherThemePackStoreException
 {
-    internal LauncherThemePackVersionException(string id, string name, string minimum, string sourcePath, string digest)
-        : base(LauncherVersionRequirement.Label(minimum, "en"), sourcePath)
+    internal LauncherThemePackVersionException(string id, string name, string minimum, string sourcePath, string digest, bool unsupportedFormat = false)
+        : base(unsupportedFormat ? "Unsupported installed skin format." : LauncherVersionRequirement.Label(minimum, "en"), sourcePath)
     {
-        Requirement = new(id, name, minimum, digest);
+        Requirement = new(id, name, minimum, digest, unsupportedFormat);
     }
 
     internal LauncherThemePackIncompatibility Requirement { get; }
@@ -1095,19 +1095,25 @@ internal sealed class LauncherThemePackStore
         string minimum = raised ? catalogue : embedded;
         if (!LauncherVersionRequirement.Allows(minimum, _currentLauncherVersion))
         {
-            // Check the header before deserialising any newer schema, XML, scripts or media. A
-            // downgraded launcher can still identify the unavailable package without loading it.
-            if (!root.TryGetProperty("id", out var property) || property.ValueKind != JsonValueKind.String ||
-                property.GetString() is not { } id || !IsAsciiSlug(id, 64) || IsReservedWindowsDeviceName(id) ||
-                expectedDirectoryId != null && expectedDirectoryId != id)
-                throw Validation("Invalid or mismatched theme ID.", manifestPath);
-            string name = root.TryGetProperty("displayName", out var display) && display.ValueKind == JsonValueKind.String &&
-                display.GetString() is { } label && IsDisplayText(label, 128) ? label : id;
-            throw new LauncherThemePackVersionException(id, name, embeddedVersion == null && embedded.Length > 0
-                ? "?" : minimum, manifestPath, digest);
+            throw UnavailableTheme(root, manifestPath, digest, expectedDirectoryId,
+                embeddedVersion == null && embedded.Length > 0 ? "?" : minimum);
         }
 
         return (minimum, raised);
+    }
+
+    private static LauncherThemePackVersionException UnavailableTheme(JsonElement root, string manifestPath,
+        string digest, string? expectedDirectoryId, string minimum, bool unsupportedFormat = false)
+    {
+        // Check the header before deserialising any newer schema, XML, scripts or media. A
+        // downgraded launcher can still identify the unavailable package without loading it.
+        if (!root.TryGetProperty("id", out var property) || property.ValueKind != JsonValueKind.String ||
+            property.GetString() is not { } id || !IsAsciiSlug(id, 64) || IsReservedWindowsDeviceName(id) ||
+            expectedDirectoryId != null && expectedDirectoryId != id)
+            throw Validation("Invalid or mismatched theme ID.", manifestPath);
+        string name = root.TryGetProperty("displayName", out var display) && display.ValueKind == JsonValueKind.String &&
+            display.GetString() is { } label && IsDisplayText(label, 128) ? label : id;
+        return new LauncherThemePackVersionException(id, name, minimum, manifestPath, digest, unsupportedFormat);
     }
 
     // A higher catalogue minimum must survive offline restarts, downgrades and re-export.
@@ -1159,8 +1165,21 @@ internal sealed class LauncherThemePackStore
             static string Digest(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
             string digest = Digest(manifestBytes);
             var (minimum, raised) = ResolveMinimum(root, manifestPath, digest, expectedDirectoryId, expectedMinLauncherVersion);
-            var manifest = root.Deserialize<LauncherThemeManifest>(ManifestJsonOptions)
-                ?? throw Validation("theme.json must contain a JSON object.", manifestPath);
+            LauncherThemeManifest manifest;
+            try
+            {
+                manifest = root.Deserialize<LauncherThemeManifest>(ManifestJsonOptions)
+                    ?? throw Validation("theme.json must contain a JSON object.", manifestPath);
+            }
+            catch (JsonException error) when (expectedDirectoryId != null &&
+                error.Path?.StartsWith("$.skin.", StringComparison.Ordinal) == true &&
+                root.TryGetProperty("schemaVersion", out var schema) && schema.ValueKind == JsonValueKind.Number &&
+                schema.TryGetInt32(out int version) && version == 2)
+            {
+                // Only an already-installed, identifiable skin can be listed as unavailable.
+                // Staged imports still fail validation and never enter the live store.
+                throw UnavailableTheme(root, manifestPath, digest, expectedDirectoryId, minimum, unsupportedFormat: true);
+            }
             if (expectedDirectoryId != null && manifest.Id != expectedDirectoryId)
                 throw Validation("The installed directory name must exactly match the manifest ID.", manifestPath);
             if (raised)

@@ -390,7 +390,8 @@ public sealed partial class SettingsPane
         foreach (var pack in _themePacks)
             if (pack == selected || !CanApplyTheme(pack)) AddRemoval(pack.Id, pack.DisplayName);
         foreach (var blocked in _incompatibleThemes)
-            AddRemoval(blocked.Id, string.Format(_text("skinIncompatibleInstalled"), blocked.DisplayName, blocked.MinLauncherVersion));
+            AddRemoval(blocked.Id, blocked.UnsupportedFormat ? blocked.DisplayName + " · " + _text("themePackInstallUnsupported")
+                : string.Format(_text("skinIncompatibleInstalled"), blocked.DisplayName, blocked.MinLauncherVersion));
         if (menu.Items.Count == 0) return;
         menu.Opened += (_, _) =>
         {
