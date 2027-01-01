@@ -17,6 +17,7 @@ internal sealed class ExtraGalleryTiles(LauncherDialogTheme theme)
     internal sealed record Tile(ButtonBase Button, Border Badge, FontIcon Glyph, TextBlock Size);
 
     private readonly SemaphoreSlim _slots = new(3);
+    private readonly WorkshopPreviewCache _previews = new();
     private readonly SolidColorBrush _surface = new(theme.Surface);
     private readonly SolidColorBrush _line = new(theme.Line);
     private readonly SolidColorBrush _accent = new(theme.Accent);
@@ -163,21 +164,15 @@ internal sealed class ExtraGalleryTiles(LauncherDialogTheme theme)
         };
         async void LoadVisible()
         {
-            if (!visible || !frame.IsLoaded || tried || loading != null || LauncherOnlineStatus.Current.Mode == OnlineMode.Offline) return;
-            using var request = CancellationTokenSource.CreateLinkedTokenSource(LauncherOnlineStatus.NetworkToken);
+            if (!visible || !frame.IsLoaded || tried || loading != null) return;
+            using var request = new CancellationTokenSource();
             loading = request;
             try
             {
                 await _slots.WaitAsync(request.Token);
                 try
                 {
-                    request.CancelAfter(TimeSpan.FromSeconds(10));
-                    var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-                    handler.AllowAutoRedirect = false;
-                    using var client = new HttpClient(OnlineOperation.Guard(handler)) { MaxResponseContentBufferSize = WorkshopPreview.MaxBytes };
-                    var bytes = await WorkshopPreview.FetchAsync(source, client, request.Token);
-                    if (bytes == null) return;
-                    using var bitmap = await WorkshopPreview.DecodeAsync(bytes, request.Token);
+                    using var bitmap = await LauncherWorkshopClient.LoadPreviewAsync(_previews, source, request.Token);
                     if (bitmap == null || request.IsCancellationRequested || !frame.IsLoaded) return;
                     var image = new WriteableBitmap(bitmap.PixelWidth, bitmap.PixelHeight);
                     bitmap.CopyToBuffer(image.PixelBuffer);

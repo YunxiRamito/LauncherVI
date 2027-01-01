@@ -27,7 +27,7 @@
     <Compile Include="PackDeploymentChecks.Ursa061.cs" />
     <Compile Include="../../src/Workshop/WorkshopPack.cs;../../src/Workshop/LauncherWorkshopStore.PackDownloads.cs;../../src/Workshop/LauncherWorkshopStore.Packs.cs" />
     <Compile Include="../../src/Workshop/WorkshopActivationClient.cs;../../src/Workshop/UrsaActivatorCli.cs;WorkshopActivationChecks.cs;UrsaActivatorChecks.cs;WorkshopPackChecks.cs;PackDeploymentChecks.cs" />
-    <Compile Include="../../src/Workshop/UrsaLicenseSession.cs" />
+    <Compile Include="../../src/Workshop/UrsaLicenseSession.cs;../../src/Workshop/UrsaActivation.cs;UrsaActivationChecks.cs" />
     <Compile Include="LeonidaSubChecks.cs" />
     <Compile Include="../../src/Workshop/WorkshopCompatibility*.cs" Exclude="../../src/Workshop/WorkshopCompatibilityBinding.cs" />
     <Compile Include="CompatibilityChecks.cs" />
@@ -39,6 +39,7 @@
     <Compile Include="UpstreamNativeChecks.cs" />
     <Compile Include="UpstreamBundleChecks.cs" />
     <Compile Include="../../src/Workshop/WorkshopPreview.cs" Link="WorkshopPreview.cs" />
+    <Compile Include="../../src/Workshop/WorkshopPreviewCache.cs" Link="WorkshopPreviewCache.cs" />
     <Compile Include="XboxTriggerChecks.cs" />
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.LeonidaSub.cs" Link="LauncherWorkshopStore.LeonidaSub.cs" />
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.XboxTrigger.cs" Link="LauncherWorkshopStore.XboxTrigger.cs" />
@@ -76,7 +77,9 @@
     <Compile Include="WorkshopAlphaReadinessChecks.cs" />
     <Compile Include="InventoryChecks.cs" />
     <Compile Include="ModSyncChecks.cs" />
+    <Compile Include="CustomModTargetChecks.cs" />
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.Sync.cs" Link="LauncherWorkshopStore.Sync.cs" />
+    <Compile Include="../../src/Workshop/LauncherWorkshopStore.Custom.cs" Link="LauncherWorkshopStore.Custom.cs" />
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.Inventory.cs" Link="LauncherWorkshopStore.Inventory.cs" />
     <Compile Include="WorkshopCacheChecks.cs" />
     <Compile Include="ModBindingChecks.cs" />

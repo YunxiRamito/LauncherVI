@@ -29,15 +29,17 @@ public sealed partial class ModsPane
         _syncCard.Show(transfer, ModMotionEnabled, _rounded);
     }
 
-    private static string BuildLabel(ModTargetBuild build) =>
-        string.Join(" · ", new[] { build.Repo, build.Version, build.BuildId }.Where(s => !string.IsNullOrEmpty(s)));
+    private string BuildLabel(ModTargetBuild build) => build.IsCustom
+        ? $"{T("customRepository", "自定义仓库")} · {Path.Combine(build.Directory, build.FileName)}"
+        : string.Join(" · ", new[] { build.Repo, build.Version, build.BuildId }.Where(s => !string.IsNullOrEmpty(s)));
 
     private async Task SyncModsAsync(IReadOnlyList<WorkshopInstalledRecord> selected)
     {
         if (selected.Count == 0 || _modActionBusy || XamlRoot is not { } root || StartTransfer == null) return;
         int lifetime = _configLifetime, scope = ScopeGeneration;
+        string customPath = _access.Current.Ui.CustomRepositoryExecutable;
         bool Current() => lifetime == _configLifetime && scope == ScopeGeneration &&
-            IsLoaded && XamlRoot == root && IsModsPageActive;
+            IsLoaded && XamlRoot == root && IsModsPageActive && customPath == _access.Current.Ui.CustomRepositoryExecutable;
         if (!Current()) return;
         _modActionBusy = true;
         var theme = DialogTheme;
@@ -53,7 +55,8 @@ public sealed partial class ModsPane
         bool started = false;
         try
         {
-            var builds = LauncherWorkshopStore.LoadDeployedBuilds();
+            var builds = await Task.Run(LauncherWorkshopStore.LoadManualModTargets);
+            if (!Current()) return;
             var source = builds.FirstOrDefault(b => selected.All(r => LauncherWorkshopStore.MatchesTargetBuild(r, b)));
             var targets = builds.Where(b => !selected.Any(r => LauncherWorkshopStore.MatchesTargetBuild(r, b))).ToArray();
             if (source == null || targets.Length == 0)

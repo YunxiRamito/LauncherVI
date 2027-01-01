@@ -14,6 +14,9 @@ internal static class LauncherAccountClient
 internal static class LauncherData
 {
     internal static HttpClient Http { get; set; } = null!;
+    internal static Uri ServiceOrigin(string variable, string production) => new(production);
+    internal static Task<byte[]> RequestAsync(HttpRequestMessage request, int maxBytes, CancellationToken cancellation) =>
+        throw new InvalidOperationException("Dashboard parsing must remain offline in this fixture.");
 }
 
 internal static class CcGrantChecks

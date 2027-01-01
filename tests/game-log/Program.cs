@@ -12,9 +12,73 @@ void Check(bool ok, string description)
     checks++;
 }
 
+// Re-read any unconsumed tail from the original byte offset, as the console does on each tick.
+const int window = 64 * 1024;
+var partial = "前一行\r\n🚙到达\n"u8;
+var first = LauncherLog.ReadLiveChunk(partial[..("前一行\r\n"u8.Length + 2)], window, false);
+Check(first.Consumed == "前一行\r\n"u8.Length && !first.Skipping && first.Lines.SequenceEqual(["前一行"]),
+    "Split UTF-8 character is not decoded until its line is complete");
+var waiting = LauncherLog.ReadLiveChunk(partial[first.Consumed..^1], window, first.Skipping);
+Check(waiting.Consumed == 0 && !waiting.Skipping && waiting.Lines.Count == 0, "Wait for the final newline");
+var resumed = LauncherLog.ReadLiveChunk(partial[first.Consumed..], window, waiting.Skipping);
+Check(first.Consumed + resumed.Consumed == partial.Length && resumed.Lines.SequenceEqual(["🚙到达"]),
+    "Retried line appears once with the original Unicode text");
+var damaged = LauncherLog.ReadLiveChunk(new byte[] { 0xff, 10, 65, 10, 66 }, window, false);
+Check(damaged.Consumed == 4 && damaged.Lines.SequenceEqual(["\uFFFD", "A"]),
+    "The replacement character for an invalid byte does not advance the cursor past a later line");
+
+var full = new byte[window];
+Array.Fill(full, (byte)'x');
+var skipped = LauncherLog.ReadLiveChunk(full, window, false);
+Check(skipped.Consumed == window && skipped.Skipping && skipped.Lines.Count == 0,
+    "A full window without a newline advances and marks truncation");
+var more = LauncherLog.ReadLiveChunk(full, window, skipped.Skipping);
+var shortTail = LauncherLog.ReadLiveChunk("末尾"u8, window, more.Skipping);
+Check(more.Consumed == window && more.Skipping && more.Lines.Count == 0 && shortTail.Consumed == "末尾"u8.Length &&
+    shortTail.Skipping && shortTail.Lines.Count == 0, "Skip the entire long line, even across a short read");
+var next = LauncherLog.ReadLiveChunk("残片\r\n\n后续\r\nnext\n未完成"u8, window, shortTail.Skipping);
+Check(!next.Skipping && next.Consumed == "残片\r\n\n后续\r\nnext\n"u8.Length && next.Lines.SequenceEqual(["后续", "next"]),
+    "Drop only the oversized line and resume with complete lines in the same window");
+full[^1] = (byte)'\n';
+var exact = LauncherLog.ReadLiveChunk(full, window, false);
+Check(exact.Consumed == window && !exact.Skipping && exact.Lines.Single().Length == window - 1,
+    "A newline exactly at the window boundary is not truncation");
+
 // Never read or write a real launcher log, even when an existing folder is supplied.
 string root = args.Length == 1 ? args[0] :
     Environment.GetEnvironmentVariable("GTAVI_TMP") ?? throw new ArgumentException("Supply an isolated test directory.");
+LauncherPaths.DataDir = Path.Combine(root, $"partial-log-{Guid.NewGuid():N}");
+Directory.CreateDirectory(LauncherPaths.LogDir);
+Check(LauncherLog.CaptureClearCursorAsync().GetAwaiter().GetResult() == (0, false) && !File.Exists(LauncherPaths.LogFile),
+    "Clear without a file does not create one");
+File.WriteAllBytes(LauncherPaths.LogFile, partial[..^3].ToArray());
+var opening = LauncherLog.ReadSessions(10, 4096).Current;
+Check(opening.Lines.SequenceEqual(["前一行"]) && opening.EndOffset == "前一行\r\n"u8.Length,
+    "Opening a live file does not expose a partial UTF-8 line or advance past it");
+Check(LauncherLog.ReadLiveChunk(partial[(int)opening.EndOffset..], window, false).Lines.SequenceEqual(["🚙到达"]),
+    "A line in progress at open can be completed on the next tick");
+var midLine = LauncherLog.CaptureClearCursorAsync().GetAwaiter().GetResult();
+var continued = "前一行\r\n🚙到达\n新行\n"u8;
+using (var append = File.Open(LauncherPaths.LogFile, FileMode.Append, FileAccess.Write))
+    append.Write(continued[(partial.Length - 3)..]);
+var cleared = LauncherLog.ReadLiveChunk(midLine.Offset, window, midLine.Skipping);
+Check(midLine.Offset == partial.Length - 3 && midLine.Skipping && cleared is { Skipping: false } &&
+    cleared.Value.Lines.SequenceEqual(["新行"]),
+    "Clear in the middle of a UTF-8 line drops its continuation but keeps the next line");
+
+File.WriteAllBytes(LauncherPaths.LogFile, "a\nb\n"u8.ToArray());
+Check(LauncherLog.ReadLiveChunk(midLine.Offset, window, midLine.Skipping) is null,
+    "A shorter file invalidates the old offset and skip state");
+Check(LauncherLog.CaptureClearCursorAsync().GetAwaiter().GetResult() == (4, false),
+    "Clear at a newline keeps the next complete line");
+var aligned = LauncherLog.ReadSessions(10, 2).Current;
+Check(aligned.Truncated && aligned.EndOffset == 4 && aligned.Lines.SequenceEqual(["b"]),
+    "Keep a whole line starting exactly at the tail window boundary");
+File.WriteAllBytes(LauncherPaths.LogFile, "🚙残片\n新行\n"u8.ToArray());
+var splitHead = LauncherLog.ReadSessions(10, "🚙残片\n新行\n"u8.Length - 1).Current;
+Check(splitHead.Truncated && splitHead.Lines.SequenceEqual(["新行"]),
+    "Skip only the partial first line when the window splits a UTF-8 character");
+
 LauncherPaths.DataDir = Path.Combine(root, $"game-log-{Guid.NewGuid():N}");
 var job = new LauncherJob("launch", "sample");
 int notifications = 0;
@@ -39,7 +103,36 @@ job.LogGameOutput("ERROR: game stopped");
 Check(ReadLines(LauncherPaths.LogFile).TakeLast(2).Select(line => line.Split("] ")[^1])
     .SequenceEqual(["before crash", "ERROR: game stopped"]), "Immediate error visibility");
 job.LogGameOutput("tail");
-Check(LauncherLog.ReadSessions(10, 4096).Current.Lines.Last().EndsWith("tail"), "Console sees buffered tail");
+var snapshot = LauncherLog.ReadSessions(10, 4096).Current;
+Check(snapshot.Lines.Last().EndsWith("tail"), "Console sees buffered tail");
+job.LogGameOutput("after snapshot");
+LauncherLog.FlushGameOutput();
+var tick = LauncherLog.ReadLiveChunk(snapshot.EndOffset, window, false);
+Check(tick is { } batch && batch.Lines.Single().EndsWith("after snapshot") &&
+    LauncherLog.ReadLiveChunk(snapshot.EndOffset + batch.Consumed, window, batch.Skipping) is { Consumed: 0 },
+    "A write between the snapshot and the first tick is read exactly once");
+job.LogGameOutput("清屏前 🚙");
+var firstClear = LauncherLog.CaptureClearCursorAsync();
+job.LogGameOutput("清屏后");
+var secondClear = LauncherLog.CaptureClearCursorAsync();
+job.LogGameOutput("再次清屏后");
+LauncherLog.FlushGameOutput();
+var latest = secondClear.GetAwaiter().GetResult();
+var earlier = firstClear.GetAwaiter().GetResult();
+Check(!earlier.Skipping && LauncherLog.ReadLiveChunk(earlier.Offset, window, earlier.Skipping) is { } afterFirst &&
+    afterFirst.Lines.Select(line => line.Split("] ")[^1]).SequenceEqual(["清屏后", "再次清屏后"]),
+    "Clear skips buffered output but retains new writes before the asynchronous cursor is applied");
+Check(!latest.Skipping && LauncherLog.ReadLiveChunk(latest.Offset, window, latest.Skipping) is { } afterSecond &&
+    afterSecond.Lines.Single().EndsWith("再次清屏后"), "A later clear captures its own independent boundary");
+using (var cancelled = new CancellationTokenSource())
+{
+    cancelled.Cancel();
+    var capture = LauncherLog.CaptureClearCursorAsync(cancelled.Token);
+    bool observedCancellation = false;
+    try { capture.GetAwaiter().GetResult(); }
+    catch (OperationCanceledException error) { observedCancellation = error.CancellationToken == cancelled.Token; }
+    Check(observedCancellation && capture.IsCanceled, "Cancelled clear does not publish a cursor");
+}
 job.Log("first\r\nsecond");
 Check(notifications == 3 && ReadLines(LauncherPaths.LogFile).Last().EndsWith("second"), "Ordinary job semantics");
 

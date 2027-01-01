@@ -7,22 +7,54 @@ using System.Text.RegularExpressions;
 
 namespace LauncherVI;
 
+// A connection grant is short-lived and never belongs to the saved server catalog.
+internal sealed class MultiplayerTicket(string value, long expiresAt)
+{
+    internal long ExpiresAt => expiresAt;
+    internal bool Fresh => Valid(value, expiresAt);
+    public override string ToString() => nameof(MultiplayerTicket);
+
+    internal static bool Valid(string? value, long? expiresAt)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        return expiresAt > now && expiresAt <= now + 60_000 && value is { Length: 43 } &&
+            value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+    }
+}
+
 internal sealed record MultiplayerServer(string Name, string Address, bool IsOfficial)
 {
     internal static readonly MultiplayerServer Empty = new("", "", false);
     internal MultiplayerListing? Listing { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
-    internal long? ExpiresAt { get; init; }
+    internal MultiplayerTicket? Ticket { get; init; }
     public override string ToString() => nameof(MultiplayerServer);
     internal string Key => Listing is null ? Address : "@" + Listing.Id;
     internal bool RequiresUrsa => Listing?.RequiresUrsa == true;
     internal bool Compatible(string? repo) => SupportsRepository(repo) &&
         (Listing is null || Listing.Repos.Contains(repo, StringComparer.OrdinalIgnoreCase));
 
-    internal static bool SupportsRepository(string? repo) => repo is not null &&
-        (repo.Equals("skuza-oss/vodka", StringComparison.OrdinalIgnoreCase) ||
-         repo.Equals("recompdev/tequila", StringComparison.OrdinalIgnoreCase) ||
-         repo.Equals("TrustNo1/Darner", StringComparison.OrdinalIgnoreCase));
+    private static readonly string[] SupportedRepositories = ["skuza-oss/vodka", "recompdev/tequila", "TrustNo1/Darner"];
+    private static string? CanonicalRepository(string? repo) =>
+        Array.Find(SupportedRepositories, known => known.Equals(repo, StringComparison.OrdinalIgnoreCase));
+    internal static bool SupportsRepository(string? repo) => CanonicalRepository(repo) is not null;
+
+    // A directory entry controls both priority and eligibility. Only a saved direct address
+    // lacks that contract and may reuse the player's already-installed local selection.
+    internal string? ResolveRepository(Func<string, bool> installed, string? localPreference)
+    {
+        if (this == Empty) return null;
+        if (Listing is null && CanonicalRepository(localPreference) is { } preferred && installed(preferred))
+            return preferred;
+        string? download = null;
+        foreach (var name in Listing?.Repos ?? SupportedRepositories)
+        {
+            if (CanonicalRepository(name) is not { } repo) continue;
+            download ??= repo;
+            if (installed(repo)) return repo;
+        }
+        return download;
+    }
 
     internal static bool IsValidAddress(string? value)
     {

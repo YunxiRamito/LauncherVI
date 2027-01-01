@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace LauncherVI;
@@ -13,11 +14,26 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
     string[]? Questions = null, Dictionary<string, string>? Rules = null,
     Dictionary<string, string>? Description = null, bool AcceptApplications = false,
     long? ObservedAt = null, JsonElement? Cover = null, JsonElement? Trailer = null,
-    JsonElement? Poster = null, JsonElement? Video = null, JsonElement? Background = null)
+    JsonElement? Poster = null, JsonElement? Video = null, JsonElement? Background = null,
+    JsonElement? Icon = null, [property: JsonPropertyName("presentation")] JsonElement? PresentationData = null,
+    JsonElement? CoverSha256 = null, JsonElement? VideoSha256 = null, JsonElement? UrsaFairPlay = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] JsonElement Notices = default)
 {
+    // Access is independent of uptime. Keep future modes visible, but never infer permission from them.
+    public string Access { get; init; } = Access == "public" ? "login" : Access ?? "unknown";
+    internal bool SupportsAccess => Access is "login" or "whitelist" or "public";
+    public Dictionary<string, string> Announcement { get; init; } = Announcement ?? [];
+
+    internal MultiplayerPresentation Presentation => MultiplayerPresentation.Read(PresentationData);
+    internal Uri? IconUri => MultiplayerMedia.ArtworkSource(Icon);
+    internal Uri? CoverUri => CoverHash is null ? null : MultiplayerMedia.ArtworkSource(Cover);
+    internal Uri? VideoUri => VideoHash is null ? null : MultiplayerMedia.VideoSource(Video);
+    internal string? CoverHash => MultiplayerMedia.Digest(CoverSha256);
+    internal string? VideoHash => MultiplayerMedia.Digest(VideoSha256);
+
     // Directory media is optional. It never grants access to the associated server.
     internal MultiplayerMedia Media => new(MultiplayerMedia.Source(Trailer) ?? MultiplayerMedia.Source(Video),
-        MultiplayerMedia.Source(Cover) ?? MultiplayerMedia.Source(Poster), IsUrsa);
+        MultiplayerMedia.Source(Cover) ?? MultiplayerMedia.Source(Poster));
 
     internal (Uri? Background, Uri? Trailer) OfficialMedia
     {
@@ -34,6 +50,7 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
     internal bool Joinable => EffectiveState is "online" or "unknown";
     internal bool IsUrsa => Id == "ursa";
     internal bool RequiresUrsa => IsUrsa || RequiredPacks.Contains("community.ursa", StringComparer.OrdinalIgnoreCase);
+    internal bool RequiresFairPlay => RequiresUrsa && UrsaFairPlay?.ValueKind == JsonValueKind.True;
     internal bool Accepts(int build) => build is 214 or 215 && (!IsUrsa || build == 214) && Builds.Contains(build);
     internal int[] AllowedBuilds => Builds.Where(Accepts).ToArray();
     internal bool Supported => Protocol == 11 && Builds.Any(Accepts) && Repos.Any(MultiplayerServer.SupportsRepository) &&
@@ -55,30 +72,32 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
     internal MultiplayerServer Server(string language) =>
         new(Local(Name, language), "", IsUrsa) { Listing = this };
 
-    internal bool Valid => ValidId(Id) && Name is not null && Summary is not null && Announcement is not null &&
+    internal bool Valid => ValidId(Id) && Name is not null && Summary is not null &&
         !string.IsNullOrWhiteSpace(Local(Name, "zh-CN")) && Protocol > 0 &&
         Repos is { Length: > 0 and <= 64 } && Repos.All(s => !string.IsNullOrWhiteSpace(s)) &&
         Builds is { Length: > 0 and <= 64 } && Builds.All(n => n > 0) &&
         RequiredPacks is { Length: <= 64 } && RequiredPacks.All(s => !string.IsNullOrWhiteSpace(s)) &&
         State is "online" or "unknown" or "maintenance" or "scheduled" or "paused" or "offline" or "full" &&
-        Access is "public" or "login" or "whitelist" && Players is not < 0 && Capacity is not <= 0 &&
+        Players is not < 0 && Capacity is not <= 0 &&
         Questions is not { Length: > 10 } && (Questions?.All(q => q is { Length: > 0 and <= 200 }) ?? true);
 
     internal MultiplayerServer Resolve(MultiplayerServer selection, byte[] bytes, int build)
     {
         var response = JsonSerializer.Deserialize<Connection>(bytes, Json);
-        if (selection.Listing != this || !Joinable || !Supported || response?.Id != Id ||
-            response.Protocol != Protocol || !Accepts(build) || response.Builds?.Contains(build) != true ||
-            !MultiplayerServer.IsValidAddress(response.Address) ||
-            Access != "public" && (string.IsNullOrWhiteSpace(response.Ticket) ||
-                !(response.ExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) ||
-            response.Fingerprint is not (null or "") && !Regex.IsMatch(response.Fingerprint, @"\A[a-f0-9]{64}\z"))
+        if (!ReferenceEquals(selection.Listing, this) || !Joinable || !Supported || !SupportsAccess ||
+            response is null || response.Id != Id || response.ServerId != Id || response.Protocol != Protocol ||
+            !Accepts(build) || response.Builds?.Contains(build) != true || !MultiplayerServer.IsValidAddress(response.Address) ||
+            response.Fingerprint is null || (response.Fingerprint != "" && !Regex.IsMatch(response.Fingerprint, @"\A[a-f0-9]{64}\z")) ||
+            response.Ticket is null || response.ExpiresAt is not long expiry || !MultiplayerTicket.Valid(response.Ticket, expiry))
             throw new InvalidDataException();
-        return selection with { Address = response.Address, ExpiresAt = response.ExpiresAt };
+        return selection with { Address = response.Address, Ticket = new MultiplayerTicket(response.Ticket, expiry) };
     }
 
-    private sealed record Connection(string Id, string Address, string? Fingerprint, int Protocol, int[] Builds,
-        string? Ticket, long? ExpiresAt);
+    private sealed record Connection(string Id, string ServerId, string Address, string? Fingerprint, int Protocol,
+        int[] Builds, string? Ticket, long? ExpiresAt)
+    {
+        public override string ToString() => nameof(Connection);
+    }
     private sealed record DirectoryResponse(int SchemaVersion, MultiplayerListing[] Servers);
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { MaxDepth = 12 };
     internal static MultiplayerListing[] Read(byte[] bytes)
@@ -89,6 +108,49 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
             result.Servers.Select(s => s.Id).Distinct().Count() != result.Servers.Length)
             throw new InvalidDataException();
         return result.Servers;
+    }
+}
+
+// Keep the profile and server picker in agreement. Missing telemetry is distinct from zero players.
+internal readonly record struct MultiplayerPresence(string State, string? Count)
+{
+    internal static MultiplayerPresence From(MultiplayerListing? listing)
+    {
+        var state = listing?.EffectiveState ?? "unknown";
+        string? count = listing?.Players is int n && state is "online" or "full"
+            ? n + (listing.Capacity is int capacity ? "/" + capacity : "") : null;
+        return new(state, count);
+    }
+
+    internal bool Busy => State is "maintenance" or "paused" or "scheduled";
+
+    internal string Text(Func<string, string> translate, bool highContrast) =>
+        Count is not null ? highContrast ? Accessible(translate) : Count :
+        Busy || State == "offline" ? translate(State) : "—";
+
+    internal string Accessible(Func<string, string> translate) =>
+        Count is null ? translate(State) : translate(State) + " · " + Count;
+}
+
+// An older or partially malformed appearance must never remove a server from the directory.
+internal sealed record MultiplayerPresentation(string Mode = "text", string Title = "", string Font = "russo",
+    int Scale = 100, int FocusX = 50, int FocusY = 50)
+{
+    internal static MultiplayerPresentation Read(JsonElement? value)
+    {
+        if (value is not { ValueKind: JsonValueKind.Object } json) return new();
+        string Text(string key) => json.TryGetProperty(key, out var field) ? MultiplayerMedia.ReadString(field) ?? "" : "";
+        int Number(string key, int min, int max, int fallback) =>
+            json.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.Number &&
+            field.TryGetInt32(out var n) && n >= min && n <= max ? n : fallback;
+        var font = Text("font");
+        var title = Text("title");
+        if (title.Length > 80 || Regex.IsMatch(title.Normalize(NormalizationForm.FormKC),
+            @"[<>\p{Cc}\p{Cf}\u2028\u2029]", RegexOptions.NonBacktracking))
+            title = "";
+        return new(Text("mode") == "icon" ? "icon" : "text", MultiplayerListing.SafeText(title.Trim()),
+            font is "racing" or "wide" or "condensed" or "serif" ? font : "russo",
+            Number("scale", 60, 140, 100), Number("focusX", 0, 100, 50), Number("focusY", 0, 100, 50));
     }
 }
 

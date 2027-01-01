@@ -14,6 +14,8 @@ internal sealed record MultiplayerView(Func<bool> Busy, Func<string> Language,
     Func<string, bool, CancellationToken, Task<MultiplayerSource?>> Source,
     Func<MultiplayerLaunch, Task> Launch);
 
+internal sealed record MultiplayerClientAction(string Repo, LaunchTarget? Target, Func<bool> Current);
+
 // The page owns directory requests and dialogs. An accepted launch outlives the page,
 // but never outlives the login, network route, selected deployment or build it checked.
 internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork network,
@@ -22,6 +24,7 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
     private readonly MultiplayerStore _store = new();
     private CancellationTokenSource? _page;
     private CancellationTokenSource? _inspection;
+    private CancellationTokenSource? _authorization;
     private MultiplayerProbe? _probe;
     private bool _official;
     internal bool Loading { get; private set; }
@@ -33,9 +36,43 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
     internal bool Selected(string key) => key.Length != 0 && Snapshot.Selected == key && Target.Key == key;
     internal MultiplayerCatalog Snapshot => _store.Snapshot;
     internal MultiplayerEnvironmentResult? Result => _probe?.Result;
+    internal string? ClientRepository => _probe?.Repository;
+    internal bool ClientCurrent(string repo) => !PageToken.IsCancellationRequested && !Loading &&
+        !network.ManualOffline && !network.NetworkToken.IsCancellationRequested &&
+        _probe is { Repository: { } expected } probe && expected.Equals(repo, StringComparison.OrdinalIgnoreCase) &&
+        probe.Current() && Labels().Action == "game";
     internal bool Working { get; private set; }
     internal bool Unavailable { get; private set; }
     internal CancellationToken PageToken => _page?.Token ?? new CancellationToken(true);
+
+    // Navigation to the launch screen ends the page but a pending handoff still
+    // belongs to the account and server that requested it.
+    private CancellationToken Authorization => (_authorization ??=
+        CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token)).Token;
+    private void CancelAuthorization() => _ = lifetime.CancelOwnedAsync("multiplayer.authorization.cancel", ref _authorization);
+
+    internal void AccountChanged()
+    {
+        CancelAuthorization();
+        if (!PageToken.IsCancellationRequested) view.Paint(null);
+    }
+
+    internal MultiplayerClientAction? CaptureClientAction()
+    {
+        if (Loading || _probe is not { Repository: { Length: > 0 } repo } probe ||
+            Labels().Action is not ("game" or "workshop") || !probe.Current()) return null;
+        var page = PageToken;
+        var server = Target;
+        var route = network.NetworkToken;
+        var login = server.Listing is null ? null : captureLogin();
+        var authorization = login is null ? default : Authorization;
+        // UI thread only. Deployment can legitimately replace the inspected registration.
+        // Its owner checks the target; this guard tracks only the initiating session.
+        bool Current() => page == PageToken && !page.IsCancellationRequested && ReferenceEquals(server, Target) &&
+            server.Compatible(repo) && !network.ManualOffline && !route.IsCancellationRequested &&
+            route == network.NetworkToken && !authorization.IsCancellationRequested && login?.Current != false;
+        return Current() ? new(repo, probe.Target, Current) : null;
+    }
 
     internal void Leave()
     {
@@ -92,6 +129,7 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         }
         token.ThrowIfCancellationRequested();
         Unavailable = failed;
+        CancelAuthorization();
         _store.SetDirectory(items, view.Language());
     }
 
@@ -110,6 +148,7 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         bool saved = await _store.UpdateAsync(change, token);
         token.ThrowIfCancellationRequested();
         if (!saved) { view.Error("saveFailed"); return false; }
+        CancelAuthorization();
         view.Saved();
         await InspectAsync(token);
         token.ThrowIfCancellationRequested();
@@ -120,7 +159,7 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
     {
         if (!Contains(server) || _official && Target != server) return false;
         var route = network.NetworkToken;
-        var login = server.Listing is { Access: not "public" } ? captureLogin() : null;
+        var login = server.Listing is { SupportsAccess: true } ? captureLogin() : null;
         bool signedIn = login?.Current == true;
         if (!await SaveAsync(s => s with { Selected = server.Key }, token)) return false;
         // A single click can persist a choice and continue to the join flow.
@@ -146,6 +185,7 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
     internal void SelectView(bool official)
     {
         if (Working || PageToken.IsCancellationRequested || _official == official) return;
+        CancelAuthorization();
         _official = official;
         Recheck();
     }
@@ -186,6 +226,35 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         }
     }
 
+    // Presentation stays compact. Detailed actions still distinguish a game deployment,
+    // a verified component install and a pack repair, each with its own safety checks.
+    internal string PrimaryLabel => Labels().Action switch
+    {
+        "game" or "install" => "game",
+        "workshop" when Result?.Issue == MultiplayerEnvironmentIssue.UrsaMissing => "game",
+        "retry" when Result?.Issue == MultiplayerEnvironmentIssue.ExtraMods => "join",
+        "switch" or "workshop" or "retry" or "unsupported" => "switch",
+        "refresh" or "offline" => "serverOffline",
+        "maintenance" or "paused" or "scheduled" => "maintenance",
+        "notOpen" => "notOpen",
+        "signIn" => "signIn",
+        _ => "join"
+    };
+
+    internal bool PrimaryEnabled => !Loading && !Working && !PageToken.IsCancellationRequested &&
+        Labels().Action is "game" or "install" or "switch" or "workshop" or "retry" or "signIn" or "join";
+
+    internal async Task SignInAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var server = Target;
+        if (token != PageToken || Labels().Action != "signIn") return;
+        await view.SignIn(token);
+        token.ThrowIfCancellationRequested();
+        if (token == PageToken && ReferenceEquals(server, Target) && captureLogin().Current)
+            await InspectAsync(token);
+    }
+
     internal (string Action, string Status) Labels()
     {
         var server = Target;
@@ -193,10 +262,10 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         if (server == MultiplayerServer.Empty) return ("refresh", Unavailable ? "unavailable" : _official ? "notListed" : "empty");
         if (server.Listing is { } listing)
         {
+            if (!listing.SupportsAccess) return ("notOpen", "notOpen");
             if (!listing.Joinable) return (listing.EffectiveState, listing.EffectiveState);
             if (!listing.Supported) return ("unsupported", "unsupported");
-            if (listing.Access != "public" && !captureLogin().Current)
-                return ("signIn", listing.Access);
+            if (!captureLogin().Current) return ("signIn", listing.Access == "whitelist" ? "whitelist" : "login");
         }
         return EnvironmentLabels();
     }
@@ -209,8 +278,19 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         MultiplayerEnvironmentIssue.SixMMissing => ("install", "six"),
         MultiplayerEnvironmentIssue.BuildMismatch => ("switch", "mismatch"),
         MultiplayerEnvironmentIssue.LegacyConflict => ("workshop", "legacy"),
+        MultiplayerEnvironmentIssue.ExtraMods => ("retry", "fairPlay"),
         MultiplayerEnvironmentIssue.SixMInvalid or MultiplayerEnvironmentIssue.Inaccessible => ("retry", "unsafe"),
         _ => ("workshop", "ursa")
+    };
+
+    internal static string HttpError(HttpStatusCode? status) => status switch
+    {
+        HttpStatusCode.Unauthorized => "relogin",
+        HttpStatusCode.Forbidden => "denied",
+        HttpStatusCode.Conflict or HttpStatusCode.NotFound => "changed",
+        HttpStatusCode.TooManyRequests => "rateLimited",
+        HttpStatusCode.NotImplemented => "notOpen",
+        _ => "serviceError"
     };
 
     internal async Task RunAsync(string operation, Func<CancellationToken, Task> action, Action finished)
@@ -228,14 +308,10 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { }
                 catch (HttpRequestException e)
                 {
-                    ShowError(e.StatusCode switch
-                    {
-                        HttpStatusCode.Unauthorized => "login",
-                        HttpStatusCode.Forbidden => "denied",
-                        HttpStatusCode.Conflict or HttpStatusCode.NotFound => "changed",
-                        _ => "unavailable"
-                    });
-                    if (e.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound && !token.IsCancellationRequested)
+                    ShowError(HttpError(e.StatusCode));
+                    if (e.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) CancelAuthorization();
+                    if (e.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound or HttpStatusCode.Forbidden &&
+                        !token.IsCancellationRequested)
                     {
                         await LoadDirectoryAsync(token);
                         await InspectAsync(token);
@@ -285,7 +361,7 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         MultiplayerLogin login, bool joining, CancellationToken token, Func<bool>? detailsCurrent = null)
     {
         var route = network.NetworkToken;
-        using var request = CancellationTokenSource.CreateLinkedTokenSource(token, route);
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(token, route, Authorization);
         bool Current() => !request.IsCancellationRequested && !network.ManualOffline && route == network.NetworkToken &&
             login.Current && (joining ? ReferenceEquals(Target.Listing, listing) : detailsCurrent?.Invoke() == true);
         void Check() { if (!Current()) throw new OperationCanceledException(token); }
@@ -305,29 +381,36 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         return null;
     }
 
+    private static bool RetryOnly(MultiplayerEnvironmentIssue? issue) => issue is
+        MultiplayerEnvironmentIssue.ExtraMods or MultiplayerEnvironmentIssue.SixMInvalid or MultiplayerEnvironmentIssue.Inaccessible;
+
     internal async Task JoinAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var server = Target;
-        if (server == MultiplayerServer.Empty || server.Listing is { Joinable: false } or { Supported: false }) return;
+        if (token != PageToken || server == MultiplayerServer.Empty ||
+            server.Listing is { SupportsAccess: false } or { Joinable: false } or { Supported: false }) return;
         if (view.Busy()) { view.Error("busy"); return; }
         if (!Selected(server.Key))
         {
+            // SelectAsync persists the server and replaces the probe. A retry is not consent to either select or join.
+            if (RetryOnly(Result?.Issue)) { await InspectAsync(token); return; }
             if (!_official && Snapshot.Selected.Length != 0) { view.Error("changed"); return; }
             if (!await SelectAsync(server, token)) return;
             if (view.Busy()) { view.Error("busy"); return; }
         }
-        if (_probe is not { Executable: not null } probe || !probe.Current() ||
-            probe.Result.Issue is MultiplayerEnvironmentIssue.SixMInvalid or MultiplayerEnvironmentIssue.Inaccessible)
+        if (_probe is not { Executable: not null } probe || !probe.Current() || RetryOnly(probe.Result.Issue))
         {
             await InspectAsync(token);
             return;
         }
-        var login = server.Listing is { Access: not "public" } ? captureLogin() : null;
-        if (login is { Current: false }) { await view.SignIn(token); return; }
+        var login = server.Listing is null ? null : captureLogin();
+        if (login is { Current: false }) { await SignInAsync(token); return; }
+        var authorization = login is null ? default : Authorization;
         if (probe.Result.Issue is MultiplayerEnvironmentIssue.SixMMissing or MultiplayerEnvironmentIssue.BuildMismatch)
         {
-            await setup.InstallAsync(probe, server, view, () => login?.Current != false, token);
+            using var install = CancellationTokenSource.CreateLinkedTokenSource(token, authorization);
+            await setup.InstallAsync(probe, server, view, () => login?.Current != false, install.Token);
             await InspectAsync(token);
             return;
         }
@@ -343,7 +426,7 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
             if (approval is null) return;
         }
         bool Current() => probe.Current() && Snapshot.Selected == server.Key && Snapshot.Current == server &&
-            login?.Current != false &&
+            !authorization.IsCancellationRequested && login?.Current != false &&
             (approval == null || approval.Approved(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) &&
             (server.Listing == null || !network.ManualOffline && !route.IsCancellationRequested && route == network.NetworkToken);
         token.ThrowIfCancellationRequested();
@@ -351,7 +434,7 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         async Task<MultiplayerServer> ConnectAsync(CancellationToken cancellation)
         {
             if (server.Listing == null) return server;
-            using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellation, route);
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellation, route, authorization);
             return await MultiplayerClient.ConnectAsync(server, build, request.Token, login);
         }
         await view.Launch(new(server, target, probe.Executable, build, Current, ConnectAsync, () => RecordAsync(server.Key)));

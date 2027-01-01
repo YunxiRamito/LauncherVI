@@ -8,6 +8,51 @@ public sealed partial class WorkshopPane
 {
     private string PackChangedMessage => T("workshopModUpdateChanged", "安装状态已改变，请重新检查更新。");
 
+    private sealed record OnlinePackRequest(string Repo, string Version, string Directory, CancellationToken Token);
+
+    internal async Task<bool> ManageOnlinePackAsync(string repo, string version, string directory,
+        Func<bool> current, CancellationToken token)
+    {
+        if (XamlRoot is not { } root) return false;
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime);
+        bool Current() => !request.IsCancellationRequested && XamlRoot == root && current();
+        if (!Current()) return false;
+        try
+        {
+            if (WorkshopOffline)
+            {
+                await PackNoticeAsync(CatalogReadOnlyMessage, Current);
+                return false;
+            }
+            // First installs have no workshop inventory. Require a live catalog even in that case.
+            int expected = _modCheckGeneration + 1;
+            await RecountModUpdatesAsync(refresh: true, cancellation: request.Token, interactive: true, requireCatalog: true);
+            if (!Current()) return false;
+            if (expected != _modCheckGeneration)
+            {
+                await PackNoticeAsync(PackChangedMessage, Current);
+                return false;
+            }
+            if (_modUpdateCatalog?.SingleOrDefault(LauncherWorkshopStore.IsOnlinePack) is not { } item)
+            {
+                await PackNoticeAsync(PackText(
+                    "工坊暂未提供此服务器所需的 Ursa 联机客户端。单机组件未更改。",
+                    "工坊暫未提供此伺服器所需的 Ursa 連線用戶端。單機元件未變更。",
+                    "The workshop does not currently offer the Ursa online client for this server. Single-player components are unchanged.",
+                    "このサーバーに必要な Ursa オンラインクライアントは現在配布されていません。シングルプレイ用の構成は変更していません。"), Current);
+                return false;
+            }
+            return await ManagePackAsync(item, stillCurrent: Current,
+                online: new(repo, version, directory, request.Token)) && Current();
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { return false; }
+        catch (Exception)
+        {
+            await PackNoticeAsync(T("modsCheckFailed", "无法核对模组状态，请稍后重试。"), Current);
+            return false;
+        }
+    }
+
     private async Task PackNoticeAsync(string message, Func<bool> current)
     {
         if (!current()) return;
@@ -33,7 +78,7 @@ public sealed partial class WorkshopPane
     // The installed tab can be the first page opened. Resolve its record against a
     // verified live catalog without navigating away from this build or resetting filters.
     internal async Task ManageInstalledPackAsync(WorkshopInstalledRecord selected, PackManageAction action,
-        Func<bool> pageActive)
+        Func<bool> pageActive, Action<string> reportActivation)
     {
         if (XamlRoot is not { } root || selected.PackComponents is not { Count: > 0 }) return;
         bool Current() => !_lifetime.IsCancellationRequested && XamlRoot == root && pageActive();
@@ -66,7 +111,8 @@ public sealed partial class WorkshopPane
                     "このパックは配布終了です。導入済みの構成は保持され、Mod 管理から削除できます。"), Current);
                 return;
             }
-            await ManagePackAsync(item, stillCurrent: Current, requestedInstall: selected, action: action);
+            await ManagePackAsync(item, stillCurrent: Current, requestedInstall: selected, action: action,
+                reportActivation: reportActivation);
         }
         catch (OperationCanceledException) { }
         catch (Exception)
@@ -82,7 +128,7 @@ public sealed partial class WorkshopPane
     // Mixed batches are routed before acquiring an update lease. A pack is always
     // reviewed per installation and can never enter the ordinary ZIP transaction.
     private async Task<IReadOnlyList<WorkshopModUpdate>> ChooseUpdateRouteAsync(
-        IReadOnlyList<WorkshopModUpdate> updates, Func<bool> current)
+        IReadOnlyList<WorkshopModUpdate> updates, Func<bool> current, Action<string>? reportActivation)
     {
         var packs = updates.Where(u => u.Item.Pack is not null).ToArray();
         if (packs.Length == 0) return updates;
@@ -135,7 +181,7 @@ public sealed partial class WorkshopPane
         var pack = packs[index];
         if (current())
             await ManagePackAsync(pack.Item, stillCurrent: current, requestedInstall: pack.Installed,
-                action: PackManageAction.Update);
+                action: PackManageAction.Update, reportActivation: reportActivation);
         return [];
     }
 }

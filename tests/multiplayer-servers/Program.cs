@@ -40,8 +40,33 @@ Check(!MultiplayerServer.SupportsRepository("fork/vodka") && !MultiplayerServer.
     "Unrecognized repositories");
 
 var listing = new MultiplayerListing("ursa", new() { ["zh-CN"] = "Ursa", ["en"] = "Ursa official" },
-    new(), new(), ["skuza-oss/vodka"], 11, [214], ["community.ursa"], "", "online", 0, 40, "public", false);
+    new(), new(), ["skuza-oss/vodka"], 11, [214], ["community.ursa"], "", "online", 0, 40, "login", false);
+MultiplayerNoticeChecks.Run(listing, Check);
+static string PresenceLabel(string state) => "#" + state;
+var emptyRoom = MultiplayerPresence.From(listing with { Capacity = 24 });
+Check(emptyRoom.Text(PresenceLabel, false) == "0/24" && emptyRoom.Accessible(PresenceLabel) == "#online · 0/24",
+    "Keep a real zero and reserve the state name for accessibility");
+var fullRoom = MultiplayerPresence.From(listing with { Players = 40 });
+Check(fullRoom.Text(PresenceLabel, false) == "40/40" && fullRoom.Text(PresenceLabel, true) == "#full · 40/40",
+    "Capacity reached is still online, including in high contrast");
+Check(MultiplayerPresence.From(listing with { Capacity = null }).Count == "0", "No invented capacity");
+foreach (var unavailable in new MultiplayerListing?[] { null, listing with { Players = null }, listing with { State = "unknown" } })
+    Check(MultiplayerPresence.From(unavailable).Text(PresenceLabel, false) == "—", "Missing or uncertain telemetry");
+foreach (var state in new[] { "maintenance", "scheduled", "paused", "offline" })
+{
+    var presence = MultiplayerPresence.From(listing with { State = state });
+    Check(presence.Busy == (state != "offline") && presence.Count is null && presence.Text(PresenceLabel, false) == "#" + state,
+        "Status replaces stale telemetry for " + state);
+}
 var official = listing.Server("zh-CN");
+var ordered = (listing with { Repos = ["recompdev/TEQUILA", "skuza-oss/vodka"] }).Server("en");
+Check(ordered.ResolveRepository(_ => true, "skuza-oss/vodka") == "recompdev/tequila" &&
+    ordered.ResolveRepository(_ => false, "TrustNo1/Darner") == "recompdev/tequila",
+    "Use canonical server order for both installed and missing clients");
+var direct = new MultiplayerServer("Local", "sample.invalid:30120", false);
+Check(direct.ResolveRepository(_ => true, "TrustNo1/Darner") == "TrustNo1/Darner" &&
+    direct.ResolveRepository(repo => repo == "recompdev/tequila", "unknown/fork") == "recompdev/tequila",
+    "Only legacy direct addresses may prefer an installed local selection");
 var initial = MultiplayerCatalog.Default.WithDirectory([listing], "zh-CN");
 var rebuilt = initial.WithDirectory([listing], "zh-CN");
 Check(!ReferenceEquals(initial.Current, rebuilt.Current) &&
@@ -75,23 +100,58 @@ byte[] Wire(object value) => JsonSerializer.SerializeToUtf8Bytes(value, Multipla
 byte[] DirectoryData(params MultiplayerListing[] servers) => Wire(new { schemaVersion = 1, servers });
 Check(MultiplayerListing.Read(DirectoryData()).Length == 0 && MultiplayerListing.Read(DirectoryData(listing))[0].IsUrsa,
     "Decode schema v1");
+var mixed = MultiplayerListing.Read(DirectoryData(listing, alt with { Access = "third_party" },
+    alt with { Id = "unknown", Access = "future" }, alt with { Id = "legacy", Access = "public" }));
+Check(mixed.Length == 4 && mixed[0].SupportsAccess && !mixed[1].SupportsAccess && !mixed[2].SupportsAccess &&
+    mixed[3] is { Access: "login", SupportsAccess: true }, "Unsupported modes disable one row, legacy public requires login");
+var row = JsonSerializer.SerializeToNode(listing, MultiplayerListing.Json)!.AsObject();
+MultiplayerListing ReadRow() => MultiplayerListing.Read(Wire(new { schemaVersion = 1, servers = new[] { row } }))[0];
+row.Remove("ursaFairPlay");
+Check(!ReadRow().RequiresFairPlay, "Legacy Ursa listings do not request a mod check");
+foreach (var value in new object?[] { null, false, "true", 1, new { enabled = true } })
+{
+    row["ursaFairPlay"] = JsonSerializer.SerializeToNode(value);
+    Check(!ReadRow().RequiresFairPlay, "Only a JSON boolean true requests a mod check");
+}
+row["ursaFairPlay"] = true;
+var optIn = ReadRow();
+Check((optIn with { RequiredPacks = [] }).RequiresFairPlay && (optIn with { Id = "community" }).RequiresFairPlay,
+    "Official Ursa and community listings requiring Ursa may opt in");
+Check(!(optIn with { Id = "community", RequiredPacks = [] }).RequiresFairPlay,
+    "A listing without Ursa cannot request a mod check");
 Expect<InvalidDataException>(() => MultiplayerListing.Read(DirectoryData(listing, listing)), "Duplicate ids");
 Expect<InvalidDataException>(() => MultiplayerListing.Read(DirectoryData(listing with { Id = "../x" })), "Invalid id");
-byte[] Connection(string id, string address, string? ticket = null, long? expiresAt = null) =>
-    Wire(new { id, address, protocol = 11, builds = new[] { 214 }, ticket, expiresAt });
+const string sampleTicket = "abcdefghijABCDEFGHIJ0123456789abcdefghij_-A";
+long ValidExpiry() => DateTimeOffset.UtcNow.AddSeconds(45).ToUnixTimeMilliseconds();
+byte[] Connection(string id, string address, string? ticket = sampleTicket, long? expiresAt = null,
+    string? serverId = "ursa", string? fingerprint = "") =>
+    Wire(new { id, serverId, address, fingerprint, protocol = 11, builds = new[] { 214 }, ticket, expiresAt = expiresAt ?? ValidExpiry() });
 var connected = listing.Resolve(official, Connection("ursa", first), 214);
-Check(connected.Address == first && connected.Key == official.Key && official.Address == "", "Ephemeral connection");
+Check(connected.Address == first && connected.Key == official.Key && official.Address == "" && connected.Ticket is not null &&
+    !JsonSerializer.Serialize(connected).Contains(sampleTicket) && !connected.Ticket.ToString()!.Contains(sampleTicket),
+    "Ephemeral connection with a non-serializable, redacted grant");
+Check(MultiplayerLaunch.Fresh(direct), "Local addresses remain independent of website grants");
+Expect<InvalidDataException>(() => listing.Resolve(official, Wire(new { id = "ursa", address = first, protocol = 11, builds = new[] { 214 } }), 214),
+    "Reject legacy address-only responses");
+foreach (string? badTicket in new[] { null, "", sampleTicket[1..], sampleTicket + "0", sampleTicket[..42] + "+" })
+    Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", first, badTicket), 214),
+        "Login mode requires a valid receipt");
+foreach (string? mismatch in new[] { null, "other" })
+    Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", first, serverId: mismatch), 214),
+        "The serverId must identify this listing");
+Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", first, fingerprint: "bad"), 214), "Invalid fingerprint");
+Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", first,
+    expiresAt: DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeMilliseconds()), 214), "Excessive grant lifetime");
 Expect<InvalidDataException>(() => listing.Resolve(official, Connection("wrong", first), 214), "Wrong server");
 Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", first), 215), "Build changed");
 Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", "invalid"), 214), "Invalid connection");
 var restricted = listing with { Access = "whitelist", Questions = ["Why?"], AcceptApplications = true };
-Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first), 214), "No ticket");
-Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first, "ticket", 1), 214), "Expired ticket");
-Check(restricted.Resolve(restricted.Server("en"), Connection("ursa", first, "ticket",
-    DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds()), 214).Address == first, "Current ticket");
+Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first, null), 214), "No ticket");
+Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first, sampleTicket, 1), 214), "Expired ticket");
+Check(restricted.Resolve(restricted.Server("en"), Connection("ursa", first), 214).Address == first, "Current ticket");
 var grant = restricted.Server("en") with { Address = first };
-Check(!MultiplayerLaunch.Fresh(grant) && !MultiplayerLaunch.Fresh(grant with { ExpiresAt = 1 }) &&
-    MultiplayerLaunch.Fresh(grant with { ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds() }),
+Check(!MultiplayerLaunch.Fresh(grant) && !MultiplayerLaunch.Fresh(grant with { Ticket = new(sampleTicket, 1) }) &&
+    MultiplayerLaunch.Fresh(grant with { Ticket = new(sampleTicket, ValidExpiry()) }),
     "A restricted handoff must still have a live expiry at process start");
 var application = new MultiplayerApplication("ursa", "rejected", "reason", null, 10, null);
 Check(!application.CanApply(9) && application.CanApply(10) && !(application with { Status = "banned" }).CanApply(10),
@@ -195,15 +255,24 @@ LauncherData.Respond = req =>
     requests++;
     throw new HttpRequestException("Delisted", null, System.Net.HttpStatusCode.NotFound);
 };
-Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(official, 214, default).GetAwaiter().GetResult(),
+Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(official, 214, default, login).GetAwaiter().GetResult(),
     "No fallback on 404");
 Check(requests == 1, "Respect delisting");
+foreach (var mode in new[] { "login", "whitelist", "public" })
+    Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync((listing with { Access = mode }).Server("en"), 214, default)
+        .GetAwaiter().GetResult(), "No directory mode can request an anonymous grant");
+foreach (var blocked in mixed[1..3])
+    Expect<InvalidDataException>(() => MultiplayerClient.ConnectAsync(blocked.Server("en"), 214, default, login)
+        .GetAwaiter().GetResult(), "No credential request for unsupported modes");
+Expect<InvalidDataException>(() => MultiplayerClient.ApplicationAsync(listing, null, login, default)
+    .GetAwaiter().GetResult(), "Only whitelist servers have applications");
+Check(await MultiplayerClient.ConnectAsync(direct, 214, default) == direct && requests == 1, "Direct addresses stay local");
 LauncherData.Respond = req =>
 {
     Check(req.RequestUri?.Host == "vi.ramirinko.top" && req.Headers.Authorization?.ToString() == "Bearer fixture",
         "Primary-only authorization");
     string action = req.RequestUri!.Segments.Last();
-    if (action == "connect") return Connection("ursa", first, "ticket", DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds());
+    if (action == "connect") return Connection("ursa", first);
     if (action == "apply")
     {
         using var json = JsonDocument.Parse(req.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult());
@@ -216,6 +285,7 @@ LauncherData.Respond = req =>
 Check((await MultiplayerClient.ApplicationAsync(restricted, null, login, default)).Status == "none", "No application");
 Check((await MultiplayerClient.ApplicationAsync(restricted, ["answer"], login, default)).Status == "pending", "Application submitted");
 Check((await MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)).Key == "@ursa", "Authenticated connect");
+Check((await MultiplayerClient.ConnectAsync(official, 214, default, login)).Ticket is not null, "Login-mode connect uses the same primary host");
 Check(!(listing with { Players = 40 }).Joinable, "Block full room even before the state catches up");
 Check(!(listing with { Builds = [215] }).Supported &&
     (listing with { Builds = [214, 215] }).AllowedBuilds.SequenceEqual([214]), "Official Ursa is pinned to build 214");
@@ -245,7 +315,7 @@ LauncherData.Respond = _ =>
 {
     requests++;
     bearer = null;
-    return Connection("ursa", first, "ticket", DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds());
+    return Connection("ursa", first);
 };
 Expect<OperationCanceledException>(() => MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)
     .GetAwaiter().GetResult(), "Ignore connection after revocation");
@@ -253,15 +323,131 @@ Check(requests == 2, "No credentials sent to a mirror");
 Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)
     .GetAwaiter().GetResult(), "Signed out");
 JsonElement MediaField(object value) => JsonSerializer.SerializeToElement(value);
+MultiplayerListing Styled(object presentation) => MultiplayerListing.Read(DirectoryData(listing with
+    { PresentationData = MediaField(presentation) }))[0];
+Check(listing.Presentation == new MultiplayerPresentation("text", "", "russo", 100, 50, 50) &&
+    listing.IconUri is null && listing.CoverUri is null, "Legacy listings have usable appearance defaults");
+var rawBrand = JsonSerializer.Deserialize<MultiplayerListing>("""
+    {"presentation":{"title":"Grand Prix","mode":"icon","scale":120},"icon":"/file.webp","cover":"/bg.jpg"}
+    """, MultiplayerListing.Json)!;
+Check(rawBrand.Presentation is { Title: "Grand Prix", Mode: "icon", Scale: 120 } &&
+    rawBrand.IconUri?.AbsolutePath == "/file.webp" && rawBrand.CoverUri?.AbsolutePath == "/bg.jpg",
+    "Actual public JSON field names match launcher properties");
+var badUnicode = JsonSerializer.Deserialize<MultiplayerListing>("""
+    {"presentation":{"title":"\ud800"},"icon":"\ud800"}
+    """, MultiplayerListing.Json)!;
+Check(badUnicode.Presentation.Title == "" && badUnicode.IconUri is null,
+    "Invalid Unicode in optional media cannot prevent selection");
+foreach (var font in new[] { "russo", "racing", "wide", "condensed", "serif" })
+{
+    var styled = Styled(new { mode = "icon", title = " Race ", font, scale = 140, focusX = 0, focusY = 100 });
+    Check(styled.Presentation == new MultiplayerPresentation("icon", "Race", font, 140, 0, 100),
+        "Supported presentation survives the schema v1 round trip");
+}
+Check(Styled(false).Presentation == new MultiplayerPresentation() &&
+    Styled(new { mode = "url", title = "X\nY", font = "external", scale = 0, focusX = -1, focusY = 101 })
+        .Presentation == new MultiplayerPresentation(), "Malformed optional branding falls back independently");
+Check(Styled(new { scale = 60, title = "Race 192.0.2.7:30120", focusX = 0.5, focusY = "0" })
+    .Presentation == new MultiplayerPresentation(Title: "Race •••", Scale: 60), "Title privacy and exact numeric fields");
+foreach (string badTitle in new[] { "bad\u202Ename", "<b>", new string('A', 81) })
+    Check(Styled(new { title = badTitle }).Presentation.Title == "", "Reject unsafe display titles");
+var art = MultiplayerListing.Read(DirectoryData(listing with
+{
+    Icon = MediaField("https://dl.ramirinko.top/icons/ursa.AVIF"),
+    Cover = MediaField(new { url = "https://api.ramirinko.top/public/cover.webp" })
+}))[0];
+Check(art.IconUri?.Host == "dl.ramirinko.top" && art.CoverUri?.Host == "api.ramirinko.top" &&
+    MultiplayerMedia.Source(art.Icon) is null, "Static artwork does not authorize additional video origins");
+foreach (string badArt in new[] { "https://vi.ramirinko.top/api/launcher/multiplayer/servers/ursa/connect",
+    "https://dl.ramirinko.top/x.svg", "https://vi.ramirinko.top/x.png?key=1", "http://vi.ramirinko.top/x.png",
+    "https://cdn.ramirinko.top/x.jpeg", "https://user@vi.ramirinko.top/x.png", "https://vi.ramirinko.top:1234/x.png" })
+    Check(MultiplayerMedia.ArtworkSource(MediaField(badArt)) is null, "Reject untrusted static image sources");
+Check(MultiplayerMedia.ArtworkSource(MediaField("/media/car.jpeg"))?.Host == "vi.ramirinko.top",
+    "Relative artwork is rooted at the primary site");
+var mediaRow = MultiplayerListing.Read(DirectoryData(art with
+{
+    Cover = MediaField("https://picui.ogmua.cn/s1/2027/01/02/6b37efde1dd5d.webp"),
+    CoverSha256 = MediaField("A6FECA1C11B25597E0BF7C615B57575192B15CB1A9991E2BC32D1B20B6951F08"),
+    Video = MediaField("https://dl.ramirinko.top/media/movie.MP4")
+}))[0];
+Check(mediaRow.CoverUri?.Host == "picui.ogmua.cn" && mediaRow.CoverHash == "a6feca1c11b25597e0bf7c615b57575192b15cb1a9991e2bc32d1b20b6951f08" &&
+    mediaRow.VideoUri?.Host == "dl.ramirinko.top", "Parse API artwork, hash and optional MP4");
+Check((mediaRow with { CoverSha256 = MediaField(true) }).CoverUri is null &&
+    (mediaRow with { VideoSha256 = MediaField("abc") }).VideoUri is null, "Malformed hashes disable only their own media");
+foreach (var bad in new[] { "https://picui.ogmua.cn/a.mp4", "https://dl.ramirinko.top/test.mov",
+    "https://vi.ramirinko.top/a.mp4?q=1", "https://user@vi.ramirinko.top/a.mp4", "http://api.ramirinko.top/a.mp4" })
+    Check((mediaRow with { Video = MediaField(bad) }).VideoUri == null, "Reject untrusted MP4");
+var cacheRoot = Directory.CreateTempSubdirectory("mp-media-");
+LauncherVI.Engine.LauncherPaths.DataDir = cacheRoot.FullName;
+try
+{
+    foreach (bool video in new[] { false, true })
+    {
+        var uri = video ? mediaRow.VideoUri! : mediaRow.CoverUri!;
+        byte[] payload = video ? "0000ftypisom"u8.ToArray() : "RIFF0000WEBP"u8.ToArray();
+        string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload)).ToLowerInvariant();
+        int mediaRequests = 0;
+        LauncherData.Respond = req =>
+        {
+            Check(req.RequestUri == uri && req.Headers.Authorization == null, "Anonymous media direct link");
+            mediaRequests++;
+            return payload;
+        };
+        var stored = Path.Combine(cacheRoot.FullName, "cache", "multiplayer-media", digest + (video ? ".mp4" : ".img"));
+        Expect<InvalidDataException>(() => MultiplayerMediaClient.FetchAsync(uri, video, default, digest, cacheOnly: true)
+            .GetAwaiter().GetResult(), "An isolated snapshot never requests a missing asset");
+        Check(mediaRequests == 0, "Cache-only miss without network");
+        await MultiplayerMediaClient.FetchAsync(uri, video, default, digest);
+        Check(File.ReadAllBytes(stored).SequenceEqual(payload), "Verified bytes saved");
+        Check((await MultiplayerMediaClient.FetchAsync(uri, video, default, digest, cacheOnly: true)).SequenceEqual(payload),
+            "Isolated snapshot can read a verified local asset");
+        Check((await MultiplayerMediaClient.FetchAsync(uri, video, default, digest)).SequenceEqual(payload) && mediaRequests == 1,
+            "Matching local hash skips network");
+        var damaged = payload.ToArray();
+        damaged[video ? 1 : 6] ^= 1;
+        File.WriteAllBytes(stored, damaged);
+        await MultiplayerMediaClient.FetchAsync(uri, video, default, digest);
+        Check(mediaRequests == 2 && File.ReadAllBytes(stored).SequenceEqual(payload), "Corrupt cache repaired");
+        Expect<InvalidDataException>(() => MultiplayerMediaClient.FetchAsync(uri, video, default, new string('0', 64))
+            .GetAwaiter().GetResult(), "Mismatched response rejected");
+        Check(!File.Exists(stored.Replace(digest, new string('0', 64))), "Failed digest never stored");
+        Expect<OperationCanceledException>(() => MultiplayerMediaClient.FetchAsync(uri, video, new CancellationToken(true), digest)
+            .GetAwaiter().GetResult(), "Cancelled cache hit");
+        await MultiplayerMediaClient.FetchAsync(uri, video, default);
+        Check(mediaRequests == 4, "Missing digest bypasses cache");
+    }
+}
+finally
+{
+    LauncherVI.Engine.LauncherPaths.DataDir = "";
+    cacheRoot.Delete(true);
+}
+LauncherData.Respond = req =>
+{
+    Check(req.Headers.Authorization is null && req.RequestUri == art.IconUri, "Static image uses anonymous GET");
+    return "0000ftypavif"u8.ToArray();
+};
+Check((await MultiplayerMediaClient.FetchAsync(art.IconUri!, false, default)).Length == 12,
+    "Allow an AVIF signature for subsequent decoder validation");
+Expect<InvalidDataException>(() => MultiplayerMediaClient.FetchAsync(art.IconUri!, true, default)
+    .GetAwaiter().GetResult(), "Image origin cannot be used for video");
+LauncherData.Respond = _ =>
+{
+    var oversizedPng = new byte[6 * 1024 * 1024 + 1];
+    new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }.CopyTo(oversizedPng, 0);
+    return oversizedPng;
+};
+Expect<InvalidDataException>(() => MultiplayerMediaClient.FetchAsync(art.CoverUri!, false, default)
+    .GetAwaiter().GetResult(), "Oversize static artwork rejected");
 var promo = (listing with
 {
-    Cover = MediaField("/posters/ursa.png"),
+    Cover = MediaField("/posters/sample.png"),
     Trailer = MediaField(new { url = "https://vix.ramirinko.top/promos/ursa.mp4" })
 }).Media;
-Check(promo.Available && promo.Ursa && promo.Trailer?.AbsolutePath == "/promos/ursa.mp4" &&
+Check(promo.Available && promo.Trailer?.AbsolutePath == "/promos/ursa.mp4" &&
     promo.Poster?.Host == "vi.ramirinko.top", "Poster and trailer are optional public artwork");
-Check(listing.Media is { Available: true, Ursa: true, Trailer: null, Poster: null }, "Bundled Ursa poster");
-Check(listing.OfficialMedia == default, "The official page never inherits the bundled exploration poster");
+Check(!listing.Media.Available, "No preview without a usable directory media source");
+Check(listing.OfficialMedia == default, "No official media without a source");
 var officialArt = listing with
 {
     Background = MediaField(new { url = "/backdrops/dusk.webp" }), Cover = MediaField("/cover.jpg"),
@@ -276,17 +462,17 @@ Check((officialArt with { Trailer = null }).OfficialMedia.Trailer is null, "No t
 Check((officialArt with { Background = null }).OfficialMedia.Background?.AbsolutePath == "/cover.jpg",
     "Remote cover is a fallback when no background is specified");
 Check((officialArt with { Background = MediaField("") }).OfficialMedia.Background is null,
-    "Explicitly empty background keeps the default artwork");
+    "An explicitly empty background opts out of cover fallback");
 Check((officialArt with { Background = MediaField("https://example.org/a.png") }).OfficialMedia.Background is null,
-    "Invalid custom background leaves the default artwork in place");
-Check(!(listing with { Id = "community" }).Media.Available, "Absent artwork leaves the bay intact");
+    "Invalid custom background is ignored");
+Check(!(listing with { Id = "community" }).Media.Available, "A community server can omit its artwork");
 foreach (var value in new object[] { 12, true, new { title = "test" }, "", "//example.org/p.png",
     "http://vi.ramirinko.top/public.png", "https://127.0.0.1/file", "file:///posters/1.png",
     "https://a@vi.ramirinko.top/image", "https://vi.ramirinko.top:8443/a", "https://elsewhere.org/x.mp4",
     "https://vi.ramirinko.top/a#anchor", "/img\\poster", "/file\n.mp4" })
     Check(MultiplayerMedia.Source(MediaField(value)) is null, "Ignore unsupported artwork");
 var malformed = listing with { Cover = MediaField(7), Trailer = MediaField(false) };
-Check(MultiplayerListing.Read(Wire(new { schemaVersion = 1, servers = new[] { malformed } }))[0].Media.Ursa,
+Check(MultiplayerListing.Read(Wire(new { schemaVersion = 1, servers = new[] { malformed } }))[0] is { IsUrsa: true, Media.Available: false },
     "Malformed promotional metadata does not hide a valid directory entry");
 bearer = "fixture";
 LauncherData.Respond = req =>

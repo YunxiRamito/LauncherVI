@@ -264,13 +264,16 @@ public sealed partial class ModsPane : UserControl
         try
         {
             string? gameDir = _access.Current.GameDir;
+            string customPath = _access.Current.Ui.CustomRepositoryExecutable;
             bool needPreview = _catalog.Count == 0 && _displayCatalog is null;
             var data = await Task.Run(() =>
             {
                 var builds = LauncherInstalledBuilds.Load();
-                var available = builds.Where(b => !string.IsNullOrWhiteSpace(b.Directory) && Directory.Exists(b.Directory)).ToArray();
+                var available = builds.Where(b => !string.IsNullOrWhiteSpace(b.Directory) && Directory.Exists(b.Directory)).ToList();
+                if (LauncherWorkshopStore.CustomModBuild() is { } custom) available.Add(custom);
                 var records = LauncherWorkshopRegistry.Default().Load();
-                var mods = records.Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase)).ToList();
+                var mods = LauncherWorkshopStore.VisibleModRecords(records)
+                    .Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase)).ToList();
                 var configurable = ModConfigSession.ConfigurableRows(mods);
                 var extras = ModMenu.ExtraMenus(builds).ToArray();
                 var health = new Dictionary<WorkshopInstalledRecord, ModHealth>();
@@ -283,9 +286,11 @@ public sealed partial class ModsPane : UserControl
                 return (available, records, mods, configurable, extras, health, preview, game: Directory.Exists(gameDir) ? gameDir : null);
             });
             if (!Current()) return;
+            if (customPath != _access.Current.Ui.CustomRepositoryExecutable) { QueueRefresh(reset); return; }
             _displayCatalog ??= data.preview;
             RebuildFolderOptions(reset, data.available, data.game);
             _inventory = data.mods;
+            _trackedFilesInventory = data.records;
             ReadInstalledPlugins(data.records);
             ResolveCompanionHints();
             _configurableRows = data.configurable;
@@ -405,7 +410,8 @@ public sealed partial class ModsPane : UserControl
         {
             string modsDir = Path.Combine(build.Directory, "mods");
             if (seen.Add(modsDir))
-                _folders.Add(new ModFolderOption($"{build.Repo} ({build.Version})", modsDir, build));
+                _folders.Add(new ModFolderOption(build.Source == "custom"
+                    ? $"{T("customRepository", "自定义仓库")} · {build.FileName}" : $"{build.Repo} ({build.Version})", modsDir, build));
         }
 
         // 2. Game directory mods/ folder if configured
@@ -520,7 +526,9 @@ public sealed partial class ModsPane : UserControl
             if (_showAllBuilds)
             {
                 var (repo, version, id) = group.Key;
-                string label = string.Join(" · ", new[] { repo, version, id }.Where(v => !string.IsNullOrWhiteSpace(v)));
+                string label = repo == LauncherLocalRepository.Id
+                    ? $"{T("customRepository", "自定义仓库")} · {group.First().InstalledPath}"
+                    : string.Join(" · ", new[] { repo, version, id }.Where(v => !string.IsNullOrWhiteSpace(v)));
                 WorkshopModsHost.Children.Add(new TextBlock
                 {
                     Text = string.Format(CultureInfo.CurrentCulture, T("modsRepoGroupHeader", "{0} · {1} 个 Mod"),
@@ -729,7 +737,7 @@ public sealed partial class ModsPane : UserControl
         {
             var roots = _folders.Where(f => f.Path.Length != 0 && (_showAllBuilds || f == folder))
                 .Select(f => (f.Path, f.Build)).ToArray();
-            var inventory = _inventory.ToArray();
+            var inventory = _trackedFilesInventory;
             var entries = await Task.Run(() => LauncherLocalMods.DiscoverInstalled(roots, inventory, includeArchives: true)
                 .Select(f => (Root: Path.GetDirectoryName(f.Path)!, f.Path)).ToList());
             if (!Current()) return;
@@ -787,7 +795,7 @@ public sealed partial class ModsPane : UserControl
 
     private List<(string Root, string Path)> LocalEntries() =>
         LauncherLocalMods.DiscoverInstalled(_folders.Where(f => f.Path.Length != 0 && (_showAllBuilds || f == SelectedFolder()))
-            .Select(f => (f.Path, f.Build)), _inventory, includeArchives: true)
+            .Select(f => (f.Path, f.Build)), _trackedFilesInventory, includeArchives: true)
             .Select(f => (Path.GetDirectoryName(f.Path)!, f.Path)).ToList();
 
     /// <summary>
@@ -1432,6 +1440,7 @@ public sealed partial class ModsPane : UserControl
     private async void ImportLocalButton_Click(object sender, RoutedEventArgs e)
     {
         if (_importingLocal) return;
+        _importingLocal = true;
         SoundRequested?.Invoke(this, "selected");
         try
         {
@@ -1441,12 +1450,16 @@ public sealed partial class ModsPane : UserControl
         {
             StatusText.Text = ex.Message;
         }
+        finally { _importingLocal = false; }
     }
 
     private async Task ImportLocalModAsync()
     {
-        if (_importingLocal || XamlRoot is null)
-            return;
+        if (XamlRoot is not { } root) return;
+        int lifetime = _configLifetime;
+        string customPath = _access.Current.Ui.CustomRepositoryExecutable;
+        bool Current() => lifetime == _configLifetime && IsLoaded && XamlRoot == root && IsModsPageActive &&
+            customPath == _access.Current.Ui.CustomRepositoryExecutable;
 
         IntPtr hwnd = App.MainWindowHandle();
         string? filePath = LauncherPluginFileDialog.Show(
@@ -1458,26 +1471,31 @@ public sealed partial class ModsPane : UserControl
         if (string.IsNullOrWhiteSpace(filePath))
             return;
 
-        var deployedBuilds = LauncherWorkshopStore.LoadDeployedBuilds();
+        var (deployedBuilds, layout) = await Task.Run(() => (LauncherWorkshopStore.LoadManualModTargets(),
+            LauncherWorkshopStore.LocalImportLayout(filePath)));
+        if (!Current()) return;
         var theme = DialogTheme;
         string fileName = Path.GetFileName(filePath);
 
         var picker = await WorkshopModDialogs.ShowRepoPickerDialogAsync(_updateTracker,
-            XamlRoot,
+            root,
             theme,
             string.Format(CultureInfo.CurrentCulture, T("modsImportTargetTitle", "导入本地 Mod · {0}"), fileName),
-            T("modsImportTargetIntro", "选择要导入到的已部署仓库（导入后支持分仓库开关、卸载与仓库升级自动迁移）："),
+            deployedBuilds.Any(b => b.IsCustom)
+                ? WorkshopModDialogs.CustomPickerIntro(_language)
+                : T("modsImportTargetIntro", "选择要导入到的已部署仓库（导入后支持分仓库开关、卸载与仓库升级自动迁移）："),
             deployedBuilds,
             recommendedRepos: [],
             existingRecords: [],
             targetVersion: null,
-            installLayout: await Task.Run(() => LauncherWorkshopStore.IsLocalViseZip(filePath)).ConfigureAwait(true)
-                ? LauncherWorkshopCatalogParser.LayoutVisePlugins : LauncherWorkshopCatalogParser.LayoutModsDir,
+            installLayout: layout,
             backupNoticeText: null,
             T,
             _language,
-            s => SoundRequested?.Invoke(this, s)).ConfigureAwait(true);
+            s => SoundRequested?.Invoke(this, s), canShow: Current,
+            customSelected: _access.Current.Ui.SelectedRepo == LauncherLocalRepository.Id).ConfigureAwait(true);
 
+        if (!Current()) return;
         if (picker.GoToRepoPicker)
         {
             OpenRepositoryPickerRequested?.Invoke(null);
@@ -1486,7 +1504,6 @@ public sealed partial class ModsPane : UserControl
         if (!picker.Confirmed || picker.InstallTargets.Count == 0)
             return;
 
-        _importingLocal = true;
         ImportLocalButton.IsEnabled = false;
         StatusText.Text = string.Format(CultureInfo.CurrentCulture,
             T("modsImportingLocal", "正在导入「{0}」…"), fileName);
@@ -1507,7 +1524,6 @@ public sealed partial class ModsPane : UserControl
         }
         finally
         {
-            _importingLocal = false;
             ImportLocalButton.IsEnabled = true;
         }
     }

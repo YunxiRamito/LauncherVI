@@ -9,6 +9,7 @@ namespace LauncherVI.Engine
     internal static class LauncherPaths
     {
         internal static string DataDir { get; set; } = "";
+        internal static string CacheDir => Path.Combine(DataDir, "cache");
         internal static void WriteAllTextAtomic(string path, string json) => File.WriteAllText(path, json);
     }
 
@@ -18,7 +19,7 @@ namespace LauncherVI.Engine
     internal sealed class LauncherSettings
     {
         internal required InstalledPort Port { get; set; }
-        internal InstalledPort? FindInstalled(string repo) => repo == Port.Repo ? Port : null;
+        internal InstalledPort? FindInstalled(string repo) => string.Equals(repo, Port.Repo, StringComparison.OrdinalIgnoreCase) ? Port : null;
         internal LauncherSettings WithIsolatedParameters(string repo) => this;
     }
 
@@ -83,15 +84,10 @@ namespace LauncherVI
         internal object? AdapterFor(string repo) => null;
     }
 
-    internal static class LaunchRequest
-    {
-        internal static string? Deployment(InstalledPort port, string wanted) =>
-            wanted.Length == 0 || port.Version == wanted ? null : "switch";
-    }
-
     internal enum MultiplayerEnvironmentIssue
     {
-        None, GameMissing, SixMMissing, BuildMismatch, LegacyConflict, SixMInvalid, Inaccessible
+        None, GameMissing, SixMMissing, BuildMismatch, LegacyConflict, SixMInvalid, Inaccessible,
+        UrsaMissing, UrsaInvalid, VehicleInvalid, MenuInvalid, ExtraMods
     }
 
     internal sealed record MultiplayerEnvironmentResult(MultiplayerEnvironmentIssue Issue, int? Build = null)
@@ -101,12 +97,13 @@ namespace LauncherVI
 
     internal static class MultiplayerEnvironment
     {
-        internal static Func<bool, MultiplayerEnvironmentResult>? OnInspect { get; set; }
+        internal static Func<bool, bool, MultiplayerEnvironmentResult>? OnInspect { get; set; }
         internal static MultiplayerEnvironmentResult Observed { get; set; } = new(MultiplayerEnvironmentIssue.None, 214);
-        internal static MultiplayerEnvironmentResult Inspect(string exe, bool ursa, CancellationToken token, int[]? allowed)
+        internal static MultiplayerEnvironmentResult Inspect(string exe, bool ursa, CancellationToken token, int[]? allowed,
+            bool fairPlay = false)
         {
             token.ThrowIfCancellationRequested();
-            return OnInspect?.Invoke(ursa) ?? Observed;
+            return OnInspect?.Invoke(ursa, fairPlay) ?? Observed;
         }
     }
 }

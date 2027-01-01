@@ -154,9 +154,13 @@ public sealed partial class MainWindow
         _ = _modules.Core.RunAsync("NavigateTo", () => NavigateToAsync(page.Value));
     }
 
-    private void UpdateSkinPlaybackState() =>
-        _skinBackground?.SetPaused(_closed || !_windowActive || _themeSurfaceSuspended || _hiddenInTray ||
-            _themePlaybackHidesCaption || _launchLoadingScreenOpen || _settingsSession.Game.IsRunning || _energySaver);
+    private void UpdateSkinPlaybackState()
+    {
+        bool paused = _closed || !_windowActive || _themeSurfaceSuspended || _hiddenInTray ||
+            _themePlaybackHidesCaption || _launchLoadingScreenOpen || _settingsSession.Game.IsRunning || _energySaver;
+        _skinBackground?.SetPaused(paused);
+        _lobbyVideo?.SetPlayback(!paused && MpVisible);
+    }
 
     private bool CanRestoreNativeSkin => !_closed && !RequiredUpdateBlocking && !_updateHandoffInProgress &&
         !_themePlaybackHidesCaption && !_launchLoadingScreenOpen && _appearance.ActiveThemePackId is not null &&

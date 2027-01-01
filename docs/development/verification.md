@@ -23,6 +23,8 @@
 
 独立版 CNF 存档在 Windows 上运行 `dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --save-routes` 及同入口的 `--save-backups`。验证多个服务目录、清单条目顺序、版本号、畸形清单、单槽和完整备份，以及与其他端口的隔离。另在受管临时目录运行 `dotnet run --project tests/mcp-server/save-folders`，检查指定仓库备份时的源目录、历史分区和当前选择。实机核对需使用独立测试数据。
 
+CNF 还原和云备份还需串行运行下方云存档专项。用合成档覆盖数据块排在头块之后、手动槽与自动槽 15、没有本机档案、最新版本为空、确认期间目标变化、上传后丢失回执及撤销写入。离屏存档页检查四语下的上传、取消覆盖、原槽还原、删除云端副本和从历史备份找回本机进度。账号专项检查缺少格式标记的空列表、混合格式及切换回普通仓库。接口回环和离屏测试不能代替游戏内读档验收。
+
 独立版 CNF 首次音频准备在 Windows 上运行 `dotnet run --project tests/cnf-audio-preparation`。测试使用离屏模拟进程，覆盖身份与控件校验、量程、读取超时、界面失效后恢复、取消和游戏窗口交接。配合 `tests/launch-progress` 与 `tests/game-exit` 检查进度和关闭请求。真机另用独立的空缓存测试扫描、转换和取消，确认正常启动后游戏窗口可见。切勿清空玩家缓存来制造首次启动。
 
 修改内置端口配置档后，在仓库根目录运行 `python -B -X utf8 tools/sync-port-profiles.py --profiles launch-profiles.json --validate-only`。这一步只读本地 JSON，检查四语选项、继承关系和同一环境变量的重复赋值。随后在 PowerShell 7 运行 `& ./tools/Compress-Resources.ps1 -Root (Get-Location).Path`，提交源码与对应的压缩资源。生成完整目录需要另外提供 schema、Clancy 目录、上游源码和二进制核对结果，详见脚本的 `--help`。
@@ -95,11 +97,21 @@ python -B -X utf8 tests/mcp-server/evidence_stdio.py $launcher $tmp
 
 联机页改动运行 `dotnet run --project tests/multiplayer-servers` 和 `pwsh -NoProfile -File tests/multiplayer-servers/Check-Shell.ps1`。服务器测试使用模拟响应。联机与工坊交叉改动还需用下方 `--packs` 检查 v1 升级、v2 文件边界、安装目录别名、激活器归属和过期查询。真实组件、服务端白名单和游戏入服需单独验收。
 
-修改联机海报和选服预览时，在工作区运行器内执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -MultiplayerMediaOnly`。独立离屏宿主用随包 PNG 检查 Win2D 首帧、宽窄布局、切换、取消和重新进入。它不打开启动器主窗口、不联网、不播放音视频。视频解码与真实进服需单独验收。
+**Ursa 赛前检查。** `schemaVersion: 1` 的服务器条目可增加 `"ursaFairPlay": true`。只有 `id` 为 `ursa` 或 `requiredPacks` 包含 `community.ursa` 的服务器生效。缺省、非布尔值、`false` 和手动添加的地址都沿用原行为。目录发布由服务端另行配置。
+
+- 在原有版本和资源检查通过后，GameLaunch 检查当前游戏 `mods` 与 `plugins` 顶层，合计最多 4096 个目录项。只允许 `mods` 下通过原有校验的 `sixm.dll`、`sixm_host.dll` 和 `UrsaBootstrap.dll`。其他启用的 DLL、ASI 会提示先停用再重试；`.disabled` 和配置文件不参与判断。目录不可读或超过上限时停止，沿用文件异常提示。
+- 用 `dotnet run --project tests/multiplayer-environment` 检查合成目录、取消和旧组件提示优先级。用 `tests/multiplayer-servers` 检查目录开关、重试、获取连接前后各一次复查。手动验收需使用已开放联机的构建（2.0.1 正式版隐藏入口）。在测试服配置开关，选择该服，检查额外模组提示。停用后点击主按钮仅复查，再次点击才加入。另测非 Ursa 服务器与单机。
+- 仅判断本次启动前的文件状态，不读取附加模组内容、不回传文件清单、不执行处罚。额外组件可能是正常工具。这里不验证运行中行为，也不作为服务端可信凭据。
+
+自包含 Debug x64 构建后，用工作区运行器执行 `tests/multiplayer-servers/Check-Window.ps1`，默认验证四个公开入口。加 `-MultiplayerEnabled` 以隔离目录和合成服务资料检查 E5 宽窄布局、公告、详情、选服浮层、在线和维护及离线显示、顶部刷新与搜索、指定客户端下载确认与取消、返回与重新进入。可加 `-Capture` 将截图写入本次受管临时目录。独立媒体组件可用 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -MultiplayerMediaOnly` 离屏验证。用例用合成 PNG 检查解码、宽窄布局、切换、取消和释放，不联网、不播放音视频。视频解码与真实进服需单独验收。
 
 修改工坊模组包时，运行 `dotnet run --project tests/workshop-store -- --packs` 和 `dotnet run --project tests/workshop-store -- --mod-menu`。前者用合成 ZIP 验证核心 DLL、数据扩展、启停、菜单读写、补缺、升级、回滚和卸载。DLL 仅含测试文本，不会加载。在工作区运行器中另执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -ModPackMenuOnly`，检查离屏 Mod 管理页是否保留组件管理按钮，并能通过「更多 → 菜单」打开设置、取消且不改文件。
 
 Ursa 升级还需验证新旧文件目录不能混装。上述离屏检查会从组件选择进入 X2 移除确认并取消。`--packs` 还覆盖中断后重试、授权文件切换、会话取消、过期回执和正式激活写入新目录的模拟情形。用 `dotnet run --project tests/workshop-store -- --install-notifications` 验证窗口关闭后释放授权读取入口，新窗口只读取自己的会话。
+
+Ursa 静默激活由 `--packs` 注入模拟命令和服务端响应。核对旧工具与未知摘要零启动、本机有效授权零领取、缓存补写、明确未激活时单次领取、切换账号、五台上限、失败与取消。写入后必须以独立的官方状态检查确认。只有单机首次安装、核心变化或核心修复触发自动流程。单车变更和联机公服安装不领取授权。离屏 Mod 菜单检查还覆盖安装前提示和验证失败时的行内反馈。部署选择界面用工作区运行器执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -ExtraGalleryOnly`。
+
+更换官方激活工具时，先在隔离设备上核实静默命令、JSON 输出和授权落盘位置，再更新 `UrsaActivatorCli.SupportsSilent` 支持的 SHA-256。禁止运行未知工具探测能力。发版前使用专用测试账号分别验证工坊和仓库部署、已授权设备重新安装、断网使用、换账号中断与写入受限后的恢复。检查记录只保留脱敏结论，不记录机器短码、授权凭证或命令行。
 
 维护者持有已审核的本地制品时，可在隔离的工作区运行器中按需执行以下命令。每份目录 JSON 仅含一条 `community.ursa`，ZIP 目录只读。测试使用临时构建目录，不运行包内程序，不请求激活，不代表实际游戏兼容性。
 
@@ -152,6 +164,15 @@ git diff --stat -- Resources/compiled
 | 从搜索进入受限项再返回 | 只定位前置条件，未自动授权，返回后搜索和焦点仍在 |
 | 取消删除共享缓存 | 在确认前能看清影响范围，取消后文件与登记均未变化 |
 
+### 自定义仓库手动安装 Mod
+
+`dotnet run --project tests/workshop-store -- --custom-target` 使用临时 EXE 和内存 ZIP，覆盖两种加载目录及目标切换。实窗另验：
+
+1. 在「自定义仓库」选择一个未纳管的本地端口 EXE，保存并选用。打开创意工坊普通 Mod 的「下载」或「管理安装」。确认显示文件名和目的目录，首次安装不自动勾选，未声明适配的仓库有提示。
+2. 手动选择目标后预览。`mods-dir` 放在 EXE 旁的 `mods/`；`auto-larp` 在自定义端口已有 `DLL_Loader/` 时使用 `DLL_Loader/dlls/`，否则使用 `mods/`。取消不落盘。根代理、VISE、AppData 和整合包不作为自定义安装选项。
+3. 安装后到 Mod 页核对启停、卸载和本地导入。切换 EXE 后检查旧文件仍在，重新选择原 EXE 后才恢复管理。受管目录不出现重复选项，下载构建索引不新增 `@local`。
+4. 仅在端口和 Mod 作者确认兼容的环境另验游戏内加载；文件安装成功不等于运行兼容。该入口不安装加载器，不纳入自动更新或迁移。
+
 ## 记录证据
 
 PR 里写明测试基线、执行命令、观察结果、跳过原因和剩余风险。下表是填写示例，不代表某次真实运行。
@@ -194,6 +215,19 @@ try {
 运行 `./bootstrap/Publish-Host.ps1 -PublishDir $workerBin -VerifyOnly` 可只读比对运行时版本与各文件摘要。2.0.0.2 的热更新基线为 .NET 8.0.31。修复目录使用 `bootstrap/refresh-runtime-catalog.py` 从微软发布元数据、对应的 win-x64 ZIP 和干净的自包含目录生成。CI 的 Release 自包含检查也会逐项比对。
 
 核对历史基线时，用该版本发布包内的 `LauncherVI.Updates.dll` 调用 `UpdateRuntimeIdentity.Capture`，传入保留语言资源子目录的完整安装副本，再与签名更新清单的 `runtime` 比较。单拷 WinUI DLL 会漏掉 `.mui` 版本资源。v2.0.0.2 标签下的源码修复清单曾写 8.0.34，该文件未随正式包分发。实发版本及已签名的更新清单对应 8.0.31。增量更新不会替换运行时，切换补丁版本须另行安排完整安装包迁移。
+
+### 首页弹幕重新启用
+
+在 Windows 桌面会话中将 `GTAVI_TMP` 指向独立临时目录，使用带故障注入的 Debug 构建。测试使用独立进程管道、临时设置及离线弹幕数据。`-SignedIn` 使用模拟账号。
+
+```powershell
+dotnet build LauncherVI.csproj -c Debug -p:Platform=x64 -p:LauncherModuleFaultTests=true -warnaserror
+$bin = 'bin/x64/Debug/net8.0-windows10.0.22621.0'
+& ./tests/module-isolation/verify-startup.ps1 -Bin $bin -DanmakuReload
+& ./tests/module-isolation/verify-startup.ps1 -Bin $bin -DanmakuReload -SignedIn
+```
+
+测试通过「小组件」开关重新加载弹幕，检查首帧、发送按钮和分隔线。首次启动超时应只重试一次，连续失败后应允许手动开启。运行中卡死或用户在启动中关闭时，均不得自动重启。结束时核对故障进程已退出。
 
 ### 热更新包与回滚
 

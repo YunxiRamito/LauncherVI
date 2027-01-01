@@ -24,6 +24,7 @@ try
     if (LauncherPaths.DataDir != root || !LauncherPaths.IsInside(root, LauncherPaths.SaveRootDir))
         throw new InvalidOperationException("Launcher data and profile roots must be redirected.");
     await CheckContinueAsync();
+    CheckYukibareSkip();
     await CheckCleanupAsync();
     foreach (bool larp in new[] { false, true })
     foreach (string stop in new[] { "before", "prepare", "memory", "plugin", "cancel", "hidden", "ready" })
@@ -84,6 +85,41 @@ static string Put(string path, string content = "fixture")
     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
     File.WriteAllText(path, content);
     return path;
+}
+
+void CheckYukibareSkip()
+{
+    const string id = "naixue2233/yukibare";
+    const string key = "YUKIBARE_FIRST_START_PRELOAD";
+    LaunchPlan Play(params string[] tail) => new()
+    {
+        Exe = Path.Combine(root, "yukibare.exe"), Workdir = root,
+        Args = ["play", "game.exe", .. tail], Env = { ["YUKIBARE_CACHE_DIR"] = root }
+    };
+    var plain = Play();
+    Check(LauncherYukibare.SkipAutomaticPreload(id, plain).Args.SequenceEqual(
+        ["play", "game.exe", "--set", key + "=0"]) && plain.Args.Count == 2,
+        "Yukibare 0.0.4 / 0.0.6 play does not open a second automatic preload");
+    foreach (string name in new[] { key, key.ToLowerInvariant(), "YUKIBARE_PRELOAD", "yukibare_preload" })
+    {
+        var forced = Play();
+        forced.Env[name] = "1";
+        Check(ReferenceEquals(LauncherYukibare.SkipAutomaticPreload(id, forced), forced),
+            "Keep explicit preload environment setting: " + name);
+    }
+    var plan = Play("--", "--preload");
+    var skipped = LauncherYukibare.SkipAutomaticPreload(id.ToUpperInvariant(), plan);
+    Check(skipped.Args.SequenceEqual(["play", "game.exe", "--set", key + "=0", "--", "--preload"]) &&
+        skipped.Env["YUKIBARE_CACHE_DIR"] == root && skipped.Workdir == root &&
+        plan.Args.SequenceEqual(["play", "game.exe", "--", "--preload"]) && !plan.Env.ContainsKey(key),
+        "Yukibare skips only this play invocation and preserves game arguments");
+    Check(ReferenceEquals(LauncherYukibare.SkipAutomaticPreload(repo, plan), plan),
+        "A different repository is unaffected even with the same executable");
+    foreach (var other in new[] { skipped, Play("--set", "YUKIBARE_PRELOAD=1"), Play("--set", key + "=1"), Play("--set=" + key + "=1"),
+        Play("--preload"), new LaunchPlan { Exe = "other.exe", Args = ["play"] },
+        new LaunchPlan { Exe = plan.Exe, Args = ["preload", "--all"] } })
+        Check(ReferenceEquals(LauncherYukibare.SkipAutomaticPreload(id, other), other),
+            "Preserve explicit overrides, manual compilation and unrelated launchers");
 }
 
 void CheckMultiplayer()

@@ -207,6 +207,10 @@ public sealed partial class LauncherRepositoryPane
             Program.Record("PASS lost upload response reconciled by slot and checksum without a second POST");
         }
         await pane.CheckCloudLaunchAsync(server, plan, item, archive, progress, Path.Combine(copy.Dir, copy.Version, "0"), account);
+        LauncherAccountClient.ResumeStoredToken(LauncherAccountClient.CurrentSession, new("fixture", account));
+        enabled = true;
+        pane.RefreshCloudSaveAccess();
+        await pane.CheckCnfSavesAsync(server, WaitForDialog, Respond);
         await SettingsPane.CheckGameExitAsync(window, pane.DialogTheme());
     }
 
@@ -266,7 +270,7 @@ public sealed partial class LauncherRepositoryPane
             bool replace = language == "ja";
             var result = await Prepare(async conflict =>
             {
-                if (conflict.Local.SlotNumber != 1 || conflict.Cloud.SlotNumber != 0 || conflict.Target != 1 ||
+                if (conflict.Local?.SlotNumber != 1 || conflict.LocalHash is null || conflict.Cloud.SlotNumber != 0 || conflict.Target != 1 ||
                     conflict.UploadedAt != item.CreatedAt || conflict.LocalHash == conflict.CloudHash)
                     throw new Exception("Conflict preview chose the wrong slots or progress.");
                 var text = new LauncherText(CultureInfo.GetCultureInfo(language), language);
@@ -385,7 +389,7 @@ public sealed partial class LauncherRepositoryPane
     }
 
     private static async Task<(CloudSaveItem Item, byte[] Archive)> ReceiveCloudSaveAsync(TcpListener server,
-        string slot, CancellationToken ct, bool loseReceipt = false)
+        string slot, CancellationToken ct, bool loseReceipt = false, string? nativeEntry = null)
     {
         using var client = await server.AcceptTcpClientAsync(ct);
         using var stream = client.GetStream();
@@ -400,33 +404,42 @@ public sealed partial class LauncherRepositoryPane
         int length = int.Parse(headers["Content-Length"], CultureInfo.InvariantCulture);
         if (length is <= 0 or > 65536 || headers["Authorization"] != "Bearer fixture" || headers["X-Save-Slot"] != slot)
             throw new InvalidDataException("Unexpected upload metadata.");
+        string? format = nativeEntry is null ? null : "cnf-v1";
+        if (headers.GetValueOrDefault("X-Save-Format") != format) throw new InvalidDataException("Unexpected save format.");
         var body = new char[length];
         if (await reader.ReadBlockAsync(body.AsMemory(), ct) != length) throw new EndOfStreamException();
         var bytes = Encoding.Latin1.GetBytes(body);
         using var zip = new ZipArchive(new MemoryStream(bytes));
-        using var data = new StreamReader(zip.GetEntry("0")!.Open());
-        if (zip.Entries.Count != 4 || data.ReadToEnd() != "ASAV fixture") throw new InvalidDataException("Unexpected save payload.");
+        using var data = new StreamReader(zip.GetEntry(nativeEntry ?? "0")!.Open());
+        if (zip.Entries.Count != (nativeEntry is null ? 4 : 3) || data.ReadToEnd() != "ASAV fixture") throw new InvalidDataException("Unexpected save payload.");
         var item = new CloudSaveItem(new string('a', 32), DateTimeOffset.UtcNow, length,
-            Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), slot);
+            Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), slot, format);
         if (loseReceipt) return (item, bytes);
-        var reply = JsonSerializer.SerializeToUtf8Bytes(new { ok = true, item }, LauncherData.Json);
-        await WriteCloudResponseAsync(stream, reply, "application/json", ct);
+        var reply = JsonSerializer.SerializeToUtf8Bytes(new { ok = true, item, format }, LauncherData.Json);
+        await WriteCloudResponseAsync(stream, reply, "application/json", format, ct);
         return (item, bytes);
     }
 
-    private static async Task SendCloudFixtureAsync(TcpListener server, string suffix, byte[] reply, CancellationToken ct)
+    private static async Task SendCloudFixtureAsync(TcpListener server, string suffix, byte[] reply, CancellationToken ct,
+        bool cnf = false, bool delete = false)
     {
         using var client = await server.AcceptTcpClientAsync(ct);
         using var stream = client.GetStream();
         using var reader = new StreamReader(stream, Encoding.Latin1, false, leaveOpen: true);
-        if (await reader.ReadLineAsync(ct) != $"GET /api/launcher/cloud-saves{suffix} HTTP/1.1") throw new InvalidDataException("Unexpected cloud request.");
-        while (await reader.ReadLineAsync(ct) is { Length: > 0 }) { }
-        await WriteCloudResponseAsync(stream, reply, suffix.Length == 0 ? "application/json" : "application/zip", ct);
+        string method = delete ? "DELETE" : "GET";
+        if (await reader.ReadLineAsync(ct) != $"{method} /api/launcher/cloud-saves{suffix} HTTP/1.1")
+            throw new InvalidDataException("Unexpected cloud request.");
+        string? format = null;
+        while (await reader.ReadLineAsync(ct) is { Length: > 0 } line)
+            if (line.StartsWith("X-Save-Format:", StringComparison.OrdinalIgnoreCase)) format = line.Split(':')[1].Trim();
+        if (format != (cnf ? "cnf-v1" : null)) throw new InvalidDataException("Unexpected cloud format.");
+        await WriteCloudResponseAsync(stream, reply, delete || suffix.Length == 0 ? "application/json" : "application/zip", format, ct);
     }
 
-    private static async Task WriteCloudResponseAsync(Stream stream, byte[] reply, string type, CancellationToken ct)
+    private static async Task WriteCloudResponseAsync(Stream stream, byte[] reply, string type, string? format, CancellationToken ct)
     {
-        await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {reply.Length}\r\nContent-Type: {type}\r\nConnection: close\r\n\r\n"), ct);
+        var marker = format is null ? "" : $"X-Save-Format: {format}\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {reply.Length}\r\nContent-Type: {type}\r\n{marker}Connection: close\r\n\r\n"), ct);
         await stream.WriteAsync(reply, ct);
     }
 }

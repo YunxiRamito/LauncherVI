@@ -17,6 +17,52 @@ internal static partial class LauncherPrecompile
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool TerminateJobObject(SafeFileHandle job, uint exitCode);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CompilerJobAccounting
+    {
+        public long TotalUserTime, TotalKernelTime, ThisPeriodTotalUserTime, ThisPeriodTotalKernelTime;
+        public uint TotalPageFaultCount, TotalProcesses, ActiveProcesses, TotalTerminatedProcesses;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool QueryInformationJobObject(SafeFileHandle job, int informationClass,
+        out CompilerJobAccounting information, uint size, nint returnLength);
+
+    // A skip can immediately hand the same cache to the game. Killing the compiler
+    // only requests termination; confirm exit on a worker, independent of the cancelled token.
+    private static void StopCompiler(Process process, SafeFileHandle? children)
+    {
+        const int JobObjectBasicAccountingInformation = 1;
+        var elapsed = Stopwatch.StartNew();
+        int Remaining() => (int)Math.Max(0, 5000 - elapsed.ElapsedMilliseconds);
+        try
+        {
+            if (children is not null)
+                TerminateJobObject(children, 1);
+            LauncherJob.KillTree(process);
+            if (!process.WaitForExit(Remaining()))
+                throw new System.IO.IOException("预编译进程未及时退出，已停止启动以避免同时写入缓存。");
+
+            // The wrapper may have exited before the workers writing the pipeline cache.
+            while (children is not null)
+            {
+                if (!QueryInformationJobObject(children, JobObjectBasicAccountingInformation,
+                        out var info, (uint)Marshal.SizeOf<CompilerJobAccounting>(), 0))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                if (info.ActiveProcesses == 0) break;
+                int remaining = Remaining();
+                if (remaining == 0)
+                    throw new System.IO.IOException("预编译子进程未及时退出，已停止启动以避免同时写入缓存。");
+                Thread.Sleep(Math.Min(20, remaining));
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
+                                          or NotSupportedException)
+        {
+            throw new System.IO.IOException("无法确认预编译进程已退出，已停止启动以保护缓存。", error);
+        }
+    }
+
     internal static async Task RunProcessAsync(LauncherJob job, Process process,
         Action<string?> onLine, CancellationToken cancellation)
     {
@@ -41,15 +87,19 @@ internal static partial class LauncherPrecompile
         process.ErrorDataReceived += Receive;
         job.Attach(process);
         bool started = false;
+        bool assigned = false;
         try
         {
             token.ThrowIfCancellationRequested();
             started = process.Start();
             // A wrapper can exit before cancellation. Once assigned, its descendants
             // remain addressable by this handle even when Kill(entireProcessTree) cannot run.
-            if (started && children is not null && (children.IsInvalid ||
-                !AssignProcessToJobObject(children, process.SafeHandle)))
-                LauncherLog.Write("precompile", $"无法跟踪预编译子进程，将按进程树取消（{Marshal.GetLastWin32Error()}）");
+            if (started && children is not null)
+            {
+                assigned = !children.IsInvalid && AssignProcessToJobObject(children, process.SafeHandle);
+                if (!assigned)
+                    LauncherLog.Write("precompile", $"无法跟踪预编译子进程，将按进程树取消（{Marshal.GetLastWin32Error()}）");
+            }
             token.ThrowIfCancellationRequested();
             // 端口看到 EOF 后走非交互分支。
             try { process.StandardInput.Close(); }
@@ -64,10 +114,8 @@ internal static partial class LauncherPrecompile
         }
         catch
         {
-            if (children is { IsInvalid: false })
-                TerminateJobObject(children, 1);
             if (started)
-                LauncherJob.KillTree(process);
+                await Task.Run(() => StopCompiler(process, assigned ? children : null)).ConfigureAwait(false);
             throw;
         }
         finally

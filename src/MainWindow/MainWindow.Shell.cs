@@ -71,6 +71,10 @@ public sealed partial class MainWindow
 
     private void InitializeShell()
     {
+#if DEBUG
+        if (Environment.GetEnvironmentVariable("LAUNCHER_VI_MP_PREVIEW") == "1")
+            NavMultiplayer.Visibility = Visibility.Visible;
+#endif
         _links = MultiplayerPageEnabled
             ? [NavHome, NavLaunch, NavWorkshop, NavSettings, NavMultiplayer]
             : [NavHome, NavLaunch, NavWorkshop, NavSettings];
@@ -128,8 +132,7 @@ public sealed partial class MainWindow
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated) HideFramePreview();
         };
-        RepositoryPickerPanel.Dismissed += (_, _) => MultiplayerRepositoryClosed();
-        _modules.GameLaunch.OnClose("multiplayer.page", LeaveMultiplayerPage);
+        if (MultiplayerPageEnabled) _modules.GameLaunch.OnClose("lobby", CloseLobby);
         _modules.Core.OnClose("Shell", () =>
         {
             ++_navigationGeneration;
@@ -157,7 +160,7 @@ public sealed partial class MainWindow
         var key = ShellDirectionKey(args.Key);
         if (key is not (VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down) ||
             _spatialControls.Contains(source) || (source.Parent != ShellLinks &&
-                (_visiblePage is not (ShellPage.Launch or ShellPage.Multiplayer) || MainInteractionBlocked)) ||
+                (_visiblePage != ShellPage.Launch || MainInteractionBlocked)) ||
             !CanReceiveShellFocus(source) || !ShellOwnsShortcut()) return;
         if (ShellNeighbor(source, key) is not { } next)
         {
@@ -220,25 +223,13 @@ public sealed partial class MainWindow
             if (MainOverlayOpen) return null;
             if (_shellEntry is { } entry && entry.Navigation == _navigationGeneration &&
                 entry.Target.TryGetTarget(out var previous) && CanReceiveShellFocus(previous)) return previous;
-            if (_visiblePage == ShellPage.Multiplayer) return MultiplayerEdgeButton();
+            if (_visiblePage == ShellPage.Multiplayer) return AvailableButton(E5Join) ?? AvailableButton(E5Server) ?? AvailableButton(E5Profile);
             if (DatabaseHost.Visibility == Visibility.Visible)
                 return AvailableButton(_scoutTabs.ElementAtOrDefault((int)_scoutSection).Tab)
                     ?? _scoutTabs.Select(item => item.Tab).FirstOrDefault(CanReceiveShellFocus) ?? AvailableButton(DatabaseRefresh);
             if (OnLaunchPage) return ReachableShelfButton() ?? AvailableButton(ShelfBrowse);
             return BottomNavigationActive ? HomeActionTarget ?? FirstDockButton ?? HomeMenuTarget
                 : HomeMenuTarget ?? HomeActionTarget ?? FirstDockButton;
-        }
-        if (_visiblePage == ShellPage.Multiplayer && !MainInteractionBlocked)
-        {
-            if (_mpView == MultiplayerView.Choice)
-            {
-                if (source == MpOfficial && key == VirtualKey.Right) return AvailableButton(MpExplore);
-                if (source == MpExplore && key == VirtualKey.Left) return AvailableButton(MpOfficial);
-            }
-            var edge = SideNavigationActive ? VirtualKey.Left : BottomNavigationActive ? VirtualKey.Down : VirtualKey.Up;
-            if (key != edge) return null;
-            return source == MultiplayerEdgeButton() || (_mpView == MultiplayerView.Choice && source == MpExplore)
-                ? ActiveShellLink : null;
         }
         if (!OnLaunchPage || MainInteractionBlocked) return null;
         if (SideNavigationActive && key == VirtualKey.Left &&
@@ -290,15 +281,6 @@ public sealed partial class MainWindow
         };
     }
 
-    // Skip the surrounding ScrollViewer when entering from a keyboard or gamepad.
-    private Button? MultiplayerEdgeButton() => _mpView switch
-    {
-        MultiplayerView.Choice => AvailableButton(MpOfficial) ?? AvailableButton(MpExplore),
-        MultiplayerView.Official when BottomNavigationActive => AvailableButton(MultiplayerJoin) ?? AvailableButton(MultiplayerPicker),
-        MultiplayerView.Explore when BottomNavigationActive => AvailableButton(MpConnect) ?? AvailableButton(MpBack),
-        _ => AvailableButton(MpBack)
-    };
-
     private bool _shellIconsOnly;
 
     private LauncherThemePack? _shellArtPack;
@@ -318,7 +300,7 @@ public sealed partial class MainWindow
     private void SetShellLabels(bool vertical, bool iconsOnly = false)
     {
         _shellIconsOnly = iconsOnly;
-        string[] titles = ["shellHome", "shellLaunch", "workshopSection", "settings", "shellMultiplayer"];
+        string[] titles = ["shellHome", "shellLaunch", "shellWorkshop", "settings", "shellMultiplayer"];
         string[] slots = ["navigation.home", "navigation.database", "navigation.workshop", "navigation.settings", "navigation.multiplayer"];
         string[] glyphs = ["\uE80F", "\uE9D9", "\uE719", "\uE713", "\uE716"];
         for (int i = 0; i < _links.Length; i++)
@@ -472,7 +454,7 @@ public sealed partial class MainWindow
         if (page == ShellPage.Multiplayer && !MultiplayerPageEnabled) return;
         bool move = page != _visiblePage;
         if (move) RememberShellPage(page);
-        if (move && _visiblePage == ShellPage.Multiplayer) LeaveMultiplayerPage();
+        if (move && _visiblePage == ShellPage.Multiplayer) CloseLobby();
         bool settingsChanged = (_visiblePage == ShellPage.Settings) != (page == ShellPage.Settings);
         _visiblePage = page;
         if (settingsChanged) UpdateWallpaperPlaybackState();
@@ -482,7 +464,7 @@ public sealed partial class MainWindow
         Stage.Opacity = page == ShellPage.Home ? 1 : 0;
         MultiplayerPane.Visibility = page == ShellPage.Multiplayer ? Visibility.Visible : Visibility.Collapsed;
         MultiplayerPane.IsHitTestVisible = page == ShellPage.Multiplayer && !MainInteractionBlocked;
-        if (page == ShellPage.Multiplayer) RefreshMultiplayerPage();
+        if (page == ShellPage.Multiplayer) OpenLobby();
         // Repository and save settings share the database tab but own the entire content area.
         DatabaseHost.Opacity = page == ShellPage.Launch && !PreferencesPane.IsOpen ? 1 : 0;
         DatabaseHost.IsHitTestVisible = page == ShellPage.Launch &&
@@ -490,14 +472,11 @@ public sealed partial class MainWindow
         SyncServerPolling();
         SyncShellTitleSurface();
         HideFramePreview();
-        // Restore the old title scope before applying the destination's active tab.
-        SyncPosterTitle();
         for (int i = 0; i < _links.Length; i++)
         {
             var link = _links[i];
             bool selected = (ShellPage)i == page;
-            if (!PosterTitle || DetachedNavigation || _mpTitle is null)
-                link.Foreground = (Brush)Root.Resources[selected ? "GreetingAccentBrush" : "TextBrush"];
+            link.Foreground = (Brush)Root.Resources[selected ? "GreetingAccentBrush" : "TextBrush"];
             link.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
             AutomationProperties.SetItemStatus(link, selected ? _text.Get("shellActive") : string.Empty);
         }
@@ -542,10 +521,10 @@ public sealed partial class MainWindow
         if (_closed || RequiredUpdateBlocking || _startupHomePending || _themePlaybackHidesCaption || _launchLoadingScreenOpen
             || _customRepositoryDialogOpen || PreferencesPane.HasOpenTransientPopup) return;
         int ticket = ++_navigationGeneration;
-        if (!MpVisible && page != ShellPage.Multiplayer) ReleasePoster();
         HideFramePreview();
         if (RepositoryPicker.IsOpen) RepositoryPickerPanel.Dismiss();
         if (SavePickerPanel.IsOpen) SavePickerPanel.Dismiss();
+        if (ServerPickerPanel.IsOpen) ServerPickerPanel.Dismiss();
         if (ConsolePane.IsOpen) ConsolePane.Dismiss();
         if (AiChatDrawer.IsOpen) AiChatDrawer.Dismiss();
         if (ParamsFlyout.IsOpen) ParamsFlyout.Dismiss();
@@ -562,22 +541,11 @@ public sealed partial class MainWindow
         // Settle the previous transition before capturing the next outgoing frame.
         FinishPageMotion();
         if (direction != 0) StopEntrance(DatabaseBody);
-        // The full-bleed host lives outside ContentViewport. Arrange it invisibly
-        // while the departing page is still live. Never wait for a directory request.
-        bool enteringPoster = direction != 0 && page == ShellPage.Multiplayer && !_highContrast;
-        Task? firstPaint = enteringPoster ? MountPoster()?.FirstPaint : null;
-        var departing = direction != 0 && ShellMotion && PagePreset != SkinMotionPreset.None
-            ? _pageCapture.CaptureAsync(ContentViewport) : null;
-        if (firstPaint is { IsCompleted: false })
-            await Task.WhenAny(firstPaint, Task.Delay(350));
-        var outgoing = departing is null ? null : await departing;
+        var outgoing = direction != 0 && ShellMotion && PagePreset != SkinMotionPreset.None
+            ? await _pageCapture.CaptureAsync(ContentViewport) : null;
         if (ticket != _navigationGeneration || _closed || RequiredUpdateBlocking || previous != _visiblePage || _startupHomePending ||
             _themePlaybackHidesCaption || _launchLoadingScreenOpen || _customRepositoryDialogOpen ||
-            PreferencesPane.HasOpenTransientPopup)
-        {
-            if (enteringPoster && ticket == _navigationGeneration && !MpVisible) ReleasePoster();
-            return;
-        }
+            PreferencesPane.HasOpenTransientPopup) return;
         FinishPageMotion();
         // Opening a section also cancels any previous in-flight dismissal.
         if (page is ShellPage.Workshop or ShellPage.Settings)
@@ -633,19 +601,7 @@ public sealed partial class MainWindow
     {
         var preset = PagePreset;
         if (direction == 0) return;
-        bool animate = ShellMotion && preset != SkinMotionPreset.None;
-        bool blendPoster = false;
-        if (MpVisible && _mpPoster is { } poster)
-        {
-            if (poster.FirstPaint.IsCompleted)
-            {
-                MpArtHost.OpacityTransition = null;
-                MpArtHost.Opacity = 1;
-                blendPoster = animate && PosterMotionEnabled;
-            }
-            else _ = _modules.Theme.RunAsync("multiplayer.poster.reveal", () => RevealLatePosterAsync(poster));
-        }
-        if (!animate) return;
+        if (!ShellMotion || preset == SkinMotionPreset.None) return;
         var spec = SkinMotionPolicy.Spec(preset);
         var story = new Storyboard { FillBehavior = FillBehavior.HoldEnd };
         _pageMotion = story;
@@ -671,8 +627,6 @@ public sealed partial class MainWindow
             Move(incoming, entering: true);
             int enterMs = preset == SkinMotionPreset.Native ? 167 : spec.EnterMs;
             SkinMotionEffects.Tween(story, PageMotionHost, "Opacity", outgoing is null ? .65 : .20, 1, enterMs, spec);
-            if (blendPoster)
-                SkinMotionEffects.Tween(story, MpArtHost, "Opacity", 0, 1, enterMs, spec);
 
             CompositeTransform PageTransform() => new()
             {

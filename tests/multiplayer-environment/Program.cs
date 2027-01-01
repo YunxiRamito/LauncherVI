@@ -14,10 +14,11 @@ void SelectBuild(int build)
     files["mods/sixm.dll"] = MultiplayerComponentHashes.GetDll(build, false);
     files["mods/sixm_host.dll"] = MultiplayerComponentHashes.GetDll(build, true);
 }
-MultiplayerEnvironmentResult Inspect(bool official, bool conflict = false, bool menu = true, int[]? allowed = null) =>
+MultiplayerEnvironmentResult Inspect(bool official, bool conflict = false, bool menu = true, int[]? allowed = null,
+    Func<bool>? extraMods = null) =>
     MultiplayerEnvironment.Evaluate(official, key => files.GetValueOrDefault(key),
         () => official ? conflict : throw new InvalidOperationException("Unexpected custom legacy scan"),
-        () => official ? menu : throw new InvalidOperationException("Unexpected custom menu scan"), allowed);
+        () => official ? menu : throw new InvalidOperationException("Unexpected custom menu scan"), allowed, extraMods);
 
 Check(Inspect(false).Issue == Issue.SixMMissing, "Both components missing");
 SelectBuild(215);
@@ -52,6 +53,11 @@ files[zeekr + "_mid.zft"] = "490f8f4b4e06a2cf192438c5c83a4e4da2e9d98739e799d4264
 files[zeekr + "_hi.zft"] = "af637e54730d11b810ece89a5297bf899769324e015974adf516245b93086775";
 files[zeekr + "_vehicleinfostr.zmt"] = "5fa4544d9131eeeb7ced895dbc003f42fbc21147b5f6edac7bf97fd227119a99";
 Check(Inspect(true) is { IsReady: true, Build: 214 }, "Official client, no activation or seat");
+Check(Inspect(true, extraMods: () => true) is { Issue: Issue.ExtraMods, Build: 214 }, "Additional mods block opted-in Ursa");
+Check(Inspect(true, extraMods: () => false).IsReady, "No extra mods");
+Check(Inspect(false, extraMods: () => throw new Exception("Not Ursa")).IsReady, "Other servers never inspect mods");
+Check(Inspect(true, conflict: true, extraMods: () => throw new Exception("Legacy conflict first")).Issue == Issue.LegacyConflict,
+    "Preserve the actionable legacy diagnosis");
 files[su7 + "_hi.zft"] = "damaged";
 Check(Inspect(true).Issue == Issue.VehicleInvalid, "Damaged high model");
 Check(Inspect(false).IsReady, "Custom client independent of Ursa");
@@ -74,6 +80,29 @@ try
     {
         MultiplayerEnvironment.Inspect(exe, false, new CancellationToken(true));
         throw new InvalidOperationException("Cancellation swallowed");
+    }
+    catch (OperationCanceledException) { checks++; }
+
+    bool ExtraMods() => MultiplayerEnvironment.HasExtraMods(root, default);
+    string mods = Path.Combine(root, "mods");
+    File.WriteAllText(Path.Combine(mods, "UrsaBootstrap.DLL"), "fixture");
+    File.WriteAllText(Path.Combine(mods, "other.dll.disabled"), "fixture");
+    File.WriteAllText(Path.Combine(mods, "config.ini"), "fixture");
+    var subdirectory = Directory.CreateDirectory(Path.Combine(mods, "assets")).FullName;
+    File.WriteAllText(Path.Combine(subdirectory, "support.dll"), "fixture");
+    Check(!ExtraMods(), "Only top-level, enabled DLL and ASI mods count; plugins may be absent");
+    string extra = Path.Combine(mods, "addon.AsI");
+    File.WriteAllText(extra, "original");
+    Check(ExtraMods() && File.ReadAllText(extra) == "original", "An active ASI blocks without modification");
+    File.Move(extra, extra + ".disabled");
+    Check(!ExtraMods(), "Retry after disabling the add-on");
+    var plugins = Directory.CreateDirectory(Path.Combine(root, "plugins")).FullName;
+    File.WriteAllText(Path.Combine(plugins, "sixm.dll"), "fixture");
+    Check(ExtraMods(), "Component names do not exempt a second DLL in plugins");
+    try
+    {
+        MultiplayerEnvironment.HasExtraMods(root, new CancellationToken(true));
+        throw new InvalidOperationException("Mod check ignored cancellation");
     }
     catch (OperationCanceledException) { checks++; }
 

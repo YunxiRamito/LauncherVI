@@ -5,8 +5,25 @@ namespace LauncherVI;
 
 internal static partial class LauncherWorkshopStore
 {
+    internal static bool IsOnlinePack(WorkshopItem item) =>
+        item is { Kind: "mod", Id: "community.ursa", PackageMode: "mod-pack",
+            Pack: { Layout: "ursa-v2", ActivationProvider: "ursa" } };
+
+    // The server has already selected a deployment. A different compatible build is never a substitute.
+    internal static ModTargetBuild? OnlinePackTarget(WorkshopItem item, IEnumerable<ModTargetBuild> builds,
+        string repo, string version, string directory)
+    {
+        if (!IsOnlinePack(item) || string.IsNullOrWhiteSpace(version) || string.IsNullOrWhiteSpace(directory))
+            return null;
+        var matches = builds.Where(b => !b.IsCustom && !string.IsNullOrWhiteSpace(b.FileName) &&
+            b.Repo.Equals(repo, StringComparison.OrdinalIgnoreCase) && b.Version == version &&
+            LauncherWorkshopRegistry.SameNormalizedPath(b.Directory, directory)).Take(2).ToArray();
+        return matches is [var target] && PackSupportsBuild(item, target) && SupportsUrsaPackTarget(item.Pack!, target)
+            ? target : null;
+    }
+
     private static bool PackSupportsBuild(WorkshopItem item, ModTargetBuild target) =>
-        item is { Kind: "mod", PackageMode: "mod-pack", Pack: not null } &&
+        !target.IsCustom && item is { Kind: "mod", PackageMode: "mod-pack", Pack: not null } &&
         item.TargetRepos.Contains(target.Repo, StringComparer.OrdinalIgnoreCase) &&
         SupportsWorkshopBuild(item.Id, target) && IsCompatibleWorkshopPackage(item);
 

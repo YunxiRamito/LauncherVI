@@ -8,6 +8,11 @@ internal sealed record LaunchRequest(string Repo, string Version, LaunchTrial? T
 {
     internal required IDisposable Operation { get; init; }
 
+    // A server-requested client repair is a deployment, even if a stale registration
+    // remains. It must stop before precompile and launch regardless of OneClick.
+    internal LaunchRequest ForClientDownload() =>
+        this with { OneClick = false, InstallAction = "launchDeployNow" };
+
     internal Task DispatchAsync(string customId, Func<int> begin, Func<int, IDisposable, Task> custom,
         Func<int, LaunchRequest, Task> repository)
     {

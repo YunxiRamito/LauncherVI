@@ -11,6 +11,8 @@ public sealed partial class ModsPane
     private readonly bool ModMotionEnabled = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
     private readonly Dictionary<WorkshopInstalledRecord, ModHealth> _health = [];
     private List<WorkshopInstalledRecord> _inventory = [];
+    // Hidden installations still own their files when another EXE shares the folder.
+    private IReadOnlyList<WorkshopInstalledRecord> _trackedFilesInventory = [];
     private HashSet<WorkshopInstalledRecord> _configurableRows = [];
     private Action? _refreshModTitles;
     private WorkshopInstalledRecord[] _scope = [];
@@ -59,7 +61,7 @@ public sealed partial class ModsPane
     private void UpdateWorkshopLink()
     {
         string label = T("modsOpenWorkshop", "前往创意工坊");
-        if (!_showAllBuilds && SelectedFolder()?.Build is { } build && _catalog.Count > 0)
+        if (!_showAllBuilds && SelectedFolder()?.Build is { Source: not "custom" } build && _catalog.Count > 0)
         {
             // Count explicit catalog declarations. Installation still checks the package and dependencies.
             int count = _catalog.Values.Count(item => item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase));

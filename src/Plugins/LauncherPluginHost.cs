@@ -835,7 +835,8 @@ internal sealed class LauncherPluginHost
         return false;
     }
 
-    private void LoadOne(string folder, bool initiallyDisabled = false, bool isBuiltIn = false)
+    private void LoadOne(string folder, bool initiallyDisabled = false, bool isBuiltIn = false,
+        bool retryDanmaku = true)
     {
         if (Closed) return;
         string name = Path.GetFileName(folder);
@@ -972,12 +973,22 @@ internal sealed class LauncherPluginHost
             var bridge = new PluginHostFacade(manifest, _services, _settings, this, loaded.Identity, loaded);
             _capabilitySessions.Activate(loaded, loaded.Identity);
             loaded.Theme = bridge.ThemeService;
-            loaded.Worker = new PluginWorker(loaded, bridge, _services.Language, () =>
+            loaded.Worker = new PluginWorker(loaded, bridge, _services.Language, worker =>
             {
                 if (!loaded.Enabled)
                 {
                     _capabilitySessions.Deactivate(loaded);
                     if (_plugins.Contains(loaded)) DropRuntimeBrushes(manifest.Id);
+                    // Only the bundled widget may retry, once, after its first process has exited.
+                    // Re-enter discovery so the current preference, package and DLL policy still apply.
+                    if (retryDanmaku && worker.StartupTimedOut && loaded.NativeWidget && !loaded.UserDisabled &&
+                        !Closed && ReferenceEquals(DanmakuWidget, loaded))
+                    {
+                        LauncherLog.Write("plugins", "Danmaku startup timed out, retrying once");
+                        _plugins.Remove(loaded);
+                        LoadOne(folder, isBuiltIn: true, retryDanmaku: false);
+                        if (!Closed && DanmakuWidget == null) _plugins.Add(loaded);
+                    }
                 }
                 RefreshWidget(manifest.Id);
             });

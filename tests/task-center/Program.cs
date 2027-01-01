@@ -223,6 +223,11 @@ try
     Check(await cancelling.WaitAsync(TimeSpan.FromSeconds(2)) && slow.Token.IsCancellationRequested,
         "cancel returns while subscriber is blocked");
     Check(!slow.TryHandoff("verified"), "blocked cancellation rejects verified handoff");
+    Check(!slow.TrySkip("skipped"), "task cancellation prevents skip-and-launch");
+    using var skipped = pool.Track("shader", "optional", isUpdate: false);
+    Check(skipped.TrySkip("skipped") && !pool.Cancel(skipped.Id) &&
+        pool.GetSnapshots().Single(t => t.Id == skipped.Id) is { IsCancelled: true, IsError: false, Status: "skipped" },
+        "skip hands off without claiming compiler success or failure");
     using var accepted = pool.Track("launcher", "accepted");
     Check(accepted.TryHandoff("verified") && !pool.Cancel(accepted.Id),
         "handoff rejects later cancellation");

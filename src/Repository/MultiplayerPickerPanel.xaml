@@ -1,0 +1,110 @@
+<UserControl
+    x:Class="LauncherVI.MultiplayerPickerPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:LauncherVI"
+    IsTabStop="False" Visibility="Collapsed">
+    <Grid>
+        <Grid x:Name="Scrim" Background="Transparent" Tapped="Scrim_Tapped" Opacity="0" />
+        <Border x:Name="Sheet" HorizontalAlignment="Right" VerticalAlignment="Bottom" Padding="10,8"
+                Background="{ThemeResource LayerFillColorDefaultBrush}" CornerRadius="{ThemeResource OverlayCornerRadius}"
+                RenderTransformOrigin="0.5,1" Opacity="0" TabFocusNavigation="Cycle">
+            <Border.RenderTransform>
+                <TransformGroup>
+                    <ScaleTransform x:Name="SheetScale" />
+                    <TranslateTransform x:Name="SheetMotion" />
+                </TransformGroup>
+            </Border.RenderTransform>
+            <Grid RowSpacing="6">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid ColumnSpacing="6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="Heading" FontSize="13" FontWeight="SemiBold" Margin="5,0"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    <TextBox x:Name="SearchBox" Visibility="Collapsed" FontSize="12" MinHeight="30"
+                             Padding="9,4" VerticalContentAlignment="Center" TextChanged="SearchBox_Changed"
+                             KeyDown="SearchBox_KeyDown" AutomationProperties.AutomationId="E5MenuSearchBox" />
+                    <Button x:Name="Refresh" Grid.Column="1" Width="30" Height="30" Padding="0"
+                            Click="Refresh_Click" AutomationProperties.AutomationId="E5MenuRefresh">
+                        <FontIcon Glyph="&#xE72C;" FontSize="12" />
+                    </Button>
+                    <Button x:Name="SearchToggle" Grid.Column="2" Width="30" Height="30" Padding="0"
+                            Click="SearchToggle_Click" AutomationProperties.AutomationId="E5MenuSearch">
+                        <FontIcon x:Name="SearchGlyph" Glyph="&#xE721;" FontSize="12" />
+                    </Button>
+                </Grid>
+                <Grid Grid.Row="1">
+                    <ListView x:Name="Servers" SelectionMode="Single" IsItemClickEnabled="True"
+                              ContainerContentChanging="Servers_ContainerContentChanging" ItemClick="Servers_ItemClick"
+                              ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                <Setter Property="MinHeight" Value="0" />
+                                <Setter Property="Padding" Value="0" />
+                                <Setter Property="Margin" Value="0,0,10,4" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="FocusVisualMargin" Value="0" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:MultiplayerPickerEntry">
+                                <Border Background="{x:Bind Card, Mode=OneWay}" BorderBrush="{x:Bind BorderBrush, Mode=OneWay}" BorderThickness="1"
+                                        CornerRadius="{x:Bind CardRadius, Mode=OneWay}" Padding="13,7,10,7">
+                                    <Grid ColumnSpacing="10" MinHeight="38">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="32" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Width="32" Height="32" Background="{x:Bind Soft, Mode=OneWay}" CornerRadius="{x:Bind IconRadius, Mode=OneWay}">
+                                            <Grid>
+                                                <FontIcon Glyph="&#xE968;" FontSize="16" Foreground="{x:Bind Accent, Mode=OneWay}"
+                                                          Visibility="{x:Bind Placeholder, Mode=OneWay}" />
+                                                <Image Source="{x:Bind Icon, Mode=OneWay}" Stretch="UniformToFill" />
+                                            </Grid>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                            <Grid ColumnSpacing="5">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <FontIcon FontSize="11" Glyph="&#xE73E;" Foreground="{x:Bind Accent, Mode=OneWay}"
+                                                          Visibility="{x:Bind Checkmark, Mode=OneWay}" />
+                                                <TextBlock Grid.Column="1" Text="{x:Bind Title, Mode=OneWay}" Foreground="{x:Bind Ink, Mode=OneWay}"
+                                                           FontSize="12.5" FontWeight="SemiBold" MaxLines="1" TextTrimming="CharacterEllipsis" />
+                                            </Grid>
+                                            <TextBlock Text="{x:Bind Summary, Mode=OneWay}" Foreground="{x:Bind Muted, Mode=OneWay}" Visibility="{x:Bind SummaryVisibility, Mode=OneWay}"
+                                                       FontSize="12" MaxLines="1" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="1">
+                                            <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                                                <Grid Width="7" Height="7" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw">
+                                                    <FontIcon Style="{StaticResource ServerPresenceIcon}" Foreground="{ThemeResource SystemFillColorSuccessBrush}" Visibility="{x:Bind Online, Mode=OneWay}" />
+                                                    <FontIcon Style="{StaticResource ServerPresenceIcon}" Foreground="{ThemeResource SystemFillColorCautionBrush}" Visibility="{x:Bind Busy, Mode=OneWay}" />
+                                                    <FontIcon Style="{StaticResource ServerPresenceIcon}" Foreground="{x:Bind Muted, Mode=OneWay}" Visibility="{x:Bind Offline, Mode=OneWay}" />
+                                                </Grid>
+                                                <TextBlock Text="{x:Bind Status, Mode=OneWay}" FontSize="12" Foreground="{x:Bind Ink, Mode=OneWay}" />
+                                            </StackPanel>
+                                            <TextBlock Text="{x:Bind Last, Mode=OneWay}" Visibility="{x:Bind LastVisibility, Mode=OneWay}" FontSize="11"
+                                                       HorizontalAlignment="Right" Foreground="{x:Bind Muted, Mode=OneWay}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <TextBlock x:Name="Empty" FontSize="12" TextWrapping="Wrap" HorizontalAlignment="Center"
+                               VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

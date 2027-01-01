@@ -31,7 +31,7 @@ public sealed partial class MainWindow
         if (MultiplayerPageEnabled)
             Shortcut("shellMultiplayer", page + "  Ctrl+5", () => NavigateToAsync(ShellPage.Multiplayer));
         Shortcut("shellLaunch", page + "  Ctrl+2", () => NavigateToAsync(ShellPage.Launch));
-        Shortcut("workshopSection", page + "  Ctrl+3", () => NavigateToAsync(ShellPage.Workshop));
+        Shortcut("shellWorkshop", page + "  Ctrl+3", () => NavigateToAsync(ShellPage.Workshop));
         Shortcut("settings", page + "  Ctrl+4", () => NavigateToAsync(ShellPage.Settings));
         Shortcut("modsSection", _text.Get("workshopSection"), () => NavigatePaletteAsync(ShellPage.Workshop, PreferencesPane.SelectModsCategory));
         Shortcut("pluginsSection", _text.Get("workshopSection"), () => NavigatePaletteAsync(ShellPage.Workshop, PreferencesPane.SelectPluginsCategory));

@@ -19,8 +19,9 @@ bool workshopSavesOnly = args.Length == 2 && args[1] == "--workshop-saves";
 bool flyoutOnly = args.Length == 2 && args[1] == "--flyout-ini";
 bool portOnly = args.Length == 2 && args[1] == "--port-operation";
 bool presetsOnly = args.Length == 2 && args[1] == "--presets";
-if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !foldersOnly && !routesOnly && !workshopSavesOnly && !flyoutOnly && !portOnly && !presetsOnly) || !Path.IsPathFullyQualified(args[0]))
-    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--save-folders|--save-routes|--workshop-saves|--flyout-ini|--port-operation|--presets].");
+bool tarOnly = args.Length == 2 && args[1] == "--tar-only";
+if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !foldersOnly && !routesOnly && !workshopSavesOnly && !flyoutOnly && !portOnly && !presetsOnly && !tarOnly) || !Path.IsPathFullyQualified(args[0]))
+    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--save-folders|--save-routes|--workshop-saves|--flyout-ini|--port-operation|--presets|--tar-only].");
 
 // Never clean the caller's directory. Each run owns only this fresh child.
 string root = Path.Combine(Path.GetFullPath(args[0]), $"engine-checks-{Guid.NewGuid():N}");
@@ -613,6 +614,12 @@ async Task TestRestoreSafetyAsync(string archive)
 
 try
 {
+    if (tarOnly)
+    {
+        await TestTarAsync();
+        Console.WriteLine($"PASS: {passed} TAR extraction checks");
+        return;
+    }
     if (presetsOnly)
     {
         PresetChecks.Run(Check);
@@ -1022,20 +1029,7 @@ try
     Check(rejected && !File.Exists(Path.Combine(root, "escaped.txt")),
         "reject ZIP traversal before writing outside the extraction root");
 
-    string tarPath = Path.Combine(root, "small.tar.gz");
-    await using (var output = File.Create(tarPath))
-    await using (var gzip = new GZipStream(output, CompressionLevel.SmallestSize))
-    using (var tar = new TarWriter(gzip))
-    {
-        tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "tar-file.txt")
-        {
-            DataStream = new MemoryStream("tar payload"u8.ToArray()),
-        });
-    }
-    string tarOutput = Path.Combine(root, "tar-output");
-    await LauncherArchive.ExtractAsync(tarPath, tarOutput, null, CancellationToken.None);
-    Check(await File.ReadAllTextAsync(Path.Combine(tarOutput, "tar-file.txt")) == "tar payload",
-        "extract a valid TAR.GZ through the bounded external extractor");
+    await TestTarAsync();
 
     foreach (var (ext, expectedKind) in new[]
              {
@@ -1177,6 +1171,59 @@ try
 finally
 {
     LauncherPaths.DeleteTree(root);
+}
+
+async Task TestTarAsync()
+{
+    string tarPath = Path.Combine(root, "small.tar.gz");
+    await using (var output = File.Create(tarPath))
+    await using (var gzip = new GZipStream(output, CompressionLevel.SmallestSize))
+    using (var tar = new TarWriter(gzip))
+    {
+        tar.WriteEntry(new PaxTarEntry(TarEntryType.Directory, "./nested/"));
+        tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "./nested/tar-file.txt")
+        {
+            DataStream = new MemoryStream("tar payload"u8.ToArray()),
+        });
+    }
+    string tarOutput = Path.Combine(root, "tar-output");
+    var tarFiles = await LauncherArchive.ExtractAsync(tarPath, tarOutput, null, CancellationToken.None);
+    Check(tarFiles.SequenceEqual([Path.Combine("nested", "tar-file.txt")]) &&
+          await File.ReadAllTextAsync(Path.Combine(tarOutput, tarFiles[0])) == "tar payload",
+        "extract a nested TAR.GZ and return only relative file names");
+
+    string canceledTar = Path.Combine(root, "tar-canceled");
+    bool tarCanceled = false;
+    try { await LauncherArchive.ExtractAsync(tarPath, canceledTar, null, new CancellationToken(canceled: true)); }
+    catch (OperationCanceledException) { tarCanceled = true; }
+    Check(tarCanceled && !Directory.Exists(canceledTar), "canceled TAR extraction creates no entries");
+
+    string tarChecks = Directory.CreateDirectory(Path.Combine(root, "tar-checks")).FullName;
+    foreach (var (label, type, name) in new[]
+             {
+                 ("parent", TarEntryType.RegularFile, "../outside.txt"),
+                 ("mixed", TarEntryType.RegularFile, @"nested/..\..\outside.txt"),
+                 ("hardlink", TarEntryType.HardLink, "alias.dat"),
+                 ("symlink", TarEntryType.SymbolicLink, "alias.dat"),
+             })
+    {
+        string sample = Path.Combine(tarChecks, label + ".tar");
+        string output = Path.Combine(tarChecks, label);
+        using (var tar = new TarWriter(File.Create(sample)))
+        {
+            tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "ordinary.dat")
+                { DataStream = new MemoryStream("original"u8.ToArray()) });
+            var entry = new PaxTarEntry(type, name);
+            if (type == TarEntryType.RegularFile) entry.DataStream = new MemoryStream("outside"u8.ToArray());
+            else entry.LinkName = "ordinary.dat";
+            tar.WriteEntry(entry);
+        }
+        bool refused = false;
+        try { await LauncherArchive.ExtractAsync(sample, output, null, CancellationToken.None); }
+        catch (InvalidDataException) { refused = true; }
+        Check(refused && !File.Exists(Path.Combine(tarChecks, "outside.txt")) &&
+              !File.Exists(Path.Combine(output, "alias.dat")), $"reject TAR {label} before creating an alias or outside file");
+    }
 }
 
 async Task TestExtrasAsync()

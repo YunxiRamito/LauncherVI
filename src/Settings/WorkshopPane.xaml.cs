@@ -653,7 +653,7 @@ public sealed partial class WorkshopPane : UserControl
 
     private static Inventory ReadInventory(LauncherThemeInstallRecords? themes)
     {
-        var records = LauncherWorkshopRegistry.Default().Load();
+        var records = LauncherWorkshopStore.VisibleModRecords(LauncherWorkshopRegistry.Default().Load());
         var versions = new Dictionary<string, RecordedInstall>(StringComparer.OrdinalIgnoreCase);
         if (themes is not null)
             foreach (var pair in themes.ReadAll()) versions[pair.Key] = pair.Value;
@@ -1580,7 +1580,8 @@ public sealed partial class WorkshopPane : UserControl
         if (modSummary is { InstalledRepoCount: > 0 })
         {
             var installedRepoNames = modSummary.ActiveRecords
-                .Select(r => string.IsNullOrWhiteSpace(r.TargetRepo) ? r.InstalledPath : r.TargetRepo)
+                .Select(r => r.TargetRepo == LauncherLocalRepository.Id ? T("customRepository", "自定义仓库") :
+                    string.IsNullOrWhiteSpace(r.TargetRepo) ? r.InstalledPath : r.TargetRepo)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
             int disabledCount = modSummary.InstalledRepoCount - modSummary.EnabledRepoCount;
@@ -1740,13 +1741,13 @@ public sealed partial class WorkshopPane : UserControl
             actions.Children.Add(uninstallBtn);
         }
 
-        if (!string.IsNullOrWhiteSpace(item.SourceUrl))
+        if (LauncherPaths.ExternalWebUrl(item.SourceUrl) is { } sourceUrl)
         {
             var srcBtn = CreateActionButton(T("workshopSource", "源码/详情"), primary: false, enabled: true, $"WorkshopSource_{item.Kind}_{item.Id}");
             srcBtn.Click += (_, _) =>
             {
                 SoundRequested?.Invoke(this, "selected");
-                LauncherPaths.OpenExternal(item.SourceUrl);
+                LauncherPaths.OpenExternal(sourceUrl);
             };
             actions.Children.Add(srcBtn);
         }
@@ -1857,10 +1858,36 @@ public sealed partial class WorkshopPane : UserControl
         if (XamlRoot is null)
             return;
 
-        ReloadLocalState();
-        var deployedBuilds = LauncherWorkshopStore.LoadDeployedBuilds();
-        var modSummary = LauncherWorkshopStore.InspectModInstalls(item, _installedRecords);
-        deployedBuilds = deployedBuilds.Where(b => LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, b) ||
+        int generation = _cardGeneration;
+        string category = _kindFilter;
+        string query = _searchQuery;
+        string customPath = _access.Current.Ui.CustomRepositoryExecutable;
+        bool CanShowPicker() => XamlRoot is not null && !_lifetime.IsCancellationRequested &&
+            customPath == _access.Current.Ui.CustomRepositoryExecutable &&
+            (stillCurrent?.Invoke() ?? (generation == _cardGeneration && category == _kindFilter &&
+                query == _searchQuery && IsWorkshopPageActive));
+
+        IReadOnlyList<ModTargetBuild> deployedBuilds;
+        WorkshopModInstallSummary modSummary;
+        state.CheckingConflicts = true;
+        _states[key] = state;
+        try
+        {
+            int inventoryGeneration = ++_inventoryGeneration;
+            var themes = _themeRecords;
+            var snapshot = await Task.Run(() =>
+            {
+                var inventory = ReadInventory(themes);
+                return (inventory, targets: LauncherWorkshopStore.LoadManualModTargets(),
+                    summary: LauncherWorkshopStore.InspectModInstalls(item, inventory.Records));
+            });
+            if (inventoryGeneration != _inventoryGeneration || !CanShowPicker()) return;
+            ApplyInventory(snapshot.inventory);
+            deployedBuilds = snapshot.targets;
+            modSummary = snapshot.summary;
+        }
+        finally { state.CheckingConflicts = false; }
+        deployedBuilds = deployedBuilds.Where(b => b.IsCustom || LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, b) ||
             modSummary.ActiveRecords.Any(r => LauncherWorkshopStore.MatchesTargetBuild(r, b))).ToArray();
         string? block = InstallationBlock(item, installedMod: modSummary.InstalledRepoCount > 0)
             ?? (item.TryPackage(out _) ? null : MissingModPackage);
@@ -1890,7 +1917,9 @@ public sealed partial class WorkshopPane : UserControl
                 "追加する場所を選択し、削除する場所のチェックを外してください。導入済みのバージョンは維持されます。")
             : modSummary.InstalledRepoCount > 0
                 ? T("workshopModManageDialogIntro", "勾选新仓库以安装或更新，取消勾选已安装仓库以卸载。")
-                : T("workshopModInstallDialogIntro", "选择要安装此 Mod 的已部署仓库（安装包只下载一次并自动校验）：");
+                : deployedBuilds.Any(b => b.IsCustom)
+                    ? WorkshopModDialogs.CustomPickerIntro(_language)
+                    : T("workshopModInstallDialogIntro", "选择要安装此 Mod 的已部署仓库（安装包只下载一次并自动校验）：");
 
         string? backupNotice = modSummary.InstalledRepoCount == 0 && item.BackupNotice
             ? item.LocalizedBackupNotice(_language,
@@ -1900,12 +1929,6 @@ public sealed partial class WorkshopPane : UserControl
         var conflicts = new Dictionary<ModTargetBuild, WorkshopModConflict>();
         var records = _installedRecords;
         var catalog = _items;
-        int generation = _cardGeneration;
-        string category = _kindFilter;
-        string query = _searchQuery;
-        bool CanShowPicker() => XamlRoot is not null && !_lifetime.IsCancellationRequested &&
-            (stillCurrent?.Invoke() ?? (generation == _cardGeneration && category == _kindFilter &&
-                query == _searchQuery && IsWorkshopPageActive));
 
         if (compatible)
         {
@@ -1921,6 +1944,7 @@ public sealed partial class WorkshopPane : UserControl
                 {
                     foreach (var build in deployedBuilds)
                     {
+                        if (build.IsCustom) continue; // Root proxies and VISE are not offered on a custom target.
                         var candidate = runtime is not null && LauncherWorkshopStore.VisePrefix(build.Directory) is null
                             ? runtime : item;
                         if (WorkshopModConflict.Find(candidate, build, records) is { } issue)
@@ -1960,7 +1984,8 @@ public sealed partial class WorkshopPane : UserControl
             conflicts: conflicts,
             catalog: catalog, targetItem: compatible ? item : null, installed: records,
             companions: companions, canShow: CanShowPicker, canPreview: () => CanInstallCatalogItem(item),
-            keepInstalled: configureOnly || !compatible).ConfigureAwait(true);
+            keepInstalled: configureOnly || !compatible,
+            customSelected: _access.Current.Ui.SelectedRepo == LauncherLocalRepository.Id).ConfigureAwait(true);
 
         if (!CanShowPicker()) return;
         if (picker.ManageConflict is { CanManage: true } selected)
@@ -2000,6 +2025,12 @@ public sealed partial class WorkshopPane : UserControl
             return null;
         }
 
+        if (picker.InstallTargets.Any(t => t.IsCustom && !WorkshopModDialogs.SupportsCustomTarget(item, t)))
+        {
+            StatusText.Text = WorkshopModDialogs.CustomUnsupported(_language);
+            return;
+        }
+
         // Prerequisite dependency resolution across selected install targets (cycle-safe).
         IReadOnlyList<WorkshopItem> dependenciesToInstall = [];
         if (picker.InstallTargets.Count > 0 && item.EffectiveDependencies.Count > 0)
@@ -2009,6 +2040,7 @@ public sealed partial class WorkshopPane : UserControl
             // An installed, disabled prerequisite must never be reinstalled or silently enabled.
             var unavailable = depPlan.MissingDependencies.FirstOrDefault(dep => dep.Kind == "mod" &&
                 picker.InstallTargets.Any(target =>
+                    (target.IsCustom && !WorkshopModDialogs.SupportsCustomTarget(dep, target)) ||
                     (dep.TargetRepos.Count != 0 && !dep.TargetRepos.Contains(target.Repo, StringComparer.OrdinalIgnoreCase)) ||
                     _installedRecords.Any(r => r.Id.Equals(dep.Id, StringComparison.OrdinalIgnoreCase) &&
                         LauncherWorkshopStore.MatchesTargetBuild(r, target) && !LauncherWorkshopStore.DependencyActive(r))));
@@ -2103,7 +2135,7 @@ public sealed partial class WorkshopPane : UserControl
             ? _updateTracker.Track(
                 "mod",
                 item.LocalizedTitle(_language),
-                string.Join(", ", picker.InstallTargets.Select(t => t.Repo).Distinct()),
+                string.Join(", ", picker.InstallTargets.Select(t => WorkshopModDialogs.TargetLabel(t, T)).Distinct()),
                 picker.InstallTargets[0].Repo,
                 isUpdate: false)
             : null;
@@ -2123,6 +2155,13 @@ public sealed partial class WorkshopPane : UserControl
         bool cancelled = false;
         try
         {
+            if (picker.InstallTargets.FirstOrDefault(t => t.IsCustom) is { } custom &&
+                !await Task.Run(() => LauncherWorkshopStore.CurrentDeploymentTarget(custom), cancellation))
+            {
+                state.IsError = true;
+                state.Message = T("workshopModUpdateChanged", "安装状态已改变，请重新检查更新。");
+                return;
+            }
             if (update is not null)
             {
                 if (!await Task.Run(() => LauncherWorkshopStore.IsCurrentModUpdate(update), cancellation))

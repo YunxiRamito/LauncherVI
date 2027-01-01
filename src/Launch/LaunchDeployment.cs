@@ -12,22 +12,39 @@ internal sealed record LaunchDeployment(RepositoryInstallResult Result, Installe
         LauncherUpdateCoordinator updateCoordinator, LauncherText text, RepositoryDownloadTrace download,
         RepositoryProgress progress, Func<string?> accessToken, Func<IDisposable> beginBatch,
         Action<string> onDownload, Func<Exception, Task> catalogFailure, Action<Exception> timeout,
-        CancellationToken token)
+        CancellationToken token, bool select, Func<bool> current)
     {
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
         RepositoryInstallResult result;
         bool deploymentCancelled = false;
         InstalledBuild? local;
         InstalledPort? registered = null;
+        LaunchTarget? RegisteredTarget(LauncherSettings state) =>
+            state.FindInstalled(repo) is { } port ? LaunchTarget.From(port) : null;
+        var priorTarget = RegisteredTarget(settings);
+        // PublishAsync calls this under the repository lease and again just before moving files.
+        // The worker can check the registration snapshot, but must never read the window.
+        LauncherSettings ReadForPublication()
+        {
+            var live = settingsSession.Current;
+            if (!select && (!ReferenceEquals(settings, live) || RegisteredTarget(live) != priorTarget))
+                throw new LaunchSupersededException(token);
+            return live;
+        }
         void Register(InstalledBuild build, CancellationToken selectionToken) =>
-            registered = repositories.Registration.Commit(build, select: true, resetExtras: true,
+            registered = repositories.Registration.Commit(build, select: select, resetExtras: true,
                 selectionCancellation: selectionToken, expectedSelection: selection);
         using (await updateCoordinator.AcquireRepoWriteLockAsync(repo, token))
         {
-            local = await LauncherRepositoryInstall.FindVerifiedLocalAsync(repositories.Current, settingsSession.Current,
+            local = await LauncherRepositoryInstall.FindVerifiedLocalAsync(repositories.Current, ReadForPublication(),
                 repo, wanted, token).ConfigureAwait(true);
             token.ThrowIfCancellationRequested();
-            if (local is not null) Register(local, token);
+            if (!select && !current()) return null;
+            if (local is not null)
+            {
+                if (!select) ReadForPublication();
+                Register(local, token);
+            }
         }
         if (local is not null)
             result = new RepositoryInstallResult(RepositoryInstallFailure.None, string.Empty, local)
@@ -41,6 +58,7 @@ internal sealed record LaunchDeployment(RepositoryInstallResult Result, Installe
                 var prior = repositories.Current;
                 catalog = await downloader.FetchCatalogAsync(token, allowOffline: false).ConfigureAwait(true);
                 token.ThrowIfCancellationRequested();
+                if (!select && !current()) return null;
                 repositories.Catalog.TryPublish(prior, catalog);
             }
             catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
@@ -57,6 +75,20 @@ internal sealed record LaunchDeployment(RepositoryInstallResult Result, Installe
             using var downloadScope = coordTask.BindDownload();
             coordTask.ReportStatus(text.Get("workshopDownloading"));
             using var coordCts = CancellationTokenSource.CreateLinkedTokenSource(token, coordTask.Token);
+            var ui = select ? null : TaskScheduler.FromCurrentSynchronizationContext();
+            async Task<IDisposable> AcquireForPublicationAsync()
+            {
+                coordTask.ReportStatus(text.Get("updatesInstalling"));
+                var lease = await updateCoordinator.AcquireRepoWriteLockAsync(repo, coordCts.Token).ConfigureAwait(false);
+                try
+                {
+                    if (ui != null && !await Task.Factory.StartNew(current, coordCts.Token,
+                        TaskCreationOptions.None, ui).ConfigureAwait(false))
+                        throw new LaunchSupersededException(token);
+                    return lease;
+                }
+                catch { lease.Dispose(); throw; }
+            }
             var combinedProgress = new Progress<(long Received, long Total)>(p =>
             {
                 coordTask.ReportBytes(p.Received, p.Total);
@@ -65,19 +97,16 @@ internal sealed record LaunchDeployment(RepositoryInstallResult Result, Installe
             try
             {
                 result = await LauncherRepositoryInstall
-                    .InstallAsync(settingsSession.Read, updateCoordinator.AcquireRepoWriteLockAsync,
+                    .InstallAsync(ReadForPublication, updateCoordinator.AcquireRepoWriteLockAsync,
                         catalog, settings, downloader, repo, wanted, accessToken(),
                         combinedProgress, coordCts.Token, download, deferMods: true,
-                        acquireWriteLock: () =>
-                        {
-                            coordTask.ReportStatus(text.Get("updatesInstalling"));
-                            return updateCoordinator.AcquireRepoWriteLockAsync(repo, coordCts.Token);
-                        }, commitSettings: build => Register(build, coordCts.Token))
+                        acquireWriteLock: AcquireForPublicationAsync, commitSettings: build => Register(build, coordCts.Token))
                     .ConfigureAwait(true);
                 coordTask.Complete(result.Ok, result.Ok ? text.Get("updatesDone") : result.Message);
                 deploymentCancelled = coordTask.Token.IsCancellationRequested;
             }
-            catch (OperationCanceledException) when (coordTask.Token.IsCancellationRequested && !token.IsCancellationRequested)
+            catch (OperationCanceledException error) when (error is LaunchSupersededException ||
+                coordTask.Token.IsCancellationRequested && !token.IsCancellationRequested)
             {
                 coordTask.Cancelled(text.Get("consoleStateCancelled"));
                 job.Finish(LauncherJobState.Cancelled);

@@ -117,6 +117,22 @@ live.Ui.SelectedRepo = repo;
 live.SaveLaunchProfile(repo, new Dictionary<string, string> { ["fps"] = "60", ["extra.keep"] = "1" });
 Check(Store.Save(live), "initial save");
 {
+    const string port = "naixue2233/yukibare";
+    var previous = new LauncherSettings().Normalize();
+    Check(previous.Precompile.OnLaunch && !previous.Precompile.SkipsOnLaunch(port), "no skip by default");
+    live.Precompile.SetSkipOnLaunch("  " + port.ToUpperInvariant() + "  ", true);
+    live.Precompile.SetSkipOnLaunch(port, true);
+    live.Precompile.SetSkipOnLaunch(LauncherLocalRepository.Id, true);
+    live.Precompile.SetSkipOnLaunch("", true);
+    Check(Store.Save(live), "save per-repository skip");
+    var roundtrip = Store.Load(false).Precompile;
+    Check(roundtrip.OnLaunch && roundtrip.SkipOnLaunchRepos.Count == 1 && roundtrip.SkipsOnLaunch(port)
+        && !roundtrip.SkipsOnLaunch(repo) && roundtrip.Compiled.Count == 0 && roundtrip.Unsupported.Count == 0
+        && roundtrip.PipelineWarm.Count == 0, "skip is case-insensitive, scoped and independent of cache receipts");
+    live.Precompile.SetSkipOnLaunch(port, false);
+    Check(Store.Save(live) && !Store.Load(false).Precompile.SkipsOnLaunch(port), "opt back into auto precompile");
+}
+{
     const string upstream = "gamingwithhomie/larp";
     const string alternate = "larpcity/larp";
     const string beer = "Beer-XOF/Beer";
@@ -760,6 +776,13 @@ using (await LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(manualR
     registration.Commit(manualBuild with { Version = "v4" }, select: false);
     Check(Store.Current.FindInstalled(manualRepo)?.Version == "v4" && Store.Load(false).Ui.SelectedRepo == repo,
         "superseded job updates registration only");
+    var online = registration.Commit(manualBuild with { Version = "online" }, select: false, resetExtras: true,
+        expectedSelection: (repo, "v2"));
+    Check(new[] { Store.Current, Store.Load(false) }.All(state =>
+        (state.Ui.SelectedRepo, state.Ui.SelectedVersion) == (repo, "v2") &&
+        LauncherVI.LaunchTarget.From(online).Matches(state.FindInstalled(manualRepo)) &&
+        state.LaunchProfileFor(manualRepo)["fps"] == "45"),
+        "online deployment updates its target without adopting it or clearing unrelated launch preferences");
     registration.Commit(manualBuild with { Version = "v4" }, select: true);
     Check(Store.Current.Ui.SelectedRepo == manualRepo && Store.Load(false).Ui.SelectedVersion == "v4",
         "current manual install still selects its build");

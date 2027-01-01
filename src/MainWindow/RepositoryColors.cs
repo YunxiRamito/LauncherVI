@@ -5,10 +5,10 @@ internal static class RepositoryColors
     internal const string Display = "ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Arial Black, Segoe UI";
     internal const string Han = "ms-appx:///Resources/fonts/SmileySans-Oblique.ttf#Smiley Sans, Microsoft YaHei UI, Segoe UI";
 
-    private const string Serif = "ms-appx:///Resources/fonts/DMSerifDisplay-Regular.ttf#DM Serif Display, Georgia";
-    private const string Speed = "ms-appx:///Resources/fonts/RacingSansOne-Regular.ttf#Racing Sans One, Segoe UI";
-    private const string Narrow = "ms-appx:///Resources/fonts/BarlowCondensed-ExtraBold.ttf#Barlow Condensed, Segoe UI";
-    private const string Wide = "ms-appx:///Resources/fonts/Audiowide-Regular.ttf#Audiowide, Segoe UI";
+    internal const string Serif = "ms-appx:///Resources/fonts/DMSerifDisplay-Regular.ttf#DM Serif Display, Georgia";
+    internal const string Speed = "ms-appx:///Resources/fonts/RacingSansOne-Regular.ttf#Racing Sans One, Segoe UI";
+    internal const string Narrow = "ms-appx:///Resources/fonts/BarlowCondensed-ExtraBold.ttf#Barlow Condensed, Segoe UI";
+    internal const string Wide = "ms-appx:///Resources/fonts/Audiowide-Regular.ttf#Audiowide, Segoe UI";
 
     // Only sampled swatches and locally composed art direction ship with the app.
     // Match the entire project id. Two owners can publish identically named forks.

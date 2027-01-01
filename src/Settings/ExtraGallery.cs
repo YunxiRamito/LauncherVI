@@ -252,6 +252,8 @@ internal sealed class ExtraGallery : UserControl
         header.Foreground = new SolidColorBrush(_theme.Title);
         panel.Children.Add(header);
         panel.Children.Add(Label(_text.Get("extraGalleryPackHint")));
+        if (pack is { Layout: "ursa-v1", ActivationProvider: "ursa" })
+            panel.Children.Add(Label(WorkshopPackActivation.Notice(pack, _text.Language)));
         var list = new StackPanel { Spacing = 8 };
         var grid = ExtraGalleryTiles.CreateGrid();
         var viewport = LauncherDialog.Scroll(list);

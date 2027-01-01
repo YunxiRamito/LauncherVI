@@ -33,7 +33,12 @@ internal sealed record ModTargetBuild(
     string Version,
     string BuildId,
     string Directory,
-    string FileName = "");
+    string FileName = "")
+{
+    internal bool IsCustom => string.Equals(Repo, LauncherWorkshopStore.CustomModRepo, StringComparison.OrdinalIgnoreCase);
+    // Part of selection equality, not the persistent installation identity.
+    internal (long Size, long Modified, bool DllLoader)? CustomSnapshot { get; init; }
+}
 
 internal sealed class WorkshopInstalledRecord
 {
@@ -460,6 +465,9 @@ internal sealed partial class LauncherWorkshopRegistry
         if (string.IsNullOrWhiteSpace(installedPath))
             return true;
 
+        if (string.Equals(targetRepo, LauncherWorkshopStore.CustomModRepo, StringComparison.OrdinalIgnoreCase))
+            return SameNormalizedPath(record.InstalledPath, installedPath);
+
         return MatchesBuildPath(record.InstalledPath, installedPath);
     }
 
@@ -579,6 +587,10 @@ internal static partial class LauncherWorkshopStore
             !string.Equals(record.TargetRepo, build.Repo, StringComparison.OrdinalIgnoreCase))
             return false;
 
+        if (build.IsCustom)
+            return record.TargetBuildId == build.BuildId && record.TargetVersion == build.Version &&
+                LauncherWorkshopRegistry.SameNormalizedPath(record.InstalledPath, build.Directory);
+
         if (string.Equals(record.InstallLayout, LauncherWorkshopCatalogParser.LayoutAppDataMods, StringComparison.OrdinalIgnoreCase))
         {
             string expectedAppData = ResolveAppDataModsDir(build.Repo, record.Id);
@@ -607,7 +619,7 @@ internal static partial class LauncherWorkshopStore
             active.Add(r);
             if (r.Enabled)
                 enabled++;
-            if (item.Pack == null && CanUpdateMod(r, item) &&
+            if (item.Pack == null && r.TargetRepo != CustomModRepo && CanUpdateMod(r, item) &&
                 LauncherVersionRequirement.Allows(item.MinLauncherVersion, currentLauncherVersion) &&
                 IsCompatibleWorkshopPackage(item))
                 outdated++;
@@ -1030,7 +1042,10 @@ internal static partial class LauncherWorkshopStore
         if (installTargets.Any(t => LegacyExtraPending(item.Id, t)))
             return new(false, LegacyExtraNotice(language), 0, 0, installTargets.Count, []);
 
-        if (installTargets.Any(t => !SupportsWorkshopBuild(item.Id, t)))
+        if (installTargets.Any(t => t.IsCustom && !CurrentDeploymentTarget(t)))
+            return new(false, SyncChanged(language), 0, 0, installTargets.Count, []);
+
+        if (installTargets.Any(t => !SupportsWorkshopBuild(item.Id, t) || t.IsCustom && !SupportsCustomMod(item)))
             return new(false, Loc(language, "此 Mod 不支持所选仓库版本。", "此 Mod 不支援所選儲存庫版本。",
                 "This mod does not support the selected build.", "選択したビルドはこの Mod に対応していません。"),
                 0, 0, installTargets.Count, []);
@@ -1279,30 +1294,15 @@ internal static partial class LauncherWorkshopStore
             try
             {
                 using var archive = ZipFile.OpenRead(packagePath);
-                var plugins = ViseEntries(archive);
+                layout = LocalZipLayout(archive, out var plugins, out detectedProxyFiles);
                 if (plugins.Length > 0)
                 {
-                    layout = LauncherWorkshopCatalogParser.LayoutVisePlugins;
                     // ViseEntries returns only top-level ASIs when present, otherwise script roots.
                     // A Luau archive still requires both the runtime and the Luau loader.
                     if (IsViseScript(plugins[0]))
                         dependencies = [LauncherWorkshopCatalogParser.ViseRuntimeId, ViseLuauId];
                     var identity = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", plugins)));
                     id = "local.vise-" + Convert.ToHexString(identity)[..24].ToLowerInvariant();
-                }
-                foreach (var entry in archive.Entries)
-                {
-                    if (string.IsNullOrEmpty(entry.Name))
-                        continue;
-                    string norm = entry.FullName.Replace('\\', '/').TrimStart('/');
-                    if (norm.StartsWith("proxy/", StringComparison.OrdinalIgnoreCase))
-                    {
-                        layout = LauncherWorkshopCatalogParser.LayoutAutoLarp;
-                        string proxyName = Path.GetFileName(norm);
-                        if (!string.IsNullOrWhiteSpace(proxyName) &&
-                            !detectedProxyFiles.Contains(proxyName, StringComparer.OrdinalIgnoreCase))
-                            detectedProxyFiles.Add(proxyName);
-                    }
                 }
             }
             catch (InvalidDataException)
@@ -1324,6 +1324,8 @@ internal static partial class LauncherWorkshopStore
         // Local imports run on a worker. Pin the selection before taking any repository
         // lease. Migration already owns its lease and the shadow registry's mutation gate.
         var targets = targetBuilds.ToArray();
+        if (targets.Any(t => t.IsCustom && (migration != null || !CustomLayout(id, layout) || !CurrentDeploymentTarget(t))))
+            return new(false, SyncChanged(language), 0, 0, targets.Length, []);
         var leases = new Stack<IDisposable>();
         try
         {
@@ -1338,7 +1340,7 @@ internal static partial class LauncherWorkshopStore
                     foreach (var key in keys)
                         leases.Push(await acquire(key, cancellationToken).ConfigureAwait(false));
 
-                    var deployed = LoadDeployedBuilds().ToHashSet();
+                    var deployed = LoadManualModTargets().ToHashSet();
                     if (targets.Any(t => !deployed.Contains(t) || !CurrentDeploymentTarget(t)))
                         return new(false, SyncChanged(language), 0, 0, targets.Length, []);
                 }

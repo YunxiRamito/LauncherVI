@@ -141,7 +141,6 @@ public sealed partial class MainWindow
             ? _text.Get("accountNoNickname") : _account.Nickname;
 
         _modules.Account.TryRun("account.greeting", () => UpdateAccountGreeting(nickname));
-        if (MpVisible) _modules.GameLaunch.TryRun("multiplayer.identity", () => PaintMultiplayer());
         _modules.Widgets.TryRun("account.danmaku", RefreshDanmakuBrushes);
         _modules.Account.TryRun("account.details", () => UpdateAccountDetails(nickname));
         _modules.Account.TryRun("account.avatar", RequestAccountAvatarResample);
@@ -199,6 +198,14 @@ public sealed partial class MainWindow
 
     private void BindAccountConsumers()
     {
+        var multiplayerLogin = _identity.Active?.Login;
+        _accountChanged.Subscribe(_modules.GameLaunch, "account.multiplayer", _ =>
+        {
+            var current = _identity.Active?.Login;
+            if (ReferenceEquals(multiplayerLogin, current)) return;
+            multiplayerLogin = current;
+            _multiplayer.AccountChanged();
+        });
         var cloudDispatcher = DispatcherQueue;
         _network.Subscribe(_modules.Save, () => cloudDispatcher.TryEnqueue(() =>
             _modules.Save.TryRun("saves.route", () => _checkCloudDialog?.Invoke())));

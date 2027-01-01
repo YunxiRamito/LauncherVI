@@ -331,11 +331,19 @@ Assert(!playback.Contains("LauncherThemePreview.Open(") && !playback.Contains("S
     "intro playback skips reduced motion, reports failures and never substitutes cover art");
 
 string installation = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "LaunchInstallation.cs"));
+string deployment = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "LaunchDeployment.cs"));
+Assert(installation.Contains("bool select = true") &&
+    Regex.IsMatch(installation, @"if \(select\)\s*\{\s*guard.Adopt\(port.Version\);\s*adopt\(port\);") &&
+    deployment.Contains("Registration.Commit(build, select: select") &&
+    deployment.Contains("RegisteredTarget(live) != priorTarget") &&
+    deployment.Contains(".InstallAsync(ReadForPublication,") &&
+    deployment.Contains("Task.Factory.StartNew(current,"),
+    "background client deployment rechecks the session and registered target without adopting the picker");
 string launchFlow = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "GameLaunchFlow.cs"));
 string stages = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "LaunchStages.cs"));
 string prerequisiteCs = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "LaunchPrerequisites.cs"));
 Assert(launchCs.Contains("onDeployment => EnsureInstalledAsync(job, repo, requestedVersion, requiredExtras, token, onDeployment,") &&
-    launchCs.Contains("LaunchCurrent, guard)") && !launchCs.Contains("guard.Adopt(") &&
+    launchCs.Contains("selected.ForClientDownload()") && !launchCs.Contains("guard.Adopt(") &&
     installation.Contains("guard.Adopt(port.Version)") && installation.Contains("guard.Saved") &&
     launchCs.Contains("new LaunchStages(oneClick, trial is not null || multiplayer is not null, installAction is not null") &&
     Regex.IsMatch(stages, @"await install\(\(\) =>\s*\{\s*if \(trial\) throw new InvalidOperationException\(trialError\);\s*deploy = true;") &&
@@ -343,13 +351,20 @@ Assert(launchCs.Contains("onDeployment => EnsureInstalledAsync(job, repo, reques
     launchCs.Contains("action => BeginInstallProgress(job, action, token)") &&
     MethodBody(launchCs, "private RepositoryProgress BeginInstallProgress(").Contains("StartStage(action);") &&
     Regex.IsMatch(stages, @"if \(deploy\)\s*\{\s*deployed\(\);\s*EnsureCurrent\(token\);\s*if \(!oneClick && !trial\) return LaunchStep.Deployed;") &&
-    launchCs.Contains("LaunchCurrent, guard), RenderRepositorySelection,") &&
+    launchCs.Contains("LaunchCurrent, guard, select: client is null), RenderRepositorySelection,") &&
     launchCs.Contains("await prerequisites.RunAsync(flow, job, request,") &&
     prerequisiteCs.Contains("return flow.RunStagesAsync<InstalledPort, RepositoryVersion>") &&
     launchFlow.Contains("await CompletePreparationAsync(step, port,") &&
     launchCs.Contains("flow.PublishStep(step, () => prerequisites.NeedsCompile(") &&
     launchFlow.Contains("bool deployed = step == LaunchStep.Deployed;") && launchFlow.Contains("key = needsCompile() ?"),
     "Repairing a damaged import must pin the chosen version and stop after deployment by default");
+string join = MethodBody(launchCs, "Task LaunchMultiplayerAsync(");
+int gate = join.IndexOf("request.RequiresTicketTransport", StringComparison.Ordinal);
+int processGate = runCs.IndexOf("RequiresTicketTransport: true", StringComparison.Ordinal);
+Assert(gate >= 0 && gate < join.IndexOf("await NavigateToAsync(", StringComparison.Ordinal) &&
+    join.Contains("MpError(\"ticketUnavailable\")") &&
+    processGate >= 0 && processGate < runCs.IndexOf("await multiplayer.ResolveAsync(", StringComparison.Ordinal),
+    "Do not leave the lobby or issue a directory ticket until the game can forward it");
 Assert(runCs.Contains("captureRecovery: multiplayer is null") &&
     runCs.IndexOf("await multiplayer.ResolveAsync(", StringComparison.Ordinal) >
         runCs.IndexOf("await selected.HandoffAsync(", StringComparison.Ordinal) &&

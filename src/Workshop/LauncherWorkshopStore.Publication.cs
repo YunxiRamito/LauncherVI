@@ -83,6 +83,7 @@ internal static partial class LauncherWorkshopStore
 
     internal static bool CurrentDeploymentTarget(ModTargetBuild target)
     {
+        if (target.IsCustom) return target == CustomModTarget();
         // Standalone destination resolvers have no selected build.
         if (target.Version.Length == 0 && target.BuildId.Length == 0 && target.FileName.Length == 0) return true;
         var live = LauncherInstalledBuilds.Find(target.Repo, target.Version, target.BuildId);
@@ -111,7 +112,7 @@ internal static partial class LauncherWorkshopStore
             lock (LauncherWorkshopRegistry.MutationGate)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if ((repoWriteHeld || acquire != null) && !CurrentDeploymentTarget(target))
+                if ((target.IsCustom || repoWriteHeld || acquire != null) && !CurrentDeploymentTarget(target))
                     return RepairChanged(language) with { Deployment = new(ModDeploymentStage.Validation) };
                 var result = publish(repoWriteHeld || lease != null);
                 return result.Deployment != null ? result : result with

@@ -112,6 +112,22 @@ internal sealed class LaunchParamsSettings
 internal sealed class PrecompileSettings
 {
     public bool OnLaunch { get; set; } = true;
+
+    // A user preference for the whole repository, not a result for one installed version.
+    public HashSet<string> SkipOnLaunchRepos { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static bool CanSkipOnLaunch(string? repo) =>
+        !string.IsNullOrWhiteSpace(repo) && !string.Equals(repo.Trim(), LauncherLocalRepository.Id, StringComparison.OrdinalIgnoreCase);
+
+    internal bool SkipsOnLaunch(string repo) => CanSkipOnLaunch(repo) && SkipOnLaunchRepos.Contains(repo.Trim());
+
+    internal void SetSkipOnLaunch(string repo, bool skip)
+    {
+        if (!CanSkipOnLaunch(repo)) return;
+        if (skip) SkipOnLaunchRepos.Add(repo.Trim());
+        else SkipOnLaunchRepos.Remove(repo.Trim());
+    }
+
     /// <summary>
     /// 缓存目录隔离模式：<c>shared</c>（默认）= 按仓库隔离、同仓库跨版本共用；
     /// <c>perPort</c> = 按版本隔离（每个版本号独立一套缓存目录）。
@@ -1223,6 +1239,8 @@ internal sealed class LauncherSettings
         PortProfileValues = cleanedPortProfileValues;
 
         Precompile ??= new PrecompileSettings();
+        Precompile.SkipOnLaunchRepos = (Precompile.SkipOnLaunchRepos ?? []).Select(Clean)
+            .Where(PrecompileSettings.CanSkipOnLaunch).ToHashSet(StringComparer.OrdinalIgnoreCase);
         Precompile.CacheMode = Precompile.CacheMode is "shared" or "perPort" ? Precompile.CacheMode : "shared";
         // 旧版的预编译缓存目录是第二套设置；合并进「目录 → 着色器位置」后，
         // 着色器位置为空就沿用旧值，然后把旧字段清掉，之后只写 ShaderRoot。

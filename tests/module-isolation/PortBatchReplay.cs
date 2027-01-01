@@ -432,7 +432,8 @@ public sealed partial class MainWindow
                 await stream.WriteAsync(payload, ct);
             }
             string path = Path.Combine(port.PortDir, file.Name);
-            if (await transfer.WaitAsync(ct) != null || updates.GetSnapshots().Any(item => item.IsActive) ||
+            string? expectedHint = cancel ? _text.Get("consoleStateCancelled") : null;
+            if (await transfer.WaitAsync(ct) != expectedHint || updates.GetSnapshots().Any(item => item.IsActive) ||
                 values.ContainsKey(choices.ExtraStateKey(id)) == cancel ||
                 (cancel ? File.Exists(path) : !File.ReadAllBytes(path).SequenceEqual(payload)))
                 throw new InvalidOperationException($"Transfer mismatch {id}");
@@ -594,8 +595,8 @@ public sealed partial class MainWindow
         using (var queued = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
             var adopted = AskAdoptedMissingExtrasAsync("runtime", queued.Token);
-            var optional = ChooseExtrasAsync([new(new RepositoryExtra { Id = "optional" },
-                port.PortDir, false, "optional", "fixture", 0)], queued.Token);
+            var optional = ChooseExtrasAsync(new LaunchExtraPrompt("fixture",
+                [new(new RepositoryExtra { Id = "optional" }, port.PortDir, false, "optional", "fixture", 0)], []), queued.Token);
             if (adopted.IsCompleted || optional.IsCompleted) throw new InvalidOperationException("Dialog queue bypassed");
             queued.Cancel();
             foreach (Task pending in new Task[] { adopted, optional })
@@ -689,6 +690,46 @@ public sealed partial class MainWindow
 
     private async Task ReplayWarmupAsync(CancellationToken token)
     {
+        bool previousScreen = _launchLoadingScreenOpen;
+        var previousVisibility = ThemePlayback.Visibility;
+        bool previousTabStop = ThemePlayback.IsTabStop;
+        try
+        {
+            foreach (bool theme in new[] { false, true })
+            {
+                _launchLoadingScreenOpen = theme;
+                var button = theme ? ThemeSkipShaderButton : SkipShaderButton;
+                var other = theme ? SkipShaderButton : ThemeSkipShaderButton;
+                using var stage = new ShaderCancellation(token, default, required: false);
+                ShowShaderSkip(stage.Skip);
+                if (button.Visibility != Visibility.Visible || !button.IsEnabled ||
+                    other.Visibility != Visibility.Collapsed)
+                    throw new InvalidOperationException("Wrong precompile skip surface");
+                if (theme)
+                {
+                    ThemePlayback.Visibility = Visibility.Visible;
+                    ThemePlayback.IsTabStop = true;
+                    Root.UpdateLayout();
+                    if (!ThemePlayback.Focus(FocusState.Programmatic) || !TryCycleShaderFocus() ||
+                        button.FocusState == FocusState.Unfocused || !TryCycleShaderFocus() ||
+                        ThemePlayback.FocusState == FocusState.Unfocused)
+                        throw new InvalidOperationException("Skipped the theme button in keyboard navigation");
+                    using (EnterPreLaunchDialogScope())
+                        if (TryCycleShaderFocus()) throw new InvalidOperationException("Stole focus from a dialog");
+                }
+                SkipShader_Click(button, new RoutedEventArgs());
+                ShowShaderSkip(null);
+                if (!stage.CanContinue || button.Visibility != Visibility.Collapsed || _skipShader != null || TryCycleShaderFocus())
+                    throw new InvalidOperationException("Skip action outlived its compiler");
+            }
+        }
+        finally
+        {
+            ShowShaderSkip(null);
+            ThemePlayback.IsTabStop = previousTabStop;
+            ThemePlayback.Visibility = previousVisibility;
+            _launchLoadingScreenOpen = previousScreen;
+        }
         const string repo = "fixture/darner";
         var settings = new LauncherSettings { ShaderRoot = Directory.CreateTempSubdirectory().FullName };
         settings.Precompile.OnLaunch = true;
@@ -705,6 +746,23 @@ public sealed partial class MainWindow
         if (!settings.IsPrecompileUnsupported(repo, port.Version) || !retry.Supported || retry.Translated || !retry.Pending)
             throw new InvalidOperationException("Stale unsupported mark hid required shader translation");
         settings.Precompile.Unsupported.Clear();
+        settings.Precompile.SetSkipOnLaunch(repo, true);
+        var optedOut = updated.BeforeExtras(job, settings, port, null, access, refused);
+        if (!optedOut.Supported || optedOut.Pending || updated.AfterExtras(optedOut, job, settings, port, refused)
+            || settings.IsShaderCompiled(repo, port.Version) || settings.IsPrecompileUnsupported(repo, port.Version))
+            throw new InvalidOperationException("Per-repository opt-out changed shader capability or completion");
+        var required = new RepositoryVersion
+        {
+            Name = "2", ShaderCache = new() { Supported = true, Precompile = new() { RequireBeforeLaunch = true } }
+        };
+        if (!ShaderPreflight.AutoEnabled(settings, repo, "2", required) ||
+            !ShaderPreflight.AutoEnabled(settings, "other/port", "1", contract))
+            throw new InvalidOperationException("Opt-out affected a required version or another port");
+        settings.Precompile.SetSkipOnLaunch(repo, false);
+        settings.Precompile.OnLaunch = false;
+        if (updated.BeforeExtras(job, settings, port, null, access, refused) is { Auto: true } or { Pending: true })
+            throw new InvalidOperationException("Global opt-out started automatic precompilation");
+        settings.Precompile.OnLaunch = true;
         int writes = 0;
         bool allow = false;
         var probe = new ShaderPreflight((_, _) => null, (owner, id, version, path) =>

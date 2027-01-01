@@ -4,6 +4,8 @@ param(
     [Parameter(ParameterSetName='Overlay', Mandatory)][switch]$Overlay,
     [Parameter(ParameterSetName='Overlay')][switch]$RemoteOverlay,
     [Parameter(ParameterSetName='Overlay')][switch]$WorkerDanmaku,
+    [Parameter(ParameterSetName='DanmakuReload', Mandatory)][switch]$DanmakuReload,
+    [Parameter(ParameterSetName='DanmakuReload')][switch]$SignedIn,
     [Parameter(ParameterSetName='TrayExit', Mandatory)][switch]$TrayExit,
     [Parameter(ParameterSetName='TrayExit')][switch]$RequireTray,
     [Parameter(ParameterSetName='PortBatch', Mandatory)][switch]$PortBatch,
@@ -50,6 +52,7 @@ if ($ModuleName) {
 if ($TrayExit) { $modules = @('tray-exit') }
 if ($PortBatch) { $modules = @('port-batch') }
 if ($Overlay) { $modules = @('overlay') }
+if ($DanmakuReload) { $modules = @('danmaku-reload') }
 foreach ($module in $modules) {
     $data = New-Item -ItemType Directory -Path (Join-Path $root.FullName $module)
     if ($RemoteOverlay) {
@@ -96,15 +99,32 @@ foreach ($module in $modules) {
     $info.EnvironmentVariables['LAUNCHER_CONNECTION_DIR'] = $data.FullName
     $info.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $data.FullName 'webview'
     $info.EnvironmentVariables['LAUNCHER_VI_PROBE'] = 'repository'
-    if ($TrayExit) {
+    if ($PortBatch -or $Overlay) {
+        # A real notification area would otherwise open the interactive exit dialog on CloseMainWindow.
+        '{"closeAction":"exit"}' | Set-Content -LiteralPath (Join-Path $data.FullName 'tray-preferences.json') -Encoding utf8
+    }
+    if ($DanmakuReload) {
+        '{"closeAction":"exit"}' | Set-Content -LiteralPath "$data/tray-preferences.json" -Encoding utf8
+        '{"schema":1,"welcomePending":false,"welcomeSeen":["theme","scout","directory"],"telemetry":{"consentState":"declined","consentVersion":2}}' |
+            Set-Content -LiteralPath "$data/settings.json" -Encoding utf8
+        # Use a per-process pipe so the test cannot activate an installed launcher.
+        $info.EnvironmentVariables['LAUNCHER_VI_PROBE'] = 'notifications'
+        $info.EnvironmentVariables['LAUNCHER_SKIP_PROTOCOL_REG'] = '1'
+        $info.EnvironmentVariables['LAUNCHER_VI_PROBE_DANMAKU_RELOAD'] = '1'
+        $info.EnvironmentVariables['LAUNCHER_VI_PROBE_DANMAKU'] = '1'
+        $info.EnvironmentVariables['LAUNCHER_VI_PROBE_STYLE'] = if ($SignedIn) { '1' } else { '0' }
+        $info.EnvironmentVariables['LAUNCHER_THEME_DIR'] = "$data/themes"
+        $info.EnvironmentVariables['LAUNCHER_UPDATE_DATA_DIR'] = "$data/updates"
+        $info.EnvironmentVariables['LOCALAPPDATA'] = $data.FullName
+        $info.EnvironmentVariables['APPDATA'] = $data.FullName
+        $info.EnvironmentVariables.Remove('LAUNCHER_VI_FAIL_START')
+    } elseif ($TrayExit) {
         $info.EnvironmentVariables['LAUNCHER_VI_PROBE'] = 'tray-exit'
         $info.EnvironmentVariables.Remove('LAUNCHER_VI_FAIL_START')
     } elseif ($PortBatch) {
         $info.EnvironmentVariables['LAUNCHER_VI_PROBE'] = 'port-batch'
         $info.EnvironmentVariables.Remove('LAUNCHER_VI_FAIL_START')
     } elseif ($Overlay) {
-        # A real notification area would otherwise open the interactive exit dialog on CloseMainWindow.
-        '{"closeAction":"exit"}' | Set-Content -LiteralPath (Join-Path $data.FullName 'tray-preferences.json') -Encoding utf8
         $info.EnvironmentVariables['LAUNCHER_VI_PROBE'] = 'overlay'
         $info.EnvironmentVariables['LAUNCHER_VI_PROBE_DANMAKU'] = if ($WorkerDanmaku) { '1' } else { '0' }
         $info.EnvironmentVariables['LAUNCHER_VI_PROBE_REMOTE'] = if ($RemoteOverlay) { '1' } else { '0' }
@@ -146,6 +166,7 @@ foreach ($module in $modules) {
         $ready = $false
         $operation = if ($module -eq 'home.rollback') { 'home.plugins' } else { $module }
         $expected = if ($PortBatch) { '[modules] port batch passed' } elseif ($Overlay) { '[modules] overlay remount passed' } else { "[modules] $operation failed" }
+        if ($DanmakuReload) { $expected = '[modules] Danmaku reload passed' }
         $peer = switch ($operation) {
             'home.plugins' { 'home widgets ready' }
             'home.widgets' { 'plugin host ready' }
@@ -154,17 +175,32 @@ foreach ($module in $modules) {
             default { if ($module.StartsWith('account.')) { 'account.ai received' } }
         }
         # Three complete widget sessions precede the separate overlay crash and hang checks.
-        $timeout = if ($WorkerDanmaku -and $RemoteOverlay) { 90 } else { 45 }
+        $timeout = if ($DanmakuReload -or ($WorkerDanmaku -and $RemoteOverlay)) { 90 } else { 45 }
         while (!$proc.HasExited -and $timer.Elapsed.TotalSeconds -lt $timeout) {
             Start-Sleep -Milliseconds 250
             $proc.Refresh()
             if ($timer.Elapsed.TotalSeconds -lt 5 -or $proc.HasExited -or $proc.MainWindowHandle -eq 0 -or ![IO.File]::Exists($log)) { continue }
+            if ($DanmakuReload -and (Select-String -LiteralPath $log -Pattern 'danmaku.reload failed|\[crash:' -Quiet)) { break }
             if (!(Select-String -LiteralPath $log -SimpleMatch $expected -Quiet)) { continue }
             if ($peer -and !(Select-String -LiteralPath $log -SimpleMatch $peer -Quiet)) { continue }
             if ($proc.Responding) { $ready = $true; break }
         }
         $closed = $ready -and $proc.CloseMainWindow() -and $proc.WaitForExit(5000)
         $errors = @(Select-String -LiteralPath $log -Pattern '\[modules\].*failed|\[crash:' -ErrorAction SilentlyContinue)
+        if ($DanmakuReload) {
+            if (!$closed -or $proc.ExitCode -ne 0 -or $errors.Count) { throw "Danmaku reload failed. See $log" }
+            $retries = @(Select-String -LiteralPath $log -SimpleMatch 'Danmaku startup timed out, retrying once')
+            $stalled = @(Get-ChildItem -LiteralPath $data.FullName -Filter 'stall-danmaku-*')
+            if ($retries.Count -ne 2 -or $stalled.Count -ne 4) { throw "Unexpected retry count. See $log" }
+            $hung = [int](Get-Content -LiteralPath "$data/danmaku-hang" -Raw)
+            if (Get-Process -Id $hung -ErrorAction SilentlyContinue) { throw "Surviving worker $hung" }
+            foreach ($file in $stalled) {
+                $workerId = [int]($file.Name -replace '^stall-danmaku-', '')
+                if (Get-Process -Id $workerId -ErrorAction SilentlyContinue) { throw "Surviving worker $workerId" }
+            }
+            Write-Output "PASS danmaku reload, bounded retry, manual recovery and cancellation (signed in=$SignedIn)"
+            continue
+        }
         if ($PortBatch) {
             if (!$closed -or $proc.ExitCode -ne 0 -or $errors.Count) { throw "Port batch failed. See $log" }
             if (!(Select-String -LiteralPath $log -Pattern 'InfoHost receipt verified pid=[0-9]+')) {
