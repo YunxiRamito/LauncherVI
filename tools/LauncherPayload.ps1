@@ -2,7 +2,7 @@
 #
 #   1) 运行时指纹 —— 自更新 zip 不带运行时，所以要能判断「清单假设的运行时」和
 #      「本机装着的运行时」是不是同一份。算法必须和 Updates\UpdateRuntimeIdentity.cs 完全一致：
-#      三个文件的 FileVersion 去掉空格后的构建号，逗号归一成点。
+#      三个 FileVersion 去掉构建号，逗号归一成点。WinUI 的本地化版本须先核对实发文件。
 #   2) 载荷分类 —— 安装包(payload)与更新包(app-only zip)的分工。分类只有三种结果：
 #      app / runtime / 未知（未知直接报错，构建失败）。这保证了以后新加的文件不会悄悄
 #      漏进更新包（更新完缺文件），也不会把几百 MB 运行时塞进 zip。
@@ -14,6 +14,8 @@
 #                                     已经装好的那一份 —— 覆盖式更新不会删它们。
 
 Set-StrictMode -Version Latest
+
+$script:LauncherWhaleSprite = 'assets/themeplayer/ai/danmaku-whale-level-2.png'
 
 # 判断某个相对路径属于「启动器自有」还是「运行时/SDK」。
 $script:AppFileNames = @(
@@ -314,6 +316,35 @@ function ConvertTo-LauncherRuntimeVersion {
     return $head
 }
 
+# The signed 2.0.0–2.0.0.2 manifests identify this WinUI payload as 3.1.8.2503.
+# Windows reads 3.1.8.2607 from en-US even for the identical DLL. Check all 87
+# files against the original distribution before using its manifest value.
+function Get-LauncherWinUiVersion {
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Reported)
+
+    $rootPath = (Resolve-Path -LiteralPath $Root).Path
+    $files = @(
+        Get-Item -LiteralPath (Join-Path $rootPath 'Microsoft.ui.xaml.dll')
+        Get-ChildItem -LiteralPath $rootPath -File -Depth 1 -Filter 'Microsoft.ui.xaml.dll.mui'
+    )
+    [string[]]$records = foreach ($file in $files) {
+        if (($file.Attributes -bor $file.Directory.Attributes) -band [IO.FileAttributes]::ReparsePoint) {
+            throw "WinUI 文件或目录是重解析点：$($file.Name)"
+        }
+        $relative = [IO.Path]::GetRelativePath($rootPath, $file.FullName).Replace('\', '/').ToLowerInvariant()
+        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName -ErrorAction Stop).Hash
+        "$relative $hash"
+    }
+    [Array]::Sort($records, [StringComparer]::Ordinal)
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($records -join [char]10))
+    $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    if ($records.Count -ne 87 -or $digest -cne 'D47D41648A1F61DF476F692390FFAA94AF40CC494D6BF2623E99F655F6E102D4' -or
+        $Reported -cnotin '3.1.8.2503', '3.1.8.2607') {
+        throw "WinUI 与现有热更新基线不符。请复核完整安装包迁移方案。文件数 $($records.Count)，版本 $Reported，SHA-256 $digest"
+    }
+    return '3.1.8.2503'
+}
+
 function Get-LauncherRuntimeIdentity {
     param([Parameter(Mandatory = $true)][string]$Root)
 
@@ -328,6 +359,7 @@ function Get-LauncherRuntimeIdentity {
         }
         $version = ConvertTo-LauncherRuntimeVersion ([Diagnostics.FileVersionInfo]::GetVersionInfo($path).FileVersion)
         if (-not $version) { throw "运行时指纹取不到版本号：$path" }
+        if ($component.Label -eq 'winui') { $version = Get-LauncherWinUiVersion -Root $Root -Reported $version }
         $parts.Add("$($component.Label)=$version")
     }
     return ($parts -join ';')
@@ -364,4 +396,92 @@ function Write-LauncherAppOnlyZip {
     $total = (($Payload.App | ForEach-Object { (Get-Item -LiteralPath (Join-Path $Payload.Root $_)).Length } |
             Measure-Object -Sum).Sum)
     [pscustomobject]@{ Path = $Destination; Count = $Payload.App.Count; Bytes = $total }
+}
+
+# Confirm the bytes as well as the names, so a truncated or stale file cannot
+# pass the same check as the self-contained publication it came from.
+function Assert-LauncherZipEntryContent {
+    param(
+        [Parameter(Mandatory)][IO.Compression.ZipArchiveEntry]$Entry,
+        [Parameter(Mandatory)][string]$Source
+    )
+    $file = Get-Item -LiteralPath $Source -ErrorAction Stop
+    if ($Entry.Length -ne $file.Length) { throw "更新包文件长度与发布产物不一致：$($Entry.FullName)" }
+    $stream = $Entry.Open()
+    try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256 -ErrorAction Stop).Hash }
+    finally { $stream.Dispose() }
+    if ($digest -cne (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256 -ErrorAction Stop).Hash) {
+        throw "更新包文件内容与发布产物不一致：$($Entry.FullName)"
+    }
+}
+
+# Shared by CI and the full app-only update. The optional font patch has a
+# different inventory and continues to use Assert-LauncherZipFonts -WithoutFonts.
+function Assert-LauncherAppOnlyZip {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)]$Payload,
+        [Parameter(Mandatory)]$FontInventory,
+        [AllowEmptyCollection()][string[]]$UiSounds = @()
+    )
+
+    $forbiddenInZip = @(
+        'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll', 'Microsoft.WindowsAppRuntime.dll',
+        'Microsoft.ui.xaml.dll', 'Microsoft.Windows.SDK.NET.dll', 'onnxruntime.dll', 'DirectML.dll'
+    )
+    $requiredInZip = @(
+        'LICENSE.md', 'Resources/Horizon/Avenue.png', 'Resources/fonts/Audiowide-Regular.ttf',
+        'Resources/Multiplayer/Bayside.png', 'Resources/Multiplayer/Coast.png', 'Resources/Multiplayer/Coupe.png',
+        'Resources/Multiplayer/Lettering.png', 'Resources/Multiplayer/Motel.png', 'Resources/Multiplayer/Promenade.png',
+        'Resources/Multiplayer/Shorelines.png', 'Resources/Multiplayer/Ursa.png', 'Resources/Multiplayer/Vignettes.png',
+        $script:LauncherWhaleSprite,
+        'licenses/fluentui-system-icons.txt', 'licenses/webwallgl.txt',
+        'LauncherVI.exe', 'LauncherVI.dll', 'LauncherVI.deps.json', 'LauncherVI.runtimeconfig.json',
+        'LauncherVI.pri', 'src/App/App.xbf', 'App.xbf', 'Markdig.dll',
+        'LauncherVI.InfoHost.exe', 'LauncherVI.InfoHost.dll', 'LauncherVI.InfoHost.pri',
+        'LauncherVI.UpdateHelper.exe', 'LauncherVI.UpdateHelper.dll', 'LauncherVI.UpdateHelper.files',
+        'widgets/com.launcher.danmaku/plugin.json',
+        'widgets/com.launcher.danmaku/LauncherV.Danmaku.dll',
+        'widgets/com.launcher.danmaku/LauncherV.Danmaku.deps.json',
+        'widgets/com.launcher.danmaku/assets/whale/whale_001.png',
+        'assets/themeplayer/index.html', 'assets/wallpaper-scene/index.html', 'assets/wallpaper-scene/scene.js', 'assets/wallpaper-scene/video.html', 'Microsoft.Web.WebView2.Core.dll'
+    )
+
+    # App names must exactly match the writer's forward-slash paths. Windows
+    # also treats case-only or slash-only variants as the same extraction target.
+    $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($relative in $Payload.App) {
+        if (!$expected.Add($relative.Replace('\', '/'))) { throw "发布产物包含重复路径：$relative" }
+    }
+    $runtime = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($relative in $Payload.Runtime) { [void]$runtime.Add($relative.Replace('\', '/')) }
+
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        foreach ($item in $archive.Entries) {
+            $entry = $item.FullName.Replace('\', '/')
+            if (!$seen.Add($entry)) { throw "更新包包含重复路径：$entry" }
+            if ($entry.StartsWith('plugins/com.launcher.danmaku/', [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Installer payload still contains the obsolete danmaku plugin.'
+            }
+            if ($entry.StartsWith('assets/sounds/', [StringComparison]::OrdinalIgnoreCase) -and
+                $UiSounds -cnotcontains $entry) {
+                throw "更新包包含未指定的界面音效：$entry"
+            }
+            if ($runtime.Contains($entry) -or $forbiddenInZip -contains [IO.Path]::GetFileName($entry)) {
+                throw ("更新包里带了运行时文件 {0}：自更新包只放启动器自有文件，运行时用安装目录里那份。" -f $entry +
+                    '检查 tools\LauncherPayload.ps1 的分类表。')
+            }
+            if (!$expected.Remove($item.FullName)) { throw "更新包包含发布清单以外的文件：$entry" }
+            Assert-LauncherZipEntryContent -Entry $item -Source (Join-Path $Payload.Root $entry)
+        }
+    }
+    finally { $archive.Dispose() }
+
+    foreach ($requiredEntry in ($requiredInZip + $UiSounds)) {
+        if (!$seen.Contains($requiredEntry)) { throw "更新包缺少 $requiredEntry（更新完会缺文件）：$Path" }
+    }
+    if ($expected.Count) { throw "更新包缺少发布清单中的文件：$($expected -join ', ')" }
+    Assert-LauncherZipFonts -Path $Path -Inventory $FontInventory
 }

@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 修复部分美式英语 Windows 环境下，同一套 WinUI 文件被识别成不同版本，导致热更新误提示需要安装包的问题。若旧启动器已提示运行时不匹配，请在含此修复的完整安装包发布后先覆盖安装一次。
+
 - 内置画面配置从 12 套增至 24 套，新增 Vodka Continued、Beer、Larp More Better、LarpSandwich、GimzzyLarp、Nerr 6.x、Clancy、Tequila、Darner、VIvidia、Yukibare 和 Coroq。补齐四语说明，合并 LARP 重复的面板配色选项，保留原有十色选择。
 - 修复 Coroq、Victory Bogdy 等端口切换存档组后仍可能使用原目录的问题。首页选档、实际启动和云备份按同一份目录信息定位存档。目录归属不明确时，保留文件和待激活的选择。
 - 更新端口进程、崩溃诊断、画面参数锁定和管线缓存识别。Yukibare 启动时也可检查 NVIDIA 着色器设置，Clancy 和 Coroq 会跳过不支持的检查。

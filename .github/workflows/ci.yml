@@ -9,6 +9,7 @@ permissions:
   contents: read
 
 jobs:
+  # Required by the main branch ruleset. Keep the check name stable and run it on every PR.
   build-and-test:
     runs-on: windows-latest
 
@@ -157,6 +158,9 @@ jobs:
           dotnet run --no-build --project tests/repository-builds/RepositoryBuildChecks.csproj -c Debug -- --graphics-advice
           dotnet run --no-build --project tests/repository-builds/RepositoryBuildChecks.csproj -c Debug -- --catalog-routes
           dotnet run --no-build --project tests/repository-builds/RepositoryBuildChecks.csproj -c Debug -- --vodka-09
+          foreach ($suite in '--upgrade-cleanup', '--enginehook', '--nerr-native', '--bogdy') {
+            dotnet run --no-build --project tests/repository-builds/RepositoryBuildChecks.csproj -c Debug -- $suite
+          }
           dotnet run --project tests/game-settings-session/GameSettingsSessionChecks.csproj -c Debug
           dotnet run --project tests/game-log/GameLogChecks.csproj -c Debug -- $env:RUNNER_TEMP
           dotnet run --project tests/adapter-contract/AdapterContractChecks.csproj -c Debug
@@ -198,6 +202,9 @@ jobs:
           $projects = @(
             'crash-context/CrashContextChecks.csproj'
             'mod-config-files/ModConfigFileChecks.csproj'
+            'multiplayer-components/MultiplayerComponentChecks.csproj'
+            'multiplayer-environment/MultiplayerEnvironmentChecks.csproj'
+            'multiplayer-servers/MultiplayerServerChecks.csproj'
             'notice-dismiss/NoticeDismissChecks.csproj'
             'update-notes/UpdateNotesChecks.csproj'
             'version-fps/VersionFpsChecks.csproj'
@@ -208,6 +215,7 @@ jobs:
           foreach ($project in $projects) {
             dotnet run --project "tests/$project" -c Debug
           }
+          ./tests/multiplayer-servers/Check-Shell.ps1
           $healthTmp = Join-Path $PWD ".tmp-test/ci-launcher-health-$([Guid]::NewGuid().ToString('N'))"
           New-Item -ItemType Directory -Path $healthTmp -Force | Out-Null
           try {
@@ -221,9 +229,13 @@ jobs:
           $env:LAUNCHER_VI_DATA = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "vi-settings-commit-data-$([Guid]::NewGuid().ToString('N'))") -Force).FullName
           dotnet run --project tests/settings-commit/SettingsCommitChecks.csproj -c Debug
 
-      - name: Verify staged deployment and registration rollback
+      - name: Verify staged deployment, registration rollback and simulated memory cleanup
         shell: pwsh
-        run: dotnet run --project tests/engine-operations/deploy/DeployChecks.csproj -c Debug -- $env:RUNNER_TEMP
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet run --project tests/engine-operations/deploy/DeployChecks.csproj -c Debug -- $env:RUNNER_TEMP
+          dotnet run --no-build --project tests/engine-operations/deploy/DeployChecks.csproj -c Debug -- --memory
 
       - name: Verify pending rollback with the built update helper
         shell: pwsh
@@ -243,6 +255,6 @@ jobs:
           node --test server/test/server.test.js server/test/vi-console.test.js
           node --test server/updates/test/update-feed.test.js
 
-      - name: Self-contained publish & runtime bundle verification
+      - name: Verify self-contained runtime, application ZIP and updater rollback
         shell: pwsh
         run: pwsh -NoProfile -File tools/Test-InstalledRuntime.ps1 -Configuration Release
