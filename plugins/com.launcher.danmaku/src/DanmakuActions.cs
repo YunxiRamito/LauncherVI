@@ -136,9 +136,12 @@ internal sealed class DanmakuActions : IDisposable
     private static bool IsEndpointNotDeployed(HttpReply reply) =>
         reply.Status == 404 && string.Equals(ReadString(reply.Body, "error"), "not_found", StringComparison.Ordinal);
 
+    internal DanmakuMuteHub Mutes { get; }
+
     internal DanmakuActions(IPluginLog log, IHttpAccess http, IPluginSettings store, Func<string> streamUrl,
-        IPluginAccount? account = null)
+        DanmakuMuteHub mutes, IPluginAccount? account = null)
     {
+        Mutes = mutes;
         _log = log;
         _http = http;
         Network = new DanmakuNetwork(http);
@@ -795,7 +798,7 @@ internal sealed class DanmakuActions : IDisposable
         if (!DanmakuMuteState.TryParse(reply.Body, out DanmakuMuteState state))
             return null;
 
-        DanmakuMuteHub.Publish(state);
+        Mutes.Publish(state);
         return state;
     }
 
@@ -1202,8 +1205,8 @@ internal sealed class DanmakuActions : IDisposable
     /// 造一条实时订阅（SSE → 轮询降级）。工厂放在动作层：账号 / 日志 / 控制台源都在这一侧，
     /// 浮层不用再摸 <see cref="IPluginAccount"/>。
     /// </summary>
-    internal DanmakuModerationStream CreateModerationStream(Func<bool> quiet) =>
-        new(this, _account, _log, quiet);
+    internal DanmakuModerationStream CreateModerationStream(Func<bool> quiet, Func<Action, bool> post) =>
+        new(this, _account, _log, quiet, post);
 
     private static DanmakuMuteRecord? TryReadMute(string json, string name)
     {

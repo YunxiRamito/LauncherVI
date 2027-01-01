@@ -19,7 +19,7 @@ public sealed partial class GameDirectoryPane
         LauncherDialogTheme.FromBrushes((Brush)Resources["PaneCardBrush"], (Brush)Resources["PaneLineBrush"],
             (Brush)Resources["PaneTextBrush"], (Brush)Resources["PaneTextBrush"],
             (Brush)Resources["PaneMutedBrush"], (Brush)Resources["PaneAccentBrush"],
-            LauncherDialogTheme.RoundedFromResources());
+            LauncherCornerStyle.RoundedFor(this));
 
     private string StorageLabel(StorageKind kind) => _loc(kind switch
     {

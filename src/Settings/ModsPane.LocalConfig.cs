@@ -34,7 +34,7 @@ public sealed partial class ModsPane
         int lifetime = _configLifetime, scope = ScopeGeneration;
         bool Current() => lifetime == _configLifetime && scope == ScopeGeneration && IsLoaded &&
             XamlRoot == root && IsModsPageActive;
-        return new(root, new(_deployment, Current, static () => GameSettingsSession.IsRunning),
+        return new(root, new(_deployment, Current, () => _access.Game.IsRunning),
             message => StatusText.Text = message);
     }
 
@@ -89,7 +89,7 @@ public sealed partial class ModsPane
                 InstalledConfigStatus?.Invoke(T("modsCheckFailed", "无法核对模组状态，请稍后重试。"));
                 return true;
             }
-            var view = new ConfigView(root, new(_deployment, Current, static () => GameSettingsSession.IsRunning),
+            var view = new ConfigView(root, new(_deployment, Current, () => _access.Game.IsRunning),
                 message => InstalledConfigStatus?.Invoke(message));
             return await OpenInstalledConfigAsync(view, requested, requested.EffectiveDisplayName, ModConfigEntry.Discovery);
         }

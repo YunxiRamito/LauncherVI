@@ -31,6 +31,15 @@ internal static partial class LauncherWorkshopStore
 
     internal static async Task CheckSupplementalMetadataAsync(string root, byte[] program)
     {
+        long left = 0, right = 0;
+        var first = new TransferProgress(null, (value, _) => Interlocked.Add(ref left, value));
+        var second = new TransferProgress(null, (value, _) => Interlocked.Add(ref right, value));
+        var segment = (TransferProgress)SegmentProgress(first, 0.25, 0.5);
+        await Task.WhenAll(Task.Run(() => segment.ReportBytes(32, 64)), Task.Run(() => second.ReportBytes(11, 64)));
+        segment.ReportBytes(1, 1);
+        second.ReportBytes(65, 64);
+        if (left != 32 || right != 11) throw new InvalidOperationException("Crossed workshop transfer counters");
+        Console.WriteLine("PASS independent byte progress and segmented transfer filtering");
         string path = Path.Combine(root, "supplemental.zip");
         await File.WriteAllBytesAsync(path, program);
         string hash = Convert.ToHexString(SHA256.HashData(program));

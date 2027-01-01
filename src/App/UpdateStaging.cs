@@ -7,10 +7,16 @@ namespace LauncherVI;
 
 internal sealed class UpdateStaging(Func<LauncherSettings> readSettings)
 {
-    internal string? ExistingDirectory() =>
+    internal void Clear(VerifiedUpdatePackage package)
+    {
+        if (ExistingDirectory() is { } staging) StagedUpdateStore.ClearVerified(staging, package);
+    }
+
+    private string? ExistingDirectory() =>
         HasCustomUpdateRoot() ? UpdateStagingDirectorySafe() : DefaultUpdateStagingDirectory();
 
-    internal async Task<VerifiedUpdatePackage?> LoadAsync(CancellationToken token)
+    internal async Task<VerifiedUpdatePackage?> LoadAsync(CancellationToken token,
+        Func<(UpdateRelease? Release, VerifiedUpdatePackage? Package)> selection, Func<bool> open)
     {
         if (token.IsCancellationRequested || !UpdateTrustConfiguration.Compiled.IsConfigured)
             return null;
@@ -19,6 +25,15 @@ internal sealed class UpdateStaging(Func<LauncherSettings> readSettings)
         if (staging is null || !File.Exists(StagedUpdateStore.GetMetadataPath(staging)))
             return null;
 
+        var owner = readSettings();
+        var initial = selection();
+        var restore = new UpdateRestore(owner, staging, initial.Release, initial.Package);
+        bool Active()
+        {
+            if (token.IsCancellationRequested || !open()) return false;
+            var now = selection();
+            return restore.Current(readSettings(), ExistingDirectory(), now.Release, now.Package);
+        }
         string? installDir = UpdateWatchdog.TryGetCurrentInstallDirectory();
         string? installedRuntime = null;
         try
@@ -31,39 +46,33 @@ internal sealed class UpdateStaging(Func<LauncherSettings> readSettings)
             return null;
         }
 
+        if (!Active()) return null;
         var loaded = await Task.Run(() =>
         {
             bool ok = StagedUpdateStore.TryLoadValid(staging, LauncherBuildInfo.Version,
-                out UpdateRelease? rel, out string? pkg, out string? why, installedRuntime);
+                out UpdateRelease? rel, out string? pkg, out string? why, installedRuntime, token);
             return (Ok: ok, Release: rel, Package: pkg, Reason: why);
         }, token).ConfigureAwait(true);
 
-        if (token.IsCancellationRequested)
-            return null;
+        if (!Active()) return null;
 
         if (!loaded.Ok || loaded.Release is null || loaded.Package is null)
         {
             if (loaded.Reason is not null)
-                LauncherLog.Write("update", $"已清理失效的暂存更新包：{loaded.Reason}");
+                LauncherLog.Write("update", $"未采用暂存更新包：{loaded.Reason}");
             return null;
         }
 
         UpdateRelease release = loaded.Release;
         string package = loaded.Package;
-        bool skipped = string.Equals(readSettings().Updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase);
-        bool blockedByRollback = false;
-        if (installDir is not null)
-        {
-            RollbackStateRecord? rollbackState = UpdateWatchdog.TryReadRollbackState(installDir);
-            blockedByRollback = UpdateWatchdog.ShouldSuppressAutoUpdate(rollbackState, release.Version, out bool clearRollback);
-            if (clearRollback)
-                UpdateWatchdog.TryClearRollbackState(installDir);
-        }
-
-        if (skipped || blockedByRollback)
+        var state = installDir is null ? null : UpdateWatchdog.TryReadRollbackState(installDir);
+        if (!Active()) return null;
+        bool ignore = UpdateRestore.Ignore(release, owner.Updates.SkippedTag, state, out bool clearRollback);
+        if (clearRollback && installDir != null) UpdateWatchdog.TryClearRollbackState(installDir);
+        if (ignore)
         {
             LauncherLog.Write("update", $"暂存更新包 {release.Version} 命中跳过/回退保护，已忽略并清理");
-            StagedUpdateStore.Clear(staging, package);
+            StagedUpdateStore.ClearVerified(staging, new(release, package));
             return null;
         }
 

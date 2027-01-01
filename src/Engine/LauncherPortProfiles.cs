@@ -511,13 +511,17 @@ internal static class LauncherPortProfiles
                 }
 
                 LauncherLog.Write("port-profiles", $"已同步云端专项配置档：{parsed.Count} 套（etag={responseEtag ?? "-"}）");
-                try
+                if (CloudCatalogUpdated is { } listeners)
                 {
-                    CloudCatalogUpdated?.Invoke(null, EventArgs.Empty);
-                }
-                catch (Exception listenerError)
-                {
-                    LauncherLog.Write("port-profiles", $"通知配置档热更新失败：{listenerError.Message}");
+                    foreach (EventHandler listener in listeners.GetInvocationList())
+                    {
+                        try { listener(null, EventArgs.Empty); }
+                        catch (Exception error)
+                        {
+                            try { LauncherLog.Write("port-profiles", $"通知配置档热更新失败：{error.GetType().Name}"); }
+                            catch (Exception) { /* Keep dispatching even if logging fails. */ }
+                        }
+                    }
                 }
 
                 return new PortProfileCatalogRefreshResult(

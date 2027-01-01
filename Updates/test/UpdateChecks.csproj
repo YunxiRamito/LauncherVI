@@ -17,8 +17,8 @@
     <Compile Include="../../src/MainWindow/MainWindow.UpdateCoordinator.cs;UpdateCoordinatorChecks.cs.in" />
     <Compile Include="../../src/Core/*.cs" />
     <Compile Include="../../src/Connection/OnlineOperation.cs" />
-    <Compile Include="../../src/Updates/StartupUpdateCheck.cs;../../src/Updates/UpdateOperation.cs;../../src/Updates/UpdateDiscovery.cs" />
-    <Compile Include="../../src/Updates/UpdatePackageTransfer.cs;../../src/Engine/LauncherUpdateCoordinator.cs;UpdateTransferChecks.cs.in" />
+    <Compile Include="../../src/Updates/UpdateRestore.cs;../../src/Updates/StartupUpdateCheck.cs;../../src/Updates/UpdateOperation.cs;../../src/Updates/UpdateDiscovery.cs;../../src/Updates/UpdateCheck.cs;../../src/Updates/UpdateNotesRequest.cs" />
+    <Compile Include="../../src/Updates/UpdateInstall.cs;../../src/Engine/LauncherPortOperation.cs;../../src/Updates/UpdatePackageTransfer.cs;../../src/Updates/BackgroundUpdate.cs;../../src/Engine/LauncherUpdateCoordinator.cs;../../src/Engine/LauncherDownloadGate.cs;UpdateTransferChecks.cs.in" />
     <Compile Include="../UpdateHelper/UpdateParentProcess.cs" />
     <Compile Include="../UpdateHelperLauncher.cs" />
     <Compile Include="../UpdateRuntimeIdentity.cs" />

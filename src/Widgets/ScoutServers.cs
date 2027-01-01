@@ -14,10 +14,6 @@ internal static class ScoutServers
     internal const int CollapsedCount = 9;
     internal static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(15);
 
-    // The public endpoint is no-store. Retain only the last chart in this session,
-    // flagged as stale on failure, without persisting online counts across launches.
-    private static volatile ScoutOnlineSnapshot? _last;
-
     internal static async Task<ScoutOnlineSnapshot?> LoadAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
@@ -42,7 +38,6 @@ internal static class ScoutServers
                     string json = await LauncherConnectionHttp.ReadBoundedStringAsync(response.Content, 128 * 1024, attempt.Token).ConfigureAwait(false);
                     if (Parse(json) is not { } snapshot) continue;
                     deadline.Token.ThrowIfCancellationRequested();
-                    _last = snapshot;
                     return snapshot;
                 }
                 catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException)
@@ -52,7 +47,7 @@ internal static class ScoutServers
             }
         }
         ct.ThrowIfCancellationRequested();
-        return _last is { } previous ? previous with { FromCache = true } : null;
+        return null;
     }
 
     internal static ScoutOnlineSnapshot? Parse(string json)

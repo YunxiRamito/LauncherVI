@@ -23,7 +23,7 @@ internal sealed record OnlineStatusSnapshot(OnlineMode Mode, bool ManualOffline,
 
 // One process-local owner. Each operation reports its final result after retries and source fallback.
 // Operations that can outlive an offline/online transition should retain the original NetworkToken.
-internal static class LauncherOnlineStatus
+internal static partial class LauncherOnlineStatus
 {
     private static readonly OnlineStatusTracker Tracker = new(TimeProvider.System);
     internal static OnlineStatusSnapshot Current => Tracker.Current;

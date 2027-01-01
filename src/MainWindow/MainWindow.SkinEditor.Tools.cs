@@ -123,7 +123,7 @@ public sealed partial class MainWindow
         overlay.ResetMenu.Opening += (_, _) =>
         {
             LauncherDialog.ApplyFlyoutPalette(overlay.ResetMenu,
-                LauncherDialogTheme.FromPalette(GetShellPalette(), LauncherCornerStyle.Rounded));
+                LauncherDialogTheme.FromPalette(GetShellPalette(), LauncherCornerStyle.RoundedFor(Root)));
             overlay.ResetMenu.Items[0].IsEnabled = SelectedSkinSlot() != null;
         };
         foreach (var range in Enum.GetValues<SkinEditorReset>())

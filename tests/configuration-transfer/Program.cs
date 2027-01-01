@@ -19,6 +19,9 @@ void Reject(Action action)
     throw new Exception("Unexpectedly accepted input");
 }
 
+// The preview assumes fresh defaults. Never replace a sibling suite's settings or export.
+var run = Directory.CreateDirectory(Path.Combine(LauncherPaths.DataDir, $"transfer-{Guid.NewGuid():N}"));
+Environment.SetEnvironmentVariable("GTAVI_TMP", run.FullName);
 var current = LauncherSettingsStore.Current;
 current.GameDir = "PRIVATE";
 var installed = LauncherRepositoryInstall.Verified = new() { Repo = "PRIVATE/Repo", Version = "PRIVATE" };

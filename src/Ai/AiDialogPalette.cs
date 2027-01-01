@@ -26,7 +26,7 @@ internal static class AiDialogPalette
         dialog.Foreground = text;
         dialog.BorderBrush = line;
         dialog.BorderThickness = new Thickness(1);
-        dialog.CornerRadius = new CornerRadius(LauncherDialogTheme.RoundedFromResources() ? 10 : 0);
+        dialog.CornerRadius = new CornerRadius(LauncherCornerStyle.RoundedFor(dialog) ? 10 : 0);
         if (dialog.Title is string title)
             dialog.Title = new TextBlock
             {

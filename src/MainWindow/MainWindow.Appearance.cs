@@ -27,6 +27,7 @@ public sealed partial class MainWindow
     private DispatcherQueue? _appearanceDispatcher;
     private nint _appearanceHwnd;
     private WindowSubclassProc? _appearanceSubclass;
+    private bool _restackingViews;
     private int _systemUpdateQueued;
     private readonly LauncherAppearanceSession _appearanceSession = new();
     private LauncherAppearanceSettings _appearance = LauncherAppearanceSettings.Defaults;
@@ -60,11 +61,9 @@ public sealed partial class MainWindow
     private string? _failedCustomPath;
     private DateTime _failedCustomWriteTime;
     private AppearanceMotionEffects? _appliedMotionEffects;
-    private string? _wallpaperAccentHex;
+    private readonly WallpaperAccentSession _wallpaperAccent = new();
     private string? StageAccentId => _stageWallpaper is { Mode: "custom" } ? _appearance.EffectiveLauncherAccentId : null;
     private bool HasChosenAccent => StageAccentId is not null;
-    private string _wallpaperColorKey = string.Empty;
-    private int _wallpaperColorVersion;
     private bool _windowActive;
     private bool _highContrast;
 
@@ -79,9 +78,9 @@ public sealed partial class MainWindow
             _appearanceSubclass = null;
         PreferencesPane.BindShaderCleanup(ClearShadersAsync);
         PreferencesPane.BindStorageGuard(() => _closed || _clearingShaders ||
-            Volatile.Read(ref _autoPruningShaders) != 0 || ShaderCacheInUse() ||
+            _shaderMaintenance.Active || ShaderCacheInUse() ||
             Mcp.McpToolHelpers.DetectRunningGameProcesses(_settingsSession.Current).Running);
-        PreferencesPane.BindPortInUse(() => _closed || LauncherProcess.IsRunningNoPump(_gameProcess));
+        PreferencesPane.BindPortInUse(() => _closed || AnyGameRunning);
         PreferencesPane.SaveAppearance = CommitAppearance;
         WallpaperLayer.WallpaperColorExtracted += OnWallpaperColorExtracted;
         WallpaperLayer.CustomWallpaperFailed += OnCustomWallpaperFailed;
@@ -92,16 +91,18 @@ public sealed partial class MainWindow
             _powerEventsAttached = true;
         }
         catch (Exception error) when (error is COMException or NotSupportedException or UnauthorizedAccessException) { }
-        GameSettingsSession.Changed += OnGameSessionChangedForWallpaper;
+        _settingsSession.Game.Changed += OnGameSessionChangedForWallpaper;
         _systemColors.ColorValuesChanged += SystemColorsChanged;
         ContentViewport.SizeChanged += AdaptiveViewportChanged;
         // 圆角同步要补几次：构造期那一遍跑在首次布局之前，XAML 里的字面角这时候有的还没进
         // 可视树；Root.Loaded 补一次，各覆盖层（设置页 / 画面参数 / 运行日志 / 仓库面板）
         // 每次展开再补一次 —— UserControl 的模板要到那时才实例化，否则 Win10 档会留着圆角。
         Root.Loaded += (_, _) => SyncCornerRadii(Root);
-        PreferencesPane.Opened += (_, _) => SyncCornerRadiiAfterLayout(PreferencesPane);
+        PreferencesPane.Opened.Subscribe(_modules.Theme, "settings.corners", _ => SyncCornerRadiiAfterLayout(PreferencesPane));
         ArtworkBlur.Loaded += (_, _) => SyncHomePanelShade();
-        PreferencesPane.Loaded += (_, _) => SyncCornerRadiiAfterLayout(PreferencesPane);
+        Microsoft.UI.Xaml.RoutedEventHandler onLoaded = (_, _) => SyncCornerRadiiAfterLayout(PreferencesPane);
+        PreferencesPane.Loaded += onLoaded;
+        _modules.Theme.OnClose("settings.Loaded", () => PreferencesPane.Loaded -= onLoaded);
         ParamsFlyout.Loaded += (_, _) => SyncCornerRadiiAfterLayout(ParamsFlyout);
         ConsolePane.Loaded += (_, _) => SyncCornerRadiiAfterLayout(ConsolePane);
         RepositoryPickerPanel.Loaded += (_, _) => SyncCornerRadiiAfterLayout(RepositoryPickerPanel);
@@ -121,7 +122,7 @@ public sealed partial class MainWindow
     private void DisposeAppearance()
     {
         ++_wallpaperSourceVersion;
-        ++_wallpaperColorVersion;
+        _wallpaperAccent.Invalidate();
         _systemColors.ColorValuesChanged -= SystemColorsChanged;
         ContentViewport.SizeChanged -= AdaptiveViewportChanged;
         if (_appearanceSubclass is not null)
@@ -135,7 +136,7 @@ public sealed partial class MainWindow
             try { SystemPower.EnergySaverStatusChanged -= EnergySaverChanged; }
             catch (Exception error) when (error is COMException or NotSupportedException or UnauthorizedAccessException) { }
         }
-        GameSettingsSession.Changed -= OnGameSessionChangedForWallpaper;
+        _settingsSession.Game.Changed -= OnGameSessionChangedForWallpaper;
         _artworkBlur?.Release();
         DisposeSkinPresentation();
         WallpaperLayer.DisposeWallpaper();
@@ -217,6 +218,12 @@ public sealed partial class MainWindow
 
         if (message is SystemColorChangedMessage or SettingChangedMessage or ThemeChangedMessage or DpiChangedMessage)
             QueueSystemAppearance();
+        if (message == WindowPositionChangedMessage && !_restackingViews && !_closed)
+        {
+            _restackingViews = true;
+            try { PluginWorker.PreserveViewStack(hwnd, lParam); }
+            finally { _restackingViews = false; }
+        }
         nint result = DefSubclassProc(hwnd, message, wParam, lParam);
         return TryConstrainSizing(message, wParam, lParam) ? 1 : result;
     }
@@ -255,7 +262,7 @@ public sealed partial class MainWindow
         var accentId = colors?.Accent ?? StageAccentId;
         _palette = LauncherPalette.Create(_systemColors, dark, _highContrast,
             accentId, accentId is null ? "wallpaper" : "custom",
-            _stageWallpaper is not null && accentId is null ? _wallpaperAccentHex : null,
+            _stageWallpaper is not null && accentId is null ? _wallpaperAccent.Color : null,
             colors?.Background, colors?.Text);
         ApplySkinMotionSettings();
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
@@ -537,13 +544,12 @@ public sealed partial class MainWindow
 
     private bool ApplyWindowStyle(bool rounded)
     {
-        LauncherCornerStyle.ThemeRounded = ActiveSkinPack?.Skin?.Appearance.WindowStyle is "windows10" or "windows11" or "custom"
-            ? rounded : null;
+        LauncherCornerStyle.State(Root)?.Set(rounded, _skinPolicy.Radius);
         if (_appliedWindowStyle == EffectiveWindowStyle && _appliedSkinRadius == _skinPolicy.Radius)
             return false;
 
         _appliedWindowStyle = EffectiveWindowStyle;
-        _appliedSkinRadius = LauncherCornerStyle.ThemeRadius = _skinPolicy.Radius;
+        _appliedSkinRadius = _skinPolicy.Radius;
         // 图标字体跟着窗口风格走：Win11 用 Fluent 图标字体（带回退），Win10 上的
         // Fluent Icons 字体不一定存在，退回纯 MDL2，才不会出现方框或错位字形。
         ApplyWindowStyleIconFont(rounded);
@@ -686,7 +692,7 @@ public sealed partial class MainWindow
         int version = ++_wallpaperSourceVersion;
         _wallpaperResolving = _wallpaperSourceKey.Length > 0;
         if (_wallpaperResolving)
-            _ = ResolveStageWallpaperAsync(_appearance, version, _modules.Token);
+            _ = _modules.Theme.RunAsync("ResolveStageWallpaper", () => ResolveStageWallpaperAsync(_appearance, version, _modules.Theme.Token));
     }
 
     private async Task ResolveStageWallpaperAsync(LauncherAppearanceSettings settings, int version, CancellationToken token)
@@ -778,7 +784,7 @@ public sealed partial class MainWindow
         if (_closed)
             return;
         bool covered = _visiblePage == ShellPage.Settings;
-        bool gameRunning = GameSettingsSession.IsRunning;
+        bool gameRunning = _settingsSession.Game.IsRunning;
         bool visible = !covered && !_themeSurfaceSuspended && !_hiddenInTray &&
             !_waitingForShellPaint && !_themePlaybackHidesCaption;
         BackdropLayer.Opacity = covered ? 0 : 1;
@@ -788,45 +794,21 @@ public sealed partial class MainWindow
         UpdateSkinPlaybackState();
     }
 
-    private void SyncWallpaperAccentExtraction(ActiveWallpaper? wallpaper)
-    {
-        string key = wallpaper is null
-            ? string.Empty
-            : $"{wallpaper.Mode}|{wallpaper.ProjectDir}|{wallpaper.MainPath}|{wallpaper.PreviewPath}|{wallpaper.CustomWriteTimeUtc.Ticks}";
-        if (string.Equals(_wallpaperColorKey, key, StringComparison.OrdinalIgnoreCase)) return;
-
-        // The player may hold the previous image while the new source resolves. Its
-        // color must not become the fallback for the next image or the built-in theme.
-        _wallpaperColorKey = key;
-        _wallpaperAccentHex = null;
-        int version = ++_wallpaperColorVersion;
-        if (wallpaper is not null)
-            _ = ExtractWallpaperAccentAsync(wallpaper, version, _modules.Token);
-    }
-
-    private async Task ExtractWallpaperAccentAsync(ActiveWallpaper wallpaper, int version, CancellationToken token)
-    {
-        try
-        {
-            var hex = await Task.Run(() => LauncherWallpaperColorExtractor.ExtractAsync(wallpaper, token), token);
-            if (!_closed && !token.IsCancellationRequested && version == _wallpaperColorVersion && hex is not null)
-                ApplyExtractedWallpaperColor(hex);
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-    }
+    private void SyncWallpaperAccentExtraction(ActiveWallpaper? wallpaper) =>
+        _ = _modules.Theme.RunAsync("ExtractWallpaperAccent", () => _wallpaperAccent.SyncAsync(
+            wallpaper, LauncherWallpaperColorExtractor.ExtractAsync, ApplyExtractedWallpaperColor, _modules.Theme.Token));
 
     private void OnWallpaperColorExtracted(string hex)
     {
         if (_closed || _stageWallpaper is null || !LauncherPalette.TryParseColor(hex, out _)) return;
         // The wallpaper layer validates the renderer and publishes frames on the UI thread.
-        ++_wallpaperColorVersion;
+        _wallpaperAccent.Invalidate();
         ApplyExtractedWallpaperColor(hex);
     }
 
     private void ApplyExtractedWallpaperColor(string hex)
     {
-        if (string.Equals(_wallpaperAccentHex, hex, StringComparison.OrdinalIgnoreCase)) return;
-        _wallpaperAccentHex = hex;
+        if (!_wallpaperAccent.Set(hex)) return;
         LauncherLog.Write("wallpaper", $"已提取壁纸主题色：{hex}");
         if (!HasChosenAccent) QueueSystemAppearance();
     }

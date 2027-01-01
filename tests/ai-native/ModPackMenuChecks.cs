@@ -45,10 +45,35 @@ public sealed partial class ModsPane
         var pane = new ModsPane
         {
             DialogTheme = LauncherDialogTheme.FromPalette(palette, true),
-            _deployment = new(),
             _configurableRows = ModConfigSession.ConfigurableRows([mod]),
             ManagePackAsync = (_, _) => throw new InvalidOperationException("Unexpected component action.")
         };
+        var runtime = Program.Runtime;
+        pane.AttachServices(runtime.UpdateCoordinator, runtime.PortOperation,
+            new(() => runtime.Settings, LauncherSettingsStore.ReloadLive, LauncherSettingsStore.TryCommit,
+                LauncherSettingsChanges.PersistSaveSelection, () => runtime.Settings.DiskRevision));
+        using (var exclusive = runtime.PortOperation.TryEnter() ?? throw new InvalidOperationException("fixture already busy"))
+        {
+            if (LauncherWorkshopStore.TryBeginModUpdate() != null)
+                throw new InvalidOperationException("Workshop bypassed the launch lease.");
+        }
+        using (LauncherWorkshopStore.TryBeginModUpdate() ?? throw new InvalidOperationException("Update lease unavailable"))
+        {
+            if (runtime.PortOperation.TryEnter() != null)
+                throw new InvalidOperationException("Launch bypassed the workshop lease.");
+        }
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Task<IDisposable> pending;
+        using (await runtime.UpdateCoordinator.AcquireRepoWriteLockAsync(build.Repo, timeout.Token))
+        {
+            pending = LauncherWorkshopStore.AcquireRepoWriteLock(build.Repo, timeout.Token);
+            if (pending.IsCompleted) throw new InvalidOperationException("Workshop did not share the repository lock.");
+        }
+        (await pending).Dispose();
+        if (LauncherWorkshopStore.IsModVersionSkipped(id, "test") || !pane._access.SkipModVersion(id, "test") ||
+            !LauncherWorkshopStore.IsModVersionSkipped(id, "test"))
+            throw new InvalidOperationException("Workshop did not observe committed preferences.");
+        Program.Record("PASS workshop and application share leases and committed preferences");
         var text = new LauncherText(CultureInfo.GetCultureInfo("en"), "en");
         pane.ApplyLocalization(text);
         pane._folders.Add(new("Test", Path.Combine(root, "mods"), build));
@@ -78,6 +103,23 @@ public sealed partial class ModsPane
         await AiChatDrawerPane.Until(() => !pane._modActionBusy && Dialog() is null, "pack menu released its action");
         if (File.ReadAllText(Path.Combine(root, config)) != "flag=on")
             throw new InvalidOperationException("Cancel changed the configuration.");
+        foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
+        {
+            var locale = new LauncherText(CultureInfo.GetCultureInfo(language), language);
+            pane.ApplyLocalization(locale);
+            void Show(ModRollbackResult result, string expected)
+            {
+                pane.ShowRollbackResult(result, "1.0");
+                pane.UpdateLayout();
+                if (pane.StatusText.Text != expected || pane.StatusText.Visibility != Visibility.Visible ||
+                    !pane.StatusText.IsLoaded || pane.StatusText.ActualHeight <= 0)
+                    throw new InvalidOperationException($"Rollback status {language} {pane.StatusText.Text}");
+            }
+            Show(new(false, "locked"), string.Format(locale.Get("modsRollbackFailed"), "locked"));
+            Show(new(true, "", "1.1", "2.0"), string.Format(locale.Get("modsRollbackSuccess"), "1.1", "2.0"));
+            Show(new(true, ""), string.Format(locale.Get("modsRollbackSkipFailed"), "1.0"));
+            Program.Record($"PASS {language} rollback failure, skipped version and rejected preference");
+        }
         await WorkshopPane.CheckUrsaUpgradeReviewAsync(window, pane.DialogTheme, text, root);
     }
 }

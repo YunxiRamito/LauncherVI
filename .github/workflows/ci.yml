@@ -95,6 +95,10 @@ jobs:
         shell: pwsh
         run: dotnet build LauncherVI.csproj -c Debug -r win-x64 -warnaserror
 
+      - name: Verify compiled MainWindow boundaries
+        shell: pwsh
+        run: dotnet run --project tests/module-isolation -c Debug -- --window-assembly bin/Debug/net8.0-windows10.0.22621.0/win-x64/LauncherVI.dll
+
       - name: Run AI and MCP checks against the built launcher
         shell: pwsh
         run: |
@@ -158,7 +162,19 @@ jobs:
           dotnet run --project tests/storage/StorageChecks.csproj -c Debug
           dotnet run --project tests/plugin-manifest/PluginManifestChecks.csproj -c Debug
           $env:GTAVI_TMP = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "vi-plugin-host-$([Guid]::NewGuid().ToString('N'))")).FullName
-          dotnet run --project tests/plugin-manifest/host/PluginHostChecks.csproj -c Debug
+          # The runner may not have the Windows App Runtime registered. Exercise the
+          # actual WinUI workers from a clean, self-contained Debug layout.
+          $workerBin = Join-Path $env:GTAVI_TMP 'launcher'
+          $previewTrust = (Resolve-Path 'Updates/trust.preview.json').Path
+          dotnet publish LauncherVI.csproj -c Debug -r win-x64 --self-contained true -o $workerBin `
+            -p:Platform=x64 -p:WindowsAppSDKSelfContained=true -p:LauncherSelfContained=true `
+            -p:LauncherSkipNativeBootstrap=true -p:PublishSingleFile=false "-p:UpdateTrustConfigurationFile=$previewTrust"
+          $radioOutput = Join-Path $env:GTAVI_TMP "radio"
+          dotnet build plugins/com.betterradio.quick/src/BetterRadio.Quick.csproj -c Debug "-p:OutputPath=$radioOutput/"
+          $env:VI_RADIO_TEST_DLL = Join-Path $radioOutput "BetterRadio.Quick.dll"
+          dotnet run --project tests/plugin-manifest/host/PluginHostChecks.csproj -c Debug "-p:LauncherBin=$workerBin" -- --repository-radio
+          dotnet run --project tests/plugin-manifest/host/PluginHostChecks.csproj -c Debug --no-build "-p:LauncherBin=$workerBin" -- --repository-radio --cold-start
+          Remove-Item Env:VI_RADIO_TEST_DLL
           Remove-Item Env:GTAVI_TMP
           dotnet run --project tests/themepack-store/ThemePackStoreChecks.csproj -c Debug
           $validator = (Resolve-Path 'tests/themepack-store/bin/Debug/net8.0/ThemePackStoreChecks.dll').Path

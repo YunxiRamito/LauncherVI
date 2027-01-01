@@ -809,14 +809,14 @@ internal static partial class LauncherWorkshopStore
 
     internal static async Task<IReadOnlyList<ModFilePreview>> PreviewModFilesAsync(
         WorkshopItem item, IReadOnlyList<ModTargetBuild> targets, string language, CancellationToken token,
-        HttpClient? client = null)
+        HttpClient? client = null, Action<long, long>? bytes = null)
     {
         token.ThrowIfCancellationRequested();
         if (item.Kind != "mod" || targets.Count == 0 || !item.TryPackage(out var uri) || uri is null ||
             !LauncherVersionRequirement.Allows(item.MinLauncherVersion) || !IsCompatibleWorkshopPackage(item))
             throw new InvalidDataException();
         using var stage = new PackageStage();
-        var download = await stage.DownloadAsync(item, uri, null, token, client, language).ConfigureAwait(false);
+        var download = await stage.DownloadAsync(item, uri, new TransferProgress(null, bytes), token, client, language).ConfigureAwait(false);
         if (!download.Ok) throw new InvalidDataException(download.Error);
         string name = PackageStage.FileName(item, uri);
         var previews = new List<ModFilePreview>();
@@ -1044,18 +1044,15 @@ internal static partial class LauncherWorkshopStore
         }
     }
 
-    private static readonly AsyncLocal<Action<long, long>?> CurrentByteProgress = new();
-
-    internal static IDisposable PushByteProgress(Action<long, long> report)
+    internal sealed class TransferProgress(IProgress<double>? ratio, Action<long, long>? bytes) : IProgress<double>
     {
-        var previous = CurrentByteProgress.Value;
-        CurrentByteProgress.Value = report;
-        return new ByteProgressScope(previous);
-    }
+        public void Report(double value) => ratio?.Report(value);
 
-    private sealed class ByteProgressScope(Action<long, long>? previous) : IDisposable
-    {
-        public void Dispose() => CurrentByteProgress.Value = previous;
+        internal void ReportBytes(long received, long total)
+        {
+            // Multi-part downloads use (1, 1) as a synthetic completion marker.
+            if (total > 1 && received <= total) bytes?.Invoke(received, total);
+        }
     }
 
     private static async Task<(bool Ok, string Error, string Sha256)> DownloadAndVerifyAsync(
@@ -1074,13 +1071,10 @@ internal static partial class LauncherWorkshopStore
             throw new InvalidDataException(Loc(language, "安装包地址或大小无效。", "安裝包網址或大小無效。",
                 "Invalid package URL or size.", "パッケージの URL またはサイズが無効です。"));
         double completed = 0;
-        var byteSink = CurrentByteProgress.Value;
+        var byteSink = progress as TransferProgress;
         void Report(long received, long totalBytes)
         {
-            // Ignore synthetic completion sentinel (1, 1) so multi-part downloads like
-            // LeonidaSub never pin the byte-based progress bar at 100% before finishing.
-            if (totalBytes > 1 && received <= totalBytes)
-                byteSink?.Invoke(received, totalBytes);
+            byteSink?.ReportBytes(received, totalBytes);
             if (totalBytes <= 0) return;
             double next = Math.Clamp((double)received / totalBytes, 0, 0.90);
             if (next <= completed) return;

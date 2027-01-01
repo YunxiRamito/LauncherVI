@@ -46,6 +46,10 @@ internal static class CloudSaveChecks
     private static async Task ExerciseAsync()
     {
         int renewals = 0;
+        var access = new PreferenceAccess(() => LauncherAccountClient.CurrentSession, () => LauncherOnlineStatus.AccountRouting,
+                () => LauncherOnlineStatus.Current, () => LauncherOnlineStatus.NetworkToken,
+                () => { var site = LauncherConnectionRuntime.SiteRouteDecision; return (site.EffectiveSource, site.Automatic); },
+                LauncherAccountClient.GetPreferencesAsync, LauncherAccountClient.SavePreferencesAsync);
         Task<bool> Renew(Snapshot login, CancellationToken token)
         {
             renewals++;
@@ -54,15 +58,15 @@ internal static class CloudSaveChecks
         }
 
         LauncherAccountClient.CurrentSession = new(1, null, null);
-        Check(LauncherCloudSaveClient.Capture(Renew) is null, "a cached profile alone cannot access cloud saves");
+        Check(LauncherCloudSaveClient.Capture(access, Renew) is null, "a cached profile alone cannot access cloud saves");
         LauncherAccountClient.CurrentSession = new(1, "initial", null);
         foreach (var blocked in new[] { new OnlineStatusSnapshot(AccountsDisabled: true), new(ManualOffline: true) })
         {
             LauncherOnlineStatus.Current = blocked;
-            Check(LauncherCloudSaveClient.Capture(Renew) is null, blocked.ManualOffline ? "manual offline" : "direct IP");
+            Check(LauncherCloudSaveClient.Capture(access, Renew) is null, blocked.ManualOffline ? "manual offline" : "direct IP");
         }
         LauncherOnlineStatus.Current = new();
-        var client = LauncherCloudSaveClient.Capture(Renew)!;
+        var client = LauncherCloudSaveClient.Capture(access, Renew)!;
         const int chunk = 64 * 1024;
         byte[] archive = new byte[chunk * 2 + 7];
         new Random(42).NextBytes(archive);
@@ -153,10 +157,10 @@ internal static class CloudSaveChecks
             return Task.FromResult(archive);
         };
         await Reject<LauncherAuthorizationUnavailableException>(() => client.DownloadAsync(item, default), "late download after re-login");
-        client = LauncherCloudSaveClient.Capture(Renew)!;
+        client = LauncherCloudSaveClient.Capture(access, Renew)!;
         LauncherOnlineStatus.Current = new(AccountRouteVersion: 2);
         await Reject<LauncherAuthorizationUnavailableException>(() => client.DeleteAsync(item, default), "stale route cannot delete");
-        client = LauncherCloudSaveClient.Capture(Renew)!;
+        client = LauncherCloudSaveClient.Capture(access, Renew)!;
         LauncherAccountClient.CurrentSession = new(2, "other", null);
         await Reject<LauncherAuthorizationUnavailableException>(() => client.UploadAsync(item.SlotId, archive, default), "new login cannot publish an earlier selection");
     }

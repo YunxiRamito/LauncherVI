@@ -96,7 +96,7 @@ public sealed partial class WorkshopPane
 
         string targetName = string.Join(" · ", new[] { target.Repo, target.Version, target.BuildId }
             .Where(value => !string.IsNullOrWhiteSpace(value)));
-        if (previous is not null && PackLicenseLabel(previous, _language) is { Length: > 0 } license)
+        if (previous is not null && PackLicenses.PackLicenseLabel(previous, _language) is { Length: > 0 } license)
             targetName += "   ·   " + PackText("本机授权", "本機授權", "Device license", "この端末の認証") + " " + license;
         string folder = target.Directory;
         if (folder.Length > 46 && System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(folder)) is { Length: > 0 } leaf)
@@ -426,7 +426,7 @@ public sealed partial class WorkshopPane
             {
                 summary.Text = string.Format(PackText("将移除 {0} 个组件。", "將移除 {0} 個元件。",
                     "Remove all {0} components.", "全 {0} 項目を削除します。"), installed.Count);
-                if (IsUrsaInstallation(previous!))
+                if (UrsaLicenseSession.IsUrsaInstallation(previous!))
                     summary.Text += " " + PackText("保留本机授权和车库存档。", "保留本機授權和車庫存檔。",
                         "Your license and garage saves will be kept.", "本機の認証とガレージのセーブデータは保持されます。");
                 choice = new([], [], [], true, false);

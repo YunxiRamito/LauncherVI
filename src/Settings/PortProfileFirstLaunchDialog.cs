@@ -284,7 +284,7 @@ internal static class PortProfileFirstLaunchDialog
         if (action == PortProfileFirstLaunchAction.AskAi) return new(action, 0);
         if (action == PortProfileFirstLaunchAction.SaveAndLaunch)
         {
-            if (GameSettingsSession.IsRunning)
+            if (access.Game.IsRunning)
                 return new(PortProfileFirstLaunchAction.OpenFullSettings, 0, text.Get("workshopPresetGameRunning"));
             var (saved, warning) = PersistEdits(access, repo, profile, options, draftValues, editedKeys, !manualTrigger, installDir);
             return new(warning == null ? action : PortProfileFirstLaunchAction.OpenFullSettings, saved, warning);

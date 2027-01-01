@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-
 namespace LauncherVI.Engine;
 
 // Keep downloads offline. Each case seeds a local archive of the declared size.
@@ -16,11 +14,6 @@ internal static class LauncherLog
 }
 
 internal sealed class LauncherCatalog { }
-internal static class LauncherClones
-{
-    internal static AdapterClone? ParseDeclared(JsonNode? node) => null;
-}
-
 internal static class LauncherPrecompile
 {
     internal static void LogOldCacheHint(LauncherSettings settings) { }

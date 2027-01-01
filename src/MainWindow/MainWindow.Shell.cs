@@ -98,14 +98,17 @@ public sealed partial class MainWindow
         };
         TitleBarRight.SizeChanged += (_, _) => ResizeShellBar(Root.ActualWidth);
         CaptionInset.RegisterPropertyChangedCallback(ColumnDefinition.WidthProperty, (_, _) => ResizeShellBar(Root.ActualWidth));
-        PreferencesPane.SectionChanged += page => SelectPageMark(page);
-        PreferencesPane.Dismissed += (_, _) =>
+        PreferencesPane.SectionChanged += SelectPageMark;
+        _modules.Core.OnClose("settings.SectionChanged", () => PreferencesPane.SectionChanged -= SelectPageMark);
+        PreferencesPane.ClosedNotifications.Subscribe(_modules.Core, "settings.navigation", _ =>
         {
             FinishPageMotion();
             SelectPageMark(_basePage);
-        };
+        });
         PreferencesPane.ShellBackRequested += ReturnToPreviousPage;
+        _modules.Core.OnClose("settings.ShellBackRequested", () => PreferencesPane.ShellBackRequested -= ReturnToPreviousPage);
         PreferencesPane.CommandPaletteRequested += OpenCommandPalette;
+        _modules.Core.OnClose("settings.CommandPaletteRequested", () => PreferencesPane.CommandPaletteRequested -= OpenCommandPalette);
         RepositoryPickerPanel.CatalogChanged += InvalidateShelf;
         RepositoryPickerPanel.BeforeShow += () =>
         {
@@ -478,7 +481,10 @@ public sealed partial class MainWindow
         _navMotion.Begin();
     }
 
-    private async void ShellLink_Click(object sender, RoutedEventArgs args)
+    private void ShellLink_Click(object sender, RoutedEventArgs args) =>
+        _ = _modules.Core.RunAsync("ShellLink_Click", () => ShellLinkAsync(sender));
+
+    private async Task ShellLinkAsync(object sender)
     {
         if (sender is not Button target) return;
         int index = Array.IndexOf(_links, target);

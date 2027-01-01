@@ -22,18 +22,21 @@ internal sealed class ContinueSave
     {
         if (token.IsCancellationRequested) return;
         int generation = ++_generation;
+        bool Superseded() => token.IsCancellationRequested || generation != _generation;
         var context = selected() is { Length: > 0 } repo ? ContinueSaveContext.Capture(access.Current, repo) : null;
+        if (Superseded()) return;
         if (context is null || context != _context)
         {
             Options = [];
             _context = context;
             clear();
         }
-        if (context is null) return;
+        if (context is null || Superseded()) return;
         string name = label(context.Profile);
+        if (Superseded()) return;
         var slots = await Task.Run(() => ScanContinueSaveSlots(context, name), token);
-        if (token.IsCancellationRequested || generation != _generation || selected() != context.Repo ||
-            ContinueSaveContext.Capture(access.Current, context.Repo) != context) return;
+        if (Superseded() || selected() != context.Repo ||
+            ContinueSaveContext.Capture(access.Current, context.Repo) != context || Superseded()) return;
         Options = slots;
         changed();
     }

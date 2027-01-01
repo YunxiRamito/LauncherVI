@@ -11,10 +11,10 @@ public sealed partial class MainWindow
     private enum ScoutSection { Overview, Personal, Repos, Gpu, Hardware, Stability, Estimate, Servers }
     private static readonly string[] ScoutTabKeys = ["Overview", "Personal", "Repos", "Gpu", "Hardware", "Stability", "Estimate", "Servers"];
     private ScoutSection _scoutSection;
-    private ScoutSnapshot? _scoutData;
-    private long _nextScoutRefresh;
+    private readonly ScoutSummarySession _summary;
+    private ScoutSnapshot? _scoutData => _summary.Data;
     private bool UsesScoutSummary => _scoutSection is not (ScoutSection.Personal or ScoutSection.Servers);
-    private bool _scoutLoading, _updatingDatabaseControls, _scoutFailed;
+    private bool _updatingDatabaseControls;
     private bool _databaseRevealQueued;
     private string? _scoutRepo;
     private int _scoutPage;
@@ -53,9 +53,8 @@ public sealed partial class MainWindow
 
     private void SyncDatabaseSources()
     {
-        _ = EnsurePersonalReportsAsync();
-        if (UsesScoutSummary && Environment.TickCount64 >= _nextScoutRefresh)
-            _ = RefreshDatabaseAsync();
+        _ = _modules.GameLaunch.RunAsync("reports.read", () => EnsurePersonalReportsAsync());
+        if (UsesScoutSummary) _summary.Refresh();
     }
 
     private static void DbDescribe(Control control, string label)
@@ -266,49 +265,16 @@ public sealed partial class MainWindow
 
     private void DatabaseRefresh_Click(object sender, RoutedEventArgs args)
     {
-        if (_scoutSection == ScoutSection.Personal) _ = UpdatePersonalReportsAsync();
+        if (_scoutSection == ScoutSection.Personal) _ = _modules.GameLaunch.RunAsync("reports.refresh", () => Reports.UpdateAsync(null));
         else if (_scoutSection == ScoutSection.Servers) SyncServerPolling(force: true);
-        else _ = RefreshDatabaseAsync();
+        else _summary.Refresh(force: true);
     }
 
-    private async Task RefreshDatabaseAsync()
+    private void ShowSummary(bool hadData)
     {
-        if (_scoutLoading || _closed) return;
-        _scoutLoading = true;
-        bool hadData = _scoutData is not null;
-        UpdateDatabaseStatus();
-        try
-        {
-            var result = await ScoutDatabase.LoadAsync(_modules.Token);
-            if (_closed) return;
-            _scoutFailed = result is null;
-            // A failed refresh must not replace a newer in-memory result with older disk data.
-            if (result is not null && (!result.FromCache || _scoutData is null || result.UpdatedAt > _scoutData.UpdatedAt))
-                _scoutData = result;
-            else if (result?.FromCache == true)
-                _scoutFailed = true;
-        }
-        catch (OperationCanceledException) when (_modules.Token.IsCancellationRequested) { }
-        catch (Exception error)
-        {
-            _scoutFailed = true;
-            Engine.LauncherLog.Write("scout", error.GetType().Name);
-        }
-        finally
-        {
-            _scoutLoading = false;
-            if (!_closed)
-            {
-                // Back off after failure or a cache hit. Explicit refresh always bypasses this delay.
-                _nextScoutRefresh = Environment.TickCount64 +
-                    (_scoutFailed || _scoutData?.FromCache == true ? 30_000 : 300_000);
-                if (UsesScoutSummary && DatabaseHost.Visibility == Visibility.Visible)
-                {
-                    if (_scoutFailed && hadData) UpdateDatabaseStatus();
-                    else RenderDatabase(animate: !hadData && _scoutData is not null);
-                }
-            }
-        }
+        if (!UsesScoutSummary || DatabaseHost.Visibility != Visibility.Visible) return;
+        if (_summary.Failed && hadData) UpdateDatabaseStatus();
+        else RenderDatabase(animate: !hadData && _scoutData is not null);
     }
 
     private void UpdateDatabaseStatus()
@@ -317,9 +283,9 @@ public sealed partial class MainWindow
         DatabaseNotice.Visibility = missing ? Visibility.Visible : Visibility.Collapsed;
         if (missing)
         {
-            DatabaseNoticeText.Text = Db(_scoutLoading || !_scoutFailed ? "Loading" : "Offline");
-            DatabaseRetry.Visibility = _scoutFailed ? Visibility.Visible : Visibility.Collapsed;
-            DatabaseRetry.IsEnabled = !_scoutLoading;
+            DatabaseNoticeText.Text = Db(_summary.Loading || !_summary.Failed ? "Loading" : "Offline");
+            DatabaseRetry.Visibility = _summary.Failed ? Visibility.Visible : Visibility.Collapsed;
+            DatabaseRetry.IsEnabled = !_summary.Loading;
         }
         if (_scoutSection == ScoutSection.Personal)
         {
@@ -330,12 +296,12 @@ public sealed partial class MainWindow
             return;
         }
         bool servers = _scoutSection == ScoutSection.Servers;
-        bool busy = servers ? _serversLoading : _scoutLoading;
+        bool busy = servers ? _servers.Loading : _summary.Loading;
         DatabaseBusy.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         DatabaseRefresh.IsEnabled = !busy;
         if (servers)
         {
-            DatabaseUpdated.Text = _serverOnline is { } online
+            DatabaseUpdated.Text = _servers.Online is { } online
                 ? (online.FromCache ? Db("Cached") + "  ·  " : "") + string.Format(Db("Updated"), online.UpdatedAt.ToLocalTime().ToString("T"))
                 : busy ? Db("Loading") : "";
             ToolTipService.SetToolTip(DatabaseUpdated, DatabaseUpdated.Text);
@@ -343,8 +309,8 @@ public sealed partial class MainWindow
         }
         string stamp = _scoutData?.UpdatedAt is { } updated
             ? string.Format(Db("Updated"), updated.ToLocalTime().ToString("g")) : Db("Source");
-        if (_scoutFailed || _scoutData?.FromCache == true) stamp = Db("Cached") + "  ·  " + stamp;
-        DatabaseUpdated.Text = missing ? "" : _scoutLoading ? Db("Loading") : stamp;
+        if (_summary.Failed || _scoutData?.FromCache == true) stamp = Db("Cached") + "  ·  " + stamp;
+        DatabaseUpdated.Text = missing ? "" : _summary.Loading ? Db("Loading") : stamp;
         ToolTipService.SetToolTip(DatabaseUpdated, DatabaseUpdated.Text);
     }
 

@@ -11,6 +11,7 @@ while (!File.Exists(Path.Combine(workspace, "LauncherVI.csproj")))
     workspace = parent.FullName;
 }
 int passed = 0;
+await RefreshChecks.RunAsync(Check);
 void Check(bool condition, string name)
 {
     if (!condition) throw new InvalidOperationException("FAIL: " + name);
@@ -18,9 +19,137 @@ void Check(bool condition, string name)
     Console.WriteLine("PASS: " + name);
 }
 
+foreach (string broken in new[] { "account", "refresh", "presence", "warning" })
+{
+    int faults = 0;
+    using var modules = new ModuleManager(_ => faults++);
+    var transitions = new OnlineTransitions();
+    var calls = new List<string>();
+    void Record(string part)
+    {
+        calls.Add(part);
+        if (broken == part) throw new InvalidOperationException();
+    }
+    transitions.Apply(modules, new(OnlineMode.Offline, true, false, []), () => { }, () => { }, () => { }, () => { });
+    void Notify(long version) => transitions.Apply(modules,
+        new OnlineStatusSnapshot(OnlineMode.Normal, false, false, []) { AccountRouteVersion = version },
+        () => Record("account"), () => Record("refresh"), () => Record("presence"), () => Record("warning"));
+    Notify(1);
+    Notify(1);
+    modules.Dispose();
+    Notify(2);
+    Check(faults == 1 && calls.SequenceEqual(["account", "refresh", "presence", "warning"]),
+        "online transition isolates " + broken + " and ignores queued work after close");
+}
+
+using (var modules = new ModuleManager(_ => { }))
+using (var release = new ManualResetEventSlim())
+{
+    var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    int updates = 0;
+    var recheck = new OnlineRecheck(() => new(OnlineMode.Normal, false, false, []),
+        () => default, _ => { }, _ => true, async token =>
+        {
+            using var signal = token.Register(() => cancelled.TrySetResult());
+            await cancelled.Task;
+        });
+    var pending = recheck.RunAsync(modules, true, () => { }, () => updates++, () => Task.CompletedTask);
+    using var block = modules.Core.Token.Register(() => release.Wait(TimeSpan.FromSeconds(8)));
+    modules.RequestStop();
+    try
+    {
+        Check(await Task.WhenAny(pending, Task.Delay(2500)) == pending && !recheck.Busy && updates == 0,
+            "connection recheck stops while Core callback is blocked");
+    }
+    finally { release.Set(); }
+    await modules.Cancellation.WaitAsync(TimeSpan.FromSeconds(3));
+    await pending;
+}
+
+foreach (string outcome in new[] { "ok", "network", "close", "preferences", "probe" })
+{
+    int faults = 0, calls = 0, updates = 0;
+    using var modules = new ModuleManager(_ => faults++);
+    using var connection = new CancellationTokenSource();
+    bool manual = true;
+    var gate = new TaskCompletionSource();
+    var recheck = new OnlineRecheck(() => new(manual ? OnlineMode.Offline : OnlineMode.Normal, manual, false, []),
+        () => connection.Token, value => manual = value, force => force || !manual, _ => { calls++; return gate.Task; });
+    Task Run(bool click) => modules.Connection.RunAsync("check", () =>
+        recheck.RunAsync(modules, click, () => { }, () =>
+        {
+            if (outcome == "preferences") throw new InvalidOperationException();
+        }, () => { updates++; return Task.CompletedTask; }));
+    await Run(false);
+    var pending = Run(true);
+    await Run(false);
+    Check(calls == 1 && recheck.Busy && !manual && !recheck.StayOffline(), "single reconnect " + outcome);
+    if (outcome == "network") connection.Cancel();
+    if (outcome == "close") modules.Dispose();
+    if (outcome == "probe") gate.SetException(new IOException());
+    else gate.SetResult();
+    await pending;
+    Check(!recheck.Busy && faults == (outcome is "preferences" or "probe" ? 1 : 0) &&
+        updates == (outcome is "ok" or "preferences" ? 1 : 0), "reconnect completion " + outcome);
+}
+
 string data = Path.Combine(Path.GetTempPath(), $"connection-check-{Guid.NewGuid():N}");
 Environment.SetEnvironmentVariable("LAUNCHER_VI_DATA", data);
 Environment.SetEnvironmentVariable("LAUNCHER_CONNECTION_DIR", null);
+{
+    var shared = new OnlineStatusTracker(TimeProvider.System);
+    var separate = new OnlineStatusTracker(TimeProvider.System);
+    var left = new WindowNetwork(shared, () => shared.Current);
+    using var presenceHost = new ModuleManager(_ => { });
+    var response = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+    int posts = 0, ranks = 0;
+    var counts = new List<int?>();
+    var presence = new PresenceRefresh(() => new Uri("https://test.invalid"), "test",
+        new(System.Text.Json.JsonSerializerDefaults.Web), async (request, limit, token) =>
+        {
+            var body = await request.Content!.ReadAsStringAsync(token);
+            Check(request.Method == HttpMethod.Post && limit == 2048 &&
+                body.Contains("pageId") && body.Contains("false"), "anonymous bounded heartbeat");
+            return ++posts switch
+            {
+                1 => throw new HttpRequestException("denied", null, HttpStatusCode.Forbidden),
+                2 => """{"online":-1}"""u8.ToArray(),
+                _ => await response.Task
+            };
+        }, (uri, limit, _) =>
+        {
+            Check(limit == 2048 && uri.Query == "?scope=combined", "public presence fallback");
+            return Task.FromResult("""{"online":17}"""u8.ToArray());
+        });
+    Task Sample() => presence.RunAsync(left, presenceHost.Connection, true, () => ranks++, counts.Add);
+    await Sample();
+    await Sample();
+    Check(counts.SequenceEqual(new int?[] { 17, null }), "presence rejects negative count");
+    var pendingPresence = Sample();
+    await Sample();
+    presenceHost.RequestStop();
+    response.SetResult("""{"online":18}"""u8.ToArray());
+    await pendingPresence;
+    Check(posts == 3 && ranks == 3 && counts.Count == 2, "presence ignores reentry and late response");
+    var right = new WindowNetwork(shared, () => shared.Current);
+    var other = new WindowNetwork(separate, () => separate.Current);
+    using var firstWindow = new ModuleManager(_ => { });
+    using var secondWindow = new ModuleManager(_ => { });
+    int firstCalls = 0, secondCalls = 0;
+    left.Subscribe(firstWindow.Connection, () => firstCalls++);
+    right.Subscribe(secondWindow.Connection, () => secondCalls++);
+    shared.SetManualOffline(true);
+    Check(firstCalls == 1 && secondCalls == 1 && left.ManualOffline && !other.ManualOffline,
+        "shared connection reaches both windows only");
+    firstWindow.Dispose();
+    shared.SetManualOffline(false);
+    Check(firstCalls == 1 && secondCalls == 2 && !right.ManualOffline, "closing one window preserves peer");
+    secondWindow.Dispose();
+    shared.SetManualOffline(true);
+    Check(secondCalls == 2, "last window detached");
+}
+
+
 if (args is ["--settings-commit"])
 {
     try

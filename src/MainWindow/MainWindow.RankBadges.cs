@@ -1,4 +1,3 @@
-using System.Net.Http;
 using LauncherVI.Plugins;
 using Microsoft.UI.Xaml.Automation;
 
@@ -7,30 +6,15 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private LauncherRankBadgeData[] _nicknameRankBadges = [];
-    private DateTimeOffset _nextRankStyleRefresh;
+    private readonly AccountRankStyles _rankStyles = new();
 
     private async Task RefreshRankStylesAsync()
     {
-        if (_closed || LauncherOnlineStatus.ManualOffline || DateTimeOffset.UtcNow < _nextRankStyleRefresh) return;
-        _nextRankStyleRefresh = DateTimeOffset.UtcNow.AddMinutes(10);
-        try
-        {
-            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(_modules.Token, LauncherOnlineStatus.NetworkToken);
-            cancel.CancelAfter(TimeSpan.FromSeconds(6));
-            var client = LauncherConnectionHttp.GetSharedClient(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-            using var response = await client.GetAsync("https://vi.ramirinko.top/api/launcher/rank-styles",
-                HttpCompletionOption.ResponseHeadersRead, cancel.Token);
-            if (!response.IsSuccessStatusCode || _closed || cancel.IsCancellationRequested) return;
-            var data = await LauncherConnectionHttp.ReadBoundedBytesAsync(response.Content, LauncherRankStyles.MaxBytes, cancel.Token);
-            if (!LauncherRankStyles.TryApply(data)) return;
-            _nextRankStyleRefresh = DateTimeOffset.UtcNow.AddHours(3);
-            RefreshNicknameRankBadges();
-            PreferencesPane.RefreshRankStyles();
-        }
-        catch (Exception error) when (error is OperationCanceledException or HttpRequestException or IOException or InvalidOperationException)
-        {
-            // The built-in palette and the last complete validated style set remain available.
-        }
+        if (_closed || _network.ManualOffline ||
+            !await _rankStyles.RefreshAsync(() => _network.PublicClient, _modules.Account.Token, _network.NetworkToken) ||
+            _closed) return;
+        RefreshNicknameRankBadges();
+        PreferencesPane.RefreshRankStyles();
     }
 
     /// <summary>
@@ -38,39 +22,13 @@ public sealed partial class MainWindow
     /// null = 站点自动档，显示管理身份、创作者与共创。
     /// 而不是把账号拥有的全部称号一股脑摆出来。
     /// </summary>
-    private string[]? _wornRankTags;
+    private string[]? _wornRankTags => _identity.WornRankTags;
 
-    /// <summary>
-    /// 该显示哪几个称号：装备了就显示装备的那几个（可能是空 = 一个都不挂），
-    /// 自动档则只显示默认身份。
-    /// </summary>
-    private string[] WornRankTagsOfAccount()
-    {
-        string[] granted = _account?.RankTags ?? [];
-        if (_wornRankTags is { } worn)
-            return worn.Intersect(granted, StringComparer.Ordinal).ToArray();
-        var auto = new List<string>(3);
-        // 站点 parseItem 只认一个 staff 角色，优先级 owner > admin > moderator。
-        foreach (string staff in new[] { "owner", "admin", "moderator" })
-        {
-            if (granted.Contains(staff, StringComparer.Ordinal))
-            {
-                auto.Add(staff);
-                break;
-            }
-        }
-        // Owner may select all public badges. That choice does not make the account a creator.
-        if (!granted.Contains("owner", StringComparer.Ordinal) && granted.Contains("creator", StringComparer.Ordinal))
-            auto.Add("creator");
-        if (granted.Contains("sponsor", StringComparer.Ordinal))
-            auto.Add("sponsor");
-        return [.. auto];
-    }
     private bool RefreshNicknameRankBadges()
     {
         bool follow = _account is { Uid: > 0 } account &&
             SponsorBadgePreference.Read(_pluginHost?.SettingsFor(PluginStartupPolicy.DanmakuId), account.Uid);
-        var badges = LauncherRankBadgeData.Create(WornRankTagsOfAccount(), _text.Get,
+        var badges = LauncherRankBadgeData.Create(AccountRankStyles.Worn(_account?.RankTags ?? [], _wornRankTags), _text.Get,
             SponsorBadgePreference.Color(follow, _account?.DanmakuStyle?.Id),
             _highContrast, _reduceMotion, _text.Language);
         if (_nicknameRankBadges.SequenceEqual(badges)) return false;

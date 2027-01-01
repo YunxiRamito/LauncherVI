@@ -38,7 +38,52 @@ internal static class ManagedExtraChecks
         ManagedExtraPlan? Plan(RepositoryVersion? v = null, InstalledPort? installed = null) =>
             ManagedExtraInstaller.Plan(installed ?? Installed(), v ?? version, context, id);
         var plan = Plan()!;
+        ManagedExtraPlan? Selected(string? selectedRepo = repo, string? build = "v", string? source = null,
+            string? picker = repo, int length = 64) =>
+            ManagedExtraRequest.Select(selectedRepo, "custom", repo, picker, build, new string('a', length), source,
+                _ => Installed(), (_, _) => version, (_, _) => context);
+        check(Selected()?.Identity == plan.Identity, "AI offers exact installed extra");
+        check(Selected(null) == null && Selected("custom") == null && Selected(picker: "other") == null &&
+            Selected(build: "old") == null, "AI rejects mismatched repository or build");
+        check(Selected(source: "override") == null && Selected(length: 0) == null, "AI requires online catalog");
         check(plan is not null && plan.Files.SequenceEqual(names), "only exact MinGW DLLs shown for approval");
+        foreach (string mode in new[] { "busy", "decline", "change", "cancel", "verify-cancel", "success", "save-error" })
+        {
+            var ports = new LauncherPortOperation();
+            using var stop = new CancellationTokenSource();
+            var selected = plan;
+            int installs = 0, saves = 0;
+            string requestResult = await ManagedExtraRequest.RunAsync(ports, repo, "v", id, () => mode == "busy",
+                () => true, () => selected, () => (root, "game.exe"),
+                () =>
+                {
+                    if (mode == "verify-cancel") stop.Cancel();
+                    return Task.FromResult<(string?, string?)>((target, "game.exe"));
+                },
+                (_, current, _) =>
+                {
+                    check(ports.IsBusy && current(), "approval owns lease " + mode);
+                    try
+                    {
+                        using var writer = File.OpenWrite(Path.Combine(target, "game.exe"));
+                        throw new Exception("unprotected executable");
+                    }
+                    catch (IOException) { }
+                    if (mode == "change") selected = null;
+                    if (mode == "cancel") stop.Cancel();
+                    return Task.FromResult(mode != "decline");
+                },
+                (_, _, _) => { installs++; return Task.FromResult(ManagedExtraResult.Installed); },
+                _ => { saves++; if (mode == "save-error") throw new IOException(); },
+                () => throw new Exception("unexpected quota"), stop.Token);
+            string expected = mode switch
+            {
+                "busy" => "busy", "change" => "target_changed", "cancel" or "verify-cancel" or "decline" => "cancelled", _ => "completed"
+            };
+            using var unlocked = File.OpenWrite(Path.Combine(target, "game.exe"));
+            check(!ports.IsBusy && requestResult == expected && installs == (expected == "completed" ? 1 : 0)
+                && saves == installs, "managed request " + mode);
+        }
         foreach (var invalid in new[]
         {
             spec.Replace(sha, "abc"), spec.Replace("https:", "http:"),

@@ -4,6 +4,32 @@ using Microsoft.Win32;
 
 namespace LauncherVI;
 
+internal enum FrameRateSource { Empty, Estimate, Version, Device, Repository }
+
+internal readonly record struct FrameProjection(VersionFps? Version, SiteRepoGpuStatsEntry? Device,
+    double? Estimate, double? Rate, FrameRateSource Source, bool SummaryCached, bool DetailsCached)
+{
+    internal static string SelectGpu(string local, string? configured) =>
+        string.IsNullOrWhiteSpace(configured) ? local : configured.Trim();
+
+    internal static Task<string> DetectGpuAsync(CancellationToken token) =>
+        Task.Run(PortWatchParser.DetectLocalGpu, token);
+
+    internal static FrameProjection From(PortWatchSnapshot? snapshot, string repo, string name, string gpu)
+    {
+        if (snapshot is null) return default;
+        var (version, device) = PortWatchParser.ForPreview(snapshot, repo, name, gpu);
+        var estimate = version?.Estimate(gpu);
+        var rate = estimate ?? version?.Average ?? device?.AvgFps ?? snapshot.SiteStats?.Repos
+            .FirstOrDefault(row => string.Equals(row.Repo, repo, StringComparison.OrdinalIgnoreCase))?.AvgFps;
+        var source = rate is not > 0 ? FrameRateSource.Empty : estimate.HasValue ? FrameRateSource.Estimate
+            : version != null ? FrameRateSource.Version : device != null ? FrameRateSource.Device : FrameRateSource.Repository;
+        return new(version, device, estimate, rate, source,
+            rate > 0 && snapshot.PreviewFromCache(repo, source == FrameRateSource.Device ? device : null),
+            snapshot.PreviewFromCache(repo, device));
+    }
+}
+
 internal sealed class PortWatchSnapshot
 {
     public DateTimeOffset? UpdatedAt { get; set; }

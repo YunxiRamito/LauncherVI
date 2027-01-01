@@ -80,6 +80,7 @@ internal static class LauncherMemoryCleanup
         token.ThrowIfCancellationRequested();
         if (!NeedsCleanup(sample)) return MemoryCleanupResult.Skipped;
         onStarting?.Invoke();
+        token.ThrowIfCancellationRequested();
         MemoryCleanupResult result;
         try
         {

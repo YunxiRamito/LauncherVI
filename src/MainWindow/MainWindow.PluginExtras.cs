@@ -27,17 +27,15 @@ public sealed partial class MainWindow
         }
     }
 
-    async Task<ThemePackInfo?> IPluginHostBridge.InstallThemePackAsync(string archivePath)
+    async Task<ThemePackInfo?> IPluginHostBridge.InstallThemePackAsync(string archivePath, CancellationToken token)
     {
         // Importing a validated native skin does not require WebView2.
         try
         {
-            if (_themePackStore is null)
-                _themePackStore = new LauncherThemePackStore();
-            LauncherThemePack installed = await _themePackStore.InstallArchiveAsync(archivePath, _modules.Token);
-            PreferencesPane.ForgetThemeInstall(installed.Id);
-            await UpdateThemeInventoryAsync(BeginThemeScan());
-            return ToThemePackInfo(installed);
+            if (_closed || _modules.Stopping) return null;
+            var installed = await ImportThemeAsync(archivePath, token);
+            return installed == null || _closed || _modules.Stopping || token.IsCancellationRequested
+                ? null : ToThemePackInfo(installed);
         }
         catch (Exception error) when (error is LauncherThemePackStoreException or IOException
                                           or UnauthorizedAccessException or InvalidDataException
@@ -48,27 +46,29 @@ public sealed partial class MainWindow
         }
     }
 
-    bool IPluginHostBridge.UninstallThemePack(string themePackId)
+    async Task<bool> IPluginHostBridge.UninstallThemePackAsync(string id, CancellationToken token)
     {
-        var store = _themePackStore;
-        if (store is null || string.IsNullOrWhiteSpace(themePackId) || SkinEditorOpen ||
-            PreferencesPane.IsThemeBusy(themePackId.ToLowerInvariant()))
-            return false;
-
+        if (_closed || _modules.Stopping || SkinEditorOpen) return false;
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, _modules.Theme.Token);
         try
         {
-            string id = themePackId.ToLowerInvariant();
-            if (!store.Uninstall(id)) return false;
-            PreferencesPane.ForgetThemeInstall(id);
-            _ = _modules.Theme.RunAsync("plugin-themes", () => UpdateThemeInventoryAsync(BeginThemeScan()));
-            return true;
+            var removed = await _themeCatalog.RemovePluginThemeAsync(id, PreferencesPane.IsThemeBusy, lifetime.Token);
+            return removed != null && RefreshRemovedTheme(removed);
         }
-        catch (Exception error) when (error is LauncherThemePackStoreException or IOException
-                                          or UnauthorizedAccessException or InvalidDataException)
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return false; }
+        catch (Exception error) when (ThemeCatalogSession.IsStoreError(error) || error is InvalidDataException)
         {
             LauncherLog.Write("plugins", $"插件卸载主题包失败：{error.Message}");
             return false;
         }
+    }
+
+    private bool RefreshRemovedTheme(string id)
+    {
+        if (_closed || _modules.Stopping) return false;
+        PreferencesPane.ForgetThemeInstall(id);
+        _ = _modules.Theme.RunAsync("plugin-themes", () => UpdateThemeInventoryAsync(BeginThemeScan()));
+        return true;
     }
 
     Task<string?> IPluginHostBridge.PickPathAsync(PluginPathRequest request)

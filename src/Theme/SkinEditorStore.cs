@@ -34,8 +34,9 @@ internal sealed class SkinEditorStore
         if (!_readable || _file != file) return false;
         try
         {
-            string json = draft.Serialize();
             if (Read(file) != _snapshot) return false;
+            if (draft.Equivalent(Saved)) return true;
+            string json = draft.Serialize();
             if (json != _snapshot) writeAtomic(file, json);
             _snapshot = json;
             Saved = draft.Fork();
@@ -61,4 +62,34 @@ internal sealed class SkinEditorStore
 
     private static bool StorageError(Exception error) => error is IOException or UnauthorizedAccessException or
         NotSupportedException or ArgumentException or JsonException or InvalidDataException or System.Security.SecurityException;
+}
+
+internal sealed class SkinEditorSession(Func<string> file, Action<string, string> write)
+{
+    private readonly SkinEditorStore _store = new();
+    internal SkinEditorModel Saved => _store.Saved;
+    internal SkinEditorModel? Draft { get; private set; }
+    private string? _origin;
+
+    internal void Load()
+    {
+        // Keep the original snapshot for the entire edit, including view reattachment.
+        if (Draft == null) _store.Load(file());
+    }
+
+    internal SkinEditorModel? Begin()
+    {
+        _origin = file();
+        return Draft = _store.Load(_origin, refresh: true) ? Saved.Fork() : null;
+    }
+
+    internal void End()
+    {
+        Draft = null;
+        _origin = null;
+    }
+
+    internal bool Commit(SkinEditorModel draft) =>
+        ReferenceEquals(draft, Draft) && _origin is { } path && path == file() &&
+        _store.Save(path, draft, write);
 }

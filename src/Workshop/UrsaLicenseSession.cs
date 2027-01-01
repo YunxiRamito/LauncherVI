@@ -3,9 +3,11 @@ using LauncherVI.Engine;
 
 namespace LauncherVI;
 
-public sealed partial class WorkshopPane
+// The workshop owns the check in flight. Other panes receive only a label reader.
+internal sealed class UrsaLicenseSession(CancellationToken lifetime = default)
 {
-    private const string UrsaActivatorName = "Ursa_卡密激活器.exe";
+    internal CancellationToken Lifetime { get; } = lifetime;
+    internal const string UrsaActivatorName = "Ursa_卡密激活器.exe";
     internal static bool IsUrsaInstallation(WorkshopInstalledRecord record) =>
         record is { Kind: "mod", Id: "community.ursa", SourceType: "workshop", PackLayout: "ursa-v1",
             InstalledPath.Length: > 0, PackTargetPrefix: null or "" or "bin", PackComponents.Count: > 0 } &&
@@ -13,10 +15,10 @@ public sealed partial class WorkshopPane
 
     // The installed prefix is part of the ledger. Never reinterpret an existing
     // installation using a path from a newer catalog.
-    private static string InstalledUrsaDirectory(WorkshopInstalledRecord record) =>
+    internal static string InstalledUrsaDirectory(WorkshopInstalledRecord record) =>
         record.PackTargetPrefix == "bin" ? Path.Combine(record.InstalledPath, "bin") : record.InstalledPath;
 
-    private static string? UrsaLicensePath(string directory, bool forActivation = false)
+    private static string? UrsaLicensePath(string directory)
     {
         string current = Path.Combine(directory, "ursa_data", "4s", "ursa_seat.lic");
         string legacy = Path.Combine(directory, "mods", "ursa_4s", "ursa_seat.lic");
@@ -24,15 +26,24 @@ public sealed partial class WorkshopPane
             return null;
         bool hasCurrent = File.Exists(current);
         // Either installed helper may write its own location, even when the other license exists.
-        if ((!hasCurrent || forActivation) && !SafeLocation(legacy)) return null;
+        if (!SafeLocation(legacy)) return null;
         return hasCurrent ? current : legacy;
 
-        bool SafeLocation(string path) =>
-            !LauncherPaths.HasReparsePoint(directory, Path.GetDirectoryName(path)!) &&
-            !Directory.Exists(path) && (!File.Exists(path) || LauncherPaths.TryResolveFileInside(directory, path, out _));
+        bool SafeLocation(string path)
+        {
+            // A file occupying a directory segment or a dangling link is not a missing license.
+            for (var folder = Path.GetDirectoryName(path); folder is not null &&
+                 !LauncherWorkshopRegistry.SameNormalizedPath(directory, folder); folder = Path.GetDirectoryName(folder))
+            {
+                if (File.Exists(folder) || new DirectoryInfo(folder).LinkTarget is not null) return false;
+            }
+            return !LauncherPaths.HasReparsePoint(directory, Path.GetDirectoryName(path)!) &&
+                !Directory.Exists(path) && new FileInfo(path).LinkTarget is null &&
+                (!File.Exists(path) || LauncherPaths.TryResolveFileInside(directory, path, out _));
+        }
     }
 
-    private static FileStream? LockInstalledActivator(WorkshopItem item, WorkshopInstalledRecord record,
+    internal static FileStream? LockInstalledActivator(WorkshopItem item, WorkshopInstalledRecord record,
         CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
@@ -66,7 +77,7 @@ public sealed partial class WorkshopPane
             record.FileHashes is null || !record.FileHashes.TryGetValue(member, out var expected) ||
             expected is not { Length: 64 }) return null;
         string directory = InstalledUrsaDirectory(record);
-        if (UrsaLicensePath(directory, forActivation: true) is null ||
+        if (UrsaLicensePath(directory) is null ||
             File.Exists(Path.Combine(record.InstalledPath, "game_scarlett_master.exe")) ||
             !LauncherPaths.TryResolveFileInside(directory, Path.Combine(directory, UrsaActivatorName), out string executable))
             return null;
@@ -88,19 +99,26 @@ public sealed partial class WorkshopPane
 
     // Only the official status/activation response can create a positive result.
     // No code, token or license content is stored, and nothing is persisted.
-    private sealed record LicenseCheck(string InstallId, string InstalledAt, string Digest, string LicensePath,
-        long LastWritten, long Length, UrsaActivatorCli.State State);
-    private static readonly Dictionary<string, LicenseCheck> LicenseChecks = new(StringComparer.OrdinalIgnoreCase);
+    internal sealed record Installation(string Directory, string InstallId, string InstalledAt, string Digest,
+        string Repo, string Build, string Version);
+    internal sealed record Probe(Installation Target, string LicensePath, long LastWritten, long Length,
+        bool Activating = false);
+    private readonly Dictionary<string, (Probe Snapshot, UrsaActivatorCli.State State)> _checks =
+        new(StringComparer.OrdinalIgnoreCase);
+    private Probe? _pending;
 
-    private static LicenseCheck? LicenseSnapshot(WorkshopInstalledRecord record, string directory, UrsaActivatorCli.State state)
+    private Probe? Snapshot(WorkshopInstalledRecord record)
     {
+        if (Lifetime.IsCancellationRequested || !record.Enabled || !IsUrsaInstallation(record)) return null;
         try
         {
+            string directory = InstalledUrsaDirectory(record);
             if (UrsaLicensePath(directory) is not { } path) return null;
             var file = new FileInfo(path);
             if (file.Exists && file.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
-            return new(LauncherWorkshopStore.ModInstallId(record), record.InstalledAt, record.Sha256, path,
-                file.Exists ? file.LastWriteTimeUtc.Ticks : 0, file.Exists ? file.Length : -1, state);
+            return new(new(directory, LauncherWorkshopStore.ModInstallId(record), record.InstalledAt, record.Sha256,
+                record.TargetRepo, record.TargetBuildId, record.TargetVersion), path,
+                file.Exists ? file.LastWriteTimeUtc.Ticks : 0, file.Exists ? file.Length : -1);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -108,35 +126,65 @@ public sealed partial class WorkshopPane
         }
     }
 
-    internal static void CachePackLicense(WorkshopInstalledRecord record, UrsaActivatorCli.State state)
+    internal Probe? BeginCheck(WorkshopInstalledRecord record)
     {
-        if (!IsUrsaInstallation(record)) return;
-        string directory = InstalledUrsaDirectory(record);
-        lock (LicenseChecks)
+        lock (_checks)
         {
-            LicenseChecks.Remove(directory);
-            if (!record.Enabled || state is not (UrsaActivatorCli.State.Activated or UrsaActivatorCli.State.NotActivated) ||
-                LicenseSnapshot(record, directory, state) is not { } snapshot) return;
-            if (LicenseChecks.Count >= 32) LicenseChecks.Remove(LicenseChecks.Keys.First());
-            LicenseChecks[directory] = snapshot;
+            if (IsUrsaInstallation(record)) _checks.Remove(InstalledUrsaDirectory(record));
+            return _pending = Snapshot(record);
         }
     }
 
-    internal static string PackLicenseLabel(WorkshopInstalledRecord record, string language)
+    internal bool CanActivate(WorkshopInstalledRecord record, Probe probe)
+    {
+        lock (_checks)
+            return _pending is null && _checks.TryGetValue(probe.Target.Directory, out var cached) &&
+                ReferenceEquals(probe, cached.Snapshot) && cached.State == UrsaActivatorCli.State.NotActivated &&
+                probe == Snapshot(record);
+    }
+
+    internal Probe? BeginActivation(WorkshopInstalledRecord record, Probe probe)
+    {
+        lock (_checks)
+        {
+            if (!CanActivate(record, probe)) return null;
+            _checks.Remove(probe.Target.Directory);
+            return _pending = probe with { Activating = true };
+        }
+    }
+
+    internal bool TryComplete(WorkshopInstalledRecord record, Probe probe, UrsaActivatorCli.State state)
+    {
+        lock (_checks)
+        {
+            if (!ReferenceEquals(_pending, probe)) return false;
+            _pending = null;
+            // A status query cannot bless a different license that appeared while the helper ran.
+            // Only a successful activation is expected to create or replace the license.
+            if (state is not (UrsaActivatorCli.State.Activated or UrsaActivatorCli.State.NotActivated) ||
+                Snapshot(record) is not { } live || live.Target != probe.Target ||
+                (probe.Activating ? state != UrsaActivatorCli.State.Activated : live != probe)) return false;
+            if (_checks.Count >= 32) _checks.Remove(_checks.Keys.First());
+            _checks[probe.Target.Directory] = (probe.Activating ? live : probe, state);
+            return true;
+        }
+    }
+
+    internal string PackLicenseLabel(WorkshopInstalledRecord record, string language)
     {
         if (!IsUrsaInstallation(record)) return "";
         string directory = InstalledUrsaDirectory(record);
-        lock (LicenseChecks)
+        lock (_checks)
         {
             // Cold rows do no I/O. Keep one result per installation directory so
             // switching license paths cannot revive an old cached result.
-            if (LicenseChecks.TryGetValue(directory, out var cached))
+            if (_checks.TryGetValue(directory, out var cached))
             {
-                if (record.Enabled && cached == LicenseSnapshot(record, directory, cached.State))
+                if (cached.Snapshot == Snapshot(record))
                     return cached.State == UrsaActivatorCli.State.Activated
                         ? LauncherWorkshopStore.Loc(language, "已激活", "已啟用", "Activated", "認証済み")
                         : LauncherWorkshopStore.Loc(language, "待激活", "待啟用", "Activation required", "未認証");
-                LicenseChecks.Remove(directory);
+                _checks.Remove(directory);
             }
         }
         return LauncherWorkshopStore.Loc(language, "待检查", "待檢查", "Not checked", "未確認");
