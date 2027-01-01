@@ -50,7 +50,7 @@ internal static partial class LauncherWorkshopStore
         if (record.Kind != "mod" || !Path.IsPathFullyQualified(root)) return ModHealth.Conflict;
         if (!Directory.Exists(root) || record.Files.Count == 0) return ModHealth.Missing;
         if ((record.PackLayout is not null || record.PackComponents is not null) &&
-            (record.DisabledFiles.Count != 0 || record.Files.Any(IsToggleablePlugin)) &&
+            (record.PackLayout == "ursa-v1" || record.DisabledFiles.Count != 0 || record.Files.Any(IsToggleablePlugin)) &&
             !ValidPackInventory(record)) return ModHealth.Conflict;
         if (IsXboxTrigger(record.Id)) return ValidTriggerRecord(record) ? ModHealth.Ready : ModHealth.Conflict;
         var status = ModHealth.Ready;
@@ -83,6 +83,9 @@ internal static partial class LauncherWorkshopStore
                 if (requireExact || ProtectedViseRecord(record)) return ModHealth.Conflict;
                 continue;
             }
+            // A new copy may only be adopted from an exact source. The two
+            // generated tables are mutable only in an already-owned installation.
+            if (!requireExact && OwnedUrsaMergedTable(record, rel)) continue;
             if (hash.Equals(ComputeFileSha256(path), StringComparison.OrdinalIgnoreCase)) continue;
             if (requireExact || entry || (!IsPersonalSetting(record, rel) &&
                 !(configs ??= ModMenu.ModifiedConfigs(record)).Contains(rel))) return ModHealth.Conflict;

@@ -74,6 +74,16 @@ python -B -X utf8 tests/mcp-server/evidence_stdio.py $launcher $tmp
 
 修改工坊模组包时，运行 `dotnet run --project tests/workshop-store -- --packs` 和 `dotnet run --project tests/workshop-store -- --mod-menu`。前者用合成 ZIP 验证核心 DLL、数据扩展、启停、菜单读写、补缺、升级、回滚和卸载。DLL 仅含测试文本，不会加载。在工作区运行器中另执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -ModPackMenuOnly`，检查离屏 Mod 管理页是否保留组件管理按钮，并能通过「更多 → 菜单」打开设置、取消且不改文件。
 
+Ursa 升级还需验证新旧文件目录不能混装。上述离屏检查会从组件选择进入 X2 移除确认并取消。`--packs` 还覆盖中断后重试、授权文件切换、会话取消、过期回执和正式激活写入新目录的模拟情形。用 `dotnet run --project tests/workshop-store -- --install-notifications` 验证窗口关闭后释放授权读取入口，新窗口只读取自己的会话。
+
+维护者持有已审核的本地制品时，可在隔离的工作区运行器中按需执行以下命令。每份目录 JSON 仅含一条 `community.ursa`，ZIP 目录只读。测试使用临时构建目录，不运行包内程序，不请求激活，不代表实际游戏兼容性。
+
+```powershell
+dotnet run --project tests/workshop-store -- --pack-fixture $newCatalog $newZips
+dotnet run --project tests/workshop-store -- --pack-profile-fixture $newCatalog $newZips
+dotnet run --project tests/workshop-store -- --pack-upgrade-fixture $oldCatalog $oldZips $newCatalog $newZips
+```
+
 在配置了项目临时目录的工作区运行器中，使用 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -EvidenceOnly` 验证离屏 WinUI 控件。该入口使用离线模型和模拟配置，检查取消草稿、取消与确认设置变更、配置读回、不同版本隔离和撤销本机权限。另用合成的外观文件验证恢复主题时保留壁纸、旧值可供撤销、超限备份不可用。
 
 修改插件授权界面时，在同一运行器中执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -PluginsOnly`。它操作离屏的插件页、风险确认框和模式按钮，检查四种语言下的受限状态、确认、取消、拒写重试及损坏配置。检查实际窗口排版和真实插件兼容性需要另行验收。该脚本复制 Git 已跟踪的源码，新文件要先加入索引。
