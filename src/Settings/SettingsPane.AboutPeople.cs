@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
 using System.Runtime.InteropServices;
@@ -41,21 +39,7 @@ public sealed partial class SettingsPane
         return string.Equals(value, key, StringComparison.Ordinal) ? fallback : value;
     }
 
-    internal static void OpenExternalUrl(string? url)
-    {
-        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out Uri? uri) ||
-            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
-            return;
-
-        try
-        {
-            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
-        }
-        catch (Exception error) when (error is Win32Exception or InvalidOperationException or PlatformNotSupportedException)
-        {
-            LauncherLog.Write("about", $"打开外部链接失败（{uri.AbsoluteUri}）：{error.Message}");
-        }
-    }
+    internal static void OpenExternalUrl(string? url) => LauncherPaths.OpenExternal(url);
 
     private void AboutExternalLink_Click(object sender, RoutedEventArgs args)
     {

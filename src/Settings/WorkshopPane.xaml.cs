@@ -1740,13 +1740,13 @@ public sealed partial class WorkshopPane : UserControl
             actions.Children.Add(uninstallBtn);
         }
 
-        if (!string.IsNullOrWhiteSpace(item.SourceUrl))
+        if (LauncherPaths.ExternalWebUrl(item.SourceUrl) is { } sourceUrl)
         {
             var srcBtn = CreateActionButton(T("workshopSource", "源码/详情"), primary: false, enabled: true, $"WorkshopSource_{item.Kind}_{item.Id}");
             srcBtn.Click += (_, _) =>
             {
                 SoundRequested?.Invoke(this, "selected");
-                LauncherPaths.OpenExternal(item.SourceUrl);
+                LauncherPaths.OpenExternal(sourceUrl);
             };
             actions.Children.Add(srcBtn);
         }

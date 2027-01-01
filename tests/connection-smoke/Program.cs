@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using LauncherVI;
+using LauncherVI.Engine;
 
 string workspace = Path.GetFullPath(Environment.CurrentDirectory);
 while (!File.Exists(Path.Combine(workspace, "LauncherVI.csproj")))
@@ -17,6 +18,24 @@ void Check(bool condition, string name)
     if (!condition) throw new InvalidOperationException("FAIL: " + name);
     passed++;
     Console.WriteLine("PASS: " + name);
+}
+
+Check(LauncherPaths.ExternalWebUrl(" HTTPS://EXAMPLE.ORG/a b?q=1#more ") == "https://example.org/a%20b?q=1#more" &&
+      LauncherPaths.ExternalWebUrl("http://example.org") == "http://example.org/", "Open only the normalized web URL");
+foreach (var target in new string?[] { null, " ", "search-ms:query", "ms-settings:privacy", "mailto:a@example.org",
+             "file:///C:/sample.txt", @"C:\sample.txt", @"\\host\share", "relative.txt", "//example.org/path",
+             "https://user@example.org", "https://example.org/\nnext", @"https:\\example.org", "https://" })
+    Check(LauncherPaths.ExternalWebUrl(target) is null, $"Reject non-web or ambiguous target: {System.Text.Json.JsonSerializer.Serialize(target)}");
+
+{
+    const string link = "https://example.org/新闻?q=发布#详情";
+    var timeline = new[] { "ms-settings:privacy", link, "https://example.org/" + new string('x', 500) }
+        .Select(url => new { title = "新闻", url });
+    var dataJson = System.Text.Json.JsonSerializer.SerializeToElement(new { timeline });
+    var events = LauncherDashboardCardsClient.Parse(dataJson, "zh-Hant", 10).Timeline;
+    Check(events.Count == 3 && events[0].Title is "新闻" or "新聞" && events[0].Url == null && events[2].Url == null &&
+          events[1].Url == new Uri(link).AbsoluteUri, "Keep events without linking invalid, translated or truncated URLs");
+    Check(new LauncherDashboardEvent("Cached", null, @"C:\sample.txt").Url == null, "Cached cards use the same web policy");
 }
 
 foreach (string broken in new[] { "account", "refresh", "presence", "warning" })

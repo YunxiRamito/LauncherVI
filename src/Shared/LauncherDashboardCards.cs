@@ -28,7 +28,11 @@ public sealed class LauncherDashboardCardsChangedEventArgs : EventArgs
     }
 }
 
-internal sealed record LauncherDashboardEvent(string Title, string? Date, string? Url = null);
+internal sealed record LauncherDashboardEvent(string Title, string? Date, string? Url = null)
+{
+    // Both cached and online cards must keep the event, but never navigate to a truncated URL.
+    public string? Url { get; } = Url is { Length: <= 500 } ? LauncherPaths.ExternalWebUrl(Url) : null;
+}
 
 internal sealed record LauncherDashboardProject(string Repository, string Title, string? Progress, string? Status);
 
@@ -216,10 +220,9 @@ internal static class LauncherDashboardCardsClient
             if (title is null)
                 continue;
             var rawDate = EmptyToNull(ReadString(entry, "date", language));
-            var rawUrl = EmptyToNull(ReadString(entry, "url", language));
+            var rawUrl = ReadString(entry, "url", language, translate: false);
             entries.Add(new LauncherDashboardEvent(BoundText(title, 500),
-                rawDate is null ? null : BoundText(rawDate, 80),
-                rawUrl is null ? null : BoundText(rawUrl, 500)));
+                rawDate is null ? null : BoundText(rawDate, 80), rawUrl));
         }
         return entries;
     }
@@ -260,8 +263,14 @@ internal static class LauncherDashboardCardsClient
     private static string BoundText(string value, int maxLength) =>
         value.Length <= maxLength ? value : value[..(maxLength - 1)].TrimEnd() + "…";
 
-    private static string? ReadString(JsonElement element, string property, string language)
+    private static string? ReadString(JsonElement element, string property, string language, bool translate = true)
     {
+        string Read(JsonElement field)
+        {
+            string raw = field.GetString() ?? string.Empty;
+            return translate ? TranslateChinese(raw, language) : raw;
+        }
+
         if (TryProperty(element, "translations", out var translations) && translations.ValueKind == JsonValueKind.Object)
         {
             var languageKeys = language switch
@@ -275,11 +284,11 @@ internal static class LauncherDashboardCardsClient
             {
                 if (TryProperty(translations, key, out var localized) && localized.ValueKind == JsonValueKind.Object &&
                     TryProperty(localized, property, out var translated) && translated.ValueKind == JsonValueKind.String)
-                    return TranslateChinese(translated.GetString() ?? string.Empty, language);
+                    return Read(translated);
             }
         }
         return TryProperty(element, property, out var value) && value.ValueKind == JsonValueKind.String
-            ? TranslateChinese(value.GetString() ?? string.Empty, language) : null;
+            ? Read(value) : null;
     }
 
     private static bool TryNumber(JsonElement element, string property, out decimal number)
@@ -306,9 +315,13 @@ internal static class LauncherDashboardCardsClient
 
     private static string? EmptyToNull(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-    private static string TranslateChinese(string value, string language) => language == "zh-Hant"
-        ? Strings.StrConv(value, VbStrConv.TraditionalChinese, 0x0404) ?? value
-        : value;
+    private static string TranslateChinese(string value, string language)
+    {
+        if (language != "zh-Hant" || !OperatingSystem.IsWindows()) return value;
+        // Some Windows installations lack the optional Traditional Chinese locale.
+        try { return Strings.StrConv(value, VbStrConv.TraditionalChinese, 0x0404) ?? value; }
+        catch (ArgumentException) { return value; }
+    }
 
     private static LauncherDashboardCardsSnapshot Empty { get; } = new(false, null, null, null, Array.Empty<LauncherDashboardEvent>(), null, null, Array.Empty<LauncherDashboardProject>());
 }
