@@ -221,7 +221,8 @@ Check(LaunchTrial.ReadClassic(fg)["fgType"] == "fsr" && fsr.Conflict(null, fg, n
 fg.FgType = "dlss";
 Check(fsr.Conflict(null, fg, new()) == "fgType", "adapter adjustment must be disclosed");
 
-var vodka = new PortLaunchProfile("vodka", new PortProfileOption("upscaler", "ini", new PortProfileChoice("fsr")));
+var vodka = new PortLaunchProfile("vodka", new PortProfileOption("upscaler", "ini",
+    new PortProfileChoice("off"), new PortProfileChoice("fsr")));
 Check(LaunchTrial.ReadPicture(vodka, new Dictionary<string, string>(), LauncherPaths.DataDir)["upscaler"] == "default",
     "no INI created yet uses defaults");
 using (var locked = File.Open(Path.Combine(LauncherPaths.DataDir, "picture.ini"), FileMode.CreateNew,
@@ -251,10 +252,17 @@ GameSettingPins.Apply(vodka, pin, plan.Env, null, false, plan.Args);
 Check(upscale.Conflict(vodka, input.Params, plan) == "upscaler" && plan.Env["LARP_UPSCALER"] == "xess",
     "contract value is not replaced");
 plan.Env.Clear();
+var noSwitch = new PortLaunchProfile("vodka", new PortProfileOption("upscaler", "ini", new PortProfileChoice("fsr")));
+GameSettingPins.Apply(noSwitch, pin, plan.Env, null, true, plan.Args);
+Check(plan.Env.GetValueOrDefault("LARP_UPSCALER") == "fsr" && upscale.Conflict(noSwitch, input.Params, plan) is null,
+    "a stale workaround cannot override a trial on a profile without an off switch");
+plan.Env.Clear();
+GameSettingPins.Apply(vodka, pin, plan.Env, new HashSet<string> { "LARP_UPSCALER" }, true, plan.Args);
+Check(plan.Env.Count == 0 && upscale.Conflict(vodka, input.Params, plan) == "upscaler",
+    "a protected key blocks both the workaround and the trial, and reports the skipped pin");
 GameSettingPins.Apply(vodka, pin, plan.Env, null, true, plan.Args);
-Check(upscale.Conflict(vodka, input.Params, plan) == "upscaler", "skipped pin cannot silently pass");
-plan.Env["LARP_UPSCALER"] = "off";
-Check(upscale.Conflict(vodka, input.Params, plan) == "upscaler", "RDNA workaround preserved");
+Check(plan.Env.GetValueOrDefault("LARP_UPSCALER") == "off" && upscale.Conflict(vodka, input.Params, plan) == "upscaler",
+    "the supported RDNA workaround takes precedence and the trial reports the conflict");
 plan.Args.Add("--set=LARP_UPSCALER=fsr");
 Check(upscale.Conflict(vodka, input.Params, plan) is null, "matching explicit value can proceed");
 
