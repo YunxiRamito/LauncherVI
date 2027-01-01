@@ -40,7 +40,7 @@ public sealed partial class MainWindow
     private void SyncDatabasePage(ScoutSection? section = null)
     {
         bool show = OnLaunchPage;
-        Stage.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        Stage.Visibility = _basePage == ShellPage.Home ? Visibility.Visible : Visibility.Collapsed;
         DatabaseHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         DatabaseHost.IsHitTestVisible = !MainInteractionBlocked;
         if (!show) return;

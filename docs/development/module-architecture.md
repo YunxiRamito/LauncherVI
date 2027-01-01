@@ -45,17 +45,17 @@ Core 不引用 WinUI、窗口、引擎或具体业务实现。应用装配层创
 
 | 模块 | 负责的决策与写入 | 从这里开始 |
 | --- | --- | --- |
-| Account | 登录、续期、退出和账号偏好。请求绑定登录会话与线路，迟到响应不能覆盖新选择。 | [Account](../../src/Account/)、[账号客户端](../../src/Shared/LauncherAccountClient.cs) |
-| GameLaunch | 启动预检、部署与编译顺序、进程交接、采样、停止、退出和重试。准备中断后仍跟踪已启动的游戏，按进程的实际结果记录退出。正常结束时依照设置和用户操作决定是否等待本局上报、备份与提示关闭后退出。 | [启动流程](../../src/Launch/GameLaunchFlow.cs)、[运行采样](../../src/Launch/GameRunSampling.cs)、[退出流程](../../src/Launch/GameExitFlow.cs)、[退出决策](../../src/Launch/GameExitCompletion.cs) |
+| Account | 登录、续期、退出和账号偏好。联机授权跟随同次登录续期。请求绑定登录会话与线路，迟到响应不能覆盖新选择。 | [Account](../../src/Account/)、[账号客户端](../../src/Shared/LauncherAccountClient.cs) |
+| GameLaunch | 启动预检、部署与编译顺序、进程交接、采样、停止、退出和重试。准备中断后仍跟踪已启动的游戏，按进程的实际结果记录退出。管理联机选择、SixM 文件对与启动前复查。正常结束时依照设置和用户操作决定是否等待本局上报、备份与提示关闭后退出。 | [启动流程](../../src/Launch/GameLaunchFlow.cs)、[联机](../../src/Launch/MultiplayerSession.cs)、[运行采样](../../src/Launch/GameRunSampling.cs)、[退出流程](../../src/Launch/GameExitFlow.cs)、[退出决策](../../src/Launch/GameExitCompletion.cs) |
 | Save | 存档组、继续游戏选档、本地与云端备份、恢复和按账号授权。在线启动前校对最新进度，确认替换后复用启动租约执行单槽事务并重建基线。正常退出后只处理本次变化的最新槽。重试需复核账号、版本、目录及原进度。 | [Save](../../src/Save/)、[启动校对](../../src/Save/CloudSaveLaunch.cs)、[备份会话](../../src/Save/CloudSaveSession.cs)、[LauncherSaves](../../src/Engine/LauncherSaves.cs)、[云存档客户端](../../src/Shared/LauncherCloudSaveClient.cs) |
-| Workshop | 工坊分发、安装登记、依赖、传输、升级和卸载。按发布清单核对组件权限，更新前由 Mod 识别应保留的玩家配置。Ursa 授权检查随工坊会话结束，Mod 页只读取状态。接收方刷新失败不得改变已完成的检查或安装结果。 | [模组包部署](../../src/Workshop/LauncherWorkshopStore.Packs.cs)、[Ursa 授权](../../src/Workshop/UrsaLicenseSession.cs)、[检查与进度](../../src/Workshop/WorkshopUpdateNotifications.cs)、[安装通知](../../src/Workshop/WorkshopInstallNotifications.cs)、[设置页订阅](../../src/Settings/SettingsPane.WorkshopBindings.cs) |
+| Workshop | 工坊分发、安装登记、依赖、传输、升级和卸载。按发布清单核对组件权限，更新前由 Mod 识别应保留的玩家配置。负责 Ursa v1 升级和 v2 切换时的文件归属、冲突与隔离。Ursa 授权检查随工坊会话结束，Mod 页只读取状态。接收方刷新失败不得改变已完成的检查或安装结果。 | [模组包部署](../../src/Workshop/LauncherWorkshopStore.Packs.cs)、[Ursa 授权](../../src/Workshop/UrsaLicenseSession.cs)、[检查与进度](../../src/Workshop/WorkshopUpdateNotifications.cs)、[安装通知](../../src/Workshop/WorkshopInstallNotifications.cs)、[设置页订阅](../../src/Settings/SettingsPane.WorkshopBindings.cs) |
 | Mod | Mod 的启停、配置、目标归属、合并与冲突处理。多个设置入口共用同一配置会话和文件校验。 | [Mod](../../src/Mod/)、[菜单绑定](../../src/Workshop/ModMenu.Bindings.cs)、[文件合并](../../src/Engine/LauncherModMerge.cs) |
 | Repository | 端口目录、版本、契约、安装登记与部署。向启动流程返回已核对的构建。 | [Repository](../../src/Repository/)、[部署](../../src/Engine/RepositoryDeployment.cs) |
 | Theme | 外观、主题包、播放与预览。窗口按本次操作提交变更，MCP 提交前核对读取版本。先替换主文件，成功后才轮换备份。 | [外观会话](../../src/Theme/LauncherAppearanceSession.cs)、[共享写入](../../src/Settings/LauncherAppearance.Commit.cs)、[外观绑定](../../src/MainWindow/MainWindow.Themes.cs) |
 | Plugin | 插件发现、授权、加载、事件、独立进程通信和卸载。维护公开扩展契约。 | [Plugins](../../src/Plugins/)、[PluginApi](../../LauncherVI.PluginApi/) |
 | Update | 启动器更新发现、下载、验签、安装交接与回滚。手动与后台下载在交接前复核网络会话。端口和工坊仍各自决定版本及安装规则。 | [包传输](../../src/Updates/UpdatePackageTransfer.cs)、[更新库与助手](../../Updates/) |
 | AI | 对话、工具参数、权限与输出裁剪。工具操作复用目标模块的同一写入入口和确认规则。 | [Ai](../../src/Ai/)、[MCP](../../src/Mcp/) |
-| Connection | 网络状态、来源选择、离线切换和网络会话取消。工具写入核验通过后才切换本进程的代理。窗口重载只读配置，不推进备份。 | [连接设置](../../src/Connection/LauncherConnectionSettings.cs)、[网络会话](../../src/Connection/OnlineOperation.cs) |
+| Connection | 公共服务器目录可读镜像，受限连接与白名单申请仅走主站。网络状态、来源选择、离线切换和网络会话取消。工具写入核验通过后才切换本进程的代理。窗口重载只读配置，不推进备份。 | [联机请求](../../src/Connection/MultiplayerClient.cs)、[连接设置](../../src/Connection/LauncherConnectionSettings.cs)、[网络会话](../../src/Connection/OnlineOperation.cs) |
 | Widgets | 小组件的实例、布局、显示状态和交互。插件提供的小组件仍由 Plugin 核对加载权限。 | [Widgets](../../src/Widgets/)、[主页绑定](../../src/MainWindow/MainWindow.HomeCanvas.cs) |
 
 目录名可沿用现有拼写。新增逻辑优先放进负责的模块。旧实现按实际改动迁移，保留设置格式、路径保护、授权提示和失败补偿。仅拆分 `partial` 文件无法建立独立的状态所有权。

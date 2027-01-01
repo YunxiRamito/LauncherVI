@@ -337,7 +337,7 @@ string prerequisiteCs = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch",
 Assert(launchCs.Contains("onDeployment => EnsureInstalledAsync(job, repo, requestedVersion, requiredExtras, token, onDeployment,") &&
     launchCs.Contains("LaunchCurrent, guard)") && !launchCs.Contains("guard.Adopt(") &&
     installation.Contains("guard.Adopt(port.Version)") && installation.Contains("guard.Saved") &&
-    launchCs.Contains("new LaunchStages(oneClick, trial is not null, installAction is not null") &&
+    launchCs.Contains("new LaunchStages(oneClick, trial is not null || multiplayer is not null, installAction is not null") &&
     Regex.IsMatch(stages, @"await install\(\(\) =>\s*\{\s*if \(trial\) throw new InvalidOperationException\(trialError\);\s*deploy = true;") &&
     Regex.IsMatch(installation, @"InstallPolicy.For\([\s\S]*?installed\?\.IsAdopted == true[\s\S]*?VerifyCurrentAsync\([\s\S]*?if \(verified is not null\) return verified;[\s\S]*?if \(decision == InstallDecision.VerifyOnly\)[\s\S]*?return null;[\s\S]*?wanted = targetVersion;[\s\S]*?onDeployment\(\);[\s\S]*?beginProgress\(") &&
     launchCs.Contains("action => BeginInstallProgress(job, action, token)") &&
@@ -350,6 +350,17 @@ Assert(launchCs.Contains("onDeployment => EnsureInstalledAsync(job, repo, reques
     launchCs.Contains("flow.PublishStep(step, () => prerequisites.NeedsCompile(") &&
     launchFlow.Contains("bool deployed = step == LaunchStep.Deployed;") && launchFlow.Contains("key = needsCompile() ?"),
     "Repairing a damaged import must pin the chosen version and stop after deployment by default");
+Assert(runCs.Contains("captureRecovery: multiplayer is null") &&
+    runCs.IndexOf("await multiplayer.ResolveAsync(", StringComparison.Ordinal) >
+        runCs.IndexOf("await selected.HandoffAsync(", StringComparison.Ordinal) &&
+    runCs.Contains("LauncherLarpLaunch.MultiplayerEnvironmentFor(plan.Exe, environment,") &&
+    runCs.Contains("MultiplayerLaunch.Fresh(connection)") &&
+    runCs.IndexOf("multiplayer.RecordAsync", StringComparison.Ordinal) >
+        runCs.IndexOf("if (started is not { } game) return false;", StringComparison.Ordinal) &&
+    launchCs.Contains("multiplayer ? null : (retry, version) => RestartGameAsync(") &&
+    launchCs.Contains("new GameExitActions(() => _settingsSession.Current.Launch.ExitAfterGame, ExitFromTray,") &&
+    launchCs.Contains("BackupAfterGameAsync(cloud, retry, pairedScout)"),
+    "multiplayer resolves after plugins, only records a started game and never captures or retries as single player");
 string registration = File.ReadAllText(Path.Combine(repoRoot, "src", "Engine", "LauncherRepositoryRegistration.cs"));
 string verifyCurrent = MethodBody(registration, "VerifyCurrentAsync(");
 Assert(verifyCurrent.Contains("Same(current.Source, verified.Source)") &&

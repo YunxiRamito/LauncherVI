@@ -161,8 +161,102 @@ internal static partial class PackDeploymentChecks
             !File.Exists(At("runtime/winmm.dll")) && !File.Exists(At("winmm.dll")) &&
             File.ReadAllText(license) == "player", "Runtime copy or license ownership failure.");
         await CheckUrsa061Async(baseline, target, registry, ledger, archives, Package);
+        await CheckUrsaV2Async();
         await CheckNativeCoreAsync(baseline, target, registry, ledger);
         LauncherInstalledBuilds.Forget(target.Repo, target.Version, target.BuildId);
+
+        async Task CheckUrsaV2Async()
+        {
+            string[] binaries = ["winmm.dll", "mods/UrsaBootstrap.dll", "ursa_data/ursa_engine_v061.dll", "Ursa_卡密激活器.exe"];
+            const string handling = "ursa_data/vfs/platform/data/vehiclehandling.zmt";
+            const string lights = "ursa_data/vfs/stream/rvr_generated/lights_and_vehicleinfo.zmt";
+            const string garage = "ursa_data/4s/ursa_garage_store.json";
+            WorkshopItem Pack(params PackComponent[] parts) =>
+                ursa with { Pack = new("ursa-v2", parts, "ursa") };
+            var partialCore = Package("core", "0.9", binaries[..^1]);
+            Require(!(await Apply(Pack(partialCore), null, [])).Ok, "Accepted incomplete isolated core.");
+            foreach (string forbidden in new[] { "ursa_data/4S/Ursa_Seat.lic", "ursa_data/backup_legacy/archive.dat",
+                garage, "ursa_data/4s/ursa_plate_seals.json", "ursa_data/4s/ui_settings.json", "ursa_data/4s/ursa_perf_mode.json",
+                "ursa_data/other/URSA_SEAT.LIC", "native/winmm.dll", "plugins/ursa_core.asi",
+                "runtime/winmm.dll", "mods/sixm.dll", "mods/sixm_host.dll", "ursa_data/other.dll", "ursa_data/vfs/index.js",
+                "ursa_data/tools/other.ps1", "ursa_data/../outside.dat", @"ursa_data\vfs\bad.dat" })
+            {
+                var invalid = Package("core", "0.9", [.. binaries, forbidden]);
+                Require(!(await Apply(Pack(invalid), null, [])).Ok, $"Accepted restricted member {forbidden}");
+            }
+            var core = Package("core", "0.9", [.. binaries, "ursa_data/f8_zh/index.html",
+                "ursa_data/f8_zh/main.js", "ursa_data/f8_zh/style.css", "ursa_data/tools/apply_gpu_preset.ps1"]);
+            foreach (string forbidden in new[] { "ursa_data/vfs/side.dll", "ursa_data/f8_zh/extra.js",
+                "ursa_data/tools/apply_gpu_preset.ps1", "mods/extra.dat", garage, handling, lights })
+                Require(!(await Apply(Pack(core, Package("car", "0.9", forbidden)), null, ["car"])).Ok,
+                    $"Accepted privileged addon member {forbidden}");
+            core = Package("core", "0.9", [.. binaries, handling, lights, "ursa_data/f8_zh/index.html",
+                "ursa_data/f8_zh/main.js", "ursa_data/f8_zh/style.css", "ursa_data/tools/apply_gpu_preset.ps1"]);
+            var item = Pack(core, Package("car", "0.9", "ursa_data/vfs/car.zft", "ursa_data/4s/carpacks/car/info.json"));
+            Directory.CreateDirectory(At("runtime"));
+            Directory.CreateDirectory(At("plugins"));
+            Directory.CreateDirectory(At("ursa_data/4s"));
+            string first = At("plugins/ursa_core.asi"), second = At("mods/ursa_core.asi");
+            string seat = At("ursa_data/4s/ursa_seat.lic");
+            File.WriteAllText(first, "first");
+            File.WriteAllText(second, "second");
+            File.WriteAllText(seat, "owned by player");
+            File.WriteAllText(At(garage), "garage");
+            registry.Upsert(new WorkshopInstalledRecord
+            {
+                Kind = "mod", Id = "other", InstalledPath = root, TargetRepo = target.Repo,
+                Files = ["mods/ursa_core.asi"]
+            });
+            Require(!(await Apply(item, null, ["car"])).Ok && File.Exists(first) && File.Exists(second),
+                "Foreign legacy ownership was ignored.");
+            registry.Remove("mod", "other");
+            using (File.OpenRead(second))
+                Require(!(await Apply(item, null, ["car"])).Ok && File.Exists(first) && File.Exists(second),
+                    "A failed second move did not restore the first loose core.");
+            var result = await Apply(item, null, ["car"]);
+            Require(result.Ok && !File.Exists(first) && !File.Exists(second) &&
+                File.ReadAllText(At("runtime/winmm.dll")) == "0.9" &&
+                LauncherWorkshopStore.ValidPackInventory(Current()), "Isolated deployment failed. " + result.Message);
+            File.WriteAllText(At(handling), "merged");
+            File.WriteAllText(At(lights), "merged");
+            Require(LauncherWorkshopStore.GetModHealth(Current(), true) == ModHealth.Ready,
+                "Published v2 tables must tolerate verified runtime merges.");
+            var changed = Current();
+            changed.PackLayout = "ursa-v1";
+            Require(!LauncherWorkshopStore.ValidPackInventory(changed), "A v2 ledger cannot be relabeled as v1.");
+            var forged = Current();
+            forged.DisabledFiles.Add("mods/unrelated.dll.disabled");
+            Require(!LauncherWorkshopStore.ValidPackInventory(forged), "Accepted an unowned disabled DLL.");
+            Require(LauncherWorkshopStore.SetModEnabled(Current(), false, registry, _ => null).Ok &&
+                LauncherWorkshopStore.ValidPackInventory(Current()) &&
+                File.Exists(At("mods/UrsaBootstrap.dll" + LauncherWorkshopStore.DisabledSuffix)) &&
+                LauncherWorkshopStore.SetModEnabled(Current(), true, registry, _ => null).Ok &&
+                File.Exists(At("mods/UrsaBootstrap.dll")), "Could not toggle isolated core.");
+            Require(LauncherWorkshopStore.UninstallModRecord(Current(), registry, _ => null).Ok &&
+                !File.Exists(At("mods/UrsaBootstrap.dll")) && File.ReadAllText(seat) == "owned by player" &&
+                !File.Exists(At(handling)) && !File.Exists(At(lights)) && File.ReadAllText(At(garage)) == "garage" &&
+                Directory.GetFiles(At("ursa_data/backup_legacy"), "*.asi.bak").Select(File.ReadAllText)
+                    .ToHashSet().SetEquals(["first", "second"]), "Uninstall changed the seat or legacy backup.");
+            Directory.CreateDirectory(At("bin"));
+            var nested = item with { Pack = item.Pack! with
+                { Targets = new Dictionary<string, WorkshopPackTarget> { [target.Repo] = new("bin", false, "") } } };
+            string Bin(string member) => At("bin/" + member);
+            Require((await Apply(nested, null, ["car"])).Ok && Current().PackTargetPrefix == "bin",
+                "Explicit v2 bin profile did not use the verified directory.");
+            var own = Current();
+            File.WriteAllText(Bin(handling), "shared");
+            File.WriteAllText(Bin(lights), "merged");
+            registry.Upsert(new WorkshopInstalledRecord
+            {
+                Kind = "mod", Id = "second-owner", InstalledPath = At("bin"), TargetRepo = target.Repo,
+                Files = [handling]
+            });
+            Require(LauncherWorkshopStore.UninstallModRecord(own, registry, _ => null).Ok &&
+                File.ReadAllText(Bin(handling)) == "shared" && !File.Exists(Bin(lights)) &&
+                !File.Exists(Bin("mods/UrsaBootstrap.dll")), "V2 uninstall ignored the bin alias.");
+            registry.Remove("mod", "second-owner");
+            Console.WriteLine("PASS  Ursa v2 path policy, quarantine rollback, publication, toggle, bin aliases and uninstall");
+        }
 
         async Task CheckRepairOnlyAsync()
         {

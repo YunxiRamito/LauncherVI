@@ -61,7 +61,7 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
         LaunchSaveView save, LaunchMemory memory, Func<LaunchPlan, string, Task<LaunchSessions.Attempt>> begin,
         Func<LaunchSessions.Attempt, (GameRunView View, GameRunReporting Reporting)> bind,
         Func<GameRunRequest, GpuAdapter?, GameRunSampling, FallbackFpsCollector, bool, Task<KnownGoodRun?>?, CloudBackupSession?, StarScoutReportHost?, Task> watch,
-        Func<string> missingWindow, CancellationToken token)
+        Func<string> missingWindow, CancellationToken token, MultiplayerLaunch? multiplayer = null)
     {
         string repo = request.Repo;
         stages.EnsureCurrent(token);
@@ -71,6 +71,9 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
             viewPlan.Cancelled, token);
         if (selected == null) return;
         flow.CheckPlan(selected.Current, token);
+        if (multiplayer is not null && (selected.Prepared.NerrNative || !multiplayer.MatchesExecutable(selected.Plan.Exe) ||
+            !multiplayer.Matches(repo, request.Version, installed)))
+            throw new InvalidOperationException(viewPlan.Text("mprecheck"));
 
         Task<bool> ApplySaveAsync(LauncherSettings live) => LaunchSavePreparation.PrepareAsync(
             live, repo, selected.Plan.Env, selected.Plan.Exe, () => access.PersistSaveSelection(live, false), selected.Current,
@@ -100,22 +103,29 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
         var handoff = await selected.HandoffAsync(stages, job, repo, installed, request.Trial, recovery,
             PrepareSavesAsync,
             () => memory.PrepareAsync("launch", viewPlan.Text("launchStarting"), token),
-            version => begin(selected.Plan, version), owner => _attempt = owner, token);
+            version => begin(selected.Plan, version), owner => _attempt = owner, token, captureRecovery: multiplayer is null);
         if (handoff is not { } ready) return;
         var run = ready.Run;
+        MultiplayerServer? connection = null;
+        if (multiplayer != null)
+        {
+            connection = await multiplayer.ResolveAsync(run.Plan.Exe, selected.Current, token);
+            flow.CheckPlan(selected.Current, token);
+            if (connection == null) throw new InvalidOperationException(viewPlan.Text("mprecheck"));
+        }
         var (view, reporting) = bind(run.Attempt);
         StarScoutReportHost? paired = null;
         lifetime.TryRun("launch.pair-scout", () => paired = reporting.Pair(backup != null));
         bool started = await StartAsync(run, selected.Current, view, reporting, paired,
             (owner, fps, observation) => watch(run, selected.Prepared.Gpu, owner, fps,
                 observation == StartupWindowObservation.ExitedBeforeWindow,
-                observation == StartupWindowObservation.Seen ? ready.Capture : null, backup, paired), token);
+                observation == StartupWindowObservation.Seen ? ready.Capture : null, backup, paired), token, connection, multiplayer);
         if (!started) throw new System.IO.IOException(missingWindow());
     }
 
     private async Task<bool> StartAsync(GameRunRequest request, Func<bool> current, GameRunView view, GameRunReporting reporting, StarScoutReportHost? paired,
         Func<GameRunSampling, FallbackFpsCollector, StartupWindowObservation, Task> watch,
-        CancellationToken token)
+        CancellationToken token, MultiplayerServer? connection, MultiplayerLaunch? multiplayer)
     {
         var (attempt, job, repo, runVersion, runPortDir, plan, mode, nerrNative, larpOutput, activeParams, showConsole) = request;
         PreparedLaunch.LogPlan(job, plan);
@@ -129,14 +139,23 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
         var windowObservation = StartupWindowObservation.Unknown;
         var run = new GameRunSampling(attempt, lifetime, owner => watch(owner, benchmarkFpsObserver, windowObservation));
         _sampling = run;
-        Process StartProcess() => LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir,
-            LarpSafeMode.EnvironmentFor(plan, mode),
-            GameOutput.Route(lifetime,
-                ("game.safe", line => { if (larpOutput != null && LarpSafeMode.IsBanner(line)) view.SafeMode(); }),
-                ("game.larp", line => larpOutput?.Observe(line)),
-                ("game.fps", line => { if (reporting.Consented()) benchmarkFpsObserver.ObserveText(line); }),
-                ("game.log", job.LogGameOutput),
-                ("game.progress", view.Progress)), showConsole);
+        Process StartProcess()
+        {
+            var environment = LarpSafeMode.EnvironmentFor(plan, mode);
+            if (connection is not null)
+            {
+                environment = LauncherLarpLaunch.MultiplayerEnvironmentFor(plan.Exe, environment,
+                    connection.Address, connection.IsOfficial);
+                if (!current() || !MultiplayerLaunch.Fresh(connection)) throw new OperationCanceledException(token);
+            }
+            return LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir, environment,
+                GameOutput.Route(lifetime,
+                    ("game.safe", line => { if (larpOutput != null && LarpSafeMode.IsBanner(line)) view.SafeMode(); }),
+                    ("game.larp", line => larpOutput?.Observe(line)),
+                    ("game.fps", line => { if (reporting.Consented()) benchmarkFpsObserver.ObserveText(line); }),
+                    ("game.log", job.LogGameOutput),
+                    ("game.progress", view.Progress)), showConsole);
+        }
         Task<Process?> ObserveChildAsync(Process wrapper, CancellationToken cancellation)
         {
             lifetime.TryRun("launch.wrapper-stop", view.RefreshStop);
@@ -148,6 +167,7 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
             token, TimeProvider.System, current);
         if (started is not { } game) return false;
         var (startedProcess, runStartedAt) = game;
+        if (multiplayer != null) _ = lifetime.RunAsync("multiplayer.history", multiplayer.RecordAsync);
         if (nerrNative) job.Log("已识别 Nerr Native 游戏窗口。");
         // 采样与退出观察共用同一次启动的版本和结局，准备任务取消不代表游戏已退出。
         Task feedbackClosed = Task.CompletedTask;

@@ -13,7 +13,7 @@ public sealed partial class WorkshopPane
     internal UrsaLicenseSession PackLicenses { get; set; } = new();
 
     private static bool CanShowPackActivation(WorkshopItem item) =>
-        item is { Kind: "mod", Id: "community.ursa", Pack: { Layout: "ursa-v1", ActivationProvider: "ursa" } };
+        item is { Kind: "mod", Id: "community.ursa", Pack: { IsUrsa: true, ActivationProvider: "ursa" } };
 
     private string PackActivationLabel(WorkshopItem item) => CanShowPackActivation(item)
         ? PackText("激活 Ursa", "啟用 Ursa", "Activate Ursa", "Ursa を有効化")
@@ -30,6 +30,7 @@ public sealed partial class WorkshopPane
     private async Task OfferPackActivationAsync(WorkshopItem item, WorkshopInstalledRecord record, Func<bool> current)
     {
         if (_packActivationOpen || !CanShowPackActivation(item) || !UrsaLicenseSession.IsUrsaInstallation(record) ||
+            item.Pack?.Layout != record.PackLayout ||
             !record.Enabled || _lifetime.IsCancellationRequested || XamlRoot is not { } root || !current()) return;
         _packActivationOpen = true;
         try
@@ -52,6 +53,7 @@ public sealed partial class WorkshopPane
     private async Task ActivatePackAsync(WorkshopItem item, WorkshopInstalledRecord record, Func<bool>? current = null)
     {
         if (_packActivationOpen || !CanShowPackActivation(item) || !UrsaLicenseSession.IsUrsaInstallation(record) ||
+            item.Pack?.Layout != record.PackLayout ||
             !record.Enabled || _lifetime.IsCancellationRequested || XamlRoot is not { } root) return;
         bool Current() => !_lifetime.IsCancellationRequested && XamlRoot == root &&
             (current?.Invoke() ?? (IsWorkshopPageActive && _items.Contains(item)));

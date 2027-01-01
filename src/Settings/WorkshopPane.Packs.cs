@@ -53,7 +53,7 @@ public sealed partial class WorkshopPane
             bool Supported(ModTargetBuild build) =>
                 item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase) &&
                 LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, build) &&
-                (item.Pack.Layout != "ursa-v1" || LauncherWorkshopStore.SupportsUrsaPackTarget(item.Pack, build));
+                (!item.Pack.IsUrsa || LauncherWorkshopStore.SupportsUrsaPackTarget(item.Pack, build));
             string? block = InstallationBlock(item);
             int UpdateCount(ModTargetBuild build) => block is null
                 ? updates.FirstOrDefault(u => u.Build == build)?.ComponentUpdates.Count ?? 0 : 0;
@@ -172,7 +172,7 @@ public sealed partial class WorkshopPane
                 }
                 var result = await ApplyPackAsync(item, target, previous, choice, state, keepInstalled);
                 if (result is { Ok: true, Record: { } installed } && previous is null &&
-                    CanShowPackActivation(item) && Current())
+                    item.Pack?.Layout == "ursa-v1" && CanShowPackActivation(item) && Current())
                     await OfferPackActivationAsync(item, installed, Current);
             }
         }

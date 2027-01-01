@@ -5,7 +5,7 @@ namespace LauncherVI;
 
 internal static class UrsaActivatorChecks
 {
-    private static void VerifyInstallation(string root, string prefix)
+    private static void VerifyInstallation(string root, string prefix, string layout = "ursa-v1")
     {
         // Synthetic data only. No process, licensing server or actual game files.
         const string name = "Ursa_卡密激活器.exe";
@@ -16,11 +16,12 @@ internal static class UrsaActivatorChecks
         File.WriteAllBytes(executable, [1, 2, 3]);
         var record = new WorkshopInstalledRecord
         {
-            Kind = "mod", Id = "community.ursa", SourceType = "workshop", PackLayout = "ursa-v1",
+            Kind = "mod", Id = "community.ursa", SourceType = "workshop", PackLayout = layout,
             InstalledPath = root, PackTargetPrefix = prefix, InstallId = Guid.NewGuid().ToString("N"),
             Sha256 = new string('a', 64), Files = [relative],
             FileHashes = new() { [relative] = LauncherWorkshopStore.ComputeFileSha256(executable) },
-            PackComponents = [new("core", "0.6.0", new string('b', 64), false, [relative], "", [])],
+            PackComponents = [new("core", layout == "ursa-v2" ? "0.9" : "0.6.0", new string('b', 64), false,
+                [relative], "", [], Required: true)],
         };
         var licenses = new UrsaLicenseSession();
         UrsaLicenseSession.Probe Begin() => licenses.BeginCheck(record) ??
@@ -58,7 +59,42 @@ internal static class UrsaActivatorChecks
         core.Files.Add(relative);
         ExpectLock(true);
 
-        string license = Path.Combine(directory, "mods", "ursa_4s", "ursa_seat.lic");
+        var stale = Begin();
+        record.PackLayout = layout == "ursa-v2" ? "ursa-v1" : "ursa-v2";
+        if (licenses.TryComplete(record, stale, UrsaActivatorCli.State.Activated))
+            throw new InvalidOperationException("A result must not cross Ursa layouts");
+        record.PackLayout = layout;
+        var changedHelper = Begin();
+        string expectedHelper = record.FileHashes[relative];
+        record.FileHashes[relative] = new string('c', 64);
+        if (licenses.TryComplete(record, changedHelper, UrsaActivatorCli.State.Activated))
+            throw new InvalidOperationException("A result must not follow a different helper");
+        ExpectLock(false);
+        record.FileHashes[relative] = expectedHelper;
+
+        string license = Path.Combine(directory, "mods/ursa_4s", "ursa_seat.lic");
+        if (layout == "ursa-v2")
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(license)!);
+            File.WriteAllBytes(license, [0]);
+            string isolated = Path.Combine(directory, "ursa_data", "4s", "ursa_seat.lic");
+            var pending = Begin();
+            if (pending.LicensePath != isolated)
+                throw new InvalidOperationException("V2 must not adopt a legacy seat");
+            Directory.CreateDirectory(Path.GetDirectoryName(isolated)!);
+            File.WriteAllBytes(isolated, [1]);
+            if (licenses.TryComplete(record, pending, UrsaActivatorCli.State.Activated))
+                throw new InvalidOperationException("A stale status accepted a newly written v2 seat");
+            Cache(UrsaActivatorCli.State.Activated);
+            ExpectStatus("已激活");
+            File.Delete(isolated);
+            ExpectStatus("待检查");
+            Directory.CreateDirectory(isolated);
+            ExpectLock(false);
+            Directory.Delete(isolated);
+            ExpectLock(true);
+            return;
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(license)!);
         ExpectStatus("待检查");
         Cache(UrsaActivatorCli.State.NotActivated);
@@ -189,6 +225,8 @@ internal static class UrsaActivatorChecks
         {
             VerifyInstallation(Path.Combine(temp, "root-layout"), "");
             VerifyInstallation(Path.Combine(temp, "bin-layout"), "bin");
+            VerifyInstallation(Path.Combine(temp, "isolated-layout"), "bin", "ursa-v2");
+            VerifyInstallation(Path.Combine(temp, "isolated-root"), "", "ursa-v2");
             string? mode = null;
             string? token = null;
             int forcedExit = int.MinValue;

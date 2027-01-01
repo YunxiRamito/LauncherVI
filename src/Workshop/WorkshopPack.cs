@@ -9,7 +9,20 @@ namespace LauncherVI;
 internal sealed record WorkshopPackTarget(string Prefix, bool RuntimeProxy, string RuntimeProxyMinVersion);
 
 internal sealed record WorkshopPack(string Layout, IReadOnlyList<PackComponent> Components, string ActivationProvider,
-    IReadOnlyDictionary<string, WorkshopPackTarget>? Targets = null);
+    IReadOnlyDictionary<string, WorkshopPackTarget>? Targets = null)
+{
+    internal bool IsUrsa => IsUrsaLayout(Layout);
+    internal static bool IsUrsaLayout(string? layout) => layout is "ursa-v1" or "ursa-v2";
+
+    internal static WorkshopPackTarget? DefaultTarget(string layout, string repo)
+    {
+        if (repo.Equals("skuza-oss/vodka", StringComparison.OrdinalIgnoreCase)) return new("", true, "0.9.6");
+        if (repo.Equals("recompdev/tequila", StringComparison.OrdinalIgnoreCase) ||
+            layout == "ursa-v2" && repo.Equals("TrustNo1/Darner", StringComparison.OrdinalIgnoreCase))
+            return new("", false, "");
+        return null;
+    }
+}
 
 internal sealed record PackComponent(string Id, string Version, IReadOnlyDictionary<string, string> Titles,
     bool Required, string Group, string PackageUrl, long SizeBytes, string Sha256,
@@ -74,9 +87,10 @@ internal static partial class LauncherWorkshopCatalogParser
 
         string layout = ReadString(pack, "layout");
         var targetRepos = ReadStringArray(item, "targetRepos");
-        if (layout is not ("mods-dir" or "ursa-v1") || layout == "ursa-v1" && id != "community.ursa") return null;
+        bool ursa = WorkshopPack.IsUrsaLayout(layout);
+        if (ursa ? id != "community.ursa" : layout != "mods-dir") return null;
         var targets = new Dictionary<string, WorkshopPackTarget>(StringComparer.OrdinalIgnoreCase);
-        if (layout == "ursa-v1")
+        if (ursa)
         {
             if (pack.TryGetProperty("targetProfiles", out var profileElement))
             {
@@ -102,26 +116,23 @@ internal static partial class LauncherWorkshopCatalogParser
                     if (!targets.TryAdd(repo, new(prefix, runtimeProxy, runtimeMin))) return null;
                 }
             }
-            // Preserve the original schema for the two verified standard roots.
+            // Preserve the original schema for verified standard roots.
             // New repositories must carry an explicit targetProfiles declaration.
             foreach (string repo in targetRepos)
             {
                 if (targets.ContainsKey(repo)) continue;
-                if (repo.Equals("skuza-oss/vodka", StringComparison.OrdinalIgnoreCase))
-                    targets[repo] = new("", true, "0.9.6");
-                else if (repo.Equals("recompdev/tequila", StringComparison.OrdinalIgnoreCase))
-                    targets[repo] = new("", false, "");
-                else return null;
+                if (WorkshopPack.DefaultTarget(layout, repo) is not { } standard) return null;
+                targets[repo] = standard;
             }
         }
         string provider = "";
         if (pack.TryGetProperty("activation", out var activation))
         {
-            if (activation.ValueKind != JsonValueKind.Object || layout != "ursa-v1" ||
+            if (activation.ValueKind != JsonValueKind.Object || !ursa ||
                 ReadString(activation, "provider") != "ursa") return null;
             provider = "ursa";
         }
-        else if (layout == "ursa-v1") return null;
+        else if (ursa) return null;
 
         var components = new List<PackComponent>();
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -305,7 +316,9 @@ internal static class WorkshopPackPlanner
         var old = new Dictionary<string, InstalledPackComponent>(Ids);
         if (previous != null)
         {
-            if (previous.PackComponents is not { Count: > 0 } entries) throw Invalid();
+            if (previous.PackComponents is not { Count: > 0 } entries ||
+                (pack.IsUrsa || WorkshopPack.IsUrsaLayout(previous.PackLayout)) && previous.PackLayout != pack.Layout)
+                throw Invalid();
             foreach (var entry in entries)
                 if (entry == null || string.IsNullOrEmpty(entry.Id) || !old.TryAdd(entry.Id, entry) ||
                     entry.Requires == null || entry.Requires.Any(string.IsNullOrWhiteSpace) ||

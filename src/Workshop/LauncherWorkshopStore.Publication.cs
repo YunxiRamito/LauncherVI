@@ -222,7 +222,7 @@ internal static partial class LauncherWorkshopStore
         var current = matches.SingleOrDefault();
         bool committed = current != null && RecordDigest(current) == plan.RecordAfter;
         if (!committed && stamp != plan.InventoryBefore) return false;
-        if (current is { PackLayout: "ursa-v1" } && !ValidPackInventory(current)) return false;
+        if (current is { PackLayout: "ursa-v1" or "ursa-v2" } && !ValidPackInventory(current)) return false;
 
         // Derive the permitted restore locations and hashes independently from
         // the live inventory. A journal entry alone never establishes ownership.

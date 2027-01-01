@@ -108,6 +108,13 @@ public sealed partial class WorkshopPane
         AutomationProperties.SetName(location, targetName + " · " + target.Directory);
         body.Children.Add(location);
         if (block is not null) body.Children.Add(LauncherDialog.Text(block, DialogTheme));
+        if (pack.Layout == "ursa-v2" && block is null && !localOnly)
+            body.Children.Add(LauncherDialog.Text(PackText(
+                "安装时不会运行插件或激活工具。游戏启动时可能加载插件。散装旧内核会移至 ursa_data/backup_legacy 备份。公版测试服无需卡密，单机授权可在管理组件中激活。",
+                "安裝時不會執行外掛程式或啟用工具。遊戲啟動時可能載入外掛程式。散裝舊核心會移至 ursa_data/backup_legacy 備份。公版測試服無需卡密，單機授權可在管理元件中啟用。",
+                "Installation does not run plugins or the activator. The game may load plugins at launch. Unmanaged legacy cores move to ursa_data/backup_legacy. The public test server needs no key. Activate single-player in Manage components.",
+                "インストール中にプラグインや認証ツールは実行されません。ゲーム起動時にプラグインが読み込まれる場合があります。未登録の旧コアは ursa_data/backup_legacy に移動します。公開テストサーバーにキーは不要です。シングルプレイの認証は構成の管理から行えます。"),
+                DialogTheme));
         bool migrating = block is null && WorkshopPackPlanner.ChangesUrsaLayout(item.Pack!, previous) &&
             LauncherWorkshopStore.IsolatedUrsaCore(item.Pack!.Components[0].Version);
         bool retireX2 = migrating && !localOnly && WorkshopPackPlanner.RetiresUrsaX2(pack, previous);
@@ -132,7 +139,7 @@ public sealed partial class WorkshopPane
         if (retired.Length > 0)
             body.Children.Add(Note(PackText("继续保留已下架组件 ", "繼續保留已下架元件 ",
                 "Keeping delisted components ", "配布終了のため維持 ") + string.Join(" / ", retired)));
-        if (CanShowPackActivation(item) && previous is null)
+        if (pack.Layout == "ursa-v1" && CanShowPackActivation(item) && previous is null)
             body.Children.Add(Note(PackText("首次使用需联网激活。所有组件共用本机授权。", "首次使用需連線啟用。所有元件共用本機授權。",
                 "First use requires online activation. All components share this device’s license.",
                 "初回はオンライン認証が必要です。全コンポーネントで本機の認証を共有します。")));

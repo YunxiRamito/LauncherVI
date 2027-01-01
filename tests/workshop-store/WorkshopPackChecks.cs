@@ -10,7 +10,7 @@ internal static class WorkshopPackChecks
         ReadFixture(string draft, string directory)
     {
         var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(File.ReadAllText(draft)).Items.Single();
-        if (item.Pack is not { Layout: "ursa-v1", ActivationProvider: "ursa" } pack)
+        if (item.Pack is not { Layout: "ursa-v1" or "ursa-v2", ActivationProvider: "ursa" } pack)
             throw new InvalidDataException("Expected the reviewed vehicle pack layout.");
         var archives = new Dictionary<string, string>();
         foreach (string path in Directory.EnumerateFiles(directory, "*.zip"))
@@ -189,6 +189,17 @@ internal static class WorkshopPackChecks
             }
         })!;
         var larpItem = Parse(larpEntry).Single();
+        var isolated = larpEntry.DeepClone();
+        isolated["pack"]!["layout"] = "ursa-v2";
+        isolated["pack"]!.AsObject().Remove("targetProfiles");
+        isolated["targetRepos"] = new JsonArray("skuza-oss/vodka", "recompdev/tequila", "TrustNo1/Darner");
+        Check(Parse(isolated).Single().Pack is { Layout: "ursa-v2", Targets.Count: 3 },
+            "The isolated Ursa core must support its three standard targets.");
+        isolated["targetRepos"] = new JsonArray("skuza-oss/vodka-continued");
+        Check(Parse(isolated).Count == 0, "Additional targets require explicit profiles.");
+        isolated["targetRepos"] = new JsonArray("TrustNo1/Darner");
+        isolated["id"] = "community.other";
+        Check(Parse(isolated).Count == 0, "Other mods cannot claim the Ursa layout.");
         Check(larpItem.Pack?.Targets?["gamingwithhomie/larp"].Prefix == "bin",
             "Explicit Ursa target capability is retained");
         var missingProfile = larpEntry.DeepClone();
@@ -301,6 +312,15 @@ internal static class WorkshopPackChecks
                 new("ursa_x2", "0.6.0", new string('f', 64), false, ["mods/stream/seasparrow.zft"], "", ["core"], Required: false)
             ]
         };
+        var otherLayout = pack with { Layout = "ursa-v2" };
+        if (WorkshopPackPlanner.HasUpdate(otherLayout, old))
+            throw new InvalidOperationException("A registered v1 must not silently switch to v2");
+        try
+        {
+            WorkshopPackPlanner.Plan(otherLayout, old, [car.Id], [], "en");
+            throw new Exception("A registered v1 could be converted to v2 without removal");
+        }
+        catch (InvalidOperationException) { }
         var updates = WorkshopPackPlanner.ComponentUpdates(pack, old).Select(c => c.Id).ToHashSet();
         var plan = WorkshopPackPlanner.Plan(pack, old, [car.Id], [], "en");
         if (!updates.SetEquals(["core", car.Id]) || !updates.SetEquals(plan.Downloads.Select(c => c.Id)) ||

@@ -55,7 +55,8 @@ internal sealed record PreparedLaunch(LaunchPlan Plan, LauncherSettings Settings
         job.Log($"参数：{LauncherLaunch.DescribeArgv(plan.Args)}");
         job.Log(plan.Env.Count == 0
             ? "环境：继承启动器进程"
-            : "环境：" + string.Join("; ", plan.Env.Select(pair => pair.Key + "=" + pair.Value)));
+            : "环境：" + string.Join("; ", plan.Env.Select(pair => pair.Key + "=" +
+                (pair.Key.Equals("SIXM_LAUNCH_JOIN", StringComparison.OrdinalIgnoreCase) ? "[server]" : pair.Value))));
         foreach (string note in plan.Notes)
             job.Log($"说明：{note}");
         job.Log($"工作目录：{plan.Workdir}");
@@ -70,14 +71,14 @@ internal sealed record LaunchPlanSelection(PreparedLaunch Prepared, PortLaunchPr
         LaunchStages stages, LauncherJob job, string repo, InstalledPort installed, LaunchTrial? trial,
         LaunchRecovery recovery, Func<Task<bool>> save, Func<Task> memory,
         Func<string, Task<LaunchSessions.Attempt>> begin, Action<LaunchSessions.Attempt> register,
-        CancellationToken token)
+        CancellationToken token, bool captureRecovery = true)
     {
         var parameters = Prepared.Settings.EffectiveParamsFor(repo);
         var output = Prepared.LarpFamily ? new LauncherLarpLaunch.Output() : null;
         Task<KnownGoodRun?>? capture = null;
         LaunchSessions.Attempt? attempt = null;
         if (!await stages.HandoffAsync(Current, save, memory,
-            () => capture = Prepared.CaptureAsync(recovery, Plan, trial, Mode, installed, Profile),
+            () => capture = captureRecovery ? Prepared.CaptureAsync(recovery, Plan, trial, Mode, installed, Profile) : null,
             async () =>
             {
                 attempt = await begin(Target.Version);

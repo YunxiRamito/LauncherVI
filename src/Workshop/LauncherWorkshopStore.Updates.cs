@@ -200,7 +200,7 @@ internal static partial class LauncherWorkshopStore
             var build = builds.FirstOrDefault(b => MatchesPackTarget(record, b));
             if (build is null || !SupportsWorkshopBuild(item.Id, build) ||
                 string.IsNullOrWhiteSpace(build.FileName)) continue;
-            var prefix = pack.Layout == "ursa-v1" ? UrsaTargetProfile(pack, build)?.Prefix : "";
+            var prefix = pack.IsUrsa ? UrsaTargetProfile(pack, build)?.Prefix : "";
             if (prefix is null || prefix != (record.PackTargetPrefix ?? "")) continue;
 
             var components = WorkshopPackPlanner.ComponentUpdates(pack, record);

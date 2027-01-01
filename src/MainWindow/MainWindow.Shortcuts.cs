@@ -10,7 +10,7 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    // Only keep a path through the four tabs. Each page owns its own nested navigation.
+    // Only keep a path through the top-level tabs. Each page owns its own nested navigation.
     private readonly List<ShellPage> _pagePath = [];
 
     private void RememberShellPage(ShellPage destination)
@@ -70,6 +70,12 @@ public sealed partial class MainWindow
             }
         }
         if (SkinEditorOpen) return;
+        if (args.Key == VirtualKey.Escape && !MainOverlayOpen && _visiblePage == ShellPage.Multiplayer && ShellOwnsShortcut())
+        {
+            ReturnToPreviousPage();
+            args.Handled = true;
+            return;
+        }
         if (args.Key == VirtualKey.Escape && !MainOverlayOpen && OnLaunchPage && ShellOwnsShortcut())
         {
             if (DatabaseSearch.FocusState != FocusState.Unfocused && DatabaseSearch.Text.Length > 0)
