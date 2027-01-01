@@ -101,6 +101,8 @@ public sealed partial class ModsPane
             "Enable to manage components", "有効にすると構成を管理できます");
     }
 
+    internal void ShowPackStatus(string message) => StatusText.Text = message;
+
     private async Task OpenPackAsync(WorkshopInstalledRecord mod, PackManageAction action)
     {
         if (!IsModsPageActive || !IsLoaded) return;

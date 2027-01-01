@@ -20,12 +20,13 @@ internal static class WorkshopBatch
         IReadOnlyList<WorkshopItem> catalog, LauncherText text, Action<string> status, CancellationToken token,
         Func<string, int, IProgress<double>>? onStep = null, Action<int, int, int>? onCompleted = null,
         IDictionary<string, LauncherUpdateCoordinator.UpdateTaskHandle>? preQueuedHandles = null,
-        IReadOnlyDictionary<string, string[]>? packSelections = null)
+        IReadOnlyDictionary<string, string[]>? packSelections = null, LauncherSessionState.Snapshot? deploymentLogin = null)
     {
         using var cache = DownloadPackageCache.BeginBatch();
         string language = text.Language;
         int done = 0, skipped = 0;
         var failures = new List<string>();
+        var warnings = new List<string>();
         // Scoped to this target build. Two targets may require the same mod independently.
         var installs = new Dictionary<string, Lazy<Task<string?>>>(StringComparer.OrdinalIgnoreCase);
         bool IsHighPriorityMod(WorkshopItem item)
@@ -138,6 +139,17 @@ internal static class WorkshopBatch
                             step, target, components, language, stepToken, handle.ReportBytes);
                         if (!result.Ok) return result.Message;
                         installed = result.DownloadedComponentCount > 0;
+                        if (deploymentLogin is not null && result.Record is { } record &&
+                            UrsaActivation.ShouldActivate(step, record, null, null))
+                        {
+                            // The wizard already holds the exclusive operation. A failure
+                            // to activate does not undo the completed installation.
+                            handle.ReportStatus(WorkshopPackActivation.Checking(language));
+                            var activation = await WorkshopPackActivation.RunAsync(step, record,
+                                new UrsaLicenseSession(stepToken), deploymentLogin, () => !stepToken.IsCancellationRequested, stepToken);
+                            if (activation.State != UrsaActivation.Outcome.Activated)
+                                lock (gate) warnings.Add(stepTitle + " · " + WorkshopPackActivation.Message(activation, language));
+                        }
                     }
                     else
                     {
@@ -271,7 +283,8 @@ internal static class WorkshopBatch
         }
         onCompleted?.Invoke(done, skipped, failures.Count);
         return string.Format(text.Get("modsBulkSummary"), done, skipped, failures.Count)
-            + (failures.Count == 0 ? "" : "\n" + string.Join("\n", failures));
+            + (failures.Count == 0 ? "" : "\n" + string.Join("\n", failures))
+            + (warnings.Count == 0 ? "" : "\n" + string.Join("\n", warnings));
     }
 }
 

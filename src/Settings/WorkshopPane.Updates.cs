@@ -115,7 +115,8 @@ public sealed partial class WorkshopPane
     }
 
     internal async Task ShowModUpdatesAsync(XamlRoot root, WorkshopInstalledRecord? selectedInstall = null,
-        IReadOnlyList<WorkshopInstalledRecord>? selection = null, Func<bool>? pageActive = null)
+        IReadOnlyList<WorkshopInstalledRecord>? selection = null, Func<bool>? pageActive = null,
+        Action<string>? reportActivation = null)
     {
         if (_showingModUpdates || _lifetime.IsCancellationRequested) return;
         var theme = DialogTheme;
@@ -157,7 +158,7 @@ public sealed partial class WorkshopPane
             var catalog = _modUpdateCatalog!;
             if (updates.Any(update => update.Item.Pack is not null))
             {
-                updates = await ChooseUpdateRouteAsync(updates, Current);
+                updates = await ChooseUpdateRouteAsync(updates, Current, reportActivation);
                 if (updates.Count == 0 || !Current()) return;
                 if (catalog != _modUpdateCatalog)
                 {

@@ -445,9 +445,10 @@ public sealed partial class SettingsPane
             else
             {
                 int page = _pageTransitionGeneration;
-                await WorkshopControl.ShowModUpdatesAsync(root, mod?.Installed, modSelection,
-                    () => IsOpenAndActive && page == _pageTransitionGeneration && UpdatesPageScrollViewer.Visibility == Visibility.Visible);
                 _operationMessage = "";
+                await WorkshopControl.ShowModUpdatesAsync(root, mod?.Installed, modSelection,
+                    () => IsOpenAndActive && page == _pageTransitionGeneration && UpdatesPageScrollViewer.Visibility == Visibility.Visible,
+                    message => WorkshopUpdateStatus.Text = _operationMessage = message);
             }
         }
         catch (OperationCanceledException) { _operationMessage = ""; }

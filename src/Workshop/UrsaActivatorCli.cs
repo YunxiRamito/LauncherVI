@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LauncherVI.Engine;
@@ -22,6 +23,8 @@ internal static class UrsaActivatorCli
         WriteFailed,
         Failed,
         Missing,
+        Unsupported,
+        CacheOnly,
     }
 
     // Deliberately do not use a positional record. Its generated ToString could
@@ -46,8 +49,14 @@ internal static class UrsaActivatorCli
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(30);
     private static readonly Regex RescuePattern = new(@"\AURSA-[A-Z0-9]{4}-[A-Z0-9]{4}\z",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
-    private static readonly Regex TokenPattern = new(@"\AURSATOK-[A-Z0-9]{16,128}\z",
+    private static readonly Regex TokenPattern = new(@"\AURSATOK-[A-Z0-9]{16,160}\z",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    // The GUI-only 0.6.0 helper opens a window even for --status. Never launch
+    // an unknown executable to discover its capabilities. 0.6.1 and r7 share this CLI.
+    internal static bool SupportsSilent(string digest) =>
+        string.Equals(digest, "c5b7420e8ee2b76748980462caf74eeb80aed33c384aa4d3db7867aa77f32f2a",
+            StringComparison.OrdinalIgnoreCase);
 
     internal static bool ValidRescueCode(string? value) =>
         value is not null && RescuePattern.IsMatch(value.Trim().ToUpperInvariant());
@@ -56,13 +65,15 @@ internal static class UrsaActivatorCli
         value is not null && TokenPattern.IsMatch(value.Trim().ToUpperInvariant());
 
     internal static Task<Result> CheckStatusAsync(string activator, string gameDirectory,
-        CancellationToken cancellation = default, ProcessRunner? runner = null) =>
-        ExecuteAsync(activator, gameDirectory, ["--status", "--game-dir", gameDirectory, "--sync-cache", "--json"],
+        CancellationToken cancellation = default, ProcessRunner? runner = null, bool syncCache = true) =>
+        ExecuteAsync(activator, gameDirectory, syncCache
+            ? ["--status", "--game-dir", gameDirectory, "--sync-cache", "--silent", "--json"]
+            : ["--status", "--game-dir", gameDirectory, "--silent", "--json"],
             cancellation, mode: "status", runner);
 
     internal static Task<Result> PrintRescueCodeAsync(string activator, string gameDirectory,
         CancellationToken cancellation = default, ProcessRunner? runner = null) =>
-        ExecuteAsync(activator, gameDirectory, ["--print-rescue-code", "--json"],
+        ExecuteAsync(activator, gameDirectory, ["--print-rescue-code", "--silent", "--json"],
             cancellation, mode: "print_rescue_code", runner);
 
     internal static Task<Result> ActivateAsync(string activator, string gameDirectory, string activationToken,
@@ -85,10 +96,15 @@ internal static class UrsaActivatorCli
         CliProcessResult process;
         try
         {
-            var result = runner is null
-                ? await RunProcessAsync(executable, arguments, root, cancellation).ConfigureAwait(false)
-                : await runner(executable, arguments, CommandTimeout, root, cancellation).ConfigureAwait(false);
-            process = new CliProcessResult(result.ExitCode, result.Output, result.Error);
+            if (runner is null)
+            {
+                using var file = File.Open(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var digest = await SHA256.HashDataAsync(file, cancellation).ConfigureAwait(false);
+                if (!SupportsSilent(Convert.ToHexString(digest))) return new Result { Status = State.Unsupported };
+                cancellation.ThrowIfCancellationRequested();
+                process = await RunProcessAsync(executable, arguments, root, cancellation).ConfigureAwait(false);
+            }
+            else process = await runner(executable, arguments, CommandTimeout, root, cancellation).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or
@@ -120,6 +136,10 @@ internal static class UrsaActivatorCli
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("ok", out var ok) ||
                 ok.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
 
+            if (root.TryGetProperty("mode", out var reported) &&
+                (reported.ValueKind != JsonValueKind.String || reported.GetString() != mode)) return null;
+            if (root.TryGetProperty("error_code", out var error) && error.ValueKind != JsonValueKind.String)
+                return null;
             bool success = ok.GetBoolean();
             string? code = StringProperty(root, "error_code");
             string? message = StringProperty(root, "message");
@@ -127,15 +147,21 @@ internal static class UrsaActivatorCli
             bool cacheSaved = root.TryGetProperty("cache_saved", out var cache) && cache.ValueKind == JsonValueKind.True;
             if (mode == "status")
             {
-                if (exitCode == 0 && success && activated)
+                if (exitCode == 0 && success && activated && string.IsNullOrEmpty(code) &&
+                    (!root.TryGetProperty("game_dir_activated", out var installed) || installed.ValueKind == JsonValueKind.True))
                     return new Result { Status = State.Activated, Activated = true, Message = message };
-                if (exitCode == 6 && !activated)
+                if (exitCode is 0 or 6 && root.TryGetProperty("cache_activated", out var cacheActive) &&
+                    cacheActive.ValueKind == JsonValueKind.True)
+                    return new Result { Status = State.CacheOnly };
+                if (exitCode == 6 && active.ValueKind == JsonValueKind.False && string.IsNullOrEmpty(code) &&
+                    (!root.TryGetProperty("cache_activated", out var cached) || cached.ValueKind == JsonValueKind.False) &&
+                    (!root.TryGetProperty("game_dir_activated", out var local) || local.ValueKind == JsonValueKind.False))
                     return new Result { Status = State.NotActivated, Message = message };
             }
             else if (mode == "print_rescue_code")
             {
                 string? rescue = StringProperty(root, "rescue_code")?.Trim().ToUpperInvariant();
-                if (exitCode == 0 && success && ValidRescueCode(rescue))
+                if (exitCode == 0 && success && string.IsNullOrEmpty(code) && ValidRescueCode(rescue))
                     return new Result { Status = State.NotActivated, RescueCode = rescue, Message = message };
             }
             else if (mode == "activate" && exitCode == 0 && success && activated)
@@ -143,6 +169,8 @@ internal static class UrsaActivatorCli
                 return new Result { Status = State.Activated, Activated = true, CacheSaved = cacheSaved, Message = message };
             }
 
+            if (exitCode == 5 || mode == "activate" && cacheSaved)
+                return new Result { Status = State.WriteFailed, CacheSaved = cacheSaved };
             if (code is not null)
                 return new Result { Status = code.Contains("NETWORK", StringComparison.OrdinalIgnoreCase)
                         ? State.NetworkUnavailable
@@ -169,6 +197,7 @@ internal static class UrsaActivatorCli
                 WorkingDirectory = root,
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,

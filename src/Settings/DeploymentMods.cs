@@ -183,6 +183,7 @@ internal sealed class DeploymentMods
         Action<string> status, CancellationToken token)
     {
         var remaining = selected.Where(p => p.ModId != null).ToList();
+        var login = LauncherAccountClient.CurrentSession;
         var warnings = new List<string>();
         var coordinator = _coordinator;
         var preQueued = new Dictionary<string, LauncherUpdateCoordinator.UpdateTaskHandle>(StringComparer.OrdinalIgnoreCase);
@@ -252,7 +253,7 @@ internal sealed class DeploymentMods
                 if (incoming.Length > 0)
                 {
                     string result = await WorkshopBatch.InstallAsync(coordinator, incoming, _target, _catalog, _text, status, token,
-                        preQueuedHandles: preQueued, packSelections: packSelections);
+                        preQueuedHandles: preQueued, packSelections: packSelections, deploymentLogin: login);
                     LauncherLog.Write("workshop", result);
                     if (result.Contains('\n')) warnings.Add(result);
                 }

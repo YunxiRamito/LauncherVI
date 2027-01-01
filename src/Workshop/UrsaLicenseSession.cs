@@ -167,19 +167,29 @@ internal sealed class UrsaLicenseSession(CancellationToken lifetime = default)
         }
     }
 
+    // A cache sync or activation may write a new file. Verify it independently,
+    // without letting an older request reclaim a superseded installation.
+    internal Probe? BeginVerification(WorkshopInstalledRecord record, Probe pending)
+    {
+        lock (_checks)
+        {
+            if (!ReferenceEquals(_pending, pending) || Snapshot(record) is not { } live ||
+                live.Target != pending.Target) return null;
+            return _pending = live;
+        }
+    }
+
     internal bool TryComplete(WorkshopInstalledRecord record, Probe probe, UrsaActivatorCli.State state)
     {
         lock (_checks)
         {
-            if (!ReferenceEquals(_pending, probe)) return false;
+            if (!ReferenceEquals(_pending, probe) || probe.Activating) return false;
             _pending = null;
-            // A status query cannot bless a different license that appeared while the helper ran.
-            // Only a successful activation is expected to create or replace the license.
+            // Only a stable status query may publish a result, never --activate itself.
             if (state is not (UrsaActivatorCli.State.Activated or UrsaActivatorCli.State.NotActivated) ||
-                Snapshot(record) is not { } live || live.Target != probe.Target ||
-                (probe.Activating ? state != UrsaActivatorCli.State.Activated : live != probe)) return false;
+                Snapshot(record) != probe) return false;
             if (_checks.Count >= 32) _checks.Remove(_checks.Keys.First());
-            _checks[probe.Target.Directory] = (probe.Activating ? live : probe, state);
+            _checks[probe.Target.Directory] = (probe, state);
             return true;
         }
     }

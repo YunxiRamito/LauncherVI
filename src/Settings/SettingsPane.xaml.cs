@@ -308,11 +308,11 @@ public sealed partial class SettingsPane : UserControl
                 page == _pageTransitionGeneration && scope == ModsControl.ScopeGeneration;
         }
         ModsControl.CheckSelectedAsync = selected => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot,
-            selection: selected, pageActive: CaptureModsPage());
+            selection: selected, pageActive: CaptureModsPage(), reportActivation: ModsControl.ShowPackStatus);
         ModsControl.CheckUpdateAsync = mod => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot,
-            mod, pageActive: CaptureModsPage());
+            mod, pageActive: CaptureModsPage(), reportActivation: ModsControl.ShowPackStatus);
         ModsControl.ManagePackAsync = (mod, action) =>
-            WorkshopControl.ManageInstalledPackAsync(mod, action, CaptureModsPage());
+            WorkshopControl.ManageInstalledPackAsync(mod, action, CaptureModsPage(), ModsControl.ShowPackStatus);
         WorkshopControl.TryOpenInstalledConfigAsync = ModsControl.TryOpenInstalledConfigAsync;
         ModsControl.InstalledConfigStatus = WorkshopControl.ShowInstalledConfigStatus;
         ModsControl.OpenWorkshopRequested += (_, _) => OpenWorkshopCategoryFiltered("mod");

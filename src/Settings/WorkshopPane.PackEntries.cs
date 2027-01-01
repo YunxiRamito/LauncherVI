@@ -33,7 +33,7 @@ public sealed partial class WorkshopPane
     // The installed tab can be the first page opened. Resolve its record against a
     // verified live catalog without navigating away from this build or resetting filters.
     internal async Task ManageInstalledPackAsync(WorkshopInstalledRecord selected, PackManageAction action,
-        Func<bool> pageActive)
+        Func<bool> pageActive, Action<string> reportActivation)
     {
         if (XamlRoot is not { } root || selected.PackComponents is not { Count: > 0 }) return;
         bool Current() => !_lifetime.IsCancellationRequested && XamlRoot == root && pageActive();
@@ -66,7 +66,8 @@ public sealed partial class WorkshopPane
                     "このパックは配布終了です。導入済みの構成は保持され、Mod 管理から削除できます。"), Current);
                 return;
             }
-            await ManagePackAsync(item, stillCurrent: Current, requestedInstall: selected, action: action);
+            await ManagePackAsync(item, stillCurrent: Current, requestedInstall: selected, action: action,
+                reportActivation: reportActivation);
         }
         catch (OperationCanceledException) { }
         catch (Exception)
@@ -82,7 +83,7 @@ public sealed partial class WorkshopPane
     // Mixed batches are routed before acquiring an update lease. A pack is always
     // reviewed per installation and can never enter the ordinary ZIP transaction.
     private async Task<IReadOnlyList<WorkshopModUpdate>> ChooseUpdateRouteAsync(
-        IReadOnlyList<WorkshopModUpdate> updates, Func<bool> current)
+        IReadOnlyList<WorkshopModUpdate> updates, Func<bool> current, Action<string>? reportActivation)
     {
         var packs = updates.Where(u => u.Item.Pack is not null).ToArray();
         if (packs.Length == 0) return updates;
@@ -135,7 +136,7 @@ public sealed partial class WorkshopPane
         var pack = packs[index];
         if (current())
             await ManagePackAsync(pack.Item, stillCurrent: current, requestedInstall: pack.Installed,
-                action: PackManageAction.Update);
+                action: PackManageAction.Update, reportActivation: reportActivation);
         return [];
     }
 }

@@ -159,19 +159,31 @@ public sealed partial class WorkshopPane
             PackManageAction.Update, localOnly: false, keepInstalled: false);
         await AiChatDrawerPane.Until(() => Dialog("WorkshopPackComponents") is { IsPrimaryButtonEnabled: true },
             "Ursa update picker allows review");
+        if (!ContainsText(Dialog("WorkshopPackComponents")!, WorkshopPackActivation.Notice(item.Pack!, text.Language)))
+            throw new InvalidOperationException("Ursa upgrade omitted the automatic activation notice.");
         await AiChatDrawerPane.ClickDialogAsync(Dialog("WorkshopPackComponents")!, true);
         await AiChatDrawerPane.Until(() => Dialog("WorkshopPackReviewRemoval") != null, "Ursa removal needs confirmation");
         var review = Dialog("WorkshopPackReviewRemoval")!;
-        if (!MentionsX2(review)) throw new InvalidOperationException("Review did not identify the retired X2.");
+        if (!ContainsText(review, "X2")) throw new InvalidOperationException("Review did not identify the retired X2.");
         await AiChatDrawerPane.ClickDialogAsync(review, false);
         if (await choice is not null) throw new InvalidOperationException("Cancel accepted the upgrade.");
         Program.Record("PASS Ursa X2 removal named and upgrade cancelled");
 
-        static bool MentionsX2(DependencyObject parent)
+        pane._deployment = Program.Runtime.PortOperation;
+        var row = new RowState();
+        var messages = new List<string>();
+        await pane.ActivatePackAsync(item, old, row, LauncherAccountClient.CurrentSession, () => pane.IsLoaded, messages.Add);
+        if (!row.IsError || messages.Count != 2 ||
+            messages[^1] != WorkshopPackActivation.Message(new(UrsaActivation.Outcome.InvalidFiles), text.Language) ||
+            VisualTreeHelper.GetOpenPopupsForXamlRoot(pane.XamlRoot).Any(p => p.IsOpen && p.Child is ContentDialog))
+            throw new InvalidOperationException("Unverified helper should fail inline without an activation dialog.");
+        Program.Record("PASS Ursa activation disclosure and inline failure without a dialog");
+
+        static bool ContainsText(DependencyObject parent, string value)
         {
-            if (parent is TextBlock label && label.Text.Contains("X2")) return true;
+            if (parent is TextBlock label && label.Text.Contains(value)) return true;
             for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
-                if (MentionsX2(VisualTreeHelper.GetChild(parent, i))) return true;
+                if (ContainsText(VisualTreeHelper.GetChild(parent, i), value)) return true;
             return false;
         }
     }
