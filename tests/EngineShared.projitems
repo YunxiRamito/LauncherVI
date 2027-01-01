@@ -20,6 +20,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherLaunchMerge.cs" Link="LauncherLaunchMerge.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherPortRegistry.cs" Link="LauncherPortRegistry.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherEngineHook.cs" Link="LauncherEngineHook.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/PrecompileText.cs" Link="PrecompileText.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherSettingsPaths.cs" Link="LauncherSettingsPaths.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/SettingsLayoutMigrator.cs" Link="SettingsLayoutMigrator.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherModMerge.cs" Link="LauncherModMerge.cs" />

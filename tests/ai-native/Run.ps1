@@ -1,7 +1,8 @@
 # Run only via the managed workspace runner. Never instrument the shipping executable.
-param([switch]$IssueOnly, [switch]$EvidenceOnly, [switch]$PluginsOnly, [switch]$ModPackMenuOnly, [switch]$CloudSavesOnly, [switch]$RankingOnly, [switch]$UpdatesOnly)
+param([switch]$IssueOnly, [switch]$EvidenceOnly, [switch]$PluginsOnly, [switch]$ModPackMenuOnly, [switch]$CloudSavesOnly, [switch]$RankingOnly, [switch]$UpdatesOnly, [switch]$SkinLayoutOnly)
 $ErrorActionPreference = 'Stop'
 $paneCount = [int]$PluginsOnly.IsPresent + [int]$ModPackMenuOnly.IsPresent + [int]$CloudSavesOnly.IsPresent + [int]$RankingOnly.IsPresent + [int]$UpdatesOnly.IsPresent
+$paneCount += [int]$SkinLayoutOnly.IsPresent
 if ($paneCount -gt 1 -or ($paneCount -and ($IssueOnly -or $EvidenceOnly))) {
     throw 'Choose only one settings pane or the AI probe.'
 }
@@ -42,6 +43,7 @@ Copy-Item -LiteralPath "$PSScriptRoot/ModPackMenuChecks.cs" -Destination "$test/
 Copy-Item -LiteralPath "$PSScriptRoot/CloudSaveChecks.cs" -Destination "$test/src/App/CloudSaveChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/RankingChecks.cs" -Destination "$test/src/App/RankingChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/UpdateChecks.cs" -Destination "$test/src/App/UpdateChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/SkinLayoutChecks.cs" -Destination "$test/src/App/SkinLayoutChecks.cs"
 Set-Location -LiteralPath $test
 dotnet build LauncherVI.csproj -c Debug -p:Platform=x64 -p:NuGetAudit=false -p:UseSharedCompilation=false --disable-build-servers --verbosity quiet
 if ($LASTEXITCODE) { throw 'Isolated WinUI build failed.' }
@@ -58,6 +60,7 @@ $env:LAUNCHER_VI_TEST_MOD_PACK_MENU_ONLY = if ($ModPackMenuOnly) { '1' } else { 
 $env:LAUNCHER_VI_TEST_CLOUD_SAVES_ONLY = if ($CloudSavesOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_RANKING_ONLY = if ($RankingOnly) { '1' } else { $null }
 $env:LAUNCHER_VI_TEST_UPDATES_ONLY = if ($UpdatesOnly) { '1' } else { $null }
+$env:LAUNCHER_VI_TEST_SKIN_LAYOUT_ONLY = if ($SkinLayoutOnly) { '1' } else { $null }
 if ($paneCount) {
     $env:LAUNCHER_VI_DECLARATIVE_ONLY = $null
     $env:LAUNCHER_VI_PROBE = '1'

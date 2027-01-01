@@ -91,7 +91,7 @@ internal sealed class LaunchInstallation(WindowSettings _settingsSession, Reposi
         }
         // 更新版本后按契约与本地已有缓存判断是否可直接复用，避免无谓提示重跑着色器。
         bool unsupported = VersionFor(repo, port.Version) is { ShaderCache.Supported: false };
-        if (unsupported || (settings.Precompile.CacheMode != "perPort" && _shaderPreflight.HasReusableLocalCache(settings, repo)))
+        if (unsupported || _shaderPreflight.HasReusableLocalCache(settings, repo))
         {
             if (!_repositories.Registration.TryMarkCache(port, settings, unsupported))
                 job.Log("仓库已安装，着色器状态未保存，下次启动时重新检查", "warn");
