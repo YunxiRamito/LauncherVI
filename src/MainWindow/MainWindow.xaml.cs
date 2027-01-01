@@ -208,13 +208,14 @@ public sealed partial class MainWindow : Window
             _multiplayer = new(_modules.GameLaunch, network, () => MultiplayerIdentity.Capture(identity, preferences),
                 new(settings, repositories, portOperation, updateCoordinator, network,
                     () => new(SelectedRepository, RepositoryPickerPanel.SelectedVersion), () => jobs.Active().Count > 0),
-                new(() => MpBusy, () => _text.Language, ShowMultiplayerSelection, PaintMultiplayer, MpError,
+                new(() => MpBusy, () => _text.Language, SyncLobbyArtwork, PaintMultiplayer, MpError,
                     () => PlayThemeSound("select"), SignInMultiplayerAsync, ShowMultiplayerStatusAsync,
                     AskMultiplayerAnswersAsync, TrustMultiplayerAsync, PickMultiplayerSourceAsync, LaunchMultiplayerAsync));
             RepositoryPickerPanel.Name = nameof(RepositoryPickerPanel);
             Canvas.SetZIndex(RepositoryPickerPanel, Canvas.GetZIndex(SavePickerPanel));
             ScaledContent.Children.Insert(ScaledContent.Children.IndexOf(SavePickerPanel), RepositoryPickerPanel);
             SavePickerPanel.ShareAppearance(RepositoryPickerPanel);
+            ServerPickerPanel.ShareAppearance(RepositoryPickerPanel);
             ConfigureNativeTitleBar();
             ConfigureSpatialNavigation();
             _modules.Connection.Start("InitializeOnlineStatusUi", () => InitializeOnlineStatusUi());
@@ -404,6 +405,25 @@ public sealed partial class MainWindow : Window
             ParamsFlyout.Dismissed += OnOverlayDismissed;
             AiChatDrawer.Dismissed += OnOverlayDismissed;
             RepositoryPickerPanel.Dismissed += OnOverlayDismissed;
+            if (MultiplayerPageEnabled)
+            {
+                void OnServerDismissed(object? sender, EventArgs args)
+                {
+                    if (_closed) return;
+                    OnOverlayDismissed(sender, args);
+                    if (MpVisible && !MainInteractionBlocked && E5Server.IsEnabled) E5Server.Focus(FocusState.Programmatic);
+                }
+                ServerPickerPanel.Dismissed += OnServerDismissed;
+                long visibility = ServerPickerPanel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) =>
+                {
+                    if (ServerPickerPanel.IsOpen) SetMainInteractive(false);
+                });
+                _modules.GameLaunch.OnClose("lobby.picker", () =>
+                {
+                    ServerPickerPanel.Dismissed -= OnServerDismissed;
+                    ServerPickerPanel.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, visibility);
+                });
+            }
             void OnSaveDismissed(object? sender, EventArgs args)
             {
                 if (_closed) return;
@@ -1005,7 +1025,7 @@ public sealed partial class MainWindow : Window
 #endif
 #if DEBUG
             var companionProbe = Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE");
-            if (companionProbe is "companion" or "companion-mod")
+            if (companionProbe is "companion" or "companion-mod" or "lobby")
             {
                 _greetingTimerEnabled = false;
                 _greetingTimer.Stop();
@@ -1013,6 +1033,8 @@ public sealed partial class MainWindow : Window
                 ShowGreetingPresence(null);
                 RefreshRepositoryList();
                 InitializeHomeCanvas();
+                if (companionProbe == "lobby" && MultiplayerPageEnabled)
+                    DispatcherQueue.TryEnqueue(() => _ = _modules.Core.RunAsync("lobby.demo", () => NavigateToAsync(ShellPage.Multiplayer)));
                 if (companionProbe == "companion-mod")
                     _ = _modules.Mod.RunAsync("RunModsProbe", () => RunModsProbeAsync());
                 return;
@@ -1267,6 +1289,15 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void RepositoryPanel_GlobalPreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (!args.Handled && ServerPickerPanel.IsOpen &&
+            (args.Key is VirtualKey.Escape or VirtualKey.GamepadB or VirtualKey.GoBack ||
+             args.Key == VirtualKey.Back && Root.XamlRoot is { } serverRoot && FocusManager.GetFocusedElement(serverRoot) is not TextBox)
+            && ShellOwnsShortcut())
+        {
+            args.Handled = true;
+            ServerPickerPanel.RequestBack();
+            return;
+        }
         if (!args.Handled && SavePickerPanel.IsOpen &&
             args.Key is VirtualKey.Escape or VirtualKey.Back or VirtualKey.GamepadB or VirtualKey.GoBack && ShellOwnsShortcut())
         {
@@ -1299,7 +1330,7 @@ public sealed partial class MainWindow : Window
     // The in-place progress indicator deliberately leaves ForceStopButton accessible.
     // Only full-screen playback and overlaid panes own all home interactions.
     private bool TransientOverlayOpen => ConsolePane.IsOpen || ParamsFlyout.IsOpen
-        || AiChatDrawer.IsOpen || RepositoryPicker.IsOpen || SavePickerPanel.IsOpen;
+        || AiChatDrawer.IsOpen || RepositoryPicker.IsOpen || SavePickerPanel.IsOpen || ServerPickerPanel.IsOpen;
 
     private bool MainOverlayOpen => PreferencesPane.IsOpen || TransientOverlayOpen;
 
@@ -1318,6 +1349,8 @@ public sealed partial class MainWindow : Window
         enabled = enabled && !MainInteractionBlocked;
         Stage.IsHitTestVisible = enabled && _visiblePage != ShellPage.Multiplayer;
         MultiplayerPane.IsHitTestVisible = enabled && _visiblePage == ShellPage.Multiplayer;
+        E5Server.IsTabStop = E5Join.IsTabStop = E5Details.IsTabStop = E5Profile.IsTabStop = E5News.IsTabStop =
+            MultiplayerPane.IsHitTestVisible;
         enabled = enabled && _visiblePage != ShellPage.Multiplayer;
         LauncherAnnouncementBar.IsEnabled = enabled && _barNotice is not null && _visiblePage == ShellPage.Home;
         DatabaseHost.IsHitTestVisible = enabled && OnLaunchPage &&
@@ -1351,6 +1384,11 @@ public sealed partial class MainWindow : Window
         });
         foreach (var item in HomeMenu.Children.OfType<Button>())
             _mainFocusFrost.Attach(item);
+        if (MultiplayerPageEnabled)
+        {
+            _mainFocusFrost.Attach(E5Join, isPrimaryAccent: true);
+            foreach (var control in new[] { E5Server, E5Details, E5News, E5Profile }) _mainFocusFrost.Attach(control);
+        }
         _mainFocusFrost.Attach(GreetingAvatarButton);
         _mainFocusFrost.Attach(LauncherAnnouncementDetails);
         LauncherAnnouncementDetails.Loaded += (_, _) => UpdateFocusTargets();

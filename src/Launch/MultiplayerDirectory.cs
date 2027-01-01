@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace LauncherVI;
@@ -14,11 +15,19 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
     Dictionary<string, string>? Description = null, bool AcceptApplications = false,
     long? ObservedAt = null, JsonElement? Cover = null, JsonElement? Trailer = null,
     JsonElement? Poster = null, JsonElement? Video = null, JsonElement? Background = null,
-    JsonElement? UrsaFairPlay = null)
+    JsonElement? Icon = null, [property: JsonPropertyName("presentation")] JsonElement? PresentationData = null,
+    JsonElement? CoverSha256 = null, JsonElement? VideoSha256 = null, JsonElement? UrsaFairPlay = null)
 {
+    internal MultiplayerPresentation Presentation => MultiplayerPresentation.Read(PresentationData);
+    internal Uri? IconUri => MultiplayerMedia.ArtworkSource(Icon);
+    internal Uri? CoverUri => CoverHash is null ? null : MultiplayerMedia.ArtworkSource(Cover);
+    internal Uri? VideoUri => VideoHash is null ? null : MultiplayerMedia.VideoSource(Video);
+    internal string? CoverHash => MultiplayerMedia.Digest(CoverSha256);
+    internal string? VideoHash => MultiplayerMedia.Digest(VideoSha256);
+
     // Directory media is optional. It never grants access to the associated server.
     internal MultiplayerMedia Media => new(MultiplayerMedia.Source(Trailer) ?? MultiplayerMedia.Source(Video),
-        MultiplayerMedia.Source(Cover) ?? MultiplayerMedia.Source(Poster), IsUrsa);
+        MultiplayerMedia.Source(Cover) ?? MultiplayerMedia.Source(Poster));
 
     internal (Uri? Background, Uri? Trailer) OfficialMedia
     {
@@ -91,6 +100,49 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
             result.Servers.Select(s => s.Id).Distinct().Count() != result.Servers.Length)
             throw new InvalidDataException();
         return result.Servers;
+    }
+}
+
+// Keep the profile and server picker in agreement. Missing telemetry is distinct from zero players.
+internal readonly record struct MultiplayerPresence(string State, string? Count)
+{
+    internal static MultiplayerPresence From(MultiplayerListing? listing)
+    {
+        var state = listing?.EffectiveState ?? "unknown";
+        string? count = listing?.Players is int n && state is "online" or "full"
+            ? n + (listing.Capacity is int capacity ? "/" + capacity : "") : null;
+        return new(state, count);
+    }
+
+    internal bool Busy => State is "maintenance" or "paused" or "scheduled";
+
+    internal string Text(Func<string, string> translate, bool highContrast) =>
+        Count is not null ? highContrast ? Accessible(translate) : Count :
+        Busy || State == "offline" ? translate(State) : "—";
+
+    internal string Accessible(Func<string, string> translate) =>
+        Count is null ? translate(State) : translate(State) + " · " + Count;
+}
+
+// An older or partially malformed appearance must never remove a server from the directory.
+internal sealed record MultiplayerPresentation(string Mode = "text", string Title = "", string Font = "russo",
+    int Scale = 100, int FocusX = 50, int FocusY = 50)
+{
+    internal static MultiplayerPresentation Read(JsonElement? value)
+    {
+        if (value is not { ValueKind: JsonValueKind.Object } json) return new();
+        string Text(string key) => json.TryGetProperty(key, out var field) ? MultiplayerMedia.ReadString(field) ?? "" : "";
+        int Number(string key, int min, int max, int fallback) =>
+            json.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.Number &&
+            field.TryGetInt32(out var n) && n >= min && n <= max ? n : fallback;
+        var font = Text("font");
+        var title = Text("title");
+        if (title.Length > 80 || Regex.IsMatch(title.Normalize(NormalizationForm.FormKC),
+            @"[<>\p{Cc}\p{Cf}\u2028\u2029]", RegexOptions.NonBacktracking))
+            title = "";
+        return new(Text("mode") == "icon" ? "icon" : "text", MultiplayerListing.SafeText(title.Trim()),
+            font is "racing" or "wide" or "condensed" or "serif" ? font : "russo",
+            Number("scale", 60, 140, 100), Number("focusX", 0, 100, 50), Number("focusY", 0, 100, 50));
     }
 }
 

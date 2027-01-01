@@ -47,9 +47,6 @@ internal sealed class MultiplayerPreview(Grid host, ModuleLifetime theme) : IDis
         return (int)Math.Min(2560, decoder.PixelWidth);
     }
 
-    internal static Task<byte[]> ReadBundledPosterAsync(CancellationToken token) =>
-        File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "Resources", "Multiplayer", "Ursa.png"), token);
-
     internal async Task PosterAsync(byte[] bytes, CancellationToken token)
     {
         using var memory = new MemoryStream(bytes, writable: false);

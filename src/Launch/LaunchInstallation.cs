@@ -15,7 +15,8 @@ internal sealed class LaunchInstallation(WindowSettings _settingsSession, Reposi
         LaunchSelectionGuard guard, Func<string, RepositoryProgress> beginProgress,
         Func<IDisposable> beginBatch, Action<string> onDownload, Action verifiedProgress, Action<InstalledPort> adopt,
         Func<InstalledPort, InstalledBuild?, Task<bool>> extras, InstallFailureReport report,
-        Func<RepositoryInstallResult, string> describe, Func<string, (string Repo, string Version)?, Task> fail)
+        Func<RepositoryInstallResult, string> describe, Func<string, (string Repo, string Version)?, Task> fail,
+        bool select = true)
     {
         token.ThrowIfCancellationRequested();
         if (!current()) return null;
@@ -23,7 +24,8 @@ internal sealed class LaunchInstallation(WindowSettings _settingsSession, Reposi
         var installed = settings.FindInstalled(repo);
         string targetVersion = wanted.Length > 0 ? wanted : installed?.Version ?? string.Empty;
         var download = new RepositoryDownloadTrace(VersionFor(repo, targetVersion)?.Name);
-        var decision = InstallPolicy.For(LaunchRequest.Deployment(installed, wanted) is not null,
+        // An explicit online download can repair a missing executable even if the port is still registered.
+        var decision = InstallPolicy.For(!select || LaunchRequest.Deployment(installed, wanted) is not null,
             VersionFor(repo, targetVersion) is { Retired: true }, installed?.IsAdopted == true);
         if (decision == InstallDecision.Ready) return installed;
         if (decision != InstallDecision.Install)
@@ -59,7 +61,7 @@ internal sealed class LaunchInstallation(WindowSettings _settingsSession, Reposi
                     operation: error is OperationCanceledException ? "Timeout" : null, download: download);
                 await fail(error.Message, null).ConfigureAwait(true);
             }, error => report("deploy-download", error: error, operation: "Timeout",
-                download: download), token);
+                download: download), token, select, current);
         if (deployment is null || !current()) return null;
         var (result, registered, local, deploymentCancelled) = deployment;
         if (!result.Ok)
@@ -84,7 +86,9 @@ internal sealed class LaunchInstallation(WindowSettings _settingsSession, Reposi
 
         var port = registered ?? throw new IOException("仓库安装登记未完成");
         settings = _settingsSession.Current;
-        if ((settings.Ui.SelectedRepo, settings.Ui.SelectedVersion) != (repo, port.Version))
+        var target = LaunchTarget.From(port);
+        if (!target.Matches(settings.FindInstalled(repo)) ||
+            select && (settings.Ui.SelectedRepo, settings.Ui.SelectedVersion) != (repo, port.Version))
         {
             job.Finish(LauncherJobState.Cancelled);
             return null;
@@ -102,8 +106,11 @@ internal sealed class LaunchInstallation(WindowSettings _settingsSession, Reposi
 
         // 装完立刻对齐选择并落盘：即使后续用户取消可选组件安装，主按钮与副标题也与磁盘实际装好的版本保持一致。
         if (!current()) return null;
-        guard.Adopt(port.Version);
-        adopt(port);
+        if (select)
+        {
+            guard.Adopt(port.Version);
+            adopt(port);
+        }
 
         // 部署登记已完成。取消补装只结束本次启动，保留已安装的端口供下次修复。
         token.ThrowIfCancellationRequested();
@@ -120,6 +127,6 @@ internal sealed class LaunchInstallation(WindowSettings _settingsSession, Reposi
         }
 
         token.ThrowIfCancellationRequested();
-        return current() ? port : null;
+        return current() && target.Matches(_settingsSession.Current.FindInstalled(repo)) ? port : null;
     }
 }

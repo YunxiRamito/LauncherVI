@@ -71,9 +71,6 @@ public sealed partial class MainWindow
 
     private void SyncArtworkBackground(bool homePanel)
     {
-        // Retain the departing page's backdrop under the full-window fade.
-        // Removing its reading surface here exposes the home wallpaper for a frame.
-        if (MpVisible && !_highContrast && _mpPoster is not null) return;
         bool reading = _visiblePage is ShellPage.Launch or ShellPage.Workshop;
         // The default bay has its own quiet surfaces. User wallpapers keep
         // the shell's existing full-window blur or WebView frost.
@@ -272,6 +269,7 @@ public sealed partial class MainWindow
     private void SetShellBrushes()
     {
         var colors = _shellPalette;
+        if (MpVisible) StyleLobby();
         // Use a quiet, nearly opaque tint on the homepage only. The existing
         // accent preference determines the hue, including wallpaper sampling.
         bool artwork = !_highContrast && (HasPageSkinBackground || WallpaperLayer.HasActiveWallpaper || BackdropLayer.Visibility == Visibility.Visible);

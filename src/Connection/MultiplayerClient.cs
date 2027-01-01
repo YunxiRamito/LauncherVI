@@ -18,8 +18,34 @@ internal static class MultiplayerClient
 #if DEBUG
         // The isolated UI fixture must never contact a real site or account.
         if (LauncherSingleInstance.NotificationProbe)
-            return [new MultiplayerListing("ursa", new() { ["zh-CN"] = "Ursa" }, new(), new(),
-                ["skuza-oss/vodka"], 11, [214], ["community.ursa"], "", "unknown", null, null, "public", false)];
+        {
+            static Dictionary<string, string> Local(string cn, string tw, string en, string ja) =>
+                new() { ["zh-CN"] = cn, ["zh-Hant"] = tw, ["en"] = en, ["ja"] = ja };
+            return
+            [
+                new("ursa", Local("Ursa 官方同屏飙车服", "Ursa 官方同屏飆車服", "Ursa Racing", "Ursa 公式レース"),
+                    Local("从海岸公路出发，与车队一起夜跑。", "從海岸公路出發，與車隊一起夜跑。",
+                        "Join the crew for a night run along the coast.", "仲間と海沿いの道を走るナイトレース。"),
+                    Local("开放车库之夜\n欢迎参加本周的车库聚会。", "開放車庫之夜\n歡迎參加本週的車庫聚會。",
+                        "Open garage night", "ガレージナイト"),
+                    ["skuza-oss/vodka"], 11, [214], ["community.ursa"], "", "online", 8, 24, "public", false,
+                    Cover: JsonSerializer.SerializeToElement(Environment.GetEnvironmentVariable("LAUNCHER_VI_MP_FIXTURE_COVER")),
+                    CoverSha256: JsonSerializer.SerializeToElement(Environment.GetEnvironmentVariable("LAUNCHER_VI_MP_FIXTURE_SHA256")),
+                    Icon: JsonSerializer.SerializeToElement("/preview/garage.webp")),
+                new("harbor", Local("Harbor 漂移俱乐部", "Harbor 漂移俱樂部", "Harbor Drift Club", "Harbor ドリフトクラブ"),
+                    Local("在港区练习漂移，挑战单圈纪录。", "在港區練習漂移，挑戰單圈紀錄。",
+                        "Practice drifts and chase lap records at the docks.", "港でドリフトを練習してラップ記録に挑戦。"),
+                    new(), ["skuza-oss/vodka"], 11, [214], [], "", "maintenance", null, null, "public", true,
+                    Cover: JsonSerializer.SerializeToElement("/preview/harbor-cover.png"),
+                    Icon: JsonSerializer.SerializeToElement("/preview/harbor.png"),
+                    PresentationData: JsonSerializer.SerializeToElement(new { mode = "icon", title = "HARBOR" })),
+                new("sunset", Local("Sunset 自由漫游", "Sunset 自由漫遊", "Sunset Free Roam", "Sunset フリー走行"),
+                    Local("结伴探索城市，随时停下拍照。", "結伴探索城市，隨時停下拍照。",
+                        "Explore the city together and stop for photos.", "街を巡りながらお気に入りの一枚を撮影。"),
+                    new(), ["skuza-oss/vodka"], 11, [214], [], "", "offline", null, null, "public", false,
+                    Icon: JsonSerializer.SerializeToElement("/preview/sunset.png"))
+            ];
+        }
 #endif
         return MultiplayerListing.Read(await RequestAsync("", false, null, token));
     }

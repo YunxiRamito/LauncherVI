@@ -100,10 +100,10 @@ python -B -X utf8 tests/mcp-server/evidence_stdio.py $launcher $tmp
 **Ursa 赛前检查。** `schemaVersion: 1` 的服务器条目可增加 `"ursaFairPlay": true`。只有 `id` 为 `ursa` 或 `requiredPacks` 包含 `community.ursa` 的服务器生效。缺省、非布尔值、`false` 和手动添加的地址都沿用原行为。目录发布由服务端另行配置。
 
 - 在原有版本和资源检查通过后，GameLaunch 检查当前游戏 `mods` 与 `plugins` 顶层，合计最多 4096 个目录项。只允许 `mods` 下通过原有校验的 `sixm.dll`、`sixm_host.dll` 和 `UrsaBootstrap.dll`。其他启用的 DLL、ASI 会提示先停用再重试；`.disabled` 和配置文件不参与判断。目录不可读或超过上限时停止，沿用文件异常提示。
-- 用 `dotnet run --project tests/multiplayer-environment` 检查合成目录、取消和旧组件提示优先级。用 `tests/multiplayer-servers` 检查目录开关、重试、获取连接前后各一次复查。手动验收需使用已开放联机的构建（2.0.1 正式版隐藏入口）。在测试服配置开关，先选社区服，再打开官方页。停用额外模组后点「重试」，原选择应保留，直到主动点「加入」才选服并请求连接；另测非 Ursa 服务器与单机。
+- 用 `dotnet run --project tests/multiplayer-environment` 检查合成目录、取消和旧组件提示优先级。用 `tests/multiplayer-servers` 检查目录开关、重试、获取连接前后各一次复查。手动验收需使用已开放联机的构建（2.0.1 正式版隐藏入口）。在测试服配置开关，选择该服，检查额外模组提示。停用后点击主按钮仅复查，再次点击才加入。另测非 Ursa 服务器与单机。
 - 仅判断本次启动前的文件状态，不读取附加模组内容、不回传文件清单、不执行处罚。额外组件可能是正常工具。这里不验证运行中行为，也不作为服务端可信凭据。
 
-修改联机海报和选服预览时，在工作区运行器内执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -MultiplayerMediaOnly`。独立离屏宿主用随包 PNG 检查 Win2D 首帧、宽窄布局、切换、取消和重新进入。它不打开启动器主窗口、不联网、不播放音视频。视频解码与真实进服需单独验收。
+自包含 Debug x64 构建后，用工作区运行器执行 `tests/multiplayer-servers/Check-Window.ps1`，默认验证四个公开入口。加 `-MultiplayerEnabled` 以隔离目录和合成服务资料检查 E5 宽窄布局、公告、详情、选服浮层、在线和维护及离线显示、顶部刷新与搜索、指定客户端下载确认与取消、返回与重新进入。可加 `-Capture` 将截图写入本次受管临时目录。独立媒体组件可用 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -MultiplayerMediaOnly` 离屏验证。用例用合成 PNG 检查解码、宽窄布局、切换、取消和释放，不联网、不播放音视频。视频解码与真实进服需单独验收。
 
 修改工坊模组包时，运行 `dotnet run --project tests/workshop-store -- --packs` 和 `dotnet run --project tests/workshop-store -- --mod-menu`。前者用合成 ZIP 验证核心 DLL、数据扩展、启停、菜单读写、补缺、升级、回滚和卸载。DLL 仅含测试文本，不会加载。在工作区运行器中另执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -ModPackMenuOnly`，检查离屏 Mod 管理页是否保留组件管理按钮，并能通过「更多 → 菜单」打开设置、取消且不改文件。
 

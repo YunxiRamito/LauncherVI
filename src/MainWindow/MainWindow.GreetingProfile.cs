@@ -34,6 +34,8 @@ public sealed partial class MainWindow
         GreetingAvatar.DisplayName = hasIdentity ? nickname! : string.Empty;
         GreetingAvatar.Initials = hasIdentity ? StringInfo.GetNextTextElement(nickname!) : string.Empty;
         UpdateSkinPortrait();
+        if (MpVisible && !_multiplayer.Working) PaintMultiplayer();
+        else if (MpVisible) UpdateLobbyProfile();
         GreetingSignedOutText.Text = _text.Get(_signIn.Restoring ? "greetingRestoring" : "greetingSignedOut");
         GreetingSignedOutText.Visibility = hasIdentity ? Visibility.Collapsed : Visibility.Visible;
         GreetingIdentity.Visibility = hasIdentity ? Visibility.Visible : Visibility.Collapsed;

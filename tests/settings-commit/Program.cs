@@ -776,6 +776,13 @@ using (await LauncherRuntime.UpdateCoordinator.AcquireRepoWriteLockAsync(manualR
     registration.Commit(manualBuild with { Version = "v4" }, select: false);
     Check(Store.Current.FindInstalled(manualRepo)?.Version == "v4" && Store.Load(false).Ui.SelectedRepo == repo,
         "superseded job updates registration only");
+    var online = registration.Commit(manualBuild with { Version = "online" }, select: false, resetExtras: true,
+        expectedSelection: (repo, "v2"));
+    Check(new[] { Store.Current, Store.Load(false) }.All(state =>
+        (state.Ui.SelectedRepo, state.Ui.SelectedVersion) == (repo, "v2") &&
+        LauncherVI.LaunchTarget.From(online).Matches(state.FindInstalled(manualRepo)) &&
+        state.LaunchProfileFor(manualRepo)["fps"] == "45"),
+        "online deployment updates its target without adopting it or clearing unrelated launch preferences");
     registration.Commit(manualBuild with { Version = "v4" }, select: true);
     Check(Store.Current.Ui.SelectedRepo == manualRepo && Store.Load(false).Ui.SelectedVersion == "v4",
         "current manual install still selects its build");
