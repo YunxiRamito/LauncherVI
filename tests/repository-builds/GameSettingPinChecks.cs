@@ -44,7 +44,8 @@ internal static class GameSettingPinChecks
 
         var up = upstream.FindOption("upscaler")!;
         GameSettingPins.SetPin(Save, larp, upstream, up, "dlss");
-        check(!Plan(upstream, workaround: true).Env.ContainsKey(upscalerEnv), "keep RDNA workaround available");
+        check(Plan(upstream, workaround: true).Env.GetValueOrDefault(upscalerEnv) == "off",
+            "upstream workaround wins over a saved pin");
         check(Plan(upstream, new LaunchPlan { Env = { [upscalerEnv] = "off" } }).Env[upscalerEnv] == "off",
             "explicit environment and compatibility values win");
         check(!Plan(upstream, protect: new HashSet<string> { "larp_upscaler" }).Env.ContainsKey(upscalerEnv),
@@ -109,28 +110,82 @@ internal static class GameSettingPinChecks
             Resolve("6.0", "another/port").FindOption("n54_fg")!.Target == "env", "unknown contracts unchanged");
         check(File.ReadAllText(path) == initial, "projection, pin, launch and unpin leave settings.ini intact");
 
-        // Verify port-specific pin env prefixes and RDNA disableUpscaler across newly added profiles.
-        foreach (var (portRepo, expectedEnvPrefix) in new[]
+        var rdna = LauncherGpuInventory.Classify("AMD Radeon RX 9070 XT") with { DedicatedMemoryMiB = 16384 };
+        foreach (var (portRepo, expectedEnvPrefix, eligible) in new[]
         {
-            ("Beer-XOF/Beer", "BEER_"),
-            ("ka1qux/clancy-larp", "CLANCY_"),
-            ("TrustNo1/Darner", "DARNER_"),
-            ("RedLightDOWN/VIvidia", "VICTORY_"),
-            ("ByBogdy/victory-bogdy", "BOGDY_"),
-            ("naixue2233/yukibare", "YUKIBARE_"),
-            ("ClemEsBot1/vodka-continued", "LARP_"),
-            ("recompdev/tequila", "LARP_"),
+            ("DKSus17/Suspect", "SUSPECT_", false),
+            ("Beer-XOF/Beer", "BEER_", false),
+            ("ka1qux/clancy-larp", "CLANCY_", true),
+            ("TrustNo1/Darner", "DARNER_", false),
+            ("RedLightDOWN/VIvidia", "VICTORY_", false),
+            ("ByBogdy/victory-bogdy", "BOGDY_", true),
+            ("naixue2233/yukibare", "YUKIBARE_", false),
+            ("ClemEsBot1/vodka-continued", "LARP_", true),
+            ("recompdev/tequila", "LARP_", true),
+            ("MishuMocha/LarpSandwich", "LARP_", true),
+            ("gimzzy/GimzzyLarp", "LARP_", true),
+            ("larp-more-better/larp-more-better", "LARP_", true),
+            ("kodachromez/nerr-kodachrome", "LARP_", true),
         })
         {
             var p = LauncherPortProfiles.ResolveForRepo(portRepo)!;
             var u = p.FindOption("upscaler")!;
-            string? uEnv = GameSettingPins.EnvKey(p, u);
-            check(uEnv == expectedEnvPrefix + "UPSCALER", $"{portRepo} maps upscaler pin to {expectedEnvPrefix}UPSCALER");
+            string key = expectedEnvPrefix + "UPSCALER";
+            var enabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { portRepo };
+            LaunchPlan Final(LaunchPlan? input = null, IReadOnlySet<string>? protect = null) =>
+                LauncherLarpLaunch.ApplyRdna4Workaround(Plan(p, input,
+                    LauncherLarpLaunch.Rdna4Enabled(portRepo, enabled), protect), portRepo, enabled, p);
+            check(GameSettingPins.EnvKey(p, u) == key, $"{portRepo} maps upscaler pin to {key}");
+            check(GameSettingPins.RuntimeKeys(p).Contains(key) && !GameSettingPins.RuntimeKeys(p).Contains("")
+                && !GameSettingPins.RuntimeKeys(p).Contains(expectedEnvPrefix + "DATA_DIR"),
+                $"{portRepo} exposes only mapped runtime keys");
+            if (p.Id == "victory-bogdy")
+                check(u.AtLaunch && p.FindOption("upscaler_mode") is { AtLaunch: true } mode &&
+                    !GameSettingPins.CanPin(p, mode), "only the verified restart-only Bogdy upscaler is pinnable");
+            check(GameSettingPins.Rdna4UpscalerKey(p) == (eligible ? key : null) &&
+                LauncherLarpLaunch.Rdna4Enabled(portRepo, enabled) == eligible, $"{portRepo} actual recovery support");
+            check(Final().Env.GetValueOrDefault(key) == (eligible ? "off" : null), $"{portRepo} no existing pin");
             GameSettingPins.SetPin(Save, portRepo, p, u, "fsr");
-            check(Plan(p).Env.GetValueOrDefault(uEnv!) == "fsr"
-                && !Plan(p, workaround: true).Env.ContainsKey(uEnv!),
-                $"{portRepo} honors upscaler pin and RDNA disableUpscaler workaround");
+            var final = Final();
+            string expected = eligible ? "off" : "fsr";
+            check(final.Env.GetValueOrDefault(key) == expected && (key == upscalerEnv || !final.Env.ContainsKey(upscalerEnv)),
+                $"{portRepo} emits only the runtime's own setting");
+            check(Plan(p, workaround: true).Env.GetValueOrDefault(key) == expected &&
+                LauncherPortProfiles.ApplyEnvToPrecompile(p, new Dictionary<string, string>(), saved,
+                    root, root, root, disableUpscaler: true).GetValueOrDefault(key) == expected,
+                $"{portRepo} launch and precompile agree even with a stale workaround");
+            check(!Final(new LaunchPlan { Args = ["--set", key.ToLowerInvariant() + "=fsr"] }).Env.ContainsKey(key)
+                && Final(new LaunchPlan { Env = { [key] = "fsr" } }).Env[key] == "fsr"
+                && !Final(protect: new HashSet<string> { key.ToLowerInvariant() }).Env.ContainsKey(key),
+                $"{portRepo} preserves explicit arguments, environment and protected names");
+            check(LauncherLarpLaunch.DiagnoseRdna4Crash(portRepo, "fixture.exe", unchecked((int)0x80000003),
+                LauncherLarpLaunch.Failure.None, null, final.Env, true, [rdna], GameSettingPins.Rdna4UpscalerKey(p))
+                == LauncherLarpLaunch.Rdna4CrashKind.None, $"{portRepo} no repeated or unsupported recovery prompt");
+            enabled.Clear();
+            check(Final().Env.GetValueOrDefault(key) == "fsr" && GameSettingPins.PinnedValue(p, u, saved) == "fsr",
+                $"{portRepo} removing recovery restores the pin");
+            check(LauncherLarpLaunch.DiagnoseRdna4Crash(portRepo, "fixture.exe", unchecked((int)0x80000003),
+                LauncherLarpLaunch.Failure.None, null, Final().Env, true, [rdna], GameSettingPins.Rdna4UpscalerKey(p))
+                == (eligible ? LauncherLarpLaunch.Rdna4CrashKind.UpscalerInitBreakpoint : LauncherLarpLaunch.Rdna4CrashKind.None),
+                $"{portRepo} offers a fix only when supported and not already off");
             saved.Clear();
         }
+        const string mini = "Androtim/MiniXS";
+        var legacy = new HashSet<string> { mini, "Beer-XOF/Beer" };
+        check(LauncherLarpLaunch.ApplyRdna4Workaround(new(), mini, legacy).Env.GetValueOrDefault(upscalerEnv) == "off"
+            && !LauncherLarpLaunch.ApplyRdna4Workaround(new(), "Beer-XOF/Beer", legacy).Env.ContainsKey(upscalerEnv)
+            && !LauncherLarpLaunch.ApplyRdna4Workaround(new() { Args = ["--set=LARP_UPSCALER=fsr"] }, mini, legacy)
+                .Env.ContainsKey(upscalerEnv), "legacy recovery stays scoped and honors explicit switches");
+        check(LauncherLarpLaunch.DiagnoseRdna4Crash(mini, "fixture.exe", unchecked((int)0x80000003),
+            LauncherLarpLaunch.Failure.None, null, null, true, [rdna], args: ["--set=LARP_UPSCALER=fsr"])
+            == LauncherLarpLaunch.Rdna4CrashKind.None, "no ineffective recovery when explicit switches win");
+        check(GameSettingPins.Rdna4UpscalerKey(Resolve("5.4")) is null,
+            "a profile without an off choice cannot disable the upscaler");
+        var vodkaProfile = LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka")!;
+        GameSettingPins.SetPin(Save, "skuza-oss/vodka", vodkaProfile, vodkaProfile.FindOption("upscaler")!, "fsr");
+        saved[LauncherLarpLaunch.DisableUpscalerProfileKey] = "true";
+        check(Plan(vodkaProfile).Env.GetValueOrDefault(upscalerEnv) == "off", "existing VODKA toggle still beats the pin");
+        saved.Clear();
+        check(File.ReadAllText(path) == initial, "recovery and pin changes never rewrite the original INI");
     }
 }

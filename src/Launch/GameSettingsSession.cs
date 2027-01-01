@@ -130,12 +130,21 @@ internal sealed class GameSettingsSession
 
     internal sealed class Run(GameSettingsSession owner, string repo, bool recovery = false)
     {
+        private string[] _graphicsKeys = GraphicsKeys;
         internal string Repo { get; } = repo;
         internal bool Recovery { get; } = recovery;
         internal bool SafeMode { get; private set; }
         internal Process? Process { get; private set; }
         internal IReadOnlyDictionary<string, string> Overrides { get; private set; } =
             ReadOnlyDictionary<string, string>.Empty;
+
+        // The planner supplies only verified pin names for this launch. Keep the legacy
+        // keys (including non-pin overrides) and never inspect an entire prefix.
+        internal void TrackProfileKeys(IEnumerable<string> names)
+        {
+            if (Process is null)
+                _graphicsKeys = GraphicsKeys.Concat(names).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
 
         internal void Started(Process process)
         {
@@ -145,7 +154,7 @@ internal sealed class GameSettingsSession
             owner.Notify();
         }
 
-        private static IReadOnlyDictionary<string, string> ReadOverrides(Process process)
+        private IReadOnlyDictionary<string, string> ReadOverrides(Process process)
         {
             ProcessStartInfo start;
             try { start = process.StartInfo; }
@@ -156,7 +165,7 @@ internal sealed class GameSettingsSession
                 return ReadOnlyDictionary<string, string>.Empty;
             }
             var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string name in GraphicsKeys)
+            foreach (string name in _graphicsKeys)
                 if (start.Environment.TryGetValue(name, out string? value) && !string.IsNullOrWhiteSpace(value))
                     values[name] = value;
             return new ReadOnlyDictionary<string, string>(values);

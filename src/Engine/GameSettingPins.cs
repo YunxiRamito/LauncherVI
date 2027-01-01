@@ -88,8 +88,10 @@ internal static partial class GameSettingPins
 
     internal static string EnvKey(PortLaunchProfile profile, PortProfileOption option)
     {
+        // Bogdy reads this F10 option on restart and accepts the matching process override.
+        // Keep other restart-only options out of the pin editor.
         if (profile.Storage.SettingsIni is null || option.Target != "ini" || option.Section != "picture"
-            || option.Kind != "select" || option.AtLaunch)
+            || option.Kind != "select" || (option.AtLaunch && !(profile.Id == "victory-bogdy" && option.Key == "upscaler")))
             return string.Empty;
         if (profile.Id == "suspect")
             return option.Key == option.TargetKey ? SuspectVariable(option.Key) : string.Empty;
@@ -119,6 +121,23 @@ internal static partial class GameSettingPins
 
     internal static bool CanPin(PortLaunchProfile profile, PortProfileOption option) =>
         EnvKey(profile, option).Length > 0;
+
+    internal static IEnumerable<string> RuntimeKeys(PortLaunchProfile profile) =>
+        profile.AllOptions().Select(option => EnvKey(profile, option)).Where(name => name.Length > 0);
+
+    // Only these LARP-family profiles have a verified off switch. A similar name or
+    // a shared pipeline layout (Beer, Suspect) does not imply the same crash recovery.
+    internal static string? Rdna4UpscalerKey(PortLaunchProfile? profile)
+    {
+        if (profile is null) return "LARP_UPSCALER";
+        foreach (var option in profile.AllOptions())
+        {
+            if (option.TargetKey != "upscaler" || !option.Choices.Any(choice => choice.Value == "off")) continue;
+            string name = EnvKey(profile, option);
+            if (name is "LARP_UPSCALER" or "CLANCY_UPSCALER" or "BOGDY_UPSCALER") return name;
+        }
+        return null;
+    }
 
     internal static bool CanPinValue(PortLaunchProfile profile, PortProfileOption option, string value) =>
         !string.IsNullOrWhiteSpace(value)
@@ -163,17 +182,23 @@ internal static partial class GameSettingPins
         Dictionary<string, string> env, IReadOnlySet<string>? protectedKeys, bool disableUpscaler,
         IReadOnlyList<string>? args = null)
     {
-        if (stored.Count == 0) return 0;
         int added = 0;
+        bool Available(string name) => protectedKeys?.Contains(name, StringComparer.OrdinalIgnoreCase) != true
+            && ExplicitValue(name, env, args) is null;
+        // Launch and precompile share this projection. A saved workaround also applies
+        // when no pin has been set, and releasing it restores the original pin.
+        if (disableUpscaler && Rdna4UpscalerKey(profile) is { } key && Available(key))
+        {
+            env[key] = "off";
+            added++;
+        }
+        if (stored.Count == 0) return added;
         foreach (var option in profile.AllOptions())
         {
             if (PinnedValue(profile, option, stored) is not { } value) continue;
             string name = EnvKey(profile, option);
             // Explicit --set, contract values and compatibility workarounds win.
-            if ((disableUpscaler && name.EndsWith("_UPSCALER", StringComparison.OrdinalIgnoreCase))
-                || protectedKeys?.Contains(name, StringComparer.OrdinalIgnoreCase) == true
-                || ExplicitValue(name, env, args) is not null)
-                continue;
+            if (!Available(name)) continue;
             env[name] = value;
             added++;
         }

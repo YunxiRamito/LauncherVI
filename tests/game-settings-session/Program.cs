@@ -18,6 +18,32 @@ void Check(bool ok, string reason)
     checks++;
 }
 
+using (var process = new Process())
+{
+    process.StartInfo.Environment.Clear();
+    process.StartInfo.Environment["CLANCY_UPSCALER"] = "off";
+    process.StartInfo.Environment["CLANCY_UNRELATED"] = "ignore";
+    process.StartInfo.Environment["BOGDY_UPSCALER"] = "fsr";
+    process.StartInfo.Environment["LARP_GENERATOR"] = "legacy";
+    var session = new GameSettingsSession();
+    var run = new GameSettingsSession.Run(session, "ka1qux/clancy-larp");
+    string[] keys = ["CLANCY_UPSCALER", "clancy_upscaler", "LARP_GENERATOR"];
+    run.TrackProfileKeys(keys);
+    keys[0] = "CLANCY_UNRELATED";
+    run.Started(process);
+    run.TrackProfileKeys(["BOGDY_UPSCALER"]);
+    process.StartInfo.Environment["CLANCY_UPSCALER"] = "later";
+    Check(session.Overrides.Count == 2 && session.Overrides["CLANCY_UPSCALER"] == "off"
+        && session.Overrides["LARP_GENERATOR"] == "legacy", "only this run's exact keys and legacy graphics overrides");
+    Check(!session.Overrides.ContainsKey("CLANCY_UNRELATED") && !session.Overrides.ContainsKey("BOGDY_UPSCALER"),
+        "ignore same-prefix variables and other profiles");
+    session.Ended(process);
+    new GameSettingsSession.Run(session, "legacy").Started(process);
+    Check(session.Overrides.Count == 1 && session.Overrides["LARP_GENERATOR"] == "legacy", "profile keys never leak to another run");
+    session.Ended(process);
+}
+if (args is ["--graphics-overrides"]) { Console.WriteLine($"{checks} graphics override checks passed"); return; }
+
 var policy = new GameBackgroundPolicy();
 Check(GameBackgroundPolicy.OnlineInterval(true, true, true).TotalSeconds == 60, "hidden game limits status polling");
 Check(GameBackgroundPolicy.OnlineInterval(true, false, true).TotalSeconds == 1, "visible flyout stays responsive");

@@ -2,8 +2,9 @@
 
 ## 未发布
 
-- 全面补齐近 15 天活跃的 19 个端口专项画面与运行配置档（内置配置档由 12 套扩展至 24 套，全部补全简体中文、繁體中文、English、日本語四语）：新增 Vodka Continued / Legacy、Beer、Larp More Better、LarpSandwich、GimzzyLarp、Nerr 6.x、Clancy、Tequila、Darner、VIvidia、Yukibare 与 Coroq 配置档，并同步补齐 Suspect、LARP 上游、Vodka RDNA、Victory Bogdy 与 EngineHook 的新增可调参数。
-- 补全端口启动契约与运行时识别：覆盖 Vodka Continued、Tequila、Clancy、Beer、Coroq 与 Yukibare 的进程监测、存档目录布局、崩溃转储与诊断模块识别、NVIDIA 着色器堆优化候选名单、Beer 管线缓存检测以及分端口画面参数锁定前缀。
+- 内置画面配置从 12 套增至 24 套，新增 Vodka Continued、Beer、Larp More Better、LarpSandwich、GimzzyLarp、Nerr 6.x、Clancy、Tequila、Darner、VIvidia、Yukibare 和 Coroq。补齐四语说明，合并 LARP 重复的面板配色选项，保留原有十色选择。
+- 修复 Coroq、Victory Bogdy 等端口切换存档组后仍可能使用原目录的问题。首页选档、实际启动和云备份按同一份目录信息定位存档。目录归属不明确时，保留文件和待激活的选择。
+- 更新端口进程、崩溃诊断、画面参数锁定和管线缓存识别。Yukibare 启动时也可检查 NVIDIA 着色器设置，Clancy 和 Coroq 会跳过不支持的检查。
 - 「设置 → 通用 → 游戏结束后」可选择打开主界面或退出启动器。默认打开主界面。选择退出后，会等本次星探上报、云存档同步和相关提示窗结束，再静默退出。未能同步时可返回主界面或仍然退出，能安全重试时还可重试同步。
 - 启动器将账号、启动、存档、工坊等功能分开管理。某个功能出错时，其他功能仍能继续响应。切换账号、仓库或存档后，旧任务不会覆盖新的选择。
 - 每个 DLL 插件在独立进程中运行。单个插件卡住或退出时，启动器会回收对应进程。需要兼容模式的插件须逐个确认并重启，仍在各自的进程内运行。
