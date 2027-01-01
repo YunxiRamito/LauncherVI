@@ -100,8 +100,13 @@ void CheckYukibareSkip()
     Check(LauncherYukibare.SkipAutomaticPreload(id, plain).Args.SequenceEqual(
         ["play", "game.exe", "--set", key + "=0"]) && plain.Args.Count == 2,
         "Yukibare 0.0.4 / 0.0.6 play does not open a second automatic preload");
-    var forced = Play();
-    forced.Env["YUKIBARE_PRELOAD"] = "1";
+    foreach (string name in new[] { key, key.ToLowerInvariant(), "YUKIBARE_PRELOAD", "yukibare_preload" })
+    {
+        var forced = Play();
+        forced.Env[name] = "1";
+        Check(ReferenceEquals(LauncherYukibare.SkipAutomaticPreload(id, forced), forced),
+            "Keep explicit preload environment setting: " + name);
+    }
     var plan = Play("--", "--preload");
     var skipped = LauncherYukibare.SkipAutomaticPreload(id.ToUpperInvariant(), plan);
     Check(skipped.Args.SequenceEqual(["play", "game.exe", "--set", key + "=0", "--", "--preload"]) &&
@@ -110,7 +115,7 @@ void CheckYukibareSkip()
         "Yukibare skips only this play invocation and preserves game arguments");
     Check(ReferenceEquals(LauncherYukibare.SkipAutomaticPreload(repo, plan), plan),
         "A different repository is unaffected even with the same executable");
-    foreach (var other in new[] { skipped, forced, Play("--set", key + "=1"), Play("--set=" + key + "=1"),
+    foreach (var other in new[] { skipped, Play("--set", "YUKIBARE_PRELOAD=1"), Play("--set", key + "=1"), Play("--set=" + key + "=1"),
         Play("--preload"), new LaunchPlan { Exe = "other.exe", Args = ["play"] },
         new LaunchPlan { Exe = plan.Exe, Args = ["preload", "--all"] } })
         Check(ReferenceEquals(LauncherYukibare.SkipAutomaticPreload(id, other), other),

@@ -10,11 +10,15 @@ internal static class LauncherYukibare
     internal static LaunchPlan SkipAutomaticPreload(string repo, LaunchPlan plan)
     {
         const string key = "YUKIBARE_FIRST_START_PRELOAD";
+        const string force = "YUKIBARE_PRELOAD";
         if (!string.Equals(repo.Trim(), "naixue2233/yukibare", StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(Path.GetFileName(plan.Exe), "yukibare.exe", StringComparison.OrdinalIgnoreCase) ||
             plan.Args is not ["play", ..] || LaunchPlan.ArgumentValue(key, plan.Args) is not null ||
             plan.Args.TakeWhile(arg => arg != "--").Contains("--preload") ||
-            plan.Env.TryGetValue("YUKIBARE_PRELOAD", out var force) && force == "1")
+            LaunchPlan.ArgumentValue(force, plan.Args) == "1" ||
+            // Plan dictionaries can be ordinal, but Windows environment names are case-insensitive.
+            plan.Env.Any(pair => pair.Key.Equals(key, StringComparison.OrdinalIgnoreCase) ||
+                pair.Key.Equals(force, StringComparison.OrdinalIgnoreCase) && pair.Value == "1"))
             return plan;
 
         var args = new List<string>(plan.Args);
