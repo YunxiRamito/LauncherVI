@@ -18,7 +18,7 @@ public sealed partial class WorkshopPane
 
     private async Task ManagePackAsync(WorkshopItem item, WorkshopModConflict? conflict = null,
         Func<bool>? stillCurrent = null, WorkshopInstalledRecord? requestedInstall = null,
-        PackManageAction action = PackManageAction.Manage)
+        PackManageAction action = PackManageAction.Manage, Action<string>? reportActivation = null)
     {
         string key = ItemKey(item.Kind, item.Id);
         if (!_states.TryGetValue(key, out var state)) _states[key] = state = new RowState();
@@ -31,7 +31,9 @@ public sealed partial class WorkshopPane
         if (!Current()) return;
         if (conflict is null && requestedInstall is null) SoundRequested?.Invoke(this, "selected");
         state.CheckingConflicts = true;
+        var login = LauncherAccountClient.CurrentSession;
         bool checkedLicense = false;
+        bool activationAttempted = false;
         if (state.IsError) state.Message = string.Empty;
         state.IsError = false;
         try
@@ -115,7 +117,8 @@ public sealed partial class WorkshopPane
                     return;
                 }
                 checkedLicense = true;
-                await ActivatePackAsync(item, previous, Current);
+                activationAttempted = true;
+                await ActivatePackAsync(item, previous, state, login, Current, reportActivation);
                 return;
             }
             PackChoice? choice;
@@ -136,7 +139,8 @@ public sealed partial class WorkshopPane
             {
                 if (block is not null || InstallationBlock(item) is not null) return;
                 checkedLicense = true;
-                await ActivatePackAsync(item, previous, Current);
+                activationAttempted = true;
+                await ActivatePackAsync(item, previous, state, login, Current, reportActivation);
                 return;
             }
             if (choice.Uninstall && previous is not null)
@@ -171,9 +175,12 @@ public sealed partial class WorkshopPane
                     return;
                 }
                 var result = await ApplyPackAsync(item, target, previous, choice, state, keepInstalled);
-                if (result is { Ok: true, Record: { } installed } && previous is null &&
-                    item.Pack?.Layout == "ursa-v1" && CanShowPackActivation(item) && Current())
-                    await OfferPackActivationAsync(item, installed, Current);
+                if (result is { Ok: true, Record: { } installed } &&
+                    UrsaActivation.ShouldActivate(item, installed, previous, choice.Repair) && Current())
+                {
+                    activationAttempted = true;
+                    await ActivatePackAsync(item, installed, state, login, Current, reportActivation);
+                }
             }
         }
         catch (OperationCanceledException)
@@ -190,7 +197,7 @@ public sealed partial class WorkshopPane
         }
         finally
         {
-            bool applied = state.Busy;
+            bool applied = state.Busy && !checkedLicense;
             state.Busy = state.CheckingConflicts = false;
             state.ProgressBar = null;
             state.Activity = null;
@@ -203,7 +210,7 @@ public sealed partial class WorkshopPane
                     if (applied) await RecountModUpdatesAsync();
                 }
                 RenderList();
-                if (requestedInstall is not null && state.IsError && Current())
+                if (requestedInstall is not null && !activationAttempted && state.IsError && Current())
                     await PackNoticeAsync(state.Message, Current);
             }
         }
@@ -310,6 +317,9 @@ public sealed partial class WorkshopPane
             "Restore missing files only. Keep all other components and update preferences.",
             "不足ファイルのみ復元します。ほかの構成と更新設定は変更しません。"), DialogTheme));
         var versions = installed.PackComponents!.ToDictionary(c => c.Id, c => c.Version, StringComparer.OrdinalIgnoreCase);
+        if (item.Pack is { Layout: "ursa-v1" } pack && CanShowPackActivation(item) &&
+            plan.Downloads.Any(part => part.Id == pack.Components[0].Id))
+            body.Children.Add(LauncherDialog.Text(WorkshopPackActivation.Notice(pack, language), DialogTheme));
         foreach (var part in plan.Downloads)
             body.Children.Add(LauncherDialog.Text($"{part.LocalizedTitle(language)} · v{versions[part.Id]} · {LauncherPaths.FormatBytes(part.SizeBytes)}", DialogTheme));
         if (unavailable.Count > 0) body.Children.Add(LauncherDialog.Text(skipped, DialogTheme));
@@ -353,9 +363,6 @@ public sealed partial class WorkshopPane
             state.Message = result.Message;
             if (result.Ok && result.DownloadedComponentCount > 0)
                 _ = LauncherWorkshopClient.ReportDownloadAsync(item.Id, item.Kind, CancellationToken.None);
-            if (result.Ok && previous is null && CanShowPackActivation(item))
-                state.Message += " " + PackText("可在“管理组件”中激活。", "可在「管理元件」中啟用。",
-                    "Open Manage components to activate.", "「構成を管理」から認証できます。");
             task.Complete(result.Ok, state.Message);
             return result;
         }

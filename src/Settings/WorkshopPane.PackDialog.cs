@@ -126,10 +126,10 @@ public sealed partial class WorkshopPane
                 "新しい車両には新しいコアが必要です。構成の固定を解除してから「更新」を選んでください。")));
         if (pack.Layout == "ursa-v1" && block is null && previous is null)
             body.Children.Add(LauncherDialog.Text(PackText(
-                "核心包含原生插件和激活工具。安装时不会运行它们。启动游戏时可能加载插件。",
-                "核心包含原生外掛程式與啟用工具。安裝時不會執行這些程式。啟動遊戲時可能載入外掛程式。",
-                "The core includes native plugins and an activator. Installation runs none of them. The game may load plugins at launch.",
-                "コアにはネイティブプラグインと認証ツールが含まれます。インストール時に実行されません。ゲーム起動時にプラグインが読み込まれる場合があります。"),
+                "核心包含原生插件，游戏启动时可能加载这些插件。",
+                "核心包含原生外掛程式，遊戲啟動時可能載入這些外掛程式。",
+                "The core includes native plugins that the game may load at launch.",
+                "コアにはゲーム起動時に読み込まれる可能性があるネイティブプラグインが含まれています。"),
                 DialogTheme));
         if (!localOnly && item.BackupNotice)
             body.Children.Add(LauncherDialog.Text(item.LocalizedBackupNotice(_language,
@@ -139,10 +139,8 @@ public sealed partial class WorkshopPane
         if (retired.Length > 0)
             body.Children.Add(Note(PackText("继续保留已下架组件 ", "繼續保留已下架元件 ",
                 "Keeping delisted components ", "配布終了のため維持 ") + string.Join(" / ", retired)));
-        if (pack.Layout == "ursa-v1" && CanShowPackActivation(item) && previous is null)
-            body.Children.Add(Note(PackText("首次使用需联网激活。所有组件共用本机授权。", "首次使用需連線啟用。所有元件共用本機授權。",
-                "First use requires online activation. All components share this device’s license.",
-                "初回はオンライン認証が必要です。全コンポーネントで本機の認証を共有します。")));
+        if (pack.Layout == "ursa-v1" && CanShowPackActivation(item) && block is null && !localOnly)
+            body.Children.Add(Note(WorkshopPackActivation.Notice(pack, _language)));
         var summary = LauncherDialog.Text("", DialogTheme);
         AutomationProperties.SetAutomationId(summary, "WorkshopPackSummary");
         body.Children.Add(summary);

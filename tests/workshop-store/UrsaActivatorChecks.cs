@@ -152,8 +152,10 @@ internal static class UrsaActivatorChecks
             throw new InvalidOperationException("Unchanged license should allow activation");
         File.Copy(license, current);
         if (licenses.TryComplete(record, ready, UrsaActivatorCli.State.Activated) ||
-            !licenses.TryComplete(record, activating, UrsaActivatorCli.State.Activated))
-            throw new InvalidOperationException("Only activation can create a license on a new path");
+            licenses.TryComplete(record, activating, UrsaActivatorCli.State.Activated) ||
+            licenses.BeginVerification(record, activating) is not { } verification ||
+            !licenses.TryComplete(record, verification, UrsaActivatorCli.State.Activated))
+            throw new InvalidOperationException("Only a fresh status check can confirm a newly written license");
         ExpectStatus("已激活");
         File.Delete(current);
         ExpectStatus("待检查");
@@ -223,6 +225,7 @@ internal static class UrsaActivatorChecks
         File.WriteAllBytes(activator, [0]);
         try
         {
+            await UrsaActivationChecks.RunAsync(temp);
             VerifyInstallation(Path.Combine(temp, "root-layout"), "");
             VerifyInstallation(Path.Combine(temp, "bin-layout"), "bin");
             VerifyInstallation(Path.Combine(temp, "isolated-layout"), "bin", "ursa-v2");
@@ -252,6 +255,9 @@ internal static class UrsaActivatorChecks
                 });
             };
 
+            var untrusted = await UrsaActivatorCli.CheckStatusAsync(activator, temp);
+            if (untrusted.Status != UrsaActivatorCli.State.Unsupported)
+                throw new InvalidOperationException("Unknown executable was not blocked before process launch");
             var status = await UrsaActivatorCli.CheckStatusAsync(activator, temp, runner: runner);
             if (status.Status != UrsaActivatorCli.State.NotActivated || mode != "--status")
                 throw new InvalidOperationException("Status CLI was not parsed");
