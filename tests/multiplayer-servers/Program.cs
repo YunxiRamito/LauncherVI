@@ -49,6 +49,11 @@ Check(official.Address == "" && official.Key == "@ursa" && official.Compatible("
     !official.Compatible("TrustNo1/Darner"), "Opaque selection and server-specific repositories");
 Check(initial.WithDirectory([], "zh-CN").Current == MultiplayerServer.Empty, "Respect empty directory");
 Check(initial.WithDirectory([listing], "en").Current.Name == "Ursa official", "Localized directory");
+var incompleteLanguages = listing with { Name = new() { ["zh-CN"] = "Ursa", ["en"] = " ", ["ja"] = "" } };
+foreach (var language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
+    Check(incompleteLanguages.Server(language).Name == "Ursa", "Fallback for missing or blank " + language + " names");
+Check(!(listing with { Repos = ["fork/vodka"] }).Supported &&
+    (listing with { Repos = ["fork/vodka", "TrustNo1/Darner"] }).Supported, "Require a supported port before offering to switch");
 var alt = listing with { Id = "another" };
 Check(initial.WithDirectory([listing, alt], "en").Servers.Select(s => s.Name).Distinct().Count() == 2,
     "Disambiguate server names");
@@ -75,6 +80,10 @@ Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), C
 Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first, "ticket", 1), 214), "Expired ticket");
 Check(restricted.Resolve(restricted.Server("en"), Connection("ursa", first, "ticket",
     DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds()), 214).Address == first, "Current ticket");
+var grant = restricted.Server("en") with { Address = first };
+Check(!MultiplayerLaunch.Fresh(grant) && !MultiplayerLaunch.Fresh(grant with { ExpiresAt = 1 }) &&
+    MultiplayerLaunch.Fresh(grant with { ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds() }),
+    "A restricted handoff must still have a live expiry at process start");
 var application = new MultiplayerApplication("ursa", "rejected", "reason", null, 10, null);
 Check(!application.CanApply(9) && application.CanApply(10) && !(application with { Status = "banned" }).CanApply(10),
     "Reapply time and bans");
