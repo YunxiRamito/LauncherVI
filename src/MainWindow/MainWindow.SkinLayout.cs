@@ -415,7 +415,7 @@ public sealed partial class MainWindow
                     item = widgets.AttachWidgetAnchor(node, PluginSurfaceHost, scope);
                 else
                 {
-                    if (scope.Move(slot.Element, parent, node) is not { } host) return null;
+                    if (scope.Move(slot, parent, node) is not { } host) return null;
                     slots[node.Id] = slot with { Element = host };
                     item = !topLevel && node.Id == "home.launch" ? surface.ReserveLaunch(host) : host;
                 }
