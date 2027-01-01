@@ -165,6 +165,15 @@ public partial class App : Application
         try {
             Program.Record(LauncherIntegrity.Describe());
             if (LauncherPaths.DataDir != Path.Combine(Program.Root, "fixture")) throw new Exception("Isolation check");
+            if (Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_THEME_CATALOG_ONLY") == "1")
+            {
+                _host = new Window();
+                try { await WorkshopPane.CheckThemeCatalogAsync(_host); }
+                finally { _host.Close(); }
+                Program.Record("PASS native UI");
+                Exit();
+                return;
+            }
             if (Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_MULTIPLAYER_MEDIA_ONLY") == "1")
             {
                 _host = new Window();

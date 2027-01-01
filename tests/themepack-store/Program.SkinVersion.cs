@@ -1,9 +1,12 @@
+using System.Text.Json;
+
 namespace LauncherVI;
 
 internal static partial class Program
 {
     private static async Task CheckMinimumVersionsAsync(string root, Func<object, string> package)
     {
+        await CheckLocalThemeImportGuardAsync(root);
         var versionRoot = Path.Combine(root, "minimum-versions");
         var previous = Environment.GetEnvironmentVariable("LAUNCHER_THEME_DIR");
         Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", versionRoot);
@@ -97,6 +100,8 @@ internal static partial class Program
             Assert(current.LoadInstalled().Single().Id == peer.Id && Directory.Exists(backup),
                 "recovery never treats an unavailable live theme as proof its backup is redundant");
 
+            await CheckUnsupportedInstalledSkinsAsync(current, id, peer.Id, manifest, package);
+
             // A future launcher may write fields the old deserializer cannot understand.
             File.WriteAllText(manifest, """{"id":"future-theme","minLauncherVersion":"3.0","futureFeature":true}""");
             Assert(current.TryLoadInstalled(out available, out blocked) && blocked.Single().Id == id &&
@@ -121,5 +126,90 @@ internal static partial class Program
             Console.WriteLine($"PASS minimum launcher version boundaries, {invalid.Length} invalid values, offline restart and downgrade");
         }
         finally { Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", previous); }
+    }
+
+    private static async Task CheckLocalThemeImportGuardAsync(string root)
+    {
+        const string blockedId = "local-skin", importedId = "healthy-peer";
+        var directory = Path.Combine(root, "local-import-" + Guid.NewGuid().ToString("N"));
+        var manifest = Path.Combine(Directory.CreateDirectory(Path.Combine(directory, blockedId)).FullName, "theme.json");
+        var archive = directory + ".vitheme";
+        CreatePackage(archive, importedId, "Healthy peer", "intro.webp", "loop.webp");
+        var previous = Environment.GetEnvironmentVariable("LAUNCHER_THEME_DIR");
+        Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", directory);
+        try
+        {
+            var session = new ThemeCatalogSession();
+            var forgotten = new List<string>();
+            async Task<bool> Publish(Task<ThemeInventory> scan) => session.Publish(await scan, default);
+            Task<LauncherThemePack?> Import() => session.InstallAsync(archive, forgotten.Add, Publish, default);
+
+            const string broken = """{"schemaVersion":2,"id":"local-skin","skin":[]}""";
+            File.WriteAllText(manifest, broken);
+            var pending = session.ScanAsync(default);
+            Assert(await Import() is null && forgotten.Count == 0 && !Directory.Exists(Path.Combine(directory, importedId)),
+                "an import cannot supersede a pending inventory");
+            Assert(await Publish(pending) && !session.Current.Available,
+                "a malformed installed skin prevents a complete inventory");
+            Assert(await Import() is null && forgotten.Count == 0 && !Directory.Exists(Path.Combine(directory, importedId))
+                && File.ReadAllText(manifest) == broken, "a failed scan prevents writes even for a different valid ID");
+
+            File.WriteAllText(manifest, """{"schemaVersion":2,"id":"local-skin","skin":{"future.feature":true}}""");
+            var installed = await Import();
+            Assert(installed?.Id == importedId && forgotten.SequenceEqual([importedId]) && session.Current.Available
+                && session.Current.Incompatible.Single() is { Id: blockedId, UnsupportedFormat: true },
+                "retry after recovery imports a valid peer alongside an identifiable unsupported skin");
+            Assert(await session.RemovePluginThemeAsync(blockedId, _ => false, default) is null && File.Exists(manifest),
+                "an ID alone cannot authorize plugin removal of an unsupported skin");
+            var removal = await session.RemoveAsync([blockedId], () => true, _ => false, forgotten.Add,
+                error => throw new InvalidOperationException("Failed to remove confirmed skin", error), default);
+            Assert(removal is (ThemeRemoval.Status.Finished, 1) && !File.Exists(manifest)
+                && await Publish(session.ScanAsync(default)) && session.Current.Packs.Single().Id == importedId
+                && session.Current.Incompatible.Count == 0, "confirmed removal preserves the newly imported peer");
+        }
+        finally { Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", previous); }
+    }
+
+    private static async Task CheckUnsupportedInstalledSkinsAsync(LauncherThemePackStore store, string id,
+        string peerId, string manifest, Func<object, string> package)
+    {
+        var unknown = new { appearance = new { sceneControl = true } };
+        LauncherThemePackIncompatibility? previous = null;
+        foreach (var skin in new object[]
+        {
+            unknown, new Dictionary<string, bool> { ["future.feature"] = true },
+            new Dictionary<string, bool> { ["future feature"] = true }, new { layoutVersion = "future" }
+        })
+        {
+            string json = JsonSerializer.Serialize(new { schemaVersion = 2, id, skin });
+            File.WriteAllText(manifest, json);
+            Assert(store.TryLoadInstalled(out var available, out var blocked) && available.Single().Id == peerId &&
+                blocked.Single() is { UnsupportedFormat: true, ManifestDigest.Length: 64 } && blocked.Single().Id == id,
+                "an unsupported installed skin does not hide its valid peer");
+            AssertThrows<LauncherThemePackVersionException>(() => store.Uninstall(id),
+                "unsupported skin requires exact removal confirmation");
+            if (previous != null)
+                AssertThrows<LauncherThemePackVersionException>(() => store.Uninstall(id, previous),
+                    "a previous confirmation cannot remove a different skin with the same ID");
+            previous = blocked.Single();
+            await AssertThrowsAsync<LauncherThemePackValidationException>(() => store.InstallArchiveAsync(package(json)),
+                "unsupported skin is never accepted from an archive");
+            Assert(File.ReadAllText(manifest) == json, "failed import and removal preserve the original skin");
+        }
+
+        foreach (var invalid in new object[]
+        {
+            new { schemaVersion = 2, id, skin = Array.Empty<object>() },
+            new { schemaVersion = 2, id, skin = new { }, skinOther = true },
+            new { schemaVersion = 2, id, skin = unknown, displayName = false },
+            new { schemaVersion = 1, id, skin = unknown },
+            new { schemaVersion = 2, id = peerId, skin = unknown }
+        })
+        {
+            File.WriteAllText(manifest, JsonSerializer.Serialize(invalid));
+            Assert(!store.TryLoadInstalled(out _, out _), "invalid skin envelope or identity fails the inventory");
+            AssertThrows<LauncherThemePackValidationException>(() => store.Uninstall(id, previous),
+                "an invalid envelope cannot authorize removal");
+        }
     }
 }

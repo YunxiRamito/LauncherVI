@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace LauncherVI;
@@ -190,14 +191,14 @@ internal sealed class LauncherThemePackValidationException : LauncherThemePackSt
 }
 
 // Metadata only. A newer version's settings, markup and assets must never reach a renderer.
-internal sealed record LauncherThemePackIncompatibility(string Id, string DisplayName, string MinLauncherVersion, string ManifestDigest = "");
+internal sealed record LauncherThemePackIncompatibility(string Id, string DisplayName, string MinLauncherVersion, string ManifestDigest = "", bool UnsupportedFormat = false);
 
 internal sealed class LauncherThemePackVersionException : LauncherThemePackStoreException
 {
-    internal LauncherThemePackVersionException(string id, string name, string minimum, string sourcePath, string digest)
-        : base(LauncherVersionRequirement.Label(minimum, "en"), sourcePath)
+    internal LauncherThemePackVersionException(string id, string name, string minimum, string sourcePath, string digest, bool unsupportedFormat = false)
+        : base(unsupportedFormat ? "Unsupported installed skin format." : LauncherVersionRequirement.Label(minimum, "en"), sourcePath)
     {
-        Requirement = new(id, name, minimum, digest);
+        Requirement = new(id, name, minimum, digest, unsupportedFormat);
     }
 
     internal LauncherThemePackIncompatibility Requirement { get; }
@@ -209,6 +210,17 @@ internal sealed class LauncherThemePackAlreadyInstalledException : LauncherTheme
 {
     internal LauncherThemePackAlreadyInstalledException(string id, string destinationPath)
         : base($"Theme '{id}' is already installed; existing themes are never overwritten.", destinationPath)
+    {
+        Id = id;
+    }
+
+    internal string Id { get; }
+}
+
+internal sealed class LauncherThemePackChangedException : LauncherThemePackStoreException
+{
+    internal LauncherThemePackChangedException(string id, string destinationPath, Exception? innerException = null)
+        : base($"Theme '{id}' changed or was removed before the update could be applied.", destinationPath, innerException)
     {
         Id = id;
     }
@@ -488,7 +500,8 @@ internal sealed class LauncherThemePackStore
     /// Validates and installs an update for one installed theme. The archive manifest ID must
     /// equal <paramref name="expectedId"/>. The previous theme directory is kept until the new
     /// package is staged and fully validated, then the two directories are exchanged; validation,
-    /// cancellation or swap failures restore the previous theme.
+    /// cancellation or swap failures restore the previous theme. With an expected installed
+    /// digest, the target must still be the installation confirmed before the download.
     /// </summary>
     internal async Task<LauncherThemePack> UpgradeArchiveAsync(
         string archivePath,
@@ -496,13 +509,14 @@ internal sealed class LauncherThemePackStore
         CancellationToken cancellationToken = default,
         int? expectedSchema = null,
         IReadOnlyCollection<string>? expectedTags = null,
-        string? expectedMinLauncherVersion = null)
+        string? expectedMinLauncherVersion = null,
+        string? expectedInstalledDigest = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedId);
         if (!IsAsciiSlug(expectedId, maxLength: 64))
             throw new ArgumentException("The theme ID must be a lowercase ASCII slug.", nameof(expectedId));
         return await RunExclusiveInstallAsync(archivePath, expectedId, replaceExisting: true, cancellationToken,
-            expectedSchema, expectedTags, expectedMinLauncherVersion)
+            expectedSchema, expectedTags, expectedMinLauncherVersion, expectedInstalledDigest)
             .ConfigureAwait(false);
     }
 
@@ -513,14 +527,15 @@ internal sealed class LauncherThemePackStore
         CancellationToken cancellationToken,
         int? expectedSchema,
         IReadOnlyCollection<string>? expectedTags,
-        string? expectedMinLauncherVersion)
+        string? expectedMinLauncherVersion,
+        string? expectedInstalledDigest = null)
     {
         var gate = WriteGate;
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             return await InstallArchiveCoreAsync(archivePath, expectedId, replaceExisting, cancellationToken,
-                expectedSchema, expectedTags, expectedMinLauncherVersion)
+                expectedSchema, expectedTags, expectedMinLauncherVersion, expectedInstalledDigest)
                 .ConfigureAwait(false);
         }
         finally
@@ -536,7 +551,8 @@ internal sealed class LauncherThemePackStore
         CancellationToken cancellationToken,
         int? expectedSchema,
         IReadOnlyCollection<string>? expectedTags,
-        string? expectedMinLauncherVersion)
+        string? expectedMinLauncherVersion,
+        string? expectedInstalledDigest)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         cancellationToken.ThrowIfCancellationRequested();
@@ -605,7 +621,16 @@ internal sealed class LauncherThemePackStore
                 {
                     // The UI's installed list may predate the download. Never discard an unrelated
                     // directory or user files added since the theme was last loaded.
-                    var installed = LoadPackFromDirectory(destinationPath, expectedDirectoryId: stagedPack.Id);
+                    LauncherThemePack installed;
+                    try { installed = LoadPackFromDirectory(destinationPath, expectedDirectoryId: stagedPack.Id); }
+                    catch (Exception error) when (expectedInstalledDigest != null && error is
+                        LauncherThemePackValidationException or LauncherThemePackVersionException or
+                        FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        throw new LauncherThemePackChangedException(stagedPack.Id, destinationPath, error);
+                    }
+                    if (expectedInstalledDigest != null && installed.ManifestDigest != expectedInstalledDigest)
+                        throw new LauncherThemePackChangedException(stagedPack.Id, destinationPath);
                     // A legacy feed can still serve this ID if the V2 feed goes offline or
                     // a different download finishes first. Keep manual local restores available.
                     if (expectedSchema.HasValue && stagedPack.SchemaVersion < installed.SchemaVersion)
@@ -617,6 +642,8 @@ internal sealed class LauncherThemePackStore
                 }
                 else
                 {
+                    if (expectedInstalledDigest != null)
+                        throw new LauncherThemePackChangedException(stagedPack.Id, destinationPath);
                     MoveStagingDirectory(stagingPath, destinationPath, stagedPack.Id, cancellationToken);
                 }
             }
@@ -1095,19 +1122,25 @@ internal sealed class LauncherThemePackStore
         string minimum = raised ? catalogue : embedded;
         if (!LauncherVersionRequirement.Allows(minimum, _currentLauncherVersion))
         {
-            // Check the header before deserialising any newer schema, XML, scripts or media. A
-            // downgraded launcher can still identify the unavailable package without loading it.
-            if (!root.TryGetProperty("id", out var property) || property.ValueKind != JsonValueKind.String ||
-                property.GetString() is not { } id || !IsAsciiSlug(id, 64) || IsReservedWindowsDeviceName(id) ||
-                expectedDirectoryId != null && expectedDirectoryId != id)
-                throw Validation("Invalid or mismatched theme ID.", manifestPath);
-            string name = root.TryGetProperty("displayName", out var display) && display.ValueKind == JsonValueKind.String &&
-                display.GetString() is { } label && IsDisplayText(label, 128) ? label : id;
-            throw new LauncherThemePackVersionException(id, name, embeddedVersion == null && embedded.Length > 0
-                ? "?" : minimum, manifestPath, digest);
+            throw UnavailableTheme(root, manifestPath, digest, expectedDirectoryId,
+                embeddedVersion == null && embedded.Length > 0 ? "?" : minimum);
         }
 
         return (minimum, raised);
+    }
+
+    private static LauncherThemePackVersionException UnavailableTheme(JsonElement root, string manifestPath,
+        string digest, string? expectedDirectoryId, string minimum, bool unsupportedFormat = false)
+    {
+        // Check the header before deserialising any newer schema, XML, scripts or media. A
+        // downgraded launcher can still identify the unavailable package without loading it.
+        if (!root.TryGetProperty("id", out var property) || property.ValueKind != JsonValueKind.String ||
+            property.GetString() is not { } id || !IsAsciiSlug(id, 64) || IsReservedWindowsDeviceName(id) ||
+            expectedDirectoryId != null && expectedDirectoryId != id)
+            throw Validation("Invalid or mismatched theme ID.", manifestPath);
+        string name = root.TryGetProperty("displayName", out var display) && display.ValueKind == JsonValueKind.String &&
+            display.GetString() is { } label && IsDisplayText(label, 128) ? label : id;
+        return new LauncherThemePackVersionException(id, name, minimum, manifestPath, digest, unsupportedFormat);
     }
 
     // A higher catalogue minimum must survive offline restarts, downgrades and re-export.
@@ -1159,8 +1192,24 @@ internal sealed class LauncherThemePackStore
             static string Digest(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
             string digest = Digest(manifestBytes);
             var (minimum, raised) = ResolveMinimum(root, manifestPath, digest, expectedDirectoryId, expectedMinLauncherVersion);
-            var manifest = root.Deserialize<LauncherThemeManifest>(ManifestJsonOptions)
-                ?? throw Validation("theme.json must contain a JSON object.", manifestPath);
+            LauncherThemeManifest manifest;
+            try
+            {
+                manifest = root.Deserialize<LauncherThemeManifest>(ManifestJsonOptions)
+                    ?? throw Validation("theme.json must contain a JSON object.", manifestPath);
+            }
+            catch (JsonException) when (expectedDirectoryId != null &&
+                root.TryGetProperty("skin", out var skin) && skin.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty("schemaVersion", out var schema) && schema.ValueKind == JsonValueKind.Number &&
+                schema.TryGetInt32(out int version) && version == 2)
+            {
+                // A child name can produce either dot or bracket notation in JsonException.Path.
+                // Recheck every other field, even those after the first error, on a temporary copy.
+                var envelope = JsonObject.Create(root)!;
+                envelope.Remove("skin");
+                _ = envelope.Deserialize<LauncherThemeManifest>(ManifestJsonOptions);
+                throw UnavailableTheme(root, manifestPath, digest, expectedDirectoryId, minimum, unsupportedFormat: true);
+            }
             if (expectedDirectoryId != null && manifest.Id != expectedDirectoryId)
                 throw Validation("The installed directory name must exactly match the manifest ID.", manifestPath);
             if (raised)

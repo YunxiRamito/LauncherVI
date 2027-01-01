@@ -1238,7 +1238,7 @@ public sealed partial class WorkshopPane : UserControl
             if (!InLibraryView(item)) return false;
             // Hide stale legacy listings if a newer schema with this ID is already installed.
             int schemaChange = CompareToInstalledTheme(item);
-            if (item.Kind == "theme" && (_themeReadFailed || schemaChange < 0)) return false;
+            if (item.Kind == "theme" && schemaChange < 0) return false;
             if (_kindFilter != "all" && !string.Equals(item.Kind, _kindFilter, StringComparison.OrdinalIgnoreCase))
                 return false;
             if (_kindFilter == "mod" && PacksOnlyCheckBox.IsChecked == true && item.Pack is null)
@@ -1254,7 +1254,9 @@ public sealed partial class WorkshopPane : UserControl
             }
             var summary = item.Kind == "mod" ? LauncherWorkshopStore.InspectModInstalls(item, _installedRecords, _packBuilds) : null;
             var state = LauncherWorkshopStore.ComputeState(item, _installedRecords, builtIns, _themeRecordMap, _installedThemeIds, summary);
-            if (state == WorkshopInstallState.Installed && schemaChange > 0)
+            if (item.Kind == "theme" && _unsupportedThemes.ContainsKey(item.Id))
+                state = WorkshopInstallState.Installed;
+            else if (state == WorkshopInstallState.Installed && schemaChange > 0)
                 state = WorkshopInstallState.UpdateAvailable;
             if (_installedOnly && state is not (WorkshopInstallState.Installed or WorkshopInstallState.UpdateAvailable or WorkshopInstallState.BuiltIn) &&
                 !(item.Kind == "plugin" && IsManualPlugin(item.Id, _installedRecords)))
@@ -1292,8 +1294,8 @@ public sealed partial class WorkshopPane : UserControl
             _ => T("workshopEmpty", "")
         };
         NoMatches.Visibility = canReset ? Visibility.Visible : Visibility.Collapsed;
-        if (_themeReadFailed)
-            StatusText.Text = T("themePackInvalidInstalled", "已安装主题包无法读取，请重新安装或移除损坏的主题包。")
+        if (_themeReadFailed && _kindFilter is "all" or "theme")
+            StatusText.Text = ThemeReadError
                 + (string.IsNullOrEmpty(notice) ? "" : Environment.NewLine + notice);
         else if (!string.IsNullOrEmpty(notice))
             StatusText.Text = notice;
@@ -1517,8 +1519,8 @@ public sealed partial class WorkshopPane : UserControl
             (item.Kind == "theme" && !_installedThemes.ContainsKey(item.Id));
         string? block = InstallationBlock(item, installedMod: modSummary is { InstalledRepoCount: > 0 });
         bool compatible = block is null;
-        // One shared status line is enough for an offline catalogue.
-        if (block is not null && block != CatalogReadOnlyMessage)
+        // A failed inventory or offline catalog is already explained above the list.
+        if (block is not null && block != CatalogReadOnlyMessage && block != ThemeReadError)
         {
             root.Children.Add(new TextBlock
             {
@@ -1679,8 +1681,10 @@ public sealed partial class WorkshopPane : UserControl
                 ? T("workshopUpdate", "更新")
                 : T("workshopInstall", "安装");
             var installBtn = CreateActionButton(label, primary: true, enabled: !busy && compatible, $"WorkshopInstall_{item.Kind}_{item.Id}");
+            var observedTheme = item.Kind == "theme" ? _installedThemes.GetValueOrDefault(item.Id) : null;
             installBtn.Click += (_, _) =>
             {
+                if (item.Kind == "theme" && !ReferenceEquals(observedTheme, _installedThemes.GetValueOrDefault(item.Id))) return;
                 if (item.Kind == "plugin" && state == WorkshopInstallState.UpdateAvailable)
                     _ = UpdateWorkshopPluginAsync(item);
                 else
@@ -1986,6 +1990,16 @@ public sealed partial class WorkshopPane : UserControl
     {
         string key = ItemKey(item.Kind, item.Id);
         using var cacheBatch = DownloadPackageCache.BeginBatch();
+        string DependencyFailure(WorkshopItem dependency, string reason) =>
+            string.Format(CultureInfo.CurrentCulture, T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"),
+                dependency.LocalizedTitle(_language), reason);
+        string? DependencyBlock(IEnumerable<WorkshopItem> dependencies)
+        {
+            foreach (var dep in dependencies)
+                if (InstallationBlock(dep) is { } reason) return DependencyFailure(dep, reason);
+            return null;
+        }
+
         // Prerequisite dependency resolution across selected install targets (cycle-safe).
         IReadOnlyList<WorkshopItem> dependenciesToInstall = [];
         if (picker.InstallTargets.Count > 0 && item.EffectiveDependencies.Count > 0)
@@ -2008,15 +2022,10 @@ public sealed partial class WorkshopPane : UserControl
                 return;
             }
             // Check the entire plan before downloading or installing any earlier dependency.
-            var incompatible = depPlan.MissingDependencies
-                .Select(dep => (Item: dep, Reason: InstallationBlock(dep)))
-                .FirstOrDefault(pair => pair.Reason != null);
-            if (incompatible.Reason is not null)
+            if (DependencyBlock(depPlan.MissingDependencies) is { } incompatible)
             {
                 state.IsError = true;
-                state.Message = string.Format(CultureInfo.CurrentCulture,
-                    T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"), incompatible.Item.LocalizedTitle(_language),
-                    incompatible.Reason);
+                state.Message = incompatible;
                 _states[key] = state;
                 RenderList();
                 return;
@@ -2153,6 +2162,14 @@ public sealed partial class WorkshopPane : UserControl
                 return;
             }
 
+            // A local theme scan may have completed while confirmation or conflict checks were pending.
+            if (DependencyBlock(dependenciesToInstall.Where(dep => dep.Kind == "theme")) is { } changedTheme)
+            {
+                state.IsError = true;
+                state.Message = changedTheme;
+                return;
+            }
+
             // Install missing dependencies first in topological order, dispatching each by its Kind.
             foreach (var dep in dependenciesToInstall)
             {
@@ -2198,47 +2215,22 @@ public sealed partial class WorkshopPane : UserControl
 
                 if (string.Equals(dep.Kind, "theme", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (_unsupportedThemes.TryGetValue(dep.Id, out var requirement))
-                    {
-                        state.IsError = true;
-                        state.Message = string.Format(T("skinIncompatibleInstalled", "已停用“{0}”，需要 Launcher VI {1} 或更高版本。"),
-                            requirement.DisplayName, requirement.MinLauncherVersion);
-                        return;
-                    }
-                    if (_installedThemeIds.Contains(dep.Id))
-                        continue;
-                    if (_themeReadFailed || _themeStore is null || _themeClient is null || dep.ThemeEntry is null)
-                    {
-                        state.IsError = true;
-                        state.Message = string.Format(CultureInfo.CurrentCulture,
-                            T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"),
-                            dep.LocalizedTitle(_language),
-                            T("workshopThemeUnavailable", "主题包商店暂不可用。"));
-                        return;
-                    }
+                    if (_installedThemeIds.Contains(dep.Id) && !_unsupportedThemes.ContainsKey(dep.Id)) continue;
 
                     state.Message = string.Format(CultureInfo.CurrentCulture,
                         T("workshopDepInstalling", "正在安装前置依赖「{0}」…"), dep.LocalizedTitle(_language));
                     RenderList();
 
-                    string cacheDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "theme-packs"));
                     var themeProgress = new InlineProgress<LauncherThemeDownloadProgress>(p =>
                     {
                         double ratio = p.Total > 0 ? Math.Clamp((double)p.Received / p.Total, 0.0, 0.95) : 0;
                         ReportRowProgress(state, ratio);
                     });
-                    string downloaded = await _themeClient.DownloadAsync(dep.ThemeEntry, cacheDir, themeProgress, cancellation).ConfigureAwait(true);
-                    try
+                    if (await InstallThemePackageAsync(dep, themeProgress, cancellation, allowUpgrade: false) is { } failure)
                     {
-                        var installedDepTheme = await _themeStore
-                            .InstallArchiveAsync(downloaded, dep.ThemeEntry.Id, cancellation,
-                                dep.ThemeEntry.ThemeSchema, dep.ThemeEntry.Tags, dep.ThemeEntry.MinLauncherVersion).ConfigureAwait(true);
-                        _installedThemeIds.Add(installedDepTheme.Id);
-                        _themeRecords?.Record(installedDepTheme.Id, dep.ThemeEntry.Version, DateTimeOffset.UtcNow);
-                    }
-                    finally
-                    {
-                        try { if (File.Exists(downloaded)) File.Delete(downloaded); } catch { }
+                        state.IsError = true;
+                        state.Message = DependencyFailure(dep, failure);
+                        return;
                     }
                     _ = LauncherWorkshopClient.ReportDownloadAsync(dep.Id, "theme", CancellationToken.None);
                     ReloadLocalState();
@@ -2511,6 +2503,13 @@ public sealed partial class WorkshopPane : UserControl
 
     private string? InstallationBlock(WorkshopItem item, bool installedMod = false)
     {
+        if (item.Kind == "theme")
+        {
+            if (_themeReadFailed) return ThemeReadError;
+            if (_unsupportedThemes.TryGetValue(item.Id, out var incompatible)) return IncompatibleThemeMessage(incompatible);
+            if (_themeStore is null || _themeClient is null || item.ThemeEntry is null)
+                return T("workshopThemeUnavailable", "主题包商店暂不可用。");
+        }
         if (!CanInstallCatalogItem(item)) return CatalogReadOnlyMessage;
         if (item.IsThemeBlocked(LauncherThemeSupport.IsSupported)) return ThemeUnavailableMessage;
         if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
@@ -2561,33 +2560,16 @@ public sealed partial class WorkshopPane : UserControl
             }
             if (string.Equals(item.Kind, "theme", StringComparison.OrdinalIgnoreCase))
             {
-                if (_themeReadFailed || _themeStore is null || _themeClient is null || item.ThemeEntry is null)
-                {
-                    state.IsError = true;
-                    state.Message = T("workshopThemeUnavailable", "主题包商店暂不可用。");
-                    return (false, state.Message);
-                }
-                string cacheDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "theme-packs"));
                 var progress = new InlineProgress<LauncherThemeDownloadProgress>(p =>
                 {
                     double ratio = p.Total > 0 ? Math.Clamp((double)p.Received / p.Total, 0.0, 0.95) : 0;
                     ReportRowProgress(state, ratio, OnProgress);
                 });
-                bool upgrading = _installedThemeIds.Contains(item.Id);
-                string downloaded = await _themeClient.DownloadAsync(item.ThemeEntry, cacheDir, progress, linked.Token).ConfigureAwait(true);
-                try
+                if (await InstallThemePackageAsync(item, progress, linked.Token, allowUpgrade: true) is { } failure)
                 {
-                    var installedTheme = upgrading
-                        ? await _themeStore.UpgradeArchiveAsync(downloaded, item.Id, linked.Token,
-                            item.ThemeEntry.ThemeSchema, item.ThemeEntry.Tags, item.ThemeEntry.MinLauncherVersion).ConfigureAwait(true)
-                        : await _themeStore.InstallArchiveAsync(downloaded, item.Id, linked.Token,
-                            item.ThemeEntry.ThemeSchema, item.ThemeEntry.Tags, item.ThemeEntry.MinLauncherVersion).ConfigureAwait(true);
-                    _installedThemeIds.Add(installedTheme.Id);
-                    _themeRecords?.Record(installedTheme.Id, item.ThemeEntry.Version, DateTimeOffset.UtcNow);
-                }
-                finally
-                {
-                    try { if (File.Exists(downloaded)) File.Delete(downloaded); } catch { }
+                    state.IsError = true;
+                    state.Message = failure;
+                    return (false, failure);
                 }
 
                 _ = LauncherWorkshopClient.ReportDownloadAsync(item.Id, "theme", CancellationToken.None);
@@ -2635,9 +2617,7 @@ public sealed partial class WorkshopPane : UserControl
         {
             state.IsError = true;
             LauncherLog.Write("workshop", $"Install failed: {ex.Message}");
-            state.Message = ex is LauncherThemePackVersionException version
-                ? LauncherVersionRequirement.Label(version.MinLauncherVersion, _language)
-                : item.Kind == "plugin" ? T("updatesActionFailed", "更新未完成，请重新检查后重试。") : ex.Message;
+            state.Message = item.Kind == "plugin" ? T("updatesActionFailed", "更新未完成，请重新检查后重试。") : ex.Message;
         }
         finally
         {
@@ -2743,7 +2723,7 @@ public sealed partial class WorkshopPane : UserControl
                     state.IsError = !removed;
                     state.Message = removed
                         ? T("workshopUninstalledOk", "已卸载。")
-                        : T("themePackInvalidInstalled", "已安装主题包无法读取，请重新安装或移除损坏的主题包。");
+                        : ThemeReadError;
                     _installNotifications.ThemesChanged();
                 }
             }

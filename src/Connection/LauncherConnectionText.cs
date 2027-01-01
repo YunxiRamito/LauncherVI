@@ -12,6 +12,7 @@ internal static class LauncherConnectionText
         ["siteRouteHint"] = ("用于官网、在线人数、弹幕、账号和官方 AI。自动模式下，三个域名都无法连接时才尝试 IP 直连，域名恢复后自动切回。", "用於官網、線上人數、彈幕、帳號和官方 AI。自動模式下，三個網域都無法連線時才嘗試 IP 直連，網域恢復後自動切回。", "Used for the website, online count, danmaku, account and official AI. Automatic mode uses direct IP only when all three domains are unreachable and switches back when one recovers.", "公式サイト、オンライン人数、弾幕、アカウント、公式 AI に使用します。自動選択では、3 つのドメインすべてに接続できない場合にのみ IP 直接接続を試し、いずれかが復旧すると自動で戻ります。"),
         ["siteRunTest"] = ("测试连接源延迟", "測試連線來源延遲", "Test connection source latency", "接続先の遅延を測定"),
         ["siteTestInProgress"] = ("正在测试连接源和在线目录…", "正在測試連線來源和線上目錄…", "Testing connections and online catalogs…", "接続先とオンラインカタログを確認中…"),
+        ["catalogPartial"] = ("部分可用", "部分可用", "Partially available", "一部利用可能"),
         ["catalogReachable"] = ("可用", "可用", "Available", "接続可"),
         ["catalogStatus"] = ("仓库 {0} · 工坊 {1} · 主题 {2}", "儲存庫 {0} · 工坊 {1} · 主題 {2}", "Repositories {0} · Workshop {1} · Themes {2}", "リポジトリ {0} · ワークショップ {1} · テーマ {2}"),
         ["siteTestComplete"] = ("测速完成，{0}/{1} 个连接源可用。", "測試完成，{0}/{1} 個連線來源可用。", "Test complete. {0} of {1} connection sources reachable.", "測定完了。{1} 件中 {0} 件の接続先に接続できました。"),

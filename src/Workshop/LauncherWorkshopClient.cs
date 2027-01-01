@@ -76,21 +76,24 @@ internal static class LauncherWorkshopClient
 
         string source = LauncherThemeCatalog.ResolveUrl();
         bool official = source == LauncherThemeCatalog.DefaultUrl;
-        var themeTask = ReadThemesAsync(source, ThemePreviewFile);
-        var skinTask = official ? ReadThemesAsync(LauncherCatalogRoutes.ThemeV2Url, SkinPreviewFile) : null;
+        var themeTask = ReadThemesAsync();
 
-        async Task<LauncherThemeCatalog?> ReadThemesAsync(string url, string file)
+        async Task<LauncherThemeCatalog?> ReadThemesAsync()
         {
             try
             {
-                var client = new LauncherThemeCatalogClient(LauncherHttpAccess.Client, url);
-                return await client.FetchAsync(cancellation, official
-                    ? text => LauncherWorkshopCatalogTransport.TryWriteCatalogCache(file, text) : null).ConfigureAwait(false);
+                var client = new LauncherThemeCatalogClient(LauncherHttpAccess.Client, source);
+                return await client.FetchCombinedAsync(cancellation,
+                    (modern, text) => LauncherWorkshopCatalogTransport.TryWriteCatalogCache(
+                        modern ? SkinPreviewFile : ThemePreviewFile, text),
+                    (modern, error) => LauncherLog.Write("workshop",
+                        $"Theme directory {Path.GetFileName(modern ? SkinPreviewFile : ThemePreviewFile)} failed: {LauncherWorkshopCatalogTransport.DescribeFailure(error)}"))
+                    .ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
-                LauncherLog.Write("workshop", $"Theme directory {Path.GetFileName(file)} failed: {LauncherWorkshopCatalogTransport.DescribeFailure(ex)}");
+                LauncherLog.Write("workshop", $"Theme catalog fetch failed: {LauncherWorkshopCatalogTransport.DescribeFailure(ex)}");
                 return null;
             }
         }
@@ -118,19 +121,18 @@ internal static class LauncherWorkshopClient
         }
 
         var themes = await themeTask.ConfigureAwait(false);
-        var skins = skinTask is null ? null : await skinTask.ConfigureAwait(false);
         cancellation.ThrowIfCancellationRequested();
-        bool unavailable = themes is null && skins is null;
+        bool unavailable = themes is null;
         // Never merge cached entries into a live, installable snapshot. A missing legacy
         // directory must not block downloads from the independent 2.0 directory or vice versa.
         if (unavailable && allowPreview && official)
         {
-            themes = LauncherWorkshopCatalogTransport.ReadThemePreview(ThemePreviewFile);
-            skins = LauncherWorkshopCatalogTransport.ReadThemePreview(SkinPreviewFile, skins: true);
+            themes = LauncherThemeCatalog.Merge(LauncherWorkshopCatalogTransport.ReadThemePreview(ThemePreviewFile),
+                LauncherWorkshopCatalogTransport.ReadThemePreview(SkinPreviewFile, skins: true));
         }
-        var merged = LauncherWorkshopCatalogParser.MergeWithThemes(extensions, themeDownloads, themes, skins);
+        var merged = LauncherWorkshopCatalogParser.MergeWithThemes(extensions, themeDownloads, themes);
         return new WorkshopCatalogSnapshot(merged, updatedAt, extError, unavailable ? "themes-unavailable" : null,
-            extensionsFromCache, !unavailable && official && (themes is null || skins is null));
+            extensionsFromCache, !unavailable && themes?.Partial == true);
     }
 
     internal static async Task ReportDownloadAsync(string id, string kind, CancellationToken cancellation = default)

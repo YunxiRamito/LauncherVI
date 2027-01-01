@@ -120,6 +120,12 @@ git diff --stat -- Resources/compiled
 
 在工作区运行器中执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -SkinLayoutOnly`。测试会在设置页接入窗口之前移动原生分类按钮，搜索和清空搜索后核对可见性，连续两次恢复顺序与尺寸，再用错误的容器请求移动。仅在临时宿主里运行，不读取真实主题和用户设置。
 
+### 主题目录与安装
+
+- 双源读取、部分可用、取消和换线用 `dotnet run --project tests/themepack-store -- --catalog-routes`。向导勾选、同 ID 抢先安装、下载后清单失效和更新目标变化用 `--welcome`。不兼容格式、卸载确认和本地导入用 `--skin`。
+- 工坊的离线预览、2.0 目录和最低版本要求分别用 `dotnet run --project tests/workshop-store -- --offline-catalog`、`--theme-catalog`、`--workshop-compatibility`。涉及连接状态时运行 `dotnet run --project tests/connection-smoke`。
+- 在工作区运行器中执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -ThemeCatalogOnly`。专用宿主使用内存目录和隔离的主题路径，检查四语工坊与设置控件。核对不兼容项、普通项、扫描失败后的只读浏览及恢复。该项只检查卸载入口，实际文件变更由主题存储测试覆盖。
+
 ## 界面验收
 
 按改动选受影响的场景，记录实际窗口尺寸、缩放、语言和主题。可从 1322 × 745 与 938 × 529 两档窗口、150% 缩放开始。涉及控件模板时覆盖明暗、高对比度、减少动效、Win10 直角和 Win11 圆角。涉及输入时检查键盘和讲述人。
