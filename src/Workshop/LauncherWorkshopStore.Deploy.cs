@@ -1321,7 +1321,7 @@ internal static partial class LauncherWorkshopStore
         // Ownership is by physical path, including old ledgers whose root is the mods folder.
         var retained = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var other in records.Where(r => r.Kind == "mod" &&
-            LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, target.InstalledPath)))
+            SharesDeploymentRoot(target, target.InstalledPath, r.InstalledPath)))
             foreach (string rel in other.Files)
                 if (LauncherPaths.TryResolveInside(other.InstalledPath, rel, out string path))
                     retained.Add(path);
@@ -1358,30 +1358,35 @@ internal static partial class LauncherWorkshopStore
         var keepConfigs = ModMenu.ModifiedConfigs(target);
         // Validate every entry before staging any file. Preserve edited configs and
         // resources as before, but never report a live replacement as uninstalled.
-        var removable = new List<string>();
+        var removable = new List<(string Path, string? MergedDigest)>();
         foreach (var (path, rel) in candidates)
         {
             bool entry = IsToggleablePlugin(rel);
             if (!entry && keepConfigs.Contains(rel)) continue;
+            bool merged = OwnedUrsaMergedTable(target, rel);
             target.FileHashes.TryGetValue(rel, out var hash);
-            if (((ProtectedViseRecord(target) || hash != null) && !ViseFileMatches(target, rel, path)) ||
+            if ((!merged && (ProtectedViseRecord(target) || hash != null) && !ViseFileMatches(target, rel, path)) ||
                 (IsProxyRelativePath(rel, target.ProxyFiles) && !IsOwnedProxyFile(path, target.ProxyMarker, hash)))
             {
                 if (entry) return EntryConflict(rel);
                 continue;
             }
-            removable.Add(path);
+            removable.Add((path, merged ? ComputeFileSha256(path) : null));
         }
         string stage = Path.Combine(LauncherPaths.CacheDir, "workshop-staging", $"remove-{Guid.NewGuid():N}");
         var moved = new List<(string From, string To)>();
         Directory.CreateDirectory(stage);
         try
         {
-            foreach (string path in removable)
+            foreach (var (path, mergedDigest) in removable)
             {
+                if (mergedDigest != null && !MatchesFile(target.InstalledPath, path, mergedDigest))
+                    throw new IOException("Ursa table changed before removal.");
                 string backup = Path.Combine(stage, $"prior-{moved.Count}");
                 File.Move(path, backup);
                 moved.Add((path, backup));
+                if (mergedDigest != null && !MatchesFile(stage, backup, mergedDigest))
+                    throw new IOException("Ursa table changed during removal.");
             }
             registry.Save(records);
         }

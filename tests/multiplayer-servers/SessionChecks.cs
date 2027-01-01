@@ -25,6 +25,7 @@ internal static class SessionChecks
             MultiplayerListing[] directory = [listing];
             int generation = 0, accessRequests = 0;
             bool busy = false, changeDuringConnect = false, changeDuringSave = false;
+            MultiplayerEnvironmentResult? changedComponents = null;
             MultiplayerLogin Login()
             {
                 int captured = generation;
@@ -44,6 +45,7 @@ internal static class SessionChecks
                     case "connect":
                         connects++;
                         if (changeDuringConnect) generation++;
+                        if (changedComponents is not null) MultiplayerEnvironment.Observed = changedComponents;
                         return Json(new { id = listing.Id, address = "fixture.invalid:4455", protocol = 11,
                             builds = new[] { 214 }, ticket = "ephemeral", expiresAt = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds() });
                     default: throw new InvalidOperationException("Unknown request");
@@ -101,6 +103,16 @@ internal static class SessionChecks
             var history = File.ReadAllText(Path.Combine(scratch, "multiplayer-servers.json"));
             check(history.Contains("@ursa") && !history.Contains("fixture.invalid") && !history.Contains("ephemeral"),
                 "history stores only the directory key");
+            foreach (var changed in new[] { new MultiplayerEnvironmentResult(MultiplayerEnvironmentIssue.SixMMissing),
+                new MultiplayerEnvironmentResult(MultiplayerEnvironmentIssue.None, 215) })
+            {
+                int connectsBeforeChange = connects;
+                changedComponents = changed;
+                check(await launch.ResolveAsync(exe, () => true, default) == null && connects == connectsBeforeChange + 1,
+                    "components removed or replaced while connecting invalidate the handoff");
+                MultiplayerEnvironment.Observed = new(MultiplayerEnvironmentIssue.None, 214);
+            }
+            changedComponents = null;
             changeDuringConnect = true;
             check(await launch.ResolveAsync(exe, () => true, default) == null && !launch.Matches(repo, "", installed),
                 "a late authorization change invalidates handoff");

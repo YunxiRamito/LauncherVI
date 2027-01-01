@@ -28,7 +28,7 @@ public sealed partial class WorkshopPane
         installed.PackLayout == pack.Layout &&
         (!pack.IsUrsa || (installed.PackTargetPrefix is null or "" or "bin" &&
             LauncherWorkshopRegistry.SameNormalizedPath(
-                LauncherWorkshopStore.UrsaInstallDirectory(pack, build), InstalledUrsaDirectory(installed))));
+                LauncherWorkshopStore.UrsaInstallDirectory(pack, build), UrsaLicenseSession.InstalledUrsaDirectory(installed))));
 
     // The installed tab can be the first page opened. Resolve its record against a
     // verified live catalog without navigating away from this build or resetting filters.

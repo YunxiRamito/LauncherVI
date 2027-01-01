@@ -9,14 +9,14 @@ public sealed partial class MainWindow
     /// The launch generation and consent epoch make an old run's callback harmless once
     /// consent changes or another launch has started.
     /// </summary>
-    private void ShowScoutCaptureFeedback(ScoutCaptureFeedback feedback, int launchGeneration, RunConsent consent)
+    private Task ShowScoutCaptureFeedbackAsync(ScoutCaptureFeedback feedback, int launchGeneration, RunConsent consent)
     {
         if (_closed || feedback == ScoutCaptureFeedback.None)
-            return;
-        if (launchGeneration != _preparation.Generation || !consent.Current()) return;
+            return Task.CompletedTask;
+        if (launchGeneration != _preparation.Generation || !consent.Current()) return Task.CompletedTask;
         string key = ScoutCapture.FeedbackTextKey(feedback);
         if (key.Length == 0)
-            return;
-        ShowLauncherNotice("scout.capture", _text.Get("noticeScoutCaptureTitle"), _text.Get(key));
+            return Task.CompletedTask;
+        return _infoWindowClient.EnqueueTrackedAsync("scout.capture", _text.Get("noticeScoutCaptureTitle"), _text.Get(key));
     }
 }

@@ -3,9 +3,11 @@ namespace Microsoft.UI.Dispatching
     internal sealed class DispatcherQueue : SynchronizationContext
     {
         private readonly object _sync = new();
+        internal bool Accepting { get; set; } = true;
         public bool HasThreadAccess => Monitor.IsEntered(_sync);
         public bool TryEnqueue(Action callback)
         {
+            if (!Accepting) return false;
             lock (_sync)
             {
                 var previous = Current;
@@ -99,15 +101,5 @@ namespace LauncherVI
     internal static class MentionSoundSync
     {
         public static void Claim(string id) { }
-    }
-
-    internal sealed class StarScoutReportHost
-    {
-        public bool WaitForBackup { get; set; }
-        internal readonly TaskCompletionSource FirstUpdate = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public bool Done { get; set; }
-        public bool Canceled { get; set; }
-        public bool Success { get; set; }
-        public int Percent { get; set; }
     }
 }

@@ -36,7 +36,7 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
     internal bool RequiresUrsa => IsUrsa || RequiredPacks.Contains("community.ursa", StringComparer.OrdinalIgnoreCase);
     internal bool Accepts(int build) => build is 214 or 215 && (!IsUrsa || build == 214) && Builds.Contains(build);
     internal int[] AllowedBuilds => Builds.Where(Accepts).ToArray();
-    internal bool Supported => Protocol == 11 && Builds.Any(Accepts) &&
+    internal bool Supported => Protocol == 11 && Builds.Any(Accepts) && Repos.Any(MultiplayerServer.SupportsRepository) &&
         RequiredPacks.All(pack => pack.Equals("community.ursa", StringComparison.OrdinalIgnoreCase));
     internal static bool ValidId(string? id) => id is { Length: > 0 and <= 64 } &&
         id.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-') && id[0] != '-' && id[^1] != '-';
@@ -46,8 +46,11 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
             @"(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?|[a-zA-Z0-9.-]*[a-zA-Z][a-zA-Z0-9.-]*:\d{1,5}",
             "•••", RegexOptions.NonBacktracking);
 
-    internal static string Local(Dictionary<string, string>? values, string language) =>
-        SafeText(values?.GetValueOrDefault(language) ?? values?.GetValueOrDefault("zh-CN"));
+    internal static string Local(Dictionary<string, string>? values, string language)
+    {
+        var text = values?.GetValueOrDefault(language);
+        return SafeText(string.IsNullOrWhiteSpace(text) ? values?.GetValueOrDefault("zh-CN") : text);
+    }
 
     internal MultiplayerServer Server(string language) =>
         new(Local(Name, language), "", IsUrsa) { Listing = this };

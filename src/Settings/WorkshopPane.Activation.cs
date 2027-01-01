@@ -10,6 +10,7 @@ namespace LauncherVI;
 public sealed partial class WorkshopPane
 {
     private bool _packActivationOpen;
+    internal UrsaLicenseSession PackLicenses { get; set; } = new();
 
     private static bool CanShowPackActivation(WorkshopItem item) =>
         item is { Kind: "mod", Id: "community.ursa", Pack: { IsUrsa: true, ActivationProvider: "ursa" } };
@@ -28,7 +29,8 @@ public sealed partial class WorkshopPane
 
     private async Task OfferPackActivationAsync(WorkshopItem item, WorkshopInstalledRecord record, Func<bool> current)
     {
-        if (_packActivationOpen || !CanShowPackActivation(item) || !IsUrsaInstallation(record) ||
+        if (_packActivationOpen || !CanShowPackActivation(item) || !UrsaLicenseSession.IsUrsaInstallation(record) ||
+            item.Pack?.Layout != record.PackLayout ||
             !record.Enabled || _lifetime.IsCancellationRequested || XamlRoot is not { } root || !current()) return;
         _packActivationOpen = true;
         try
@@ -50,7 +52,8 @@ public sealed partial class WorkshopPane
 
     private async Task ActivatePackAsync(WorkshopItem item, WorkshopInstalledRecord record, Func<bool>? current = null)
     {
-        if (_packActivationOpen || !CanShowPackActivation(item) || !IsUrsaInstallation(record) ||
+        if (_packActivationOpen || !CanShowPackActivation(item) || !UrsaLicenseSession.IsUrsaInstallation(record) ||
+            item.Pack?.Layout != record.PackLayout ||
             !record.Enabled || _lifetime.IsCancellationRequested || XamlRoot is not { } root) return;
         bool Current() => !_lifetime.IsCancellationRequested && XamlRoot == root &&
             (current?.Invoke() ?? (IsWorkshopPageActive && _items.Contains(item)));
@@ -71,8 +74,9 @@ public sealed partial class WorkshopPane
             return;
         }
 
-        var directory = InstalledUrsaDirectory(record);
-        var activator = Path.Combine(directory, UrsaActivatorName);
+        var licenses = PackLicenses;
+        var directory = UrsaLicenseSession.InstalledUrsaDirectory(record);
+        var activator = Path.Combine(directory, UrsaLicenseSession.UrsaActivatorName);
         var locate = new Button
         {
             Content = PackText("定位激活器", "顯示啟用工具", "Show activator in folder", "認証ツールの場所を開く"),
@@ -95,10 +99,10 @@ public sealed partial class WorkshopPane
         dialog.CloseButtonText = T("close", "关闭");
         dialog.IsPrimaryButtonEnabled = false;
 
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_lifetime, licenses.Lifetime);
         var cancellation = lifetime.Token;
         bool activated = false, canActivate = false, pending = false;
-        bool Current() => !cancellation.IsCancellationRequested && current() &&
+        bool Current() => !cancellation.IsCancellationRequested && ReferenceEquals(licenses, PackLicenses) && current() &&
             LauncherAccountClient.AccessTokenFor(login) is not null;
         void Notify(string message, InfoBarSeverity severity = InfoBarSeverity.Informational)
         {
@@ -124,7 +128,6 @@ public sealed partial class WorkshopPane
         }
         void MarkActivated()
         {
-            CachePackLicense(record, UrsaActivatorCli.State.Activated);
             activated = true;
             canActivate = false;
             input.Text = "";
@@ -152,12 +155,16 @@ public sealed partial class WorkshopPane
                     return;
                 }
 
-                CachePackLicense(record, UrsaActivatorCli.State.Failed);
+                if (licenses.BeginCheck(record) is not { } probe)
+                {
+                    Notify(invalidFiles, InfoBarSeverity.Error);
+                    return;
+                }
                 Notify(PackText("正在检查 Ursa 激活状态…", "正在檢查 Ursa 啟用狀態…",
                     "Checking Ursa activation status…", "Ursa の認証状態を確認しています…"));
                 // Keep the verified executable read-locked through the vendor calls and
                 // the request. The catalog must not change an installed target's prefix.
-                using var verified = await Task.Run(() => LockInstalledActivator(item, record, cancellation), cancellation);
+                using var verified = await Task.Run(() => UrsaLicenseSession.LockInstalledActivator(item, record, cancellation), cancellation);
                 if (!Current()) return;
                 if (verified is null)
                 {
@@ -166,19 +173,18 @@ public sealed partial class WorkshopPane
                 }
                 var status = await UrsaActivatorCli.CheckStatusAsync(activator, directory, cancellation);
                 if (!Current()) return;
-                if (status.Status == UrsaActivatorCli.State.Activated)
-                {
-                    MarkActivated();
-                    return;
-                }
-                if (status.Status != UrsaActivatorCli.State.NotActivated)
+                if (!licenses.TryComplete(record, probe, status.Status))
                 {
                     Notify(PackText("无法确认本机激活状态，请重新检查。", "無法確認本機啟用狀態，請重新檢查。",
                         "Could not confirm this PC’s activation status. Check again.",
                         "この PC の認証状態を確認できません。もう一度確認してください。"), InfoBarSeverity.Warning);
                     return;
                 }
-                CachePackLicense(record, status.Status);
+                if (status.Status == UrsaActivatorCli.State.Activated)
+                {
+                    MarkActivated();
+                    return;
+                }
                 canActivate = true;
                 if (!requestActivation)
                 {
@@ -202,6 +208,12 @@ public sealed partial class WorkshopPane
                     return;
                 }
 
+                if (!licenses.CanActivate(record, probe))
+                {
+                    canActivate = false;
+                    Notify(PackChangedMessage, InfoBarSeverity.Warning);
+                    return;
+                }
                 Notify(PackText("正在为本机申请一次性激活凭证…", "正在為本機申請一次性啟用憑證…",
                     "Requesting a one-time activation token…", "ワンタイム認証トークンを取得しています…"));
                 using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
@@ -216,10 +228,15 @@ public sealed partial class WorkshopPane
                     return;
                 }
 
-                CachePackLicense(record, UrsaActivatorCli.State.Failed);
+                if (licenses.BeginActivation(record, probe) is not { } activating)
+                {
+                    canActivate = false;
+                    Notify(PackChangedMessage, InfoBarSeverity.Warning);
+                    return;
+                }
                 var activation = await UrsaActivatorCli.ActivateAsync(activator, directory, issued.ActivationToken, cancellation);
                 if (!Current()) return;
-                if (activation.Status == UrsaActivatorCli.State.Activated) MarkActivated();
+                if (licenses.TryComplete(record, activating, activation.Status)) MarkActivated();
                 else Notify(PackText("未能完成激活。请检查网络和安装目录的写入权限后重试。",
                     "未能完成啟用。請檢查網路和安裝目錄的寫入權限後重試。",
                     "Activation failed. Check your connection and write access to the installation folder.",

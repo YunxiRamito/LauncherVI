@@ -26,14 +26,21 @@ internal sealed class MultiplayerLaunch(MultiplayerServer server, LaunchTarget t
     internal async Task<MultiplayerServer?> ResolveAsync(string exe, Func<bool> active, CancellationToken token)
     {
         bool Valid() => !token.IsCancellationRequested && active() && current();
-        if (!Valid() || !MatchesExecutable(exe)) return null;
-        var verified = await Task.Run(() => MultiplayerEnvironment.Inspect(exe, server.RequiresUrsa, token, [build]), token);
-        if (!Valid() || !verified.IsReady || verified.Build != build) return null;
+        async Task<bool> VerifiedAsync()
+        {
+            var verified = await Task.Run(() => MultiplayerEnvironment.Inspect(exe, server.RequiresUrsa, token, [build]), token);
+            return Valid() && verified.IsReady && verified.Build == build;
+        }
+
+        if (!Valid() || !MatchesExecutable(exe) || !await VerifiedAsync()) return null;
         try
         {
             var resolved = await connect(token);
-            return Valid() && resolved.Key == server.Key && resolved.Listing == server.Listing &&
-                MultiplayerServer.IsValidAddress(resolved.Address) && Fresh(resolved) ? resolved : null;
+            if (!Valid() || resolved.Key != server.Key || resolved.Listing != server.Listing ||
+                !MultiplayerServer.IsValidAddress(resolved.Address) || !Fresh(resolved)) return null;
+            // The file locks from the first inspection do not span the connection request.
+            // Recheck both the installed files and the grant after the last asynchronous step.
+            return await VerifiedAsync() && Fresh(resolved) ? resolved : null;
         }
         catch (Exception error) when (error is HttpRequestException or IOException or JsonException or
             InvalidDataException or InvalidOperationException or OperationCanceledException)

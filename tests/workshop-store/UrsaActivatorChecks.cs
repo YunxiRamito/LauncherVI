@@ -20,16 +20,25 @@ internal static class UrsaActivatorChecks
             InstalledPath = root, PackTargetPrefix = prefix, InstallId = Guid.NewGuid().ToString("N"),
             Sha256 = new string('a', 64), Files = [relative],
             FileHashes = new() { [relative] = LauncherWorkshopStore.ComputeFileSha256(executable) },
-            PackComponents = [new("core", "0.6.0", new string('b', 64), false, [relative], "", [])],
+            PackComponents = [new("core", layout == "ursa-v2" ? "0.9" : "0.6.0", new string('b', 64), false,
+                [relative], "", [], Required: true)],
         };
+        var licenses = new UrsaLicenseSession();
+        UrsaLicenseSession.Probe Begin() => licenses.BeginCheck(record) ??
+            throw new InvalidOperationException("A valid install should allow a license check");
+        void Cache(UrsaActivatorCli.State state)
+        {
+            if (licenses.TryComplete(record, Begin(), state) != (state != UrsaActivatorCli.State.Failed))
+                throw new InvalidOperationException("Unexpected Ursa status result");
+        }
         void ExpectLock(bool expected)
         {
-            using var lease = WorkshopPane.LockUrsaActivatorFile(record, CancellationToken.None);
+            using var lease = UrsaLicenseSession.LockUrsaActivatorFile(record, CancellationToken.None);
             if (expected != (lease is not null)) throw new InvalidOperationException("Invalid Ursa activator trust decision");
         }
         void ExpectStatus(string expected, string language = "zh-CN")
         {
-            if (WorkshopPane.PackLicenseLabel(record, language) != expected)
+            if (licenses.PackLicenseLabel(record, language) != expected)
                 throw new InvalidOperationException("Wrong Ursa license status or localization");
         }
 
@@ -50,33 +59,156 @@ internal static class UrsaActivatorChecks
         core.Files.Add(relative);
         ExpectLock(true);
 
-        string license = Path.Combine(directory, layout == "ursa-v2" ? "ursa_data/4s" : "mods/ursa_4s", "ursa_seat.lic");
+        var stale = Begin();
+        record.PackLayout = layout == "ursa-v2" ? "ursa-v1" : "ursa-v2";
+        if (licenses.TryComplete(record, stale, UrsaActivatorCli.State.Activated))
+            throw new InvalidOperationException("A result must not cross Ursa layouts");
+        record.PackLayout = layout;
+        var changedHelper = Begin();
+        string expectedHelper = record.FileHashes[relative];
+        record.FileHashes[relative] = new string('c', 64);
+        if (licenses.TryComplete(record, changedHelper, UrsaActivatorCli.State.Activated))
+            throw new InvalidOperationException("A result must not follow a different helper");
+        ExpectLock(false);
+        record.FileHashes[relative] = expectedHelper;
+
+        string license = Path.Combine(directory, "mods/ursa_4s", "ursa_seat.lic");
+        if (layout == "ursa-v2")
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(license)!);
+            File.WriteAllBytes(license, [0]);
+            string isolated = Path.Combine(directory, "ursa_data", "4s", "ursa_seat.lic");
+            var pending = Begin();
+            if (pending.LicensePath != isolated)
+                throw new InvalidOperationException("V2 must not adopt a legacy seat");
+            Directory.CreateDirectory(Path.GetDirectoryName(isolated)!);
+            File.WriteAllBytes(isolated, [1]);
+            if (licenses.TryComplete(record, pending, UrsaActivatorCli.State.Activated))
+                throw new InvalidOperationException("A stale status accepted a newly written v2 seat");
+            Cache(UrsaActivatorCli.State.Activated);
+            ExpectStatus("已激活");
+            File.Delete(isolated);
+            ExpectStatus("待检查");
+            Directory.CreateDirectory(isolated);
+            ExpectLock(false);
+            Directory.Delete(isolated);
+            ExpectLock(true);
+            return;
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(license)!);
         ExpectStatus("待检查");
-        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.NotActivated);
+        Cache(UrsaActivatorCli.State.NotActivated);
         ExpectStatus("待激活");
         File.WriteAllBytes(license, [0]); // Presence alone cannot prove activation.
         ExpectStatus("待检查");
-        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Activated);
+        Cache(UrsaActivatorCli.State.Activated);
         ExpectStatus("已激活");
         ExpectStatus("已啟用", "zh-Hant");
         ExpectStatus("Activated", "en");
         ExpectStatus("認証済み", "ja");
         File.WriteAllBytes(license, [0, 1]);
         ExpectStatus("待检查");
-        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Activated);
+
+        // Identical metadata must not let a result follow a license to a different location.
+        string current = Path.Combine(directory, "ursa_data", "4s", "ursa_seat.lic");
+        Directory.CreateDirectory(Path.GetDirectoryName(current)!);
+        var delayed = Begin();
+        File.Copy(license, current);
+        if (licenses.TryComplete(record, delayed, UrsaActivatorCli.State.Activated))
+            throw new InvalidOperationException("A legacy result was accepted for the new path");
+        ExpectStatus("待检查");
+        File.Delete(current);
+        var old = Begin();
+        Cache(UrsaActivatorCli.State.NotActivated);
+        if (licenses.TryComplete(record, old, UrsaActivatorCli.State.Activated))
+            throw new InvalidOperationException("A superseded status replaced the next request");
+        ExpectStatus("待激活");
+        if (new UrsaLicenseSession().PackLicenseLabel(record, "zh-CN") != "待检查")
+            throw new InvalidOperationException("A new window reused a previous license result");
+        using (var lifetime = new CancellationTokenSource())
+        {
+            var closing = new UrsaLicenseSession(lifetime.Token);
+            var pending = closing.BeginCheck(record)!;
+            lifetime.Cancel();
+            if (closing.TryComplete(record, pending, UrsaActivatorCli.State.Activated) ||
+                closing.BeginCheck(record) is not null)
+                throw new InvalidOperationException("A closing workshop accepted a license result");
+        }
+        var changedTarget = Begin();
+        record.TargetBuildId = "different";
+        if (licenses.TryComplete(record, changedTarget, UrsaActivatorCli.State.Activated))
+            throw new InvalidOperationException("A result was accepted for another target build");
+        record.TargetBuildId = "";
+        var checkedLicense = Begin();
+        if (!licenses.TryComplete(record, checkedLicense, UrsaActivatorCli.State.NotActivated))
+            throw new InvalidOperationException("Missing license status");
+        File.Copy(license, current);
+        if (licenses.CanActivate(record, checkedLicense) || licenses.BeginActivation(record, checkedLicense) is not null)
+            throw new InvalidOperationException("A changed license was eligible for a device request");
+        File.Delete(current);
+        var ready = Begin();
+        if (!licenses.TryComplete(record, ready, UrsaActivatorCli.State.NotActivated) ||
+            !licenses.CanActivate(record, ready) || licenses.BeginActivation(record, ready) is not { } activating)
+            throw new InvalidOperationException("Unchanged license should allow activation");
+        File.Copy(license, current);
+        if (licenses.TryComplete(record, ready, UrsaActivatorCli.State.Activated) ||
+            !licenses.TryComplete(record, activating, UrsaActivatorCli.State.Activated))
+            throw new InvalidOperationException("Only activation can create a license on a new path");
+        ExpectStatus("已激活");
+        File.Delete(current);
+        ExpectStatus("待检查");
+        Cache(UrsaActivatorCli.State.Activated);
+        File.Copy(license, current);
+        File.SetLastWriteTimeUtc(current, File.GetLastWriteTimeUtc(license));
+        ExpectStatus("待检查");
+        ExpectLock(true);
+        Cache(UrsaActivatorCli.State.Activated);
+        File.WriteAllBytes(license, [0, 1, 2]);
+        ExpectStatus("已激活"); // The new license takes priority.
+        File.WriteAllBytes(current, [0]);
+        ExpectStatus("待检查");
+        Cache(UrsaActivatorCli.State.NotActivated);
+        File.Delete(current);
+        ExpectStatus("待检查");
+
+        // Rechecking before the next render must also retire the old cache entry.
+        Cache(UrsaActivatorCli.State.Activated);
+        File.Copy(license, current);
+        Cache(UrsaActivatorCli.State.NotActivated);
+        ExpectStatus("待激活");
+        File.Delete(current);
+        ExpectStatus("待检查");
+        Directory.CreateDirectory(current);
+        ExpectLock(false); // A blocked new output path cannot fall back to the old license.
+        Directory.Delete(current);
+        ExpectLock(true);
+        Directory.Delete(Path.GetDirectoryName(current)!);
+        File.WriteAllBytes(Path.GetDirectoryName(current)!, [0]);
+        ExpectLock(false);
+        if (licenses.BeginCheck(record) is not null)
+            throw new InvalidOperationException("A file cannot be used as a license directory");
+        File.Delete(Path.GetDirectoryName(current)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(current)!);
+
+        Cache(UrsaActivatorCli.State.Activated);
         record.InstallId = Guid.NewGuid().ToString("N");
         ExpectStatus("待检查");
-        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Activated);
+        Cache(UrsaActivatorCli.State.Activated);
         record.Enabled = false;
         ExpectLock(false);
         ExpectStatus("待检查");
         record.Enabled = true;
         ExpectStatus("待检查");
-        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Activated);
+        Cache(UrsaActivatorCli.State.Activated);
         File.Delete(license);
         ExpectStatus("待检查");
-        WorkshopPane.CachePackLicense(record, UrsaActivatorCli.State.Failed);
+        File.WriteAllBytes(current, [0]);
+        ExpectLock(true);
+        Directory.CreateDirectory(license);
+        ExpectLock(false); // The old helper may still write here.
+        Directory.Delete(license);
+        ExpectLock(true);
+        Cache(UrsaActivatorCli.State.Failed);
         ExpectStatus("待检查");
     }
 
@@ -94,6 +226,7 @@ internal static class UrsaActivatorChecks
             VerifyInstallation(Path.Combine(temp, "root-layout"), "");
             VerifyInstallation(Path.Combine(temp, "bin-layout"), "bin");
             VerifyInstallation(Path.Combine(temp, "isolated-layout"), "bin", "ursa-v2");
+            VerifyInstallation(Path.Combine(temp, "isolated-root"), "", "ursa-v2");
             string? mode = null;
             string? token = null;
             int forcedExit = int.MinValue;

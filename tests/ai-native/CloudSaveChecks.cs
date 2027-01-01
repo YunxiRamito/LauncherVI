@@ -171,16 +171,43 @@ public sealed partial class LauncherRepositoryPane
         var automatic = new CloudBackupSession(baseline, pane.CaptureCloudSaves()!, 0);
         File.WriteAllText(progress, "ASAV fixture");
         var transfer = ReceiveCloudSaveAsync(server, slot, timeout.Token);
-        await session.BackupAsync(automatic, pane.ShowCloudBackup);
+        if (await session.BackupAsync(automatic, pane.ShowCloudBackup) != CloudBackupResult.Succeeded ||
+            session.CanRetry(automatic))
+            throw new InvalidOperationException("The verified upload must complete the exit backup.");
         var (_, automaticArchive) = await transfer;
         if (uploads.Count < 2 || uploads[0] != (0, automaticArchive.Length) || uploads[^1] != (automaticArchive.Length, automaticArchive.Length))
             throw new InvalidOperationException("Automatic upload progress mismatch.");
         await session.BackupAsync(automatic, pane.ShowCloudBackup);
         if (notices != 2 || results is not [true, true] || server.Pending())
             throw new InvalidOperationException("Exit backup must upload one changed slot exactly once.");
-        await session.BackupAsync(automatic with { Revision = -1 }, () => throw new InvalidOperationException());
+        if (await session.BackupAsync(automatic with { Revision = -1 }, () => throw new InvalidOperationException())
+            != CloudBackupResult.Invalidated) throw new InvalidOperationException("Accepted a stale backup.");
         Program.Record("PASS persisted opt-in, stale decision and automatic exit upload");
+        // Consume the whole POST but close the connection before the receipt.
+        // A retry must recover via the account list without sending a second ZIP.
+        var faults = new List<ModuleFault>();
+        using (var lost = new ModuleManager(faults.Add))
+        {
+            var retrySession = new CloudSaveSession(pane._access, pane._saveAccess, lost.Save, pane.CaptureCloudSaves,
+                _ => throw new InvalidOperationException(), _ => throw new InvalidOperationException(),
+                (_, _, _) => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException(), () => { });
+            var pending = new CloudBackupSession(baseline, pane.CaptureCloudSaves()!, 0);
+            var received = ReceiveCloudSaveAsync(server, slot, timeout.Token, loseReceipt: true);
+            if (await retrySession.BackupAsync(pending, pane.ShowCloudBackup, timeout.Token) != CloudBackupResult.Failed ||
+                !retrySession.CanRetry(pending) || faults is not [{ Module: ModuleId.Save, Operation: "saves.backup-upload" }])
+                throw new InvalidOperationException("An uncertain upload must offer a deliberate retry.");
+            var (stored, _) = await received;
+            var catalog = JsonSerializer.SerializeToUtf8Bytes(new { ok = true, items = new[] { stored } }, LauncherData.Json);
+            var query = SendCloudFixtureAsync(server, "", catalog, timeout.Token);
+            var reconciled = await retrySession.BackupAsync(pending, pane.ShowCloudBackup, timeout.Token);
+            await query;
+            if (reconciled != CloudBackupResult.Succeeded || retrySession.CanRetry(pending) ||
+                faults.Count != 1 || results is not [true, true, false, true] || server.Pending())
+                throw new InvalidOperationException("The same confirmed archive must not be sent twice.");
+            Program.Record("PASS lost upload response reconciled by slot and checksum without a second POST");
+        }
         await pane.CheckCloudLaunchAsync(server, plan, item, archive, progress, Path.Combine(copy.Dir, copy.Version, "0"), account);
+        await SettingsPane.CheckGameExitAsync(window, pane.DialogTheme());
     }
 
     private async Task CheckCloudLaunchAsync(TcpListener server, LaunchPlan plan, CloudSaveItem item, byte[] archive,
@@ -357,7 +384,8 @@ public sealed partial class LauncherRepositoryPane
         return !SaveCloudBackupLabel.IsTextTrimmed && !SavesCloudLabel.IsTextTrimmed && !SavesCloudEnabledLabel.IsTextTrimmed;
     }
 
-    private static async Task<(CloudSaveItem Item, byte[] Archive)> ReceiveCloudSaveAsync(TcpListener server, string slot, CancellationToken ct)
+    private static async Task<(CloudSaveItem Item, byte[] Archive)> ReceiveCloudSaveAsync(TcpListener server,
+        string slot, CancellationToken ct, bool loseReceipt = false)
     {
         using var client = await server.AcceptTcpClientAsync(ct);
         using var stream = client.GetStream();
@@ -380,6 +408,7 @@ public sealed partial class LauncherRepositoryPane
         if (zip.Entries.Count != 4 || data.ReadToEnd() != "ASAV fixture") throw new InvalidDataException("Unexpected save payload.");
         var item = new CloudSaveItem(new string('a', 32), DateTimeOffset.UtcNow, length,
             Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), slot);
+        if (loseReceipt) return (item, bytes);
         var reply = JsonSerializer.SerializeToUtf8Bytes(new { ok = true, item }, LauncherData.Json);
         await WriteCloudResponseAsync(stream, reply, "application/json", ct);
         return (item, bytes);
@@ -399,5 +428,134 @@ public sealed partial class LauncherRepositoryPane
     {
         await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {reply.Length}\r\nContent-Type: {type}\r\nConnection: close\r\n\r\n"), ct);
         await stream.WriteAsync(reply, ct);
+    }
+}
+
+public sealed partial class SettingsPane
+{
+    // Reuse the off-screen, non-activating cloud fixture. Only the general settings
+    // surface is visible in its XAML tree and the edit transaction stays in memory.
+    internal static async Task CheckGameExitAsync(Window window, LauncherDialogTheme theme)
+    {
+        var live = new LauncherSettings();
+        int writes = 0;
+        bool accept = false;
+        bool Commit(Func<LauncherSettings, bool> edit, Action<LauncherSettings, LauncherSettings> publish)
+        {
+            writes++;
+            var draft = new LauncherSettings();
+            draft.Launch.ExitAfterGame = live.Launch.ExitAfterGame;
+            if (!edit(draft) || draft.Launch.ExitAfterGame == live.Launch.ExitAfterGame)
+                throw new InvalidOperationException("Unexpected exit preference transaction.");
+            if (!accept) return false;
+            publish(live, draft);
+            return true;
+        }
+
+        var pane = new SettingsPane
+        {
+            _access = new(() => live, () => throw new NotSupportedException(), Commit,
+                (_, _) => throw new NotSupportedException(), () => null),
+            _personalizationTheme = theme, _isOpen = true, _reduceMotion = true,
+            Width = 938, HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Visible
+        };
+        pane._selectedIndex = Array.IndexOf(pane._categories, pane.GeneralButton);
+        pane.DetailHost.Visibility = pane.DetailPane.Visibility = pane.GeneralSettingsScrollViewer.Visibility = Visibility.Visible;
+        pane.OverlayRoot.Opacity = 1;
+        pane.DrawerTranslation.X = 0;
+        window.Content = new Grid { Children = { pane } };
+        await Until(() => pane.IsLoaded && pane.XamlRoot != null, "exit preferences loaded in the cloud test window");
+
+        var combo = pane.GameExitComboBox;
+        foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
+        {
+            var text = new LauncherText(CultureInfo.GetCultureInfo(language), language);
+            string Label(string key) => text.Get(key) is { Length: > 0 } value && value != key
+                ? value : throw new InvalidOperationException($"{language}: missing {key}");
+            int before = writes;
+            pane._launcherText = text;
+            pane._text = text.Get;
+            pane.UpdateAppearanceLabels();
+            pane.UpdateAppearanceControls();
+            if (live.Launch.ExitAfterGame || combo.SelectedIndex != 0 || pane.GameExitSaveError.IsOpen ||
+                writes != before || combo.Items.Count != 2 ||
+                combo.Items[0] is not ComboBoxItem { Tag: "show" } show || !Equals(show.Content, Label("settingsGameExitShow")) ||
+                combo.Items[1] is not ComboBoxItem { Tag: "exit" } quit || !Equals(quit.Content, Label("settingsGameExitQuit")) ||
+                pane.GameExitLabel.Text != Label("settingsGameExitLabel") ||
+                pane.GameExitDescription.Text != Label("settingsGameExitDescription") ||
+                AutomationProperties.GetAutomationId(combo) != "GameExitComboBox" ||
+                AutomationProperties.GetLabeledBy(combo) != pane.GameExitLabel ||
+                AutomationProperties.GetHelpText(combo) != pane.GameExitDescription.Text)
+                throw new InvalidOperationException($"{language}: exit preference default, labels or accessibility");
+
+            accept = true;
+            combo.SelectedIndex = 1;
+            await Until(() => live.Launch.ExitAfterGame && writes == before + 1, $"{language} choose quit after game");
+            pane.UpdateAppearanceControls();
+            if (combo.SelectedIndex != 1 || writes != before + 1)
+                throw new InvalidOperationException($"{language}: reloading the choice must not write it again.");
+            accept = false;
+            combo.SelectedIndex = 0;
+            await Until(() => combo.SelectedIndex == 1 && live.Launch.ExitAfterGame && writes == before + 2 &&
+                pane.GameExitSaveError.IsOpen && pane.GameExitSaveError.Message == Label("settingsGameExitSaveFailed"),
+                $"{language} rejected edit restores the last saved choice");
+            foreach (int width in new[] { 938, 440 })
+            {
+                pane.Width = width;
+                pane.UpdateLayout();
+                await Until(() => pane.CheckGameExitLayout(width), $"{language} exit option and error fit at {width} DIP");
+            }
+            accept = true;
+            combo.SelectedIndex = 0;
+            await Until(() => !live.Launch.ExitAfterGame && !pane.GameExitSaveError.IsOpen && writes == before + 3,
+                $"{language} successful edit clears the inline error");
+
+            var unavailable = GameBackupDialog.Create(pane.XamlRoot, theme, text, canRetry: false);
+            if (!string.IsNullOrEmpty(unavailable.PrimaryButtonText) ||
+                unavailable.SecondaryButtonText != Label("gameExitAnyway") ||
+                unavailable.CloseButtonText != Label("gameExitReturn") || unavailable.DefaultButton != ContentDialogButton.Close ||
+                unavailable.Content is not ScrollViewer { Content: TextBlock message } || message.Text != Label("gameExitCloudUnavailable"))
+                throw new InvalidOperationException($"{language}: a missing save baseline cannot be retried.");
+            var dialog = GameBackupDialog.Create(pane.XamlRoot, theme, text);
+            if (AutomationProperties.GetAutomationId(dialog) != "GameExitCloudFailed" ||
+                dialog.Title is not TextBlock title || title.Text != Label("gameExitCloudFailedTitle") ||
+                dialog.Content is not ScrollViewer { Content: TextBlock body } || body.Text != Label("gameExitCloudFailedBody") ||
+                dialog.PrimaryButtonText != Label("gameExitCloudRetry") || dialog.SecondaryButtonText != Label("gameExitAnyway") ||
+                dialog.CloseButtonText != Label("gameExitReturn") || dialog.DefaultButton != ContentDialogButton.Close)
+                throw new InvalidOperationException($"{language}: unsafe or untranslated cloud failure actions.");
+            var shown = LauncherDialog.ShowSerializedAsync(dialog, "saves");
+            await Until(() => dialog.IsLoaded, $"{language} cloud failure offers retry, quit and return");
+            await ClickDialogAsync(dialog, false);
+            if (await shown != ContentDialogResult.None)
+                throw new InvalidOperationException($"{language}: closing the dialog must return to the launcher.");
+            foreach (var (canRetry, retry) in new[] { (true, true), (true, false), (false, false) })
+            {
+                var choice = GameBackupDialog.Create(pane.XamlRoot, theme, text, canRetry);
+                var decision = LauncherDialog.ShowSerializedAsync(choice, "saves");
+                string name = retry ? "PrimaryButton" : "SecondaryButton";
+                await Until(() => FindButton(choice, name) is { IsEnabled: true, Visibility: Visibility.Visible },
+                    $"{language} {name} available (retry offered = {canRetry})");
+                Press(FindButton(choice, name)!);
+                if (await decision != (retry ? ContentDialogResult.Primary : ContentDialogResult.Secondary))
+                    throw new InvalidOperationException($"{language}: unexpected retry or explicit quit action.");
+            }
+        }
+    }
+
+    private bool CheckGameExitLayout(int width)
+    {
+        bool stacked = width == 440;
+        if (Math.Abs(ActualWidth - width) > 1 || GameExitCard.ActualWidth <= 0 || GameExitComboBox.ActualWidth < 100 ||
+            GameExitSaveError.ActualHeight <= 0 || GameExitDescription.ActualHeight <= 0 ||
+            GameExitLabel.IsTextTrimmed || GameExitDescription.IsTextTrimmed ||
+            Grid.GetRow(GameExitComboBox) != (stacked ? 1 : 0)) return false;
+        var field = GameExitComboBox.TransformToVisual(GameExitCard).TransformPoint(default);
+        var label = GameExitDescription.TransformToVisual(GameExitCard).TransformPoint(default);
+        var error = GameExitSaveError.TransformToVisual(GameExitCard).TransformPoint(default);
+        double end = label.Y + GameExitDescription.ActualHeight;
+        return field.X >= -1 && field.X + GameExitComboBox.ActualWidth <= GameExitCard.ActualWidth + 1 &&
+            (stacked ? field.Y + 1 >= end : field.X + 1 >= label.X + GameExitDescription.ActualWidth) &&
+            error.Y + 1 >= Math.Max(end, field.Y + GameExitComboBox.ActualHeight) &&
+            error.X >= -1 && error.X + GameExitSaveError.ActualWidth <= GameExitCard.ActualWidth + 1;
     }
 }
