@@ -162,8 +162,38 @@ internal static class RepositoryDeploymentChecks
             using var intent = RepositoryInstallIntent.Begin(root, target, prior, null, resume: false);
         }
         var committed = updated.Build!;
+        InstalledBuild? Current() => LauncherInstalledBuilds.FindCurrent(repo, version,
+            Path.Combine(folder, ".") + Path.DirectorySeparatorChar, "RUN.exe");
+        check(Current()?.Sha256 == committed.Sha256, "current build resolves equivalent paths and executable case");
+        check(LauncherInstalledBuilds.FindCurrent(repo, version, folder, "other.exe") is null &&
+            LauncherInstalledBuilds.FindCurrent(repo, version, "relative", "run.exe") is null,
+            "wrong executable and relative installation cannot own an interrupted choice");
+        var other = Target(replacement);
+        other.BuildId = "newest";
+        other.InstalledAt = "9999-01-01T00:00:00Z";
+        other.Version = "v2";
+        try
+        {
+            LauncherInstalledBuilds.Record(other);
+            check(Current() is null, "a newer version at the same location shadows the old registration");
+            other.Version = version;
+            LauncherInstalledBuilds.Record(other);
+            check(Current()?.BuildId == other.BuildId, "latest build owns the reused directory");
+            other.SizeBytes++;
+            LauncherInstalledBuilds.Record(other);
+            check(Current() is null, "do not fall back to an old registration when the new file size changed");
+            other.Directory = Path.Combine(folder, "separate");
+            LauncherInstalledBuilds.Record(other);
+            LauncherInstalledBuilds.Forget(repo, "v2", other.BuildId);
+            check(Current()?.BuildId == committed.BuildId, "a newer registration elsewhere does not take ownership");
+        }
+        finally
+        {
+            LauncherInstalledBuilds.Forget(repo, "v2", other.BuildId);
+            LauncherInstalledBuilds.Forget(repo, version, other.BuildId);
+        }
         Interrupt(committed, null);
-        check(LauncherInstalledBuilds.Find(repo, version, "default") == null &&
+        check(Current() is null && LauncherInstalledBuilds.Find(repo, version, "default") == null &&
             await LauncherRepositoryInstall.FindVerifiedLocalAsync(Catalog(), settings, repo, version, default) == null,
             "pending publication cannot be selected for launch");
         int beforeRepair = requests;

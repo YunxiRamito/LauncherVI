@@ -147,8 +147,26 @@ internal static class LauncherInstalledBuilds
             string.Equals(item.Repo, repo, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(item.Version, version, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(item.BuildId, buildId, StringComparison.OrdinalIgnoreCase));
-        return entry is not null && IsPresent(entry) && !HasPendingInstall(entry.Directory) ? entry : null;
+        return Ready(entry);
     }
+
+    // A replaced port may leave older records pointing at the same file. Choose the
+    // current owner before testing its version, and only touch that owner's files.
+    internal static InstalledBuild? FindCurrent(string repo, string version, string directory, string executable)
+    {
+        if (!Path.IsPathFullyQualified(directory)) return null;
+        string target = NormalizeDir(directory);
+        var owner = Load()
+            .Where(item => string.Equals(item.Repo, repo, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(NormalizeDir(item.Directory), target, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(item => item.InstalledAt, StringComparer.OrdinalIgnoreCase).LastOrDefault();
+        if (owner is null || !string.Equals(owner.Version, version, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(owner.FileName, executable, StringComparison.OrdinalIgnoreCase)) return null;
+        return Ready(owner);
+    }
+
+    private static InstalledBuild? Ready(InstalledBuild? entry) =>
+        entry is not null && IsPresent(entry) && !HasPendingInstall(entry.Directory) ? entry : null;
 
     private static bool IsPresent(InstalledBuild entry)
     {
@@ -295,7 +313,7 @@ internal static class LauncherInstalledBuilds
 
     /// <summary>
     /// 把某版本刚落盘好的 extras 清单记进 <c>launcher-builds.json</c>。
-    /// 同一版本若登记了多个 build，会同步写到这些记录里；找不到对应版本记录时返回 false（不抛异常）。
+    /// 同一版本可能有多个构建，只有目标目录所属的构建可以登记这份清单。
     /// </summary>
     internal static bool RecordExtraManifest(string repo, string version, string extraId, InstalledExtraManifest manifest)
     {
@@ -311,6 +329,10 @@ internal static class LauncherInstalledBuilds
                 if (!string.Equals(item.Repo, repo, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(item.Version, version, StringComparison.OrdinalIgnoreCase))
                     continue;
+                string root = NormalizeDir(item.Directory);
+                string target = NormalizeDir(manifest.Target);
+                if (root.Length == 0 || !string.Equals(root, target, StringComparison.OrdinalIgnoreCase) &&
+                    !target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
                 item.Extras ??= new Dictionary<string, InstalledExtraManifest>(StringComparer.OrdinalIgnoreCase);
                 item.Extras[extraId] = manifest;
                 updated = true;

@@ -20,7 +20,7 @@ internal sealed class LaunchPrerequisites(LaunchStages stages, WindowSettings ac
             blocked, hint, diagnostics, DownloadPackageCache.BeginBatch,
             () => PrepareAsync(job, repo, request.Version, adapter, PathReadyAsync, install, deployed,
                 async item => await check(await CheckCacheAsync(job, repo, item, text, permissionContext, token)),
-                extras, () => memory.PrepareAsync("precompile", text("launchPrecompiling"), token), compile, token),
+                extras, () => memory.CheckBeforeCompileAsync(token), compile, token),
             pathError, restore, current, present, launch, token);
 
         async Task<bool> PathReadyAsync(bool installed, string version)
@@ -99,10 +99,13 @@ internal sealed class LaunchPrerequisites(LaunchStages stages, WindowSettings ac
             compile: async () =>
             {
                 EnsureTarget();
-                if (!shaders.AfterExtras(check, job, access.Current, Port(), writes))
+                // Surface the required-plan error before memory preparation or a cached/unsupported shortcut.
+                bool invalidPlan = access.Current.Precompile.OnLaunch && LauncherVersionContract.RequiredPrecompileError(
+                    versionFor(repo, Port().Version), repo, Port().Version, PrecompileText.FromSettings(access.Current.Ui.Language)) != null;
+                if (!invalidPlan && !shaders.AfterExtras(check, job, access.Current, Port(), writes))
                     return (PrecompileOutcome.Skipped, check.Translated);
                 compiled = true;
-                await prepareMemory();
+                if (!invalidPlan) await prepareMemory();
                 EnsureTarget();
                 return (await compile(access.Current, Port()), check.Translated);
             }, token);

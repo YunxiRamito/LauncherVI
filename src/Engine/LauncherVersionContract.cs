@@ -11,6 +11,7 @@ namespace LauncherVI.Engine;
 /// </summary>
 internal sealed class VersionContractContext
 {
+    internal PrecompileText Text { get; init; }
     internal string InstallDir { get; init; } = string.Empty;
     internal string GameDir { get; init; } = string.Empty;
     internal string GameExe { get; init; } = string.Empty;
@@ -431,6 +432,22 @@ internal static class LauncherVersionContract
                || ReferencesGamePlaceholder(precompile.WorkingDirectory);
     }
 
+    internal static bool RequiresPrecompileContract(RepositoryVersion? version, string repo, string installedVersion) =>
+        version?.ShaderCache.Precompile?.RequireBeforeLaunch == true ||
+        LauncherEngineHook.IsContract(version) || LauncherPortRegistry.IsEngineHook(repo) ||
+        LauncherPortRegistry.IsNerrNative(repo, installedVersion);
+
+    // These native ports do not accept the generic adapter fallback, even with an offline catalog.
+    internal static string? RequiredPrecompileError(RepositoryVersion? version, string repo, string installedVersion,
+        PrecompileText words)
+    {
+        if (!RequiresPrecompileContract(version, repo, installedVersion)) return null;
+        if (version is { IsLauncherCompatible: false })
+            return version.LauncherRequirementLabel(words.Language ?? "zh-CN");
+        return version is { ShaderCache: { Supported: true, Precompile: not null }, Executable.EntryPoint.Length: > 0 }
+            ? null : words.MissingContract;
+    }
+
     /// <summary>只要有一处（一处多值也算）写了游戏路径占位符就成立。</summary>
     internal static bool ReferencesGamePlaceholder(IEnumerable<string>? templates)
     {
@@ -599,17 +616,20 @@ internal static class LauncherVersionContract
     internal static PrecompilePlan? BuildPrecompilePlan(RepositoryVersion version, VersionContractContext context,
         out string error, bool applyPresets = true)
     {
-        error = version.LauncherRequirementLabel("zh-CN");
+        error = version.LauncherRequirementLabel(context.Text.Language ?? "zh-CN");
         if (!version.IsLauncherCompatible) return null;
         RepositoryPrecompileSpec? precompile = version.ShaderCache.Precompile;
         if (precompile is null)
         {
-            error = "version.json 没有声明预编译契约";
+            error = context.Text.Pick("version.json 没有声明预编译契约", "version.json 沒有宣告預編譯契約",
+                "version.json has no precompilation instructions.", "version.json に事前コンパイルの設定がありません。");
             return null;
         }
         if (version.Executable?.EntryPoint is not { Length: > 0 } entryPoint)
         {
-            error = "version.json 没有声明 entryPoint，无法定位预编译程序";
+            error = context.Text.Pick("version.json 没有声明 entryPoint，无法定位预编译程序",
+                "version.json 沒有宣告 entryPoint，無法定位預編譯程式",
+                "The precompiler entryPoint is missing from version.json.", "version.json に事前コンパイル用の entryPoint がありません。");
             return null;
         }
 
@@ -619,7 +639,9 @@ internal static class LauncherVersionContract
         string broken = DescribeUnbuildablePrecompile(version, context);
         if (broken.Length > 0)
         {
-            error = broken;
+            error = context.Text.Language is null or "zh-CN" ? broken :
+                PrecompileNeedsGamePath(version) && (context.GameDir.Length == 0 || context.GameExe.Length == 0)
+                    ? context.Text.GameDirectoryRequired : context.Text.MissingContract;
             return null;
         }
 

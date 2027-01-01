@@ -9,6 +9,7 @@ namespace LauncherVI;
 public sealed partial class ModsPane
 {
     internal Func<WorkshopInstalledRecord, PackManageAction, Task>? ManagePackAsync { get; set; }
+    internal Func<WorkshopInstalledRecord, string, string>? ReadPackLicense { get; set; }
 
     // Even a partial pack record must never fall through to ZIP repair or rollback.
     private static bool IsPack(WorkshopInstalledRecord mod) =>
@@ -64,8 +65,7 @@ public sealed partial class ModsPane
                 PackText("{0} 个组件可更新", "{0} 個元件可更新", "Updates: {0}", "更新 {0} 件"), changes.Count);
             meta.Inlines.Add(new Run { Text = " · " + updates, Foreground = _accentBrush });
         }
-        string license = WorkshopPane.PackLicenseLabel(mod, _language);
-        if (license.Length != 0)
+        if (ReadPackLicense?.Invoke(mod, _language) is { Length: > 0 } license)
             meta.Inlines.Add(new Run { Text = " · " + PackText("授权", "授權", "License", "認証") + " " + license });
     }
 
@@ -82,7 +82,7 @@ public sealed partial class ModsPane
         string count = string.Format(CultureInfo.CurrentCulture,
             PackText("将移除全部 {0} 个组件", "將移除全部 {0} 個元件",
                 "All {0} components will be removed", "全 {0} 件の構成を削除します"), mod.PackComponents?.Count ?? 0);
-        if (WorkshopPane.IsUrsaInstallation(mod))
+        if (UrsaLicenseSession.IsUrsaInstallation(mod))
             count += " · " + PackText("保留本机授权", "保留本機授權", "Local license retained", "端末のライセンスは保持");
         return count;
     }

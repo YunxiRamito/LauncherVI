@@ -445,8 +445,12 @@ public sealed partial class SettingsPane
             writes++;
             var draft = new LauncherSettings();
             draft.Launch.ExitAfterGame = live.Launch.ExitAfterGame;
-            if (!edit(draft) || draft.Launch.ExitAfterGame == live.Launch.ExitAfterGame)
-                throw new InvalidOperationException("Unexpected exit preference transaction.");
+            draft.Launch.MemoryCleanup = live.Launch.MemoryCleanup;
+            if (!edit(draft)) throw new InvalidOperationException("Unexpected general preference rejection.");
+            bool exitChanged = draft.Launch.ExitAfterGame != live.Launch.ExitAfterGame;
+            bool memoryChanged = draft.Launch.MemoryCleanup != live.Launch.MemoryCleanup;
+            if (exitChanged == memoryChanged)
+                throw new InvalidOperationException("A picker should change exactly one preference.");
             if (!accept) return false;
             publish(live, draft);
             return true;
@@ -467,6 +471,7 @@ public sealed partial class SettingsPane
         await Until(() => pane.IsLoaded && pane.XamlRoot != null, "exit preferences loaded in the cloud test window");
 
         var combo = pane.GameExitComboBox;
+        var memory = pane.MemoryCleanupComboBox;
         foreach (string language in new[] { "zh-CN", "zh-Hant", "en", "ja" })
         {
             var text = new LauncherText(CultureInfo.GetCultureInfo(language), language);
@@ -487,6 +492,17 @@ public sealed partial class SettingsPane
                 AutomationProperties.GetLabeledBy(combo) != pane.GameExitLabel ||
                 AutomationProperties.GetHelpText(combo) != pane.GameExitDescription.Text)
                 throw new InvalidOperationException($"{language}: exit preference default, labels or accessibility");
+            if (live.Launch.MemoryCleanup != MemoryCleanupMode.LowMemory || memory.SelectedIndex != 1 ||
+                pane.MemoryCleanupSaveError.IsOpen || memory.Items.Count != 3 ||
+                memory.Items[0] is not ComboBoxItem { Tag: "off" } off || !Equals(off.Content, Label("memoryCleanupOff")) ||
+                memory.Items[1] is not ComboBoxItem { Tag: "low" } low || !Equals(low.Content, Label("memoryCleanupLow")) ||
+                memory.Items[2] is not ComboBoxItem { Tag: "always" } always || !Equals(always.Content, Label("memoryCleanupAlways")) ||
+                pane.MemoryCleanupLabel.Text != Label("memoryCleanupLabel") ||
+                pane.MemoryCleanupDescription.Text != Label("memoryCleanupDescription") ||
+                AutomationProperties.GetAutomationId(memory) != "MemoryCleanupComboBox" ||
+                AutomationProperties.GetLabeledBy(memory) != pane.MemoryCleanupLabel ||
+                AutomationProperties.GetHelpText(memory) != pane.MemoryCleanupDescription.Text)
+                throw new InvalidOperationException($"{language}: memory cleanup default, labels or accessibility");
 
             accept = true;
             combo.SelectedIndex = 1;
@@ -503,12 +519,46 @@ public sealed partial class SettingsPane
             {
                 pane.Width = width;
                 pane.UpdateLayout();
-                await Until(() => pane.CheckGameExitLayout(width), $"{language} exit option and error fit at {width} DIP");
+                await Until(() => pane.CheckGeneralPickerLayout(width, pane.GameExitCard, combo, pane.GameExitLabel,
+                    pane.GameExitDescription, pane.GameExitSaveError), $"{language} exit option and error fit at {width} DIP");
             }
             accept = true;
+            memory.SelectedIndex = 2;
+            await Until(() => live.Launch.MemoryCleanup == MemoryCleanupMode.Always &&
+                live.Launch.ExitAfterGame && writes == before + 3, $"{language} opt in to cleanup on every launch");
+            pane.UpdateAppearanceControls();
+            if (memory.SelectedIndex != 2 || combo.SelectedIndex != 1 || writes != before + 3)
+                throw new InvalidOperationException($"{language}: preference reload issued a write or lost the exit choice.");
+            accept = false;
+            memory.SelectedIndex = 0;
+            await Until(() => memory.SelectedIndex == 2 && live.Launch.MemoryCleanup == MemoryCleanupMode.Always &&
+                live.Launch.ExitAfterGame && writes == before + 4 && pane.MemoryCleanupSaveError.IsOpen &&
+                pane.MemoryCleanupSaveError.Message == Label("memoryCleanupSaveFailed"),
+                $"{language} rejected cleanup edit restores the previous choice");
+            foreach (int width in new[] { 938, 440 })
+            {
+                pane.Width = width;
+                pane.UpdateLayout();
+                await Until(() => pane.CheckGeneralPickerLayout(width, pane.MemoryCleanupCard, memory,
+                    pane.MemoryCleanupLabel, pane.MemoryCleanupDescription, pane.MemoryCleanupSaveError),
+                    $"{language} cleanup option and error fit at {width} DIP");
+            }
+            accept = true;
+            memory.SelectedIndex = 0;
+            await Until(() => live.Launch.MemoryCleanup == MemoryCleanupMode.Off && !pane.MemoryCleanupSaveError.IsOpen &&
+                live.Launch.ExitAfterGame && writes == before + 5, $"{language} disable cleanup without changing exit");
             combo.SelectedIndex = 0;
-            await Until(() => !live.Launch.ExitAfterGame && !pane.GameExitSaveError.IsOpen && writes == before + 3,
+            await Until(() => !live.Launch.ExitAfterGame && !pane.GameExitSaveError.IsOpen && writes == before + 6,
                 $"{language} successful edit clears the inline error");
+            var review = pane.ReviewPage(pane.GeneralButton);
+            if (review.Changes.Count != 1 || review.Changes[0].Title != Label("memoryCleanupLabel") ||
+                review.Changes[0].Current != Label("memoryCleanupOff") ||
+                review.Changes[0].Default != Label("memoryCleanupLow") || !review.Reset())
+                throw new InvalidOperationException($"{language}: review must reset memory cleanup to low memory only.");
+            pane.UpdateAppearanceControls();
+            if (live.Launch.MemoryCleanup != MemoryCleanupMode.LowMemory || memory.SelectedIndex != 1 ||
+                live.Launch.ExitAfterGame || combo.SelectedIndex != 0 || writes != before + 7)
+                throw new InvalidOperationException($"{language}: reset must be a single write.");
 
             var unavailable = GameBackupDialog.Create(pane.XamlRoot, theme, text, canRetry: false);
             if (!string.IsNullOrEmpty(unavailable.PrimaryButtonText) ||
@@ -542,20 +592,20 @@ public sealed partial class SettingsPane
         }
     }
 
-    private bool CheckGameExitLayout(int width)
+    private bool CheckGeneralPickerLayout(int width, Border card, ComboBox combo, TextBlock title,
+        TextBlock description, InfoBar alert)
     {
         bool stacked = width == 440;
-        if (Math.Abs(ActualWidth - width) > 1 || GameExitCard.ActualWidth <= 0 || GameExitComboBox.ActualWidth < 100 ||
-            GameExitSaveError.ActualHeight <= 0 || GameExitDescription.ActualHeight <= 0 ||
-            GameExitLabel.IsTextTrimmed || GameExitDescription.IsTextTrimmed ||
-            Grid.GetRow(GameExitComboBox) != (stacked ? 1 : 0)) return false;
-        var field = GameExitComboBox.TransformToVisual(GameExitCard).TransformPoint(default);
-        var label = GameExitDescription.TransformToVisual(GameExitCard).TransformPoint(default);
-        var error = GameExitSaveError.TransformToVisual(GameExitCard).TransformPoint(default);
-        double end = label.Y + GameExitDescription.ActualHeight;
-        return field.X >= -1 && field.X + GameExitComboBox.ActualWidth <= GameExitCard.ActualWidth + 1 &&
-            (stacked ? field.Y + 1 >= end : field.X + 1 >= label.X + GameExitDescription.ActualWidth) &&
-            error.Y + 1 >= Math.Max(end, field.Y + GameExitComboBox.ActualHeight) &&
-            error.X >= -1 && error.X + GameExitSaveError.ActualWidth <= GameExitCard.ActualWidth + 1;
+        if (Math.Abs(ActualWidth - width) > 1 || card.ActualWidth <= 0 || combo.ActualWidth < 100 ||
+            alert.ActualHeight <= 0 || description.ActualHeight <= 0 || title.IsTextTrimmed || description.IsTextTrimmed ||
+            Grid.GetRow(combo) != (stacked ? 1 : 0)) return false;
+        var field = combo.TransformToVisual(card).TransformPoint(default);
+        var label = description.TransformToVisual(card).TransformPoint(default);
+        var error = alert.TransformToVisual(card).TransformPoint(default);
+        double end = label.Y + description.ActualHeight;
+        return field.X >= -1 && field.X + combo.ActualWidth <= card.ActualWidth + 1 &&
+            (stacked ? field.Y + 1 >= end : field.X + 1 >= label.X + description.ActualWidth) &&
+            error.Y + 1 >= Math.Max(end, field.Y + combo.ActualHeight) &&
+            error.X >= -1 && error.X + alert.ActualWidth <= card.ActualWidth + 1;
     }
 }

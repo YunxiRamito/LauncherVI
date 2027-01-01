@@ -77,7 +77,11 @@ public sealed partial class ModsPane : UserControl
         };
         LocalFilesExpander.Expanding += (_, _) => { if (!_syncingCombo) _userToggledLocalExpander = true; };
         LocalFilesExpander.Collapsed += (_, _) => { if (!_syncingCombo) _userToggledLocalExpander = true; };
-        if (ModMotionEnabled) LauncherButtonMotion.AttachFade(SafeModeNote);
+        if (ModMotionEnabled)
+        {
+            LauncherButtonMotion.AttachFade(SafeModeNote);
+            LauncherButtonMotion.AttachFade(SyncHint);
+        }
         // Avoid AddDelete/Reposition/Entrance transitions on the dynamic mod row list:
         // rapid refreshes or tab switches otherwise leave overlapping toggle ghost rows.
         WorkshopModsHost.ChildrenTransitions = null;
@@ -111,7 +115,13 @@ public sealed partial class ModsPane : UserControl
         ShowSessionMode();
         ToolTipService.SetToolTip(ModSearch, T("modsSubtitle", ""));
         ImportLocalButtonText.Text = T("modsImportLocal", "导入本地 Mod");
-        OpenWorkshopButtonText.Text = T("modsOpenWorkshop", "前往创意工坊");
+        UpdateWorkshopLink();
+        SyncHint.Text = string.Format(PackText(
+            "要迁移 Mod，请先切换到旧版本，勾选 Mod，点击「{0}」，再选择新版本。",
+            "要移轉 Mod，請先切換到舊版本，勾選 Mod，按一下「{0}」，再選擇新版本。",
+            "To transfer mods, switch to the old version, select the mods, choose “{0}”, then select the new version.",
+            "Mod を移行するには、旧バージョンに切り替え、Mod を選択して「{0}」を押し、新バージョンを選択します。"),
+            T("modsSyncToBuilds", "同步到其他仓库"));
         AutomationProperties.SetName(FolderComboBox, T("modsScope", "管理范围"));
         OpenFolderButtonText.Text = T("modsOpenFolder", "打开 mods 文件夹");
         ToolTipService.SetToolTip(OpenFolderButton, OpenFolderButtonText.Text);
@@ -130,7 +140,6 @@ public sealed partial class ModsPane : UserControl
         ExtrasHintText.Text = T("modsExtrasHint",
             "启动时勾过「记住我的选择」的仓库会列在这里。点「恢复询问」清掉记忆，下次启动重新弹窗。");
         AutomationProperties.SetName(ImportLocalButton, ImportLocalButtonText.Text);
-        AutomationProperties.SetName(OpenWorkshopButton, OpenWorkshopButtonText.Text);
         AutomationProperties.SetName(OpenFolderButton, OpenFolderButtonText.Text);
         AutomationProperties.SetName(RefreshButton, T("workshopRefresh", "刷新"));
     }
@@ -327,8 +336,7 @@ public sealed partial class ModsPane : UserControl
         var settings = _access.Current;
 
         var remembered = settings.Ui.LaunchProfiles
-            .Where(entry => entry.Value.TryGetValue(RepositoryExtras.RememberKey, out string? flag)
-                            && string.Equals(flag, "1", StringComparison.OrdinalIgnoreCase))
+            .Where(entry => RepositoryExtras.HasChoices(entry.Value))
             .Select(entry => entry.Key)
             .OrderBy(repo => repo, StringComparer.OrdinalIgnoreCase)
             .ToList();

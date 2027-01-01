@@ -207,7 +207,7 @@ public sealed partial class MainWindow
         {
             "home.launch" => "skinEditLaunch", "home.repository" => "skinEditRepository",
             "home.title" => "skinEditRepoTitle", "home.profile" => "skinEditProfile",
-            "home.continue" => "skinEditContinue", "home.menu" => "skinEditMenu",
+            "home.continue" => "continueSavePickSlot", "home.menu" => "skinEditMenu",
             "home.widgets" => "skinEditCards",
             "database.navigation" or "workshop.navigation" => "skinEditNavigation",
             "database.heading" or "database.title" or "settings.heading" => "skinEditHeading",

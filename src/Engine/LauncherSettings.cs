@@ -216,8 +216,10 @@ internal sealed class UiSettings
     /// <summary>上次在仓库面板里选中的构建日期（版本名，例如 <c>20261203_1</c>）。</summary>
     public string SelectedVersion { get; set; } = string.Empty;
 
-    /// <summary>日志模式：开启时编译着色器与启动游戏都会自动打开运行日志面板。</summary>
+    /// <summary>日志模式：编译着色器或启动游戏时，另开命令行窗口显示输出。</summary>
     public bool LogMode { get; set; } = true;
+
+    public bool AiSessionsCollapsed { get; set; }
 
     /// <summary>
     /// 界面语言覆盖："" = 跟随系统，其余是 launcher-strings.json 里的语言代码
@@ -250,12 +252,29 @@ internal sealed class SilentOverride
     public List<string> ArgsTemplate { get; set; } = [];
 }
 
+internal enum MemoryCleanupMode { Off, LowMemory, Always }
+
 internal sealed class LaunchSettings
 {
     public bool Silent { get; set; } = true;
     public Dictionary<string, SilentOverride> SilentOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool SingleInstance { get; set; } = true;
+    // Older launchers read this switch. A missing or true switch retains the
+    // original low-memory policy unless the user has explicitly opted in.
     public bool CleanMemoryBeforeGame { get; set; } = true;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CleanMemoryEveryLaunch { get; set; }
+    [JsonIgnore]
+    public MemoryCleanupMode MemoryCleanup
+    {
+        get => !CleanMemoryBeforeGame ? MemoryCleanupMode.Off :
+            CleanMemoryEveryLaunch ? MemoryCleanupMode.Always : MemoryCleanupMode.LowMemory;
+        set
+        {
+            CleanMemoryBeforeGame = value != MemoryCleanupMode.Off;
+            CleanMemoryEveryLaunch = value == MemoryCleanupMode.Always;
+        }
+    }
     /// <summary>仅在游戏正常结束并完成收尾后退出启动器。旧配置默认返回主界面。</summary>
     public bool ExitAfterGame { get; set; }
     /// <summary>开启后，首次部署或更新完端口会自动衔接着色器预编译并启动游戏；关闭（默认）时安装与启动分离。</summary>
@@ -1297,7 +1316,11 @@ internal sealed class LauncherSettings
                 continue;
             }
             var cleaned = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var entry in profile.Value.Take(64))
+            // 组件状态按构建累积，不能挤掉后面的启动参数或截断另一构建的选择。
+            static bool Component(KeyValuePair<string, string> entry) =>
+                entry.Key.StartsWith("extra.", StringComparison.OrdinalIgnoreCase);
+            foreach (var entry in profile.Value.Where(e => !Component(e)).Take(64)
+                         .Concat(profile.Value.Where(Component).Take(2048)))
             {
                 string key = Clean(entry.Key);
                 string value = Clean(entry.Value);

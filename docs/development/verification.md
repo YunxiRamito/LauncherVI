@@ -10,6 +10,8 @@
 
 修改内置端口配置档后，在仓库根目录运行 `python -B -X utf8 tools/sync-port-profiles.py --profiles launch-profiles.json --validate-only`。这一步只读本地 JSON，检查四语选项、继承关系和同一环境变量的重复赋值。随后在 PowerShell 7 运行 `& ./tools/Compress-Resources.ps1 -Root (Get-Location).Path`，提交源码与对应的压缩资源。生成完整目录需要另外提供 schema、Clancy 目录、上游源码和二进制核对结果，详见脚本的 `--help`。
 
+「启动游戏前清理内存」用 `dotnet run --project tests/engine-operations/deploy -- --memory` 验证旧配置、有效物理内存阈值、取消与拒绝。该入口模拟申请和清理，不执行系统清理。用 `dotnet run --project tests/settings-commit` 和 `dotnet run --project tests/settings-search` 验证持久化、拒写与四语搜索。下方 `-CloudSavesOnly` 离屏用例同时覆盖游戏退出与内存清理两个下拉框、宽窄布局、保存回滚和还原默认值。
+
 按 [模块归属](module-architecture.md) 选择专项。改动 Core 或跨模块事件时运行 [模块隔离](../../tests/module-isolation/) 并检查故障接收方、解绑和迟到任务。改动选档、旧着色器或自定义启动时运行 [启动动作](../../tests/launch-actions/)，进程与退出重试使用 [游戏退出](../../tests/game-exit/)。修改插件入口时，配合 [宿主探针](../../tests/plugin-manifest/host/) 验证授权撤销与热替换。命令和窗口故障注入步骤见[模块交接](module-isolation-handoff.md#接手步骤)。
 
 | 改动 | 至少观察到的结果 | 相关检查入口 |
@@ -74,7 +76,21 @@ python -B -X utf8 tests/mcp-server/evidence_stdio.py $launcher $tmp
 
 ### 界面和资源
 
+联机页改动运行 `dotnet run --project tests/multiplayer-servers` 和 `pwsh -NoProfile -File tests/multiplayer-servers/Check-Shell.ps1`。服务器测试使用模拟响应。联机与工坊交叉改动还需用下方 `--packs` 检查 v1 升级、v2 文件边界、安装目录别名、激活器归属和过期查询。真实组件、服务端白名单和游戏入服需单独验收。
+
+修改联机海报和选服预览时，在工作区运行器内执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -MultiplayerMediaOnly`。独立离屏宿主用随包 PNG 检查 Win2D 首帧、宽窄布局、切换、取消和重新进入。它不打开启动器主窗口、不联网、不播放音视频。视频解码与真实进服需单独验收。
+
 修改工坊模组包时，运行 `dotnet run --project tests/workshop-store -- --packs` 和 `dotnet run --project tests/workshop-store -- --mod-menu`。前者用合成 ZIP 验证核心 DLL、数据扩展、启停、菜单读写、补缺、升级、回滚和卸载。DLL 仅含测试文本，不会加载。在工作区运行器中另执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -ModPackMenuOnly`，检查离屏 Mod 管理页是否保留组件管理按钮，并能通过「更多 → 菜单」打开设置、取消且不改文件。
+
+Ursa 升级还需验证新旧文件目录不能混装。上述离屏检查会从组件选择进入 X2 移除确认并取消。`--packs` 还覆盖中断后重试、授权文件切换、会话取消、过期回执和正式激活写入新目录的模拟情形。用 `dotnet run --project tests/workshop-store -- --install-notifications` 验证窗口关闭后释放授权读取入口，新窗口只读取自己的会话。
+
+维护者持有已审核的本地制品时，可在隔离的工作区运行器中按需执行以下命令。每份目录 JSON 仅含一条 `community.ursa`，ZIP 目录只读。测试使用临时构建目录，不运行包内程序，不请求激活，不代表实际游戏兼容性。
+
+```powershell
+dotnet run --project tests/workshop-store -- --pack-fixture $newCatalog $newZips
+dotnet run --project tests/workshop-store -- --pack-profile-fixture $newCatalog $newZips
+dotnet run --project tests/workshop-store -- --pack-upgrade-fixture $oldCatalog $oldZips $newCatalog $newZips
+```
 
 在配置了项目临时目录的工作区运行器中，使用 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -EvidenceOnly` 验证离屏 WinUI 控件。该入口使用离线模型和模拟配置，检查取消草稿、取消与确认设置变更、配置读回、不同版本隔离和撤销本机权限。另用合成的外观文件验证恢复主题时保留壁纸、旧值可供撤销、超限备份不可用。
 
@@ -99,6 +115,8 @@ git diff --stat -- Resources/compiled
 - [VI0001](../../tools/Test-DialogTheme.ps1) 在构建时检查常见的直接创建 `ContentDialog` 的写法。它不能验证可读性、焦点或按钮行为。
 - [压缩脚本](../../tools/Compress-Resources.ps1) 生成多份资源。只提交与源文件对应的变化。二进制冲突先合并 JSON，再重压并解压核对正文，允许换行符差异。CI 的资源检查只覆盖工作流列出的映射。
 - 四语键、占位符、重复模板、文本尺寸、并发顺序和存储补偿都要结合实际改动复核。没有对应检查的项目请写明人工证据，不能用一次绿色构建代替。
+
+在工作区运行器中执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -SkinLayoutOnly`。测试会在设置页接入窗口之前移动原生分类按钮，搜索和清空搜索后核对可见性，连续两次恢复顺序与尺寸，再用错误的容器请求移动。仅在临时宿主里运行，不读取真实主题和用户设置。
 
 ## 界面验收
 

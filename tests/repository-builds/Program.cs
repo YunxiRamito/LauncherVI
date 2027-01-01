@@ -290,7 +290,7 @@ if (args.Length == 0 || args is ["--launcher-requirements"])
         var ehNode = JsonNode.Parse("""
             {
               "name": "3.3",
-              "minLauncherVersion": "2.1.0",
+              "minLauncherVersion": "2.0.0.3",
               "launchContract": "enginehook-v1",
               "executable": { "assetId": "eh", "fileName": "enginehook.exe", "entryPoint": "enginehook.exe", "sizeBytes": 100 },
               "launch": {
@@ -312,22 +312,22 @@ if (args.Length == 0 || args is ["--launcher-requirements"])
             }
             """)!.AsObject();
         const string ehRepo = "SavageCore/EngineHook";
-        Check(RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 1, 0, 0)).Allowed,
-            "enginehook-v1 allowed at 2.1.0");
-        Check(!RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 0, 0, 1)).Allowed,
-            "enginehook-v1 blocked below 2.1.0");
-        Check(!RepositoryLaunchRequirement.Read("owner/demo", ehNode, new Version(2, 1, 0, 0)).Allowed,
+        Check(RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 0, 0, 3)).Allowed,
+            "enginehook-v1 allowed at 2.0.0.3");
+        Check(!RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 0, 0, 2)).Allowed,
+            "enginehook-v1 blocked below 2.0.0.3");
+        Check(!RepositoryLaunchRequirement.Read("owner/demo", ehNode, new Version(2, 0, 0, 3)).Allowed,
             "enginehook-v1 belongs only to EngineHook repos");
-        ehNode["minLauncherVersion"] = "2.0.0";
-        Check(!RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 1, 0, 0)).Allowed,
-            "enginehook-v1 rejects minimum below 2.1.0");
-        ehNode["minLauncherVersion"] = "2.1.0";
+        ehNode["minLauncherVersion"] = "2.0.0.2";
+        Check(!RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 0, 0, 3)).Allowed,
+            "enginehook-v1 rejects minimum below 2.0.0.3");
+        ehNode["minLauncherVersion"] = "2.0.0.3";
         ehNode["launch"]!["environment"]!["ENGINEHOOK_DATA_DIR"] = "{dataDir}/data";
-        Check(!RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 1, 0, 0)).Allowed,
+        Check(!RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 0, 0, 3)).Allowed,
             "enginehook-v1 rejects forbidden ENGINEHOOK_DATA_DIR");
         ehNode["launch"]!["environment"]!.AsObject().Remove("ENGINEHOOK_DATA_DIR");
         ehNode.Remove("launchContract");
-        Check(!RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 1, 0, 0)).Allowed,
+        Check(!RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 0, 0, 3)).Allowed,
             "no implicit enginehook contract for gated versions");
         if (args.Length > 0)
         {
@@ -570,6 +570,17 @@ if (args is ["--download-404"])
     {
         await DownloadRetryChecks.CheckPublicDownload404Async(Check);
         Console.WriteLine($"Public download 404: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
+if (args is ["--upgrade-cleanup"])
+{
+    try
+    {
+        await RepositoryUpgradeCleanupChecks.RunAsync(Check);
+        Console.WriteLine($"Upgrade cleanup: {passed} passed, {failures} failed");
         return failures == 0 ? 0 : 1;
     }
     finally { Directory.Delete(removalRoot, recursive: true); }

@@ -24,6 +24,28 @@ Assert(receiptStream.Read("dropped per frame: 0 without a host pipeline (20 bein
 Assert(nextStartup.Read("dropped per frame: 0 without a host pipeline (20 being made)") is { Current: 0, Total: 20 }, "independent peaks");
 Assert(receiptStream.Read("unknown") == null, "ignore unknown receipts");
 
+var warmup = new LauncherVI.GameStartupProgress(95, receiptStreamClock, "SavageCore/EngineHook");
+Assert(warmup.Read("INFO [boot] settings 99 / 100") == null, "no synthetic ratios before prewarm");
+foreach (var (language, prefix) in new[] { ("en", "Stage"), ("ja", "ステージ"), ("zh-Hant", "階段"), ("zh-CN", "阶段") })
+{
+    var localized = new LauncherVI.GameStartupProgress(95, receiptStreamClock, "owner/EngineHook", language);
+    Assert(localized.Read("textures store walk: 3 / 4") is { Highlight: { } note, Measured: 52.5 } &&
+        note.StartsWith(prefix + " 2/4"), "localized startup receipt " + language);
+}
+Assert(warmup.Read("pieces update.rpf (2/12): 600 / 1200") is { Highlight: { } archive, Measured: 1.875 } &&
+    archive.Contains("1/4"), "archive count must use the weighted stage, not the file ratio");
+Assert(warmup.Read("textures store walk: 100 / 200") is { Highlight: { } texture, Measured: 40, Overall: 96.6 } &&
+    texture.Contains("2/4"), "texture stage drives both in-card and theme progress");
+Assert(warmup.Read("INFO [boot] " + new string('x', 4096) + " 99/100") == null &&
+    warmup.Read("INFO [boot] options: error: previous run failed") == null &&
+    warmup.Read("pieces checking old.rpf (1/12)") == null, "trace and delayed receipts cannot replace the current stage");
+Assert(warmup.Read("shaders pixel forms: 500 / 1000") is { Measured: 75 } &&
+    warmup.Read("pipelines 10 / 20") is { Measured: 92 } &&
+    warmup.Read("prewarm done in 2 s") is { Measured: 99.5 }, "four weighted EngineHook stages");
+Assert(nextStartup.Read(receipt)?.Measured == 25 &&
+    new LauncherVI.GameStartupProgress(95, receiptStreamClock, "owner/EngineHook").Read("prewarm device on AMD") is { Measured: 0.5 },
+    "a second run and a non-EngineHook port have independent progress");
+
 // 1. 0.4.0 截图原痛点用例：拆分长副文案、独立计时与真进度百分比
 var dl = LaunchProgressPresentation.Build("极速下载中 (13.6 MB / 27.1 MB) · 0:12", 50.2, "启动游戏中");
 Assert(dl.StageTitle == "启动游戏中", $"unexpected StageTitle: {dl.StageTitle}");
@@ -315,7 +337,7 @@ string prerequisiteCs = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch",
 Assert(launchCs.Contains("onDeployment => EnsureInstalledAsync(job, repo, requestedVersion, requiredExtras, token, onDeployment,") &&
     launchCs.Contains("LaunchCurrent, guard)") && !launchCs.Contains("guard.Adopt(") &&
     installation.Contains("guard.Adopt(port.Version)") && installation.Contains("guard.Saved") &&
-    launchCs.Contains("new LaunchStages(oneClick, trial is not null, installAction is not null") &&
+    launchCs.Contains("new LaunchStages(oneClick, trial is not null || multiplayer is not null, installAction is not null") &&
     Regex.IsMatch(stages, @"await install\(\(\) =>\s*\{\s*if \(trial\) throw new InvalidOperationException\(trialError\);\s*deploy = true;") &&
     Regex.IsMatch(installation, @"InstallPolicy.For\([\s\S]*?installed\?\.IsAdopted == true[\s\S]*?VerifyCurrentAsync\([\s\S]*?if \(verified is not null\) return verified;[\s\S]*?if \(decision == InstallDecision.VerifyOnly\)[\s\S]*?return null;[\s\S]*?wanted = targetVersion;[\s\S]*?onDeployment\(\);[\s\S]*?beginProgress\(") &&
     launchCs.Contains("action => BeginInstallProgress(job, action, token)") &&
@@ -328,6 +350,17 @@ Assert(launchCs.Contains("onDeployment => EnsureInstalledAsync(job, repo, reques
     launchCs.Contains("flow.PublishStep(step, () => prerequisites.NeedsCompile(") &&
     launchFlow.Contains("bool deployed = step == LaunchStep.Deployed;") && launchFlow.Contains("key = needsCompile() ?"),
     "Repairing a damaged import must pin the chosen version and stop after deployment by default");
+Assert(runCs.Contains("captureRecovery: multiplayer is null") &&
+    runCs.IndexOf("await multiplayer.ResolveAsync(", StringComparison.Ordinal) >
+        runCs.IndexOf("await selected.HandoffAsync(", StringComparison.Ordinal) &&
+    runCs.Contains("LauncherLarpLaunch.MultiplayerEnvironmentFor(plan.Exe, environment,") &&
+    runCs.Contains("MultiplayerLaunch.Fresh(connection)") &&
+    runCs.IndexOf("multiplayer.RecordAsync", StringComparison.Ordinal) >
+        runCs.IndexOf("if (started is not { } game) return false;", StringComparison.Ordinal) &&
+    launchCs.Contains("multiplayer ? null : (retry, version) => RestartGameAsync(") &&
+    launchCs.Contains("new GameExitActions(() => _settingsSession.Current.Launch.ExitAfterGame, ExitFromTray,") &&
+    launchCs.Contains("BackupAfterGameAsync(cloud, retry, pairedScout)"),
+    "multiplayer resolves after plugins, only records a started game and never captures or retries as single player");
 string registration = File.ReadAllText(Path.Combine(repoRoot, "src", "Engine", "LauncherRepositoryRegistration.cs"));
 string verifyCurrent = MethodBody(registration, "VerifyCurrentAsync(");
 Assert(verifyCurrent.Contains("Same(current.Source, verified.Source)") &&

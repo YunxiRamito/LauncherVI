@@ -34,7 +34,6 @@ internal static class LauncherMemoryCleanup
     internal const ulong LowPhysicalBytes = 2560UL << 20;
     internal const ulong CriticalCommitBytes = 2UL << 30;
     internal const ulong LowCommitBytes = 4UL << 30;
-    private const int HelperSkipped = 3;
     private static string EventName(Guid ticket) => $@"Local\LauncherVI.Memory.{ticket:N}";
 
     /// <summary>读取当前物理可用内存与虚拟提交余量（只读查询，无需管理员权限）。</summary>
@@ -65,20 +64,26 @@ internal static class LauncherMemoryCleanup
     internal static string FormatGiB(ulong bytes) =>
         (bytes / (double)(1UL << 30)).ToString("0.0", CultureInfo.InvariantCulture);
 
-    // Trimming working sets cannot raise the commit limit. Keep the broader warning policy separate.
-    private static bool NeedsCleanup(SystemMemoryHeadroom? sample) =>
-        sample is { TotalPhysicalBytes: > 0, AvailablePhysicalBytes: < LowPhysicalBytes } mem
-        && mem.AvailablePhysicalBytes <= mem.TotalPhysicalBytes;
+    // Commit pressure can warrant a warning, but only measured physical memory
+    // below the threshold may request elevation in the default mode.
+    internal static bool NeedsCleanup(SystemMemoryHeadroom? sample) =>
+        sample is { TotalPhysicalBytes: > 0, AvailablePhysicalBytes: < LowPhysicalBytes } mem &&
+        mem.AvailablePhysicalBytes <= mem.TotalPhysicalBytes;
 
-    internal static async Task<MemoryCleanupResult> BeforeGameAsync(bool enabled, CancellationToken token,
-        Func<CancellationToken, Task<int>>? start = null, Func<SystemMemoryHeadroom?>? readMemory = null,
-        Action? onStarting = null)
+    internal static async Task<MemoryCleanupResult> BeforeGameAsync(MemoryCleanupMode mode, CancellationToken token,
+        Func<CancellationToken, Task<int>>? start = null, Action? onStarting = null,
+        Func<SystemMemoryHeadroom?>? readMemory = null)
     {
         token.ThrowIfCancellationRequested();
-        if (!enabled) return MemoryCleanupResult.Disabled;
-        var sample = (readMemory ?? ReadMemoryHeadroom)();
-        token.ThrowIfCancellationRequested();
-        if (!NeedsCleanup(sample)) return MemoryCleanupResult.Skipped;
+        if (mode == MemoryCleanupMode.Off) return MemoryCleanupResult.Disabled;
+        if (mode != MemoryCleanupMode.Always)
+        {
+            SystemMemoryHeadroom? sample;
+            try { sample = (readMemory ?? ReadMemoryHeadroom)(); }
+            catch (Exception) { sample = null; }
+            token.ThrowIfCancellationRequested();
+            if (mode != MemoryCleanupMode.LowMemory || !NeedsCleanup(sample)) return MemoryCleanupResult.Skipped;
+        }
         onStarting?.Invoke();
         token.ThrowIfCancellationRequested();
         MemoryCleanupResult result;
@@ -87,12 +92,7 @@ internal static class LauncherMemoryCleanup
             int exit = start != null ? await start(token).ConfigureAwait(false)
                 : await Task.Run(() => OperatingSystem.IsWindows()
                     ? RequestAsync(token) : Task.FromResult(-1), token).ConfigureAwait(false);
-            result = exit switch
-            {
-                0 => MemoryCleanupResult.Completed,
-                HelperSkipped => MemoryCleanupResult.Skipped,
-                _ => MemoryCleanupResult.Unavailable,
-            };
+            result = exit == 0 ? MemoryCleanupResult.Completed : MemoryCleanupResult.Unavailable;
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
@@ -132,7 +132,7 @@ internal static class LauncherMemoryCleanup
     }
 
     // Dispatched before single-instance, settings, plugins and XAML. Accept no paths, PIDs or commands.
-    internal static int RunHelper(string[] args, Func<bool>? purge = null, Func<SystemMemoryHeadroom?>? readMemory = null)
+    internal static int RunHelper(string[] args, Func<bool>? purge = null)
     {
         if (!OperatingSystem.IsWindows() || args.Length != 2 || args[0] != Switch ||
             !Guid.TryParseExact(args[1], "N", out var ticket) || ticket == Guid.Empty) return 2;
@@ -140,8 +140,6 @@ internal static class LauncherMemoryCleanup
         {
             using var gate = EventWaitHandle.OpenExisting(EventName(ticket));
             if (!gate.WaitOne(0)) return 2;
-            // The user may have freed memory while the consent prompt was open.
-            if (!NeedsCleanup((readMemory ?? ReadMemoryHeadroom)())) return HelperSkipped;
             return (purge?.Invoke() ?? CleanSystemMemory()) ? 0 : 1;
         }
         catch (Exception) { return 1; }

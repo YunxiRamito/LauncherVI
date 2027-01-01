@@ -88,7 +88,13 @@ public sealed partial class WorkshopPane
             Add(required);
             Add(optional);
             details.Add(required + " · " + optional);
-            if (CanShowPackActivation(item))
+            if (pack.Layout == "ursa-v2")
+            {
+                Add(PackText("公服免卡密", "公服免卡密", "Public server · no key needed", "公開サーバーはキー不要"), true);
+                details.Add(PackText("单机授权可在管理组件中激活", "單機授權可在管理元件中啟用",
+                    "Activate single-player in Manage components", "シングルプレイの認証は構成の管理から行えます"));
+            }
+            else if (CanShowPackActivation(item))
             {
                 Add(PackText("联网激活", "連線啟用", "Online auth", "オンライン認証"), true);
                 details.Add(PackText("首次使用需联网激活", "首次使用需連線啟用", "First use requires online activation",

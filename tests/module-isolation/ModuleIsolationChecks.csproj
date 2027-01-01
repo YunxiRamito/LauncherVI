@@ -33,6 +33,7 @@
     <Compile Include="../../src/Account/AccountTransition.cs" />
     <Compile Include="../../src/Account/SignInAttempt.cs" />
     <Compile Include="../../src/Launch/GameExitTasks.cs" />
+    <Compile Include="../../src/Launch/InterruptedExtras.cs" />
     <Compile Include="../../src/Launch/LaunchStages.cs" />
     <Compile Include="../../src/Launch/InstallDecision.cs" />
     <Compile Include="../../src/Shell/WindowChromeState.cs" />

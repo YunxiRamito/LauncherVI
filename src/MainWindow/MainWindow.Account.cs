@@ -141,6 +141,7 @@ public sealed partial class MainWindow
             ? _text.Get("accountNoNickname") : _account.Nickname;
 
         _modules.Account.TryRun("account.greeting", () => UpdateAccountGreeting(nickname));
+        if (MpVisible) _modules.GameLaunch.TryRun("multiplayer.identity", () => PaintMultiplayer());
         _modules.Widgets.TryRun("account.danmaku", RefreshDanmakuBrushes);
         _modules.Account.TryRun("account.details", () => UpdateAccountDetails(nickname));
         _modules.Account.TryRun("account.avatar", RequestAccountAvatarResample);
@@ -205,6 +206,7 @@ public sealed partial class MainWindow
         {
             _checkCloudDialog?.Invoke();
             PreferencesPane.RefreshCloudSaveAccess();
+            if (SavePickerPanel.IsOpen) RefreshPickerCloud();
         });
         _accountChanged.Subscribe(_modules.Plugin, "account.plugins", _ => _pluginHost?.NotifyAccountChanged());
         _accountChanged.Subscribe(_modules.AI, "account.preferences", _ => PreferencesPane.NotifyAccountStateChanged());

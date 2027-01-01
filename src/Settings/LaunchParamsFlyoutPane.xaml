@@ -98,11 +98,10 @@
             </Grid.Background>
         </Grid>
 
-        <Border x:Name="PaneSurface" Width="440" HorizontalAlignment="Right" VerticalAlignment="Stretch"
-                BorderThickness="1,0,0,0" BorderBrush="{StaticResource FpLineBrush}"
-                CornerRadius="10,0,0,10"
+        <Border x:Name="PaneSurface" Width="420" Margin="14,8,14,14" HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                BorderThickness="1" BorderBrush="{StaticResource FpLineBrush}" CornerRadius="14"
                 RenderTransformOrigin="1,0.5">
-            <Border.RenderTransform><TranslateTransform x:Name="PaneTranslation" X="440" /></Border.RenderTransform>
+            <Border.RenderTransform><TranslateTransform x:Name="PaneTranslation" /></Border.RenderTransform>
             <Border.Background>
                 <AcrylicBrush x:Name="PaneAcrylic" TintColor="#FFFDF8FA" TintOpacity="0.92" TintLuminosityOpacity="0.96" FallbackColor="#FFFDF8FA" />
             </Border.Background>

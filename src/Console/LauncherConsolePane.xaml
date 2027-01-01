@@ -18,44 +18,10 @@
         <SolidColorBrush x:Key="ConsoleLogBrush" Color="Transparent" />
         <SolidColorBrush x:Key="ConsoleLogTextBrush" Color="Transparent" />
 
-        <!-- 勾选框的方框 / 对勾走的是控件模板里的主题笔刷，Foreground 只管文字，
-             所以只设 Foreground 会出现「文字跟着配色走、方框还是系统灰」的割裂感。
-             这里把模板键映射到本页自己的笔刷（与设置页同一套做法），
-             颜色仍由 ApplyPalette 原地写入，跟着外壳调色板变。 -->
-        <SolidColorBrush x:Key="ConsoleCheckStrokeBrush" Color="Transparent" />
-        <SolidColorBrush x:Key="ConsoleCheckFillBrush" Color="Transparent" />
-        <SolidColorBrush x:Key="ConsoleCheckAccentBrush" Color="Transparent" />
-        <SolidColorBrush x:Key="ConsoleCheckGlyphBrush" Color="Transparent" />
-
-        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUnchecked" ResourceKey="ConsoleCheckStrokeBrush" />
-        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUncheckedPointerOver" ResourceKey="ConsoleCheckAccentBrush" />
-        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeUncheckedPressed" ResourceKey="ConsoleCheckAccentBrush" />
-        <StaticResource x:Key="CheckBoxCheckBackgroundFillUnchecked" ResourceKey="ConsoleCheckFillBrush" />
-        <StaticResource x:Key="CheckBoxCheckBackgroundFillUncheckedPointerOver" ResourceKey="ConsoleCheckFillBrush" />
-        <StaticResource x:Key="CheckBoxCheckBackgroundFillUncheckedPressed" ResourceKey="ConsoleCheckFillBrush" />
-        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeChecked" ResourceKey="ConsoleCheckAccentBrush" />
-        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" ResourceKey="ConsoleCheckAccentBrush" />
-        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" ResourceKey="ConsoleCheckAccentBrush" />
-        <StaticResource x:Key="CheckBoxCheckBackgroundFillChecked" ResourceKey="ConsoleCheckAccentBrush" />
-        <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" ResourceKey="ConsoleCheckAccentBrush" />
-        <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPressed" ResourceKey="ConsoleCheckAccentBrush" />
-        <StaticResource x:Key="CheckBoxCheckGlyphForegroundChecked" ResourceKey="ConsoleCheckGlyphBrush" />
-        <StaticResource x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" ResourceKey="ConsoleCheckGlyphBrush" />
-        <StaticResource x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" ResourceKey="ConsoleCheckGlyphBrush" />
-        <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminate" ResourceKey="ConsoleCheckAccentBrush" />
-        <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminate" ResourceKey="ConsoleCheckAccentBrush" />
-        <StaticResource x:Key="CheckBoxCheckGlyphForegroundIndeterminate" ResourceKey="ConsoleCheckGlyphBrush" />
-
-        <!-- 文字颜色：勾选框的视觉状态会直接给 ContentPresenter.Foreground 赋值，
-             那一路不吃控件自身的 Foreground，所以把文字笔刷也一起映射过来。 -->
-        <StaticResource x:Key="CheckBoxForegroundUnchecked" ResourceKey="ConsoleMutedBrush" />
-        <StaticResource x:Key="CheckBoxForegroundUncheckedPointerOver" ResourceKey="ConsoleMutedBrush" />
-        <StaticResource x:Key="CheckBoxForegroundUncheckedPressed" ResourceKey="ConsoleMutedBrush" />
-        <StaticResource x:Key="CheckBoxForegroundUncheckedDisabled" ResourceKey="ConsoleMutedBrush" />
-        <StaticResource x:Key="CheckBoxForegroundChecked" ResourceKey="ConsoleMutedBrush" />
-        <StaticResource x:Key="CheckBoxForegroundCheckedPointerOver" ResourceKey="ConsoleMutedBrush" />
-        <StaticResource x:Key="CheckBoxForegroundCheckedPressed" ResourceKey="ConsoleMutedBrush" />
-        <StaticResource x:Key="CheckBoxForegroundCheckedDisabled" ResourceKey="ConsoleMutedBrush" />
+        <StaticResource x:Key="ComboBoxItemPillFillBrush" ResourceKey="ConsoleAccentBrush" />
+        <StaticResource x:Key="ComboBoxItemBackgroundSelected" ResourceKey="ConsoleAccentSoftBrush" />
+        <StaticResource x:Key="ComboBoxDropDownBackground" ResourceKey="ConsoleSurfaceBrush" />
+        <StaticResource x:Key="ComboBoxDropDownBorderBrush" ResourceKey="ConsoleLineBrush" />
 
         <!-- 日志正文按级别着色：错误红、警告琥珀、调试灰，正常行用正文色。 -->
         <Style x:Key="ConsoleLogLineStyle" TargetType="TextBlock">
@@ -78,24 +44,13 @@
         <!-- 这页上的按钮只用这一个样式定外形：圆角只写一处，
              外壳的窗口风格切换会把这一处一起折掉 / 还原。 -->
         <Style x:Key="ConsoleButtonStyle" TargetType="Button">
-            <Setter Property="MinHeight" Value="31" />
+            <Setter Property="MinHeight" Value="32" />
             <Setter Property="Padding" Value="12,3" />
             <Setter Property="CornerRadius" Value="5" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Background" Value="{StaticResource ConsoleAccentSoftBrush}" />
             <Setter Property="Foreground" Value="{StaticResource ConsoleTextBrush}" />
-            <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource ConsoleAccentBrush}" />
-            <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource ConsoleAccentSoftBrush}" />
-        </Style>
-
-        <Style x:Key="ConsoleIconButtonStyle" TargetType="Button">
-            <Setter Property="Width" Value="34" />
-            <Setter Property="Height" Value="34" />
-            <Setter Property="Padding" Value="0" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Foreground" Value="{StaticResource ConsoleMutedBrush}" />
             <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource ConsoleAccentBrush}" />
             <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource ConsoleAccentSoftBrush}" />
         </Style>
@@ -107,11 +62,10 @@
             <Grid.Background><AcrylicBrush x:Name="BackdropAcrylic" TintColor="#FF0E111A" TintOpacity="0.38" TintLuminosityOpacity="0.52" FallbackColor="#CC0E111A" /></Grid.Background>
         </Grid>
 
-        <!-- 二级界面：从右侧滑入的日志页。宽度固定，不抢整个视口。 -->
-        <Border x:Name="PaneSurface" Width="660" HorizontalAlignment="Right" VerticalAlignment="Stretch"
-                BorderThickness="1,0,0,0" BorderBrush="{StaticResource ConsoleLineBrush}"
-                RenderTransformOrigin="1,0.5">
-            <Border.RenderTransform><TranslateTransform x:Name="PaneTranslation" X="660" /></Border.RenderTransform>
+        <Border x:Name="PaneSurface" Width="660" Margin="14,8,14,14" HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                BorderThickness="1" BorderBrush="{StaticResource ConsoleLineBrush}" CornerRadius="14"
+                RenderTransformOrigin="1,0.5" TabFocusNavigation="Cycle">
+            <Border.RenderTransform><TranslateTransform x:Name="PaneTranslation" /></Border.RenderTransform>
             <Border.Background><AcrylicBrush x:Name="PaneAcrylic" TintColor="#FFFDF8FA" TintOpacity="0.92" TintLuminosityOpacity="0.96" FallbackColor="#FFFDF8FA" /></Border.Background>
 
             <Grid RowSpacing="14" Padding="22,18,22,18">
@@ -121,32 +75,20 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <!-- 标题行：返回在左上角，关闭在右上角，各占一端，中间只放标题。
-                     工具按钮全部移到页脚，标题行不再被挤成一排小方块。 -->
                 <Grid ColumnSpacing="10">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Button x:Name="BackButton" Style="{StaticResource ConsoleIconButtonStyle}"
-                            AutomationProperties.AutomationId="ConsoleBackButton" Click="BackButton_Click">
-                        <FontIcon Glyph="&#xE72B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />
-                    </Button>
-                    <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                    <StackPanel Spacing="3" VerticalAlignment="Center">
                         <TextBlock x:Name="PaneHeading" Text="运行日志" TextTrimming="CharacterEllipsis" FontSize="22" FontWeight="SemiBold"
                                    Foreground="{StaticResource ConsoleTitleBrush}" />
                         <TextBlock x:Name="PaneSubtitle" FontSize="11" Foreground="{StaticResource ConsoleMutedBrush}"
                                    TextTrimming="CharacterEllipsis" MaxLines="1"
                                    AutomationProperties.AutomationId="ConsoleSubtitle" />
                     </StackPanel>
-                    <local:AskAiButton x:Name="AskAiConsoleButton" Grid.Column="2" VerticalAlignment="Center"
+                    <local:AskAiButton x:Name="AskAiConsoleButton" Grid.Column="1" VerticalAlignment="Center"
                                        Click="AskAiConsoleButton_Click" />
-                    <Button x:Name="CloseButton" Grid.Column="3" Style="{StaticResource ConsoleIconButtonStyle}"
-                            AutomationProperties.AutomationId="ConsoleCloseButton" Click="CloseButton_Click">
-                        <FontIcon Glyph="&#xE711;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />
-                    </Button>
                 </Grid>
 
                 <!-- 日志正文：深色等宽面板。里面按会话分段（上次 / 本次），段头是 AutomationId 目标，
@@ -154,9 +96,9 @@
                 <Border Grid.Row="1" CornerRadius="8" BorderThickness="1"
                         Background="{StaticResource ConsoleLogBrush}" BorderBrush="{StaticResource ConsoleLineBrush}">
                     <Grid>
-                        <ScrollViewer x:Name="OutputScroller" VerticalScrollBarVisibility="Auto"
+                        <ScrollViewer x:Name="OutputScroller" IsTabStop="True" VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled"
-                                      VerticalScrollMode="Auto" HorizontalScrollMode="Disabled"
+                                      VerticalAnchorRatio="1" VerticalScrollMode="Auto" HorizontalScrollMode="Disabled"
                                       Padding="14,12,12,12">
                             <StackPanel x:Name="OutputPanel" Spacing="0" Margin="0,2,0,2">
                                 <TextBlock x:Name="PreviousHeader" Style="{StaticResource ConsoleSectionHeaderStyle}"
@@ -177,35 +119,23 @@
                     </Grid>
                 </Border>
 
-                <!-- 页脚：左边是显示选项，右边是动作。「清空」与「复制全部」并排同一行，
-                     两个勾选项也在这条线上，不与标题抢位置。 -->
-                <Grid Grid.Row="2" ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
-                        <CheckBox x:Name="FollowCheck" MinWidth="0" Content="自动滚动"
-                                  Foreground="{StaticResource ConsoleMutedBrush}" FontSize="12"
-                                  AutomationProperties.AutomationId="ConsoleAutoScrollCheckBox" />
-                        <CheckBox x:Name="LogModeCheck" MinWidth="0" Content="日志模式"
-                                  Foreground="{StaticResource ConsoleMutedBrush}" FontSize="12"
-                                  AutomationProperties.AutomationId="ConsoleLogModeCheckBox" />
-                        <!-- 级别过滤：只影响本页显示，日志文件永远写全。 -->
-                        <CheckBox x:Name="InfoCheck" MinWidth="0" Content="INFO" IsChecked="True"
-                                  Foreground="{StaticResource ConsoleMutedBrush}" FontSize="12"
-                                  AutomationProperties.AutomationId="ConsoleInfoCheckBox"
-                                  Click="LevelCheck_Click" />
-                        <CheckBox x:Name="WarnCheck" MinWidth="0" Content="WARN" IsChecked="True"
-                                  Foreground="{StaticResource ConsoleMutedBrush}" FontSize="12"
-                                  AutomationProperties.AutomationId="ConsoleWarnCheckBox"
-                                  Click="LevelCheck_Click" />
-                        <CheckBox x:Name="ErrorCheck" MinWidth="0" Content="ERROR" IsChecked="True"
-                                  Foreground="{StaticResource ConsoleMutedBrush}" FontSize="12"
-                                  AutomationProperties.AutomationId="ConsoleErrorCheckBox"
-                                  Click="LevelCheck_Click" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <local:ConsoleFooterPanel x:Name="LogFooter" Grid.Row="2">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="LevelLabel" VerticalAlignment="Center" FontSize="13" TextWrapping="Wrap"
+                                   Foreground="{StaticResource ConsoleMutedBrush}" />
+                        <local:LauncherComboBox x:Name="LevelPicker" Grid.Column="1" MinWidth="116" MinHeight="32"
+                                                CornerRadius="5" VerticalAlignment="Center" VerticalContentAlignment="Center" FontSize="13"
+                                                AutomationProperties.AutomationId="ConsoleLevelComboBox">
+                            <ComboBoxItem x:Name="LevelAll" />
+                            <ComboBoxItem x:Name="LevelWarning" />
+                            <ComboBoxItem x:Name="LevelError" />
+                        </local:LauncherComboBox>
+                    </Grid>
+                    <local:LauncherRankBadgeWrapPanel HorizontalAlignment="Right">
                         <Button x:Name="CancelAllButton" Visibility="Collapsed"
                                 Style="{StaticResource ConsoleButtonStyle}"
                                 AutomationProperties.AutomationId="ConsoleCancelAllButton"
@@ -216,8 +146,8 @@
                                 AutomationProperties.AutomationId="ConsoleExportButton" Click="ExportButton_Click" />
                         <Button x:Name="CopyButton" Style="{StaticResource ConsoleButtonStyle}"
                                 AutomationProperties.AutomationId="ConsoleCopyAllButton" Click="CopyButton_Click" />
-                    </StackPanel>
-                </Grid>
+                    </local:LauncherRankBadgeWrapPanel>
+                </local:ConsoleFooterPanel>
             </Grid>
         </Border>
     </Grid>

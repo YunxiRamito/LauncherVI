@@ -10,7 +10,7 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    // Only keep a path through the four tabs. Each page owns its own nested navigation.
+    // Only keep a path through the top-level tabs. Each page owns its own nested navigation.
     private readonly List<ShellPage> _pagePath = [];
 
     private void RememberShellPage(ShellPage destination)
@@ -70,6 +70,12 @@ public sealed partial class MainWindow
             }
         }
         if (SkinEditorOpen) return;
+        if (args.Key == VirtualKey.Escape && !MainOverlayOpen && _visiblePage == ShellPage.Multiplayer && ShellOwnsShortcut())
+        {
+            if (!TryBackMultiplayer()) ReturnToPreviousPage();
+            args.Handled = true;
+            return;
+        }
         if (args.Key == VirtualKey.Escape && !MainOverlayOpen && OnLaunchPage && ShellOwnsShortcut())
         {
             if (DatabaseSearch.FocusState != FocusState.Unfocused && DatabaseSearch.Text.Length > 0)
@@ -104,11 +110,13 @@ public sealed partial class MainWindow
 
     private bool TryReturnInShell()
     {
-        if (RepositoryPicker.IsOpen) RepositoryPickerPanel.GoBack();
+        if (SavePickerPanel.IsOpen) SavePickerPanel.RequestBack();
+        else if (RepositoryPicker.IsOpen) RepositoryPickerPanel.GoBack();
         else if (ParamsFlyout.IsOpen) ParamsFlyout.Dismiss();
         else if (AiChatDrawer.IsOpen) AiChatDrawer.Dismiss();
         else if (ConsolePane.IsOpen) ConsolePane.Dismiss();
         else if (PreferencesPane.IsOpenAndActive) PreferencesPane.HandleEscapeFromOutside();
+        else if (!PreferencesPane.IsOpen && TryBackMultiplayer()) return true;
         else if (!PreferencesPane.IsOpen && OnLaunchPage && TryBackDatabase()) return true;
         else if (!PreferencesPane.IsOpen && _pagePath.Count != 0) ReturnToPreviousPage();
         else return false;

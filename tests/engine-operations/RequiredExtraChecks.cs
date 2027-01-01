@@ -102,6 +102,25 @@ internal static class RequiredExtraChecks
         check(RepositoryExtras.ParseIdList(profile[RepositoryExtras.ChosenKey]).SetEquals(["a", "c"])
             && RepositoryExtras.ParseIdList(profile[RepositoryExtras.UnchosenKey]).SetEquals(["b", "d", "runtime"]),
             "partial choices preserve unrelated preferences and update both lists");
+        var first = RepositoryExtras.ChoiceScope("3.1.0", "AMD");
+        var older = RepositoryExtras.ChoiceScope("2.4.0", "AMD");
+        var otherBuild = RepositoryExtras.ChoiceScope("3.1.0", "NVIDIA");
+        var scoped = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        check(RepositoryExtras.ChoicesFor(profile, first, true).Count == 3 &&
+            RepositoryExtras.ChoicesFor(profile, older).Count == 0, "legacy choices only seed an active build");
+        var skip = new Dictionary<string, string>();
+        RequiredExtraPolicy.MergeChoices(skip, [], ["runtime", "mod:kit"]);
+        RepositoryExtras.SaveChoices(scoped, first, skip);
+        check(RepositoryExtras.HasChoices(scoped) && RepositoryExtras.ChoicesFor(scoped, older).Count == 0 &&
+            RepositoryExtras.ChoicesFor(scoped, otherBuild).Count == 0, "skip all is scoped by version and build");
+        var install = new Dictionary<string, string> { ["pack.mod:kit"] = "core,car" };
+        RequiredExtraPolicy.MergeChoices(install, ["runtime", "mod:kit"], []);
+        RepositoryExtras.SaveChoices(scoped, older, install);
+        scoped["extra.build." + first + "runtime"] = "done";
+        check(RepositoryExtras.RemoveExtraStates(scoped) && RepositoryExtras.ChoicesFor(scoped, older)["pack.mod:kit"] == "core,car" &&
+            RepositoryExtras.MigrationExclusions(RepositoryExtras.ChoicesFor(scoped, older))?.Count == 0 &&
+            RepositoryExtras.MigrationExclusions(RepositoryExtras.ChoicesFor(scoped, RepositoryExtras.ChoiceScope("3.1.0", "amd")))?.SetEquals(["kit"]) == true,
+            "resetting install state preserves different pack choices and migration policies per target");
         var saved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             [RepositoryExtras.RememberKey] = "1",

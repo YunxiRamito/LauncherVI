@@ -49,6 +49,7 @@ public sealed partial class MainWindow
             Grid body = area switch
             {
                 "home" => HomeWidgets,
+                "multiplayer" => MultiplayerPane,
                 "database" => DatabaseContent,
                 "workshop" or "settings" => PreferencesPane.SkinPageRoot,
                 _ => throw new ArgumentException("Unknown skin page.", nameof(page))
@@ -118,7 +119,7 @@ public sealed partial class MainWindow
                 if (GlassEnabled && area == "home")
                 {
                     foreach (var face in new FrameworkElement[] { LaunchButton, RepositoryPicker.FocusTargetButton,
-                        GreetingAvatarButton, ParamsButton, InstallWarningButton })
+                        GreetingAvatarButton, ParamsButton, SavePickerButton, InstallWarningButton, TaskWarningButton })
                         SkinLiquidLens.Attach(face, SkinBackdropHost, pack, dark, styles, page);
                 }
                 if (skin is not null && area == "home") MeasureRepositoryName();
@@ -224,7 +225,7 @@ public sealed partial class MainWindow
         var slots = new Dictionary<string, SkinLayoutSlot>(StringComparer.Ordinal)
         {
             ["titlebar.assistant"] = new(AiTitleButton, AiTitleButton, false),
-            ["titlebar.console"] = new(ConsoleButton, ConsoleButton, false),
+            ["titlebar.console"] = new(MoreButton, MoreButton, false),
             ["navigation.home"] = new(NavHome, NavHome, false),
             ["navigation.database"] = new(NavLaunch, NavLaunch, false),
             ["navigation.workshop"] = new(NavWorkshop, NavWorkshop, false),
@@ -237,7 +238,8 @@ public sealed partial class MainWindow
                 ApplyInk: RepositoryPicker.SetSkinInk));
             slots.Add("home.title", new(RepositoryIdentity, RepositoryHeadline));
             slots.Add("home.profile", new(HomeProfile, GreetingAvatarButton, ApplyInk: SetProfileInk));
-            slots.Add("home.continue", new(ContinueSaveCard, ContinueSaveButton, true, ContinueSaveTitle));
+            // Keep existing skins' slot id, now attached to the compact save selector.
+            slots.Add("home.continue", new(SavePickerButton, SavePickerButton));
             slots.Add("home.menu", new(HomeMenu, HomeMenu));
             if (PluginSurfaceHost.Content is LauncherWidgetsSurface widgets)
                 slots.Add("home.widgets", new(widgets.SkinWidgetFrame, widgets.SkinWidgetFace));
@@ -253,7 +255,8 @@ public sealed partial class MainWindow
             slots.Add("database.refresh", new(DatabaseRefresh, DatabaseRefresh, false));
             slots.Add("database.content", new(DatabaseScroll, DatabaseScroll));
         }
-        else PreferencesPane.CollectSkinLayoutSlots(slots, area == "workshop");
+        else if (area is "workshop" or "settings")
+            PreferencesPane.CollectSkinLayoutSlots(slots, area == "workshop");
         return slots;
     }
 
@@ -295,7 +298,6 @@ public sealed partial class MainWindow
     private void SetLaunchInk(SkinLayoutScope scope, Brush ink)
     {
         scope.Set(LaunchGlyph, IconElement.ForegroundProperty, ink);
-        scope.Set(LaunchHint, TextBlock.ForegroundProperty, ink);
         scope.Set(LaunchProgressBar, Control.ForegroundProperty, ink);
     }
 
@@ -303,8 +305,12 @@ public sealed partial class MainWindow
         SkinNavigationBar? bar)
     {
         var order = requested.Where(node => node.Order.HasValue).ToDictionary(node => slots[node.Id].Element, node => node.Order);
-        UIElement[] sequence = SkinLayoutBounds.Order<UIElement>([NavHome, NavLaunch, NavWorkshop, NavSettings],
+        // Old themes only order four slots. Keep the new link next to Home without
+        // shifting the slot indices in those packs.
+        UIElement[] ordered = SkinLayoutBounds.Order<UIElement>([NavHome, NavLaunch, NavWorkshop, NavSettings],
             item => order.GetValueOrDefault((FrameworkElement)item));
+        int afterHome = Array.IndexOf(ordered, NavHome) + 1;
+        UIElement[] sequence = [.. ordered[..afterHome], NavMultiplayer, .. ordered[afterHome..]];
         if (_skinNavigationBar == bar && _skinNavigationSequence?.SequenceEqual(sequence) == true) return;
         var focusedLink = _links.FirstOrDefault(b => b.FocusState == FocusState.Keyboard);
         _skinNavigationScope?.Dispose();
@@ -353,7 +359,7 @@ public sealed partial class MainWindow
             ResizeShellBar(Root.ActualWidth);
             if (ShellMotion) SkinMotionEffects.FadeInArtwork(host);
         }
-        // Ctrl+1..4 keep their stable semantics even when the visible order changes.
+        // Ctrl+1..5 keep their stable semantics even when the visible order changes.
         if (order.Count > 0) scope.Reorder(ShellLinks, item => Array.IndexOf(sequence, item));
         if (focusedLink is not null && CanReceiveShellFocus(focusedLink))
             focusedLink.Focus(FocusState.Keyboard);
@@ -415,7 +421,7 @@ public sealed partial class MainWindow
                     item = widgets.AttachWidgetAnchor(node, PluginSurfaceHost, scope);
                 else
                 {
-                    if (scope.Move(slot.Element, parent, node) is not { } host) return null;
+                    if (scope.Move(slot, parent, node) is not { } host) return null;
                     slots[node.Id] = slot with { Element = host };
                     item = !topLevel && node.Id == "home.launch" ? surface.ReserveLaunch(host) : host;
                 }
@@ -480,7 +486,8 @@ public sealed partial class MainWindow
     private void ApplySkinButtonSurface(Button button, SkinLayoutScope scope, bool bevel = false)
     {
         bool glass = WantsGlass && (button == LaunchButton || button == GreetingAvatarButton ||
-            button == RepositoryPicker.FocusTargetButton || button == ParamsButton || button == InstallWarningButton);
+            button == RepositoryPicker.FocusTargetButton || button == ParamsButton || button == SavePickerButton ||
+            button == InstallWarningButton || button == TaskWarningButton);
         var template = (ControlTemplate)Root.Resources[glass ? "SkinGlassButtonTemplate" :
             bevel ? "SkinBevelButtonTemplate" : "SkinSurfaceButtonTemplate"];
         if (button.Template == template) return;

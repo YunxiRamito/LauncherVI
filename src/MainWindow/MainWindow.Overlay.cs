@@ -63,7 +63,7 @@ public sealed partial class MainWindow
 
         var lifetime = _modules.Widgets;
         lifetime.OnClose("overlay.notice", () => _hostWindowState.NoticeHandler = null);
-        foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, AiChatDrawer, RepositoryPickerPanel })
+        foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, AiChatDrawer, RepositoryPickerPanel, SavePickerPanel })
         {
             long subscription = panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
             lifetime.OnClose("overlay.panel", () => panel.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, subscription));
@@ -130,11 +130,14 @@ public sealed partial class MainWindow
         if (sender is FrameworkElement panel)
             Engine.LauncherCrashContext.Record(panel.Visibility == Visibility.Visible
                 ? Engine.LauncherCrashContext.Action.Open : Engine.LauncherCrashContext.Action.Close, panel.GetType().Name);
+        // 标题栏和协议跳转可以直接打开另一块面板，不能在它下面保留过期的选档请求。
+        if (SavePickerPanel.IsOpen && sender is FrameworkElement { Visibility: Visibility.Visible } other &&
+            !ReferenceEquals(other, SavePickerPanel)) SavePickerPanel.Dismiss();
         bool open = PreferencesPane.Visibility == Visibility.Visible
             || ConsolePane.Visibility == Visibility.Visible
             || ParamsFlyout.Visibility == Visibility.Visible
             || AiChatDrawer.Visibility == Visibility.Visible
-            || RepositoryPickerPanel.Visibility == Visibility.Visible;
+            || SavePickerPanel.IsOpen || RepositoryPickerPanel.Visibility == Visibility.Visible;
         if (open == _overlayPanelsOpen)
             return;
         _overlayPanelsOpen = open;
@@ -536,7 +539,7 @@ public sealed partial class MainWindow
         // 开场动画 / 游戏加载页会盖满整屏，而且它是"一次性播完就收"的东西；
         // 浮层这时候露出来只会碍眼（用户实测：开场时弹幕按钮叠在画面上）。
         bool wordmarkEntrance = _wordmarkSkip is not null && _revealingHome;
-        bool hiddenByHost = OnLaunchPage || (_startupHomePending && !wordmarkEntrance) || _themePlaybackHidesCaption ||
+        bool hiddenByHost = _basePage != ShellPage.Home || (_startupHomePending && !wordmarkEntrance) || _themePlaybackHidesCaption ||
             _hostWindowState.IsMinimized || _overlayPanelsOpen || ThemePlayback.HasLauncherRun;
 
         foreach (var mount in _overlayMounts)
@@ -623,7 +626,7 @@ public sealed partial class MainWindow
 
         if (args.Key == VirtualKey.Up)
         {
-            Control? topTarget = ConsoleButton is { Visibility: Visibility.Visible, IsEnabled: true } ? ConsoleButton : null;
+            Control? topTarget = MoreButton is { Visibility: Visibility.Visible, IsEnabled: true } ? MoreButton : null;
             if (topTarget is not null)
             {
                 args.Handled = true;

@@ -280,6 +280,7 @@ public sealed partial class SettingsPane
             if (!incoming.TryApply(local, _access.Read, _access.TryCommit)) throw new IOException();
             if (scope == PortableConfiguration.Preferences)
             {
+                SyncGeneralLaunchControls();
                 RefreshNotifications();
                 NotificationClient?.Pump();
             }

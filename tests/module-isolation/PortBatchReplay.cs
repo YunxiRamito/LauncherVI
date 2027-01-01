@@ -332,8 +332,8 @@ public sealed partial class MainWindow
         {
             var notices = new List<string>();
             var launch = new LaunchMemory(job, _text, (_, _) => Task.CompletedTask, notices.Add, () => sample);
-            await launch.PrepareAsync("precompile", "", token);
-            await launch.PrepareAsync("launch", "", token);
+            await launch.CheckBeforeCompileAsync(token);
+            await launch.BeforeGameAsync("", token);
             var key = expected == MemoryHeadroomLevel.Critical ? "memoryLowCriticalFormat" : "memoryLowWarningFormat";
             if (expected == MemoryHeadroomLevel.Healthy ? notices.Count != 0 :
                 notices.Count != 1 || notices[0] != string.Format(_text.Get(key),
@@ -359,16 +359,18 @@ public sealed partial class MainWindow
         int cleaned = 0, reads = 0, warnings = 0;
         var memory = new LaunchMemory(job, _text, (ct, _) => { cleaned++; return release.Task.WaitAsync(ct); },
             _ => warnings++, () => ++reads == 1 ? healthy : low);
-        var first = memory.PrepareAsync("precompile", "", token);
+        await memory.CheckBeforeCompileAsync(token);
+        if (cleaned != 0 || reads != 1) throw new InvalidOperationException("Precompile must only inspect memory");
+        var first = memory.BeforeGameAsync("", token);
         using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var pending = memory.PrepareAsync("launch", "", cancelled.Token);
+        var pending = memory.BeforeGameAsync("", cancelled.Token);
         cancelled.Cancel();
         try { await pending; throw new InvalidOperationException("Cancelled waiter continued"); }
         catch (OperationCanceledException) when (pending.IsCanceled) { }
-        var next = memory.PrepareAsync("launch", "", token);
+        var next = memory.BeforeGameAsync("", token);
         release.SetResult();
         await Task.WhenAll(first, next);
-        await memory.PrepareAsync("launch", "", token);
+        await memory.BeforeGameAsync("", token);
         if (cleaned != 1 || reads != 2 || warnings != 1)
             throw new InvalidOperationException("Duplicate memory preparation");
 
@@ -379,10 +381,10 @@ public sealed partial class MainWindow
                 (_, _) => { if (inCleanup) stop.Cancel(); return Task.CompletedTask; },
                 _ => warnings++, () => { if (!inCleanup) stop.Cancel(); return critical; });
             int before = warnings;
-            try { await session.PrepareAsync("launch", "", stop.Token); throw new InvalidOperationException("Late warning"); }
+            try { await session.BeforeGameAsync("", stop.Token); throw new InvalidOperationException("Late warning"); }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             if (warnings != before) throw new InvalidOperationException("Warning after cancellation");
-            await session.PrepareAsync("launch", "", token);
+            await session.BeforeGameAsync("", token);
             if (warnings != before + 1) throw new InvalidOperationException("Lost recovery warning");
         }
     }

@@ -47,6 +47,23 @@ internal sealed class SaveSlot
         _ => AutosavePrefixPattern.IsMatch(Title),
     };
 
+    internal bool HasHeaderTitle { get; init; }
+
+    // 与工坊一致，只认游戏载入标题末尾的百分比，不把清单回退名称当进度。
+    private static readonly Regex ProgressSuffix = new(
+        @"(?:^|\s|[(（])\s*([0-9]{1,3}(?:[.,][0-9]+)?)\s*[%％]\s*[)）]?\s*$", RegexOptions.Compiled);
+
+    internal (string Title, double? Percent) DisplayProgress()
+    {
+        string title = CleanTitle;
+        if (!HasHeaderTitle || title.Length == 0 || title.Any(char.IsControl)) return (title, null);
+        var match = ProgressSuffix.Match(title);
+        if (!match.Success || !double.TryParse(match.Groups[1].Value.Replace(',', '.'), NumberStyles.AllowDecimalPoint,
+            CultureInfo.InvariantCulture, out double value) || value > 100) return (title, null);
+        string mission = title[..match.Index].Trim();
+        return (Regex.IsMatch(mission, @"^SARC[0-9]+(?:~[0-9a-f]{16})?$", RegexOptions.IgnoreCase) ? "" : mission, value);
+    }
+
     internal string CleanTitle
     {
         get
@@ -277,15 +294,13 @@ internal static partial class LauncherSaves
 
         var manifest = ReadManifest(Path.Combine(version.Value.Dir, "manifest"));
         string title = ReadTitle(Path.Combine(version.Value.Dir, "1"));
-        if (title.Length == 0)
-            title = manifest.Count > 0 ? manifest[0] : Path.GetFileName(slotDir);
-
         return new SaveSlot
         {
             Id = Path.GetFileName(slotDir),
             Dir = slotDir,
             Version = version.Value.Name,
-            Title = title,
+            HasHeaderTitle = title.Length > 0,
+            Title = title.Length > 0 ? title : manifest.FirstOrDefault() ?? Path.GetFileName(slotDir),
             Size = info.Length,
             Modified = info.LastWriteTimeUtc,
             Manifest = manifest,
@@ -341,6 +356,7 @@ internal static partial class LauncherSaves
                         Dir = slot.Dir,
                         Version = slot.Version,
                         Title = slot.Title,
+                        HasHeaderTitle = slot.HasHeaderTitle,
                         Size = slot.Size,
                         Modified = slot.Modified,
                         Provider = provider,
@@ -1555,7 +1571,7 @@ internal static partial class LauncherSaves
     // allows only the settings commit to be retried, even if the game has since written
     // new progress. A crash without proof of completion requires explicit reselection.
     internal static async Task<SaveOperationResult?> ApplyPendingSlotAsync(LauncherSettings settings, string repo,
-        string targetSavesDir, Func<bool> persist, Func<bool>? current = null, CancellationToken token = default)
+        string targetSavesDir, Func<bool> persist, Func<bool>? current = null, CancellationToken token = default, bool createOnly = false)
     {
         token.ThrowIfCancellationRequested();
         var saves = settings.Saves;
@@ -1610,6 +1626,18 @@ internal static partial class LauncherSaves
                     return Conflict("source-" + (sourceFailure ?? "invalid"));
                 if (sourceSlot is null)
                     return SaveOperationResult.Fail("在选中的来源目录找不到该存档槽。", "SaveSourceMissing", "source-missing");
+                if (!same && createOnly)
+                {
+                    // An absent exact ID is not sufficient: a damaged save, tombstone or
+                    // rollback with the same number still belongs to the runtime player.
+                    string destination = Path.Combine(to, sourceSlot);
+                    string account = Path.GetDirectoryName(destination)!;
+                    if (targetSlot is not null || ContainerNumber(slot) is not int number ||
+                        !UniqueFolderProfile(to, Path.GetFileName(Path.GetDirectoryName(account)!), Path.GetFileName(account), token) ||
+                        (Directory.Exists(account) && Directory.EnumerateFileSystemEntries(account)
+                            .Any(entry => ContainerNumber(Path.GetFileName(entry)) == number)))
+                        return Conflict("target-occupied");
+                }
                 using var copy = new ActivationCopy();
                 Func<bool>? unchanged = null;
                 if (!same && targetSlot != null)
@@ -1663,7 +1691,7 @@ internal static partial class LauncherSaves
                 operation = "SaveCopy";
                 if (unchanged?.Invoke() == false)
                     return SaveOperationResult.Fail("同步期间存档已改变，请重新选择存档。", operation);
-                var result = ApplySlot(from, to, slot, false, copy);
+                var result = ApplySlot(from, to, slot, createOnly || targetSlot is null, copy);
                 if (!result.Ok) return SaveOperationResult.Fail(result.Error, operation);
                 operation = "SavePersist";
                 LauncherPaths.WriteAllTextAtomic(marker, Proof(id, sourceSlot));

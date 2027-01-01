@@ -33,7 +33,7 @@ public sealed partial class SettingsPane
                     // the glyph and description legible with the author's chosen ink.
                     styles.Set(entry.Description, TextBlock.ForegroundProperty, ink);
                     styles.Set(entry.Icon, IconElement.ForegroundProperty, ink);
-                }));
+                }, SourcePanel: OverviewTiles, VisibilityOwner: CategoryScroll));
             }
             return;
         }

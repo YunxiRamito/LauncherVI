@@ -64,6 +64,35 @@ using (var idle = new CancellationTokenSource())
     Check(leftOwner.Downloads.IsPaused("shared"), "stale stream cannot remove a new binding");
 }
 
+foreach (var state in new[] { "failure", "replaced", "cancelled", "ready" })
+{
+    var entries = new List<string> { "repository" };
+    using var stop = new CancellationTokenSource();
+    int faults = 0;
+    bool current = true;
+    async Task<string> Discover(List<string> staged)
+    {
+        staged.Clear();
+        staged.Add("workshop");
+        await Task.Yield();
+        if (state == "failure") throw new IOException("registry unavailable");
+        if (state == "replaced") current = false;
+        if (state == "cancelled") stop.Cancel();
+        return "catalog";
+    }
+    string? catalog = null;
+    try
+    {
+        catalog = await LauncherVI.LaunchExtraQueue.IncludeWorkshopAsync(entries, Discover, () => current,
+            _ => faults++, stop.Token);
+        Check(state != "cancelled", "cancellation takes precedence over a finished optional scan");
+    }
+    catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+    Check(faults == (state == "failure" ? 1 : 0) && (state == "ready"
+        ? catalog == "catalog" && entries.SequenceEqual(["workshop"])
+        : catalog == null && entries.SequenceEqual(["repository"])), "atomic workshop selection " + state);
+}
+
 var batch = new LauncherUpdateCoordinator(() => 1);
 using var batchStop = new CancellationTokenSource();
 IEnumerable<(int, string, string)> Interrupted(bool cancel)

@@ -69,9 +69,25 @@ try
         await WorkshopPackChecks.VerifyFixtureAsync(testRoot, draft, directory);
         return 0;
     }
+    if (args is ["--pack-upgrade-fixture", var oldDraft, var oldDir, var newDraft, var newDir])
+    {
+        await WorkshopPackChecks.VerifyFixtureAsync(testRoot, oldDraft, oldDir, newDraft, newDir);
+        return 0;
+    }
+    if (args is ["--pack-profile-fixture", var profileDraft, var profileDir])
+    {
+        await WorkshopPackChecks.VerifyProfilesAsync(testRoot, profileDraft, profileDir);
+        return 0;
+    }
     if (args is ["--pack-parse"])
     {
         WorkshopPackChecks.Run();
+        return 0;
+    }
+    if (args is ["--pack-deployment"])
+    {
+        await PackDeploymentChecks.RunAsync(testRoot);
+        Console.WriteLine("PASS  Workshop pack selection and deployment");
         return 0;
     }
     if (args is ["--packs"] || args.Length == 0)

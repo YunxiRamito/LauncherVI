@@ -264,6 +264,8 @@
                             </local:LauncherRankBadgeWrapPanel>
                         </StackPanel>
                     </Grid>
+                    <TextBlock x:Name="SyncHint" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12"
+                               Foreground="{StaticResource ModsMutedBrush}" AutomationProperties.AutomationId="ModsSyncHint" />
                     <Grid x:Name="UpdateBar" ColumnSpacing="8" SizeChanged="UpdateBar_SizeChanged">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />

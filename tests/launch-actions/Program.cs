@@ -60,6 +60,7 @@ try
     Check(tail.Error("script", 7) == "script\n0x00000007\n\n" +
         string.Join("\n", Enumerable.Range(1, 12).Select(i => $"line{i}")), "last twelve lines");
     await CheckCustomAsync();
+    CheckMultiplayer();
     Console.WriteLine($"Launch actions: {passed} checks passed.");
     return 0;
 }
@@ -83,6 +84,33 @@ static string Put(string path, string content = "fixture")
     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
     File.WriteAllText(path, content);
     return path;
+}
+
+void CheckMultiplayer()
+{
+    string exe = Put(Path.Combine(root, "mp", "vodka.exe"));
+    Put(Path.Combine(root, "mp", "shader-replace", "shader"));
+    Put(Path.Combine(root, "mp", "streamline", "sl.interposer.dll"));
+    string? inherited = Environment.GetEnvironmentVariable("SIXM_LAUNCH_JOIN");
+    var plan = new LaunchPlan { Exe = exe, Args = ["run", "title.exe", "--execute"] };
+    plan.Env["LARP_SAFE_MODE"] = "0";
+    plan.Env["larp_sharpening"] = "0.2";
+    var official = LauncherLarpLaunch.MultiplayerEnvironmentFor(exe, plan.Env, "one.example:30120", true);
+    Check(official["VODKA_PLAY_ONLINE"] == "1" && official["FASTERMP_NO_ANALYTICS"] == "1" &&
+        official["SIXM_LAUNCH_JOIN"] == "one.example:30120" && official["LARP_LAZY_PIPELINES"] == "1" &&
+        official["LARP_ANISO_16"] == "1" && official["LARP_SHARPENING"] == "0.5" &&
+        official["LARP_SAFE_MODE"] == "0", "official overlay preserves the per-attempt safe mode");
+    Check(official["LARP_STREAMLINE_DIR"] == Path.Combine(root, "mp", "streamline") &&
+        !official.ContainsKey("LARP_DLSS_PATH"), "only installed media is forwarded");
+    var custom = LauncherLarpLaunch.MultiplayerEnvironmentFor(exe, plan.Env, "two.example:30121", false);
+    Check(custom["SIXM_LAUNCH_JOIN"] == "two.example:30121" && custom["LARP_SHARPENING"] == "0.2" &&
+        !custom.ContainsKey("LARP_ANISO_16") && official["SIXM_LAUNCH_JOIN"] == "one.example:30120",
+        "custom server uses independent join state and preserves graphics settings");
+    var single = LauncherLarpLaunch.Prepare(plan, null, "", root);
+    Check(plan.Env.Count == 2 && plan.Env["larp_sharpening"] == "0.2" &&
+        !single.Env.ContainsKey("SIXM_LAUNCH_JOIN") && !single.Env.ContainsKey("VODKA_PLAY_ONLINE") &&
+        Environment.GetEnvironmentVariable("SIXM_LAUNCH_JOIN") == inherited,
+        "multiplayer leaves the launch plan, parent process and subsequent solo launches unchanged");
 }
 
 async Task CheckContinueAsync()
@@ -110,25 +138,24 @@ async Task CheckContinueAsync()
     });
     var action = new ContinueSave();
     string? selected = repo;
-    Task Refresh(Func<int, string>? label = null, CancellationToken token = default) =>
-        action.RefreshAsync(access, () => selected, label ?? (id => $"group {id}"), () => clears++, () => changes++, token);
+    Task Refresh(Func<int, string>? label = null, CancellationToken token = default, Func<string?>? route = null) =>
+        action.RefreshAsync(access, () => selected, label ?? (id => $"group {id}"), () => clears++, () => changes++, token,
+            route ?? (() => LauncherSaves.ResolveSavesDirFor(settings, repo)));
     await Refresh();
-    Check(action.Options.Select(x => x.Slot.Id).SequenceEqual([active, newer]) && action.Options[0].IsActive,
-        "Prefer the active slot and reject ambiguous cross-player IDs");
+    Check(action.Options.Select(x => x.Slot.Id).SequenceEqual([newer, active]) && !action.Options.Any(x => x.IsActive),
+        "A consumed selection loses priority to the latest write; ambiguous IDs stay hidden");
     Check(File.Exists(rollback) && writes == 0 && clears == 1 && changes == 1, "Scan never repairs or writes");
-    Check(action.Select(access, repo, action.Options[0]) == ContinueSave.Selection.Ready && writes == 0,
-        "Already-active selection does not write");
     var reentrant = new ContinueSave();
     int reads = 0;
     string? ReadRepo()
     {
         if (++reads == 2)
-            _ = reentrant.RefreshAsync(access, () => null, _ => "", () => { }, () => { }, default);
+            _ = reentrant.RefreshAsync(access, () => null, _ => "", () => { }, () => { }, default, () => null);
         return repo;
     }
-    await reentrant.RefreshAsync(access, ReadRepo, _ => "", () => { }, () => { }, default);
+    await reentrant.RefreshAsync(access, ReadRepo, _ => "", () => { }, () => { }, default, () => null);
     Check(reads == 2 && reentrant.Options.Count == 0, "Reentrant deselection wins during scan completion");
-    var candidate = action.Options[1];
+    var candidate = action.Options[0];
     Check(action.Select(access, repo, candidate) == ContinueSave.Selection.Failed && writes == 1 &&
         LauncherSaves.ActiveSlotFor(settings, repo) == active && settings.Saves.PendingSlotActivations.Count == 0,
         "Denied persistence rolls back the selection");
@@ -138,7 +165,25 @@ async Task CheckContinueAsync()
         "Changed save is rejected before persistence");
     await Refresh();
     Check(action.Select(access, repo, action.Options[1]) == ContinueSave.Selection.Ready && writes == 2 &&
-        LauncherSaves.ActiveSlotFor(settings, repo) == newer, "Successful selection is scoped to the current repository");
+        LauncherSaves.PendingSlotSourceFor(settings, repo) == saves && LauncherSaves.ActiveSlotFor(settings, repo) == active,
+        "Reselecting a consumed slot queues it for the next launch");
+    await Refresh();
+    Check(action.Featured?.Slot.Id == active && action.HasPending && action.Options[0].IsActive,
+        "A pending selection wins even when another file has a later timestamp");
+    Check(action.Select(access, repo, action.Options[0]) == ContinueSave.Selection.Ready && writes == 2,
+        "Already-pending selection does not write");
+    var runtime = Path.Combine(root, "runtime", "7952987A", "saves");
+    const string auto = "SARC0015~4444444444444444";
+    Slot(runtime, auto);
+    await Refresh(route: () => runtime);
+    Check(action.Featured is null && action.HasPending && action.Options.Single().Slot.IsAutosave,
+        "A pending source outside the runtime must not mark a local slot as selected");
+    LauncherSaves.ClearPendingSlot(settings, repo, () => true);
+    await Refresh(route: () => runtime);
+    Check(action.Featured?.Slot.IsAutosave == true && !action.HasPending && writes == 2,
+        "After consumption, follow the actual runtime's newest write without persisting it");
+    await Refresh(route: () => null);
+    Check(!action.RouteAvailable && action.Options.Count == 0, "Unknown route cannot fall back to a configured recovery source");
     settings.Saves.Profile = 1;
     string profile = LauncherSaves.ProfileSaves(LauncherSaves.ProfileHome(LauncherSaves.ProfilesDir, 1));
     Slot(profile, active);
@@ -161,6 +206,37 @@ async Task CheckContinueAsync()
     await Refresh(_ => { latest = Refresh(_ => "latest"); return "stale"; });
     await latest;
     Check(action.Options.Single().Label == "latest", "A superseded scan cannot replace the newest label");
+    var oldChoice = action.Options.Single();
+    int writesBeforeSwitch = writes;
+    var previousOwner = settings;
+    settings = new LauncherSettings { Saves = { Dir = saves, Profile = 1 } };
+    Check(action.Select(access, repo, oldChoice) == ContinueSave.Selection.Stale && writes == writesBeforeSwitch,
+        "Replacing the settings session invalidates a visible slot even with identical paths");
+    settings = previousOwner;
+    settings.Installed[repo] = new InstalledPort { Repo = repo, Version = "1", PortDir = root, Exe = "a.exe" };
+    var exitTarget = ContinueSave.CaptureExitTarget(access, repo, "1", root)!;
+    Check(exitTarget() && ContinueSave.CaptureExitTarget(access, repo, "old", root) is null &&
+        ContinueSave.CaptureExitTarget(access, repo, "1", Path.Combine(root, "other")) is null,
+        "Only an observed matching installation can supply the completed save plan");
+    string originalFolder = settings.Saves.Dir;
+    settings.Saves.Dir = runtime;
+    Check(!exitTarget(), "A changed save directory invalidates the completed plan before scanning");
+    settings.Saves.Dir = originalFolder;
+    settings.Saves.Profile++;
+    Check(!exitTarget(), "A switched profile invalidates the completed plan");
+    settings.Saves.Profile--;
+    settings = new LauncherSettings { Saves = previousOwner.Saves, Installed = previousOwner.Installed };
+    Check(!exitTarget(), "A replacement owner cannot inherit an old game's completed plan");
+    settings = previousOwner;
+    await Refresh();
+    oldChoice = action.Options.Single();
+    int visible = changes;
+    await Refresh(_ => { settings.Installed[repo].BuildCommit = "replacement"; return "stale"; });
+    Check(!exitTarget(), "A same-version replacement cannot publish the prior game's save directory");
+    Check(changes == visible && action.Select(access, repo, oldChoice) == ContinueSave.Selection.Stale && writes == writesBeforeSwitch,
+        "A same-directory build replacement rejects both late scans and stale choices");
+    await Refresh();
+    Check(action.Options.Count == 1 && changes == visible + 1, "The current build can scan normally after replacement");
     using var stop = new CancellationTokenSource();
     stop.Cancel();
     selected = null;
@@ -187,6 +263,10 @@ async Task CheckCleanupAsync()
         Precompile = { CacheMode = "perPort" },
     };
     settings.Installed[repo] = new() { Repo = repo, Version = active, PortDir = Path.Combine(root, "installed") };
+    const string engineHook = "SavageCore/EngineHook";
+    Check(LauncherPrecompile.VersionIsolatedCacheDir(settings, engineHook, old) == "" &&
+        LauncherPrecompile.VersionIsolatedCacheDir(settings, repo, old) == LauncherPrecompile.VersionScopedCacheDir(repo, old),
+        "EngineHook shares converted assets while other ports keep version-specific cleanup targets");
     var clock = new TestClock();
     var service = new OldShaderCleanup(clock);
     var gate = new LauncherPortOperation();
@@ -230,6 +310,9 @@ async Task CheckCleanupAsync()
     Check(Status(await Run(request with { Version = active })) == "current_or_registered",
         "The installed version cannot be selected for cleanup");
     settings.ShaderRoot = Path.Combine(root, "custom");
+    Check(LauncherPrecompile.VersionIsolatedCacheDir(settings, engineHook, old) == "" &&
+        LauncherPrecompile.PortCacheDir(settings, engineHook) == Path.Combine(settings.ShaderRoot, LauncherPaths.RepoSegment(engineHook)),
+        "A custom root keeps EngineHook in its own shared cache");
     Check(Status(await Run(request)) == "shared_or_custom_cache_protected", "Reject custom caches");
     settings.ShaderRoot = "";
     settings.Precompile.CacheMode = "shared";
