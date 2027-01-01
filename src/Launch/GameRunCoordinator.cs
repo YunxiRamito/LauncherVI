@@ -11,14 +11,14 @@ internal sealed record GameRunRequest(LaunchSessions.Attempt Attempt, LauncherJo
 internal sealed record GameRunView(Action SafeMode, Action<string> Progress, Action RefreshStop,
     Func<Task> Dismiss, Action Minimize);
 
-internal sealed record GameRunReporting(Func<bool> Consented, Action<ScoutCaptureFeedback> Feedback,
+internal sealed record GameRunReporting(Func<bool> Consented, Func<ScoutCaptureFeedback, Task> Feedback,
     Func<Action, bool> Dispatch, Func<PersonalMetrics, Task> Metrics, Func<StarScoutReportHost> StartScout)
 {
     internal StarScoutReportHost? Pair(bool backup)
     {
-        if (!backup || !Consented()) return null;
+        if (!Consented()) return null;
         var scout = StartScout();
-        scout.WaitForBackup = true;
+        scout.WaitForBackup = backup;
         return scout;
     }
 
@@ -150,6 +150,7 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
         var (startedProcess, runStartedAt) = game;
         if (nerrNative) job.Log("已识别 Nerr Native 游戏窗口。");
         // 采样与退出观察共用同一次启动的版本和结局，准备任务取消不代表游戏已退出。
+        Task feedbackClosed = Task.CompletedTask;
         var sampler = LauncherBenchmarkCollector.TrackGameRunAsync(
             startedProcess,
             repo,
@@ -162,9 +163,15 @@ internal sealed class GameRunCoordinator(ModuleLifetime lifetime, LaunchSettings
             activeParams,
             runStartedAt,
             run.Outcome,
-            reporting.Feedback, payload => run.QueueMetricsAsync(reporting.Dispatch, () => reporting.Metrics(GameRunReporting.ConvertSample(payload))),
+            feedback => feedbackClosed = run.DispatchFeedbackAsync(reporting.Dispatch, () => reporting.Feedback(feedback)),
+            payload => run.QueueMetricsAsync(reporting.Dispatch, () => reporting.Metrics(GameRunReporting.ConvertSample(payload))),
             reporting.StartScout, paired);
-        _ = run.ObserveSamplerAsync(sampler);
+        _ = run.ObserveSamplerAsync(CompleteReportingAsync());
+        async Task CompleteReportingAsync()
+        {
+            await sampler.ConfigureAwait(false);
+            await feedbackClosed.WaitAsync(lifetime.Token).ConfigureAwait(false);
+        }
         lifetime.TryRun("launch.stop-button", view.RefreshStop);
         lifetime.TryRun("launch.statistics", () =>
         {

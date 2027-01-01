@@ -502,7 +502,7 @@ public sealed partial class MainWindow
                             MinimizeToTaskbarForGame();
                         });
                     var reporting = new GameRunReporting(consent.Current,
-                        feedback => dispatcher.TryEnqueue(() => ShowScoutCaptureFeedback(feedback, launchGeneration, consent)),
+                        feedback => ShowScoutCaptureFeedbackAsync(feedback, launchGeneration, consent),
                         action => dispatcher.TryEnqueue(action.Invoke),
                         metrics => _closed ? Task.CompletedTask : Reports.SampleAsync(reportAttempt, metrics, consent.Current),
                         () => new(_infoWindowClient));
@@ -968,12 +968,15 @@ public sealed partial class MainWindow
     /// <summary>游戏退出后把因游戏启动而最小化的启动器窗口从任务栏恢复回来。</summary>
     private void RestoreFromGameMinimize()
     {
-        bool shouldRestore = _minimizedForGame;
         _minimizedForGame = false;
-        if (!shouldRestore || _closed || !AppWindow.IsVisible)
-            return;
+        if (_closed || _exitRequested) return;
         try
         {
+            if (_hiddenInTray || !AppWindow.IsVisible)
+            {
+                ShowFromTray();
+                return;
+            }
             nint hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id);
             if (hwnd != 0 && IsIconic(hwnd))
             {
@@ -1017,9 +1020,57 @@ public sealed partial class MainWindow
             (run, version) => RecordPersonalRun(attempt, repo, version, run.Evidence.Code, run.Evidence.Seconds,
                 run.Evidence.Ended, run.Forced, exitedBeforeWindow),
             (retry, version) => RestartGameAsync(retry, repo, larpGpu, runPortDir, version, runContract, cloud),
-            cloud is null ? null : () => _modules.Save.RunAsync("saves.exit-backup", () => _cloud.BackupAsync(cloud, () => _infoWindowClient.BeginCloudBackup(pairedScout))));
+            new GameExitActions(() => _settingsSession.Current.Launch.ExitAfterGame, ExitFromTray,
+                pairedScout?.Closed ?? Task.CompletedTask,
+                cloud is null ? null : retry => BackupAfterGameAsync(cloud, retry, pairedScout),
+                () => cloud == null || _cloud.CanFinish(cloud), ConfirmFailedGameBackupAsync));
         }
         finally { _infoWindowClient.ReleaseScout(pairedScout); }
+    }
+
+    private async Task<GameBackupOutcome> BackupAfterGameAsync(CloudBackupSession cloud, bool retry, StarScoutReportHost? scout)
+    {
+        if (retry && !_cloud.CanRetry(cloud)) return new(GameBackupState.Invalidated, Task.CompletedTask);
+        if (retry) scout = null;
+        Task closed = Task.CompletedTask;
+        var result = CloudBackupResult.Invalidated;
+        try
+        {
+            await _modules.Save.RunAsync("saves.exit-backup", async () =>
+                result = await _cloud.BackupAsync(cloud, () => _infoWindowClient.BeginCloudBackup(scout, out closed),
+                    _modules.GameLaunch.Token));
+        }
+        finally { _infoWindowClient.ReleaseScout(scout); }
+        return new(result switch
+        {
+            CloudBackupResult.Succeeded or CloudBackupResult.Skipped => GameBackupState.Complete,
+            CloudBackupResult.Failed => GameBackupState.Failed,
+            CloudBackupResult.Unavailable => GameBackupState.Unavailable,
+            _ => GameBackupState.Invalidated,
+        }, closed);
+    }
+
+    private bool _gameExitPromptOpen;
+
+    private async Task<GameBackupChoice> ConfirmFailedGameBackupAsync(bool canRetry, Func<bool> current)
+    {
+        if (!current() || _gameExitPromptOpen) return GameBackupChoice.Return;
+        _gameExitPromptOpen = true;
+        try
+        {
+            _minimizedForGame = false;
+            ShowLauncherWindow();
+            var dialog = GameBackupDialog.Create(Content.XamlRoot,
+                LauncherDialogTheme.FromPalette(_palette, LauncherCornerStyle.RoundedFor(Root)), _text, canRetry);
+            var answer = await LauncherDialog.TryShowSerializedAsync(dialog, "saves", current, _modules.GameLaunch.Token);
+            return answer switch
+            {
+                ContentDialogResult.Primary => GameBackupChoice.Retry,
+                ContentDialogResult.Secondary => GameBackupChoice.Exit,
+                _ => GameBackupChoice.Return,
+            };
+        }
+        finally { _gameExitPromptOpen = false; }
     }
 
     /// <summary>取消部署或预编译。游戏已启动时先请求正常关闭，再由用户决定是否强停。</summary>
