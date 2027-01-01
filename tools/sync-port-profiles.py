@@ -20,7 +20,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from port_profile_i18n import CHOICE_LABELS, L, NEW_OPTION_I18N
+from port_profile_i18n import (
+    CHOICE_LABELS, JAPANESE_DESCRIPTIONS, L, NEW_OPTION_I18N, SHARED_DESCRIPTIONS,
+)
 
 LANGS = ("zh-CN", "zh-Hant", "en", "ja")
 
@@ -125,6 +127,13 @@ PAGE_META = {
 }
 
 
+# These two curated Suspect controls are added during synchronization. Do not
+# let a subsequent run replace VODKA's full gamma range or LARP's peak-nits
+# choices with Suspect's short gamma list and numeric-only HDR control.
+def shared_template(profile_id: str, option: dict) -> bool:
+    return profile_id != "suspect" or option.get("key") not in {"gamma", "hdr_peak_nits"}
+
+
 def build_template_pool(existing_profiles: list[dict]) -> dict[str, dict]:
     """Harvest verified 4-language option templates from existing audited profiles."""
     pool: dict[str, dict] = {}
@@ -146,14 +155,24 @@ def build_template_pool(existing_profiles: list[dict]) -> dict[str, dict]:
         for pg in p.get("pages", []):
             for sec in pg.get("sections", []):
                 for o in sec.get("options", []):
-                    register(o)
+                    if shared_template(p["id"], o):
+                        register(o)
         for ao in p.get("addOptions", []):
             register(ao.get("option", {}))
     return pool
 
 
-def choice_label(val: str, existing_choices: list[dict] | None = None) -> dict[str, str]:
+def choice_label(key: str, val: str, existing_choices: list[dict] | None = None) -> dict[str, str]:
     s = str(val)
+    # "0" and "1" are switches only in boolean domains.
+    if s.isdigit() and key == "panel_opacity":
+        return dict.fromkeys(LANGS, f"{s}%")
+    if s.isdigit() and key == "haptics_gain":
+        return dict.fromkeys(LANGS, f"{s} dB")
+    if s in ("0", "1") and (key == "monitor" or key.startswith("texture_distance_")):
+        return L(s, s, s, s)
+    if key == "lang" and s.lower() in ("zh-cn", "zh-tw"):
+        return copy.deepcopy(CHOICE_LABELS[s.lower()])
     if existing_choices:
         for ch in existing_choices:
             if str(ch.get("value", "")).lower() == s.lower() and isinstance(ch.get("label"), dict):
@@ -186,7 +205,9 @@ def option_i18n(key: str, pool: dict[str, dict]) -> tuple[dict[str, str], dict[s
     if lookup in pool:
         tpl = pool[lookup]
         lbl = copy.deepcopy(tpl["label"])
-        desc = copy.deepcopy(tpl.get("description") or {})
+        desc = copy.deepcopy(SHARED_DESCRIPTIONS.get(key) or tpl.get("description") or {})
+        if lookup in JAPANESE_DESCRIPTIONS and " — " in desc.get("ja", ""):
+            desc["ja"] = JAPANESE_DESCRIPTIONS[lookup]
         if not all(desc.get(l) for l in LANGS) or any(desc.get(l) == lbl.get(l) for l in LANGS):
             desc = L(
                 f"控制游戏引擎中的「{lbl['zh-CN']}」渲染或运行参数。",
@@ -232,7 +253,7 @@ def make_select(
         "label": lbl,
         "description": desc,
         "default": default,
-        "choices": [{"value": v, "label": choice_label(v, existing_ch)} for v in uniq_vals],
+        "choices": [{"value": v, "label": choice_label(key, v, existing_ch)} for v in uniq_vals],
         "target": target,
     }
     if section:
@@ -1028,6 +1049,28 @@ def append_if_missing(profile: dict, page_id: str, sec_id: str, opt: dict):
     })
 
 
+def refresh_generated_help(profiles: list[dict]):
+    """Repair stale generated copy without changing any existing option's domain."""
+    for profile in profiles:
+        pid = profile["id"]
+        if pid not in {"suspect", "larp-upstream", "victory-bogdy", "enginehook"}:
+            continue
+        for page in profile.get("pages", []):
+            for section in page["sections"]:
+                for option in section["options"]:
+                    key = option["key"]
+                    desc = option.get("description", {})
+                    if pid != "suspect" and key in SHARED_DESCRIPTIONS and "suspect" in desc.get("en", "").lower():
+                        option["description"] = copy.deepcopy(SHARED_DESCRIPTIONS[key])
+                    if (pid == "suspect" or key in {"ray_reconstruction", "crowd_density", "traffic_density"}):
+                        if key in JAPANESE_DESCRIPTIONS and " — " in desc.get("ja", ""):
+                            desc["ja"] = JAPANESE_DESCRIPTIONS[key]
+                    if pid == "larp-upstream" and key == "monitor":
+                        for choice in option.get("choices", []):
+                            if choice["value"] == "1":
+                                choice["label"] = choice_label(key, "1")
+
+
 def upgrade_existing_profiles(profiles: list[dict], schemas_dir: Path, pool: dict[str, dict]):
     by_id = {p["id"]: p for p in profiles}
 
@@ -1073,7 +1116,7 @@ def upgrade_existing_profiles(profiles: list[dict], schemas_dir: Path, pool: dic
             existing.add(k)
             existing_tk.add((sec, ik))
 
-    # 2. larp-upstream: add 12 missing verified v1.4.2/v1.4.3 INI keys + 4 official launcher env vars
+    # 2. larp-upstream: add 12 missing verified v1.4.2/v1.4.3 INI keys + 3 official launcher env vars
     if "larp-upstream" in by_id:
         lu = by_id["larp-upstream"]
         # Discover first page/section ids
@@ -1102,7 +1145,17 @@ def upgrade_existing_profiles(profiles: list[dict], schemas_dir: Path, pool: dic
         append_if_missing(lu, p0, s0, make_toggle("allow_tearing", "false", "env", "LARP_TEARING", pool))
         append_if_missing(lu, p0, s0, make_select("monitor", ["default", "main", "1", "2", "3"], "default", "env", "LARP_START_MONITOR", pool, at_launch=True))
         append_if_missing(lu, p0, s0, make_select("depth_of_field", ["default", "on", "off"], "default", "env", "LARP_DEPTH_OF_FIELD", pool, at_launch=True))
-        append_if_missing(lu, p_ctrl, s_ctrl, make_select("panel_color", ["default", "black", "plum", "graphite", "navy", "petrol", "forest"], "default", "env", "LARP_PANEL_COLOR", pool, at_launch=True))
+        # Preserve the ten-color option and its saved key. An earlier generated
+        # profile also exposed the same variable as a second, six-color control.
+        sections = [s for pg in lu["pages"] for s in pg["sections"]]
+
+        def writes_panel_color(o: dict, key: str) -> bool:
+            return (o.get("key") == key and o.get("target") == "env"
+                    and o.get("targetKey") == "LARP_PANEL_COLOR")
+
+        if any(writes_panel_color(o, "extra_panel_color") for s in sections for o in s["options"]):
+            for s in sections:
+                s["options"] = [o for o in s["options"] if not writes_panel_color(o, "panel_color")]
 
     # 3. vodka-rdna: add 7 missing AMD/universal INI keys + 3 verified vodka-launcher.exe env vars
     if "vodka-rdna" in by_id:
@@ -1192,15 +1245,64 @@ def fix_vodka_continued_targets(vc_profile: dict, vodka08: dict):
             raise ValueError(f"vodka-continued addOption {ao['option']['key']} targets unknown {pg}/{sc}")
 
 
+def check_env_writers(profile: dict, by_id: dict[str, dict], errors: list[str]):
+    """Reject competing unconditional assignments, including inherited options."""
+    chain = []
+    current = profile
+    while current is not None:
+        if current in chain:
+            errors.append(f"{profile['id']}: circular profile inheritance")
+            return
+        chain.append(current)
+        parent = current.get("extends")
+        if not parent:
+            break
+        current = by_id.get(parent)
+        if current is None:
+            errors.append(f"{profile['id']}: unknown base profile {parent}")
+            return
+
+    options: dict[str, dict] = {}
+    for layer in reversed(chain):
+        for key in layer.get("removeOptions", []):
+            options.pop(key, None)
+        for key, patch in layer.get("overrideOptions", {}).items():
+            if key in options:
+                options[key] = {**options[key], **patch}
+        for page in layer.get("pages", []):
+            for section in page.get("sections", []):
+                for option in section.get("options", []):
+                    options[option["key"]] = option
+        for entry in layer.get("addOptions", []):
+            option = entry.get("option", entry)
+            options[option["key"]] = option
+
+    seen: dict[str, str] = {}
+    for key, option in options.items():
+        if (option.get("target") != "env" or option.get("envJoinToken")
+                or option.get("dependsOn") or option.get("specialRule")):
+            continue
+        name = (option.get("targetKey") or key).casefold()
+        # ReVIctory deliberately applies its optional advanced overrides last.
+        if (profile["id"] == "revictory" and key == "ov_" + name
+                and option.get("advanced") and option.get("emitWhen") == "nonEmpty"):
+            continue
+        if name in seen:
+            errors.append(f"{profile['id']}: {seen[name]} and {key} both write {name}")
+        seen[name] = key
+
+
 def validate_catalog(profiles: list[dict]):
     errors: list[str] = []
+    if not profiles:
+        errors.append("The catalog must contain at least one profile")
     seen_ids: set[str] = set()
     by_id: dict[str, dict] = {}
     for p in profiles:
         pid = p["id"]
-        if pid in seen_ids:
+        if not pid.strip() or pid.casefold() in seen_ids:
             errors.append(f"Duplicate profile id: {pid}")
-        seen_ids.add(pid)
+        seen_ids.add(pid.casefold())
         by_id[pid] = p
 
         # Check title / description / badge 4 languages (skip pure extends that omit optional fields)
@@ -1248,6 +1350,9 @@ def validate_catalog(profiles: list[dict]):
                     if not ch.get("label", {}).get(l, "").strip():
                         errors.append(f"{pid}/addOptions/{k}/{ch['value']}.label.{l} is empty")
 
+    for profile in profiles:
+        check_env_writers(profile, by_id, errors)
+
     if errors:
         print(f"VALIDATION FAILED ({len(errors)} errors):", file=sys.stderr)
         for e in errors[:40]:
@@ -1258,20 +1363,35 @@ def validate_catalog(profiles: list[dict]):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--profiles", required=True, type=Path, help="Path to launch-profiles.json")
-    ap.add_argument("--schemas-dir", required=True, type=Path, help="Directory with *__settings_schema.json")
-    ap.add_argument("--clancy-catalog", required=True, type=Path, help="Path to clancy settings-catalog TSV")
-    ap.add_argument("--upstream-sources", required=True, type=Path, help="Directory with upstream_sources/")
-    ap.add_argument("--binary-audit", required=True, type=Path, help="Path to binary_audit.json")
-    ap.add_argument("--write", action="store_true", help="Write updated launch-profiles.json in place")
+    ap.add_argument("--schemas-dir", type=Path, help="Directory with *__settings_schema.json")
+    ap.add_argument("--clancy-catalog", type=Path, help="Path to clancy settings-catalog TSV")
+    ap.add_argument("--upstream-sources", type=Path, help="Directory with upstream_sources/")
+    ap.add_argument("--binary-audit", type=Path, help="Path to binary_audit.json")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--validate-only", action="store_true", help="Check the existing catalog without external inputs")
+    mode.add_argument("--write", action="store_true", help="Write updated launch-profiles.json in place")
     args = ap.parse_args()
 
-    doc = json.loads(args.profiles.read_text(encoding="utf-8"))
+    if not args.validate_only:
+        required = ("schemas_dir", "clancy_catalog", "upstream_sources", "binary_audit")
+        missing = ["--" + name.replace("_", "-") for name in required if getattr(args, name) is None]
+        if missing:
+            ap.error("generation requires " + ", ".join(missing))
+    doc = json.loads(args.profiles.read_text(encoding="utf-8-sig"))
+    if not isinstance(doc, dict) or not isinstance(doc.get("profiles"), list):
+        ap.error("expected a JSON object containing a profiles array")
+    if args.validate_only:
+        validate_catalog(doc["profiles"])
+        print(f"Validated {len(doc['profiles'])} profiles in {len(LANGS)} languages")
+        return
+
     # Keep original 12 profiles as base (strip any previously generated new profiles for idempotency)
     new_ids = {
         "vodka-continued", "beer", "larp-more-better", "larp-sandwich",
         "gimzzy-larp", "nerr-6", "clancy", "tequila", "darner", "vividia", "yukibare", "coroq",
     }
     base_profiles = [p for p in doc["profiles"] if p["id"] not in new_ids]
+    refresh_generated_help(base_profiles)
     pool = build_template_pool(base_profiles)
 
     ba_list = json.loads(args.binary_audit.read_text(encoding="utf-8"))
@@ -1286,7 +1406,7 @@ def main():
         for pg in p.get("pages", []):
             for s in pg.get("sections", []):
                 for o in s.get("options", []):
-                    if o.get("target") == "ini" and o["key"] not in ref_map:
+                    if o.get("target") == "ini" and o["key"] not in ref_map and shared_template(pid, o):
                         ref_map[o["key"]] = o
 
     # Upgrade 5 drifted existing profiles

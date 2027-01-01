@@ -1188,6 +1188,16 @@ internal sealed class LauncherSettings
                 if (optKey.Length > 0 && item.Value is not null)
                     cleanedValues[optKey] = item.Value.Trim();
             }
+            // A short-lived upstream catalog exposed a second control for LARP_PANEL_COLOR.
+            // Keep the original ten-color setting and never rename another port's own option.
+            if ((repoKey.Equals("gamingwithhomie/larp", StringComparison.OrdinalIgnoreCase)
+                    || repoKey.Equals("larpcity/larp", StringComparison.OrdinalIgnoreCase))
+                && cleanedValues.TryGetValue("panel_color", out var oldColor)
+                && oldColor is "default" or "black" or "plum" or "graphite" or "navy" or "petrol" or "forest")
+            {
+                cleanedValues.Remove("panel_color");
+                if (oldColor != "default") cleanedValues.TryAdd("extra_panel_color", oldColor);
+            }
             if (cleanedValues.Count > 0)
                 cleanedPortProfileValues[repoKey] = cleanedValues;
         }

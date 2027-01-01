@@ -74,6 +74,7 @@ internal static class Vodka09Checks
             && LauncherPortProfiles.FindById("clancy", refreshed) is { Id: "clancy" }
             && LauncherPortProfiles.FindById("coroq", refreshed) is { Id: "coroq" },
             "an older cloud catalog retains vodka-09, vodka-continued, Bogdy, Vodka-RDNA, and newly bundled profiles");
+        CheckPartialCatalogs(check);
 
         var vc = LauncherPortProfiles.ResolveForRepo("ClemEsBot1/vodka-continued",
             new RepositoryVersion { Name = "1.1.5.1", Label = "v1.1.5.1", LaunchProfileJson = "\"vodka-08\"" })!;
@@ -88,6 +89,38 @@ internal static class Vodka09Checks
 
         Vodka09BindingChecks.Run(profile, check);
         CheckCatalogCache(root, check);
+    }
+
+    private static void CheckPartialCatalogs(Action<bool, string> check)
+    {
+        var partial = LauncherPortProfiles.ParseCloudCatalog("""
+            {"profiles":[
+              {"id":"vodka-09","storage":{"titleId":"1234ABCD"},"pages":[]},
+              {"id":"BEER","matchRepos":["custom/beer"],"pages":[]}
+            ]}
+            """);
+        check(LauncherPortProfiles.ResolveForRepo("ka1qux/clancy-larp", partial) is { Id: "clancy" }
+            && LauncherPortProfiles.FindById("vodka-08", partial) is null
+            && LauncherPortProfiles.FindById("vodka-continued", partial)?.Storage.TitleId == "1234ABCD",
+            "independent profiles and children of an explicit 0.9 profile do not require 0.8");
+        check(partial.Count(p => p.Id.Equals("beer", StringComparison.OrdinalIgnoreCase)) == 1
+            && LauncherPortProfiles.ResolveForRepo("custom/beer", partial) is { Id: "BEER" }
+            && LauncherPortProfiles.ResolveForRepo("Beer-XOF/Beer", partial) is null,
+            "a case-insensitive explicit profile keeps its custom repository mapping");
+
+        var standalone = LauncherPortProfiles.ParseCloudCatalog("""{"profiles":[{"id":"larp-upstream","pages":[]}]}""");
+        check(LauncherPortProfiles.FindById("beer", standalone) is not null
+            && LauncherPortProfiles.FindById("vodka-09", standalone) is null
+            && LauncherPortProfiles.FindById("vodka-continued", standalone) is null,
+            "missing variant parents never prevent independent profile supplements");
+        check(LauncherPortProfiles.ParseCloudCatalog("""{"profiles":[]}""").Count == 0
+            && LauncherPortProfiles.ParseCloudCatalog("""{"profiles":[{"id":"custom","extends":"missing"}]}""").Count == 0,
+            "empty or unusable cloud responses cannot become successful refreshes from supplements alone");
+        check(LauncherPortProfiles.ResolveForRepo("ClemEsBot1/vodka-continued", partial,
+                new RepositoryVersion { Name = "1.1.5.1", LaunchProfileJson = "false" }) is null
+            && LauncherPortProfiles.ResolveForRepo("cgz12345/larp-nomesh-patch", partial,
+                new RepositoryVersion { Name = "0.10.1", LaunchProfileJson = "\"none\"" }) is null,
+            "a supplemented profile cannot re-enable a disabled version contract");
     }
 
     private static void CheckCatalogCache(string root, Action<bool, string> check)
@@ -117,6 +150,15 @@ internal static class Vodka09Checks
                 "embedded UTF-8 and text parsing agree on all profile IDs, option kinds and defaults");
             check(LauncherPortProfiles.BuiltInProfiles is [{ Id: "cached-profile" }],
                 "search leaves a matching previous-version cache available for launch");
+
+            File.WriteAllText(meta, System.Text.Json.JsonSerializer.Serialize(new
+            {
+                bundledHash = oldHash,
+                contentHash = "666C6877E658D16B736DF86C9E1EC4E93740294D72F69C3DB6F6B02DDA778D9D"
+            }));
+            LauncherPortProfiles.ResetCatalogStateForTesting(cache);
+            check(LauncherPortProfiles.BuiltInProfiles is [{ Id: "cached-profile" }],
+                "a stale official snapshot hash in cache metadata cannot discard a custom catalog");
 
             File.WriteAllText(meta, """{"bundledHash":"stale"}""");
             LauncherPortProfiles.ResetCatalogStateForTesting(cache);
