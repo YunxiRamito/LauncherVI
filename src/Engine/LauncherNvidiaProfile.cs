@@ -46,19 +46,46 @@ internal static class LauncherNvidiaProfile
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan ApplyTimeout = TimeSpan.FromSeconds(60);
 
+    private static bool SupportsNvProfileRepo(string? repo)
+    {
+        string trimmed = repo?.Trim() ?? string.Empty;
+        if (trimmed.Length == 0)
+            return false;
+        string name = trimmed[(trimmed.LastIndexOf('/') + 1)..];
+        return name.Equals("Beer", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Suspect", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("VIvidia", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Darner", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("yukibare", StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static bool IsCandidatePort(string? repo, string? exe)
     {
         if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
             return false;
-        // Desktop Nerr and EngineHook don't implement nvprofile or nv-profile.
+        // Desktop Nerr, EngineHook, Coroq and Clancy don't implement nvprofile or nv-profile.
         string fileName = Path.GetFileName(exe);
+        string trimmedRepo = repo?.Trim() ?? string.Empty;
+        string repoName = trimmedRepo[(trimmedRepo.LastIndexOf('/') + 1)..];
         if (string.Equals(fileName, "Nerr.exe", StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, "enginehook.exe", StringComparison.OrdinalIgnoreCase)
-            || LauncherPortRegistry.IsEngineHook(repo))
+            || string.Equals(fileName, "coroq-engine.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, "clancy.exe", StringComparison.OrdinalIgnoreCase)
+            || LauncherPortRegistry.IsEngineHook(repo)
+            || repoName.Equals("coroq", StringComparison.OrdinalIgnoreCase)
+            || repoName.Equals("clancy-larp", StringComparison.OrdinalIgnoreCase))
             return false;
-        if (LauncherPortRegistry.IsLarpFamily(repo))
+        if (LauncherPortRegistry.IsLarpFamily(repo) || SupportsNvProfileRepo(repo))
             return true;
-        if (LauncherLarpLaunch.IsPackage(exe))
+        if (LauncherLarpLaunch.IsPackage(exe) || LauncherLarpLaunch.IsVodkaPackage(exe))
+            return true;
+        if (string.Equals(fileName, "beer.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, "suspect-classic.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, "victory-suspect.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, "victory.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, "victory-amd.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, "darner.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, "yukibare.exe", StringComparison.OrdinalIgnoreCase))
             return true;
         string? dir = Path.GetDirectoryName(exe);
         return !string.IsNullOrEmpty(dir) && Directory.Exists(Path.Combine(dir, "shader-replace"));

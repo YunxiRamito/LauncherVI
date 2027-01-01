@@ -67,9 +67,24 @@ internal static class Vodka09Checks
         string staleCloud = """{"profiles":[{"id":"vodka-08","matchRepos":["skuza-oss/vodka"],"pages":[]}]}""";
         var refreshed = LauncherPortProfiles.ParseCloudCatalog(staleCloud);
         check(LauncherPortProfiles.FindById("vodka-09", refreshed) is { Id: "vodka-09" }
+            && LauncherPortProfiles.FindById("vodka-continued", refreshed) is { Id: "vodka-continued" }
             && LauncherPortProfiles.FindById("victory-bogdy", refreshed) is not null
-            && LauncherPortProfiles.FindById("vodka-rdna", refreshed) is { Id: "vodka-rdna" },
-            "an older cloud catalog retains the new 0.9, Bogdy and Vodka-RDNA profiles");
+            && LauncherPortProfiles.FindById("vodka-rdna", refreshed) is { Id: "vodka-rdna" }
+            && LauncherPortProfiles.FindById("beer", refreshed) is { Id: "beer" }
+            && LauncherPortProfiles.FindById("clancy", refreshed) is { Id: "clancy" }
+            && LauncherPortProfiles.FindById("coroq", refreshed) is { Id: "coroq" },
+            "an older cloud catalog retains vodka-09, vodka-continued, Bogdy, Vodka-RDNA, and newly bundled profiles");
+
+        var vc = LauncherPortProfiles.ResolveForRepo("ClemEsBot1/vodka-continued",
+            new RepositoryVersion { Name = "1.1.5.1", Label = "v1.1.5.1", LaunchProfileJson = "\"vodka-08\"" })!;
+        var legacy010 = LauncherPortProfiles.ResolveForRepo("cgz12345/larp-nomesh-patch",
+            new RepositoryVersion { Name = "0.10.1", Label = "v0.10.1", LaunchProfileJson = "\"vodka\"" })!;
+        check(vc.Id == "vodka-continued" && legacy010.Id == "vodka-continued"
+            && vc.FindOption("vodka_pt_full")?.TargetKey == "VODKA_PT_FULL"
+            && vc.FindOption("raw_reflections")?.Target == "ini"
+            && vc.FindOption("rain_fix")?.DefaultValue == "true"
+            && vc.FindOption("streamBudget")?.Min == 512,
+            "vodka-continued upgrades legacy vodka-08/vodka snapshots and extends vodka-09 cleanly");
 
         Vodka09BindingChecks.Run(profile, check);
         CheckCatalogCache(root, check);

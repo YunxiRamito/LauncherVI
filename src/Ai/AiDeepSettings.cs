@@ -61,7 +61,10 @@ internal static class AiDeepSettings
             ("vsync", "LARP_VSYNC") or ("hdr", "VICTORY_HDR10") or ("fpsCap", "LEONIDA_FPS_CAP") or
             ("borderless", "VICTORY_BORDERLESS") or ("fullscreen", "LEONIDA_FULLSCREEN") or
             ("ultrawide", "VICTORY_ULTRAWIDE" or "LARP_ULTRAWIDE") or ("dlss", "VICTORY_DLSS") or
-            ("fsr", "VICTORY_FSR_4K") or ("performanceMode", "VICTORY_PERFORMANCE_MODE");
+            ("fsr", "VICTORY_FSR_4K") or ("performanceMode", "VICTORY_PERFORMANCE_MODE") or
+            ("upscaler", "COROQ_UPSCALER") or ("upscaler_mode", "COROQ_UPSCALER_SCALE") or
+            ("frame_rate", "COROQ_FRAME_RATE") or ("texture_detail", "COROQ_TEXTURE_DETAIL") or
+            ("reflex", "COROQ_REFLEX") or ("ray_reconstruction", "COROQ_DLSS_RR");
     }
 
     private static bool Same(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);

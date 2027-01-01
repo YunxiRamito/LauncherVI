@@ -574,10 +574,18 @@ internal static class LauncherPortProfiles
             return null;
 
         // Published 0.9 builds still reference the 0.8 profile, including in offline snapshots.
-        bool use09 = string.Equals(repo?.Trim(), "skuza-oss/vodka", StringComparison.OrdinalIgnoreCase)
-            && version is not null && (Is09(version.Name) || Is09(version.Label));
-        static bool Is09(string value) => value.TrimStart('v', 'V').StartsWith("0.9.", StringComparison.Ordinal);
-        PortLaunchProfile? variant = use09 ? FindById("vodka-09", catalog) : null;
+        // Vodka Continued 1.x and larp-nomesh-patch 0.10.x also upgrade off legacy vodka-08/vodka snapshots.
+        string? trimmedRepoKey = repo?.Trim();
+        static bool IsPrefix(string value, string prefix) => value.TrimStart('v', 'V').StartsWith(prefix, StringComparison.Ordinal);
+        bool use09 = string.Equals(trimmedRepoKey, "skuza-oss/vodka", StringComparison.OrdinalIgnoreCase)
+            && version is not null && (IsPrefix(version.Name, "0.9.") || IsPrefix(version.Label, "0.9."));
+        bool useVodkaContinued = version is not null && (
+            (string.Equals(trimmedRepoKey, "ClemEsBot1/vodka-continued", StringComparison.OrdinalIgnoreCase)
+             && (IsPrefix(version.Name, "1.") || IsPrefix(version.Label, "1.")))
+            || (string.Equals(trimmedRepoKey, "cgz12345/larp-nomesh-patch", StringComparison.OrdinalIgnoreCase)
+                && (IsPrefix(version.Name, "0.10.") || IsPrefix(version.Label, "0.10."))));
+        PortLaunchProfile? variant = use09 ? FindById("vodka-09", catalog)
+            : useVodkaContinued ? FindById("vodka-continued", catalog) : null;
         string? overrideJson = version?.LaunchProfileJson ?? record?.LaunchProfileJson ?? ReadDiskOverrideJson(portDir);
         if (!string.IsNullOrWhiteSpace(overrideJson))
         {
@@ -666,7 +674,7 @@ internal static class LauncherPortProfiles
         // F10 may save the explicit engine default instead of omitting the INI entry.
         if (option.DefaultAlias.Length > 0 && trimmed.Equals(option.DefaultAlias, StringComparison.OrdinalIgnoreCase))
             return option.DefaultValue;
-        if (profile.Id == "vodka-09" && option.Key is "streamBudget" or "cardBudget"
+        if (profile.Id is "vodka-09" or "vodka-continued" && option.Key is "streamBudget" or "cardBudget"
             && (!int.TryParse(trimmed, out int mb) || (option.Min is { } min && mb < min)))
             return option.DefaultValue;
         if (trimmed.Length == 0 && !option.Nullable)
@@ -754,7 +762,7 @@ internal static class LauncherPortProfiles
         foreach (PortProfileOption option in profile.AllOptions())
         {
             if (!string.Equals(option.Target, "env", StringComparison.OrdinalIgnoreCase)
-                || option.SpecialRule.Length > 0 || (profile.Id == "vodka-09" && option.Key == "rain_fix"))
+                || option.SpecialRule.Length > 0 || (profile.Id is "vodka-09" or "vodka-continued" && option.Key == "rain_fix"))
                 continue;
             if (!EvaluateCondition(option.DependsOn, ValueOf))
                 continue;
@@ -1276,15 +1284,21 @@ internal static class LauncherPortProfiles
         return result;
     }
 
+    private static readonly HashSet<string> BundledSupplementIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "vodka-09", "vodka-continued", "victory-bogdy", "vodka-rdna",
+        "beer", "larp-more-better", "larp-sandwich", "gimzzy-larp", "nerr-6",
+        "clancy", "tequila", "darner", "vividia", "yukibare", "coroq",
+    };
+
     internal static IReadOnlyList<PortLaunchProfile> ParseCloudCatalog(string json)
     {
         var profiles = ParseCatalog(json);
-        // The pre-0.9 cloud catalog can arrive after startup or from disk. Retain
-        // its 0.8 edits when building the variant. Explicit cloud profiles win.
-        if (FindById("vodka-08", profiles) is not { } basis
-            || (FindById("vodka-09", profiles) is not null
-                && FindById("victory-bogdy", profiles) is not null
-                && FindById("vodka-rdna", profiles) is not null))
+        // An older cloud catalog can arrive after startup or from disk. Retain
+        // its 0.8 edits when building variants and fill in newly bundled profiles.
+        // Explicit cloud profiles always win.
+        if (FindById("vodka-08", profiles) is not { }
+            || BundledSupplementIds.All(id => FindById(id, profiles) is not null))
             return profiles;
 
         var embedded = ReadEmbeddedCatalog();
@@ -1294,9 +1308,13 @@ internal static class LauncherPortProfiles
         foreach (JsonObject node in bundled.OfType<JsonObject>())
         {
             string id = Text(node["id"]);
-            if (FindById(id, profiles) is not null) continue;
-            if (id == "vodka-09") result.Add(MergeOverride(basis, node));
-            if (id is "victory-bogdy" or "vodka-rdna" && ParseProfile(node) is { } bundledProfile)
+            if (!BundledSupplementIds.Contains(id) || FindById(id, result) is not null)
+                continue;
+            string parent = Text(node["extends"]);
+            PortLaunchProfile? bundledProfile = parent.Length == 0
+                ? ParseProfile(node)
+                : FindById(parent, result) is { } basis ? MergeOverride(basis, node) : null;
+            if (bundledProfile is not null)
                 result.Add(bundledProfile);
         }
         return result;
@@ -1493,7 +1511,9 @@ internal static class LauncherPortProfiles
         PortLaunchProfile? variant, string? repo, string? version, out PortLaunchProfile? profile)
     {
         PortLaunchProfile? Lookup(string id) =>
-            variant is not null && id.Equals("vodka-08", StringComparison.OrdinalIgnoreCase)
+            variant is not null && (id.Equals("vodka-08", StringComparison.OrdinalIgnoreCase)
+                || (variant.Id.Equals("vodka-continued", StringComparison.OrdinalIgnoreCase)
+                    && id.Equals("vodka", StringComparison.OrdinalIgnoreCase)))
                 ? variant : FindById(id, catalog);
 
         profile = null;

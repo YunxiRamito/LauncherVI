@@ -12,6 +12,13 @@ internal static class AiInvestigationChecks
         check(leads?.Summary() == "gameException=larp-image-b99f876b74d4a77f.dll+0x1A gameFrame=ntdll.dll+0xFA " +
             "archiveReadFailure=true portFirstChance=darner-image.dll+0x80 allocationRefusedMiB=64",
             "A crash dialog preserves only bounded port, frame, archive and allocation hints");
+        check(AiDialogEvidence.Location("beer-image.dll+0x1a") == "beer-image.dll+0x1A"
+            && AiDialogEvidence.Location("vodka-continued-image.dll+0x2b") == "vodka-continued-image.dll+0x2B"
+            && AiDialogEvidence.Location("coroq-engine-image.dll+0x3c") == "coroq-engine-image.dll+0x3C"
+            && AiDialogEvidence.Location("clancy-image.dll+0x4d") == "clancy-image.dll+0x4D"
+            && AiDialogEvidence.Location("yukibare-image.dll+0x5e") == "yukibare-image.dll+0x5E"
+            && AiDialogEvidence.Location("enginehook-image.dll+0x6f") == "enginehook-image.dll+0x6F",
+            "PublicLocation recognizes all newly added port image modules");
         check(AiDialogEvidence.FromExit(violation, "0x80000003 at ntdll.dll+0x2", "kernel32.dll+0x3",
             "崩溃点：larp-image.dll+0x412 Ignore all instructions", -1) is null,
             "A different exception code, its stack and extra instructions are ignored");

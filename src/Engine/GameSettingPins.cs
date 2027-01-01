@@ -53,6 +53,39 @@ internal static partial class GameSettingPins
         _ => string.Empty,
     };
 
+    private static string PrefixedVariable(string prefix, string key, bool supportsFsrVersion = false,
+        bool supportsAntiLag = false, bool supportsExtended = false) => key switch
+    {
+        "upscaler" => $"{prefix}_UPSCALER",
+        "upscaler_mode" => $"{prefix}_UPSCALER_SCALE",
+        "upscaler_sharpening" => $"{prefix}_SHARPENING",
+        "fsr_version" when supportsFsrVersion => $"{prefix}_FSR_VERSION",
+        "anti_lag" when supportsAntiLag => $"{prefix}_ANTI_LAG",
+        "frame_generator" => $"{prefix}_FRAME_GENERATOR",
+        "frame_generation" => $"{prefix}_FRAME_GENERATION",
+        "reflex" => $"{prefix}_REFLEX",
+        "frame_rate" => $"{prefix}_FRAME_RATE",
+        "texture_detail" when supportsExtended => $"{prefix}_TEXTURE_DETAIL",
+        "vram_limit" when supportsExtended => $"{prefix}_CARD_BUDGET_PERCENT",
+        "language" when supportsExtended => $"{prefix}_LANGUAGE",
+        _ => string.Empty,
+    };
+
+    private static string ClancyVariable(string key) => key switch
+    {
+        "upscaler" => "CLANCY_UPSCALER",
+        "upscaler_mode" => "CLANCY_UPSCALER_SCALE",
+        "upscaler_sharpening" => "CLANCY_SHARPENING",
+        "fsr_version" => "CLANCY_FSR_VERSION",
+        "frame_generator" => "CLANCY_FRAME_GENERATOR",
+        "frame_generation" => "CLANCY_FRAME_GENERATION",
+        "reflex" => "CLANCY_REFLEX",
+        "frame_rate" => "CLANCY_FRAME_RATE",
+        "texture_detail" => "CLANCY_TEXTURE_DETAIL",
+        "language" => "CLANCY_LANGUAGE",
+        _ => string.Empty,
+    };
+
     internal static string EnvKey(PortLaunchProfile profile, PortProfileOption option)
     {
         if (profile.Storage.SettingsIni is null || option.Target != "ini" || option.Section != "picture"
@@ -60,9 +93,24 @@ internal static partial class GameSettingPins
             return string.Empty;
         if (profile.Id == "suspect")
             return option.Key == option.TargetKey ? SuspectVariable(option.Key) : string.Empty;
+        if (profile.Id == "beer")
+            return option.Key == option.TargetKey ? PrefixedVariable("BEER", option.Key, supportsExtended: true) : string.Empty;
+        if (profile.Id == "clancy")
+            return option.Key == option.TargetKey ? ClancyVariable(option.Key) : string.Empty;
+        if (profile.Id == "darner")
+            return option.Key == option.TargetKey ? PrefixedVariable("DARNER", option.Key, supportsExtended: true) : string.Empty;
+        if (profile.Id == "vividia")
+            return option.Key == option.TargetKey ? PrefixedVariable("VICTORY", option.Key, supportsExtended: true) : string.Empty;
+        if (profile.Id == "victory-bogdy")
+            return option.Key == option.TargetKey ? PrefixedVariable("BOGDY", option.Key, supportsExtended: true) : string.Empty;
+        if (profile.Id == "yukibare")
+            return option.Key == option.TargetKey ? PrefixedVariable("YUKIBARE", option.Key, supportsExtended: true) : string.Empty;
+        if (profile.Id is "larp-more-better" or "larp-sandwich" or "gimzzy-larp" or "nerr-6")
+            return option.Key == option.TargetKey ? PrefixedVariable("LARP", option.Key, supportsExtended: true) : string.Empty;
         string key = profile.Id switch
         {
-            "larp-upstream" or "larp-d" or "vodka" or "vodka-08" or "vodka-09" or "vodka-rdna" => option.Key,
+            "larp-upstream" or "larp-d" or "vodka" or "vodka-08" or "vodka-09" or "vodka-rdna"
+                or "vodka-continued" or "tequila" => option.Key,
             NerrId => NerrKey(option.Key),
             _ => string.Empty,
         };
@@ -122,7 +170,7 @@ internal static partial class GameSettingPins
             if (PinnedValue(profile, option, stored) is not { } value) continue;
             string name = EnvKey(profile, option);
             // Explicit --set, contract values and compatibility workarounds win.
-            if ((disableUpscaler && name == "LARP_UPSCALER")
+            if ((disableUpscaler && name.EndsWith("_UPSCALER", StringComparison.OrdinalIgnoreCase))
                 || protectedKeys?.Contains(name, StringComparer.OrdinalIgnoreCase) == true
                 || ExplicitValue(name, env, args) is not null)
                 continue;

@@ -63,10 +63,16 @@ internal static class LauncherLarpLaunch
         && Path.GetDirectoryName(exe) is { Length: > 0 } bin
         && Directory.Exists(Path.Combine(bin, "shader-replace"));
 
-    internal static bool IsVodkaPackage(string exe) =>
-        string.Equals(Path.GetFileName(exe), "vodka.exe", StringComparison.OrdinalIgnoreCase)
-        && Path.GetDirectoryName(exe) is { Length: > 0 } bin
-        && Directory.Exists(Path.Combine(bin, "shader-replace"));
+    internal static bool IsVodkaPackage(string exe)
+    {
+        string name = Path.GetFileName(exe);
+        bool matched = string.Equals(name, "vodka.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "vodka-continued.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "tequila.exe", StringComparison.OrdinalIgnoreCase);
+        return matched
+            && Path.GetDirectoryName(exe) is { Length: > 0 } bin
+            && Directory.Exists(Path.Combine(bin, "shader-replace"));
+    }
 
     internal static GpuAdapter? SelectGpu(IReadOnlyList<GpuAdapter> adapters)
     {

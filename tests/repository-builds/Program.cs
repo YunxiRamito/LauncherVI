@@ -3051,10 +3051,14 @@ try
     File.WriteAllText(Path.Combine(vodkaRuntimeDir, "streamline", "sl.interposer.dll"), string.Empty);
     string vodkaExe = Path.Combine(vodkaRuntimeDir, "vodka.exe");
     var vodkaLarp = new LaunchPlan { Exe = vodkaExe, Workdir = vodkaRuntimeDir, Args = ["run", titleExe] };
+    string vodkaContinuedExe = Path.Combine(vodkaRuntimeDir, "vodka-continued.exe");
+    string tequilaExe = Path.Combine(vodkaRuntimeDir, "tequila.exe");
     Check(LauncherLarpLaunch.IsVodkaPackage(vodkaExe)
+          && LauncherLarpLaunch.IsVodkaPackage(vodkaContinuedExe)
+          && LauncherLarpLaunch.IsVodkaPackage(tequilaExe)
           && LauncherLarpLaunch.Prepare(vodkaLarp, recoveryNvidia, titleExe, recoveryRoot)
               .Env.GetValueOrDefault("LARP_STREAMLINE_DIR") == Path.Combine(vodkaRuntimeDir, "streamline"),
-        "VODKA launch receives Streamline path beside vodka.exe");
+        "VODKA launch receives Streamline path beside vodka.exe, vodka-continued.exe, and tequila.exe");
     string? previousStreamlineDir = Environment.GetEnvironmentVariable("LARP_STREAMLINE_DIR");
     try
     {
@@ -3861,9 +3865,9 @@ try
           && PortIniDocument.Load(sidecarPath).Get("Settings", "Multiplier") == "4",
         "launch mode writes sidecar RTX40MFG-UI.ini atomically and syncs dark theme");
 
-    // 4. 真实内嵌 launch-profiles.json.gz：10 份自动匹配配置档和 2 份版本专用配置档。
+    // 4. 真实内嵌 launch-profiles.json.gz：22 份自动匹配配置档和 2 份版本专用配置档。
     var builtIn = LauncherPortProfiles.BuiltInProfiles;
-    Check(builtIn.Count == 12, $"embedded launch-profiles.json loads all 12 audited profiles (got {builtIn.Count})");
+    Check(builtIn.Count == 24, $"embedded launch-profiles.json loads all 24 audited profiles (got {builtIn.Count})");
     Check(LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka") is { Id: "vodka" }
           && LauncherPortProfiles.ResolveForRepo("Decbuan/Larp-D") is { Id: "larp-d" }
           && LauncherPortProfiles.ResolveForRepo("ReTerryDavis/ReVIctory") is { Id: "revictory" }
@@ -3874,16 +3878,29 @@ try
           && LauncherPortProfiles.ResolveForRepo("ByBogdy/victory-bogdy") is { Id: "victory-bogdy" }
           && LauncherPortProfiles.ResolveForRepo("VGLALALA/vodka-rdna") is { Id: "vodka-rdna" }
           && LauncherPortProfiles.ResolveForRepo("SavageCore/EngineHook") is { Id: "enginehook" }
-          && LauncherPortProfiles.ResolveForRepo("DKSus17/Suspect") is { Id: "suspect" },
-        "all dedicated profiles match their exact repos");
+          && LauncherPortProfiles.ResolveForRepo("DKSus17/Suspect") is { Id: "suspect" }
+          && LauncherPortProfiles.ResolveForRepo("ClemEsBot1/vodka-continued") is { Id: "vodka-continued" }
+          && LauncherPortProfiles.ResolveForRepo("cgz12345/larp-nomesh-patch") is { Id: "vodka-continued" }
+          && LauncherPortProfiles.ResolveForRepo("Beer-XOF/Beer") is { Id: "beer" }
+          && LauncherPortProfiles.ResolveForRepo("larp-more-better/larp-more-better") is { Id: "larp-more-better" }
+          && LauncherPortProfiles.ResolveForRepo("MishuMocha/LarpSandwich") is { Id: "larp-sandwich" }
+          && LauncherPortProfiles.ResolveForRepo("gimzzy/GimzzyLarp") is { Id: "gimzzy-larp" }
+          && LauncherPortProfiles.ResolveForRepo("kodachromez/nerr-kodachrome") is { Id: "nerr-6" }
+          && LauncherPortProfiles.ResolveForRepo("ka1qux/clancy-larp") is { Id: "clancy" }
+          && LauncherPortProfiles.ResolveForRepo("recompdev/tequila") is { Id: "tequila" }
+          && LauncherPortProfiles.ResolveForRepo("TrustNo1/Darner") is { Id: "darner" }
+          && LauncherPortProfiles.ResolveForRepo("RedLightDOWN/VIvidia") is { Id: "vividia" }
+          && LauncherPortProfiles.ResolveForRepo("naixue2233/yukibare") is { Id: "yukibare" }
+          && LauncherPortProfiles.ResolveForRepo("EternalEXE/coroq") is { Id: "coroq" },
+        "all 24 dedicated profiles match their exact repos");
 
     string[] untouchedRepos =
     [
         "iceboerg00/larp-amd", "DelusionalWizard/DelusionFix", "recklessfish/CNF-Larp",
-        "Androtim/MiniXS", "kodachromez/nerr-kodachrome", "TrustNo1/Darner", "cgz12345/larp-nomesh-patch",
+        "Androtim/MiniXS",
     ];
     Check(untouchedRepos.All(repo => LauncherPortProfiles.ResolveForRepo(repo) is null),
-        "all 7 non-launcher repos resolve to null (classic UI unchanged)");
+        "all 4 legacy non-launcher repos resolve to null (classic UI unchanged)");
 
     // 四语完整检查：每个配置档的标题、页、节、选项、选项值均含 zh-CN / zh-Hant / en / ja。
     bool allFourLangsPresent = true;
@@ -4783,28 +4800,48 @@ Check(!LauncherLaunchMerge.LeonidaRayTracingEnabled(string.Empty), "光追空值
 // ---- 端口 registry：四张表合并后不能丢项 -------------------------------------------
 // 这四张表以前分散在四个文件里，新增端口要同时命中才算「完整支持」。
 // 合并时最容易出的事故是漏项——而且不会报错，只是某个功能静默失效。
-Check(LauncherPortRegistry.KnownProcessNames.Length == 16, "端口进程名表 16 项");
+Check(LauncherPortRegistry.KnownProcessNames.Length == 22, "端口进程名表 22 项");
 Check(LauncherPortRegistry.KnownProcessNames.Contains("victory-amd"), "进程名表包含 victory-amd");
 Check(LauncherPortRegistry.KnownProcessNames.Contains("foxhound"), "进程名表保留 foxhound");
 Check(LauncherPortRegistry.KnownProcessNames.Contains("suspect-classic"), "进程名表包含 suspect-classic");
 Check(LauncherPortRegistry.KnownProcessNames.Contains("victory-suspect"), "进程名表包含 victory-suspect");
+Check(LauncherPortRegistry.KnownProcessNames.Contains("vodka-continued"), "进程名表包含 vodka-continued");
+Check(LauncherPortRegistry.KnownProcessNames.Contains("tequila"), "进程名表包含 tequila");
+Check(LauncherPortRegistry.KnownProcessNames.Contains("clancy"), "进程名表包含 clancy");
+Check(LauncherPortRegistry.KnownProcessNames.Contains("beer"), "进程名表包含 beer");
+Check(LauncherPortRegistry.KnownProcessNames.Contains("coroq-engine"), "进程名表包含 coroq-engine");
+Check(LauncherPortRegistry.KnownProcessNames.Contains("yukibare"), "进程名表包含 yukibare");
 Check(LauncherPortRegistry.KnownProcessNames.Contains("game_scarlett_master"), "进程名表保留 game_scarlett_master");
-Check(LauncherPortRegistry.KnownSaveHomes.Length == 11, "存档 home 表 11 项");
+Check(LauncherPortRegistry.KnownSaveHomes.Length == 14, "存档 home 表 14 项");
 Check(LauncherPortRegistry.KnownSaveHomes.Contains("enginehook"), "存档 home 表包含 enginehook");
 Check(LauncherPortRegistry.KnownSaveHomes.Contains("KLBF Lab"), "存档 home 表保留带空格的 KLBF Lab");
 Check(LauncherPortRegistry.KnownSaveHomes.Contains("Suspect"), "存档 home 表包含 Suspect");
+Check(LauncherPortRegistry.KnownSaveHomes.Contains("beer"), "存档 home 表包含 beer");
+Check(LauncherPortRegistry.KnownSaveHomes.Contains("Coroq"), "存档 home 表包含 Coroq");
+Check(LauncherPortRegistry.KnownSaveHomes.Contains("yukibare"), "存档 home 表包含 yukibare");
 
 Check(LauncherPortRegistry.IsLarpFamily("gamingwithhomie/larp"), "larp 家族：gamingwithhomie/larp");
 Check(LauncherPortRegistry.IsLarpFamily("skuza-oss/vodka"), "larp 家族：vodka");
 Check(LauncherPortRegistry.IsLarpFamily("Decbuan/Larp-D"), "larp 家族：Larp-D");
 Check(LauncherPortRegistry.IsLarpFamily("recklessfish/CNF-Larp"), "larp 家族：CNF-Larp");
+Check(LauncherPortRegistry.IsLarpFamily("MishuMocha/LarpSandwich"), "larp 家族：LarpSandwich");
+Check(LauncherPortRegistry.IsLarpFamily("recompdev/tequila"), "larp 家族：tequila");
 Check(!LauncherPortRegistry.IsLarpFamily("Zelbrad/VIda"), "非 larp 家族：VIda");
+Check(!LauncherPortRegistry.IsLarpFamily("Beer-XOF/Beer") && LauncherPortRegistry.UsesLarpPipeline("Beer-XOF/Beer"),
+    "Beer 独立环境变量前缀但复用 larp 管线检测");
 
 Check(LauncherPortRegistry.SaveHomeFor("gamingwithhomie/larp") == "larp", "larp 仓库落在 larp home");
 Check(LauncherPortRegistry.SaveHomeFor("Decbuan/Larp-D") == "larp", "Larp-D 落在 larp home");
+Check(LauncherPortRegistry.SaveHomeFor("recompdev/tequila") == "larp", "tequila 落在 larp home");
+Check(LauncherPortRegistry.SaveHomeFor("Beer-XOF/Beer") == "beer", "Beer 落在 beer home");
+Check(LauncherPortRegistry.SaveHomeFor("EternalEXE/coroq") == "Coroq", "Coroq 落在 Coroq home");
+Check(LauncherPortRegistry.SaveHomeFor("naixue2233/yukibare") == "yukibare", "yukibare 落在 yukibare home");
+Check(LauncherPortRegistry.SaveHomeFor("RedLightDOWN/VIvidia") == "victory", "VIvidia 落在 victory home");
 Check(LauncherPortRegistry.SaveHomeFor("some/mandy") == "leonida", "mandy 落在 leonida home");
 Check(LauncherPortRegistry.SaveHomeFor("unknown/repo") == string.Empty, "未知仓库没有 home 提示");
 Check(LauncherPortRegistry.UsesDirectDataDir("gamingwithhomie/larp"), "larp 直接用 <dataDir>/<titleId>");
+Check(LauncherPortRegistry.UsesDirectDataDir("Beer-XOF/Beer"), "Beer 直接用 <dataDir>/<titleId>");
+Check(LauncherPortRegistry.UsesDirectDataDir("EternalEXE/coroq"), "Coroq 直接用 <dataDir>/<titleId>");
 Check(!LauncherPortRegistry.UsesDirectDataDir("Zelbrad/VIda"), "victory 家族不套用直接布局");
 
 Check(LauncherPortRegistry.HeadlessCandidates.Length == 5, "无窗口入口表 5 项");
@@ -5835,12 +5872,23 @@ async Task CheckRepositoryContractsAsync()
     try
     {
         string nvDummyExe = Path.Combine(nvTempDir, "port.exe");
+        string clancyExe = Path.Combine(nvTempDir, "clancy.exe");
+        string coroqExe = Path.Combine(nvTempDir, "coroq-engine.exe");
         File.WriteAllText(nvDummyExe, "stub");
+        File.WriteAllText(clancyExe, "stub");
+        File.WriteAllText(coroqExe, "stub");
         Check(LauncherNvidiaProfile.IsCandidatePort("gimzzy/GimzzyLarp", nvDummyExe)
               && LauncherNvidiaProfile.IsCandidatePort("larpcity/larpcity-neo", nvDummyExe)
               && LauncherNvidiaProfile.IsCandidatePort("ByBogdy/victory-bogdy", nvDummyExe)
-              && !LauncherNvidiaProfile.IsCandidatePort("TrustNo1/Darner", nvDummyExe),
-            "NVIDIA shader heap candidate check recognizes GimzzyLarp, larpcity-neo, and victory-bogdy");
+              && LauncherNvidiaProfile.IsCandidatePort("TrustNo1/Darner", nvDummyExe)
+              && LauncherNvidiaProfile.IsCandidatePort("Beer-XOF/Beer", nvDummyExe)
+              && LauncherNvidiaProfile.IsCandidatePort("DKSus17/Suspect", nvDummyExe)
+              && LauncherNvidiaProfile.IsCandidatePort("RedLightDOWN/VIvidia", nvDummyExe)
+              && LauncherNvidiaProfile.IsCandidatePort("naixue2233/yukibare", nvDummyExe)
+              && LauncherNvidiaProfile.IsCandidatePort("recompdev/tequila", nvDummyExe)
+              && !LauncherNvidiaProfile.IsCandidatePort("ka1qux/clancy-larp", clancyExe)
+              && !LauncherNvidiaProfile.IsCandidatePort("EternalEXE/coroq", coroqExe),
+            "NVIDIA shader heap candidate check covers all verified nv-profile ports and excludes clancy/coroq");
     }
     finally
     {

@@ -108,5 +108,29 @@ internal static class GameSettingPinChecks
         check(Resolve("6.0.2").FindOption("n54_fg")!.Target == "env" &&
             Resolve("6.0", "another/port").FindOption("n54_fg")!.Target == "env", "unknown contracts unchanged");
         check(File.ReadAllText(path) == initial, "projection, pin, launch and unpin leave settings.ini intact");
+
+        // Verify port-specific pin env prefixes and RDNA disableUpscaler across newly added profiles.
+        foreach (var (portRepo, expectedEnvPrefix) in new[]
+        {
+            ("Beer-XOF/Beer", "BEER_"),
+            ("ka1qux/clancy-larp", "CLANCY_"),
+            ("TrustNo1/Darner", "DARNER_"),
+            ("RedLightDOWN/VIvidia", "VICTORY_"),
+            ("ByBogdy/victory-bogdy", "BOGDY_"),
+            ("naixue2233/yukibare", "YUKIBARE_"),
+            ("ClemEsBot1/vodka-continued", "LARP_"),
+            ("recompdev/tequila", "LARP_"),
+        })
+        {
+            var p = LauncherPortProfiles.ResolveForRepo(portRepo)!;
+            var u = p.FindOption("upscaler")!;
+            string? uEnv = GameSettingPins.EnvKey(p, u);
+            check(uEnv == expectedEnvPrefix + "UPSCALER", $"{portRepo} maps upscaler pin to {expectedEnvPrefix}UPSCALER");
+            GameSettingPins.SetPin(Save, portRepo, p, u, "fsr");
+            check(Plan(p).Env.GetValueOrDefault(uEnv!) == "fsr"
+                && !Plan(p, workaround: true).Env.ContainsKey(uEnv!),
+                $"{portRepo} honors upscaler pin and RDNA disableUpscaler workaround");
+            saved.Clear();
+        }
     }
 }

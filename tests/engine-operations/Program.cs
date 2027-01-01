@@ -924,6 +924,11 @@ try
         && LauncherSaves.UsesDirectDataDir("Androtim/MiniXS")
         && LauncherSaves.UsesDirectDataDir("kodachromez/nerr-kodachrome")
         && LauncherSaves.UsesDirectDataDir("ProjectLeonida/mandy")
+        && LauncherSaves.UsesDirectDataDir("recompdev/tequila")
+        && LauncherSaves.UsesDirectDataDir("Beer-XOF/Beer")
+        && LauncherSaves.UsesDirectDataDir("EternalEXE/coroq")
+        && LauncherSaves.UsesDirectDataDir("MishuMocha/LarpSandwich")
+        && LauncherSaves.UsesDirectDataDir("ka1qux/clancy-larp")
         && !LauncherSaves.UsesDirectDataDir("TrustNo1/Darner")
         && !LauncherSaves.UsesDirectDataDir("ReTerryDavis/ReVIctory")
         && !LauncherSaves.UsesDirectDataDir("eikkapine/jaxe"),
