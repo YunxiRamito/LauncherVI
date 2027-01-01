@@ -120,5 +120,59 @@ public sealed partial class ModsPane
             Show(new(true, ""), string.Format(locale.Get("modsRollbackSkipFailed"), "1.0"));
             Program.Record($"PASS {language} rollback failure, skipped version and rejected preference");
         }
+        await WorkshopPane.CheckUrsaUpgradeReviewAsync(window, pane.DialogTheme, text, root);
+    }
+}
+
+public sealed partial class WorkshopPane
+{
+    // No download, account or activator. Drive the real picker through the second
+    // confirmation, where cancelling must discard the entire upgrade choice.
+    internal static async Task CheckUrsaUpgradeReviewAsync(Window window, LauncherDialogTheme theme,
+        LauncherText text, string root)
+    {
+        var pane = new WorkshopPane { DialogTheme = theme };
+        pane.ApplyLocalization(text);
+        window.Content = pane;
+        await AiChatDrawerPane.Until(() => pane.IsLoaded, "workshop picker host loaded");
+        var build = new ModTargetBuild("skuza-oss/vodka", "0.9.6", "review", root, "vodka.exe");
+        var names = new Dictionary<string, string> { ["en"] = "Ursa" };
+        var core = new PackComponent("core", "0.6.1", names, true, "", "", 100, new string('a', 64), [], "", "");
+        var car = core with { Id = "ursa_p7", Required = false, Sha256 = new string('b', 64), Requires = ["core"] };
+        var item = new WorkshopItem("community.ursa", "mod", "mod-pack", "0.6.1", "", "Ursa",
+            names, names, [], [build.Repo], [], [], null, null, null, 200, 0, false, "", "")
+            { Pack = new("ursa-v1", [core, car], "ursa") };
+        var old = new WorkshopInstalledRecord
+        {
+            Id = item.Id, Kind = item.Kind, SourceType = "workshop", Enabled = true,
+            Version = "0.6.0", PackLayout = "ursa-v1", InstalledPath = root,
+            PackComponents =
+            [
+                new("core", "0.6.0", new string('c', 64), false, ["plugins/ursa_core.asi"], "", [], Required: true),
+                new("ursa_x2", "0.6.0", new string('d', 64), false, ["mods/stream/seasparrow.zft"], "", ["core"], Required: false)
+            ]
+        };
+        ContentDialog? Dialog(string id) => VisualTreeHelper.GetOpenPopupsForXamlRoot(pane.XamlRoot)
+            .Where(p => p.IsOpen).Select(p => p.Child).OfType<ContentDialog>().FirstOrDefault(d =>
+                d.IsLoaded && AutomationProperties.GetAutomationId(d) == id);
+        var choice = pane.ChoosePackComponentsAsync(item, build, old, null, () => pane.IsLoaded,
+            PackManageAction.Update, localOnly: false, keepInstalled: false);
+        await AiChatDrawerPane.Until(() => Dialog("WorkshopPackComponents") is { IsPrimaryButtonEnabled: true },
+            "Ursa update picker allows review");
+        await AiChatDrawerPane.ClickDialogAsync(Dialog("WorkshopPackComponents")!, true);
+        await AiChatDrawerPane.Until(() => Dialog("WorkshopPackReviewRemoval") != null, "Ursa removal needs confirmation");
+        var review = Dialog("WorkshopPackReviewRemoval")!;
+        if (!MentionsX2(review)) throw new InvalidOperationException("Review did not identify the retired X2.");
+        await AiChatDrawerPane.ClickDialogAsync(review, false);
+        if (await choice is not null) throw new InvalidOperationException("Cancel accepted the upgrade.");
+        Program.Record("PASS Ursa X2 removal named and upgrade cancelled");
+
+        static bool MentionsX2(DependencyObject parent)
+        {
+            if (parent is TextBlock label && label.Text.Contains("X2")) return true;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+                if (MentionsX2(VisualTreeHelper.GetChild(parent, i))) return true;
+            return false;
+        }
     }
 }
