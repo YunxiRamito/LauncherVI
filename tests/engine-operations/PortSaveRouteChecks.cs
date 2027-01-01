@@ -154,10 +154,10 @@ internal static class PortSaveRouteChecks
                 [..new byte[0x24], ..System.Text.Encoding.Unicode.GetBytes($"Test {slot} (42%)")]);
             return path;
         }
-        Put(1, 2, false);
+        string earlier = Put(1, 2, false);
         string saved = Put(1, 10, true);
-        Put(15, 0, false);
-        Put(1, 1, false, "scid-other");
+        string autosave = Put(15, 0, false);
+        string other = Put(1, 1, false, "scid-other");
         Put(3, 1, false, "wrong-service");
         string bad = Put(4, 1, false);
         File.AppendAllText(Path.Combine(bad, "manifest"), "trailing");
@@ -170,18 +170,52 @@ internal static class PortSaveRouteChecks
             "CNF reads counted manifests, matches names in either order, chooses v10 over v2 and rejects malformed metadata");
         check(!LauncherSaves.IsValidSaveTarget(player, settings) &&
             LauncherSaves.ListSlotsReadOnly(player).Count == 0, "native slots cannot be targeted by standard imports");
+        string Entry(string path) => "GameSave/" + Path.GetRelativePath(Path.Combine(root, "cnf", "GameSave"), path).Replace('\\', '/');
+        string Write(string name, string? selected = null)
+        {
+            string zip = Path.Combine(root, name);
+            using var output = File.Create(zip);
+            LauncherSaves.WriteCnfArchive(player, output, selected);
+            return zip;
+        }
         foreach (string? selected in new[] { chosen.Dir, null })
         {
-            string zip = Path.Combine(root, selected is null ? "all.zip" : "one.zip");
-            using (var output = File.Create(zip)) LauncherSaves.WriteCnfArchive(player, output, selected);
+            string zip = Write(selected is null ? "all.zip" : "one.zip", selected);
             var info = LauncherSaves.InspectBackup(zip);
             using var archive = System.IO.Compression.ZipFile.OpenRead(zip);
             check(info.Status == "cnf" && info.SlotCount == (selected is null ? 3 : 1) &&
                 archive.Entries.All(e => !e.FullName.Contains("ignore") && !e.FullName.Contains("wrong-service")) &&
-                archive.GetEntry("GameSave/" + Path.GetRelativePath(Path.Combine(root, "cnf", "GameSave"),
-                    Path.Combine(saved, "1")).Replace('\\', '/'))?.Length == 3,
+                archive.GetEntry(Entry(saved) + "/1")?.Length == 3,
                 "CNF archive retains native layout and exact provider selection without enabling generic restore");
         }
+
+        string empty = Directory.CreateDirectory(Path.Combine(chosen.Dir, "v11")).FullName;
+        string pending = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(other)!, "v2")).FullName;
+        string temporary = Path.Combine(pending, "0.tmp");
+        File.WriteAllText(temporary, "unfinished");
+        string history = Write("history.zip");
+        var summary = LauncherSaves.InspectBackup(history);
+        using (var archive = System.IO.Compression.ZipFile.OpenRead(history))
+        {
+            check(LauncherSaves.ReadCnfChoices(player).Slots.Single().Slot.IsAutosave &&
+                summary is { Status: "cnf", SlotCount: 1 } && summary.FileCount == archive.Entries.Count - 2,
+                "CNF backup counts only current progress, not empty version markers or superseded slots");
+            check(archive.GetEntry(Entry(empty) + "/")?.Length == 0 && archive.GetEntry(Entry(earlier) + "/0")?.Length == 3 &&
+                archive.GetEntry(Entry(saved) + "/1")?.Length == 3 && !Directory.EnumerateFileSystemEntries(empty).Any(),
+                "CNF preserves an empty latest version and all previous versions without changing the source");
+            check(archive.GetEntry(Entry(pending) + "/")?.Length == 0 && archive.GetEntry(Entry(other) + "/0")?.Length == 3 &&
+                archive.GetEntry(Entry(temporary)) is null && File.ReadAllText(temporary) == "unfinished",
+                "CNF keeps the version marker but not temporary payloads when a write is unfinished");
+        }
+
+        string oversized = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(autosave)!, "v18446744073709551616")).FullName;
+        File.WriteAllText(Path.Combine(oversized, "0"), "ignored");
+        string overflow = Write("overflow.zip");
+        using var exported = System.IO.Compression.ZipFile.OpenRead(overflow);
+        check(LauncherSaves.ReadCnfChoices(player).Slots.Single().Slot.Version == "v0" &&
+            LauncherSaves.InspectBackup(overflow) is { Status: "cnf", SlotCount: 1 } &&
+            exported.Entries.All(e => !e.FullName.StartsWith(Entry(oversized) + "/", StringComparison.Ordinal)),
+            "CNF scan and archive both ignore version numbers beyond UInt64 without losing valid progress");
     }
 
     private static async Task CheckProfileAsync(Action<bool, string> check)

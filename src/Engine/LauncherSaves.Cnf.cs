@@ -63,10 +63,14 @@ internal static partial class LauncherSaves
         }
     }
 
-    private static DirectoryInfo? CnfLatest(DirectoryInfo container, FolderBudget budget) =>
-        budget.Read(container).OfType<DirectoryInfo>()
-            .Where(dir => VersionPattern.IsMatch(dir.Name) && ulong.TryParse(dir.Name.AsSpan(1), out _))
-            .OrderByDescending(dir => ulong.Parse(dir.Name.AsSpan(1), CultureInfo.InvariantCulture)).FirstOrDefault();
+    private static ulong? CnfVersion(string name) => VersionPattern.IsMatch(name) &&
+        ulong.TryParse(name.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : null;
+
+    private static IEnumerable<(DirectoryInfo Dir, ulong Number)> CnfVersions(DirectoryInfo container, FolderBudget budget)
+    {
+        foreach (var dir in budget.Read(container).OfType<DirectoryInfo>())
+            if (CnfVersion(dir.Name) is { } number) yield return (dir, number);
+    }
 
     internal static SlotList ReadCnfChoices(string root)
     {
@@ -79,7 +83,7 @@ internal static partial class LauncherSaves
         {
             try
             {
-                var latest = CnfLatest(container, budget);
+                var latest = CnfVersions(container, budget).OrderByDescending(v => v.Number).Select(v => v.Dir).FirstOrDefault();
                 if (latest is null || !SafeSaveEntry(latest)) continue;
                 var files = budget.Read(latest).OfType<FileInfo>().Where(SafeSaveEntry).ToDictionary(f => f.Name);
                 if (!files.TryGetValue("manifest", out var file)) continue;
@@ -116,9 +120,11 @@ internal static partial class LauncherSaves
             {
                 if (selected != null && !SavePathComparer.Equals(container.FullName, selected)) continue;
                 if (!SafeSaveEntry(container)) throw new InvalidDataException();
-                foreach (var version in budget.Read(container).OfType<DirectoryInfo>().Where(d => VersionPattern.IsMatch(d.Name)))
+                foreach (var (version, _) in CnfVersions(container, budget))
                 {
                     if (!SafeSaveEntry(version)) throw new InvalidDataException();
+                    string prefix = $"{CnfArchiveRoot}{service.Name}/{container.Name}/{version.Name}/";
+                    bool empty = true;
                     foreach (var file in budget.Read(version).OfType<FileInfo>().Where(f => CnfBlob.IsMatch(f.Name)))
                     {
                         if (!SafeSaveEntry(file) || file.Length > MaxSlotBytes ||
@@ -126,8 +132,11 @@ internal static partial class LauncherSaves
                             !LauncherPaths.TryResolveFileInside(full, Path.GetRelativePath(full, file.FullName), out var path))
                             throw new InvalidDataException();
                         budget.CountBytes(file.Length);
-                        zip.CreateEntryFromFile(path, CnfArchiveRoot + Path.GetRelativePath(full, path).Replace('\\', '/'));
+                        zip.CreateEntryFromFile(path, prefix + file.Name);
+                        empty = false;
                     }
+                    // An empty or temporary-only version still supersedes earlier progress.
+                    if (empty) zip.CreateEntry(prefix);
                 }
             }
         }
@@ -137,6 +146,7 @@ internal static partial class LauncherSaves
     {
         var files = new Dictionary<string, ZipArchiveEntry>(SavePathComparer);
         var latest = new Dictionary<string, (ulong Number, string Prefix, string Hash)>(SavePathComparer);
+        int fileCount = 0;
         long bytes = 0;
         foreach (var file in zip.Entries)
         {
@@ -144,8 +154,9 @@ internal static partial class LauncherSaves
                 !files.TryAdd(file.FullName, file) || file.Length > MaxSlotBytes) throw new InvalidDataException();
             string[] parts = file.FullName[CnfArchiveRoot.Length..].Split('/');
             if (parts.Length != 4 || !CnfService.IsMatch(parts[0]) || !CnfContainer.IsMatch(parts[1]) ||
-                !VersionPattern.IsMatch(parts[2]) || !ulong.TryParse(parts[2].AsSpan(1), out var version) ||
-                !CnfBlob.IsMatch(parts[3])) throw new InvalidDataException();
+                CnfVersion(parts[2]) is not { } version ||
+                (parts[3].Length == 0 ? file.Length != 0 : !CnfBlob.IsMatch(parts[3]))) throw new InvalidDataException();
+            if (parts[3].Length != 0) fileCount++;
             bytes = checked(bytes + file.Length);
             if (bytes > LauncherArchive.MaxExpandedBytes) throw new InvalidDataException();
             string key = parts[0] + "/" + parts[1];
@@ -161,6 +172,6 @@ internal static partial class LauncherSaves
                 files.TryGetValue(prefix + spec.Data, out var data) && data.Length > 0 &&
                 files.TryGetValue(prefix + spec.Header, out var header) && header.Length > 0) slots++;
         }
-        return new(files.Count, slots, bytes, slots > 0 ? "cnf" : "no_save_slots");
+        return new(fileCount, slots, bytes, slots > 0 ? "cnf" : "no_save_slots");
     }
 }
