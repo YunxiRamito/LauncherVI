@@ -36,6 +36,7 @@ internal static class CloudSaveChecks
         }
         finally
         {
+            LauncherData.ResponseFormats = [];
             LauncherData.RequestAsync = request;
             LauncherAccountClient.CurrentSession = previous;
             LauncherOnlineStatus.Current = status;
@@ -128,6 +129,7 @@ internal static class CloudSaveChecks
             return Task.FromResult(message.RequestUri!.AbsolutePath == path
                 ? Json(new { ok = true, format, items = new[] { native } }) : archive);
         };
+        LauncherData.ResponseFormats = [format];
         Check(await cnf.UploadAsync(item.SlotId, archive, default) == native &&
             (await cnf.ListAsync(default)).Single() == native &&
             archive.SequenceEqual(await cnf.DownloadAsync(native, default)), "CNF upload, list and verified download");
@@ -136,6 +138,13 @@ internal static class CloudSaveChecks
         await Reject<InvalidDataException>(() => client.DownloadAsync(native, default), "generic client refuses CNF download");
         Check(methods.SequenceEqual([HttpMethod.Post, HttpMethod.Get, HttpMethod.Get, HttpMethod.Delete]),
             "mismatched items rejected before sending a request");
+        foreach (var headers in new string[][] { [], ["other"], [format, format] })
+        {
+            LauncherData.ResponseFormats = headers;
+            await Reject<InvalidDataException>(() => cnf.DownloadAsync(native, default),
+                "missing, wrong or duplicated format header rejects even a matching archive");
+        }
+        LauncherData.ResponseFormats = [format];
         LauncherData.RequestAsync = (_, _, _) => Task.FromResult(Json(new { ok = true, items = Array.Empty<object>() }));
         await Reject<InvalidDataException>(() => cnf.ListAsync(default), "unmarked empty list from an old gateway");
         LauncherData.RequestAsync = (_, _, _) => Task.FromResult(Json(new { ok = true, format, items = new[] { item } }));
@@ -145,6 +154,8 @@ internal static class CloudSaveChecks
             Check(!message.Headers.Contains("X-Save-Format"), "switching back leaves generic requests unchanged");
             return Task.FromResult(list);
         };
+        await Reject<InvalidDataException>(() => client.ListAsync(default), "generic client rejects a native response header");
+        LauncherData.ResponseFormats = [];
         Check((await cnf.ForRepository("other/cnf-v2").ListAsync(default)).Single() == item, "generic list restored");
 
         using var interrupted = new CancellationTokenSource();

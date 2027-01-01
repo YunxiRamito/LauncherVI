@@ -37,6 +37,16 @@ namespace LauncherVI
         internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
         internal static Func<HttpRequestMessage, int, CancellationToken, Task<byte[]>> RequestAsync =
             (_, _, _) => throw new InvalidOperationException("Unexpected HTTP request.");
+        internal static string[] ResponseFormats = [];
+        internal static async Task<byte[]> RequestCheckedAsync(HttpRequestMessage request, int maxBytes,
+            CancellationToken token, Action<System.Net.Http.Headers.HttpResponseHeaders> validate)
+        {
+            var bytes = await RequestAsync(request, maxBytes, token);
+            using var response = new HttpResponseMessage();
+            if (ResponseFormats.Length > 0) response.Headers.Add("X-Save-Format", ResponseFormats);
+            validate(response.Headers);
+            return bytes;
+        }
     }
 
     internal static class LauncherBuildInfo

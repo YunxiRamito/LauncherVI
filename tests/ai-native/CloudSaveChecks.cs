@@ -416,7 +416,7 @@ public sealed partial class LauncherRepositoryPane
             Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), slot, format);
         if (loseReceipt) return (item, bytes);
         var reply = JsonSerializer.SerializeToUtf8Bytes(new { ok = true, item, format }, LauncherData.Json);
-        await WriteCloudResponseAsync(stream, reply, "application/json", ct);
+        await WriteCloudResponseAsync(stream, reply, "application/json", format, ct);
         return (item, bytes);
     }
 
@@ -433,12 +433,13 @@ public sealed partial class LauncherRepositoryPane
         while (await reader.ReadLineAsync(ct) is { Length: > 0 } line)
             if (line.StartsWith("X-Save-Format:", StringComparison.OrdinalIgnoreCase)) format = line.Split(':')[1].Trim();
         if (format != (cnf ? "cnf-v1" : null)) throw new InvalidDataException("Unexpected cloud format.");
-        await WriteCloudResponseAsync(stream, reply, delete || suffix.Length == 0 ? "application/json" : "application/zip", ct);
+        await WriteCloudResponseAsync(stream, reply, delete || suffix.Length == 0 ? "application/json" : "application/zip", format, ct);
     }
 
-    private static async Task WriteCloudResponseAsync(Stream stream, byte[] reply, string type, CancellationToken ct)
+    private static async Task WriteCloudResponseAsync(Stream stream, byte[] reply, string type, string? format, CancellationToken ct)
     {
-        await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {reply.Length}\r\nContent-Type: {type}\r\nConnection: close\r\n\r\n"), ct);
+        var marker = format is null ? "" : $"X-Save-Format: {format}\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {reply.Length}\r\nContent-Type: {type}\r\n{marker}Connection: close\r\n\r\n"), ct);
         await stream.WriteAsync(reply, ct);
     }
 }

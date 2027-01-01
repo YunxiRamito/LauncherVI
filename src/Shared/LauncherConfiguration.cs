@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.VisualBasic;
@@ -278,12 +279,17 @@ internal static class LauncherData
     internal static Task<byte[]> RequestAsync(HttpRequestMessage request, int maxBytes, CancellationToken cancellation) =>
         RequestWithClientAsync(Http, request, maxBytes, cancellation);
 
+    internal static Task<byte[]> RequestCheckedAsync(HttpRequestMessage request, int maxBytes,
+        CancellationToken cancellation, Action<HttpResponseHeaders> validateHeaders) =>
+        RequestWithClientAsync(Http, request, maxBytes, cancellation, validateHeaders);
+
     private static async Task<byte[]> RequestWithClientAsync(HttpClient client, HttpRequestMessage request, int maxBytes,
-        CancellationToken cancellation)
+        CancellationToken cancellation, Action<HttpResponseHeaders>? validateHeaders = null)
     {
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException("Launcher service request failed.", null, response.StatusCode);
+        validateHeaders?.Invoke(response.Headers);
         if (response.Content.Headers.ContentLength > maxBytes)
             throw new InvalidDataException("Launcher response exceeded the size limit.");
 

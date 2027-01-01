@@ -143,6 +143,15 @@ internal sealed class LauncherCloudSaveClient
         }
     }
 
+    // Downloads have no JSON envelope. Verify the namespace before reading any response body.
+    private void ValidateFormat(HttpResponseHeaders headers)
+    {
+        if (headers.TryGetValues("X-Save-Format", out var values)
+            ? _format is null || !values.SequenceEqual([_format], StringComparer.Ordinal)
+            : _format is not null)
+            throw new InvalidDataException("Unexpected cloud save format.");
+    }
+
     private async Task<byte[]> TransferAsync(HttpMethod method, string path, int maxBytes, CancellationToken token,
         string? slotId, byte[]? upload, Action<long, long>? report)
     {
@@ -168,7 +177,7 @@ internal sealed class LauncherCloudSaveClient
                     request.Content = report is null ? new ByteArrayContent(upload) : new UploadContent(upload, report);
                     request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
                 }
-                try { return await LauncherData.RequestAsync(request, maxBytes, token).ConfigureAwait(false); }
+                try { return await LauncherData.RequestCheckedAsync(request, maxBytes, token, ValidateFormat).ConfigureAwait(false); }
                 catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized)
                 {
                     Check(token);
