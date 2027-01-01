@@ -339,18 +339,20 @@ namespace LauncherVI
 
         private static async Task CheckRequiredAsync(UpdateRelease release)
         {
-            foreach (var path in new[] { "ok", "close", "cancel", "expired", "replace", "busy", "fault", "begin", "retry", "offline" })
+            foreach (var path in new[] { "ok", "close", "cancel", "cancel-check", "expired", "replace", "busy", "fault", "begin", "retry", "offline" })
             {
                 var operation = new UpdateOperation();
                 bool active = true;
                 UpdateRelease? candidate = release;
                 int attempts = 0, checks = 0, refreshes = 0, downloads = 0, errors = 0, retries = 0, closed = 0, progress = 0;
                 var session = new RequiredUpdateSession(operation, default, () => active, () => candidate);
+                string status = "";
                 var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 Action<int>? late = null;
                 Task Run() => session.RunAsync(() =>
                 {
                     attempts++;
+                    status = "checking";
                     if (path == "begin") throw new IOException();
                 }, () => { checks++; return gate.Task; }, () => path == "offline",
                     _ => { refreshes++; return Task.CompletedTask; }, () => path == "busy",
@@ -358,6 +360,12 @@ namespace LauncherVI
                     {
                         downloads++;
                         late = report;
+                        if (path == "cancel-check")
+                        {
+                            // A running disk read can finish normally after Esc. Selection then returns Stale.
+                            session.Cancel();
+                            return Task.FromResult(false);
+                        }
                         if (path == "expired") active = false;
                         if (path == "replace") candidate = null;
                         if (path == "fault") throw new IOException();
@@ -366,7 +374,12 @@ namespace LauncherVI
                         starting();
                         token.ThrowIfCancellationRequested();
                         return Task.FromResult(true);
-                    }, _ => progress++, _ => { }, () => retries++, () => closed++, _ => errors++);
+                    }, _ => progress++, key => status = key, () =>
+                    {
+                        if (path is "cancel" or "cancel-check")
+                            Check(status.Length == 0, $"checking status left on retry: {path}");
+                        retries++;
+                    }, () => closed++, _ => errors++);
                 var pending = Run();
                 if (path != "begin") await Run();
                 if (path == "close") session.Close();

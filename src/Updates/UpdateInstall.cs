@@ -325,7 +325,6 @@ internal sealed class RequiredUpdateSession(UpdateOperation operation, Cancellat
         }
         catch (OperationCanceledException) when (action.IsCancellationRequested)
         {
-            if (Active()) status("");
             return;
         }
         catch (Exception error)
@@ -347,6 +346,8 @@ internal sealed class RequiredUpdateSession(UpdateOperation operation, Cancellat
             if (Active())
             {
                 _retry = true;
+                // Cancellation may return a stale result without throwing.
+                if (action.IsCancellationRequested) status("");
                 retry();
             }
         }
