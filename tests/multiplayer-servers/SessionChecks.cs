@@ -214,10 +214,35 @@ internal static class SessionChecks
                 directory = [listing];
                 await page.RefreshAsync(page.PageToken);
                 check(page.Labels().Action == "join", "Ursa does not opt in implicitly");
-                directory = [listing with { UrsaFairPlay = JsonSerializer.SerializeToElement(true) }];
+                directory = [listing with { UrsaFairPlay = JsonSerializer.SerializeToElement(true) },
+                    listing with { Id = "community", RequiredPacks = [] }];
+                page.SelectView(official: false);
+                await lifetime.Latest;
                 await page.RefreshAsync(page.PageToken);
+                check(await page.SelectAsync(page.Snapshot.Servers.Single(s => !s.IsOfficial), page.PageToken),
+                    "select a community server before opening the official page");
+                string savedSelection = File.ReadAllText(historyPath);
+                page.SelectView(official: true);
+                await lifetime.Latest;
                 check(page.Labels() == ("retry", "fairPlay"), "extra mods have their own retry action");
                 int priorConnections = connects, priorPrompts = prompts, priorHandoffs = handoffs, priorAccess = accessRequests;
+                foreach (var issue in new[] { MultiplayerEnvironmentIssue.ExtraMods,
+                    MultiplayerEnvironmentIssue.SixMInvalid, MultiplayerEnvironmentIssue.Inaccessible })
+                {
+                    MultiplayerEnvironment.Observed = new(issue, 214);
+                    page.Recheck();
+                    await lifetime.Latest;
+                    check(page.Labels().Action == "retry", $"{issue} offers retry instead of join");
+                    MultiplayerEnvironment.Observed = ready;
+                    await Join();
+                    check(page.Labels().Action == "join" && page.Snapshot.Selected == community.Key &&
+                        File.ReadAllText(historyPath) == savedSelection && accessRequests == priorAccess &&
+                        handoffs == priorHandoffs && connects == priorConnections,
+                        $"{issue} retry must not select, request access or launch after cleanup");
+                }
+                MultiplayerEnvironment.Observed = extra;
+                check(await page.SelectAsync(page.Target, page.PageToken) && page.Selected("@ursa"),
+                    "also exercise retry with the official server already selected");
                 await Join();
                 check(page.Labels() == ("retry", "fairPlay") && prompts == priorPrompts && accessRequests == priorAccess &&
                     handoffs == priorHandoffs && connects == priorConnections, "retry cannot install or join with extra mods");

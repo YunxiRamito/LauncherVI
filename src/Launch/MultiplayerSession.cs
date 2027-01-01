@@ -306,6 +306,9 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         return null;
     }
 
+    private static bool RetryOnly(MultiplayerEnvironmentIssue? issue) => issue is
+        MultiplayerEnvironmentIssue.ExtraMods or MultiplayerEnvironmentIssue.SixMInvalid or MultiplayerEnvironmentIssue.Inaccessible;
+
     internal async Task JoinAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -314,13 +317,13 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
         if (view.Busy()) { view.Error("busy"); return; }
         if (!Selected(server.Key))
         {
+            // SelectAsync persists the server and replaces the probe. A retry is not consent to either select or join.
+            if (RetryOnly(Result?.Issue)) { await InspectAsync(token); return; }
             if (!_official && Snapshot.Selected.Length != 0) { view.Error("changed"); return; }
             if (!await SelectAsync(server, token)) return;
             if (view.Busy()) { view.Error("busy"); return; }
         }
-        if (_probe is not { Executable: not null } probe || !probe.Current() ||
-            probe.Result.Issue is MultiplayerEnvironmentIssue.SixMInvalid or MultiplayerEnvironmentIssue.Inaccessible
-                or MultiplayerEnvironmentIssue.ExtraMods)
+        if (_probe is not { Executable: not null } probe || !probe.Current() || RetryOnly(probe.Result.Issue))
         {
             await InspectAsync(token);
             return;

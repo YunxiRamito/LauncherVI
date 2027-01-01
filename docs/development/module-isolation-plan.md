@@ -58,7 +58,8 @@
 ## 2027-01-01 · 为 Ursa 服务器增加可选的赛前模组检查
 
 - 基线 `main` 的 `9bd0b8cd`。联机环境原本会核对 SixM 和 Ursa 资源，但没有让服主选择只允许必需组件的入口。额外模组不是作弊证据。GameLaunch 在选服预检、请求连接前和响应返回后核对顶层模组。有额外组件时给出四语提示，重试只复查，通过后仍需玩家主动加入。
-- Windows Debug x64 严格构建 0 警告、0 错误，`tests/module-isolation` 569 项、编译后主窗口边界（6644 个调用目标）通过。`tests/multiplayer-environment` 33 项、`tests/multiplayer-servers` 223 项通过；`Check-Shell.ps1` 校对四语 111 个键和压缩包。`tests/workshop-store -- --packs`、`tests/version-display` 通过。
+- 回归复现：已选社区服时进入官方页，停用额外组件后点「重试」，选服时的内部复检会将这次点击继续当成「加入」。在持久化之前处理重试，验证保留原选择、不查白名单、不发起连接或启动；同时覆盖组件无效、目录不可读两种重试。
+- 同步至 `260249dd` 后，Windows Debug x64 严格构建 0 警告、0 错误，`tests/module-isolation` 569 项、编译后主窗口边界（6649 个调用目标）通过。`tests/multiplayer-environment` 33 项、`tests/multiplayer-servers` 231 项通过；`Check-Shell.ps1` 校对四语 111 个键和压缩包。`tests/workshop-store -- --packs`、`tests/version-display` 通过。
 - 只使用合成文件和模拟服务器。未部署目录开关、未连接正式服、未运行游戏或实测四语界面。独立版本显示测试有既有 CA1416 提示。
 
 ## 联机展示与选服复查
