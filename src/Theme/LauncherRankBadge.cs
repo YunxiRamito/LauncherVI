@@ -28,6 +28,28 @@ internal sealed record LauncherRankBadgeData(string Id, string Label, string? Co
 // executable style is received from the account service.
 public sealed class LauncherRankBadge : UserControl
 {
+    internal static FrameworkElement? CreateForPlugin(string rankId, string? colorId, double fontSize,
+        string language, Func<string, string> text, bool highContrast, bool reduceMotion)
+    {
+        string id = (rankId ?? string.Empty).Trim();
+        // "ai" 是弹幕里的「AI 纪委」：站点不让玩家自选（IsTitle 保持 false），
+        // 但插件该借到主界面那枚带金属动效的标签，所以这里单独放行。
+        bool ai = string.Equals(id, "ai", StringComparison.Ordinal);
+        if (!ai && !LauncherPreferenceLabels.IsTitle(id))
+            return null;
+
+        return new LauncherRankBadge
+        {
+            DataContext = new LauncherRankBadgeData(
+                id,
+                ai ? text("rankAi") : LauncherPreferenceLabels.RankName(id, language, text),
+                string.Equals(id, "sponsor", StringComparison.Ordinal) ? colorId : null,
+                highContrast,
+                reduceMotion,
+                fontSize),
+        };
+    }
+
     private const double BadgeRadius = 3;
     private const double StrokeWidth = 1;
 

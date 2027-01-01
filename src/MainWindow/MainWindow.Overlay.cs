@@ -31,13 +31,16 @@ public sealed partial class MainWindow
     private bool _overlayPanelsOpen;
 
     /// <summary>One mounted overlay: who owns it and what it asked for.</summary>
-    private sealed class OverlayMount
+    internal sealed class OverlayMount
     {
         internal LoadedPlugin Plugin = null!;
         internal FrameworkElement Element = null!;
         internal PluginOverlayContext Context = null!;
         internal bool WantsHitTest;
         internal bool HiddenByPlugin;
+#if MODULE_FAULT_TESTS
+        internal bool ProbeGeometry;
+#endif
 
         /// <summary>上次落进元素上的可见性，避免每次事件都重写一遍属性。</summary>
         internal bool AppliedVisible = true;
@@ -49,36 +52,75 @@ public sealed partial class MainWindow
     /// </summary>
     private void InitializePluginOverlays()
     {
+        _modules.Widgets.OnClose("overlays.detach", () =>
+        {
+            foreach (var mount in _overlayMounts.ToArray())
+                _modules.Widgets.Cleanup("overlay.detach", () => UnmountOverlay(mount));
+            _overlayMounts.Clear();
+        });
         // 插件的 ShowNotice 走启动器自己的通知窗，和账号、更新用的是同一处。
         _hostWindowState.NoticeHandler = (title, detail) => ShowLauncherNotice("plugins.general", title, detail);
 
+        var lifetime = _modules.Widgets;
+        lifetime.OnClose("overlay.notice", () => _hostWindowState.NoticeHandler = null);
         foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, AiChatDrawer, RepositoryPickerPanel })
-            panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
+        {
+            long subscription = panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
+            lifetime.OnClose("overlay.panel", () => panel.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, subscription));
+        }
 
-        PluginOverlayHost.SizeChanged += (_, _) =>
+        void HostResized(object sender, SizeChangedEventArgs args)
         {
             if (!OnLaunchPage && _overlayMounts.Any(mount => mount.Plugin.IsDanmakuWidget))
                 UpdateLayoutWidth(ScaledContent.Width);
             SyncOverlayGeometry();
-        };
-        PluginOverlayHost.Loaded += (_, _) => SyncOverlayGeometry();
-        RepositoryPicker.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
-        BottomDock.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
-        GreetingPanel.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
+        }
+        PluginOverlayHost.SizeChanged += HostResized;
+        lifetime.OnClose("overlay.resize", () => PluginOverlayHost.SizeChanged -= HostResized);
+        XamlRoot? observed = null;
+        void RootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => QueueSyncOverlayGeometry();
+        void DetachRoot()
+        {
+            if (observed != null) observed.Changed -= RootChanged;
+            observed = null;
+        }
+        _modules.Widgets.OnClose("overlay.scale", DetachRoot);
+        void UnloadedRoot(object sender, RoutedEventArgs args) => DetachRoot();
+        void LoadedRoot(object sender, RoutedEventArgs args)
+        {
+            if (_closed || _modules.Widgets.Token.IsCancellationRequested) return;
+            DetachRoot();
+            observed = PluginOverlayHost.XamlRoot;
+            if (observed != null) observed.Changed += RootChanged;
+            SyncOverlayGeometry();
+        }
+        PluginOverlayHost.Unloaded += UnloadedRoot;
+        lifetime.OnClose("overlay.unloaded", () => PluginOverlayHost.Unloaded -= UnloadedRoot);
+        PluginOverlayHost.Loaded += LoadedRoot;
+        lifetime.OnClose("overlay.loaded", () => PluginOverlayHost.Loaded -= LoadedRoot);
+        void Resize(object sender, SizeChangedEventArgs args) => QueueSyncOverlayGeometry();
+        void Moved(object sender, RoutedEventArgs args) => QueueSyncOverlayGeometry();
+        foreach (FrameworkElement target in new FrameworkElement[] { RepositoryPicker, BottomDock, GreetingPanel,
+                     HomeProfile, LaunchActionHost, RepositoryStatusRow, ControlPanel, ScaledContent })
+        {
+            target.SizeChanged += Resize;
+            lifetime.OnClose("overlay.anchor.size", () => target.SizeChanged -= Resize);
+        }
         foreach (FrameworkElement target in new FrameworkElement[] { HomeProfile, LaunchActionHost, RepositoryStatusRow })
         {
             // XML can move a slot to a new group without changing its size.
-            target.Loaded += (_, _) => QueueSyncOverlayGeometry();
-            target.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
+            target.Loaded += Moved;
+            lifetime.OnClose("overlay.anchor.loaded", () => target.Loaded -= Moved);
         }
-        ControlPanel.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
-        ScaledContent.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         PluginOverlayHost.KeyDown += PluginOverlayHost_KeyDown;
+        lifetime.OnClose("overlay.key", () => PluginOverlayHost.KeyDown -= PluginOverlayHost_KeyDown);
 
         // 前台判定沿用宿主已有的一条：Activated 的 Deactivated 才是「不在前台」，
         // 窗口还没显示出来的那种 Activated 也会带 NonClientActivated，这里只关心前台/后台。
-        Activated += (_, args) =>
+        void ActivationChanged(object sender, WindowActivatedEventArgs args) =>
             _hostWindowState.SetActive(args.WindowActivationState != WindowActivationState.Deactivated);
+        Activated += ActivationChanged;
+        lifetime.OnClose("overlay.active", () => Activated -= ActivationChanged);
 
         ApplyOverlayVisibility();
     }
@@ -106,7 +148,7 @@ public sealed partial class MainWindow
     /// </summary>
     private void ApplyPluginOverlays()
     {
-        if (_pluginHost is null || PluginOverlayHost is null)
+        if (_closed || _modules.Widgets.Token.IsCancellationRequested || _pluginHost is null || PluginOverlayHost is null)
             return;
 
         var live = _pluginHost.OverlayPlugins().ToList();
@@ -149,17 +191,17 @@ public sealed partial class MainWindow
         if (!mount.Plugin.IsBuiltIn || !mount.Plugin.IsDanmakuWidget) return;
         try
         {
-            if (!mount.Element.Resources.TryGetValue("LauncherVI.BuiltIn.Danmaku.Appearance", out var resource) ||
-                resource is not Windows.Foundation.Collections.PropertySet options) return;
-            var appearance = ActiveSkinPack?.Skin?.Appearance;
-            void Set(string key, object value)
+            var style = new PluginWorker.WidgetStyle(ActiveSkinPack?.Skin?.Appearance is not null,
+                _skinPolicy.Radius, EffectiveWidgetStyle, new());
+            if (mount.Plugin.Worker is { } worker)
             {
-                if (!options.TryGetValue(key, out var old) || !Equals(old, value)) options[key] = value;
+                foreach (var (key, color) in ((IPluginHostBridge)this).SnapshotTheme().Palette)
+                    style.Colors[key] = color;
+                style.Colors["AccentBrush"] = _danmakuAccent.Color;
+                style.Colors["AccentLabelBrush"] = _danmakuLabel.Color;
+                worker.UpdateDanmaku(style);
             }
-            Set("skinActive", appearance is not null);
-            if (_skinPolicy.Radius is double radius) Set("cornerRadius", radius);
-            else if (options.ContainsKey("cornerRadius")) options.Remove("cornerRadius");
-            Set("widgetStyle", EffectiveWidgetStyle);
+            else style.Apply(mount.Element);
         }
         catch (Exception error)
         {
@@ -170,18 +212,19 @@ public sealed partial class MainWindow
 
     private void RefreshDanmakuBrushes()
     {
-        foreach (var mount in _overlayMounts)
-            SyncDanmakuWidgetStyle(mount);
-
         if (!_highContrast && LauncherPalette.TryParseColor(_account?.DanmakuStyle?.DisplayAccent, out var accent))
         {
             _danmakuAccent.Color = accent;
             _danmakuLabel.Color = LauncherPalette.Contrast(accent, Microsoft.UI.Colors.White) >= 4.5
                 ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
-            return;
         }
-        _danmakuAccent.Color = _palette.Accent;
-        _danmakuLabel.Color = _palette.AccentText;
+        else
+        {
+            _danmakuAccent.Color = _palette.Accent;
+            _danmakuLabel.Color = _palette.AccentText;
+        }
+        foreach (var mount in _overlayMounts)
+            SyncDanmakuWidgetStyle(mount);
     }
 
     private OverlayMount? MountOverlay(LoadedPlugin plugin)
@@ -207,8 +250,8 @@ public sealed partial class MainWindow
                 services.Snapshot(),
                 _pluginHost.SettingsFor(plugin.Manifest.Id),
                 new PluginLogger(plugin.Manifest.Id),
-                LauncherPaths.DataDir,
-                new PluginWindowService(this, _hostWindowState, new PluginNotifications(plugin.Manifest)))
+                _dataDirectory(),
+                new PluginWindowService(this, _hostWindowState, plugin.Notifications))
             {
                 HitTestRequested = wanted =>
                 {
@@ -232,15 +275,17 @@ public sealed partial class MainWindow
             mount.Context = context;
             if (plugin.IsDanmakuWidget)
             {
-                context.ConfigureWidgetLayout(static (_, _) => { }, static () => { },
-                    x => ComputeDanmakuBounds(context.AnchorRect, x));
+                context.ConfigureWidgetLayout(static (_, _) => { }, static () => { }, ComputeDanmakuBounds);
             }
 
             // Guard 让插件回调失败计入该插件的失败次数（否则 Failures 永远是 0，
             // 类注释里"反复失败的插件会被记下来"就只是句空话）。
             var element = _pluginHost.Guard(plugin, () => plugin.OverlayProvider!.CreateOverlay(context));
             if (element is null)
+            {
+                context.Detach();
                 return null;
+            }
 
             mount.Element = element;
             SyncDanmakuWidgetStyle(mount);
@@ -250,6 +295,7 @@ public sealed partial class MainWindow
         }
         catch (Exception error)
         {
+            mount.Context?.Detach();
             // 浮层建不起来只是少一层画面，不能把主页带走。
             LauncherLog.Write("plugins", $"{plugin.Manifest.Id} 浮层构建失败：{error}");
             try
@@ -267,6 +313,8 @@ public sealed partial class MainWindow
 
     private void UnmountOverlay(OverlayMount mount)
     {
+        if (mount.Plugin.IsDanmakuWidget) mount.Plugin.Worker?.SetCaptureVisible(false);
+        mount.Context.Detach();
         try
         {
             PluginOverlayHost?.Children.Remove(mount.Element);
@@ -276,17 +324,30 @@ public sealed partial class MainWindow
             // Already detached.
         }
 
-        // 让插件自己收尾（断流、停定时器）。停用路径上 Shutdown 已经由宿主调过一次，
-        // 这里的调用只是保底，插件那边必须幂等。
-        try
-        {
-            mount.Plugin.Instance?.Shutdown();
-        }
-        catch (Exception error)
-        {
-            LauncherLog.Write("plugins", $"{mount.Plugin.Manifest.Id} 浮层收尾失败：{error.Message}");
-        }
+        // The plugin host owns shutdown. Removing a visual does not end the plugin session.
     }
+
+#if MODULE_FAULT_TESTS
+    private Task ProbeOverlayAsync() => new OverlayReplay(
+        _modules.Widgets.Token, _pluginHost!, _themePackStore!, () => _installedThemePacks.Any(p => p.Id == "worker-theme"), _overlayMounts,
+        old =>
+        {
+            _overlayMounts.Remove(old);
+            UnmountOverlay(old);
+            ApplyPluginOverlays();
+        },
+        SyncDanmakuWidgetStyle, () => _overlayPanelsOpen,
+        open =>
+        {
+            _overlayPanelsOpen = open;
+            ApplyOverlayVisibility();
+        },
+        SyncOverlayGeometry, id => _pluginHost!.SettingsFor(id),
+        () => _pluginHost!.SetDanmakuWidgetEnabled(true),
+        () => _pluginHost!.SetEnabled("probe.overlay", true),
+        () => PluginSurfaceHost.Content, () => _pluginSurfaceElement!, () => _widgetsSurface,
+        ControlPanel, GreetingProfileRow, () => RefreshPluginSurfaceWidgets()).RunAsync();
+#endif
 
     private bool _overlayGeometrySyncQueued;
 
@@ -324,9 +385,11 @@ public sealed partial class MainWindow
         {
             mount.Element.Width = width;
             mount.Element.Height = height;
-            mount.Context.UpdateGeometry(width, height, scale, anchorRect);
-            if (mount.Plugin.IsDanmakuWidget && !OnLaunchPage && HomeProfile.Visibility == Visibility.Visible)
-                mount.Context.UpdateWidgetLayout(true, null, accountSlot);
+#if MODULE_FAULT_TESTS
+            if (mount.ProbeGeometry) continue;
+#endif
+            mount.Context.UpdateGeometry(width, height, scale, anchorRect,
+                mount.Plugin.IsDanmakuWidget ? accountSlot : default);
         }
     }
 
@@ -482,6 +545,7 @@ public sealed partial class MainWindow
             if (visible != mount.AppliedVisible)
             {
                 mount.AppliedVisible = visible;
+                if (mount.Plugin.IsDanmakuWidget) mount.Plugin.Worker?.SetCaptureVisible(visible);
                 mount.Element.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             }
 

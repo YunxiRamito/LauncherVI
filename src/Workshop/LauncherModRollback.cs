@@ -290,13 +290,14 @@ internal static class LauncherModRollback
     }
 
     internal static async Task<ModRollbackResult> RollbackAsync(WorkshopInstalledRecord current,
-        CancellationToken cancellation = default)
+        Func<string, CancellationToken, Task<IDisposable>> acquire,
+        Func<string, string, bool> skip, CancellationToken cancellation = default)
     {
-        using var writeLock = LauncherWorkshopStore.AcquireRepoWriteLock is null
-            ? null
-            : await LauncherWorkshopStore.AcquireRepoWriteLock(current.TargetRepo, cancellation).ConfigureAwait(false);
         try
         {
+            cancellation.ThrowIfCancellationRequested();
+            using var writeLock = await acquire(current.TargetRepo, cancellation).ConfigureAwait(false)
+                ?? throw new InvalidOperationException("仓库写锁不可用。");
             return await Task.Run(() =>
             {
                 if (LauncherWorkshopStore.FindRunningProcessLockingRepo(current.InstalledPath) != null)
@@ -316,7 +317,7 @@ internal static class LauncherModRollback
                     TryDeleteDirectory(dir);
                     // The files are already restored. A preference failure cannot undo the rollback.
                     bool skipped;
-                    try { skipped = LauncherWorkshopStore.SkipModVersion(current.Id, current.Version); }
+                    try { skipped = skip(current.Id, current.Version); }
                     catch (Exception) { skipped = false; }
                     return new ModRollbackResult(true, string.Empty, previous.Version, skipped ? current.Version : null);
                 }

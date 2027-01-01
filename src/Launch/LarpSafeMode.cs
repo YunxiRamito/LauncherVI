@@ -22,6 +22,22 @@ internal static class LarpSafeMode
 
     internal enum Choice { Automatic, Safe, NormalOnce, Cancel }
 
+    internal delegate Task<Choice> Prompt(Func<bool> current, CancellationToken token);
+
+    internal static async Task<Choice> ChooseAsync(LaunchPlan plan, Func<bool> current, Prompt prompt,
+        CancellationToken token, Func<LaunchPlan, bool>? inspect = null)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!current()) return Choice.Cancel;
+        bool matches = await Task.Run(() => (inspect ?? HasMatchingMarker)(plan), token).WaitAsync(token);
+        token.ThrowIfCancellationRequested();
+        if (!current()) return Choice.Cancel;
+        if (!matches) return Choice.Automatic;
+        var choice = await prompt(current, token);
+        token.ThrowIfCancellationRequested();
+        return current() ? choice : Choice.Cancel;
+    }
+
     // Never mutate the plan used for retries. Keep automatic crash recovery's usual
     // budgets: an explicit LARP_SAFE_MODE=1 would additionally reduce those budgets.
     internal static Dictionary<string, string> EnvironmentFor(LaunchPlan plan, Choice choice)

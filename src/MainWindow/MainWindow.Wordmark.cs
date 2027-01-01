@@ -13,7 +13,7 @@ public sealed partial class MainWindow
 
     private bool CanShowWordmark => SkinMotionPolicy.UseWordmark(
         _appearance.IntroMotion, SkinRecommendation("intro"), AnimateHome, UseSkinIntroMedia,
-        _hasProtocolActivation, LauncherSingleInstance.NotificationProbe || UpdateHealth.IsUpdateHealthProbeActive() ||
+        _hasProtocolActivation, _listener.NotificationProbe || _updateStartup.Probing ||
         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE")));
 
     // Start drawing on the first shell frame, in parallel with local catalog,

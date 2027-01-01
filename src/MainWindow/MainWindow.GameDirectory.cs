@@ -11,28 +11,25 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    /// <summary>
-    /// 还没选游戏目录时，主界面那个按钮就是「选择游戏目录」：挑一个目录、先检查
-    /// 「目录结构 + 主程序」，通过之后才落盘，并把「仓库位置 / 着色器位置」里还没设过的
-    /// 两项定位到游戏目录下的默认位置（全部收在 <see cref="GameDirectoryAccess.SelectGameDirectory"/> 里）。
-    /// <para>
-    /// 目录里没有 <c>game_scarlett_master.exe</c> 时**不落盘**：弹一窗把要找的文件名和选中的目录
-    /// 都写清楚，按钮继续停在「选择游戏目录」—— 用户报「选了目录却启动不了」时，大多是选到了
-    /// 解压多套了一层的外层文件夹，或者游戏还没解压完。
-    /// </para>
-    /// 取消选择什么都不做。
-    /// </summary>
+    private readonly GameDirectorySelection _directorySelection = new();
+
+    private bool TrySaveGameDirectory(string? path)
+    {
+        if (_gamePaths.SelectGameDirectory(path)) return true;
+        ShowLauncherNotice("directory.save", _text.Get("gameDirCheckTitle"), _text.Get("updatePreferenceSaveFailed"));
+        return false;
+    }
+
     private async Task ChooseGameDirectoryAsync()
     {
-        LauncherLog.Write("settings", "主界面：打开游戏目录选择器");
-        string? picked = await PickGameDirectoryAsync();
-        if (picked is null)
-        {
-            LauncherLog.Write("settings", "主界面：没有选择游戏目录（取消或选择器不可用）");
-            return;
-        }
-
-        GameDirectoryProbe probe = await Task.Run(() => LauncherGameDirProbe.Inspect(picked)).ConfigureAwait(true);
+        var settings = _settingsSession.Current;
+        var original = settings.GameDir;
+        bool Current() => !_closed && !_exitRequested && !RequiredUpdateBlocking && !PreferencesPane.IsOpen &&
+            settings == _settingsSession.Current && settings.GameDir == original;
+        var selection = await _directorySelection.ChooseAsync(PickGameDirectoryAsync, Current,
+            TrySaveGameDirectory, _modules.GameLaunch.Token);
+        if (selection is not { } result || _closed || _exitRequested) return;
+        var (picked, probe) = result;
         string exe = LauncherGameAssets.ScarlettExecutable;
         switch (probe.State)
         {
@@ -62,14 +59,12 @@ public sealed partial class MainWindow
             case GameDirectoryState.Nested:
                 LauncherLog.Write("settings",
                     $"主界面：游戏目录检查：{picked} 里没有 {exe}，已切到子目录 {probe.NestedDirectory}");
-                _gamePaths.SelectGameDirectory(probe.NestedDirectory);
                 UpdateLaunchAvailability();
                 SetLaunchHint(string.Format(CultureInfo.CurrentCulture, _text.Get("gameDirCheckNested"),
                     Path.GetFileName(probe.Executable), probe.NestedDirectory));
                 return;
 
             case GameDirectoryState.Ready:
-                _gamePaths.SelectGameDirectory(picked);
                 UpdateLaunchHint();
                 UpdateLaunchAvailability();
                 if (probe.HasStructureWarning)

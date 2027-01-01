@@ -14,7 +14,7 @@ namespace LauncherVI.Ai;
 /// and Website Public Read-Only Remote MCP (<c>/mcp</c>).
 /// Always respects <see cref="LauncherConnectionHttp"/> proxy settings.
 /// </summary>
-internal static class AiProtocolClient
+internal static partial class AiProtocolClient
 {
     private const string PrimarySiteOrigin = "https://vi.ramirinko.top";
 
@@ -26,8 +26,6 @@ internal static class AiProtocolClient
     private static readonly object ClientGate = new();
     private static HttpClient? _httpClient;
     private static string _httpSignature = string.Empty;
-
-    internal delegate Task<bool> RenewSession(LauncherSessionState.Snapshot login, CancellationToken token);
 
     private static HttpClient GetHttpClient()
     {
@@ -225,7 +223,7 @@ internal static class AiProtocolClient
 
         var client = GetHttpClient();
         Exception? lastNetworkError = null;
-        bool renewedOnce = false;
+        var session = new RequestSession(login, renew, LauncherAccountClient.AccessTokenFor, ct);
 
         foreach (Uri origin in ResolveOfficialOrigins())
         {
@@ -244,20 +242,13 @@ internal static class AiProtocolClient
                     req.Headers.TryAddWithoutValidation("X-Launcher-Machine-Id", LauncherAiMachineId.GetMachineId());
 
                     using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
-                    if ((int)resp.StatusCode == 401 && !renewedOnce && renew is not null)
+                    if (await session.RetryAsync((int)resp.StatusCode).ConfigureAwait(false) is { } fresh)
                     {
-                        renewedOnce = true;
-                        if (await renew(login, ct).ConfigureAwait(false))
-                        {
-                            string? fresh = LauncherAccountClient.AccessTokenFor(login);
-                            if (!string.IsNullOrWhiteSpace(fresh))
-                            {
-                                token = fresh;
-                                continue;
-                            }
-                        }
+                        token = fresh;
+                        continue;
                     }
                     string body = await AiResponseReader.ReadTextAsync(resp.Content, timeoutCts.Token).ConfigureAwait(false);
+                    session.RequireCurrent();
                     return AiProtocolParsers.ParseQuotaJson(body, (int)resp.StatusCode);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -313,7 +304,7 @@ internal static class AiProtocolClient
         if (Encoding.UTF8.GetByteCount(jsonBody) > AiConversationLimits.OfficialRequestBytes)
             throw new AiApiException(413, "context_too_large", "本轮内容过长，请精简后重试。");
         var client = GetHttpClient();
-        bool renewedOnce = false;
+        var session = new RequestSession(login, renew, LauncherAccountClient.AccessTokenFor, ct);
         await AiResponseReader.RunOfficialAsync(ResolveOfficialOrigins(), async (origin, emit) =>
         {
             while (true)
@@ -333,22 +324,15 @@ internal static class AiProtocolClient
                 headers.CancelAfter(TimeSpan.FromSeconds(15));
                 using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headers.Token).ConfigureAwait(false);
                 headers.CancelAfter(Timeout.InfiniteTimeSpan);
-                if ((int)resp.StatusCode == 401 && !renewedOnce && renew is not null)
+                if (await session.RetryAsync((int)resp.StatusCode).ConfigureAwait(false) is { } fresh)
                 {
-                    renewedOnce = true;
-                    if (await renew(login, ct).ConfigureAwait(false))
-                    {
-                        string? fresh = LauncherAccountClient.AccessTokenFor(login);
-                        if (!string.IsNullOrWhiteSpace(fresh))
-                        {
-                            token = fresh;
-                            continue;
-                        }
-                    }
+                    token = fresh;
+                    continue;
                 }
                 if (!resp.IsSuccessStatusCode)
                 {
                     string errBody = await AiResponseReader.ReadTextAsync(resp.Content, ct, AiResponseReader.OfficialIdleTimeout).ConfigureAwait(false);
+                    session.RequireCurrent();
                     throw AiProtocolParsers.ParseErrorPayload((int)resp.StatusCode, errBody);
                 }
 
@@ -356,13 +340,15 @@ internal static class AiProtocolClient
                 if (string.Equals(contentType, "application/json", StringComparison.OrdinalIgnoreCase))
                 {
                     string raw = await AiResponseReader.ReadTextAsync(resp.Content, ct, AiResponseReader.OfficialIdleTimeout).ConfigureAwait(false);
+                    session.RequireCurrent();
                     EmitOfficialJsonResponse(raw, emit);
                     return;
                 }
                 await AiResponseReader.ReadOfficialEventsAsync(resp.Content, emit, ct).ConfigureAwait(false);
                 return;
             }
-        }, onEvent, ct).ConfigureAwait(false);
+        }, onEvent, ct, () => !LauncherOnlineStatus.AccountsDisabled &&
+            login.SameLogin(LauncherAccountClient.CurrentSession)).ConfigureAwait(false);
     }
 
     private static void EmitOfficialJsonResponse(string rawJson, Action<AiStreamEvent> onEvent)

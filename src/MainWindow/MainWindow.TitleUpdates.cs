@@ -13,7 +13,7 @@ public sealed partial class MainWindow
 {
     private LauncherTitleUpdates? _titleUpdates;
     private int _pendingPorts, _pendingMods, _pendingPlugins;
-    private readonly HashSet<TitleUpdateKind> _activeTitleDialogs = [];
+    private readonly TaskCenterActions _taskCenterActions = new();
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _activityTimer;
     private int _activityDirty;
     private volatile bool _activitySuspended;
@@ -30,69 +30,97 @@ public sealed partial class MainWindow
             (Style)Root.Resources["ShellCommand"],
             (Microsoft.UI.Xaml.Media.Brush)Root.Resources["GreetingAccentBrush"],
             _reduceMotion);
-        _titleUpdates.OpenRequested += ShowTaskCenterAt;
-        PreferencesPane.TaskCenterRequested += ShowTaskCenterAt;
-        _titleUpdates.Requested += OnTitleUpdateRequested;
-        _titleUpdates.RetryRequested += ReviewFailedTask;
-        _titleUpdates.PauseTaskRequested += (id, paused) =>
+        var lifetime = _modules.Update;
+        void Pause(string id, bool paused)
         {
-            LauncherDownloadGate.SetPaused(id, paused);
+            if (_closed) return;
+            _updateCoordinator.Downloads.SetPaused(id, paused);
             RefreshUpdateActivity();
-        };
-        _titleUpdates.SpeedLimitRequested += limit =>
+        }
+        void Limit(int limit)
         {
-            LauncherDownloadGate.LimitMbps = limit;
+            if (_closed) return;
+            _updateCoordinator.BandwidthLimit = limit;
             RefreshUpdateActivity();
-        };
-        _titleUpdates.ClearCompletedRequested += () =>
+        }
+        void Clear()
         {
+            if (_closed) return;
             _updateCoordinator.ClearCompleted();
             RefreshUpdateActivity();
-        };
-        _titleUpdates.CancelTaskRequested += taskId =>
+        }
+        void Cancel(string id)
         {
-            _updateCoordinator.Cancel(taskId);
+            if (_closed) return;
+            _updateCoordinator.Cancel(id);
             RefreshUpdateActivity();
-        };
+        }
+        lifetime.OnClose("task-center.actions", () =>
+        {
+            _titleUpdates.OpenRequested -= ShowTaskCenterAt;
+            _titleUpdates.Requested -= OnTitleUpdateRequested;
+            _titleUpdates.RetryRequested -= ReviewFailedTask;
+            _titleUpdates.PauseTaskRequested -= Pause;
+            _titleUpdates.SpeedLimitRequested -= Limit;
+            _titleUpdates.ClearCompletedRequested -= Clear;
+            _titleUpdates.CancelTaskRequested -= Cancel;
+        });
+        _titleUpdates.OpenRequested += ShowTaskCenterAt;
+        _titleUpdates.Requested += OnTitleUpdateRequested;
+        _titleUpdates.RetryRequested += ReviewFailedTask;
+        _titleUpdates.PauseTaskRequested += Pause;
+        _titleUpdates.SpeedLimitRequested += Limit;
+        _titleUpdates.ClearCompletedRequested += Clear;
+        _titleUpdates.CancelTaskRequested += Cancel;
+        lifetime.OnClose("task-center.open", () => PreferencesPane.TaskCenterRequested -= ShowTaskCenterAt);
+        PreferencesPane.TaskCenterRequested += ShowTaskCenterAt;
         _activityTimer = DispatcherQueue.CreateTimer();
         _activityTimer.Interval = TimeSpan.FromMilliseconds(250);
         _activityTimer.IsRepeating = false;
-        _activityTimer.Tick += (_, _) =>
+        void Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
         {
             if (_closed || _activitySuspended) return;
             Interlocked.Exchange(ref _activityDirty, 0);
             RefreshUpdateActivity();
-        };
+        }
+        lifetime.OnClose("task-center.tick", () => _activityTimer.Tick -= Tick);
+        _activityTimer.Tick += Tick;
+        lifetime.OnClose("task-center.timer", _activityTimer.Stop);
+        lifetime.OnClose("task-center.surface", () => _hostWindowState.MinimizedChanged -= TaskSurfaceChanged);
         _hostWindowState.MinimizedChanged += TaskSurfaceChanged;
+        lifetime.OnClose("task-center.jobs", () => _updateCoordinator.Changed -= OnUpdateCoordinatorChanged);
         _updateCoordinator.Changed += OnUpdateCoordinatorChanged;
-        LauncherDownloadGate.ActivityChanged += OnUpdateCoordinatorChanged;
-        _modules.Update.OnClose("TitleUpdates", () =>
+        lifetime.OnClose("task-center.downloads", () => _updateCoordinator.Downloads.ActivityChanged -= OnUpdateCoordinatorChanged);
+        _updateCoordinator.Downloads.ActivityChanged += OnUpdateCoordinatorChanged;
+
+        void Resized(object sender, SizeChangedEventArgs args) => UpdateTitleHitRegions();
+        foreach (FrameworkElement element in new FrameworkElement[] { TitleBarContent, TitleBrand, TitleBarRight })
         {
-            _hostWindowState.MinimizedChanged -= TaskSurfaceChanged;
-            _updateCoordinator.Changed -= OnUpdateCoordinatorChanged;
-            LauncherDownloadGate.ActivityChanged -= OnUpdateCoordinatorChanged;
-            _activityTimer.Stop();
+            lifetime.OnClose("task-center.size", () => element.SizeChanged -= Resized);
+            element.SizeChanged += Resized;
+        }
+        // The inset callback runs before Arrange, so read positions after the layout pass.
+        lifetime.OnClose("task-center.layout", () => TitleBar.LayoutUpdated -= TitleBar_AfterInsetChange);
+        var width = Microsoft.UI.Xaml.Controls.ColumnDefinition.WidthProperty;
+        long inset = CaptionInset.RegisterPropertyChangedCallback(width, (_, _) =>
+        {
+            if (_closed) return;
+            TitleBar.LayoutUpdated -= TitleBar_AfterInsetChange;
+            TitleBar.LayoutUpdated += TitleBar_AfterInsetChange;
         });
-        TitleBarContent.SizeChanged += (_, _) => UpdateTitleHitRegions();
-        TitleBrand.SizeChanged += (_, _) => UpdateTitleHitRegions();
-        TitleBarRight.SizeChanged += (_, _) => UpdateTitleHitRegions();
-        // Restoring can move the tools without changing their size. The inset callback
-        // runs before Arrange, so read the new positions after that layout pass.
-        CaptionInset.RegisterPropertyChangedCallback(Microsoft.UI.Xaml.Controls.ColumnDefinition.WidthProperty,
-            (_, _) =>
-            {
-                TitleBar.LayoutUpdated -= TitleBar_AfterInsetChange;
-                TitleBar.LayoutUpdated += TitleBar_AfterInsetChange;
-            });
-        Activated += (_, args) =>
+        lifetime.OnClose("task-center.inset", () => CaptionInset.UnregisterPropertyChangedCallback(width, inset));
+        void Active(object sender, WindowActivatedEventArgs args)
         {
-            if (args.WindowActivationState != WindowActivationState.Deactivated)
-                QueueTitleRefresh();
-        };
-        VisibilityChanged += (_, args) =>
+            if (args.WindowActivationState != WindowActivationState.Deactivated) QueueTitleRefresh();
+        }
+        void Visible(object sender, WindowVisibilityChangedEventArgs args)
         {
             if (args.Visible) QueueTitleRefresh();
-        };
+        }
+        lifetime.OnClose("task-center.active", () => Activated -= Active);
+        Activated += Active;
+        lifetime.OnClose("task-center.visible", () => VisibilityChanged -= Visible);
+        VisibilityChanged += Visible;
         PreferencesPane.WorkshopUpdateCounts.Subscribe(_modules.Update, "workshop.title-counts", counts =>
         {
             _pendingPlugins = counts.PluginCount;
@@ -130,10 +158,9 @@ public sealed partial class MainWindow
         if (_titleUpdates is null) return;
         if (_closed || _activitySuspended) return;
         var tasks = _updateCoordinator.GetSnapshots();
-        var pausable = tasks.Where(t => t.IsActive && LauncherDownloadGate.CanPause(t.Id))
-            .ToDictionary(t => t.Id, t => LauncherDownloadGate.IsPaused(t.Id), StringComparer.Ordinal);
+        var pausable = _updateCoordinator.Downloads.Snapshot();
         RefreshInstallProgress(tasks);
-        _titleUpdates.RefreshActivity(_text, tasks, pausable, LauncherDownloadGate.LimitMbps);
+        _titleUpdates.RefreshActivity(_text, tasks, pausable, _updateCoordinator.BandwidthLimit);
         ShowWorkshopProgress();
         // An open flyout with a live transfer may need one last sample to expire stale
         // speed/ETA. Paused, waiting, hidden and completed tasks never need polling.
@@ -256,14 +283,14 @@ public sealed partial class MainWindow
     {
         try
         {
-            if (_closed || LauncherOnlineStatus.ManualOffline || (startup && !_settingsSession.Current.Updates.AutoCheck))
+            if (_closed || _network.ManualOffline || (startup && !_settingsSession.Current.Updates.AutoCheck))
                 return;
             if (GameOrLaunchActive)
             {
                 _gameBackground.Defer(ContentCheck.Workshop);
                 return;
             }
-            await PreferencesPane.CheckModUpdatesAsync(_modules.Token);
+            await PreferencesPane.CheckModUpdatesAsync(_modules.Workshop.Token);
         }
         catch (OperationCanceledException) { }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidOperationException
@@ -273,11 +300,13 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void OnTitleUpdateRequested(TitleUpdateKind kind)
+    private void OnTitleUpdateRequested(TitleUpdateKind kind) =>
+        _ = _taskCenterActions.RunAsync(_modules, kind, () => ShowTitleUpdateAsync(kind));
+
+    private async Task ShowTitleUpdateAsync(TitleUpdateKind kind)
     {
-        if (TitleUpdateInteractionBlocked || _activeTitleDialogs.Contains(kind) || _updateDialogOpen || Root.XamlRoot is not { } root)
+        if (TitleUpdateInteractionBlocked || _exitRequested || _updateDialogOpen || Root.XamlRoot is not { } root)
             return;
-        _activeTitleDialogs.Add(kind);
         try
         {
             PlayThemeSound("selected");
@@ -291,7 +320,7 @@ public sealed partial class MainWindow
                         PreferencesPane.SelectUpdatesCategory();
                         break;
                     }
-                    using (var action = CancellationTokenSource.CreateLinkedTokenSource(_modules.Token))
+                    using (var action = CancellationTokenSource.CreateLinkedTokenSource(_modules.Update.Token))
                     {
                         if (!_updateOperation.TryBegin(action)) return;
                         try { await ShowUpdateDialogAsync(version, action, _availableUpdateNotes, _availableUpdateNotesFailed); }
@@ -325,6 +354,5 @@ public sealed partial class MainWindow
             LauncherLog.Write("updates", $"任务中心操作失败：{error.Message}");
             if (!_closed) ShowLauncherNotice("updates.failure", _text.Get("updates"), _text.Get("updateFailed"));
         }
-        finally { _activeTitleDialogs.Remove(kind); }
     }
 }

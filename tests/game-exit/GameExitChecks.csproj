@@ -6,6 +6,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/Plugins/PluginLaunchCoordinator.cs" />
+    <Compile Include="../../src/Plugins/PluginLaunchNotifications.cs" />
+    <Compile Include="../../src/Plugins/PluginLaunchHandoff.cs" />
     <Compile Include="../../src/Core/*.cs" />
     <Compile Include="../../src/Engine/LauncherProcess.cs" />
     <Compile Include="../../src/Engine/LauncherContractPlans.cs" />
@@ -13,12 +16,13 @@
     <Compile Include="../../src/Engine/LaunchExitPolicy.cs" />
     <Compile Include="../../src/Launch/GameExitFlow.cs" />
     <Compile Include="../../src/Launch/GameProcessHandoff.cs" />
+    <Compile Include="../../src/Launch/GameOutput.cs" />
     <Compile Include="../../src/Launch/GameRunSampling.cs" />
     <Compile Include="../../src/Launch/GameExitObservation.cs" />
     <Compile Include="../../src/Launch/GameExitRetry.cs" />
     <Compile Include="../../src/Launch/GameExitTasks.cs" />
     <Compile Include="../../src/Launch/GameSettingsSession.cs" />
-    <Compile Include="../../src/Launch/LaunchSessions.cs" />
+    <Compile Include="../../src/Launch/LaunchSessions.cs;../../src/Launch/GameRelease.cs" />
     <Compile Include="../../LauncherVI.PluginApi/Mods.cs" />
     <Compile Include="../../LauncherVI.PluginApi/PluginSettings.cs" />
   </ItemGroup>

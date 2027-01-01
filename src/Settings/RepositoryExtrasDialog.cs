@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.InteropServices;
 using LauncherVI.Engine;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
@@ -640,38 +639,8 @@ internal static class RepositoryExtrasDialog
 
         token.ThrowIfCancellationRequested();
 
-        bool dialogOpen = true;
-        void HideIfOpen()
-        {
-            if (!dialogOpen)
-                return;
-            try
-            {
-                dialog.Hide();
-            }
-            catch (Exception error) when (error is COMException or InvalidOperationException)
-            {
-                // Window or dialog may already be tearing down.
-            }
-        }
-
-        using var dismiss = token.Register(() =>
-        {
-            if (dispatcher.HasThreadAccess)
-                HideIfOpen();
-            else
-                dispatcher.TryEnqueue(HideIfOpen);
-        });
-        try
-        {
-            if (await LauncherDialog.TryShowSerializedAsync(dialog, "launch",
-                () => !token.IsCancellationRequested && root.Content != null) == null)
-                outcome = RepositoryExtrasDialogAction.Interrupted;
-        }
-        finally
-        {
-            dialogOpen = false;
-        }
+        if (await LauncherDialog.TryShowSerializedAsync(dialog, "launch", () => root.Content != null, token) is null)
+            outcome = RepositoryExtrasDialogAction.Interrupted;
         token.ThrowIfCancellationRequested();
 
         if (outcome != RepositoryExtrasDialogAction.DownloadSelected)

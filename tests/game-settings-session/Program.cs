@@ -80,6 +80,43 @@ var plan = new LaunchPlan
     Workdir = Path.Combine(Environment.GetEnvironmentVariable("GTAVI_TMP") ?? Path.GetTempPath(),
         "session-" + Guid.NewGuid().ToString("N")),
 };
+{
+    Task<LarpSafeMode.Choice> Unexpected(Func<bool> _, CancellationToken token) =>
+        throw new InvalidOperationException("stale safe-mode prompt");
+    Check(await LarpSafeMode.ChooseAsync(plan, () => true, Unexpected, default, _ => false)
+        == LarpSafeMode.Choice.Automatic, "automatic without marker");
+    foreach (var expected in new[] { LarpSafeMode.Choice.Safe, LarpSafeMode.Choice.NormalOnce, LarpSafeMode.Choice.Cancel })
+        Check(await LarpSafeMode.ChooseAsync(plan, () => true, (_, _) => Task.FromResult(expected), default, _ => true)
+            == expected, $"safe-mode choice {expected}");
+    bool active = true;
+    Check(await LarpSafeMode.ChooseAsync(plan, () => active, Unexpected, default, _ => { active = false; return true; })
+        == LarpSafeMode.Choice.Cancel, "selection changed while reading marker");
+    active = true;
+    Check(await LarpSafeMode.ChooseAsync(plan, () => active, (current, _) =>
+    {
+        active = false;
+        Check(!current(), "queued prompt receives live guard");
+        return Task.FromResult(LarpSafeMode.Choice.NormalOnce);
+    }, default, _ => true) == LarpSafeMode.Choice.Cancel, "stale safe mode choice rejected");
+    using var cancel = new CancellationTokenSource();
+    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var pending = LarpSafeMode.ChooseAsync(plan, () => true, Unexpected, cancel.Token, _ =>
+    {
+        entered.SetResult();
+        release.Task.Wait(TimeSpan.FromSeconds(5));
+        return true;
+    });
+    try
+    {
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        cancel.Cancel();
+        try { await pending.WaitAsync(TimeSpan.FromSeconds(1)); }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        Check(pending.IsCanceled, "stop releases blocked marker wait");
+    }
+    finally { release.TrySetResult(); }
+}
 Check(LarpSafeMode.EnvironmentFor(plan, LarpSafeMode.Choice.NormalOnce)["LARP_SAFE_MODE"] == "0"
     && plan.Env["LARP_SAFE_MODE"] == "", "per-start opt-out must not carry into retries");
 plan.Env["LARP_SAFE_MODE"] = "off";
@@ -163,40 +200,77 @@ first.StartInfo.Environment["LARP_UNRELATED"] = "ignore";
 first.StartInfo.Environment["UNRELATED"] = "ignore";
 second.StartInfo.Environment.Clear();
 second.StartInfo.Environment["LARP_FRAME_GENERATION"] = "off";
-var initial = new GameSettingsSession.Run("test");
-var retry = new GameSettingsSession.Run("retry", recovery: true);
+var gameState = new GameSettingsSession();
+var peer = new GameSettingsSession();
+int peerNotifications = 0;
+peer.Changed += () => peerNotifications++;
+var peerExit = new GameSettingsSession.DeferredExit(peer);
+new GameSettingsSession.Run(peer, "peer").Started(second);
+Check(!gameState.IsRunning && peerExit.Request(), "independent run and deferred quit");
+new GameSettingsSession.Run(gameState, "owner").Started(first);
+peer.Ended(second);
+Check(gameState.IsRunning && peerExit.TryComplete(), "peer exits without waiting for owner");
+gameState.Ended(first);
+Check(!peer.IsRunning && peerNotifications == 2, "no cross-session notification");
+var watch = new GameSettingsSession.Subscription();
+int redraws = 0;
+void Redraw() => redraws++;
+void Rebind() => watch.Bind(peer, Redraw);
+gameState.Changed += Rebind;
+watch.Bind(null, Redraw);
+watch.Bind(gameState, Redraw);
+new GameSettingsSession.Run(gameState, "old").Started(first);
+Check(redraws == 0, "late subscriber skipped after rebind during dispatch");
+gameState.Changed -= Rebind;
+gameState.Ended(first);
+watch.Bind(peer, Redraw);
+new GameSettingsSession.Run(peer, "fresh").Started(second);
+Check(redraws == 1, "duplicate binding refreshes only once");
+watch.Clear();
+watch.Clear();
+peer.Ended(second);
+Check(redraws == 1, "unloaded pane receives no late events");
+var initial = new GameSettingsSession.Run(gameState, "test");
+var retry = new GameSettingsSession.Run(gameState, "retry", recovery: true);
 int events = 0;
 void BrokenObserver() => throw new InvalidOperationException();
-GameSettingsSession.Changed += BrokenObserver;
-GameSettingsSession.Changed += () => events++;
-var exitRequest = new GameSettingsSession.DeferredExit();
+gameState.Changed += BrokenObserver;
+gameState.Changed += () => events++;
+var exitRequest = new GameSettingsSession.DeferredExit(gameState);
 Check(!exitRequest.Request(), "immediate launcher exit without a game");
+Check(exitRequest.Decide(false, false, () => true) == GameSettingsSession.DeferredExit.Decision.Confirm &&
+    exitRequest.Decide(false, true, () => throw new Exception()) == GameSettingsSession.DeferredExit.Decision.Exit,
+    "confirm pending tasks once");
 initial.Started(first);
-GameSettingsSession.Changed -= BrokenObserver;
+gameState.Changed -= BrokenObserver;
 Check(events == 1, "healthy game settings listener survives failing predecessor");
+Check(exitRequest.Decide(false, true, () => throw new Exception()) == GameSettingsSession.DeferredExit.Decision.WaitForGame &&
+    exitRequest.Pending, "game started during confirmation defers exit");
+Check(exitRequest.Decide(true, false, () => throw new Exception()) == GameSettingsSession.DeferredExit.Decision.Exit &&
+    !exitRequest.Pending, "system shutdown clears pending exit");
 Check(exitRequest.Request() && !exitRequest.TryComplete(), "hold launcher exit while a game is tracked");
 Check(stops.ActionFor(first, 9999) == GameSettingsSession.StopAction.Close, "launcher exit did not request a stop");
 exitRequest.Cancel();
 
-Check(GameSettingsSession.IsRunning && !GameSettingsSession.SafeMode && GameSettingsSession.Overrides.Count == 3,
+Check(gameState.IsRunning && !gameState.SafeMode && gameState.Overrides.Count == 3,
     "graphics allowlist");
-Check(initial.ConfirmSafeMode() && !initial.ConfirmSafeMode() && GameSettingsSession.SafeMode, "idempotent banner");
+Check(initial.ConfirmSafeMode() && !initial.ConfirmSafeMode() && gameState.SafeMode, "idempotent banner");
 retry.Started(second);
-GameSettingsSession.Ended(first);
+gameState.Ended(first);
 Check(!exitRequest.TryComplete(), "older game exit cannot end launcher while retry runs");
 Check(exitRequest.Request() && !exitRequest.TryComplete(), "no closeable window still waits for game exit");
-Check(GameSettingsSession.Recovery && !GameSettingsSession.SafeMode && GameSettingsSession.Repo == "retry"
-    && GameSettingsSession.Overrides["LARP_FRAME_GENERATION"] == "off", "late previous exit");
-GameSettingsSession.Ended(second);
+Check(gameState.Recovery && !gameState.SafeMode && gameState.Repo == "retry"
+    && gameState.Overrides["LARP_FRAME_GENERATION"] == "off", "late previous exit");
+gameState.Ended(second);
 Check(exitRequest.TryComplete() && !exitRequest.TryComplete(), "one launcher exit after last game ends");
-Check(!retry.ConfirmSafeMode() && !GameSettingsSession.IsRunning && !GameSettingsSession.Recovery
-    && GameSettingsSession.Overrides.Count == 0 && GameSettingsSession.Repo == "" && events == 4, "exit cleanup");
-new GameSettingsSession.Run("reopen").Started(first);
+Check(!retry.ConfirmSafeMode() && !gameState.IsRunning && !gameState.Recovery
+    && gameState.Overrides.Count == 0 && gameState.Repo == "" && events == 4, "exit cleanup");
+new GameSettingsSession.Run(gameState, "reopen").Started(first);
 stops.Record(first, sent: true, 0);
 Check(exitRequest.Request() && !exitRequest.TryComplete() &&
     stops.ActionFor(first, 5000) == GameSettingsSession.StopAction.Force, "stop expiry alone cannot complete launcher exit");
 exitRequest.Cancel();
-GameSettingsSession.Ended(first);
+gameState.Ended(first);
 Check(!exitRequest.TryComplete(), "reopening launcher cancels deferred exit");
 LaunchSessionChecks.Run(Check);
 Console.WriteLine($"{checks} game session checks passed");

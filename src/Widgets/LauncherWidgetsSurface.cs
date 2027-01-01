@@ -32,6 +32,9 @@ internal sealed partial class LauncherWidgetsSurface : Grid
 
     private readonly Canvas _stage = new();
     internal IEnumerable<FrameworkElement> Cards => _stage.Children.OfType<FrameworkElement>();
+    internal IEnumerable<StackPanel> BodiesFor(string pluginId) =>
+        _pluginCards.Values.Where(entry => entry.Contribution.PluginId.Equals(pluginId, StringComparison.OrdinalIgnoreCase)
+            && entry.Card.Visibility == Visibility.Visible && entry.Body.IsLoaded).Select(entry => entry.Body);
     private readonly Border _playabilityCard;
     private readonly StackPanel _playabilityBody = new() { Spacing = 5 };
     private readonly Dictionary<string, PluginCardEntry> _pluginCards = new(StringComparer.OrdinalIgnoreCase);
@@ -149,7 +152,7 @@ internal sealed partial class LauncherWidgetsSurface : Grid
             layoutDirty |= RenderPlayabilityCard(forceRebuild);
 
         if (refreshPlugins || forceRebuild)
-            layoutDirty |= SyncPluginWidgetCards();
+            layoutDirty |= SyncPluginWidgetCards(forceRebuild);
 
         if (layoutDirty)
             ApplyResponsiveLayout();
@@ -183,8 +186,8 @@ internal sealed partial class LauncherWidgetsSurface : Grid
             return;
         }
 
-        _settings.Positions.Clear();
-        LauncherWidgetSettingsStore.Save(_settings);
+        if (!LauncherWidgetSettingsStore.ResetPositions(out var saved)) return;
+        _settings = saved;
         LayoutReset?.Invoke();
         ApplyResponsiveLayout();
         SkinWidgetPositionChanged?.Invoke();
@@ -296,24 +299,26 @@ internal sealed partial class LauncherWidgetsSurface : Grid
 
     private void ToggleLockLayout()
     {
-        _settings.LockLayout = !_settings.LockLayout;
-        LauncherWidgetSettingsStore.Save(_settings);
+        if (!LauncherWidgetSettingsStore.Update(current => current.LockLayout = !_settings.LockLayout, out var saved)) return;
+        _settings = saved;
         LayoutReset?.Invoke();
         RefreshContent(forceRebuild: false, refreshPlugins: false);
     }
 
     private void HideCard(string cardKey)
     {
-        if (string.Equals(cardKey, PlayabilityCardKey, StringComparison.OrdinalIgnoreCase))
-            _settings.EnablePlayability = false;
-        else
-            _settings.SetPluginWidgetEnabled(cardKey, false);
-
-        LauncherWidgetSettingsStore.Save(_settings);
+        if (!LauncherWidgetSettingsStore.Update(current =>
+        {
+            if (string.Equals(cardKey, PlayabilityCardKey, StringComparison.OrdinalIgnoreCase))
+                current.EnablePlayability = false;
+            else
+                current.SetPluginWidgetEnabled(cardKey, false);
+        }, out var saved)) return;
+        _settings = saved;
         RefreshContent(forceRebuild: true, refreshPlugins: true);
     }
 
-    private static bool IsInsideInteractiveControl(DependencyObject? source, DependencyObject stopAt)
+    internal static bool IsInsideInteractiveControl(DependencyObject? source, DependencyObject stopAt)
     {
         var current = source;
         while (current is not null && !ReferenceEquals(current, stopAt))
@@ -339,13 +344,18 @@ internal sealed partial class LauncherWidgetsSurface : Grid
         if (double.IsNaN(x)) x = OuterPaddingX;
         if (double.IsNaN(y)) y = OuterPaddingTop;
 
-        _settings.Positions[cardKey] = new WidgetCardPosition
+        var position = new WidgetCardPosition
         {
             Custom = true,
             XRatio = Math.Clamp((x - OuterPaddingX) / maxX, 0, 1),
             YRatio = Math.Clamp((y - OuterPaddingTop) / maxY, 0, 1),
         };
-        LauncherWidgetSettingsStore.Save(_settings);
+        if (!LauncherWidgetSettingsStore.Update(current => current.Positions[cardKey] = position, out var saved))
+        {
+            ApplyResponsiveLayout();
+            return;
+        }
+        _settings = saved;
         if (card == _playabilityCard)
         {
             UpdatePlayabilityShade();
@@ -502,7 +512,7 @@ internal sealed partial class LauncherWidgetsSurface : Grid
         return row;
     }
 
-    private bool SyncPluginWidgetCards()
+    private bool SyncPluginWidgetCards(bool forceRebuild = false)
     {
         bool changed = false;
         IReadOnlyList<HostWidgetContribution> contributions;
@@ -540,8 +550,22 @@ internal sealed partial class LauncherWidgetsSurface : Grid
                     ReleaseView(entry);
                     entry.Failed = false;
                 }
+                var old = entry.Contribution;
                 entry.Contribution = contribution;
                 UpdateCardContextMenu(entry.Card, entry.Key);
+                // Keep a pressed button and its automation peer alive during unrelated
+                // startup notifications. A replacement worker publishes fresh nodes.
+                if (!forceRebuild && entry.Presentation is { Node: { } existing } current &&
+                    contribution.Render == null && contribution.CreateView == null &&
+                    ReferenceEquals(existing, contribution.Body) && current.Skin == _pluginSkin &&
+                    old.Title == contribution.Title && old.Glyph == contribution.Glyph &&
+                    old.HideHeader == contribution.HideHeader && old.PluginDirectory == contribution.PluginDirectory &&
+                    contribution.ExecuteCommandWithArgument is { } command &&
+                    entry.Environment == (_language, _isDark(), _isHighContrast(), _motionEnabled(), LauncherCornerStyle.RoundedFor(this)))
+                {
+                    current.Command = command;
+                    continue;
+                }
             }
 
             RenderPluginWidgetCard(entry);
@@ -607,17 +631,33 @@ internal sealed partial class LauncherWidgetsSurface : Grid
                     ApplyResponsiveLayout();
                 })
             };
+            if (view is IIsolatedWidgetView remote)
+            {
+                remote.Bind(entry.Card, _stage, () => Matches() && !_settings.LockLayout, (delta, commit) =>
+                {
+                    var card = entry.Card;
+                    var start = entry.DragStart ?? new Point(Canvas.GetLeft(card), Canvas.GetTop(card));
+                    entry.DragStart = commit == null ? start : null;
+                    if (commit == false || !Matches() || _settings.LockLayout)
+                    {
+                        PlaceCard(card, start);
+                        return;
+                    }
+                    PlaceCard(card, ClampPosition(card, start.X + delta.X, start.Y + delta.Y));
+                    if (commit == true) SaveCardPosition(card, entry.Key);
+                });
+            }
             if (!view.Update(node, context))
                 return false;
             var root = view.Root;
             if (!ReferenceEquals(entry.ViewRoot, root))
             {
                 ReleasePresentation(entry);
-                bool radio = c.PluginId == "com.betterradio.quick";
+
                 entry.MenuClip?.Dispose();
                 entry.Body.Children.Clear();
                 FrameworkElement content = root;
-                if (radio)
+                if (view is not IIsolatedWidgetView && c.PluginId == "com.betterradio.quick")
                 {
                     content = BetterRadioMenuClip.CreateFrame(root, _brush(ThemeBrushKeys.Surface),
                         _brush("CommandEdgeBrush"), ApplyCardCorners, out var edge);
@@ -686,6 +726,7 @@ internal sealed partial class LauncherWidgetsSurface : Grid
     {
         var c = entry.Contribution;
         var skin = _pluginSkin;
+        entry.Environment = (_language, _isDark(), _isHighContrast(), _motionEnabled(), LauncherCornerStyle.RoundedFor(this));
         var presentation = entry.Presentation = new WidgetPresentation(node, skin);
         if (skin?.Paint is { } paint) paint.Apply(entry.Card);
         else ApplyCardBrushes(entry.Card);
@@ -710,7 +751,7 @@ internal sealed partial class LauncherWidgetsSurface : Grid
                 PluginDirectory = c.PluginDirectory,
                 AttachFade = _motionEnabled() ? LauncherButtonMotion.AttachFade : null,
                 Command = presentation.Command is null ? null : presentation.Invoke,
-                Rounded = LauncherCornerStyle.Rounded,
+                Rounded = LauncherCornerStyle.RoundedFor(this),
                 HighContrast = _isHighContrast(),
                 IsDark = _isDark(),
                 PlaySound = _playSound,
@@ -983,10 +1024,12 @@ internal sealed partial class LauncherWidgetsSurface : Grid
 
     private sealed class PluginCardEntry
     {
+        public Point? DragStart;
         public string Key { get; }
         public Border Card { get; }
         public StackPanel Body { get; }
         public HostWidgetContribution Contribution { get; set; }
+        public (string, bool, bool, bool, bool) Environment { get; set; }
         public WidgetPresentation? Presentation { get; set; }
         public IWidgetView? View { get; set; }
         public FrameworkElement? ViewRoot { get; set; }

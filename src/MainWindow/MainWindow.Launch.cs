@@ -17,17 +17,15 @@ public sealed partial class MainWindow
     private RepositoryCatalog? ActiveRepositoryCatalog => _repositories.Current;
     private bool _launchInFlight => _preparation.Active;
     /// <summary>区分不同启动的临时选项和迟到的星探通知。</summary>
-    private int _launchFlowGeneration;
-    private bool _forceStoppedByUser;
     private Storyboard? _forceStopStoryboard;
 
     // Late callbacks may only report failures for their own launch.
     private void ReportLaunchJobFailure(LauncherJob job, string stage, string? detail = null,
         Exception? error = null, int? exitCode = null, string? operation = null, RepositoryDownloadTrace? download = null)
     {
-        if (_closed || _forceStoppedByUser || !_preparation.TryReportFailure(job)) return;
-        OperationReports.ReportLaunchFailure(stage, detail, error, exitCode, job.Repo, operation,
-            (DateTime.UtcNow - (_preparation.StartedAt ?? job.StartedAt)).TotalSeconds, download: download);
+        if (_closed || !_preparation.TryReportFailure(job, out double elapsed)) return;
+        _operationReports.ReportLaunchFailure(stage, detail, error, exitCode, job.Repo, operation,
+            elapsed, download: download);
     }
 
     private bool _minimizedForGame;
@@ -54,8 +52,8 @@ public sealed partial class MainWindow
 
     /// <summary>按钮进度的分段：部署 0–20、校验落地 20–30、着色器 30–95、启动 95–100。</summary>
     private const double DeployBandEnd = 20;
-    private const double VerifyBandEnd = 30;
-    private const double ShaderBandEnd = 95;
+    private const double VerifyBandEnd = ShaderCompilation.VerifyBandEnd;
+    private const double ShaderBandEnd = ShaderCompilation.ShaderBandEnd;
 
     /// <summary>闪电（MDL2/Fluent 同码位，E945）：这一步包含着色器编译。</summary>
     private const string FlashGlyph = "\uE945";
@@ -91,50 +89,7 @@ public sealed partial class MainWindow
         UpdateLaunchAvailability();
     }
 
-    /// <summary>
-    /// 进度的"心跳闸门"：端口的回执不是每秒都变（Darner 的着色器计数 1~2 分钟才跳一次），
-    /// 数字一停超过 4 秒就把进度条切成不确定动画，避免看起来像卡死。
-    /// </summary>
-    private double? GateProgress(string key, double percent)
-    {
-        lock (_progressGate)
-        {
-            if (!string.Equals(key, _lastProgressKey, StringComparison.Ordinal))
-            {
-                _lastProgressKey = key;
-                _lastProgressChangeAt = DateTime.UtcNow;
-                return percent;
-            }
-            return (DateTime.UtcNow - _lastProgressChangeAt).TotalSeconds > 4 ? null : percent;
-        }
-    }
-
-    private readonly object _progressGate = new();
-    private string _lastProgressKey = string.Empty;
-    private DateTime _lastProgressChangeAt = DateTime.UtcNow;
-    private int _larpPipelinePeak;
-
-    /// <summary>
-    /// 游戏自己启动阶段的回执（着色器缓存命中数、file x of y）也显示在加载动画上：
-    /// 进度压在 95–99 之间，别让人对着一个不动的 95% 干等。
-    /// </summary>
-    /// <summary>
-    /// 端口启动阶段值得给用户看的日志关键点（原样显示，不翻译）：
-    /// 图形设备就绪、DLSS 缺文件、预热完成、真正开始进游戏、以及错误行。
-    /// </summary>
-    private static readonly string[] StartupHighlights =
-    [
-        "D3D12 device ready",
-        "running without DLSS",
-        "no NVIDIA files",
-        "Shaders preloaded in",
-        "Starting the game",
-        "error:",
-        "cannot",
-        "failed",
-    ];
-
-    private void ApplyGameStartupLine(string line, int gameGeneration)
+    private void ApplyGameStartupLine(string line, int gameGeneration, GameStartupProgress progress)
     {
         if (line.Length == 0 || _closed || gameGeneration != Volatile.Read(ref _stageGeneration) ||
             (!_launchInFlight && !_inlineLaunchLoading && !_launchLoadingScreenOpen))
@@ -149,70 +104,13 @@ public sealed partial class MainWindow
                     SetGameLaunchLoadingStatus(caption, _inlineLaunchLoading ? measured : overall);
             });
 
-        // 先看有没有值得显示的日志关键点：这些比数字更能说明"现在在干什么"。
-        foreach (string marker in StartupHighlights)
-        {
-            if (!line.Contains(marker, StringComparison.OrdinalIgnoreCase))
-                continue;
-            string caption = line.Length > 90 ? line[..90] + "…" : line;
-            double? shownPercent = GateProgress(caption, ShaderBandEnd + 1);
-            Report(caption, shownPercent);
-            return;
-        }
-
-        if (LauncherPrecompileParsing.ParseLarpQueued(line) is { Queued: > 0 } larpQueued)
-        {
-            int peak = Math.Max(Interlocked.CompareExchange(ref _larpPipelinePeak, 0, 0), larpQueued.Queued);
-            Interlocked.Exchange(ref _larpPipelinePeak, peak);
-            string caption = string.Format(CultureInfo.CurrentCulture, _text.Get("launchPipelineFormat"), 0, peak);
-            double? shownLarp = GateProgress($"larp-pipeline 0/{peak}", ShaderBandEnd + 1);
-            Report(caption, shownLarp, 0);
-            return;
-        }
-
-        if (LauncherPrecompileParsing.ParseLarpBeingMade(line) is { } larpRemaining)
-        {
-            int peak = Math.Max(Interlocked.CompareExchange(ref _larpPipelinePeak, 0, 0), larpRemaining);
-            Interlocked.Exchange(ref _larpPipelinePeak, peak);
-            if (peak > 0)
-            {
-                int done = Math.Max(0, peak - larpRemaining);
-                double pct = Math.Clamp(done * 100.0 / peak, 0, 100);
-                string caption = string.Format(CultureInfo.CurrentCulture, _text.Get("launchPipelineFormat"), done, peak);
-                double pipelinePercent = ShaderBandEnd + pct * (99 - ShaderBandEnd) / 100;
-                double? shownLarp = GateProgress($"larp-pipeline {done}/{peak}", pipelinePercent);
-                Report(caption, shownLarp, pct);
-                return;
-            }
-        }
-
-        // 管线预热是游戏自己打的另一支回执（`1,400 of 74,416 pipelines (1 %) about 85 min left`），
-        // ParseProgress 认不出来。不在这里单独处理的话，加载界面会一直停在着色器计数上。
-        if (LauncherPrecompile.ParsePipelines(line) is { } pipeline)
-        {
-            string caption = string.Format(CultureInfo.CurrentCulture, _text.Get("launchPipelineFormat"),
-                pipeline.Done, pipeline.Total);
-            if (pipeline.MinutesLeft is { } minutes)
-                caption += $"（约剩 {minutes} 分钟）";
-            double pipelinePercent = ShaderBandEnd + Math.Clamp(pipeline.Percent, 0, 100) * (99 - ShaderBandEnd) / 100;
-            double? shownPipeline = GateProgress($"pipeline {pipeline.Done}/{pipeline.Total}", pipelinePercent);
-            Report(caption, shownPipeline, LaunchProgressPresentation.StagePercent(pipeline.Done, pipeline.Total));
-            return;
-        }
-
-        var parsed = LauncherPrecompile.ParseProgress(line);
-        var counts = LauncherPrecompile.ParseCounts(line);
-        if (parsed is null && counts is null)
-            return;
-
-        double percent = parsed is { } progress
-            ? ShaderBandEnd + Math.Clamp(progress.Percent, 0, 100) * (99 - ShaderBandEnd) / 100
-            : ShaderBandEnd + 1;
-        string text = counts is { Total: > 0 } counter
-            ? string.Format(CultureInfo.CurrentCulture, _text.Get("launchShaderFormat"), counter.Current, counter.Total)
-            : _text.Get("launchStarting");
-        double? shown = GateProgress(counts is { } gate ? $"{gate.Current}/{gate.Total}" : text, percent);
-        Report(text, shown, counts is { } c ? LaunchProgressPresentation.StagePercent(c.Current, c.Total) : null);
+        if (progress.Read(line) is not { } update) return;
+        string caption = update.Highlight ?? (update.Pipeline || update.Total > 0
+            ? string.Format(CultureInfo.CurrentCulture, _text.Get(update.Pipeline ? "launchPipelineFormat" : "launchShaderFormat"),
+                update.Current, update.Total)
+            : _text.Get("launchStarting"));
+        if (update.Minutes is { } minutes) caption += $"（约剩 {minutes} 分钟）";
+        Report(caption, update.Overall, update.Measured);
     }
 
     /// <summary>
@@ -246,15 +144,14 @@ public sealed partial class MainWindow
             string detail = DescribeRepositoryDetail(repo);
             if (OnLaunchPage) detail = $"{name}  ·  {detail}";
             // A published build may not exist in the separate dashboard snapshot.
-            string iconPath = LauncherIcons.Resolve(repo);
             // The home wordmark already identifies the port. Retain the full localized
             // build description for the icon tooltip, screen readers and the launch shelf.
             string version = RepositoryPickerPanel.SelectedVersion;
             if (version.Length == 0)
                 version = _settingsSession.Current.FindInstalled(repo)?.Version ?? detail;
-            RepositoryPicker.ShowSelection(repo, title, detail, iconPath, placeholder, OnLaunchPage ? null : version);
-            if (iconPath.Length == 0 && ActiveRepositoryCatalog?.Find(repo) is { } record)
-                _selectedIconLoad = LoadSelectedIconAsync(repo, record.Icon);
+            RepositoryPicker.ShowSelection(repo, title, detail, string.Empty, placeholder, OnLaunchPage ? null : version);
+            _selectedIconLoad = _modules.Repository.RunAsync("icons.selection",
+                () => LoadSelectedIconAsync(repo, ActiveRepositoryCatalog?.Find(repo)?.Icon));
         }
 
         // 当前选中的仓库有没有更新的构建：角标跟着选中项走，不看别的仓库。
@@ -299,54 +196,6 @@ public sealed partial class MainWindow
 
     private bool? ContractNeedsGamePath(string repo, string version, LauncherAdapter? adapter) =>
         GamePathRequirements.NeedsGamePath(version.Length == 0 ? null : VersionFor(repo, version), adapter);
-
-    private async Task<bool> PreflightGamePathAsync(LauncherJob job, string repo, LauncherAdapter? adapter,
-        string wanted, CancellationToken token)
-    {
-        string version = wanted.Length > 0 ? wanted : _settingsSession.Current.FindInstalled(repo)?.Version ?? "";
-        bool needsPath = ContractNeedsGamePath(repo, version, adapter) == true;
-        var problem = await _gamePreflight.CheckAsync(job, needsPath, token);
-        token.ThrowIfCancellationRequested();
-        if (problem is null) return true;
-        if (problem.Hint is { } hint)
-        {
-            ReportLaunchJobFailure(job, "launch-game-dir", problem.Message, operation: problem.Operation);
-            SetLaunchHintSticky(_text.Get(hint));
-        }
-        else
-        {
-            ReportLaunchJobFailure(job, "launch-archives", operation: problem.Operation);
-            job.Finish(LauncherJobState.Failed, null, problem.Message);
-            await FailAsync(_text.Get("launchGameArchivesTitle"), problem.Message);
-        }
-        return false;
-    }
-
-    private async Task<bool> PreflightCacheDirAsync(LauncherJob job, string repo, InstalledPort installed,
-        CancellationToken token)
-    {
-        var error = await _shaderPreflight.ProbeAsync(job, _settingsSession.Current, repo, installed, token);
-        token.ThrowIfCancellationRequested();
-        if (error is not { } probe) return true;
-        string step = _text.Get(probe.Step == LauncherPrecompile.CacheProbeStep.Create
-            ? "launchCacheStepCreate"
-            : "launchCacheStepWrite");
-        string detail = string.Format(CultureInfo.CurrentCulture, _text.Get("launchCacheFailedFormat"),
-            probe.Dir, step, probe.Error);
-        // 能怎么办：说清可以改「着色器位置」，别让人以为只能去提权（issue #39 建议 2 / #43 建议 2）。
-        detail += "\n" + _text.Get("launchCacheHint");
-        // 只有真的低完整性 / 日志写不进去时才多这一句；正常环境下弹窗里就是那几行。
-        string context = DescribePermissionContext();
-        if (context.Length > 0)
-            detail += "\n" + context;
-
-        job.Log($"启动前预检未通过：着色器缓存{(probe.Step == LauncherPrecompile.CacheProbeStep.Create ? "创建" : "写入")}"
-                + $"失败 —— {probe.Dir}：{probe.Error}", "error");
-        ReportLaunchJobFailure(job, "launch-cache", probe.Error, operation: probe.Step.ToString());
-        job.Finish(LauncherJobState.Failed, null, detail);
-        await FailAsync(_text.Get("launchCacheFailedTitle"), detail).ConfigureAwait(true);
-        return false;
-    }
 
     /// <summary>
     /// 权限类失败的额外一句：低完整性 / 日志写不进去时，光说 Access is denied 谁也猜不到原因。
@@ -433,7 +282,18 @@ public sealed partial class MainWindow
         return _text.Get("launchStatusWarmPending");
     }
 
-    private async void MoveGuideButton_Click(object sender, RoutedEventArgs args)
+    private bool _moveGuideOpen;
+
+    private void MoveGuideButton_Click(object sender, RoutedEventArgs args) =>
+        _ = _modules.Connection.RunAsync("MoveGuideButton_Click", async () =>
+        {
+            if (_moveGuideOpen) return;
+            _moveGuideOpen = true;
+            try { await MoveGuideButtonAsync(); }
+            finally { _moveGuideOpen = false; }
+        });
+
+    private async Task MoveGuideButtonAsync()
     {
         if (_closed || Root.XamlRoot is not { } root) return;
         OnlineStatusFlyout.Hide();
@@ -472,22 +332,15 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(LaunchButton, string.IsNullOrWhiteSpace(text) ? diagnostics : $"{text}\n\n{diagnostics}");
     }
 
-    private async Task CleanMemoryBeforeGameAsync(CancellationToken token, string? nextStageText = null)
+    private Task CleanMemoryBeforeGameAsync(CancellationToken token, string? nextStageText = null)
     {
-        token.ThrowIfCancellationRequested();
-        bool enabled = _settingsSession.Current.Launch.CleanMemoryBeforeGame;
-        bool started = false;
-        var result = await LauncherMemoryCleanup.BeforeGameAsync(enabled, token, onStarting: () =>
+        void ShowStage(string caption)
         {
-            started = true;
-            if (_inlineLaunchLoading || _launchLoadingScreenOpen)
-                StartStage(_text.Get("memoryCleanupStage"));
-        });
-        token.ThrowIfCancellationRequested();
-        if (!started) return;
-        LauncherLog.Write("launch", $"System memory cleanup (working sets + standby list): {result}");
-        if (_inlineLaunchLoading || _launchLoadingScreenOpen)
-            StartStage(nextStageText ?? _text.Get("launchStarting"));
+            if (_inlineLaunchLoading || _launchLoadingScreenOpen) StartStage(caption);
+        }
+        return LaunchMemory.CleanAsync(_settingsSession.Current.Launch.CleanMemoryBeforeGame, token,
+            () => ShowStage(_text.Get("memoryCleanupStage")),
+            () => ShowStage(nextStageText ?? _text.Get("launchStarting")));
     }
 
     /// <summary>
@@ -495,456 +348,209 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task RunLaunchFlowAsync(bool fromButton = false, LaunchTrial? trial = null)
     {
-        if (_closed || _updateHandoffInProgress || _closingForExplicitUpdate || _exitRequested || RequiredUpdateBlocking ||
-            SkinEditorOpen || _launchInFlight || _waitingForNoticePolicy)
-            return;
-        if (_clearingShaders)
+        LaunchSelection Selection() => new(SelectedRepository, RepositoryPickerPanel.SelectedVersion);
+        bool Blocked() => _closed || _exitRequested || _closingForExplicitUpdate || _updateHandoffInProgress ||
+            _launchInFlight || SkinEditorOpen || RequiredUpdateBlocking;
+        var result = await LaunchRequest.AdmitAsync(_admission, _portOperation, Selection, _settingsSession.Read,
+            trial, Blocked, () => _clearingShaders, RefreshLaunchNoticesAsync,
+            () => AnyGameRunning, request => request.DispatchAsync(
+                CustomRepositoryId, _preparation.NewAttempt,
+                (generation, operation) => LaunchCustomRepositoryAsync(fromButton, operation, generation),
+                (generation, selected) => StartSelectedAsync(selected, fromButton, generation)),
+            _modules.GameLaunch.Token);
+        if (_closed || _exitRequested || _admission.Waiting) return;
+        switch (result)
         {
-            SetLaunchHint(_text.Get("precompileClearing"));
-            return;
-        }
-        // Preserve the clicked repository and version across the first online policy check.
-        var pendingRepository = SelectedRepository;
-        var pendingVersion = RepositoryPickerPanel.SelectedVersion;
-        if (pendingRepository is { Length: > 0 } && !await LaunchAllowedByNoticesAsync()) return;
-        if (_closed || _exitRequested || _closingForExplicitUpdate || _updateHandoffInProgress || _launchInFlight ||
-            SkinEditorOpen || RequiredUpdateBlocking || _clearingShaders || pendingRepository != SelectedRepository ||
-            pendingVersion != RepositoryPickerPanel.SelectedVersion) return;
-        using var operation = _portOperation.TryEnter();
-        if (operation is null)
-        {
-            if (!_launchInFlight)
+            case LaunchRequestResult.Blocked:
+                if (RequiredUpdateBlocking) ProcessNotices();
+                break;
+            case LaunchRequestResult.Clearing:
+                SetLaunchHint(_text.Get("precompileClearing"));
+                break;
+            case LaunchRequestResult.Busy when !_launchInFlight:
                 SetLaunchHint(_text.Get("shaderCleanupBusy"));
-            return;
-        }
-        if (SelectedRepository is not { Length: > 0 } repo)
-        {
-            OpenRepositoryPicker();
-            return;
-        }
-        // A later catalog refresh must not silently change the version after this point.
-        string requestedVersion = pendingVersion;
-        if (trial is not null)
-        {
-            if (!trial.Matches(_settingsSession.Current.FindInstalled(repo)) ||
-                (requestedVersion.Length > 0 && !LauncherRepositoryInstall.Same(requestedVersion, trial.Version)))
-            {
+                break;
+            case LaunchRequestResult.SelectRepository:
+                OpenRepositoryPicker();
+                break;
+            case LaunchRequestResult.SelectionChanged:
                 SetLaunchHintSticky(_text.Get("recoverySelectionChanged"));
-                return;
-            }
-            requestedVersion = trial.Version;
+                break;
+            case LaunchRequestResult.AlreadyRunning:
+                SetLaunchHint(_text.Get("launchAlreadyRunning"));
+                break;
         }
+    }
 
-        var settings = _settingsSession.Current;
-        // 适配器只用来补启动契约（参数模板 / 预编译命令）。本站仓库直接下载安装，
-        // 没有适配器条目也照常部署启动，不再在这里拦下来。
+    private async Task StartSelectedAsync(LaunchRequest request, bool fromButton, int launchGeneration)
+    {
+        var (repo, requestedVersion, trial, oneClick, installAction) = request;
+        var ui = _settingsSession.Current.Ui;
+        var guard = new LaunchSelectionGuard(() => new(SelectedRepository, RepositoryPickerPanel.SelectedVersion),
+            (ui.SelectedRepo, ui.SelectedVersion));
         var adapter = _repositories.AdapterFor(repo);
-        if (settings.Launch.SingleInstance && LauncherProcess.IsRunningNoPump(_gameProcess))
-        {
-            SetLaunchHint(_text.Get("launchAlreadyRunning"));
-            return;
-        }
-
-        int launchGeneration = ++_launchFlowGeneration;
-        if (repo == CustomRepositoryId)
-        {
-            await LaunchCustomRepositoryAsync(fromButton, operation);
-            return;
-        }
-
-        var installedBefore = _settingsSession.Current.FindInstalled(repo);
-        string? installAction = RepositoryInstallAction(installedBefore, requestedVersion);
         var requiredExtras = new RequiredExtraPolicy();
-        _forceStoppedByUser = false;
         _launchHintSticky = false;   // 新的一次启动尝试：上一次的预检提示不再有效
         _launchHintOverride = null;
-        Interlocked.Exchange(ref _larpPipelinePeak, 0);
         var job = _jobs.Start("launch", repo, repo);
-        var stages = new LaunchStages(settings.Launch.OneClickLaunch, trial is not null, installAction is not null,
-            _text.Get("recoverySelectionChanged"));
+        bool LaunchCurrent() => CanContinueGameExit(launchGeneration) && _preparation.Owns(launchGeneration, job) &&
+            !RequiredUpdateBlocking &&
+            guard.Current();
+        var stages = new LaunchStages(oneClick, trial is not null, installAction is not null,
+            _text.Get("recoverySelectionChanged"), LaunchCurrent);
         var flow = new GameLaunchFlow(_preparation, _modules.GameLaunch, job, stages);
-        var destination = LaunchStep.Ready;
-        GameRunSampling? sampling = null;
-        LaunchSessions.Attempt? attempt = null;
-        try
-        {
-            var interrupted = await flow.RunAsync(LaunchAsync,
-                failure => ReportLaunchJobFailure(job, failure.Stage, error: failure.Error, operation: failure.Operation),
-                () => EnsureStartupWatcher(attempt, sampling));
-            if (interrupted is not { } stop) return;
-            if (_closed || _exitRequested) return;
-            if (stop.Error is { } error)
-                await FailAsync(_text.Get("launchFailedTitle"), error.Message);
-            else
-            {
-                await ReturnFromLaunchLoadingAsync();
-                if (!_closed) SetLaunchHint(_text.Get(_forceStoppedByUser ? "launchForceStopped" : "launchCancelled"));
-            }
-        }
-        finally
-        {
-            _forceStoppedByUser = false;
-            await FinishLaunchUiAsync(job, repo, destination);
-        }
+        var coordinator = new GameRunCoordinator(_modules.GameLaunch, _launchWrites, _settingsSession, _preparation);
+        await flow.RunAttemptAsync(LaunchAsync,
+            failure => ReportLaunchJobFailure(job, failure.Stage, error: failure.Error, operation: failure.Operation),
+            () => coordinator.EnsureWatcher(WatchInterruptedGameAsync), () => CanContinueGameExit(launchGeneration),
+            message => FailAsync(_text.Get("launchFailedTitle"), message), ReturnFromLaunchLoadingAsync,
+            key => SetLaunchHint(_text.Get(key)), () => FinishLaunchUiAsync(launchGeneration, repo, job, flow.Destination, guard));
 
         async Task LaunchAsync(CancellationToken token)
         {
             var memory = new LaunchMemory(job, _text, CleanMemoryBeforeGameAsync, detail =>
-                _modules.GameLaunch.TryRun("launch.memory.notice", () => ShowLauncherNotice("memory.low", _text.Get("memoryLowNoticeTitle"), detail)));
-            RefreshContinueSaveCard();
-            // Measure before the stop action takes part of the button's width.
-            if (fromButton && installAction is null) ExpandLaunchButton();
-            UpdateForceStopButton();
-            await BeginGameLaunchLoadingAsync(installAction);
-            if (fromButton && installAction is null) await AwaitLaunchPaintAsync();
-            token.ThrowIfCancellationRequested();
-            // 每次启动前轻量对比云端契约（If-None-Match + 短超时）：有变更立刻更新，404/断网优雅沿用本地。
-            await LaunchCatalog.RefreshAsync(_repositories.Catalog, job, token, installAction is null).ConfigureAwait(true);
-            if (BlockedLaunchVersion(repo, requestedVersion) is { } blocked)
-            {
-                string reason = blocked.LauncherRequirementLabel(_text.Language);
-                SetLaunchHint(reason);
-                job.Finish(LauncherJobState.Failed, null, reason);
-                return;
-            }
-            _diagnostics.Record(job, repo, requestedVersion, _settingsSession.Current, _gamePaths);
+                _modules.GameLaunch.TryRun("launch.memory.notice", () => ShowLauncherNotice("memory.low", _text.Get("memoryLowNoticeTitle"), detail)),
+                LauncherMemoryCleanup.ReadMemoryHeadroom);
+            await stages.PresentAsync(_modules.GameLaunch, fromButton && installAction is null,
+                () => _modules.Save.TryRun("launch.card", RefreshContinueSaveCard),
+                ExpandLaunchButton, UpdateForceStopButton,
+                () => _modules.Theme.RunAsync("launch.loading", () => BeginGameLaunchLoadingAsync(installAction)),
+                AwaitLaunchPaintAsync, token);
+            Task<bool> CheckPreflight(LaunchPreflightFailure? problem) => flow.CheckPreflightAsync(problem,
+                (stage, detail, operation) => ReportLaunchJobFailure(job, stage, detail, operation: operation),
+                hint => SetLaunchHintSticky(_text.Get(hint)),
+                (title, detail) => FailAsync(_text.Get(title), detail), token);
 
-            using var cacheBatch = DownloadPackageCache.BeginBatch();
-            InstalledPort installed = null!;
-            bool compiled = false;
-            ShaderPreflight.Check shaderCheck = default;
-            var step = await stages.PrepareAsync(
-                missing: () => RepositoryInstallAction(_settingsSession.Current.FindInstalled(repo), requestedVersion) is not null,
-                pathReady: async afterDeploy =>
-                {
-                    if (afterDeploy && _inlineLaunchLoading) SetLaunchButtonState(starting: true);
-                    bool ready = await PreflightGamePathAsync(job, repo, adapter,
-                        afterDeploy ? installed.Version : requestedVersion, token);
-                    if (afterDeploy && ready) StartStage(_text.Get("launchStarting"));
-                    return ready;
-                },
-                install: async onDeployment =>
-                {
-                    var port = await EnsureInstalledAsync(job, repo, requestedVersion, requiredExtras, token, onDeployment);
-                    if (port is null) return false;
-                    installed = port;
-                    settings = _settingsSession.Current;
-                    return true;
-                },
-                deployed: RenderRepositorySelection,
-                cacheReady: () =>
-                {
-                    shaderCheck = _shaderPreflight.BeforeExtras(job, settings, installed, adapter, _settingsSession, _launchWrites);
-                    return PreflightCacheDirAsync(job, repo, installed, token);
-                },
-                extrasReady: () => EnsureExtrasAsync(job, installed, repo, requiredExtras, token),
-                compile: async () =>
-                {
-                    if (!_shaderPreflight.AfterExtras(shaderCheck, job, settings, installed, _launchWrites))
-                        return (PrecompileOutcome.Skipped, shaderCheck.Translated);
-                    compiled = true;
-                    await memory.PrepareAsync("precompile", _text.Get("launchPrecompiling"), token);
-                    return (await CompileShadersAsync(job, adapter, settings, installed, token), shaderCheck.Translated);
-                }, token);
-            switch (step)
-            {
-                case LaunchStep.Aborted:
-                    return;
-                case LaunchStep.PathFailed:
-                    job.Finish(LauncherJobState.Failed, null, _launchHintOverride);
-                    return;
-                case LaunchStep.ExtrasCancelled:
-                    job.Finish(LauncherJobState.Cancelled);
-                    SetLaunchHint(null);
-                    UpdateLaunchAvailability();
-                    return;
-                case LaunchStep.Deployed:
-                    job.Finish(LauncherJobState.Done, installed);
-                    await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
-                    UpdateLaunchAvailability();
-                    bool needsCompileAfterDeploy = ShaderPreflight.SupportsLaunchPrecompile(VersionFor(repo, installed.Version), adapter,
-                        settings, repo, installed.Version) && settings.Precompile.OnLaunch && !_shaderPreflight.ShadersReady(_settingsSession.Current, repo, installed.Version);
-                    string deployNextText = needsCompileAfterDeploy
-                        ? TextOrFallback("launchDeployCompleteCompileHint", "部署完成，请再次点击「编译着色器」")
-                        : TextOrFallback("launchDeployCompleteLaunchHint", "部署完成，请再次点击「启动游戏」");
-                    SetLaunchHintSticky(deployNextText);
-                    ShowLauncherNotice("launch.nextStep", _text.Get("launchDeployNow"), deployNextText);
-                    return;
-                case LaunchStep.Compiled:
-                    job.Finish(LauncherJobState.Done);
-                    await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
-                    // 编译完不写死一句「着色器已就绪」：构建 / 游戏路径 / 预热三段一起给，
-                    // 缺游戏路径导致预热被跳过时，这里就不会再冒出「已就绪」（issue #43 第 4 条）。
-                    UpdateLaunchHint();
-                    UpdateLaunchAvailability();
-                    string compileNextText = TextOrFallback("launchCompileCompleteLaunchHint", "着色器预编译完成，请再次点击「启动游戏」");
-                    SetLaunchHintSticky(compileNextText);
-                    ShowLauncherNotice("launch.nextStep", _text.Get("launchCompileShaders"), compileNextText);
-                    return;
-            }
+            var prerequisites = new LaunchPrerequisites(stages, _settingsSession, _shaderPreflight, _launchWrites, VersionFor);
+            await prerequisites.RunAsync(flow, job, request, adapter, _repositories, _gamePreflight, memory,
+                LaunchCurrent, () => BlockedLaunchVersion(repo, requestedVersion)?.LauncherRequirementLabel(_text.Language),
+                reason => SetLaunchHint(reason),
+                () => _diagnostics.Record(job, repo, requestedVersion, _settingsSession.Current, _gamePaths),
+                key => _text.Get(key), DescribePermissionContext, CheckPreflight,
+                () => { if (_inlineLaunchLoading) SetLaunchButtonState(starting: true); },
+                () => StartStage(_text.Get("launchStarting")),
+                onDeployment => EnsureInstalledAsync(job, repo, requestedVersion, requiredExtras, token, onDeployment,
+                    LaunchCurrent, guard), RenderRepositorySelection,
+                item => EnsureExtrasAsync(job, item, repo, requiredExtras, token),
+                (current, item) => CompileShadersAsync(job, adapter, current, item, token),
+                () => _launchHintOverride, ReturnFromLaunchLoadingAsync, PresentStep, LaunchPreparedAsync, token);
 
-            stages.FailureStage = "launch-plan";
-            RepositoryVersion? contractVersion = VersionFor(repo, installed.Version);
-            RepositoryRecord? repoRecord = ActiveRepositoryCatalog?.Find(repo);
-            PortLaunchProfile? portProfile = LauncherPortProfiles.ResolveForRepo(
-                repo, contractVersion, repoRecord, installed.PortDir);
-
-            destination = await stages.ConfirmProfileAsync(compiled,
-                prompt: null,
-                () => !ReferenceEquals(shaderCheck.Contract, VersionFor(repo, installed.Version)),
-                () => EnsureExtrasAsync(job, installed, repo, requiredExtras, token), token);
-            if (destination != LaunchStep.Ready)
+            string NextHint(string key) => TextOrFallback(key, key switch
             {
-                job.Finish(LauncherJobState.Cancelled);
-                SetLaunchHint(null);
-                if (destination == LaunchStep.ExtrasCancelled) UpdateLaunchAvailability();
-                return;
-            }
+                "launchDeployCompleteCompileHint" => "部署完成，请再次点击「编译着色器」",
+                "launchDeployCompleteLaunchHint" => "部署完成，请再次点击「启动游戏」",
+                _ => "着色器预编译完成，请再次点击「启动游戏」"
+            });
 
-            token.ThrowIfCancellationRequested();
-            StartStage(_text.Get("launchStarting"));
+            void PresentStep(LaunchStep step, InstalledPort? port) =>
+                flow.PublishStep(step, () => prerequisites.NeedsCompile(repo, port!, adapter), LaunchCurrent,
+                    () => SetLaunchHint(null), UpdateLaunchHint, UpdateLaunchAvailability,
+                    key => SetLaunchHintSticky(NextHint(key)),
+                    (title, key) => ShowLauncherNotice("launch.nextStep", _text.Get(title), NextHint(key)), token);
 
-            // 有适配器才按它的取值修正参数；本站仓库没有适配器，参数保持原样。
-            var prepared = GameLaunchPlanner.Prepare(job, repo, settings, installed, adapter, contractVersion,
-                portProfile, trial, _repositories.Current, _settingsSession, out var failure, out var contractError);
-            if (prepared is null)
+            async Task LaunchPreparedAsync(InstalledPort installed, RepositoryVersion? contractVersion)
             {
-                if (failure == PlanFailure.SelectionChanged)
-                    throw new InvalidOperationException(_text.Get("recoverySelectionChanged"));
-                if (failure == PlanFailure.Contract) ReportLaunchJobFailure(job, "launch-plan", contractError);
-                else ReportLaunchJobFailure(job, "launch-executable", operation: failure.ToString());
-                string detail = failure switch
+                token.ThrowIfCancellationRequested();
+                StartStage(_text.Get("launchStarting"));
+                var review = new LaunchPlanView(key => _text.Get(key),
+                    (stage, detail, operation) => ReportLaunchJobFailure(job, stage, detail, operation: operation),
+                    detail => FailAsync(_text.Get("launchFailedTitle"), detail), ChooseLarpModeAsync,
+                    (candidate, choice, ct) => RunSmartPreflightAsync(job, repo, installed, candidate, choice, LaunchCurrent, ct),
+                    (candidate, gpu, ct) => PrepareLarpShaderHeapAsync(candidate.Exe, candidate.Args, candidate.Workdir, ct, repo, job, interactive: true),
+                    (profile, conflict) => string.Format(_text.Get("recoveryTrialConflict"),
+                        profile?.FindOption(conflict)?.Label(_text.Language) ?? RecoveryLabel(conflict)),
+                    () => SetLaunchHint(_text.Get("launchCancelled")));
+                var saves = new LaunchSaveView(
+                    operation => ReportLaunchJobFailure(job, "launch-save", operation: operation),
+                    failure => failure == null ? _text.Get("savesProfileUnavailable")
+                        : SaveFailureGuidance(failure.FailureOperation, failure.Error),
+                    (detail, current) => AskSkipSaveAsync(repo, detail, current, token),
+                    detail => FailAsync(_text.Get("launchFailedTitle"), detail),
+                    () => BeginGameLaunchLoadingAsync(), () => StartStage(_text.Get("launchStarting")),
+                    _cloud.PrepareAsync);
+
+                await coordinator.LaunchAsync(flow, stages, job, request, installed, adapter, contractVersion,
+                    _repositories.Current, LaunchCurrent, review, _recovery, saves, memory,
+                    (plan, version) => BeginPluginLaunchAsync(plan, repo, version, note => job.Log(note), token: token),
+                    Bind,
+                    (run, gpu, owner, fps, early, capture, cloud, pairedScout) => WatchGameExitAsync(run.Attempt, run.Plan, run.Repo, run.LarpOutput,
+                        gpu, sampling: owner, benchmarkFpsObserver: fps, exitedBeforeWindow: early,
+                        runVersion: run.Version, runContract: contractVersion, runPortDir: run.PortDirectory,
+                        recoveryCapture: capture, cloud: cloud, pairedScout: pairedScout),
+                    () => _text.Language switch
+                    {
+                        "en" => "No game window was detected. Check Nerr's preparation log before retrying.",
+                        "ja" => "ゲーム画面を確認できません。Nerr の準備ログを確認してから再試行してください。",
+                        "zh-TW" or "zh-Hant" => "未偵測到遊戲視窗。請檢查 Nerr 的準備記錄後再試。",
+                        _ => "未检测到游戏窗口，请检查 Nerr 的准备日志后重试。"
+                    }, token);
+
+                (GameRunView, GameRunReporting) Bind(LaunchSessions.Attempt reportAttempt)
                 {
-                    PlanFailure.Missing => string.Format(CultureInfo.CurrentCulture,
-                        _text.Get("launchMissingExeFormat"), installed.PortDir),
-                    PlanFailure.XboxTitle => _text.Get("launchXboxTitleAsPort"),
-                    _ => contractError.Length > 0 ? contractError : _text.Get("launchNoLaunchContract")
-                };
-                await FailAsync(_text.Get("launchFailedTitle"), detail).ConfigureAwait(true);
-                return;
-            }
-            var (plan, planSettings, nerrNative, isLarpFamily, larpGpu) = prepared;
-            var activeParams = planSettings.EffectiveParamsFor(repo);
-            var larpOutput = isLarpFamily ? new LauncherLarpLaunch.Output() : null;
-            var mode = isLarpFamily ? await ChooseLarpModeAsync(plan, token) : LarpSafeMode.Choice.Automatic;
-            if (mode == LarpSafeMode.Choice.Cancel)
-            {
-                job.Finish(LauncherJobState.Cancelled);
-                SetLaunchHint(_text.Get("launchCancelled"));
-                return;
-            }
-            token.ThrowIfCancellationRequested();
-            var checkedPlan = await RunSmartPreflightAsync(job, repo, installed, plan, mode, token);
-            token.ThrowIfCancellationRequested();
-            if (checkedPlan is null)
-            {
-                job.Finish(LauncherJobState.Cancelled);
-                SetLaunchHint(_text.Get("launchCancelled"));
-                return;
-            }
-            plan = checkedPlan;
-            if (trial?.Conflict(portProfile, activeParams, plan) is { } conflict)
-            {
-                string option = portProfile?.FindOption(conflict)?.Label(_text.Language) ?? RecoveryLabel(conflict);
-                string reason = string.Format(_text.Get("recoveryTrialConflict"), option);
-                job.Finish(LauncherJobState.Cancelled, null, reason);
-                await FailAsync(_text.Get("launchFailedTitle"), reason);
-                return;
-            }
-            if (larpOutput is not null || LauncherNvidiaProfile.IsCandidatePort(repo, plan.Exe))
-                await PrepareLarpShaderHeapAsync(plan, larpGpu, token, repo, job, interactive: true).ConfigureAwait(true);
-
-            token.ThrowIfCancellationRequested();
-            prepared.SyncMenu(job, repo, plan, trial, portProfile);
-
-            stages.FailureStage = "launch-save";
-            var save = LaunchSavePreparation.Apply(settings, repo, plan.Env, plan.Exe,
-                () => _settingsSession.PersistSaveSelection(settings, false), line => job.Log(line), token);
-            if (save.ProfileUnavailable)
-            {
-                await FailAsync(_text.Get("launchFailedTitle"), _text.Get("savesProfileUnavailable"));
-                return;
-            }
-            if (save.Failure is { } pendingSave)
-            {
-                if (!string.IsNullOrEmpty(pendingSave.DiagnosticReason))
-                    job.Log($"存档同步被拦截（{pendingSave.FailureOperation ?? "unknown"} / {pendingSave.DiagnosticReason}）", "warn");
-                ReportLaunchJobFailure(job, "launch-save", operation: pendingSave.FailureOperation);
-                string guidance = SaveFailureGuidance(pendingSave.FailureOperation, pendingSave.Error);
-                if (save.CanSkip)
-                {
-                    bool skipped = await HandleRecoverableSaveFailureAsync(job, settings, repo, guidance, token)
-                        .ConfigureAwait(true);
-                    if (!skipped)
-                        return;
-                }
-                else
-                {
-                    await FailAsync(_text.Get("launchFailedTitle"), guidance).ConfigureAwait(true);
-                    return;
+                    var consent = new RunConsent(() => _identity.LoginIdentity, () => _scout.Epoch,
+                        () => string.Equals(_settingsSession.Current.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase),
+                        _modules.GameLaunch.Token);
+                    int gameGeneration = _stageGeneration;
+                    var startupProgress = new GameStartupProgress(ShaderBandEnd, TimeProvider.System);
+                    var dispatcher = DispatcherQueue;
+                    var view = new GameRunView(
+                        () => dispatcher.TryEnqueue(() => ConfirmGameSafeMode(reportAttempt.Settings)),
+                        line => ApplyGameStartupLine(line, gameGeneration, startupProgress), UpdateForceStopButton,
+                        () => ReturnFromLaunchLoadingAsync(), () =>
+                        {
+                            SetLaunchHint(_text.Get("launchRunning"));
+                            MinimizeToTaskbarForGame();
+                        });
+                    var reporting = new GameRunReporting(consent.Current,
+                        feedback => dispatcher.TryEnqueue(() => ShowScoutCaptureFeedback(feedback, launchGeneration, consent)),
+                        action => dispatcher.TryEnqueue(action.Invoke),
+                        metrics => _closed ? Task.CompletedTask : Reports.SampleAsync(reportAttempt, metrics, consent.Current),
+                        () => new(_infoWindowClient));
+                    return (view, reporting);
                 }
             }
-
-            var (cloud, stopForSave) = await PrepareCloudSaveAsync(repo, plan, operation, token);
-            token.ThrowIfCancellationRequested();
-            if (stopForSave)
-            {
-                await FailAsync(_text.Get("launchFailedTitle"), _text.Get("savesCloudReplaceFailed"));
-                return;
-            }
-            await memory.PrepareAsync("launch", _text.Get("launchStarting"), token).ConfigureAwait(true);
-            token.ThrowIfCancellationRequested();
-            // Capture the port's output so a refusal ("invalid value for --res", a missing
-            // DLL) shows up in the console and the log instead of vanishing.
-            stages.FailureStage = "launch-process";
-            var gameJob = job;
-            var recoveryCapture = prepared.CaptureAsync(_recovery, plan, trial, mode, installed, portProfile);
-
-            // 插件 Mod 与会话记账统一走 MainWindow.PluginSession：
-            // ApplyMods → NotifyLaunching 在这里，NotifyStarted 在进程起来之后，NotifyExited 在退出监视里。
-            attempt = await BeginPluginLaunchAsync(plan, repo, installed.Version, note => job.Log(note));
-            if (!attempt.IsVisible || RequiredUpdateBlocking) throw new OperationCanceledException();
-            token.ThrowIfCancellationRequested();
-
-            PreparedLaunch.LogPlan(job, plan);
-            // 日志模式：输出照样回显到这里，同时多开一个命令行窗口显示同一份内容。
-            bool showConsole = settings.Ui.LogMode;
-            if (showConsole)
-                job.Log("日志模式：命令行窗口已打开，输出会同时显示在那里");
-            int scoutEpoch = Volatile.Read(ref _scoutEpoch);
-            var scoutDispatcher = DispatcherQueue;
-            bool CanSampleRun() => scoutEpoch == Volatile.Read(ref _scoutEpoch)
-                && string.Equals(_settingsSession.Current.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase);
-            var benchmarkFpsObserver = new FallbackFpsCollector();
-            // stdout may arrive synchronously before TrackGameRunAsync installs the real gate.
-            benchmarkFpsObserver.AttachActivityGate(static () => false);
-            string runVersion = installed.Version;
-            string runPortDir = installed.PortDir;
-            var reportAttempt = attempt;
-            var windowObservation = StartupWindowObservation.Unknown;
-            // Only the notices share a turn. Sampling and uploads stay independent.
-            var pairedScout = cloud != null && CanSampleRun() ? new StarScoutReportHost { WaitForBackup = true } : null;
-            var run = new GameRunSampling(reportAttempt, _modules.GameLaunch, owner =>
-                WatchGameExitAsync(reportAttempt, plan, repo, larpOutput, larpGpu, sampling: owner,
-                    benchmarkFpsObserver: benchmarkFpsObserver,
-                    exitedBeforeWindow: windowObservation == StartupWindowObservation.ExitedBeforeWindow,
-                    runVersion: runVersion, runContract: contractVersion, runPortDir: runPortDir,
-                    recoveryCapture: windowObservation == StartupWindowObservation.Seen ? recoveryCapture : null,
-                    cloud: cloud, pairedScout: pairedScout));
-            sampling = run;
-            int gameGeneration = _stageGeneration;
-            var settingsRun = attempt.Settings;
-            Process StartProcess() => LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir,
-                LarpSafeMode.EnvironmentFor(plan, mode),
-                line =>
-                {
-                    if (larpOutput is not null && LarpSafeMode.IsBanner(line))
-                        scoutDispatcher.TryEnqueue(() => ConfirmGameSafeMode(settingsRun));
-                    larpOutput?.Observe(line);
-                    if (CanSampleRun()) benchmarkFpsObserver.ObserveText(line);
-                    gameJob.LogGameOutput(line);
-                    // 游戏自己在启动阶段也会打进度（着色器缓存、管线预热），一起塞进加载动画。
-                    ApplyGameStartupLine(line, gameGeneration);
-                }, showConsole);
-            Task<Process?> ObserveChildAsync(Process wrapper, CancellationToken cancellation)
-            {
-                UpdateForceStopButton();
-                return GameWindowObserver.ObserveNerrGameAsync(wrapper, runPortDir, cancellation);
-            }
-            var started = await GameProcessHandoff.StartAsync(attempt, StartProcess,
-                nerrNative ? ObserveChildAsync : null,
-                wrapper => _forceStoppedByUser || !ReferenceEquals(_gameProcess, wrapper) || _closeRequests.Requested(wrapper),
-                token, TimeProvider.System);
-            if (started is not { } game)
-                throw new IOException(_text.Language switch
-                {
-                    "en" => "No game window was detected. Check Nerr's preparation log before retrying.",
-                    "ja" => "ゲーム画面を確認できません。Nerr の準備ログを確認してから再試行してください。",
-                    "zh-TW" or "zh-Hant" => "未偵測到遊戲視窗。請檢查 Nerr 的準備記錄後再試。",
-                    _ => "未检测到游戏窗口，请检查 Nerr 的准备日志后重试。"
-                });
-            var (startedProcess, runStartedAt) = game;
-            if (nerrNative) job.Log("已识别 Nerr Native 游戏窗口。");
-            // 采样与退出观察共用同一次启动的版本和结局，准备任务取消不代表游戏已退出。
-            var sampler = LauncherBenchmarkCollector.TrackGameRunAsync(
-                startedProcess,
-                repo,
-                runVersion,
-                LauncherLaunch.DescribeArgv(plan.Args),
-                CanSampleRun,
-                _modules.Token,
-                benchmarkFpsObserver,
-                plan.Env,
-                activeParams,
-                runStartedAt,
-                run.Outcome,
-                feedback => scoutDispatcher.TryEnqueue(() =>
-                    ShowScoutCaptureFeedback(feedback, launchGeneration, scoutEpoch)),
-                payload => run.QueueMetricsAsync(action => scoutDispatcher.TryEnqueue(action.Invoke),
-                    () => RecordPersonalMetricsAsync(reportAttempt, payload, CanSampleRun)), pairedScout);
-            _ = run.ObserveSamplerAsync(sampler);
-            UpdateForceStopButton();
-            if (!_launchWrites.TryRecordLaunch())
-                LauncherLog.Write("launch", "游戏已启动，本次启动统计未保存。");
-            _ = _modules.GameLaunch.RunAsync("launch.telemetry", () =>
-                LauncherTelemetryClient.ReportGameLaunchAsync(repo, LauncherBuildInfo.DisplayVersion, CancellationToken.None));
-            job.SetProgress(100, "started", plan.Exe);
-            job.Finish();
-
-            // 等游戏自己的窗口出来再收起动画；进程提前退出或超时就照常收尾。
-            windowObservation = await GameWindowObserver.ObserveStartupWindowAsync(startedProcess, token).ConfigureAwait(true);
-            token.ThrowIfCancellationRequested();
-            bool exitedBeforeWindow = windowObservation == StartupWindowObservation.ExitedBeforeWindow;
-            if (CanSampleRun()) benchmarkFpsObserver.StartupWindow = windowObservation;
-            if (!ReferenceEquals(_gameProcess, startedProcess)) return;
-            if (!exitedBeforeWindow && !_forceStoppedByUser)
-                _launchWrites.RecordLaunchedDirectory(repo, runPortDir);
-            await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
-            token.ThrowIfCancellationRequested();
-            if (!_closeRequests.Requested(startedProcess))
-            {
-                SetLaunchHint(_text.Get("launchRunning"));
-                MinimizeToTaskbarForGame();
-            }
-            _ = run.ObserveExitAsync(preparationCompleted: true);
         }
     }
 
-    private async Task FinishLaunchUiAsync(LauncherJob job, string repo, LaunchStep destination)
+    private async Task FinishLaunchUiAsync(int generation, string repo, LauncherJob? job = null,
+        LaunchStep destination = LaunchStep.Ready, LaunchSelectionGuard? guard = null)
     {
-        _modules.Repository.TryRun("launch.resume-content", ResumeDeferredContentCheck);
-        if (_resumeSilentUpdate) _modules.Update.TryRun("launch.resume-update", ResumeSilentUpdate);
-        if (_closed || _exitRequested) return;
-        _modules.GameLaunch.TryRun("launch.stop-stage", StopStage);
-        await _modules.GameLaunch.RunAsync("launch.restore", () => ReturnFromLaunchLoadingAsync());
-        if (_closed || _exitRequested) return;
-        _modules.GameLaunch.TryRun("launch.availability", UpdateLaunchAvailability);
-        _modules.GameLaunch.TryRun("launch.stop-button", UpdateForceStopButton);
-        OpenPreflightDestination(job);
-        if (destination == LaunchStep.OpenFullSettings)
-            OpenLaunchParamsSettingsForRepo(repo);
-        else if (destination == LaunchStep.AskAi && LauncherAuth.IsSignedIn)
+        LaunchSelection ReadSelection()
         {
-            FlushToolPalette();
-            AiChatDrawer.OpenGraphicsQuestion(repo, _text.Language, LaunchButton, _reduceMotion);
+            var ui = _settingsSession.Current.Ui;
+            return new(ui.SelectedRepo, ui.SelectedVersion);
         }
-    }
-
-    /// <summary>收起主页浮层并直接打开「设置 → 启动参数」到指定仓库的专项配置页。</summary>
-    private void OpenLaunchParamsSettingsForRepo(string repo)
-    {
-        if (_closed)
-            return;
-
-        var settings = _settingsSession.Current;
-        if (!string.Equals(settings.Ui.SelectedRepo, repo, StringComparison.OrdinalIgnoreCase))
-        {
-            if (!_settingsSession.Edit(target => target.Ui.SelectedRepo = repo))
+        var owner = _settingsSession.Current;
+        var saved = ReadSelection();
+        var navigation = new LaunchNavigation(destination, repo, saved);
+        if (!await _preparation.RestoreAsync(generation, _modules.GameLaunch, _modules.Repository, _modules.Update,
+            ResumeDeferredContentCheck, () => { if (_startupUpdate.ResumePending) ResumeSilentUpdate(); },
+            () => CanContinueGameExit(generation), StopStage, () =>
             {
+                if (job == null) _modules.GameLaunch.TryRun("launch.stop-expansion", StopLaunchExpansion);
+                return ReturnFromLaunchLoadingAsync();
+            }, UpdateLaunchAvailability, UpdateForceStopButton,
+            job == null ? null : () => OpenPreflightDestination(job))) return;
+        var page = navigation.Resolve(() => CanContinueGameExit(generation) && guard?.Current() == true,
+            ReadSelection, id => _settingsSession.SelectRepository(owner, saved.Repo, saved.Version, id, saved.Version),
+            () => _identity.SignedIn);
+        switch (page)
+        {
+            case LaunchPage.Settings:
+                OpenLaunchParamsSettings();
+                break;
+            case LaunchPage.Ai:
+                FlushToolPalette();
+                AiChatDrawer.OpenGraphicsQuestion(repo, _text.Language, LaunchButton, _reduceMotion);
+                break;
+            case LaunchPage.SaveFailed:
                 ShowLauncherNotice("settings.save", _text.Get("settings"), _text.Get("updatePreferenceSaveFailed"));
-                return;
-            }
+                break;
         }
+    }
+
+    private void OpenLaunchParamsSettings()
+    {
         RepositoryPickerPanel.Dismiss();
         SetMainInteractive(false);
         try
@@ -973,44 +579,41 @@ public sealed partial class MainWindow
     /// 校验通过后登记，同时补一条旧版启动路径需要的 InstalledPort。
     /// </summary>
     private async Task<InstalledPort?> EnsureInstalledAsync(LauncherJob job, string repo,
-        string wanted, RequiredExtraPolicy requiredExtras, CancellationToken token, Action onDeployment)
+        string wanted, RequiredExtraPolicy requiredExtras, CancellationToken token, Action onDeployment,
+        Func<bool> current, LaunchSelectionGuard guard)
     {
-        var settings = _settingsSession.Current;
-        var installed = _settingsSession.Current.FindInstalled(repo);
-        string targetVersion = wanted.Length > 0 ? wanted : installed?.Version ?? string.Empty;
-        var download = new RepositoryDownloadTrace(VersionFor(repo, targetVersion)?.Name);
-        bool needsInstall = RepositoryInstallAction(installed, wanted) is not null;
-        if (!needsInstall)
-        {
-            bool retired = VersionFor(repo, targetVersion) is { Retired: true };
-            if (!retired && !installed!.IsAdopted) return installed;
-            using var check = _updateCoordinator.Track("verify", _text.Get("launchVerifying"),
-                $"{repo} {targetVersion}", isUpdate: false, canCancel: false, parent: token);
-            var verified = await _repositories.Registration.VerifyCurrentAsync(
-                ActiveRepositoryCatalog, installed!, repo, targetVersion, token);
-            check.Complete(verified is not null, verified is null ? _text.Get("taskCenterVerifyFailed") : null);
-            if (verified is not null) return verified;
-            if (retired)
+        var installation = new LaunchInstallation(_settingsSession, _repositories, _updateCoordinator,
+            _shaderPreflight, _text, VersionFor, _identity.ForDownload());
+        return await installation.EnsureAsync(job, repo, wanted, token, onDeployment, current, guard,
+            action => BeginInstallProgress(job, action, token), BeginUnifiedDownloadBatch,
+            id => { if (current()) _buttonDownloadId = id; },
+            () =>
             {
-                const string localInvalid = "已下架版本的本地文件未通过校验，无法启动。请重新选择仓库版本或重新安装。";
-                ReportLaunchJobFailure(job, "deploy-install", localInvalid, operation: "NoVersion", download: download);
-                job.Log(localInvalid, "error");
-                await FailAsync(_text.Get("launchDeployFailedTitle"), localInvalid).ConfigureAwait(true);
-                return null;
-            }
-            // A damaged imported executable may still be repaired from the catalog.
-            wanted = targetVersion;
-        }
+                _buttonDownloadId = null;
+                ShowInstallProgress(_text.Get("launchVerifying"), 100);
+                StartStage(_text.Get("launchVerifying"));
+            },
+            port =>
+            {
+                RepositoryPickerPanel.AdoptSelection(repo, port.Version);
+                _repositoryChanged.Publish(repo);
+                UpdateLaunchAvailability();
+            },
+            (port, build) => EnsureExtrasAsync(job, port, repo, requiredExtras, token, build),
+            (stage, detail, error, operation, download) =>
+                ReportLaunchJobFailure(job, stage, detail, error, operation: operation, download: download),
+            DescribeInstallFailure, (message, missing) => current()
+                ? FailAsync(_text.Get("launchDeployFailedTitle"), message, missing) : Task.CompletedTask);
+    }
 
-        // A same-version repair also follows the deployment / one-click setting.
-        onDeployment();
+    private RepositoryProgress BeginInstallProgress(LauncherJob job, string action, CancellationToken token)
+    {
         // A repair can be discovered after the initial launch checks.
         if (_inlineLaunchLoading && _buttonInstallAction is null)
             SetLaunchButtonState(starting: true, "launchDeployNow");
-        string action = _text.Get(RepositoryInstallAction(installed, wanted) ?? "launchDeployNow");
         StartStage(action);
         int downloadGeneration = _stageGeneration;
-        var progress = new RepositoryProgress(value =>
+        return new RepositoryProgress(value =>
         {
             if (downloadGeneration != _stageGeneration || _closed || token.IsCancellationRequested ||
                 !ReferenceEquals(_preparation.Job, job) || job.State != LauncherJobState.Running)
@@ -1022,77 +625,11 @@ public sealed partial class MainWindow
             job.SetProgress((stagePercent ?? 0) / 100 * DeployBandEnd, action, text);
             UpdateStageCaption(text, stagePercent);
         });
-
-        var deployment = await LaunchDeployment.InstallAsync(job, repo, wanted, settings, _settingsSession,
-            _repositories, _updateCoordinator, _text, download, progress, () => LauncherAuth.AccessToken,
-            BeginUnifiedDownloadBatch, id => _buttonDownloadId = id, async error =>
-            {
-                ReportLaunchJobFailure(job, "deploy-catalog", error: error,
-                    operation: error is OperationCanceledException ? "Timeout" : null, download: download);
-                await FailAsync(_text.Get("launchDeployFailedTitle"), error.Message).ConfigureAwait(true);
-            }, error => ReportLaunchJobFailure(job, "deploy-download", error: error, operation: "Timeout",
-                download: download), token);
-        if (deployment is null) return null;
-        var (result, registered, local, deploymentCancelled) = deployment;
-        if (!result.Ok)
-        {
-            if (result.Failure != RepositoryInstallFailure.Settings) token.ThrowIfCancellationRequested();
-            string stage = result.Failure is RepositoryInstallFailure.Network or RepositoryInstallFailure.Quota
-                or RepositoryInstallFailure.Authorization ? "deploy-download" : "deploy-install";
-            if (result.Failure != RepositoryInstallFailure.MirrorQuota)
-                ReportLaunchJobFailure(job, stage, result.Message, error: result.Cause, operation: result.Failure.ToString(), download: download);
-            job.Log(result.Message, "error");
-            await FailAsync(_text.Get("launchDeployFailedTitle"), DescribeInstallFailure(result), result.PublicDownload404)
-                .ConfigureAwait(true);
-            return null;
-        }
-
-        if (local) token.ThrowIfCancellationRequested();
-        if (!token.IsCancellationRequested && !deploymentCancelled && !_closed)
-        {
-            _buttonDownloadId = null;
-            ShowInstallProgress(_text.Get("launchVerifying"), 100);
-            StartStage(_text.Get("launchVerifying"));
-            job.SetProgress(VerifyBandEnd, "校验通过", result.Build?.Directory ?? string.Empty);
-        }
-
-        var port = registered ?? throw new IOException("仓库安装登记未完成");
-        settings = _settingsSession.Current;
-        // 更新版本后按契约与本地已有缓存判断是否可直接复用，避免无谓提示重跑着色器。
-        bool unsupported = VersionFor(repo, port.Version) is { ShaderCache.Supported: false };
-        if (unsupported || (settings.Precompile.CacheMode != "perPort" && _shaderPreflight.HasReusableLocalCache(settings, repo)))
-        {
-            if (!_repositories.Registration.TryMarkCache(port, settings, unsupported))
-                job.Log("仓库已安装，着色器状态未保存，下次启动时重新检查", "warn");
-            else if (!unsupported)
-                job.Log($"本地缓存已有可复用的着色器产物（{_shaderPreflight.PrecompileDirectories(settings, repo).Cache}），升级版本后无需重跑着色器预编译");
-        }
-        token.ThrowIfCancellationRequested();
-
-        // 装完立刻对齐选择并落盘：即使后续用户取消可选组件安装，主按钮与副标题也与磁盘实际装好的版本保持一致。
-        RepositoryPickerPanel.AdoptSelection(repo, port.Version);
-        NotifyModBridgeChanged();
-        _pluginHost?.Events.RaiseRepositoryChanged(repo, repo);
-        UpdateLaunchAvailability();
-
-        // 部署登记已完成。取消补装只结束本次启动，保留已安装的端口供下次修复。
-        if (deploymentCancelled)
-        {
-            job.Finish(LauncherJobState.Cancelled);
-            return null;
-        }
-        if (!await EnsureExtrasAsync(job, port, repo, requiredExtras, token, local ? null : result.Build).ConfigureAwait(true))
-        {
-            job.Finish(LauncherJobState.Cancelled);
-            return null;
-        }
-
-        return port;
     }
 
     private string DescribeInstallFailure(RepositoryInstallResult result) => result.Failure switch
     {
-        RepositoryInstallFailure.Quota => LauncherAuth.IsSignedIn
+        RepositoryInstallFailure.Quota => _identity.SignedIn
             ? string.Format(CultureInfo.CurrentCulture, _text.Get("repositoryQuotaFormat"), result.RetryAfterSeconds)
             : $"{string.Format(CultureInfo.CurrentCulture, _text.Get("repositoryQuotaFormat"), result.RetryAfterSeconds)} {_text.Get("repositoryQuotaGuestHint")}",
         RepositoryInstallFailure.Authorization => _text.Get("repositoryAuthExpired"),
@@ -1107,106 +644,61 @@ public sealed partial class MainWindow
     private async Task<PrecompileOutcome> CompileShadersAsync(LauncherJob job, LauncherAdapter? adapter, LauncherSettings settings,
         InstalledPort installed, CancellationToken token)
     {
-        string repo = installed.Repo;
-        StartStage(_text.Get("launchPrecompiling"));
-        job.SetProgress(VerifyBandEnd, "编译着色器");
+        string title = _text.Get("launchPrecompiling");
+        StartStage(title);
+        int stage = _stageGeneration;
+        int generation = _preparation.Generation;
+        return await ShaderCompilation.RunAsync(job, _operationReports, adapter, settings, installed, _settingsSession,
+            VersionFor(installed.Repo, installed.Version), _repositories.Current, _gamePaths, _launchWrites,
+            _updateCoordinator, title, () => stage == _stageGeneration && CanContinueGameExit(generation)
+                && _preparation.Owns(generation, job) && job.IsRunning,
+            caption => UpdateStageCaption(caption), PresentShaderProgress,
+            (plan, gpu, cancellation) => PrepareLarpShaderHeapAsync(plan.Exe, plan.Args, plan.Workdir, cancellation, interactive: false),
+            async result =>
+            {
+                ReportLaunchJobFailure(job, "precompile", result.Error, error: result.Cause,
+                    exitCode: result.ExitCode, operation: "Required");
+                await FailAsync(_text.Get("launchFailedTitle"), result.Error);
+            }, token);
+    }
 
-        var warmup = ShaderWarmup.Prepare(job, adapter, settings, installed, VersionFor(repo, installed.Version),
-            _repositories.Current, _gamePaths, _launchWrites, out string? caption);
-        if (warmup is null)
+    private string PresentShaderProgress(PrecompileProgress value)
+    {
+        // 着色器计数（N shaders in the cache）优先：它才是端口真正在推进的那个数。
+        // 管线阶段优先：着色器翻译完之后，才是这段几万条管线的活。
+        string text;
+        if (value.PipelineTotal > 0)
         {
-            if (caption is not null) UpdateStageCaption(caption);
-            return PrecompileOutcome.Skipped;
+            text = string.Format(CultureInfo.CurrentCulture, _text.Get("launchPipelineFormat"),
+                value.Pipelines, value.PipelineTotal);
+            if (value.MinutesLeft is { } minutes)
+                text += " · " + string.Format(CultureInfo.CurrentCulture, _text.Get("launchMinutesLeft"), minutes);
         }
-        var contract = warmup.Contract;
-        double band = ShaderBandEnd - VerifyBandEnd;
-        var stageStartedAt = DateTime.UtcNow;
-        int shaderGeneration = _stageGeneration;
-        using var shaderTask = _updateCoordinator.Track("shader", _text.Get("launchPrecompiling"),
-            $"{repo} {installed.Version}", isUpdate: false, parent: token);
-        using var shaderCancellation = CancellationTokenSource.CreateLinkedTokenSource(token, shaderTask.Token);
-        token = shaderCancellation.Token;
-        var progress = new Progress<PrecompileProgress>(value =>
+        else if (value.Shaders > 0)
         {
-            if (shaderGeneration != _stageGeneration || _closed || token.IsCancellationRequested ||
-                !ReferenceEquals(_preparation.Job, job) || job.State != LauncherJobState.Running)
-                return;
-            double percent = VerifyBandEnd + band * Math.Clamp(value.Percent, 0, 100) / 100;
-            // 着色器计数（N shaders in the cache）优先：它才是端口真正在推进的那个数。
-            // 管线阶段优先：着色器翻译完之后，才是这段几万条管线的活。
-            string text;
-            if (value.PipelineTotal > 0)
-            {
-                text = string.Format(CultureInfo.CurrentCulture, _text.Get("launchPipelineFormat"),
-                    value.Pipelines, value.PipelineTotal);
-                if (value.MinutesLeft is { } minutes)
-                    text += " · " + string.Format(CultureInfo.CurrentCulture, _text.Get("launchMinutesLeft"), minutes);
-            }
-            else if (value.Shaders > 0)
-            {
-                text = string.Format(CultureInfo.CurrentCulture, _text.Get("launchShaderCountFormat"), value.Shaders);
-            }
-            else if (value.Total > 0)
-            {
-                text = string.Format(CultureInfo.CurrentCulture, _text.Get("launchShaderFormat"), value.Current, value.Total);
-            }
-            else
-            {
-                text = value.Current > 0
-                    ? string.Format(CultureInfo.CurrentCulture, _text.Get("launchShaderFormat"), value.Current, value.Current)
-                    : _text.Get("launchPrecompiling");
-            }
-            // 没有数字的行不能把已经显示的计数冲掉。
-            // 端口一分多钟才跳一次计数；没有数字的行（"Preloading shaders…" 之类）不能把已经显示的
-            // 「已完成 N」冲掉，否则看起来像退回了「正在启动预编译进程」。
-            if (value.PipelineTotal > 0 || value.Pipelines > 0 || value.Shaders > 0 || value.Total > 0 || value.Current > 0)
-            {
-                double? shown = value.PipelineTotal > 0
-                    ? LaunchProgressPresentation.StagePercent(value.Pipelines, value.PipelineTotal)
-                    : value.Shaders > 0 ? null : LaunchProgressPresentation.StagePercent(value.Current, value.Total);
-                UpdateStageCaption(text, shown);
-            }
-            shaderTask.ReportStatus(text, value.Percent);
-            job.SetProgress(percent, "编译着色器", text);
-
-        });
-
-        if (contract is not null && LauncherLarpLaunch.IsPackage(contract.Exe))
-        {
-            var larpGpu = LauncherLarpLaunch.SelectGpu(LauncherGpuInventory.Detect());
-            await PrepareLarpShaderHeapAsync(contract.Exe, contract.Args, contract.Workdir, larpGpu, token)
-                .ConfigureAwait(true);
+            text = string.Format(CultureInfo.CurrentCulture, _text.Get("launchShaderCountFormat"), value.Shaders);
         }
-
-        // 日志模式：预编译进程自己开命令行窗口，输出直接给它，不再拉到启动器面板里。
-        var precompileResult = await warmup.RunAsync(job, adapter, settings, installed, stageStartedAt,
-            _gamePaths, _launchWrites, progress, token).ConfigureAwait(true);
-        var outcome = ShaderOutcome.Resolve(precompileResult.Ok, contract?.RequireBeforeLaunch == true, token);
-        if (!precompileResult.Ok)
+        else if (value.Total > 0)
         {
-            string error = precompileResult.Error;
-            shaderTask.Complete(false, error);
-            if (token.IsCancellationRequested)
-                return PrecompileOutcome.Aborted;
-            // 预编译是优化而不是启动前置条件：默认记 warn 并继续启动游戏，不把「已预热」写进状态；
-            // 只有契约显式声明 requireBeforeLaunch=true 时才拦住启动。
-            if (outcome == PrecompileOutcome.Aborted)
-            {
-                ReportLaunchJobFailure(job, "precompile", error, error: precompileResult.Cause,
-                    exitCode: precompileResult.ExitCode, operation: "Required");
-                await FailAsync(_text.Get("launchFailedTitle"), error).ConfigureAwait(true);
-                return PrecompileOutcome.Aborted;
-            }
-            // An optional compiler failure does not consume a subsequent launch failure.
-            if (ReferenceEquals(_preparation.Job, job) && !_closed && !_forceStoppedByUser && job.State != LauncherJobState.Cancelled)
-                OperationReports.ReportLaunchFailure("precompile", error, error: precompileResult.Cause,
-                    exitCode: precompileResult.ExitCode, repo: repo,
-                    operation: "Optional",
-                    elapsedSeconds: (DateTime.UtcNow - stageStartedAt).TotalSeconds);
-            job.Log($"预编译未完成（{error}），本次跳过预编译并继续启动游戏（下次启动会自动重试）", "warn");
+            text = string.Format(CultureInfo.CurrentCulture, _text.Get("launchShaderFormat"), value.Current, value.Total);
         }
-        else shaderTask.Complete();
-        return outcome;
+        else
+        {
+            text = value.Current > 0
+                ? string.Format(CultureInfo.CurrentCulture, _text.Get("launchShaderFormat"), value.Current, value.Current)
+                : _text.Get("launchPrecompiling");
+        }
+        // 没有数字的行不能把已经显示的计数冲掉。
+        // 端口一分多钟才跳一次计数；没有数字的行（"Preloading shaders…" 之类）不能把已经显示的
+        // 「已完成 N」冲掉，否则看起来像退回了「正在启动预编译进程」。
+        if (value.PipelineTotal > 0 || value.Pipelines > 0 || value.Shaders > 0 || value.Total > 0 || value.Current > 0)
+        {
+            double? shown = value.PipelineTotal > 0
+                ? LaunchProgressPresentation.StagePercent(value.Pipelines, value.PipelineTotal)
+                : value.Shaders > 0 ? null : LaunchProgressPresentation.StagePercent(value.Current, value.Total);
+            UpdateStageCaption(text, shown);
+        }
+        return text;
     }
 
     private RepositoryVersion? VersionFor(string repo, string version) =>
@@ -1222,26 +714,35 @@ public sealed partial class MainWindow
     private readonly LaunchExtraChoices _extraChoices;
 
     private async Task<bool> EnsureExtrasAsync(LauncherJob job, InstalledPort installed, string repo,
-        RequiredExtraPolicy requiredExtras, CancellationToken token, InstalledBuild? deployment = null)
+        RequiredExtraPolicy requiredExtras, CancellationToken token, InstalledBuild? deployment = null, bool portUpdate = false)
     {
         if (VersionFor(repo, installed.Version) is not { } version)
             return true;
-        if (deployment == null && _extraChoices.Interrupted.ShouldRetry(repo, installed.Version, installed.PortDir, _launchFlowGeneration))
-            deployment = LauncherInstalledBuilds.Load().FirstOrDefault(b =>
-                b.Repo.Equals(repo, StringComparison.OrdinalIgnoreCase) && b.Version == installed.Version &&
-                LauncherWorkshopRegistry.SameNormalizedPath(b.Directory, installed.PortDir) &&
-                b.FileName.Equals(installed.Exe, StringComparison.OrdinalIgnoreCase));
+        int generation = _preparation.Generation;
+        var unchanged = LaunchTarget.Watch(installed, () => _settingsSession.Current);
+        var choices = portUpdate ? _extraChoices.ForPortUpdate() : _extraChoices;
+        bool Current() => CanContinueGameExit(generation) && !token.IsCancellationRequested &&
+            _preparation.CanProcessExtras(generation, job, portUpdate) && unchanged();
+        deployment ??= await choices.ResumeAsync(installed, generation, token);
+        if (!Current()) return false;
         if (deployment is null && version.Extras.Count == 0 && !version.InvalidRequiredExtras)
             return true;
         var context = BuildContractContext(installed, version);
-        var required = new LaunchRequiredExtras(_updateCoordinator, _extraChoices, _settingsSession.Read,
-            _text, Localized, () => _closed, async (title, detail) =>
+        var optional = new LaunchOptionalExtras(_updateCoordinator, choices, _settingsSession.Read,
+            _text, Localized, Current, ChooseExtrasAsync, BeginUnifiedDownloadBatch, hint => SetLaunchHint(hint),
+            message => { StartStage(message); SetGameLaunchLoadingStatus(message, null); }, StopStage,
+            async warnings =>
+            {
+                using (EnterPreLaunchDialogScope()) await ShowErrorDialogAsync(_text.Get("settingsWorkshop"), warnings);
+            }, transfers => ReportModTransfers(job, repo, transfers));
+        var required = new LaunchRequiredExtras(_updateCoordinator, choices, _settingsSession.Read,
+            _text, Localized, () => !Current(), async (title, detail) =>
             {
                 using (EnterPreLaunchDialogScope()) await ShowErrorDialogAsync(title, detail);
             }, AskAdoptedMissingExtrasAsync, AskRequiredExtraAsync, StartStage,
             caption => SetGameLaunchLoadingStatus(caption, null), StopStage);
         return await required.EnsureAsync(job, installed, repo, requiredExtras, token, version,
-            context, deployment is not null, (resolved, environment) => EnsureOptionalExtrasAsync(
+            context, deployment is not null, (resolved, environment) => optional.EnsureAsync(generation,
                 job, installed, repo, version, context, resolved, environment, token, deployment));
     }
 
@@ -1257,15 +758,7 @@ public sealed partial class MainWindow
             LauncherDialog.Scroll(LauncherDialog.Text(body, theme)),
             primaryButtonText: _text.Get("requiredExtraOnce"),
             closeButtonText: _text.Get("cancel"));
-        var dispatcher = DispatcherQueue;
-        void Dismiss()
-        {
-            try { dialog.Hide(); }
-            catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
-        }
-        dialog.Opened += (_, _) => { if (token.IsCancellationRequested || _closed) Dismiss(); };
-        using var registration = token.Register(() => dispatcher.TryEnqueue(Dismiss));
-        var result = await LauncherDialog.ShowSerializedAsync(dialog, "extras");
+        var result = await LauncherDialog.TryShowSerializedAsync(dialog, "extras", () => !_closed, token);
         token.ThrowIfCancellationRequested();
         return !_closed && result == ContentDialogResult.Primary;
     }
@@ -1291,15 +784,7 @@ public sealed partial class MainWindow
             primaryButtonText: _text.Get(prompt == RequiredExtraPrompt.Install ? "updateInstall" : "themeStoreRetry"),
             secondaryButtonText: prompt == RequiredExtraPrompt.Retry ? _text.Get("requiredExtraOnce") : null,
             closeButtonText: _text.Get("cancel"));
-        var dispatcher = DispatcherQueue;
-        void Dismiss()
-        {
-            try { dialog.Hide(); }
-            catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
-        }
-        dialog.Opened += (_, _) => { if (token.IsCancellationRequested || _closed) Dismiss(); };
-        using var registration = token.Register(() => dispatcher.TryEnqueue(Dismiss));
-        var result = await LauncherDialog.ShowSerializedAsync(dialog, "extras");
+        var result = await LauncherDialog.TryShowSerializedAsync(dialog, "extras", () => !_closed, token);
         token.ThrowIfCancellationRequested();
         if (_closed) return RequiredExtraChoice.Cancel;
         return result switch
@@ -1310,281 +795,15 @@ public sealed partial class MainWindow
         };
     }
 
-    private async Task<bool> EnsureOptionalExtrasAsync(LauncherJob job, InstalledPort installed, string repo,
-        RepositoryVersion version, VersionContractContext context, IReadOnlyDictionary<string, string> resolved,
-        IReadOnlyDictionary<string, string> contractEnvironment, CancellationToken token, InstalledBuild? deployment)
+    private async Task<RepositoryExtrasSelection?> ChooseExtrasAsync(
+        LaunchExtraPrompt prompt, CancellationToken token)
     {
-        _extraChoices.Begin(_launchFlowGeneration);
-
-        var settings = _settingsSession.Current;
-        string exe = Path.Combine(installed.PortDir, installed.Exe);
-
-        var detectedDone = new List<(string Id, string State)>();
-        var staleLegacySkips = new List<string>();
-        var pending = new List<PendingRepositoryExtra>();
-        var gpus = LauncherGpuInventory.Detect();
-
-        foreach (RepositoryExtra extra in version.Extras)
-        {
-            token.ThrowIfCancellationRequested();
-            if (extra.Required) continue;
-            // An offline repository snapshot may still advertise the former Workshop component.
-            if (extra.Id.Equals(LauncherWorkshopStore.EmotesExtra, StringComparison.OrdinalIgnoreCase)) continue;
-
-            // 契约说这个档位用不着（dlss = off、fgType = off 之类），那就别下。
-            if (extra.SettingKey.Length > 0
-                && resolved.TryGetValue(extra.SettingKey, out string? current)
-                && extra.SkipWhen.Any(skip => string.Equals(skip, current, StringComparison.OrdinalIgnoreCase)))
-                continue;
-
-            if (RepositoryExtras.ShouldSkipForGpu(extra, resolved, gpus, out string gpuSkipReason))
-            {
-                job.Log($"可选文件 {extra.Id}：{gpuSkipReason}", "debug");
-                continue;
-            }
-
-            string target = LauncherVersionContract.Expand(extra.Target, context);
-            if (target.Length == 0)
-            {
-                job.Log($"可选文件 {extra.Id}：契约的 target 展开为空（{extra.Target}），跳过", "warn");
-                continue;
-            }
-
-            string state = _extraChoices.ExtraState(settings, repo, extra.Id);
-            bool isSeedExtra = RepositoryExtras.IsPipelineSeedExtra(extra);
-            if (await RepositoryExtras.IsOptionalInstalledForLaunchAsync(state, target, extra, installed.PortDir, token))
-            {
-                job.Log($"可选文件 {extra.Id}：已就绪（{target}）", "debug");
-                if (!isSeedExtra && extra.Source is not { Files.Count: > 0 }
-                    && !RepositoryExtras.IsSettledState(state, target, extra.Marker))
-                    detectedDone.Add((extra.Id, RepositoryExtras.DoneState));
-                continue;
-            }
-
-            // 兼容旧版：旧版点过「不再提示」会留下 extra.<id>=skip，旧版下载偶发失败会留下 failed@ 30 分钟退避；
-            // 自动清掉这些历史标记，允许玩家重新点击启动时立刻重试补全必选/可选组件。
-            if (RepositoryExtras.IsSkipState(state)
-                || state.StartsWith("failed@", StringComparison.OrdinalIgnoreCase))
-            {
-                staleLegacySkips.Add(extra.Id);
-                job.Log($"可选文件 {extra.Id}：已清除旧版跳过/失败退避标记，重新加入本次组件勾选清单", "info");
-            }
-
-            if (_extraChoices.Skipped(repo, extra.Id))
-            {
-                job.Log($"可选文件 {extra.Id}：本次启动已暂时跳过或刚尝试失败，不再重复提示", "debug");
-                continue;
-            }
-
-            string extraTitle = Localized(extra.Titles, extra.Id);
-            string extraBody = Localized(extra.Bodies, string.Empty);
-            long extraBytes = RepositoryExtras.ExtraSizeBytes(extra);
-            if (extra.Source is { } source && DownloadPackageCache.Contains(source.Sha256, source.SizeBytes))
-            {
-                extraBody = _text.Get("modsFromCache") + " · " + extraBody;
-                extraBytes = 0;
-            }
-            pending.Add(new PendingRepositoryExtra(extra, target, isSeedExtra, extraTitle, extraBody, extraBytes));
-        }
-
-        if (staleLegacySkips.Count > 0)
-            _extraChoices.ClearExtraStates(repo, staleLegacySkips);
-        if (detectedDone.Count > 0)
-            _extraChoices.MarkExtraStates(repo, detectedDone);
-
-        int generation = _launchFlowGeneration;
-        var mods = deployment == null ? null :
-            await DeploymentMods.AddChoicesAsync(_updateCoordinator, _settingsSession.Current, deployment, _text, pending, token);
-        if (deployment != null)
-            _extraChoices.Interrupted.Clear(repo, installed.Version, installed.PortDir);
-        if (pending.Count == 0)
-            return true;
-
-        if (_closed)
-            return false;
-
-        IReadOnlyList<PendingRepositoryExtra>? selectedMods = null;
-        IReadOnlyList<PendingRepositoryExtra> toInstall = [];
-        IReadOnlyList<PendingRepositoryExtra>? rememberSelected = null;
-        IReadOnlyList<PendingRepositoryExtra>? rememberUnselected = null;
-        bool rememberChoice = string.Equals(_extraChoices.ProfileValue(settings, repo, RepositoryExtras.RememberKey), "1",
-            StringComparison.OrdinalIgnoreCase);
-        if (rememberChoice)
-        {
-            // 记住过就直接沿用上次的勾选，不再弹清单：明确勾过的装，明确取消的跳过，
-            // 契约后来新增的条目按类别默认（组件装、Mod 不装）。
-            HashSet<string> chosen = RepositoryExtras.ParseIdList(_extraChoices.ProfileValue(settings, repo, RepositoryExtras.ChosenKey));
-            HashSet<string> unchosen = RepositoryExtras.ParseIdList(_extraChoices.ProfileValue(settings, repo, RepositoryExtras.UnchosenKey));
-            var remembered = new List<PendingRepositoryExtra>(pending.Count);
-            foreach (PendingRepositoryExtra item in pending)
-            {
-                bool install = chosen.Contains(item.Extra.Id)
-                               || (!unchosen.Contains(item.Extra.Id) && (!item.Extra.IsMod || item.DefaultMigration));
-                if (install)
-                    remembered.Add(item);
-                else
-                    _extraChoices.Skip(repo, item.Extra.Id);
-            }
-            toInstall = remembered;
-            job.Log($"可选组件：沿用记住的勾选（装 {remembered.Count} / 跳过 {pending.Count - remembered.Count}），不再弹窗", "info");
-        }
-        else if (Root.XamlRoot is { } xamlRoot)
-        {
-            // 保持游戏载入动画与内联加载态在后台持续运行，不收起也不重建 ThemePlayback：
-            // WinUI 3 WebView2 走 DirectComposition 合成，PopupRoot 里的 ContentDialog 自然浮在加载层上方。
-            StartStage(TextOrFallback("extraBatchWaitingStatus", "等待选择可选组件"));
-
-            RepositoryExtrasSelection selection;
-            using (EnterPreLaunchDialogScope())
-            {
-                try
-                {
-                    var theme = LauncherDialogTheme.FromPalette(_palette,
-                        _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-                    selection = await RepositoryExtrasDialog.ShowAsync(
-                        xamlRoot, pending, $"{repo} · {installed.Version}", mods?.TransferNotes ?? [],
-                        _text, theme, DispatcherQueue, token).ConfigureAwait(true);
-                }
-                catch (Exception error) when (error is System.Runtime.InteropServices.COMException
-                                                  or InvalidOperationException)
-                {
-                    if (_closed)
-                        return false;
-                    token.ThrowIfCancellationRequested();
-                    LauncherLog.Write("extras", $"可选组件弹窗未能打开：{error.Message}");
-                    selection = new(RepositoryExtrasDialogAction.Interrupted, [], pending);
-                }
-            }
-
-            if (_closed)
-                return false;
-            token.ThrowIfCancellationRequested();
-
-            if (selection.Action == RepositoryExtrasDialogAction.Interrupted)
-            {
-                if (deployment != null)
-                    _extraChoices.Interrupted.Defer(repo, installed.Version, installed.PortDir, generation);
-                job.Log($"{repo} · {installed.Version} 可选组件选择未完成，未应用本次选择", "warn");
-                foreach (var item in pending) _extraChoices.Skip(repo, item.Extra.Id);
-                return true;
-            }
-            if (selection.Action == RepositoryExtrasDialogAction.SkipAllTemporary)
-            {
-                job.Log($"{repo} · {installed.Version} 暂时跳过 {pending.Count} 项可选组件", "info");
-                foreach (PendingRepositoryExtra item in pending)
-                {
-                    _extraChoices.Skip(repo, item.Extra.Id);
-                    job.Log($"可选文件 {item.Extra.Id}：用户选择暂时跳过，本次继续启动", "info");
-                }
-                return true;
-            }
-
-            if (selection.Unselected.Count > 0)
-            {
-                foreach (PendingRepositoryExtra item in selection.Unselected)
-                {
-                    _extraChoices.Skip(repo, item.Extra.Id);
-                    job.Log($"可选文件 {item.Extra.Id}：用户取消勾选，本次跳过安装", "info");
-                }
-            }
-
-            toInstall = selection.Selected;
-
-            if (selection.RememberChoice)
-            {
-                rememberSelected = selection.Selected;
-                rememberUnselected = selection.Unselected;
-            }
-        }
-
-        if (mods != null)
-        {
-            var selected = toInstall;
-            toInstall = selected.Where(p => p.ModId == null).ToList();
-            if (selected.Any(p => p.ModId != null))
-            {
-                // Install repository runtimes before adding workshop files (especially SDL).
-                selectedMods = selected;
-            }
-        }
-        if (toInstall.Count == 0 && selectedMods == null)
-        {
-            if (rememberSelected is not null && rememberUnselected is not null)
-            {
-                if (_extraChoices.RememberExtraChoice(repo, rememberSelected, rememberUnselected))
-                    job.Log("可选组件：已记住这次勾选，下次启动不再询问", "info");
-                else
-                    job.Log("可选组件：保存记住的勾选失败，下次启动仍会询问", "warn");
-            }
-            return true;
-        }
-
-        if (toInstall.Count > 0)
-        {
-            var requiredTargets = version.Extras.Where(item => item.Required)
-                .Select(item => (Extra: item, Target: LauncherVersionContract.Expand(item.Target, context)))
-                .ToArray();
-            var optionalFileTargets = toInstall
-                .Where(item => item.Extra.Source is { Files.Count: > 0 })
-                .Select(item => (Extra: item.Extra, Target: item.Target))
-                .ToArray();
-            if (optionalFileTargets.Length > 0
-                && !await RepositoryExtras.FileTargetsValidAsync(requiredTargets, optionalFileTargets,
-                    installed.PortDir, token))
-            {
-                job.Log("可选文件目标与必需文件目标冲突，已停止安装以避免覆盖文件", "error");
-                if (rememberChoice)
-                {
-                    bool cleared = _extraChoices.ClearRememberedExtraChoice(repo);
-                    job.Log(cleared
-                        ? "已清除这组记住的勾选，下次启动会重新询问可选组件"
-                        : "当前会话已清除这组记住的勾选，但无法保存清除结果；请在设置里恢复询问后重试",
-                        "warn");
-                }
-                return false;
-            }
-        }
-
-        if (rememberSelected is not null && rememberUnselected is not null)
-        {
-            if (_extraChoices.RememberExtraChoice(repo, rememberSelected, rememberUnselected))
-                job.Log("可选组件：已记住这次勾选，下次启动不再询问", "info");
-            else
-                job.Log("可选组件：保存记住的勾选失败，下次启动仍会询问", "warn");
-        }
-
-        using var unifiedBatch = BeginUnifiedDownloadBatch();
-        var downloads = new LaunchExtraDownloads(_updateCoordinator, _extraChoices, _text, _settingsSession.Read);
-        string? hint = await downloads.InstallAsync(job, repo, installed, exe,
-            toInstall.Select(item => (item.Extra, item.Target, Localized(item.Extra.Titles, item.Extra.Id))),
-            contractEnvironment, token);
-        if (hint is not null) SetLaunchHint(hint);
-
-
-        if (mods != null && selectedMods != null)
-        {
-            try
-            {
-                var warnings = await mods.ApplyAsync(selectedMods, message =>
-                {
-                    StartStage(message);
-                    SetGameLaunchLoadingStatus(message, null);
-                    job.Log(message);
-                }, token);
-                if (warnings != null && !_closed)
-                {
-                    job.Log(warnings, "warn");
-                    using (EnterPreLaunchDialogScope()) await ShowErrorDialogAsync(_text.Get("settingsWorkshop"), warnings);
-                }
-            }
-            finally
-            {
-                StopStage();
-                ReportModTransfers(job, repo, mods.Transfers);
-            }
-        }
-        StopStage();
-        return true;
+        if (Root.XamlRoot is not { } root) return null;
+        StartStage(TextOrFallback("extraBatchWaitingStatus", "等待选择可选组件"));
+        using var scope = EnterPreLaunchDialogScope();
+        var theme = LauncherDialogTheme.FromPalette(_palette, _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        return await RepositoryExtrasDialog.ShowAsync(root, prompt.Items, prompt.BuildLabel,
+            prompt.TransferNotes, _text, theme, DispatcherQueue, token);
     }
 
     /// <summary>四语文案：按当前语言，退回简中，再退回给定兜底。</summary>
@@ -1610,14 +829,15 @@ public sealed partial class MainWindow
     /// 存档冲突 / 来源缺失时允许用户显式跳过本次待同步请求并直接启动（不覆盖任何现有存档），
     /// 避免待同步状态卡死后无法进入游戏。
     /// </summary>
-    private async Task<bool> HandleRecoverableSaveFailureAsync(LauncherJob job, LauncherSettings settings, string repo,
-        string detail, CancellationToken token)
+    private async Task<bool> AskSkipSaveAsync(string repo, string detail, Func<bool> current, CancellationToken token)
     {
+        bool Active() => !token.IsCancellationRequested && current();
         string title = _text.Get("launchFailedTitle");
         LauncherLog.Write("launch",
             $"失败：{title} —— {detail.Replace("\r", string.Empty).Replace("\n", " / ")}");
         await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
-        if (_closed || Root.XamlRoot is not { } xamlRoot)
+        if (!Active()) return false;
+        if (Root.XamlRoot is not { } xamlRoot)
         {
             SetLaunchHint(null);
             UpdateLaunchAvailability();
@@ -1656,7 +876,7 @@ public sealed partial class MainWindow
         _errorDialogOpen = true;
         try
         {
-            answer = await LauncherDialog.ShowSerializedAsync(dialog, "ui");
+            answer = await LauncherDialog.TryShowSerializedAsync(dialog, "ui", Active) ?? ContentDialogResult.None;
         }
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException
             or InvalidOperationException or UnauthorizedAccessException)
@@ -1668,24 +888,16 @@ public sealed partial class MainWindow
             _errorDialogOpen = false;
         }
 
+        if (!Active()) return false;
         if (askAiContext is not null)
         {
             SetLaunchHint(null);
             UpdateLaunchAvailability();
-            _ = AiChatDrawer.OpenWithErrorContextAsync(askAiContext, LaunchButton, _reduceMotion);
+            _ = _modules.AI.RunAsync("ai.error-context", () => AiChatDrawer.OpenWithErrorContextAsync(askAiContext, LaunchButton, _reduceMotion));
             return false;
         }
 
-        if (answer == ContentDialogResult.Primary && !_closed && !token.IsCancellationRequested)
-        {
-            bool cleared = LauncherSaves.ClearPendingSlot(settings, repo, () => _settingsSession.PersistSaveSelection(settings, false));
-            job.Log(cleared
-                ? "用户已跳过冲突的待同步存档并直接启动游戏（未覆盖任何存档文件）"
-                : "用户选择跳过本次待同步存档直接启动（设置保存未完成，已按当前存档继续）", "warn");
-            await BeginGameLaunchLoadingAsync().ConfigureAwait(true);
-            StartStage(_text.Get("launchStarting"));
-            return true;
-        }
+        if (answer == ContentDialogResult.Primary) return true;
 
         if (answer == ContentDialogResult.Secondary)
             CopyToClipboard($"{title}\n{detail}");
@@ -1723,13 +935,16 @@ public sealed partial class MainWindow
         if (_closed || !AppWindow.IsVisible)
             return;
 
+        var game = _gameProcess;
+        int restored = _trayLifetime.RestoreEpoch;
         // 延后到 Low 优先级再用 Win32 ShowWindow(SW_SHOWMINNOACTIVE) 最小化：
         // 避免在 ReturnFromLaunchLoadingAsync 刚切焦点/收加载页的同一帧里调用
         // OverlappedPresenter.Minimize() 触发 WinUI CoreMessagingXP 0xC000027B (E_INVALIDARG) 崩溃，
         // 同时不抢占刚拉起的游戏前台焦点。
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (_closed || !AppWindow.IsVisible || !LauncherProcess.IsRunningNoPump(_gameProcess))
+            if (_closed || _exitRequested || !AppWindow.IsVisible || restored != _trayLifetime.RestoreEpoch ||
+                !ReferenceEquals(game, _gameProcess) || !LauncherProcess.IsRunningNoPump(game))
                 return;
             try
             {
@@ -1772,7 +987,7 @@ public sealed partial class MainWindow
     }
 
     private bool CanContinueGameExit(int generation) => !_closed && !_exitRequested && !_updateHandoffInProgress &&
-        !_closingForExplicitUpdate && !_modules.Token.IsCancellationRequested && generation == _launchFlowGeneration;
+        !_closingForExplicitUpdate && !_modules.GameLaunch.Token.IsCancellationRequested && generation == _preparation.Generation;
 
     /// <summary>Wait for the game to exit, then explain the exit code when it is not 0.</summary>
     private async Task WatchGameExitAsync(LaunchSessions.Attempt attempt, LaunchPlan? plan, string repo,
@@ -1783,169 +998,55 @@ public sealed partial class MainWindow
         Task<KnownGoodRun?>? recoveryCapture = null, CloudBackupSession? cloud = null,
         StarScoutReportHost? pairedScout = null)
     {
-        var lifetime = _modules.GameLaunch;
-        int generation = _launchFlowGeneration;
-        void PublishSample(int? exitCode, bool forced, string? summary)
-        {
-            if (sampling is null) return;
-            if (summary is null && exitCode is int failure && failure != 0 && !forced)
-                lifetime.TryRun("game.sample-summary", () => summary = LaunchCrashDiagnostics.BuildTelemetryCrashSummary(
-                    failure, larpOutput?.Failures ?? LauncherLarpLaunch.Failure.None, larpOutput?.LastPipelineHash,
-                    null, null, null, benchmarkFpsObserver?.DetectedErrorSummary));
-            sampling.Publish(exitCode, forced, summary);
-        }
-
-        bool custom = repo == CustomRepositoryId;
-        using var flow = new GameExitFlow(attempt, lifetime, _deferredExit,
-            () => CanContinueGameExit(generation), PublishSample, retried, sampling?.PreparationCompleted ?? true);
-        GameExitResult result;
+        int generation = _preparation.Generation;
+        var exit = new GameExitCoordinator(_operationReports, _modules.GameLaunch, _deferredExit, () => CanContinueGameExit(generation),
+            () => _settingsSession.Current, _repositories.AdapterFor, _launchWrites.RecordLaunchedDirectory,
+            _text.Get, ReleaseGameProcess, () => ScheduleAutoCleanCrashDumps("crash-collect"),
+            hint => SetLaunchHint(hint), RestoreFromGameMinimize,
+            (summary, report, current) => ShowErrorDialogAsync(_text.Get("launchExitTitle"), summary, report, canShow: current),
+            (crash, current) => ShowGameCrashDialogAsync(crash.Reason, crash.Code, crash.Report,
+                nvidiaProfileFix: crash.Nvidia, rdna4UpscalerFix: crash.Rdna4,
+                runRepo: repo, runVersion: crash.Version, runtimeSeconds: crash.Seconds,
+                occurredAt: crash.Ended, dialogEvidence: crash.Evidence, canShow: current));
         try
         {
-            var observed = await flow.ObserveAsync(plan?.Exe, custom, exitedBeforeWindow, () => benchmarkFpsObserver?.EnteredWorld,
-                run =>
-                {
-                    runVersion ??= _settingsSession.Current.FindInstalled(repo)?.Version;
-                    return RecordPersonalRun(attempt, repo, runVersion, run.Evidence.Code, run.Evidence.Seconds,
-                        run.Evidence.Ended, run.Forced, exitedBeforeWindow, plan);
-                },
-                run => LaunchRecovery.CompleteAsync(recoveryCapture, run.Evidence.Code, run.Evidence.Seconds,
-                    run.Forced, attempt.Settings.SafeMode),
-                ReleaseGameProcess);
-            if (observed is null) return;
-            result = observed.Value;
-            bool normalExit = result.PreparationCompleted && !result.Forced && result.Evidence.Code == 0 && !exitedBeforeWindow;
-            // Recovery launches skip the normal window wait. Keep the original build even on deferred quit.
-            if (normalExit && runPortDir != null) _launchWrites.RecordLaunchedDirectory(repo, runPortDir);
-            if (!flow.CanPresent) return;
-            if (!result.Crashed)
-            {
-                SetLaunchHint(result.Forced ? _text.Get("launchForceStopped") : null);
-                RestoreFromGameMinimize();
-                if (cloud is not null && normalExit)
-                    await _modules.Save.RunAsync("saves.exit-backup", () => BackupAfterGameAsync(cloud, pairedScout));
-                return;
-            }
+            await exit.WatchAsync(attempt, plan, repo, larpOutput, larpGpu, retried, sampling, benchmarkFpsObserver,
+            exitedBeforeWindow, runVersion, runContract, runPortDir, recoveryCapture,
+            (run, version) => RecordPersonalRun(attempt, repo, version, run.Evidence.Code, run.Evidence.Seconds,
+                run.Evidence.Ended, run.Forced, exitedBeforeWindow),
+            (retry, version) => RestartGameAsync(retry, repo, larpGpu, runPortDir, version, runContract, cloud),
+            cloud is null ? null : () => _modules.Save.RunAsync("saves.exit-backup", () => _cloud.BackupAsync(cloud, () => _infoWindowClient.BeginCloudBackup(pairedScout))));
         }
         finally { _infoWindowClient.ReleaseScout(pairedScout); }
-
-        var outcome = result.Evidence;
-        int code = outcome.Code;
-        var nativeExit = LaunchCrashDiagnostics.NativeFault(outcome);
-        bool startupReported = false;
-        void ReportStartupExit(string? detail)
-        {
-            if (startupReported || !result.StartupFailure || !flow.CanPresent) return;
-            startupReported = true;
-            lifetime.TryRun("game.failure-report", () => OperationReports.ReportLaunchFailure(
-                "launch-early-exit", custom ? null : detail, exitCode: code, repo: repo,
-                operation: custom ? "Custom" : exitedBeforeWindow ? "BeforeWindow" : "EarlyExit",
-                elapsedSeconds: outcome.Seconds, nativeExit: nativeExit, runVersion: runVersion));
-        }
-
-        if (result.CanRetry && plan is not null)
-        {
-            GameExitRetry? retry = null;
-            await lifetime.RunAsync("game.retry-plan", async () =>
-            {
-                bool seriesEnabled = repo.Length > 0 && _settingsSession.Current.Launch.AutoRetrySeriesS;
-                var adapter = larpOutput is null ? _repositories.AdapterFor(repo) : null;
-                retry = await Task.Run(() => GameExitRetry.Select(result, plan, larpOutput, larpGpu,
-                    seriesEnabled, adapter), lifetime.Token);
-            });
-            if (retry is not null && await flow.TryRestartAsync(() => retry.Kind == GameRetryKind.Larp
-                ? TryRestartLarpAsync(retry.Plan, repo, larpGpu, runPortDir, runVersion, runContract, cloud)
-                : RetryWithSeriesSAsync(retry.Plan, repo, runPortDir, runVersion, runContract, cloud))) return;
-        }
-
-        if (!flow.CanPresent) return;
-        RestoreFromGameMinimize();
-        SetLaunchHint(null);
-        GameCrashAnalysis? analysis = null;
-        if (plan is not null)
-            await lifetime.RunAsync("game.crash-analysis", async () =>
-                analysis = await GameCrashAnalysis.CollectAsync(outcome, plan, repo, result.StartupFailure, larpOutput,
-                    larpGpu, runContract, runPortDir, benchmarkFpsObserver?.DetectedErrorSummary, _text.Get,
-                    flow.PublishSample, ReportStartupExit, lifetime.Token));
-        if (!flow.CanPresent) return;
-        if (analysis is null || plan is null)
-        {
-            flow.PublishSample();
-            ReportStartupExit(benchmarkFpsObserver?.DetectedErrorSummary);
-            string summary = $"0x{code:X8}";
-            string report = LaunchCrashDiagnostics.BuildCrashDiagnosticReport(_settingsSession.Current, repo, code, summary, null);
-            await ShowErrorDialogAsync(_text.Get("launchExitTitle"), summary, report, canShow: () => flow.CanPresent);
-            return;
-        }
-
-        lifetime.TryRun("game.crash-cleanup", () => ScheduleAutoCleanCrashDumps("crash-collect"));
-        var (reason, detail, offerUpscalerFix, dialogEvidence) = analysis;
-        Rdna4UpscalerCrashFix? rdna4Fix = offerUpscalerFix
-            ? new(repo, LauncherPortProfiles.ResolveForRepo(repo, portDir: _settingsSession.Current.FindInstalled(repo)?.PortDir))
-            : null;
-        string diagnosticReport = LaunchCrashDiagnostics.BuildCrashDiagnosticReport(
-            _settingsSession.Current, repo, code, detail, custom ? null : plan);
-        NvidiaProfileCrashFix? nvFix = null;
-        if (LauncherNvidiaProfile.IsDeviceRemovedCrash(code, larpOutput?.Failures ?? LauncherLarpLaunch.Failure.None, detail)
-            && LauncherNvidiaProfile.IsCandidatePort(repo, plan.Exe))
-        {
-            await lifetime.RunAsync("game.nvidia-probe", async () =>
-            {
-                var probe = await LauncherNvidiaProfile.ProbeAsync(repo, plan.Exe, plan.Workdir, adapters: null, lifetime.Token);
-                if (probe.Status == NvidiaProfileStatus.NeedsApply)
-                    nvFix = new NvidiaProfileCrashFix(repo, plan.Exe, plan.Workdir, probe.Protocol, probe.TargetMiB);
-            });
-        }
-        if (!flow.CanPresent) return;
-        // Defer Event 1000 lookup until an authorized check matches this exact process exit.
-        if (nativeExit is { } identity)
-            LauncherVI.Mcp.McpRunEvidence.RememberNative(repo, runVersion, new DateTimeOffset(identity.ExitedUtc), code,
-                async token =>
-                {
-                    var reading = await identity.InspectAsync(token).ConfigureAwait(false);
-                    return new LauncherVI.Mcp.McpRunEvidence.NativeReading(reading.Status,
-                        reading.Fault?.Module, reading.Fault?.Offset);
-                },
-                processId: identity.ProcessId);
-        if (!await flow.WaitForReportAsync()) return;
-        await ShowGameCrashDialogAsync(reason, code, diagnosticReport,
-            nvidiaProfileFix: nvFix, rdna4UpscalerFix: rdna4Fix,
-            runRepo: repo, runVersion: runVersion, runtimeSeconds: outcome.Seconds,
-            occurredAt: outcome.Ended, dialogEvidence: outcome.Ended is null ? null : dialogEvidence,
-            canShow: () => flow.CanPresent);
     }
 
     /// <summary>取消部署或预编译。游戏已启动时先请求正常关闭，再由用户决定是否强停。</summary>
     private void ForceStopCurrentLaunch()
     {
-        if (_closed || _exitRequested)
-            return;
-        bool hadPending = _launchInFlight || _inlineLaunchLoading || _launchLoadingScreenOpen;
-        bool hadProcess = LauncherProcess.IsRunningNoPump(_gameProcess);
-        if (!hadPending && !hadProcess)
-            return;
-
-        PlayThemeSound("back");
-        Process? target = hadProcess && !CancellingDeployment ? _gameProcess : null;
+        if (CurrentStopPlan() is not { } plan) return;
+        _modules.Theme.TryRun("launch.stop-sound", () => PlayThemeSound("back"));
+        if (CurrentStopPlan() != plan) return;
+        var target = plan.Target;
         if (target is not null)
         {
-            switch (_closeRequests.ActionFor(target, Environment.TickCount64))
+            switch (plan.Action)
             {
                 case GameSettingsSession.StopAction.Close:
-                    RequestGameClose(target);
+                    _ = _modules.GameLaunch.RunAsync("game.close", () => RequestGameCloseAsync(target));
                     return;
                 case GameSettingsSession.StopAction.Wait:
                     SetLaunchHint(WaitingForGameExit);
                     return;
             }
         }
-        _forceStoppedByUser = target is not null;
+        if (target is not null) _preparation.MarkForceStopped();
         // The watcher owns the terminal notification even if Kill fails or exit is delayed.
         CancelLaunchPreparation();
         if (target is not null)
-            KillTrackedPortProcesses(target, "强行停止");
-        if (hadPending)
+            _ = _modules.GameLaunch.RunAsync("launch.force-stop", () => KillTrackedPortProcesses(target, "强行停止"));
+        if (plan.Pending)
         {
-            _ = ReturnFromLaunchLoadingAsync();
+            _ = _modules.GameLaunch.RunAsync("launch.stop-loading", () => ReturnFromLaunchLoadingAsync());
         }
         else
         {
@@ -1961,7 +1062,7 @@ public sealed partial class MainWindow
             return;
 
         UpdateGameStopLabel();
-        bool show = !_closed && (_launchInFlight || _inlineLaunchLoading || LauncherProcess.IsRunningNoPump(_gameProcess));
+        bool show = CurrentStopPlan() is not null;
         var target = show ? Visibility.Visible : Visibility.Collapsed;
         if (ForceStopButton.Visibility == target)
             return;
@@ -2019,67 +1120,20 @@ public sealed partial class MainWindow
         _preparation.Cancel();
     }
 
-    private void KillTrackedPortProcesses(Process process, string reason)
+    private async Task KillTrackedPortProcesses(Process process, string reason)
     {
-        try
-        {
-            if (!ReferenceEquals(process, _gameProcess) || !LauncherProcess.IsRunningNoPump(process))
-                return;
-            LauncherLog.Write("launch", $"{reason}：结束端口进程树（pid {process.Id}）");
-            Sessions.Active!.Forced = true;
-            process.Kill(entireProcessTree: true);
-            // Do not dispose or forget a process until its watcher observes the exit.
-        }
-        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
-                                          or NotSupportedException or AggregateException)
-        {
-            if (LauncherProcess.IsRunningNoPump(process))
-            {
-                if (Sessions.Active is { } active && active.Process == process) active.Forced = false;
-                if (!_closed) SetLaunchHint(GameText("游戏仍在运行，请重试", "遊戲仍在執行，請重試",
-                    "The game is still running. Try again.", "ゲームはまだ実行中です。もう一度お試しください。"));
-            }
-            LauncherLog.Write("launch", $"{reason}：结束端口进程失败：{error.Message}");
-        }
+        if (Sessions.Active is not { } attempt || attempt.Process != process) return;
+        LauncherLog.Write("launch", $"{reason}：结束端口进程树（pid {process.Id}）");
+        if (await attempt.ForceStopAsync(process, LauncherProcess.IsRunningNoPump) is not { } error) return;
+        LauncherLog.Write("launch", $"{reason}：结束端口进程失败：{error.Message}");
+        if (!_closed && attempt.CanHandleExit && attempt.Process == process)
+            SetLaunchHint(GameText("游戏仍在运行，请重试", "遊戲仍在執行，請重試",
+                "The game is still running. Try again.", "ゲームはまだ実行中です。もう一度お試しください。"));
     }
 
-    private static string? RepositoryInstallAction(InstalledPort? installed, string wanted) =>
-        installed is null ? "launchDeployNow" :
-        wanted.Length > 0 && !LauncherRepositoryInstall.Same(installed.Version, wanted) ? "launchSwitchVersion" : null;
-
-    // ShadersReady also returns true for repositories that never need precompilation.
-    // Only a supported contract or an adapter fallback can warrant a lightning icon.
-    private bool LaunchButtonNeedsGameDirectory()
-    {
-        if (_settingsSession.Current.HasGameDirectory)
-            return false;
-
-        var settings = _settingsSession.Current;
-        string? repo = SelectedRepository;
-        if (repo is null)
-            return true;
-        if (repo == CustomRepositoryId)
-        {
-            // An explicit custom command may be independent of the Xbox title.
-            // Standalone LMB's generated run command always needs the game executable.
-            string exe = settings.Ui.CustomRepositoryExecutable;
-            return LauncherLocalRepository.NormalizeArguments(settings.Ui.CustomRepositoryArguments).Length == 0
-                && IsCustomExecutable(exe) && LauncherLocalRepository.IsStandaloneLmb(exe);
-        }
-
-        var installed = _settingsSession.Current.FindInstalled(repo);
-        string wanted = RepositoryPickerPanel.SelectedVersion;
-        bool hasDeployRoot = !string.IsNullOrWhiteSpace(settings.EffectivePortsDir);
-        if (RepositoryInstallAction(installed, wanted) is not null)
-        {
-            // 未配游戏目录但用户已显式配置了「仓库位置」时，允许先部署/切换版本，不提前卡死。
-            return !hasDeployRoot;
-        }
-
-        string version = wanted.Length > 0 ? wanted : installed?.Version ?? string.Empty;
-        bool? needsGame = ContractNeedsGamePath(repo, version, _repositories.AdapterFor(repo));
-        return needsGame != false;
-    }
+    private bool LaunchButtonNeedsGameDirectory() =>
+        LaunchAvailability.NeedsDirectory(_settingsSession.Current, SelectedRepository, RepositoryPickerPanel.SelectedVersion,
+            (repo, version) => ContractNeedsGamePath(repo, version, _repositories.AdapterFor(repo)));
 
     private void SetLaunchSymbol(string? glyph)
     {
@@ -2112,22 +1166,20 @@ public sealed partial class MainWindow
         LaunchCaption.MaxWidth = withMark ? room - mark : room;
     }
 
-    private RepositoryVersion? BlockedLaunchVersion(string? repo, string requested)
-    {
-        if (string.IsNullOrEmpty(repo) || repo == CustomRepositoryId) return null;
-        var record = ActiveRepositoryCatalog?.Find(repo);
-        if (record is null) return null;
-        string? target = string.IsNullOrEmpty(requested) ? _settingsSession.Current.FindInstalled(repo)?.Version : requested;
-        if (!string.IsNullOrEmpty(target))
-            return record.Versions.FirstOrDefault(v => !v.IsLauncherCompatible &&
-                string.Equals(v.Name, target, StringComparison.OrdinalIgnoreCase));
-        return record.LatestCompatible is null ? record.Versions.FirstOrDefault(v => !v.IsLauncherCompatible) : null;
-    }
+    private RepositoryVersion? BlockedLaunchVersion(string? repo, string requested) =>
+        LaunchAvailability.BlockedVersion(_settingsSession.Current, ActiveRepositoryCatalog, repo, requested);
+
+    private readonly LaunchAvailability.LocalChecks _localChecks = new();
+
+    private LaunchAvailability.Local? CaptureLocalPort() =>
+        _closed || _exitRequested || _launchInFlight || SelectedRepository != CustomRepositoryId
+            ? null : LaunchAvailability.Local.Capture(_settingsSession.Current);
 
     private void UpdateLaunchAvailability()
     {
         if (LaunchLabel is null || RepositoryPickerPanel is null)
             return;
+        _localChecks.Refresh(SelectedRepository);
         RefreshContinueSaveCard();
         // 启动流程进行中时按钮文案由加载态接管（「启动游戏中」），
         // 这里再刷一次会把「编译着色器」之类的中间态写回去，看起来像流程断了。
@@ -2144,6 +1196,20 @@ public sealed partial class MainWindow
         }
 
         // 仅在当前动作需要游戏目录时把按钮切为「选择游戏目录」；无需游戏路径的端口或已配置独立仓库目录时的部署动作不被全局劫持。
+        if (SelectedRepository == CustomRepositoryId)
+        {
+            _ = _modules.GameLaunch.RunAsync("launch.local.caption", async () =>
+            {
+                if (await _localChecks.CheckAsync(false, CaptureLocalPort, _modules.GameLaunch.Token) is not { } state) return;
+                var (exists, choose) = state;
+                LaunchButton.IsEnabled = true;
+                LaunchLabel.Text = _text.Get(choose ? "launchChooseGameDir" : exists ? "launch" : "customRepositoryChoose");
+                bool active = _settingsSession.Game.IsRunning && _settingsSession.Game.Repo == CustomRepositoryId;
+                SetLaunchSymbol(choose || !exists ? FolderGlyph : active ? "\uE7FC" : null);
+                AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
+            });
+            return;
+        }
         if (LaunchButtonNeedsGameDirectory())
         {
             LaunchButton.IsEnabled = true;
@@ -2163,16 +1229,11 @@ public sealed partial class MainWindow
             labelKey = "chooseRepository";
             glyph = "\uE8F1";
         }
-        else if (repo == CustomRepositoryId)
-        {
-            labelKey = IsCustomExecutable(_settingsSession.Current.Ui.CustomRepositoryExecutable) ? "launch" : "customRepositoryChoose";
-            if (labelKey != "launch") glyph = FolderGlyph;
-        }
         else
         {
             var installed = _settingsSession.Current.FindInstalled(repo);
             string wanted = RepositoryPickerPanel.SelectedVersion;
-            if (RepositoryInstallAction(installed, wanted) is { } installAction)
+            if (LaunchRequest.Deployment(installed, wanted) is { } installAction)
             {
                 labelKey = installAction;
                 glyph = DownloadGlyph;
@@ -2190,7 +1251,7 @@ public sealed partial class MainWindow
 
         LaunchButton.IsEnabled = true;
         LaunchLabel.Text = _text.Get(labelKey);
-        bool running = GameSettingsSession.IsRunning && string.Equals(GameSettingsSession.Repo, repo, StringComparison.OrdinalIgnoreCase);
+        bool running = _settingsSession.Game.IsRunning && string.Equals(_settingsSession.Game.Repo, repo, StringComparison.OrdinalIgnoreCase);
         SetLaunchSymbol(running && labelKey == "launch" ? "\uE7FC" : glyph);
         AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
     }

@@ -16,7 +16,7 @@ internal static class RepositoryOptionDialog
         LauncherText text, LauncherDialogTheme? theme = null)
     {
         // 没有调用方主题时退到跟随系统的中性深/浅色，仍然接管背景与字色。
-        LauncherDialogTheme chrome = theme ?? DefaultTheme();
+        LauncherDialogTheme chrome = theme ?? DefaultTheme(root);
         var editor = new RepositoryOptionEditor(version.Settings,
             access.Current.LaunchProfileFor(repo), text.Language);
         if (editor.IsEmpty)
@@ -92,7 +92,7 @@ internal static class RepositoryOptionDialog
     }
 
     /// <summary>没有调用方主题时的兜底：跟随应用当前主题的中性色，至少不会比系统默认更跳。</summary>
-    private static LauncherDialogTheme DefaultTheme()
+    private static LauncherDialogTheme DefaultTheme(XamlRoot root)
     {
         bool dark = Application.Current.RequestedTheme == ApplicationTheme.Dark;
         Windows.UI.Color surface = dark ? Windows.UI.Color.FromArgb(255, 32, 32, 32) : Windows.UI.Color.FromArgb(255, 249, 249, 249);
@@ -101,6 +101,6 @@ internal static class RepositoryOptionDialog
         return new LauncherDialogTheme(surface, line, text, text,
             dark ? Windows.UI.Color.FromArgb(255, 200, 200, 200) : Windows.UI.Color.FromArgb(255, 96, 96, 96),
             Windows.UI.Color.FromArgb(255, 0, 120, 212), Windows.UI.Color.FromArgb(255, 255, 255, 255),
-            dark, LauncherDialogTheme.RoundedFromResources());
+            dark, LauncherCornerStyle.RoundedFor(root.Content));
     }
 }

@@ -6,10 +6,18 @@ using System.Text.Json;
 namespace LauncherVI;
 
 // Only compiled into WorkshopStoreChecks. No production setting selects a different trust root.
-internal static partial class WorkshopCompatibility
+internal static class WorkshopCompatibility
 {
-    internal static WorkshopCompatibilityStore? SwapFixture(WorkshopCompatibilityStore? store) =>
-        Interlocked.Exchange(ref _store, store);
+    private static readonly AsyncLocal<WorkshopCompatibilityStore?> Fixture = new();
+    internal static WorkshopCompatibilityEntry? Find(string id, string version, string sha256) =>
+        Fixture.Value?.Find(id, version, sha256);
+
+    internal static WorkshopCompatibilityStore? SwapFixture(WorkshopCompatibilityStore? store)
+    {
+        var previous = Fixture.Value;
+        Fixture.Value = store;
+        return previous;
+    }
 }
 
 internal static class CompatibilityChecks
@@ -139,6 +147,20 @@ internal static class CompatibilityChecks
             }
             catch (OperationCanceledException) { }
         }
+        var broken = NewStore();
+        int calls = 0;
+        HttpClient Broken(TimeSpan timeout)
+        {
+            calls++;
+            throw new System.ComponentModel.Win32Exception(5);
+        }
+        await broken.RefreshAsync(Broken, default);
+        await broken.RefreshAsync(Broken, default);
+        Require(Allowed(broken) && calls == 1, "client failure retains cached grants and backs off");
+        clock.Now = clock.Now.AddMinutes(1);
+        await broken.RefreshAsync(Broken, default);
+        Require(calls == 2 && Allowed(broken), "optional feed retries after backoff");
+
         var concurrent = NewStore();
         int attempts = 0;
         await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => concurrent.RefreshAsync(timeout =>
@@ -147,6 +169,42 @@ internal static class CompatibilityChecks
             return new HttpClient(new Handler(original));
         }, CancellationToken.None)));
         Require(attempts == 1, "refresh coalescing");
+
+        var shared = NewStore();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (var stop = new CancellationTokenSource())
+        {
+            int requests = 0;
+            HttpClient Open(TimeSpan timeout)
+            {
+                Interlocked.Increment(ref requests);
+                entered.TrySetResult();
+                resume.Task.Wait(TimeSpan.FromSeconds(5));
+                return new HttpClient(new Handler(original));
+            }
+            var first = shared.RefreshAsync(Open, stop.Token);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            var second = shared.RefreshAsync(Open, default);
+            try
+            {
+                stop.Cancel();
+                try { await first; throw new InvalidOperationException("cancelled view still waiting"); }
+                catch (OperationCanceledException) { }
+                Require(!second.IsCompleted, "other view retains shared request");
+            }
+            finally { resume.TrySetResult(); }
+            await second;
+            Require(requests == 1 && Allowed(shared), "one signed request despite view cancellation");
+        }
+        WorkshopCompatibility.SwapFixture(shared);
+        await Task.Run(() =>
+        {
+            WorkshopCompatibility.SwapFixture(null);
+            Require(WorkshopCompatibility.Find(Id, Version, Digest) == null, "isolated empty fixture");
+        });
+        Require(WorkshopCompatibility.Find(Id, Version, Digest) != null, "parent fixture preserved");
+        WorkshopCompatibility.SwapFixture(null);
 
         clock.Now = clock.Now.AddHours(1);
         Require(!Allowed(active) && !Allowed(NewStore()), "expiry without restart");

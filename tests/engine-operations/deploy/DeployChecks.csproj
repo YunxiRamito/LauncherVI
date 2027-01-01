@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../../src/App/ConsoleHostMode.cs" Link="ConsoleHostMode.cs" />
+    <Compile Include="../../../src/Engine/LauncherClones.cs" Link="LauncherClones.cs" />
     <Compile Include="../../../src/Engine/LauncherAdapters.cs" Link="LauncherAdapters.cs" />
     <Compile Include="../../../src/Engine/LauncherArchive.cs" Link="LauncherArchive.cs" />
     <Compile Include="../../../src/Engine/LauncherConsoleMirror.cs" Link="LauncherConsoleMirror.cs" />

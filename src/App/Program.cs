@@ -32,6 +32,9 @@ public static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == PluginWorker.Switch)
+            return PluginWorker.Run(args);
+
         if (args.Length > 0 && args[0] == LauncherMemoryCleanup.Switch)
             return LauncherMemoryCleanup.RunHelper(args);
 

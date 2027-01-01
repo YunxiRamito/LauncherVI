@@ -26,8 +26,8 @@ public sealed partial class MainWindow
     /// </summary>
     private void ApplyCornerRadii(bool rounded)
     {
-        // ① 资源级：写进 Application.Resources 才不会随 RequestedTheme 重解析而丢。
-        var resources = Application.Current.Resources;
+        // ① 资源级：限定为当前窗口，避免修改其他窗口的原生控件。
+        var resources = Root.Resources;
         resources["ControlCornerRadius"] = new CornerRadius(rounded ? _skinPolicy.Radius ?? ControlDesignCornerRadius : 0);
         resources["OverlayCornerRadius"] = new CornerRadius(rounded ? _skinPolicy.Radius ?? OverlayDesignCornerRadius : 0);
 
@@ -104,7 +104,7 @@ public sealed partial class MainWindow
     /// 给外壳之外的时机用（Root.Loaded、设置页打开、浮层弹出、下拉展开）：按当前档位再补一遍。
     /// 模板要到这些时机才实例化，构造期那一遍看不到它们。
     /// </summary>
-    internal void SyncCornerRadii(DependencyObject? subtree) => SyncCornerRadii(subtree, LauncherCornerStyle.Rounded);
+    internal void SyncCornerRadii(DependencyObject? subtree) => SyncCornerRadii(subtree, LauncherCornerStyle.RoundedFor(Root));
 
     /// <summary>
     /// 面板刚展开时它的视觉子树还没建起来（UserControl 的模板要等第一次布局），
@@ -117,7 +117,7 @@ public sealed partial class MainWindow
         int swept = LauncherCornerStyle.Sweep(pane);
         _cornerRadiiSynced += swept;
         // 直角档才记：面板每次展开都补一遍，圆角档补不补看不出来，别刷日志。
-        if (!LauncherCornerStyle.Rounded)
+        if (!LauncherCornerStyle.RoundedFor(Root))
             LauncherLog.Write("appearance", $"{pane.GetType().Name} 直角补扫：{swept} 个元素");
 
         if (!_pendingCornerSync.Add(pane))
@@ -134,7 +134,7 @@ public sealed partial class MainWindow
                         return;
                     int afterLayout = LauncherCornerStyle.Sweep(pane);
                     _cornerRadiiSynced += afterLayout;
-                    if (afterLayout > 0 && !LauncherCornerStyle.Rounded)
+                    if (afterLayout > 0 && !LauncherCornerStyle.RoundedFor(Root))
                         LauncherLog.Write("appearance", $"{pane.GetType().Name} 直角补扫（布局后）：{afterLayout} 个元素");
                 }))
             {
@@ -145,5 +145,5 @@ public sealed partial class MainWindow
     }
 
     /// <summary>下拉展开：原生弹出层是新建的可视树，补一次。</summary>
-    private void SyncCornerRadiiForDropDown() => SyncOpenPopupCornerRadii(LauncherCornerStyle.Rounded);
+    private void SyncCornerRadiiForDropDown() => SyncOpenPopupCornerRadii(LauncherCornerStyle.RoundedFor(Root));
 }

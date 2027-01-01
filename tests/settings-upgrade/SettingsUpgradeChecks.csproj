@@ -11,6 +11,7 @@
     <Compile Include="../../src/Engine/LauncherSettingsUpgrade.cs" />
     <Compile Include="../../src/Engine/LauncherUpdates.cs" />
     <Compile Include="../../src/Engine/LauncherRepositoryRegistration.cs" />
+    <Compile Include="../../src/Engine/RepositoryExtras.Profile.cs" />
     <Compile Include="../../src/Engine/LauncherVersionNames.cs" />
     <Compile Include="../../src/Engine/LauncherOptionSets.cs" />
     <Compile Include="../../src/Engine/LauncherPipelineWarmup.cs" />

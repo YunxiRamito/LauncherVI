@@ -38,10 +38,10 @@ internal sealed class DefaultHostBridge : IPluginHostBridge
     public void CopyText(string text) =>
         LauncherVI.Engine.LauncherLog.Write("plugins", $"[剪贴板] 窗口未就绪，{text.Length} 个字符未写入");
 
-    public Task<ThemePackInfo?> InstallThemePackAsync(string archivePath) =>
+    public Task<ThemePackInfo?> InstallThemePackAsync(string archivePath, CancellationToken token) =>
         Task.FromResult<ThemePackInfo?>(null);
 
-    public bool UninstallThemePack(string themePackId) => false;
+    public Task<bool> UninstallThemePackAsync(string themePackId, CancellationToken token) => Task.FromResult(false);
 
     public Task<string?> PickPathAsync(PluginPathRequest request) => Task.FromResult<string?>(null);
 
@@ -64,10 +64,10 @@ internal sealed class DefaultHostBridge : IPluginHostBridge
         Task.FromResult(new ModBridgeActionResult(false, "Window is not ready."));
 
     public Task<bool> ConfirmPluginDialogAsync(string title, string message, string confirmText, string cancelText,
-        bool destructive = false) => Task.FromResult(false);
+        bool destructive = false, CancellationToken cancellation = default) => Task.FromResult(false);
 
     public Task<string?> PickPluginHotkeyAsync(string title, string currentKey, string? defaultKey = "F3",
-        string? hint = null) => Task.FromResult<string?>(null);
+        string? hint = null, CancellationToken cancellation = default) => Task.FromResult<string?>(null);
 
     public Task<IPluginQrDialog?> ShowPluginQrDialogAsync(string title, string subtitle,
         string? initialStatus = null, CancellationToken cancellation = default) => Task.FromResult<IPluginQrDialog?>(null);

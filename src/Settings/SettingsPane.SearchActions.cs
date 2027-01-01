@@ -293,11 +293,13 @@ public sealed partial class SettingsPane
                 changes.Add(new(_text("widgetFpsLabel"), Toggle(widgets.EnableFps), Toggle(initial.EnableFps)));
             afterSave = () =>
             {
-                widgets.LockLayout = initial.LockLayout;
-                widgets.EnablePlayability = initial.EnablePlayability;
-                widgets.EnableFps = initial.EnableFps;
-                if (!LauncherWidgetSettingsStore.Save(widgets)) return false;
-                WidgetsSettingsChanged?.Invoke(this, EventArgs.Empty);
+                if (!LauncherWidgetSettingsStore.Update(current =>
+                {
+                    current.LockLayout = initial.LockLayout;
+                    current.EnablePlayability = initial.EnablePlayability;
+                    current.EnableFps = initial.EnableFps;
+                }, out _)) return false;
+                _widgetsSettingsChanged.Publish(EventArgs.Empty);
                 return true;
             };
         }
@@ -422,7 +424,7 @@ public sealed partial class SettingsPane
         if (page == NotificationsButton)
         {
             RefreshNotifications();
-            if (applied) LauncherInfoWindowClient.Current?.Pump();
+            if (applied) NotificationClient?.Pump();
         }
         if (page == PrecompileButton && PrecompileControl.Visibility == Visibility.Visible) PrecompileControl.Refresh();
         if (page == WidgetsButton && WidgetsSettingsContent.Visibility == Visibility.Visible) RefreshWidgetsPage();

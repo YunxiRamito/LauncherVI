@@ -4,19 +4,20 @@ using LauncherVI.Plugins;
 namespace LauncherVI;
 
 /// <summary>
-/// Native dialogs for plugins. All the COM work happens in the window; this only turns the
+/// Native dialogs for plugins. The owning process displays them. This service turns the
 /// contract's filter list into the pattern list the dialog wants.
 /// </summary>
 internal sealed class PluginFilePickerService : IFilePickerService
 {
     private const int MaxPatterns = 12;
 
-    private readonly IPluginHostBridge _bridge;
+    private readonly Func<PluginPathRequest, Task<string?>> _pick;
 
-    internal PluginFilePickerService(IPluginHostBridge bridge) => _bridge = bridge;
+    internal PluginFilePickerService(IPluginHostBridge bridge) : this(bridge.PickPathAsync) { }
+    internal PluginFilePickerService(Func<PluginPathRequest, Task<string?>> pick) => _pick = pick;
 
     public Task<string?> PickFileAsync(string title, IReadOnlyList<FilePickerFilter>? filters = null) =>
-        _bridge.PickPathAsync(new PluginPathRequest
+        _pick(new PluginPathRequest
         {
             Kind = PluginPathKind.File,
             Title = title ?? string.Empty,
@@ -24,7 +25,7 @@ internal sealed class PluginFilePickerService : IFilePickerService
         });
 
     public Task<string?> PickFolderAsync(string title) =>
-        _bridge.PickPathAsync(new PluginPathRequest
+        _pick(new PluginPathRequest
         {
             Kind = PluginPathKind.Folder,
             Title = title ?? string.Empty,
@@ -32,7 +33,7 @@ internal sealed class PluginFilePickerService : IFilePickerService
 
     public Task<string?> SaveFileAsync(string title, string suggestedFileName,
         IReadOnlyList<FilePickerFilter>? filters = null) =>
-        _bridge.PickPathAsync(new PluginPathRequest
+        _pick(new PluginPathRequest
         {
             Kind = PluginPathKind.Save,
             Title = title ?? string.Empty,

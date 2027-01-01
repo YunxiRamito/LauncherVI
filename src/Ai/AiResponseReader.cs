@@ -53,29 +53,37 @@ internal static class AiResponseReader
     // Retry only a transport failure before the first semantic event. SSE comments keep the
     // connection alive, but cannot commit this request to a site or complete a tool round.
     internal static async Task RunOfficialAsync(IReadOnlyList<Uri> origins,
-        Func<Uri, Action<AiStreamEvent>, Task> send, Action<AiStreamEvent> onEvent, CancellationToken ct)
+        Func<Uri, Action<AiStreamEvent>, Task> send, Action<AiStreamEvent> onEvent, CancellationToken ct,
+        Func<bool>? current = null)
     {
-        foreach (var origin in origins)
+        void CheckCurrent()
         {
             ct.ThrowIfCancellationRequested();
+            if (current?.Invoke() == false) throw new OperationCanceledException(ct);
+        }
+
+        foreach (var origin in origins)
+        {
+            CheckCurrent();
             bool started = false, done = false;
             try
             {
                 await send(origin, evt =>
                 {
+                    CheckCurrent();
                     started = true;
                     if (evt.Kind == AiStreamEventKind.Error)
                         throw new AiApiException(500, evt.ErrorCode ?? "stream_error", evt.ErrorMessage ?? "AI stream error");
                     done = evt.Kind == AiStreamEventKind.Done;
                     onEvent(evt);
                 }).ConfigureAwait(false);
-                ct.ThrowIfCancellationRequested();
+                CheckCurrent();
                 if (done) return;
                 if (started) throw IncompleteStream();
             }
             catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException)
             {
-                ct.ThrowIfCancellationRequested();
+                CheckCurrent();
                 if (started) throw IncompleteStream();
             }
         }

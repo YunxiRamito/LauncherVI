@@ -218,10 +218,16 @@ internal static partial class LauncherWorkshopStore
         public void Report(double value) => progress?.Report((index, total, title, Math.Clamp(value, 0, 1)));
     }
 
+    // A user can skip the offered version while reviewing the plan or waiting for the download.
+    private static bool SkippedUpgrade(ModSyncStep step) =>
+        step.Action == "install" && step.Source is { } source && step.Package is { } package &&
+        source.Version != package.Version && IsModVersionSkipped?.Invoke(step.Id, package.Version) == true;
+
     // Recheck the exact source, target build and ledger while holding the mutation gate,
     // including after the possibly long download. Never turn an install into an update.
     private static bool SyncCurrent(ModSyncStep step, IReadOnlyList<WorkshopInstalledRecord> records)
     {
+        if (SkippedUpgrade(step)) return false;
         var builds = LoadDeployedBuilds();
         if (!builds.Contains(step.Target) || !LauncherPaths.TryResolveFileInside(step.Target.Directory, step.Target.FileName, out _))
             return false;
@@ -256,6 +262,8 @@ internal static partial class LauncherWorkshopStore
                 if (results.FirstOrDefault(r => !r.Ok && r.Step.Target == step.Target &&
                     step.Dependencies.Contains(r.Step.Id, StringComparer.OrdinalIgnoreCase)) is { } failed)
                     results.Add(new(step, false, DependencyMissing(language, failed.Step.Title).Message));
+                else if (SkippedUpgrade(step))
+                    results.Add(new(step, false, SyncChanged(language)));
                 else if (step.Action == "install" && step.Package is { } item)
                 {
                     var result = await SyncModUnderOperationAsync(item, [step.Target], [], reporter, cancellation,

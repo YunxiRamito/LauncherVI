@@ -173,6 +173,16 @@ internal static class ModSyncChecks
         plan = Upgrade(native, fresh);
         Require(plan.Single().Message.Contains("1.0 → 1.1") && RunSteps(plan, true).Count == 0 &&
             Lookup(fresh, nativeId) == null, "version preview or cancellation");
+        var originalSkip = LauncherWorkshopStore.IsModVersionSkipped;
+        try
+        {
+            LauncherWorkshopStore.IsModVersionSkipped = (id, version) => id == nativeId && version == "1.1";
+            int priorRequests = requests;
+            Require(!Upgrade(native, fresh).Single().CanApply && !RunSteps(plan).Single().Ok &&
+                requests == priorRequests && Lookup(fresh, nativeId) == null,
+                "a skipped version must invalidate the preview before download");
+        }
+        finally { LauncherWorkshopStore.IsModVersionSkipped = originalSkip; }
         var upgraded = RunSteps(plan).Single();
         Require(upgraded.Ok && Lookup(fresh, nativeId)?.Version == "1.1" && Lookup(source, nativeId)?.Version == "1.0" &&
             File.ReadAllText(Path.Combine(NativeDir(fresh), "bindings.ini")) == "Profile=target" &&

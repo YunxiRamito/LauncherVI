@@ -21,7 +21,7 @@ public sealed partial class LaunchParamsFlyoutPane
     private void SessionChanged()
     {
         if (!_isOpen || _isClosing || _activeFlyoutProfile is not { } profile) return;
-        if (GameSettingsSession.IsRunning)
+        if (_access.Game.IsRunning)
         {
             RefreshFlyoutDependsOn(profile);
             RefreshGraphicsTierCard();
@@ -42,7 +42,7 @@ public sealed partial class LaunchParamsFlyoutPane
         if (_activeFlyoutProfile is not { } profile || XamlRoot is null) return;
         var theme = LauncherDialogTheme.FromBrushes((Brush)Resources["FpSurfaceBrush"], (Brush)Resources["FpLineBrush"],
             (Brush)Resources["FpTitleBrush"], (Brush)Resources["FpTextBrush"], (Brush)Resources["FpMutedBrush"],
-            (Brush)Resources["FpAccentStrongBrush"], LauncherDialogTheme.RoundedFromResources());
+            (Brush)Resources["FpAccentStrongBrush"], LauncherCornerStyle.RoundedFor(this));
         var result = await _gameControls.ManageAsync(XamlRoot, theme, _activeFlyoutRepo, profile,
             FlyoutLocale(), Text, () => IsCurrentFlyoutProfile(profile));
         if (result is bool saved) PinsChanged(saved);
@@ -630,7 +630,7 @@ public sealed partial class LaunchParamsFlyoutPane
                 settings.PortProfileValuesFor(_activeFlyoutRepo), _flyoutSettingsIni, _flyoutControlsIni);
             return vodkaConsole ? VodkaConsolePreset.DisplayValue(value, _flyoutSettingsIni) : value;
         }
-        if (GameSettingControls.ReadOnly(option) || (GameSettingsSession.IsRunning && vodkaConsole)
+        if (_gameControls.ReadOnly(option) || (_access.Game.IsRunning && vodkaConsole)
             || string.Equals(newValue, Effective(), StringComparison.Ordinal)) return;
         if (_gameControls.EditPin(_activeFlyoutRepo, profile, option, newValue) is bool pinned)
         {
@@ -707,7 +707,7 @@ public sealed partial class LaunchParamsFlyoutPane
         _gameControls.Summary(FlyoutPinNote, FlyoutPins, FlyoutPinCount, _activeFlyoutRepo, profile, FlyoutLocale(), Text, iniName);
         foreach (FlyoutOptionEntry entry in _flyoutBindings)
         {
-            bool readOnly = GameSettingControls.ReadOnly(entry.Option) || (GameSettingsSession.IsRunning
+            bool readOnly = _gameControls.ReadOnly(entry.Option) || (_access.Game.IsRunning
                 && VodkaConsolePreset.Supports(_activeFlyoutRepo, profile, entry.Option));
             bool enabled = !readOnly && LauncherPortProfiles.EvaluateCondition(entry.Option.DependsOn, Lookup);
             entry.ResetButton.IsEnabled = !readOnly;

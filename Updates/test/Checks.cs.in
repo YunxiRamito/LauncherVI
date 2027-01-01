@@ -137,7 +137,82 @@ try
     using var handler = new FakeHandler();
     using var client = new UpdateFeedClient(handler, publicKey, "stable", [primary, mirror]);
     await LauncherVI.MainWindow.CheckSilentUpdateAsync(root, publicKey, [primary, mirror], Sign);
+    await CheckExplicitTransactionAsync();
     if (coordinatorOnly) return;
+
+    async Task CheckExplicitTransactionAsync()
+    {
+        string sandbox = Path.Combine(root, "explicit-operation");
+        string app = Directory.CreateDirectory(Path.Combine(sandbox, "app")).FullName;
+        string target = Path.Combine(app, "LauncherVI.exe");
+        File.WriteAllText(target, "old");
+        var payload = Archive("LauncherVI.exe");
+        var manifest = Sign(payload, "0.1.1.1");
+        handler.Reply = _ => Response(manifest);
+        var candidate = await client.CheckAsync("0.1.1.0") ?? throw new Exception("missing test release");
+        handler.Reply = _ => Response(payload);
+        var staging = Path.Combine(sandbox, "staging");
+        var file = await client.DownloadVerifiedAsync(candidate, staging);
+        StagedUpdateStore.Save(staging, candidate, file);
+        bool Restore(string runtime, CancellationToken token, out string? reason) =>
+            StagedUpdateStore.TryLoadValid(client, staging, "0.1.1.0", out _, out _, out reason, runtime, token);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        try { Restore(candidate.Runtime, cancelled.Token, out _); throw new Exception("restore ignored cancellation"); }
+        catch (OperationCanceledException) when (cancelled.IsCancellationRequested) { }
+        Assert(Restore(candidate.Runtime, default, out var why), "staged package failed " + why);
+        var owner = new object();
+        var previousPackage = new VerifiedUpdatePackage(candidate, file);
+        var restore = new LauncherVI.UpdateRestore(owner, staging, candidate, previousPackage);
+        Assert(restore.Current(owner, staging, candidate, previousPackage) &&
+            !restore.Current(new object(), staging, candidate, previousPackage) &&
+            !restore.Current(owner, app, candidate, previousPackage) &&
+            !restore.Current(owner, staging, client.VerifyConfiguredEnvelope(manifest, primary), previousPackage) &&
+            !restore.Current(owner, staging, candidate, new(candidate, file)), "stale staged selection");
+        var rollback = new RollbackStateRecord(candidate.Version, "0.1.1.0", "test", "fixture");
+        Assert(LauncherVI.UpdateRestore.Ignore(candidate, "", rollback, out var clear) && !clear, "blocked release");
+        Assert(LauncherVI.UpdateRestore.Ignore(candidate, candidate.Version, null, out _), "skipped release");
+        Assert(!LauncherVI.UpdateRestore.Ignore(candidate, "", rollback with { BlockedVersion = "0.1.1.0" },
+            out clear) && clear, "newer release clears rollback");
+        Assert(!Restore("incompatible", default, out why) && why == "runtime-mismatch" &&
+            !File.Exists(StagedUpdateStore.GetMetadataPath(staging)), "incompatible staged runtime " + why);
+        Console.WriteLine("PASS signed staging, cancellation, runtime change, rollback and skipped release");
+        var operation = new LauncherVI.UpdateOperation();
+        int errors = 0, closes = 0, downloads = 0, publications = 0, probes = 0;
+        Action<int>? previous = null;
+        foreach (var phase in new[] { "publish", "rollback", "commit" })
+        {
+            await LauncherVI.UpdateInstall.RunExplicitAsync(operation, candidate, default, () => true,
+                () => true, () => false, async (token, report, starting) =>
+                {
+                    int before = publications;
+                    previous?.Invoke(90);
+                    Assert(publications == before, "old progress crossed update owners");
+                    previous = report;
+                    operation.CancelAutomatic();
+                    token.ThrowIfCancellationRequested();
+                    downloads++;
+                    string archive = await client.DownloadVerifiedAsync(candidate, Path.Combine(sandbox, "download"),
+                        token, (received, total) => report((int)(received * 100 / total)));
+                    starting();
+                    string saved = await client.ApplyZipAsync(candidate, archive, app, "0.1.1.0", (_, _) =>
+                    {
+                        probes++;
+                        Assert(operation.Busy && File.ReadAllText(target) == "new", "install lost owner before handshake");
+                        return Task.FromResult(phase == "commit");
+                    }, token);
+                    Assert(File.ReadAllText(Path.Combine(saved, "LauncherVI.exe")) == "old", "missing previous tree");
+                    return true;
+                }, _ =>
+                {
+                    if (++publications == 1) throw new IOException("failed UI publication");
+                }, _ => { errors++; return Task.CompletedTask; }, () => closes++);
+            Assert(!operation.Busy && File.ReadAllText(target) == (phase == "commit" ? "new" : "old"),
+                "unexpected installation after " + phase);
+        }
+        Assert(errors == 2 && closes == 1 && downloads == 2 && probes == 2, "unexpected retry or close count");
+        Console.WriteLine("PASS manual update publication failure, rollback, retry and committed installation");
+    }
     PackageCleanupChecks.Run(root);
     if (watchdogOnly)
     {

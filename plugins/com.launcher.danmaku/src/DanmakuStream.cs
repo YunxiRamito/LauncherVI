@@ -67,6 +67,8 @@ internal sealed class DanmakuStream : IDisposable
     private const string DirectIp = "156.233.227.16";
     private volatile int _failoverStep;
 
+    internal DanmakuMuteHub Mutes { get; } = new();
+
     internal DanmakuStream(IPluginLog log, IHttpAccess http, Func<string> url)
     {
         _log = log;
@@ -181,7 +183,8 @@ internal sealed class DanmakuStream : IDisposable
             }
             try
             {
-                _loop = Task.Run(() => RunAsync(_cts.Token));
+                var token = _cts.Token;
+                _loop = Task.Run(() => RunAsync(token));
             }
             catch (ObjectDisposedException)
             {
@@ -374,7 +377,7 @@ internal sealed class DanmakuStream : IDisposable
             ? (long)(serverDate - DateTimeOffset.UtcNow).TotalMilliseconds
             : 0;
         Interlocked.Exchange(ref _serverClockOffsetMs, clockOffset);
-        DanmakuMuteHub.Reset();
+        Mutes.Reset();
 
         using Stream body = await response.Content.ReadAsStreamAsync(token);
         using var reader = new StreamReader(body, Encoding.UTF8, detectEncodingFromByteOrderMarks: false,
@@ -717,8 +720,8 @@ internal sealed class DanmakuStream : IDisposable
 
         _log.Info($"禁言状态：{state.Describe()}");
 
-        // 浮层拿不到这个 Stream 实例（插件装配不在本次改动范围），所以同时投进全局中枢。
-        DanmakuMuteHub.Publish(state);
+        // 将状态同步给当前挂载的浮层。
+        Mutes.Publish(state);
 
         Action<DanmakuMuteState>? handler = MuteChanged;
         if (handler is null)
@@ -860,7 +863,6 @@ internal sealed class DanmakuStream : IDisposable
 
     public void Dispose()
     {
-        CancellationTokenSource? wakeup;
         bool unsubscribeNetwork;
         lock (_lifecycleGate)
         {
@@ -874,19 +876,11 @@ internal sealed class DanmakuStream : IDisposable
             AvailabilityChanged = null;
             ConnectionChanged = null;
             MuteChanged = null;
-            wakeup = _backoffWakeup;
             _backoffWakeup = null;
             unsubscribeNetwork = _networkSubscribed;
             _networkSubscribed = false;
-            try
-            {
-                _cts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-                // Already torn down.
-            }
         }
+        _ = DanmakuCancellation.StopAsync(_cts, _loop);
         if (unsubscribeNetwork)
         {
             try
@@ -899,10 +893,8 @@ internal sealed class DanmakuStream : IDisposable
                 _ = error;
             }
         }
-        try { wakeup?.Cancel(); } catch (ObjectDisposedException) { }
         _network.Dispose();
-        DanmakuMuteHub.Reset();
-        _cts.Dispose();
+        Mutes.Reset();
     }
 }
 
@@ -1727,22 +1719,19 @@ internal sealed record DanmakuMuteState(bool Muted, DateTimeOffset? ExpiresAt, b
 }
 
 /// <summary>
-/// 禁言状态的全局中枢：<see cref="DanmakuStream"/> 收到 <c>event: mute</c> 就往这里投一份，
+/// 当前连接的禁言状态：<see cref="DanmakuStream"/> 收到 <c>event: mute</c> 就往这里投一份，
 /// <see cref="DanmakuOverlay"/> 订阅它来算输入框能不能用。
 ///
-/// <para><b>为什么是 static</b>：本插件里 Stream 由 <c>DanmakuPlugin</c> 创建、浮层由它另外创建，
-/// 两者之间没有互相引用（那个装配文件不在本次改动范围）。中枢只做「最后一次状态 + 订阅者」，
-/// 不持有网络、不持有 UI，也不缓存任何身份信息。订阅方断开时必须把返回的句柄 Dispose 掉，
-/// 否则插件重载后旧浮层会被幽灵调用。</para>
+/// 每次挂载独立持有状态和订阅，流和发言操作只通知本次浮层。
 /// </summary>
-internal static class DanmakuMuteHub
+internal sealed class DanmakuMuteHub
 {
-    private static readonly object Sync = new();
-    private static readonly List<Action<DanmakuMuteState>> Sinks = [];
-    private static DanmakuMuteState _current = DanmakuMuteState.Clean;
+    private readonly object Sync = new();
+    private readonly List<Action<DanmakuMuteState>> Sinks = [];
+    private DanmakuMuteState _current = DanmakuMuteState.Clean;
 
     /// <summary>当前已知状态（没收到过任何帧就是「没被禁言」）。</summary>
-    internal static DanmakuMuteState Current
+    internal DanmakuMuteState Current
     {
         get
         {
@@ -1755,8 +1744,8 @@ internal static class DanmakuMuteHub
         }
     }
 
-    /// <summary>重连或插件销毁时清空静态缓存，避免旧连接/旧账号的禁言状态残留。</summary>
-    internal static void Reset()
+    /// <summary>重连或插件销毁时清空当前缓存，避免旧连接/旧账号的禁言状态残留。</summary>
+    internal void Reset()
     {
         lock (Sync)
             _current = DanmakuMuteState.Clean;
@@ -1766,7 +1755,7 @@ internal static class DanmakuMuteHub
     /// 订阅，并<b>立刻</b>拿到当前状态一次（晚挂上的浮层也能马上禁用输入框）。
     /// 返回的句柄 Dispose 时退订。
     /// </summary>
-    internal static IDisposable Observe(Action<DanmakuMuteState> sink)
+    internal IDisposable Observe(Action<DanmakuMuteState> sink)
     {
         ArgumentNullException.ThrowIfNull(sink);
 
@@ -1786,11 +1775,11 @@ internal static class DanmakuMuteHub
             // 订阅方自己炸不该挡住别人（也不能让读流线程看见异常）。
         }
 
-        return new Subscription(sink);
+        return new Subscription(this, sink);
     }
 
     /// <summary>投递一帧状态。读流线程调用，订阅方负责切线程。</summary>
-    internal static void Publish(DanmakuMuteState state)
+    internal void Publish(DanmakuMuteState state)
     {
         ArgumentNullException.ThrowIfNull(state);
 
@@ -1814,7 +1803,7 @@ internal static class DanmakuMuteHub
         }
     }
 
-    private sealed class Subscription(Action<DanmakuMuteState> sink) : IDisposable
+    private sealed class Subscription(DanmakuMuteHub owner, Action<DanmakuMuteState> sink) : IDisposable
     {
         private Action<DanmakuMuteState>? _sink = sink;
 
@@ -1823,8 +1812,8 @@ internal static class DanmakuMuteHub
             Action<DanmakuMuteState>? target = Interlocked.Exchange(ref _sink, null);
             if (target is null)
                 return;
-            lock (Sync)
-                Sinks.Remove(target);
+            lock (owner.Sync)
+                owner.Sinks.Remove(target);
         }
     }
 }

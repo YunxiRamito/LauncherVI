@@ -367,6 +367,8 @@ public sealed partial class SettingsPane
         var selected = RememberedTheme;
         void AddRemoval(string id, string displayName)
         {
+            var installed = _themePacks.FirstOrDefault(pack => pack.Id == id);
+            var blocked = _incompatibleThemes.FirstOrDefault(pack => pack.Id == id);
             var item = new MenuFlyoutItem
             {
                 Text = string.Format(_text("skinNamedOption"), _text("workshopUninstall"), displayName),
@@ -376,7 +378,9 @@ public sealed partial class SettingsPane
             item.Click += (_, _) =>
             {
                 menu.Hide();
-                if (BackgroundDialogOpen && _backgroundSource == BackgroundSource.Launcher)
+                if (IsLoaded && BackgroundDialogOpen && _backgroundSource == BackgroundSource.Launcher &&
+                    ReferenceEquals(installed, _themePacks.FirstOrDefault(pack => pack.Id == id)) &&
+                    ReferenceEquals(blocked, _incompatibleThemes.FirstOrDefault(pack => pack.Id == id)))
                     RequestThemeRemoval(id);
             };
             menu.Items.Add(item);

@@ -48,7 +48,25 @@ internal static class ModRollbackChecks
             string saved = Path.Combine(backup, "files", "mod.dll");
             string metadata = Path.Combine(backup, "snapshot.json");
             string json = File.ReadAllText(metadata);
-            ModRollbackResult Restore() => LauncherModRollback.RollbackAsync(current).GetAwaiter().GetResult();
+            Task<IDisposable> Acquire(string repo, CancellationToken token)
+            {
+                Require(repo == current.TargetRepo, "wrong repo lock");
+                return Task.FromResult<IDisposable>(new MemoryStream());
+            }
+            ModRollbackResult Restore() => LauncherModRollback.RollbackAsync(current, Acquire,
+                LauncherWorkshopStore.SkipModVersion).GetAwaiter().GetResult();
+            Require(!LauncherModRollback.RollbackAsync(current, (_, _) => throw new IOException("locked"),
+                (_, _) => throw new Exception()).GetAwaiter().GetResult().Ok && File.Exists(metadata),
+                "failed lock must preserve the backup");
+            using var cancel = new CancellationTokenSource();
+            var waiting = LauncherModRollback.RollbackAsync(current, async (_, ct) =>
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+                throw new Exception();
+            }, (_, _) => throw new Exception(), cancel.Token);
+            cancel.Cancel();
+            try { waiting.GetAwaiter().GetResult(); throw new Exception("cancel ignored"); }
+            catch (OperationCanceledException) { Require(File.Exists(metadata), "cancel consumed snapshot"); }
             void Reject(string reason)
             {
                 Require(!Restore().Ok, reason);

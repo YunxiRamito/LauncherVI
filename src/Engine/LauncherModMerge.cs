@@ -18,6 +18,47 @@ internal static class LauncherModMerge
     internal sealed record Contribution(string PluginId, ModContribution Payload,
         IReadOnlyList<ModDefinition> Declared);
 
+    internal static ModContribution Snapshot(ModContribution source)
+    {
+        var copy = new ModContribution();
+        copy.Arguments.AddRange(source.Arguments);
+        copy.ActiveMods.AddRange(source.ActiveMods);
+        copy.Notes.AddRange(source.Notes);
+        foreach (var item in source.Environment) copy.Environment.Add(item.Key, item.Value);
+        foreach (var action in source.Files)
+            copy.Files.Add(new ModFileAction
+            {
+                Kind = action.Kind, SourcePath = action.SourcePath, RelativeTarget = action.RelativeTarget,
+                Overwrite = action.Overwrite
+            });
+        return copy;
+    }
+
+    // Await each started write even on cancellation. Do not leave a backup or copy running
+    // after the caller releases the port lease. Publish arguments only for still-current grants.
+    internal static async Task<Result> ApplyAsync(LaunchPlan plan, IReadOnlyList<Contribution> contributions,
+        Func<string, bool> current, Func<string, ModFileAction, string> write,
+        Action<string, string> failed, CancellationToken token)
+    {
+        foreach (var item in contributions)
+        {
+            token.ThrowIfCancellationRequested();
+            if (item.Payload.Files.Count == 0 || !Validate(item, out _)) continue;
+            foreach (var action in item.Payload.Files)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!current(item.PluginId)) break;
+                string error;
+                try { error = await Task.Run(() => write(item.PluginId, action), token); }
+                catch (Exception ex) when (!token.IsCancellationRequested) { error = ex.Message; }
+                token.ThrowIfCancellationRequested();
+                if (error.Length > 0 && current(item.PluginId)) failed(item.PluginId, error);
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        return Apply(plan, contributions.Where(item => current(item.PluginId)).ToArray());
+    }
+
     /// <summary>Why a contribution was refused, in a form that can go straight into the launch log.</summary>
     internal sealed record Refusal(string PluginId, string Reason);
 
@@ -62,13 +103,32 @@ internal static class LauncherModMerge
     internal static bool Validate(Contribution contribution, out string reason)
     {
         reason = string.Empty;
-        IReadOnlyList<string> active = contribution.Payload.ActiveMods;
+        var payload = contribution.Payload;
+        static bool Invalid(string? value) => value is null || value.Contains('\0');
+        if (payload.Arguments.Any(Invalid) || payload.ActiveMods.Any(Invalid) || payload.Notes.Any(Invalid)
+            || payload.Environment.Any(pair => Invalid(pair.Key) || pair.Key.Contains('=') || Invalid(pair.Value))
+            || payload.Files.Any(file => file is null || Invalid(file.SourcePath) || Invalid(file.RelativeTarget)
+                || !Enum.IsDefined(file.Kind)))
+        {
+            reason = "Mod 提交的数据无效";
+            return false;
+        }
+
+        IReadOnlyList<string> active = payload.ActiveMods;
         if (active.Count == 0)
             return true;
 
-        var declared = contribution.Declared
-            .Where(definition => !string.IsNullOrWhiteSpace(definition.Id))
-            .ToDictionary(definition => definition.Id, StringComparer.OrdinalIgnoreCase);
+        var declared = new Dictionary<string, ModDefinition>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in contribution.Declared)
+        {
+            if (mod is null || string.IsNullOrWhiteSpace(mod.Id) || !declared.TryAdd(mod.Id, mod)
+                || mod.DependsOn is null || mod.DependsOn.Any(Invalid)
+                || mod.ConflictsWith is null || mod.ConflictsWith.Any(Invalid))
+            {
+                reason = "Mod 声明重复或无效";
+                return false;
+            }
+        }
 
         var activeSet = new HashSet<string>(active, StringComparer.OrdinalIgnoreCase);
 

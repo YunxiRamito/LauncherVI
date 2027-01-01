@@ -67,4 +67,27 @@ Check(snapshot.PreviewFromCache(owner, lab.Gpu), "lab fallback reports its own c
 Check(lab.Version == null && lab.Gpu is { AvgFps: 25, Samples: 2 }, "lab fallback is not versioned");
 Check(PortWatchParser.ForPreview(snapshot, "Beta/Coast", "1.4", gpu) == default, "lab owner");
 Check(PortWatchParser.ParseSiteStats("[]") == null && PortWatchParser.ParseSiteStats("") == null, "invalid root");
+Check(FrameProjection.SelectGpu(gpu, "  ") == gpu && FrameProjection.SelectGpu(gpu, "  RTX 4070 ") == "RTX 4070", "GPU override");
+var cancelled = new CancellationToken(true);
+try
+{
+    await FrameProjection.DetectGpuAsync(cancelled);
+    Check(false, "closed module skips hardware detection");
+}
+catch (OperationCanceledException error) { Check(error.CancellationToken == cancelled, "module cancellation propagated"); }
+Check(FrameProjection.From(null, owner, "1.4", gpu).Source == FrameRateSource.Empty, "no snapshot");
+Check(FrameProjection.From(snapshot, owner, "1.4", gpu) is
+    { Source: FrameRateSource.Device, Rate: 25, SummaryCached: true, DetailsCached: true }, "lab fallback");
+snapshot.SiteStats = site;
+Check(FrameProjection.From(snapshot, owner, "1.4", gpu) is
+    { Source: FrameRateSource.Estimate, Rate: 24.7, SummaryCached: false }, "estimate wins");
+Check(FrameProjection.From(snapshot, owner, "v2", gpu) is
+    { Source: FrameRateSource.Version, Rate: 42.7 }, "version before device");
+var project = site.Repos.First(r => r.Repo == owner);
+project.AvgFps = 53;
+Check(FrameProjection.From(snapshot, "alpha/COAST", "", gpu) is
+    { Source: FrameRateSource.Repository, Rate: 53 }, "repo without version");
+project.ByGpu.Clear();
+Check(FrameProjection.From(snapshot, owner, "v2", gpu) is
+    { Source: FrameRateSource.Version, SummaryCached: false, DetailsCached: true }, "lab reference only marks details");
 Console.WriteLine($"PASS {checks} version preview checks");

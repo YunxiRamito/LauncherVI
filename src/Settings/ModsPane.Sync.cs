@@ -35,16 +35,20 @@ public sealed partial class ModsPane
     private async Task SyncModsAsync(IReadOnlyList<WorkshopInstalledRecord> selected)
     {
         if (selected.Count == 0 || _modActionBusy || XamlRoot is not { } root || StartTransfer == null) return;
+        int lifetime = _configLifetime, scope = ScopeGeneration;
+        bool Current() => lifetime == _configLifetime && scope == ScopeGeneration &&
+            IsLoaded && XamlRoot == root && IsModsPageActive;
+        if (!Current()) return;
         _modActionBusy = true;
         var theme = DialogTheme;
         string title = T("modsSyncToBuilds", "同步到其他仓库");
         string cancel = T("cancel", "取消");
         async Task Report(string message)
         {
+            if (!Current()) return;
             StatusText.Text = message.Split('\n')[0];
-            if (XamlRoot != root || CanShowSync?.Invoke() != true) return;
-            await LauncherDialog.ShowSerializedAsync(LauncherDialog.Create(root, theme, title,
-                LauncherDialog.Scroll(LauncherDialog.Text(message, theme)), closeButtonText: T("close", "关闭")), "mods");
+            await LauncherDialog.TryShowSerializedAsync(LauncherDialog.Create(root, theme, title,
+                LauncherDialog.Scroll(LauncherDialog.Text(message, theme)), closeButtonText: T("close", "关闭")), "mods", Current);
         }
         bool started = false;
         try
@@ -107,20 +111,25 @@ public sealed partial class ModsPane
                     body.Children.Add(newer);
                 }
                 LauncherCornerStyle.Sweep(body, _rounded);
-                if (await LauncherDialog.ShowSerializedAsync(picker, "mods") != ContentDialogResult.Primary) return;
+                if (await LauncherDialog.TryShowSerializedAsync(picker, "mods", Current) != ContentDialogResult.Primary ||
+                    !Current()) return;
 
                 IReadOnlyList<ModSyncStep> plan;
+                string language = _language;
+                var selectedTargets = checkedTargets.ToArray();
+                bool useNewer = allowNewerPackages;
                 using (var preview = StartTransfer())
                 {
                     preview.Stage(T("modsSyncPreview", "预览同步"));
                     var token = preview.Token;
                     IReadOnlyList<WorkshopItem> catalog = selected.Any(m => m.SourceType == "workshop")
                         ? (await LauncherWorkshopClient.FetchExtensionsAsync(token)).Items : [];
-                    plan = await Task.Run(() => LauncherWorkshopStore.PlanModSync(selected, checkedTargets.ToArray(),
-                        catalog, _language, allowNewerPackages: allowNewerPackages), token);
+                    if (!Current()) return;
+                    plan = await Task.Run(() => LauncherWorkshopStore.PlanModSync(selected, selectedTargets,
+                        catalog, language, allowNewerPackages: useNewer), token);
                     token.ThrowIfCancellationRequested();
                 }
-                if (XamlRoot != root || CanShowSync?.Invoke() != true) return;
+                if (!Current()) return;
                 var lines = new StackPanel { Spacing = 6 };
                 foreach (var group in plan.GroupBy(item => item.Target))
                 {
@@ -141,7 +150,8 @@ public sealed partial class ModsPane
                     primaryButtonText: jobs == 0 ? null : string.Format(T("modsSyncApply", "同步 {0} 项"), jobs),
                     secondaryButtonText: T("modsSyncBack", "重选目标"), closeButtonText: cancel, defaultButton: ContentDialogButton.Close);
                 AutomationProperties.SetAutomationId(confirm, "ModsSyncPreviewDialog");
-                var answer = await LauncherDialog.ShowSerializedAsync(confirm, "mods");
+                var answer = await LauncherDialog.TryShowSerializedAsync(confirm, "mods", Current);
+                if (!Current()) return;
                 if (answer == ContentDialogResult.Secondary) continue;
                 if (jobs == 0 || answer != ContentDialogResult.Primary) return;
 
@@ -165,9 +175,10 @@ public sealed partial class ModsPane
                         if (lastIndex != p.Index) transfer.Stage(p.Title, lastIndex = p.Index, p.Total);
                         transfer.Update(p.Fraction);
                     });
-                    results = await Task.Run(() => LauncherWorkshopStore.RunModSyncAsync(plan, progress, token, _language));
+                    results = await Task.Run(() => LauncherWorkshopStore.RunModSyncAsync(plan, progress, token, language));
                     cancelled = token.IsCancellationRequested;
                 }
+                if (!Current()) return;
                 var errors = results.Where(r => !r.Ok).ToList();
                 string summary = string.Format(T("modsBulkSummary", "已完成 {0} 项，跳过 {1} 项，失败 {2} 项。"),
                     results.Count - errors.Count, plan.Count - results.Count, errors.Count);
@@ -182,7 +193,10 @@ public sealed partial class ModsPane
                 return;
             }
         }
-        catch (OperationCanceledException) { StatusText.Text = T("modsSyncCancelled", "同步已取消。"); }
+        catch (OperationCanceledException)
+        {
+            if (Current()) StatusText.Text = T("modsSyncCancelled", "同步已取消。");
+        }
         catch (Exception error)
         {
             LauncherLog.Write("mods", $"Mod sync: {error.Message}");

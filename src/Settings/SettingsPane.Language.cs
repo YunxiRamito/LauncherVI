@@ -89,7 +89,11 @@ public sealed partial class SettingsPane
         if (string.Equals(code, _launcherText?.LanguageOverride ?? string.Empty, StringComparison.Ordinal))
             return;
 
-        LanguageChangeRequested?.Invoke(code);
+        try { LanguageChangeRequested?.Invoke(code); }
+        finally
+        {
+            if (code != (_launcherText?.LanguageOverride ?? string.Empty)) UpdateLanguageControls();
+        }
     }
 
     private void UpdateOneClickLaunchLabels()

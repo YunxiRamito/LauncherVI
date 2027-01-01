@@ -148,6 +148,34 @@ try
     Check(!File.Exists(package) && !File.Exists(extra) && !File.Exists(meta) && File.Exists(keep) && File.Exists(custom),
         "only selected archives");
 
+    {
+        var options = new DumpPolicy(true, 7, 1024, []);
+        int calls = 0;
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var cancellation = new CancellationTokenSource();
+        var service = new CrashDumpMaintenance(() =>
+        {
+            if (++calls == 1) throw new IOException("deployment read");
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+            return [];
+        });
+        try { service.RunAsync("failed", options, () => false, default).GetAwaiter().GetResult(); }
+        catch (IOException) { }
+        var running = service.RunAsync("again", options, () => throw new Exception("cancelled"), cancellation.Token);
+        Check(entered.Wait(TimeSpan.FromSeconds(5)), "read failure releases cleanup guard");
+        Check(!service.RunAsync("busy", options, () => false, default).GetAwaiter().GetResult(), "reject concurrent cleanup");
+        cancellation.Cancel();
+        release.Set();
+        try { running.GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) { }
+        Check(running.IsCanceled && calls == 2, "cancel before prune");
+        try { service.RunAsync("retry", options, () => throw new IOException(), default).GetAwaiter().GetResult(); }
+        catch (IOException) { }
+        Check(calls == 3, "cancel releases cleanup guard");
+    }
+
     // Crash dump cleanup & StorageKind.CrashDump integration
     string sysDumps = Directory.CreateDirectory(Path.Combine(root, "sys-crashdumps")).FullName;
     Environment.SetEnvironmentVariable(LauncherCrashDumpCleanup.SystemCrashDumpsEnvVar, sysDumps);
