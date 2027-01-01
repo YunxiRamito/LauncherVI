@@ -343,7 +343,7 @@ string launchFlow = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "Ga
 string stages = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "LaunchStages.cs"));
 string prerequisiteCs = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "LaunchPrerequisites.cs"));
 Assert(launchCs.Contains("onDeployment => EnsureInstalledAsync(job, repo, requestedVersion, requiredExtras, token, onDeployment,") &&
-    launchCs.Contains("LaunchCurrent, guard)") && !launchCs.Contains("guard.Adopt(") &&
+    launchCs.Contains("selected.ForClientDownload()") && !launchCs.Contains("guard.Adopt(") &&
     installation.Contains("guard.Adopt(port.Version)") && installation.Contains("guard.Saved") &&
     launchCs.Contains("new LaunchStages(oneClick, trial is not null || multiplayer is not null, installAction is not null") &&
     Regex.IsMatch(stages, @"await install\(\(\) =>\s*\{\s*if \(trial\) throw new InvalidOperationException\(trialError\);\s*deploy = true;") &&
@@ -351,7 +351,7 @@ Assert(launchCs.Contains("onDeployment => EnsureInstalledAsync(job, repo, reques
     launchCs.Contains("action => BeginInstallProgress(job, action, token)") &&
     MethodBody(launchCs, "private RepositoryProgress BeginInstallProgress(").Contains("StartStage(action);") &&
     Regex.IsMatch(stages, @"if \(deploy\)\s*\{\s*deployed\(\);\s*EnsureCurrent\(token\);\s*if \(!oneClick && !trial\) return LaunchStep.Deployed;") &&
-    launchCs.Contains("LaunchCurrent, guard), RenderRepositorySelection,") &&
+    launchCs.Contains("LaunchCurrent, guard, select: client is null), RenderRepositorySelection,") &&
     launchCs.Contains("await prerequisites.RunAsync(flow, job, request,") &&
     prerequisiteCs.Contains("return flow.RunStagesAsync<InstalledPort, RepositoryVersion>") &&
     launchFlow.Contains("await CompletePreparationAsync(step, port,") &&

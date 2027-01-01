@@ -215,6 +215,7 @@ internal sealed class MultiplayerSession(ModuleLifetime lifetime, WindowNetwork 
     {
         "game" or "install" => "game",
         "workshop" when Result?.Issue == MultiplayerEnvironmentIssue.UrsaMissing => "game",
+        "retry" when Result?.Issue == MultiplayerEnvironmentIssue.ExtraMods => "join",
         "switch" or "workshop" or "retry" or "unsupported" => "switch",
         "refresh" or "offline" => "serverOffline",
         "maintenance" or "paused" or "scheduled" => "maintenance",

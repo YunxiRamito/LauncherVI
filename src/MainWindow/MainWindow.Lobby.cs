@@ -226,7 +226,7 @@ public sealed partial class MainWindow
     private void SyncLobbyVideo()
     {
 #if DEBUG
-        if (LauncherSingleInstance.NotificationProbe) return;
+        if (_listener.NotificationProbe) return;
 #endif
         if (!MpVisible || _highContrast || !SkinMotionAllowed || _network.ManualOffline ||
             _lobbyListing is not { VideoUri: { } uri } listing || _lobbyArt is not { IsCancellationRequested: false })

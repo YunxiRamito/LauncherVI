@@ -186,7 +186,7 @@ public sealed partial class WorkshopPane
         string lockLabel = PackText("锁定当前版本", "鎖定目前版本", "Pin current version", "現在の版に固定");
         var remove = Option("Uninstall", PackText("卸载此构建上的整个模组包", "解除安裝此版本上的整個模組包",
             "Uninstall the entire pack from this build", "このビルドからパック全体を削除"), false);
-        if (previous is not null) body.Children.Add(remove);
+        if (previous is not null && action != PackManageAction.Online) body.Children.Add(remove);
         var warning = new InfoBar { IsClosable = false, Severity = InfoBarSeverity.Warning };
         AutomationProperties.SetAutomationId(warning, "WorkshopPackWarning");
         body.Children.Add(warning);
@@ -194,7 +194,8 @@ public sealed partial class WorkshopPane
         footer.Visibility = Visibility.Collapsed;
         body.Children.Add(footer);
         var dialog = WorkshopForm("WorkshopPackComponents", item.LocalizedTitle(_language), body,
-            T("workshopInstall", "安装"), block is null && previous is { Enabled: true } && CanShowPackActivation(item)
+            T("workshopInstall", "安装"), action != PackManageAction.Online &&
+                block is null && previous is { Enabled: true } && CanShowPackActivation(item)
                 ? PackActivationLabel(item) : null);
         dialog.Resources["ContentDialogMaxWidth"] = 804d;
         if (!highContrast)
@@ -221,7 +222,7 @@ public sealed partial class WorkshopPane
             LayoutRows();
         }
 
-        var updateIds = previous is not null && action == PackManageAction.Update && block is null
+        var updateIds = previous is not null && action is (PackManageAction.Update or PackManageAction.Online) && block is null
             ? WorkshopPackPlanner.ComponentUpdates(pack, previous).Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase)
             : null;
         foreach (var component in pack.Components.OrderByDescending(c => updateIds?.Contains(c.Id) == true))

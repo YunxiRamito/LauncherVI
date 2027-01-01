@@ -22,6 +22,7 @@ public sealed partial class MainWindow
                 MultiplayerActionAsync("pack", ManageLobbyPackAsync);
                 break;
             case "retry":
+                MpError(_multiplayer.Labels().Status);
                 _multiplayer.Recheck();
                 break;
             case "signIn":
@@ -43,7 +44,7 @@ public sealed partial class MainWindow
         if (await ShowLobbyDialogAsync(dialog, token, client.Current) != ContentDialogResult.Primary) return;
         if (!client.Current() || !_multiplayer.ClientCurrent(client.Repo)) { MpError("recheck"); return; }
 #if DEBUG
-        if (LauncherSingleInstance.NotificationProbe) return;
+        if (_listener.NotificationProbe) return;
 #endif
         PaintMultiplayer("prepare");
         try { await RunLaunchFlowAsync(client: client); }

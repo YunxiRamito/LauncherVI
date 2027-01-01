@@ -193,8 +193,23 @@ internal static class WorkshopPackChecks
         isolated["pack"]!["layout"] = "ursa-v2";
         isolated["pack"]!.AsObject().Remove("targetProfiles");
         isolated["targetRepos"] = new JsonArray("skuza-oss/vodka", "recompdev/tequila", "TrustNo1/Darner");
-        Check(Parse(isolated).Single().Pack is { Layout: "ursa-v2", Targets.Count: 3 },
+        var online = Parse(isolated).Single();
+        Check(online.Pack is { Layout: "ursa-v2", Targets.Count: 3 },
             "The isolated Ursa core must support its three standard targets.");
+        var serverBuild = new ModTargetBuild("skuza-oss/vodka", "0.7.6", "A",
+            Path.Combine(Path.GetTempPath(), "online-target"), "game.exe");
+        var other = serverBuild with { Directory = serverBuild.Directory + "-other" };
+        ModTargetBuild? Resolve(WorkshopItem candidate, params ModTargetBuild[] builds) =>
+            LauncherWorkshopStore.OnlinePackTarget(candidate, builds, serverBuild.Repo.ToUpperInvariant(),
+                serverBuild.Version, serverBuild.Directory);
+        Check(Resolve(online, other, serverBuild) == serverBuild, "Use only the server-selected installation.");
+        Check(Resolve(online, other) is null && Resolve(online, serverBuild with { Version = "0.7.7" }) is null &&
+            Resolve(online, serverBuild with { Repo = "TrustNo1/Darner" }) is null &&
+            Resolve(online, serverBuild with { FileName = "" }) is null &&
+            Resolve(online, serverBuild, serverBuild with { BuildId = "B" }) is null,
+            "A missing or ambiguous deployment must not fall back to another target.");
+        Check(Resolve(online with { Pack = online.Pack! with { Layout = "ursa-v1" } }, serverBuild) is null,
+            "Never install the single-player pack for online mode.");
         isolated["targetRepos"] = new JsonArray("skuza-oss/vodka-continued");
         Check(Parse(isolated).Count == 0, "Additional targets require explicit profiles.");
         isolated["targetRepos"] = new JsonArray("TrustNo1/Darner");

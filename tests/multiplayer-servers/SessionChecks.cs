@@ -312,6 +312,7 @@ internal static class SessionChecks
                 page.SelectView(official: true);
                 await lifetime.Latest;
                 check(page.Labels() == ("retry", "fairPlay"), "extra mods have their own retry action");
+                check(page.PrimaryLabel == "join" && page.PrimaryEnabled, "extra mods need a recheck, not a download");
                 int priorConnections = connects, priorPrompts = prompts, priorHandoffs = handoffs, priorAccess = accessRequests;
                 foreach (var issue in new[] { MultiplayerEnvironmentIssue.ExtraMods,
                     MultiplayerEnvironmentIssue.SixMInvalid, MultiplayerEnvironmentIssue.Inaccessible })

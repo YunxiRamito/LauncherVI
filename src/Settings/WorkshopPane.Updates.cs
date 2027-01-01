@@ -36,7 +36,8 @@ public sealed partial class WorkshopPane
     }
 
     private async Task<IReadOnlyList<WorkshopModUpdate>> RecountModUpdatesAsync(
-        bool refresh = false, CancellationToken cancellation = default, bool interactive = false)
+        bool refresh = false, CancellationToken cancellation = default, bool interactive = false,
+        bool requireCatalog = false)
     {
         if (cancellation.IsCancellationRequested || _lifetime.IsCancellationRequested) return [];
         if (WorkshopOffline)
@@ -56,7 +57,7 @@ public sealed partial class WorkshopPane
             IReadOnlyList<WorkshopModUpdate> updates = [];
             IReadOnlyList<ModTargetBuild> builds = [];
             bool hasMods = records.Any(r => r.Kind == "mod" && r.SourceType == "workshop");
-            bool fetch = refresh && (hasMods || records.Any(IsWorkshopPlugin));
+            bool fetch = refresh && (requireCatalog || hasMods || records.Any(IsWorkshopPlugin));
             if (fetch)
                 catalog = (await LauncherWorkshopClient.FetchExtensionsAsync(cancellation)).Items;
             if (hasMods)

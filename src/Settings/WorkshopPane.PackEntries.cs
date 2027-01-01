@@ -8,6 +8,51 @@ public sealed partial class WorkshopPane
 {
     private string PackChangedMessage => T("workshopModUpdateChanged", "安装状态已改变，请重新检查更新。");
 
+    private sealed record OnlinePackRequest(string Repo, string Version, string Directory, CancellationToken Token);
+
+    internal async Task<bool> ManageOnlinePackAsync(string repo, string version, string directory,
+        Func<bool> current, CancellationToken token)
+    {
+        if (XamlRoot is not { } root) return false;
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime);
+        bool Current() => !request.IsCancellationRequested && XamlRoot == root && current();
+        if (!Current()) return false;
+        try
+        {
+            if (WorkshopOffline)
+            {
+                await PackNoticeAsync(CatalogReadOnlyMessage, Current);
+                return false;
+            }
+            // First installs have no workshop inventory. Require a live catalog even in that case.
+            int expected = _modCheckGeneration + 1;
+            await RecountModUpdatesAsync(refresh: true, cancellation: request.Token, interactive: true, requireCatalog: true);
+            if (!Current()) return false;
+            if (expected != _modCheckGeneration)
+            {
+                await PackNoticeAsync(PackChangedMessage, Current);
+                return false;
+            }
+            if (_modUpdateCatalog?.SingleOrDefault(LauncherWorkshopStore.IsOnlinePack) is not { } item)
+            {
+                await PackNoticeAsync(PackText(
+                    "工坊暂未提供此服务器所需的 Ursa 联机客户端。单机组件未更改。",
+                    "工坊暫未提供此伺服器所需的 Ursa 連線用戶端。單機元件未變更。",
+                    "The workshop does not currently offer the Ursa online client for this server. Single-player components are unchanged.",
+                    "このサーバーに必要な Ursa オンラインクライアントは現在配布されていません。シングルプレイ用の構成は変更していません。"), Current);
+                return false;
+            }
+            return await ManagePackAsync(item, stillCurrent: Current,
+                online: new(repo, version, directory, request.Token)) && Current();
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { return false; }
+        catch (Exception)
+        {
+            await PackNoticeAsync(T("modsCheckFailed", "无法核对模组状态，请稍后重试。"), Current);
+            return false;
+        }
+    }
+
     private async Task PackNoticeAsync(string message, Func<bool> current)
     {
         if (!current()) return;

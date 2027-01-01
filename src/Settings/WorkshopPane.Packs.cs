@@ -5,7 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace LauncherVI;
 
-internal enum PackManageAction { Manage, Configure, Update, Repair, Activate }
+internal enum PackManageAction { Manage, Configure, Update, Repair, Activate, Online }
 
 public sealed partial class WorkshopPane
 {
@@ -16,19 +16,21 @@ public sealed partial class WorkshopPane
         $"{component.Group} {component.Id} {component.LocalizedTitle(_language)} {component.Replaces}"
             .Contains(query, StringComparison.OrdinalIgnoreCase);
 
-    private async Task ManagePackAsync(WorkshopItem item, WorkshopModConflict? conflict = null,
+    // Returns true only after a successful pack installation or update.
+    private async Task<bool> ManagePackAsync(WorkshopItem item, WorkshopModConflict? conflict = null,
         Func<bool>? stillCurrent = null, WorkshopInstalledRecord? requestedInstall = null,
-        PackManageAction action = PackManageAction.Manage, Action<string>? reportActivation = null)
+        PackManageAction action = PackManageAction.Manage, Action<string>? reportActivation = null,
+        OnlinePackRequest? online = null)
     {
         string key = ItemKey(item.Kind, item.Id);
         if (!_states.TryGetValue(key, out var state)) _states[key] = state = new RowState();
-        if (state.Busy || state.CheckingConflicts || XamlRoot is not { } root || item.Pack is null) return;
+        if (state.Busy || state.CheckingConflicts || XamlRoot is not { } root || item.Pack is null) return false;
         int generation = _cardGeneration;
         string category = _kindFilter, query = _searchQuery;
         bool Current() => !_lifetime.IsCancellationRequested && XamlRoot == root &&
             (stillCurrent?.Invoke() ?? (IsWorkshopPageActive && _items.Contains(item) &&
                 category == _kindFilter && query == _searchQuery && (generation == _cardGeneration || state.Busy)));
-        if (!Current()) return;
+        if (!Current()) return false;
         if (conflict is null && requestedInstall is null) SoundRequested?.Invoke(this, "selected");
         state.CheckingConflicts = true;
         var login = LauncherAccountClient.CurrentSession;
@@ -46,8 +48,8 @@ public sealed partial class WorkshopPane
                 var deployed = LauncherWorkshopStore.LoadDeployedBuilds();
                 var available = LauncherWorkshopStore.FindModUpdates([item], records, deployed);
                 return (records, deployed, available);
-            }, _lifetime);
-            if (!Current()) return;
+            }, online?.Token ?? _lifetime);
+            if (!Current()) return false;
             var records = inventory.Where(r => r.Kind == "mod" && r.SourceType == "workshop" &&
                 r.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) && r.PackComponents is { Count: > 0 }).ToArray();
             WorkshopInstalledRecord? Installed(ModTargetBuild build) =>
@@ -62,14 +64,28 @@ public sealed partial class WorkshopPane
             bool CanManage(ModTargetBuild build) => Supported(build) &&
                 (Installed(build) is not { } existing || MatchesPackLayout(item.Pack, build, existing));
             ModTargetBuild? target;
-            if (requestedInstall is not null)
+            if (online is not null)
+            {
+                action = PackManageAction.Online;
+                target = LauncherWorkshopStore.OnlinePackTarget(item, builds, online.Repo, online.Version, online.Directory);
+                if (target is null || !CanManage(target))
+                {
+                    await PackNoticeAsync(block ?? PackText(
+                        "服务器指定的游戏版本或安装位置不适用于此联机客户端。未更改已有组件。",
+                        "伺服器指定的遊戲版本或安裝位置不適用於此連線用戶端。未變更現有元件。",
+                        "The server’s game version or installation is incompatible with this online client. Existing components are unchanged.",
+                        "サーバー指定のゲームバージョンまたはインストール先にこのクライアントは対応していません。既存の構成は変更していません。"), Current);
+                    return false;
+                }
+            }
+            else if (requestedInstall is not null)
             {
                 target = builds.SingleOrDefault(b => LauncherWorkshopStore.MatchesPackTarget(requestedInstall, b));
                 if (target is null || Installed(target) is not { } live ||
                     !SamePackSelection(requestedInstall, live))
                 {
                     await PackNoticeAsync(PackChangedMessage, Current);
-                    return;
+                    return false;
                 }
             }
             else
@@ -81,16 +97,16 @@ public sealed partial class WorkshopPane
                     .OrderByDescending(b => action == PackManageAction.Update && UpdateCount(b) > 0)
                     .ThenByDescending(b => Installed(b) is { Enabled: true } && CanManage(b))
                     .ThenByDescending(b => Installed(b) is not null).ToArray();
-                if (targets.Length == 0 && conflict is not null) return;
+                if (targets.Length == 0 && conflict is not null) return false;
                 if (targets.Length == 0 && action is PackManageAction.Update or PackManageAction.Configure)
                 {
                     await PackNoticeAsync(block ?? PackChangedMessage, Current);
-                    return;
+                    return false;
                 }
                 target = targets.Length == 1 ? targets[0] :
                     await SelectPackBuildAsync(item, targets, Installed, CanManage, UpdateCount, Current);
             }
-            if (target is null || !Current()) return;
+            if (target is null || !Current()) return false;
             var previous = Installed(target);
             // A newer catalogue can require a newer launcher. Its package, target
             // profile and dependency graph must never be applied to the old install.
@@ -109,17 +125,22 @@ public sealed partial class WorkshopPane
                 block = PackText("可配置已安装的组件。", "可設定已安裝的元件。",
                     "You can configure installed components. ", "導入済みの構成は設定できます。") +
                     InstalledModVersionNotice(item.MinLauncherVersion);
+            if (online is not null && block is not null)
+            {
+                await PackNoticeAsync(block, Current);
+                return false;
+            }
             if (action == PackManageAction.Activate)
             {
                 if (previous is not { Enabled: true } || !CanShowPackActivation(item) || block is not null)
                 {
                     await PackNoticeAsync(block ?? PackChangedMessage, Current);
-                    return;
+                    return false;
                 }
                 checkedLicense = true;
                 activationAttempted = true;
                 await ActivatePackAsync(item, previous, state, login, Current, reportActivation);
-                return;
+                return false;
             }
             PackChoice? choice;
             if (action == PackManageAction.Repair)
@@ -127,26 +148,27 @@ public sealed partial class WorkshopPane
                 if (block is not null || previous is null)
                 {
                     await PackNoticeAsync(block ?? PackChangedMessage, Current);
-                    return;
+                    return false;
                 }
                 choice = await ConfirmPackRepairAsync(item, target, previous, Current);
             }
             else
                 choice = await ChoosePackComponentsAsync(item, target, previous, block, Current,
-                    previous is null ? PackManageAction.Manage : action, localOnly, keepInstalled);
-            if (choice is null || !Current()) return;
+                    previous is null && online is null ? PackManageAction.Manage : action, localOnly, keepInstalled);
+            if (choice is null || !Current()) return false;
+            if (online is not null && (choice.Activate || choice.Uninstall)) return false;
             if (choice.Activate && previous is not null)
             {
-                if (block is not null || InstallationBlock(item) is not null) return;
+                if (block is not null || InstallationBlock(item) is not null) return false;
                 checkedLicense = true;
                 activationAttempted = true;
                 await ActivatePackAsync(item, previous, state, login, Current, reportActivation);
-                return;
+                return false;
             }
             if (choice.Uninstall && previous is not null)
             {
                 var approved = await WorkshopDependencyDialog.ConfirmAsync(XamlRoot, DialogTheme, _language, [previous], true);
-                if (approved is null || !Current()) return;
+                if (approved is null || !Current()) return false;
                 string language = _language;
                 state.Busy = true;
                 state.Message = T("workshopUninstall", "卸载");
@@ -172,15 +194,16 @@ public sealed partial class WorkshopPane
                 if (block is not null || InstallationBlock(item) is not null)
                 {
                     await PackNoticeAsync(InstallationBlock(item) ?? block ?? CatalogReadOnlyMessage, Current);
-                    return;
+                    return false;
                 }
-                var result = await ApplyPackAsync(item, target, previous, choice, state, keepInstalled);
-                if (result is { Ok: true, Record: { } installed } &&
+                var result = await ApplyPackAsync(item, target, previous, choice, state, keepInstalled, online?.Token ?? default);
+                if (online is null && result is { Ok: true, Record: { } installed } &&
                     UrsaActivation.ShouldActivate(item, installed, previous, choice.Repair) && Current())
                 {
                     activationAttempted = true;
                     await ActivatePackAsync(item, installed, state, login, Current, reportActivation);
                 }
+                return result.Ok;
             }
         }
         catch (OperationCanceledException)
@@ -210,10 +233,11 @@ public sealed partial class WorkshopPane
                     if (applied) await RecountModUpdatesAsync();
                 }
                 RenderList();
-                if (requestedInstall is not null && !activationAttempted && state.IsError && Current())
+                if ((requestedInstall is not null || online is not null) && !activationAttempted && state.IsError && Current())
                     await PackNoticeAsync(state.Message, Current);
             }
         }
+        return false;
     }
 
     private async Task<ModTargetBuild?> SelectPackBuildAsync(WorkshopItem item, ModTargetBuild[] targets,
@@ -331,14 +355,14 @@ public sealed partial class WorkshopPane
     }
 
     private async Task<WorkshopOperationResult> ApplyPackAsync(WorkshopItem item, ModTargetBuild build, WorkshopInstalledRecord? previous,
-        PackChoice choice, RowState state, bool keepInstalled)
+        PackChoice choice, RowState state, bool keepInstalled, CancellationToken cancellation)
     {
         string name = item.LocalizedTitle(_language);
         using var transfer = StartTransfer();
         using var task = _updateTracker.Track("mod", name, build.Repo, build.Repo,
             isUpdate: previous is not null);
         using var gate = task.BindDownload();
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(transfer.Token, task.Token);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(transfer.Token, task.Token, cancellation);
         void ReportBytes(long received, long total)
         {
             task.ReportBytes(received, total);

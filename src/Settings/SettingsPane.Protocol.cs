@@ -35,6 +35,10 @@ public sealed partial class SettingsPane
     internal void SelectUpdatesCategory() => OpenProtocolCategory(UpdatesButton);
     internal void SelectWorkshopCategory() => OpenProtocolCategory(WorkshopButton);
 
+    internal Task<bool> ManageOnlinePackAsync(string repo, string version, string directory,
+        Func<bool> current, CancellationToken token) =>
+        WorkshopControl.ManageOnlinePackAsync(repo, version, directory, current, token);
+
     internal void OpenPresetWorkshop(bool publish)
     {
         OpenWorkshopCategoryFiltered("preset");
