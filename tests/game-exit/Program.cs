@@ -203,6 +203,17 @@ foreach (var (code, forced, world) in new[] { (0, false, false), (1, true, false
     Check(run.ReleasedOnce && run.Flow.CanPresent, "release ownership before window actions");
 }
 
+{
+    using var run = new Replay(1);
+    var process = run.Attempt.Process!;
+    int calls = 0;
+    run.Attempt.PreparationClose = target => target == process && ++calls == 1;
+    Check(await run.Sessions.RequestCloseAsync(process, default) && calls == 1 && run.Attempt.CloseRequested,
+        "CNF stop uses the active preparation dialog");
+    Check(!await run.Sessions.RequestCloseAsync(process, default) && calls == 1,
+        "CNF stop is posted once");
+}
+
 foreach (bool sent in new[] { true, false })
 {
     using var run = new Replay(1);

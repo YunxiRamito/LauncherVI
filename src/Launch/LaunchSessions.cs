@@ -54,6 +54,9 @@ internal sealed class LaunchSessions(TimeProvider clock, Action<LaunchSessionInf
     {
         token.ThrowIfCancellationRequested();
         if (Current != target || Stops.Requested(target)) return false;
+        // A hidden preparation dialog cannot receive Process.CloseMainWindow.
+        // Capture its request on the owner thread before starting the worker.
+        send ??= Active?.PreparationClose;
         Stops.Begin(target);
         bool sent = false;
         try
@@ -125,6 +128,7 @@ internal sealed class LaunchSessions(TimeProvider clock, Action<LaunchSessionInf
         internal Process? Process { get; private set; }
         internal bool Watching { get; private set; }
         internal bool Forced { get; set; }
+        internal Func<Process, bool>? PreparationClose { get; set; }
         internal bool CloseRequested => Process is { } process && owner.Stops.Requested(process);
         internal bool IsVisible => owner._visible == this;
         internal bool OwnsVisible(Process target) =>

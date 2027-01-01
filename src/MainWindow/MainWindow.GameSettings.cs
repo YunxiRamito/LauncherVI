@@ -59,6 +59,8 @@ public sealed partial class MainWindow
     private string GameStopLabel => CurrentStopPlan()?.Action switch
         {
             null => GameText("取消启动", "取消啟動", "Cancel launch", "起動を中止"),
+            GameSettingsSession.StopAction.Close when Sessions.Active?.PreparationClose is not null =>
+                GameText("取消转换", "取消轉換", "Cancel conversion", "変換を中止"),
             GameSettingsSession.StopAction.Wait => WaitingForGameExit,
             GameSettingsSession.StopAction.Force => _text.Get("launchForceStop"),
             _ => GameText("停止游戏", "停止遊戲", "Stop game", "ゲームを終了"),
