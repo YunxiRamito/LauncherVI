@@ -147,8 +147,26 @@ internal static class LauncherInstalledBuilds
             string.Equals(item.Repo, repo, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(item.Version, version, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(item.BuildId, buildId, StringComparison.OrdinalIgnoreCase));
-        return entry is not null && IsPresent(entry) && !HasPendingInstall(entry.Directory) ? entry : null;
+        return Ready(entry);
     }
+
+    // A replaced port may leave older records pointing at the same file. Choose the
+    // current owner before testing its version, and only touch that owner's files.
+    internal static InstalledBuild? FindCurrent(string repo, string version, string directory, string executable)
+    {
+        if (!Path.IsPathFullyQualified(directory)) return null;
+        string target = NormalizeDir(directory);
+        var owner = Load()
+            .Where(item => string.Equals(item.Repo, repo, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(NormalizeDir(item.Directory), target, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(item => item.InstalledAt, StringComparer.OrdinalIgnoreCase).LastOrDefault();
+        if (owner is null || !string.Equals(owner.Version, version, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(owner.FileName, executable, StringComparison.OrdinalIgnoreCase)) return null;
+        return Ready(owner);
+    }
+
+    private static InstalledBuild? Ready(InstalledBuild? entry) =>
+        entry is not null && IsPresent(entry) && !HasPendingInstall(entry.Directory) ? entry : null;
 
     private static bool IsPresent(InstalledBuild entry)
     {

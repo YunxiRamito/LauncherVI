@@ -5,6 +5,7 @@ namespace LauncherVI;
 internal sealed class LaunchExtraChoices(Func<string, Action<Dictionary<string, string>>, bool> editExtras)
 {
     private int _extrasTempSkipGeneration = -1;
+    internal InterruptedExtras Interrupted { get; private init; } = new();
     private HashSet<string> _extrasTempSkippedInLaunch = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> _scannedBuilds = new(StringComparer.OrdinalIgnoreCase);
     private string _scope = "";
@@ -12,11 +13,32 @@ internal sealed class LaunchExtraChoices(Func<string, Action<Dictionary<string, 
 
     internal LaunchExtraChoices ForBuild(string version, string buildId, bool allowLegacy) => new(editExtras)
     {
+        Interrupted = Interrupted,
         _scope = RepositoryExtras.ChoiceScope(version, buildId),
         _allowLegacy = allowLegacy,
         _extrasTempSkippedInLaunch = _extrasTempSkippedInLaunch,
         _scannedBuilds = _scannedBuilds,
     };
+
+    // Port updates have independent skip lists. Only interrupted prompts cross into a later launch.
+    internal LaunchExtraChoices ForPortUpdate() => new(editExtras) { Interrupted = Interrupted };
+
+    internal static InterruptedExtras.Build Identity(InstalledBuild build) =>
+        new(build.BuildId, build.InstalledAt, build.Sha256);
+
+    internal static InstalledBuild? CurrentBuild(LaunchTarget target) =>
+        LauncherInstalledBuilds.FindCurrent(target.Repo, target.Version, target.Directory, target.Executable);
+
+    internal async Task<InstalledBuild?> ResumeAsync(InstalledPort port, int generation, CancellationToken token)
+    {
+        var target = LaunchTarget.From(port);
+        var prior = Interrupted.Retry(target.Repo, target.Version, target.Directory, target.Executable, generation);
+        if (prior is null || port.IsAdopted) return null;
+        var live = await Task.Run(() => CurrentBuild(target), token);
+        token.ThrowIfCancellationRequested();
+        if (!target.Matches(port) || live is null || !Interrupted.Matches(prior, Identity(live))) return null;
+        return live;
+    }
 
     internal Task<string> InstallManagedAsync(LauncherPortOperation ports, LauncherSettings settings,
         RepositoryCatalog? catalog, string repo, string build, string extraId, Func<bool> busy,

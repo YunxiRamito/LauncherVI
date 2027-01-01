@@ -744,15 +744,17 @@ public sealed partial class MainWindow
     {
         if (VersionFor(repo, installed.Version) is not { } version)
             return true;
+        int generation = _preparation.Generation;
+        var unchanged = LaunchTarget.Watch(installed, () => _settingsSession.Current);
+        var choices = portUpdate ? _extraChoices.ForPortUpdate() : _extraChoices;
+        bool Current() => CanContinueGameExit(generation) && !token.IsCancellationRequested &&
+            _preparation.CanProcessExtras(generation, job, portUpdate) && unchanged();
+        deployment ??= await choices.ResumeAsync(installed, generation, token);
+        if (!Current()) return false;
         bool firstUse = LaunchOptionalExtras.FirstUse(_settingsSession.Current, installed);
         if (deployment is null && !firstUse && version.Extras.Count == 0 && !version.InvalidRequiredExtras)
             return true;
         var context = BuildContractContext(installed, version);
-        int generation = _preparation.Generation;
-        var unchanged = LaunchTarget.Watch(installed, () => _settingsSession.Current);
-        var choices = portUpdate ? new LaunchExtraChoices(_launchWrites.EditExtras) : _extraChoices;
-        bool Current() => CanContinueGameExit(generation) && !token.IsCancellationRequested &&
-            _preparation.CanProcessExtras(generation, job, portUpdate) && unchanged();
         var optional = new LaunchOptionalExtras(_updateCoordinator, choices, _settingsSession.Read,
             _text, Current, ChooseExtrasAsync, BeginUnifiedDownloadBatch, hint => SetLaunchHint(hint),
             message => { StartStage(message); SetGameLaunchLoadingStatus(message, null); }, StopStage,
@@ -821,13 +823,13 @@ public sealed partial class MainWindow
     }
 
     private async Task<RepositoryExtrasSelection?> ChooseExtrasAsync(
-        IReadOnlyList<PendingRepositoryExtra> pending, string title, CancellationToken token)
+        LaunchExtraPrompt prompt, CancellationToken token)
     {
         if (Root.XamlRoot is not { } root) return null;
         StartStage(TextOrFallback("extraBatchWaitingStatus", "等待选择可选组件"));
         using var scope = EnterPreLaunchDialogScope();
         var theme = LauncherDialogTheme.FromPalette(_palette, _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-        return await RepositoryExtrasDialog.ShowAsync(root, pending, _text, theme, DispatcherQueue, token, title);
+        return await RepositoryExtrasDialog.ShowAsync(root, prompt, _text, theme, token);
     }
 
     /// <summary>四语文案：按当前语言，退回简中，再退回给定兜底。</summary>

@@ -148,5 +148,50 @@ internal static class ModSyncChecks
         catalog[1] = original;
         catalog[0] = catalog[0] with { Dependencies = [child.Id] };
         Require(!Plan([child], fresh).Single().CanApply, "cyclic dependencies");
+
+        IReadOnlyList<ModSyncStep> Upgrade(WorkshopInstalledRecord mod, ModTargetBuild target) =>
+            LauncherWorkshopStore.PlanModSync([mod], [target], catalog, "en", reg, allowNewerPackages: true);
+        var isolated = Build("five", "other/sync");
+        var oldNative = catalog.Single(i => i.Id == nativeId);
+        int index = catalog.IndexOf(oldNative);
+        catalog[index] = oldNative with { Version = "0.9" };
+        Require(!Upgrade(native, fresh).Single().CanApply, "opt-in allowed a downgrade");
+        catalog[index] = oldNative with { PackageSha256 = new string('a', 64) };
+        Require(!Upgrade(native, fresh).Single().CanApply, "opt-in allowed a same-version repack");
+        using (var stream = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true))
+            using (var member = zip.CreateEntry("native_input.dll").Open()) member.WriteByte(2);
+            archive = stream.ToArray();
+        }
+        catalog[index] = oldNative with { Version = "1.1", SizeBytes = archive.Length,
+            PackageSha256 = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant() };
+        Require(!Upgrade(native, isolated).Single().CanApply && !Upgrade(native, dest).Single().CanApply &&
+            !Plan([native], fresh).Single().CanApply, "version opt-in escaped its scope");
+        Directory.CreateDirectory(NativeDir(fresh));
+        File.WriteAllText(Path.Combine(NativeDir(fresh), "bindings.ini"), "Profile=target");
+        plan = Upgrade(native, fresh);
+        Require(plan.Single().Message.Contains("1.0 → 1.1") && RunSteps(plan, true).Count == 0 &&
+            Lookup(fresh, nativeId) == null, "version preview or cancellation");
+        var originalSkip = LauncherWorkshopStore.IsModVersionSkipped;
+        try
+        {
+            LauncherWorkshopStore.IsModVersionSkipped = (id, version) => id == nativeId && version == "1.1";
+            int priorRequests = requests;
+            Require(!Upgrade(native, fresh).Single().CanApply && !RunSteps(plan).Single().Ok &&
+                requests == priorRequests && Lookup(fresh, nativeId) == null,
+                "a skipped version must invalidate the preview before download");
+        }
+        finally { LauncherWorkshopStore.IsModVersionSkipped = originalSkip; }
+        var upgraded = RunSteps(plan).Single();
+        Require(upgraded.Ok && Lookup(fresh, nativeId)?.Version == "1.1" && Lookup(source, nativeId)?.Version == "1.0" &&
+            File.ReadAllText(Path.Combine(NativeDir(fresh), "bindings.ini")) == "Profile=target" &&
+            File.ReadAllText(Path.Combine(NativeDir(fresh), "native-input.ini")) == "Profile=native-input.ini" &&
+            File.ReadAllText(Path.Combine(NativeDir(source), "bindings.ini")) == "Profile=bindings.ini",
+            "newer package or settings preservation: " + upgraded.Message);
+        Require(!Upgrade(native, fresh).Single().CanApply, "already upgraded target was replaced");
+        catalog[1] = original with { Dependencies = [nativeId] };
+        Require(Upgrade(child, fresh) is [{ Action: "install", IsDependency: false }],
+            "healthy newer prerequisite must stay in place");
     }
 }

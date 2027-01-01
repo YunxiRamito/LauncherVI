@@ -54,6 +54,7 @@ $xml.Save($csproj)
 Copy-Item -LiteralPath "$PSScriptRoot/NativeChecks.cs" -Destination "$test/src/App/App.xaml.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/PluginModeChecks.cs" -Destination "$test/src/App/PluginModeChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/ModPackMenuChecks.cs" -Destination "$test/src/App/ModPackMenuChecks.cs"
+Copy-Item -LiteralPath "$PSScriptRoot/ExtraChecks.cs" -Destination "$test/src/App/ExtraChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/CloudSaveChecks.cs" -Destination "$test/src/App/CloudSaveChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/ExtraGalleryChecks.cs" -Destination "$test/src/App/ExtraGalleryChecks.cs"
 Copy-Item -LiteralPath "$PSScriptRoot/TitleTaskChecks.cs" -Destination "$test/src/App/TitleTaskChecks.cs"

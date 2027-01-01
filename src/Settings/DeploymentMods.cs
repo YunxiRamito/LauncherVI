@@ -11,6 +11,7 @@ internal sealed class DeploymentMods
     private readonly Dictionary<string, WorkshopItem> _new = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, WorkshopInstalledRecord> _copies = new(StringComparer.OrdinalIgnoreCase);
     internal List<ModMigrationSummary> Transfers { get; } = [];
+    internal List<string> TransferNotes { get; } = [];
     internal bool CatalogAvailable { get; }
     internal IReadOnlyList<string> InstalledTitles { get; private set; } = [];
     private readonly LauncherUpdateCoordinator _coordinator;
@@ -115,6 +116,11 @@ internal sealed class DeploymentMods
             var files = ModMenu.AvailableConfigs(record).ToArray();
             var config = files.Length == 0 ? _text.Get("modsTransferNone") :
                 string.Format(_text.Get("modsTransferFiles"), files.Length, string.Join(", ", files.Select(System.IO.Path.GetFileName)));
+            if (source != null && LauncherWorkshopStore.CanUpdateMod(record, source))
+                origin += " · " + LauncherWorkshopStore.Loc(_text.Language,
+                    $"迁移保留原版，工坊有 v{source.Version}", $"移轉保留原版，工坊有 v{source.Version}",
+                    $"Keeps this version. Workshop v{source.Version} available",
+                    $"現在の版を移行します。ワークショップに v{source.Version} あり");
             Add(record.Id, record.EffectiveDisplayName + " · v" + record.Version,
                 origin + " · " + _text.Get(effective.Enabled ? "modsStateEnabled" : "modsStateDisabled") + "\n" + config, 0, true,
                 effective.Enabled ? LauncherWorkshopStore.Requires(effective).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : [],
@@ -150,7 +156,27 @@ internal sealed class DeploymentMods
                     (item.Requires ?? []).All(available.Contains)) available.Add(id);
         }
         while (available.Count != count);
-        pending.RemoveAll(p => p.ModId is { } id && !disabled.Contains(id) && !available.Contains(id));
+        var blocked = pending.Where(p => p.ModId is { } id && !disabled.Contains(id) && !available.Contains(id))
+            .Select(p => p.ModId!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        pending.RemoveAll(p => p.ModId is { } id && blocked.Contains(id));
+
+        // Explain omissions from the preferred profile, without making blocked rows selectable.
+        foreach (var record in records.Where(Preferred).DistinctBy(r => r.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            if (Present(record.Id) || (_copies.ContainsKey(record.Id) && !blocked.Contains(record.Id))) continue;
+            string reason = blocked.Contains(record.Id) ? _text.Get("workshopModUpdateDependency")
+                : LauncherWorkshopStore.GetModHealth(record) switch
+                {
+                    ModHealth.Missing => _text.Get("modsFileMissing"),
+                    ModHealth.Conflict => _text.Get("modsFileChanged"),
+                    _ when owners.Any(r => r.Id.Equals(record.Id, StringComparison.OrdinalIgnoreCase)) =>
+                        LauncherWorkshopStore.Loc(_text.Language, "目标版本或来源不同", "目標版本或來源不同",
+                            "Target version or source differs", "移行先のバージョンまたは提供元が異なります"),
+                    _ => LauncherWorkshopStore.Loc(_text.Language, "请在工坊核对构建和安装包要求", "請在工坊核對組建和安裝包要求",
+                        "Check build and package requirements in the Workshop", "ワークショップでビルドとパッケージの要件を確認してください"),
+                };
+            TransferNotes.Add(record.EffectiveDisplayName + " · " + reason);
+        }
     }
 
     internal async Task<string?> ApplyAsync(IReadOnlyList<PendingRepositoryExtra> selected,

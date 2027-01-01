@@ -347,6 +347,7 @@ internal static class LaunchFlowChecks
         await CheckCustomAsync(check);
         await CheckCancellationAsync(check);
         await CheckProfilesAsync(check);
+        await CheckInterruptedExtrasAsync(check);
         await CheckPlansAsync(check);
         foreach (var interruption in new[] { "content", "update", "stop", "restore", "availability", "button", "custom" })
         {
@@ -624,6 +625,86 @@ internal static class LaunchFlowChecks
             check(true, "closing during the first-launch prompt prevents late navigation");
         }
     }
+
+    private static async Task CheckInterruptedExtrasAsync(Action<bool, string> check)
+    {
+        var choices = new InterruptedExtras();
+        var build = new InterruptedExtras.Build("release", "day-1", "hash");
+        var first = choices.Begin("a", "1", "dir/", "game.exe", build, 4);
+        var second = choices.Begin("b", "1", "dir2", "game.exe", build, 4);
+        InterruptedExtras.Attempt? Retry(int generation) => choices.Retry("A", "1", "DIR", "GAME.EXE", generation);
+        check(Retry(5) is null, "An unfinished choice has no result");
+        choices.Finish(first, interrupted: true);
+        choices.Finish(second, interrupted: true);
+        check(Retry(4) is null && Retry(5) == first, "Interrupted choices resume only on the next launch");
+        check(choices.Retry("a", "2", "dir", "game.exe", 5) is null &&
+            choices.Retry("a", "1", "other", "game.exe", 5) is null &&
+            choices.Retry("a", "1", "dir", "another.exe", 5) is null,
+            "Interrupted choices never cross versions, directories or executables");
+        var retry = choices.Begin("a", "1", "dir", "game.exe", build, 5);
+        choices.Finish(first, interrupted: false);
+        check(!choices.Current(first) && Retry(6) == retry, "A late completion cannot clear a newer prompt");
+        choices.Finish(retry, interrupted: false);
+        choices.Finish(first, interrupted: true);
+        check(Retry(6) is null && choices.Retry("b", "1", "dir2", "game.exe", 6) == second,
+            "Explicit skip settles just one deployment and a late interruption cannot revive it");
+        var fresh = choices.Begin("b", "1", "dir2", "game.exe", build with { InstalledAt = "day-2" }, 6);
+        check(!fresh.Interrupted && !choices.Current(second), "Reinstalling does not inherit a deferred selection");
+        check(new InterruptedExtras().Retry("b", "1", "dir2", "game.exe", 6) is null,
+            "Deferred choices never escape their window");
+        var replacement = build with { Id = "nightly" };
+        check(!choices.Matches(fresh, replacement) && !choices.Current(fresh),
+            "A new build sharing the same path invalidates the old handoff");
+        var updated = choices.Begin("b", "1", "dir2", "game.exe", build, 7);
+        choices.Finish(updated, true);
+        check(!choices.Matches(updated, build with { Sha256 = "other" }) && !choices.Current(updated),
+            "A replaced executable with the same build ID cannot inherit a prompt");
+
+        foreach (string mode in new[] { "close", "lost", "failed", "cancelled", "retired", "newer", "temporary", "confirmed" })
+        {
+            var session = new InterruptedExtras();
+            var attempt = session.Begin("a", "1", "dir", "game.exe", build, 10);
+            using var cancel = new CancellationTokenSource();
+            int faults = 0;
+            bool current = true;
+            InterruptedExtras.Attempt? later = null;
+            async Task<PromptResult?> Show()
+            {
+                await Task.Yield();
+                if (mode == "lost") return null;
+                if (mode == "failed") throw new InvalidOperationException("No presenter");
+                if (mode == "cancelled") cancel.Cancel();
+                if (mode == "retired") current = false;
+                if (mode == "newer")
+                {
+                    later = session.Begin("a", "1", "dir", "game.exe", build, 11);
+                    session.Finish(later, true);
+                }
+                return new(mode switch
+                {
+                    "temporary" => RepositoryExtrasDialogAction.SkipAllTemporary,
+                    "close" => RepositoryExtrasDialogAction.Interrupted,
+                    _ => RepositoryExtrasDialogAction.DownloadSelected,
+                });
+            }
+            var answer = session.AskAsync(attempt, Show, static reply => reply.Action,
+                () => current, _ => faults++, cancel.Token);
+            PromptResult? submitted = null;
+            try { submitted = await answer; }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            bool accepted = mode is "temporary" or "confirmed";
+            if (submitted != null) session.Finish(attempt, interrupted: false);
+            session.Finish(attempt, interrupted: accepted); // A duplicate, contradictory completion must be harmless.
+            var resume = session.Retry("a", "1", "dir", "game.exe", 12);
+            check((submitted != null) == accepted && answer.IsCanceled == (mode == "cancelled") &&
+                faults == (mode == "failed" ? 1 : 0) && resume == (accepted ? null : later ?? attempt) &&
+                session.Deferred("a", "1", "dir/", "game.exe", build, 10) == (!accepted && later == null) &&
+                !session.Deferred("a", "1", "dir", "game.exe", replacement, 10),
+                "Only a current, explicit answer settles an interrupted deployment: " + mode);
+        }
+    }
+
+    private sealed record PromptResult(RepositoryExtrasDialogAction Action);
 
     private static async Task CheckPlansAsync(Action<bool, string> check)
     {

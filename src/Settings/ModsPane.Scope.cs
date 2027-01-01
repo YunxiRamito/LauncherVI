@@ -56,8 +56,37 @@ public sealed partial class ModsPane
     private bool HasOtherBuilds => !_showAllBuilds && _inventory.Count > 0 &&
         _scope.Length == 0 && string.IsNullOrWhiteSpace(ModSearch.Text);
 
+    private void UpdateWorkshopLink()
+    {
+        string label = T("modsOpenWorkshop", "前往创意工坊");
+        if (!_showAllBuilds && SelectedFolder()?.Build is { } build && _catalog.Count > 0)
+        {
+            // Count explicit catalog declarations. Installation still checks the package and dependencies.
+            int count = _catalog.Values.Count(item => item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase));
+            label = string.Format(PackText("前往工坊 · {0} 项适配", "前往工坊 · {0} 項適配",
+                "Workshop · {0} for this port", "ワークショップ · 対応 {0} 件"), count);
+        }
+        OpenWorkshopButtonText.Text = label;
+        AutomationProperties.SetName(OpenWorkshopButton, label);
+    }
+
+    private bool HasTransferSource()
+    {
+        if (_showAllBuilds || SelectedFolder()?.Build is not { } build || !string.IsNullOrWhiteSpace(ModSearch.Text) ||
+            _filter != FilterAll) return false;
+        var sources = _folders.Select(f => f.Build).OfType<InstalledBuild>()
+            .Where(b => b.Repo.Equals(build.Repo, StringComparison.OrdinalIgnoreCase) &&
+                string.CompareOrdinal(b.InstalledAt, build.InstalledAt) < 0)
+            .Select(b => new ModTargetBuild(b.Repo, b.Version, b.BuildId, b.Directory, b.FileName)).ToArray();
+        if (sources.Length == 0) return false;
+        var current = _scope.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return _inventory.Any(m => !IsPack(m) && !current.Contains(m.Id) &&
+            sources.Any(source => LauncherWorkshopStore.MatchesTargetBuild(m, source)));
+    }
+
     private void ShowInventoryState()
     {
+        SyncHint.Visibility = HasTransferSource() ? Visibility.Visible : Visibility.Collapsed;
         // _scope already includes the search query. A failed search or another
         // folder must never hide the controls needed to get back to the list.
         bool filtered = !string.IsNullOrWhiteSpace(ModSearch.Text) || _filter != FilterAll;
@@ -150,6 +179,7 @@ public sealed partial class ModsPane
 
     private void UpdateCounts()
     {
+        UpdateWorkshopLink();
         void Set(Button button, string label, int count)
         {
             button.Content = $"{label}  {count}";

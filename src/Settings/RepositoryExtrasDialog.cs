@@ -1,6 +1,5 @@
 using System.Globalization;
 using LauncherVI.Engine;
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -25,12 +24,6 @@ internal sealed record PendingRepositoryExtra(
     internal string[]? PackComponents { get; set; }
 }
 
-internal enum RepositoryExtrasDialogAction
-{
-    DownloadSelected,
-    SkipAllTemporary,
-}
-
 internal sealed record RepositoryExtrasSelection(
     RepositoryExtrasDialogAction Action,
     IReadOnlyList<PendingRepositoryExtra> Selected,
@@ -42,16 +35,15 @@ internal static class RepositoryExtrasDialog
 {
     internal static async Task<RepositoryExtrasSelection> ShowAsync(
         XamlRoot root,
-        IReadOnlyList<PendingRepositoryExtra> items,
+        LaunchExtraPrompt prompt,
         LauncherText text,
         LauncherDialogTheme theme,
-        DispatcherQueue dispatcher,
-        CancellationToken token,
-        string? targetLabel = null)
+        CancellationToken token)
     {
-        if (items.Count == 0)
-            return new(RepositoryExtrasDialogAction.DownloadSelected, [], []);
         token.ThrowIfCancellationRequested();
+        var (targetLabel, items, transferNotes) = prompt;
+        if (items.Count == 0)
+            return new(RepositoryExtrasDialogAction.Interrupted, [], []);
 
         var muted = new SolidColorBrush(theme.Muted);
         var title = new SolidColorBrush(theme.Title);
@@ -108,7 +100,20 @@ internal static class RepositoryExtrasDialog
             AutomationProperties.SetAutomationId(target, "ExtrasTargetLabel");
             body.Children.Add(target);
         }
-        body.Children.Add(Label(text.Get("extraBatchIntro")));
+        int transfers = mods.Count(item => item.Migrate);
+        string intro = mods.Any(item => item.ModId != null)
+            ? LauncherWorkshopStore.Loc(text.Language,
+                $"可迁移 {transfers} 个 Mod。请核对勾选项，新装 Mod 默认不选。",
+                $"可移轉 {transfers} 個 Mod。請核對勾選項目，新裝 Mod 預設不選。",
+                $"{transfers} mods available to transfer. Review the selection. New mods start unchecked.",
+                $"移行可能な Mod は {transfers} 件です。選択内容をご確認ください。新規 Mod は初期状態では未選択です。")
+            : mods.Length > 0 ? LauncherWorkshopStore.Loc(text.Language,
+                "这里只列出端口附带的 Mod。更多适配项请到创意工坊查看。",
+                "這裡只列出移植版附帶的 Mod。更多支援項目請到創意工坊查看。",
+                "Only bundled mods are listed here. See the Workshop for more compatible mods.",
+                "ここには同梱 Mod のみ表示されます。ほかの対応 Mod はワークショップで確認できます。")
+            : text.Get("extraBatchIntro");
+        body.Children.Add(Label(intro));
 
         var pages = new Grid();
         ScrollViewer Page(string id, UIElement content)
@@ -165,7 +170,16 @@ internal static class RepositoryExtrasDialog
         ExtraGallery? gallery = null;
         if (mods.Length != 0)
             gallery = new ExtraGallery(mods, text, theme, mods.Where(m => m.DefaultMigration).Select(m => m.Extra.Id).ToArray(), UpdateSummary);
-        var modPage = gallery != null ? Page("ExtrasListMods", gallery) : null;
+        var modList = new StackPanel { Spacing = 6 };
+        if (transferNotes.Count > 0)
+        {
+            string transferHeading = LauncherWorkshopStore.Loc(text.Language, "无法直接迁移", "無法直接移轉",
+                "Cannot transfer directly", "直接移行できない Mod");
+            var notes = Label(transferHeading + "\n" + string.Join("\n", transferNotes));
+            (gallery != null ? modList : componentList).Children.Add(notes);
+        }
+        if (gallery != null) modList.Children.Add(gallery);
+        var modPage = gallery != null ? Page("ExtrasListMods", modList) : null;
         body.Children.Add(pages);
         AutomationProperties.SetAutomationId(summary, "ExtrasSummary");
         body.Children.Add(summary);
@@ -230,7 +244,9 @@ internal static class RepositoryExtrasDialog
             if (modPage != null) modPage.Visibility = showMods ? Visibility.Visible : Visibility.Collapsed;
             heading.Text = text.Get(showMods ? "extraSectionModsTitle" : "extraSectionComponentsTitle");
             if (split) indicator.Text = string.Format(CultureInfo.CurrentCulture, text.Get("extraPageNumberFormat"), showMods ? 2 : 1, 2);
-            nav.Content = text.Get(split && showMods ? "extraPageBack" : "cancel");
+            string caption = text.Get(split && showMods ? "extraPageBack" : "extraDownloadSkip");
+            nav.Content = new TextBlock { Text = caption, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center };
+            AutomationProperties.SetName(nav, caption);
             action.Content = text.Get(split && !showMods ? "extraPageNext" : "extraPageDone");
         }
         void Resize(XamlRoot sender, XamlRootChangedEventArgs? _)
@@ -257,10 +273,17 @@ internal static class RepositoryExtrasDialog
         dialog.Opened += (_, _) => action.Focus(FocusState.Programmatic);
         RepositoryExtrasSelection? result = null;
         close.Click += (_, _) => dialog.Hide();
+        body.KeyDown += (_, args) =>
+        {
+            if (args.Key != Windows.System.VirtualKey.Escape || args.Handled) return;
+            args.Handled = true;
+            dialog.Hide();
+        };
         nav.Click += (_, _) =>
         {
-            if (!split || !showMods) dialog.Hide();
-            else { showMods = false; UpdatePage(); }
+            if (split && showMods) { showMods = false; UpdatePage(); return; }
+            result = new(RepositoryExtrasDialogAction.SkipAllTemporary, [], items);
+            dialog.Hide();
         };
         skip.Click += (_, _) =>
         {
@@ -286,12 +309,12 @@ internal static class RepositoryExtrasDialog
         root.Changed += Resize;
         try
         {
-            if (await LauncherDialog.TryShowSerializedAsync(dialog, "launch", cancellation: token) is null)
+            if (await LauncherDialog.TryShowSerializedAsync(dialog, "launch", () => root.Content != null, token) is null)
                 result = null;
         }
         finally { root.Changed -= Resize; }
         token.ThrowIfCancellationRequested();
-        // Escape, Cancel, X, and failed presentation never submit or remember a choice.
-        return result ?? new(RepositoryExtrasDialogAction.SkipAllTemporary, [], items);
+        // Closing, Escape and a lost presenter never submit a choice or opt out.
+        return result ?? new(RepositoryExtrasDialogAction.Interrupted, [], items);
     }
 }

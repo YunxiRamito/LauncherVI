@@ -84,8 +84,8 @@ public sealed partial class AiChatDrawerPane
             .Where(p => p.IsOpen).Select(p => p.Child);
         ContentDialog? Dialog() => Popups().OfType<ContentDialog>().FirstOrDefault();
         T? Floating<T>(string id) where T : FrameworkElement => Popups().Select(p => Find<T>(p, id)).FirstOrDefault(c => c != null);
-        Task<RepositoryExtrasSelection> Open(string lang) => RepositoryExtrasDialog.ShowAsync(host.XamlRoot, items,
-            Text(lang), theme, host.DispatcherQueue, CancellationToken.None, label);
+        Task<RepositoryExtrasSelection> Open(string lang) => RepositoryExtrasDialog.ShowAsync(host.XamlRoot, new(label, items, []),
+            Text(lang), theme, CancellationToken.None);
         async Task<ContentDialog> Ready()
         {
             await Until(() => Dialog() is { IsLoaded: true } d && Find<TextBlock>(d, "ExtrasTargetLabel")?.Text == label &&
@@ -186,10 +186,12 @@ public sealed partial class AiChatDrawerPane
             var result = await pending.WaitAsync(TimeSpan.FromSeconds(5));
             bool permanent = id == "ExtrasSkipForever";
             if (result.RememberChoice != permanent || result.Selected.Count != 0 || result.Unselected.Count != items.Length ||
-                result.Action != (permanent ? RepositoryExtrasDialogAction.DownloadSelected : RepositoryExtrasDialogAction.SkipAllTemporary))
+                result.Action != (permanent ? RepositoryExtrasDialogAction.DownloadSelected :
+                    id == "ExtrasNavButton" ? RepositoryExtrasDialogAction.SkipAllTemporary : RepositoryExtrasDialogAction.Interrupted))
                 throw new InvalidOperationException("Unexpected dismissal result for " + id);
             Program.Record("PASS " + language + " dismissal: " + id);
         }
+        await CheckExtrasAsync(host, theme);
         await RepositoryManagePane.CheckBuildPickerAsync(host, Text("en"));
     }
 }
