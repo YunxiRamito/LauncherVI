@@ -13,6 +13,7 @@ internal sealed class LaunchExtraChoices(Func<string, Action<Dictionary<string, 
     // 仅在同一次 deploy+launch 流程的多次 EnsureExtrasAsync 之间免于重复弹窗，
     // 不写盘为 failed@ 退避，下一次启动仍会按提示文案重新询问。
     private int _extrasTempSkipGeneration = -1;
+    internal InterruptedExtras Interrupted { get; } = new();
     private readonly HashSet<string> _extrasTempSkippedInLaunch = new(StringComparer.OrdinalIgnoreCase);
 
     internal string TempExtraSkipKey(string repo, string id) => $"{repo}\0{id}";

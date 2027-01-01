@@ -1226,6 +1226,11 @@ public sealed partial class MainWindow
     {
         if (VersionFor(repo, installed.Version) is not { } version)
             return true;
+        if (deployment == null && _extraChoices.Interrupted.ShouldRetry(repo, installed.Version, installed.PortDir, _launchFlowGeneration))
+            deployment = LauncherInstalledBuilds.Load().FirstOrDefault(b =>
+                b.Repo.Equals(repo, StringComparison.OrdinalIgnoreCase) && b.Version == installed.Version &&
+                LauncherWorkshopRegistry.SameNormalizedPath(b.Directory, installed.PortDir) &&
+                b.FileName.Equals(installed.Exe, StringComparison.OrdinalIgnoreCase));
         if (deployment is null && version.Extras.Count == 0 && !version.InvalidRequiredExtras)
             return true;
         var context = BuildContractContext(installed, version);
@@ -1387,8 +1392,11 @@ public sealed partial class MainWindow
         if (detectedDone.Count > 0)
             _extraChoices.MarkExtraStates(repo, detectedDone);
 
+        int generation = _launchFlowGeneration;
         var mods = deployment == null ? null :
             await DeploymentMods.AddChoicesAsync(_updateCoordinator, _settingsSession.Current, deployment, _text, pending, token);
+        if (deployment != null)
+            _extraChoices.Interrupted.Clear(repo, installed.Version, installed.PortDir);
         if (pending.Count == 0)
             return true;
 
@@ -1434,7 +1442,8 @@ public sealed partial class MainWindow
                     var theme = LauncherDialogTheme.FromPalette(_palette,
                         _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
                     selection = await RepositoryExtrasDialog.ShowAsync(
-                        xamlRoot, pending, _text, theme, DispatcherQueue, token).ConfigureAwait(true);
+                        xamlRoot, pending, $"{repo} · {installed.Version}", mods?.TransferNotes ?? [],
+                        _text, theme, DispatcherQueue, token).ConfigureAwait(true);
                 }
                 catch (Exception error) when (error is System.Runtime.InteropServices.COMException
                                                   or InvalidOperationException)
@@ -1443,10 +1452,7 @@ public sealed partial class MainWindow
                         return false;
                     token.ThrowIfCancellationRequested();
                     LauncherLog.Write("extras", $"可选组件弹窗未能打开：{error.Message}");
-                    job.Log($"可选组件弹窗未能打开（{error.Message}），本次暂时跳过安装", "warn");
-                    foreach (PendingRepositoryExtra item in pending)
-                        _extraChoices.Skip(repo, item.Extra.Id);
-                    return true;
+                    selection = new(RepositoryExtrasDialogAction.Interrupted, [], pending);
                 }
             }
 
@@ -1454,8 +1460,17 @@ public sealed partial class MainWindow
                 return false;
             token.ThrowIfCancellationRequested();
 
+            if (selection.Action == RepositoryExtrasDialogAction.Interrupted)
+            {
+                if (deployment != null)
+                    _extraChoices.Interrupted.Defer(repo, installed.Version, installed.PortDir, generation);
+                job.Log($"{repo} · {installed.Version} 可选组件选择未完成，未应用本次选择", "warn");
+                foreach (var item in pending) _extraChoices.Skip(repo, item.Extra.Id);
+                return true;
+            }
             if (selection.Action == RepositoryExtrasDialogAction.SkipAllTemporary)
             {
+                job.Log($"{repo} · {installed.Version} 暂时跳过 {pending.Count} 项可选组件", "info");
                 foreach (PendingRepositoryExtra item in pending)
                 {
                     _extraChoices.Skip(repo, item.Extra.Id);

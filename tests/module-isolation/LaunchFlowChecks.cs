@@ -7,6 +7,16 @@ internal static class LaunchFlowChecks
     {
         await CheckCancellationAsync(check);
         await CheckProfilesAsync(check);
+        var choices = new InterruptedExtras();
+        choices.Defer("a", "1", "dir/", 4);
+        choices.Defer("b", "1", "dir2", 4);
+        check(!choices.ShouldRetry("a", "1", "dir", 4) && choices.ShouldRetry("A", "1", "DIR", 5),
+            "Interrupted choices resume only on the next launch");
+        check(!choices.ShouldRetry("a", "2", "dir", 5) && !choices.ShouldRetry("a", "1", "other", 5),
+            "Interrupted choices never cross versions or directories");
+        choices.Clear("a", "1", "dir");
+        check(!choices.ShouldRetry("a", "1", "dir", 5) && choices.ShouldRetry("b", "1", "dir2", 5),
+            "Completing one deployment keeps another repository pending");
 
         List<string> faults = [];
         using var host = new ModuleManager(fault => faults.Add(fault.Operation));

@@ -28,6 +28,7 @@ internal enum RepositoryExtrasDialogAction
 {
     DownloadSelected,
     SkipAllTemporary,
+    Interrupted,
 }
 
 internal sealed record RepositoryExtrasSelection(
@@ -60,6 +61,8 @@ internal static class RepositoryExtrasDialog
     internal static async Task<RepositoryExtrasSelection> ShowAsync(
         XamlRoot root,
         IReadOnlyList<PendingRepositoryExtra> items,
+        string buildLabel,
+        IReadOnlyList<string> transferNotes,
         LauncherText text,
         LauncherDialogTheme theme,
         DispatcherQueue dispatcher,
@@ -87,16 +90,29 @@ internal static class RepositoryExtrasDialog
         };
         ApplyCheckBoxThemeResources(rootPanel.Resources, accentBrush, onAccentBrush);
 
+        var mods = items.Where(item => item.Extra.IsMod).ToList();
+        int transfers = mods.Count(item => item.Migrate);
+        string intro = mods.Any(item => item.ModId != null)
+            ? LauncherWorkshopStore.Loc(text.Language,
+                $"可迁移 {transfers} 个 Mod。请核对勾选项，新装 Mod 默认不选。",
+                $"可移轉 {transfers} 個 Mod。請核對勾選項目，新裝 Mod 預設不選。",
+                $"{transfers} mods available to transfer. Review the selection. New mods start unchecked.",
+                $"移行可能な Mod は {transfers} 件です。選択内容をご確認ください。新規 Mod は初期状態では未選択です。")
+            : mods.Count > 0 ? LauncherWorkshopStore.Loc(text.Language,
+                "这里只列出端口附带的 Mod。更多适配项请到创意工坊查看。",
+                "這裡只列出移植版附帶的 Mod。更多支援項目請到創意工坊查看。",
+                "Only bundled mods are listed here. See the Workshop for more compatible mods.",
+                "ここには同梱 Mod のみ表示されます。ほかの対応 Mod はワークショップで確認できます。")
+            : text.Get("extraBatchIntro");
         rootPanel.Children.Add(new TextBlock
         {
-            Text = text.Get("extraBatchIntro"),
+            Text = buildLabel + "\n" + intro,
             FontSize = 12.5,
             Foreground = mutedBrush,
             TextWrapping = TextWrapping.Wrap,
             LineHeight = 18,
         });
 
-        var mods = items.Where(item => item.Extra.IsMod).ToList();
         var components = items.Where(item => !item.Extra.IsMod).ToList();
         bool splitPages = mods.Count > 0 && components.Count > 0;
 
@@ -160,6 +176,16 @@ internal static class RepositoryExtrasDialog
                 panel.Children.Add(new TextBlock
                 {
                     Text = text.Get("modsTransferNote"), TextWrapping = TextWrapping.Wrap,
+                    FontSize = 12, Foreground = mutedBrush, Margin = new Thickness(2, 0, 2, 4),
+                });
+            }
+            if (transferNotes.Count > 0 && sectionItems[0].Extra.IsMod == (mods.Count > 0))
+            {
+                string heading = LauncherWorkshopStore.Loc(text.Language, "无法直接迁移", "無法直接移轉",
+                    "Cannot transfer directly", "直接移行できない Mod");
+                panel.Children.Add(new TextBlock
+                {
+                    Text = heading + "\n" + string.Join("\n", transferNotes), TextWrapping = TextWrapping.Wrap,
                     FontSize = 12, Foreground = mutedBrush, Margin = new Thickness(2, 0, 2, 4),
                 });
             }
@@ -365,7 +391,7 @@ internal static class RepositoryExtrasDialog
         // which ContentDialog's fixed Primary→Secondary layout cannot express.
         var navButton = new Button
         {
-            Content = text.Get("extraPageReturn"),
+            Content = text.Get("extraDownloadSkip"),
             MinWidth = 0,
             MinHeight = 32,
             Padding = new Thickness(12, 5, 12, 5),
@@ -443,7 +469,7 @@ internal static class RepositoryExtrasDialog
         AutomationProperties.SetAutomationId(dialog, "RepositoryExtrasDialog");
         dialog.Opened += (_, _) => actionButton.Focus(FocusState.Programmatic);
 
-        bool accepted = false;
+        var outcome = RepositoryExtrasDialogAction.Interrupted;
         bool syncing = false;
         void UpdatePage()
         {
@@ -460,14 +486,13 @@ internal static class RepositoryExtrasDialog
                 pageIndicator.Text = string.Format(CultureInfo.CurrentCulture,
                     text.Get("extraPageNumberFormat"), currentPage + 1, sections.Count);
                 pageIndicator.Visibility = Visibility.Visible;
-                // First step: 返回 / 下一步. Second step: 上一步 / 完成.
-                navButton.Content = currentPage > 0 ? text.Get("extraPageBack") : text.Get("extraPageReturn");
+                navButton.Content = currentPage > 0 ? text.Get("extraPageBack") : text.Get("extraDownloadSkip");
                 actionButton.Content = currentPage == 0 ? text.Get("extraPageNext") : text.Get("extraPageDone");
             }
             else
             {
                 pageIndicator.Visibility = Visibility.Collapsed;
-                navButton.Content = text.Get("extraPageReturn");
+                navButton.Content = text.Get("extraDownloadSkip");
                 actionButton.Content = FormatDownloadButton(text, CountSelected());
             }
 
@@ -525,8 +550,7 @@ internal static class RepositoryExtrasDialog
             UpdatePage();
         }
 
-        // Left button: on the second step it flips back; on the first step 返回 closes the
-        // dialog, which the caller reads as "skip everything this launch".
+        // Only the explicit skip button opts out of the whole batch.
         navButton.Click += (_, _) =>
         {
             if (splitPages && currentPage > 0)
@@ -535,7 +559,7 @@ internal static class RepositoryExtrasDialog
                 UpdatePage();
                 return;
             }
-            accepted = false;
+            outcome = RepositoryExtrasDialogAction.SkipAllTemporary;
             dialog.Hide();
         };
         // Right button: advances one step; on the last step it accepts the current selection.
@@ -547,7 +571,7 @@ internal static class RepositoryExtrasDialog
                 UpdatePage();
                 return;
             }
-            accepted = true;
+            outcome = RepositoryExtrasDialogAction.DownloadSelected;
             dialog.Hide();
         };
         rootPanel.KeyDown += (_, args) =>
@@ -555,7 +579,6 @@ internal static class RepositoryExtrasDialog
             if (args.Key != Windows.System.VirtualKey.Escape)
                 return;
             args.Handled = true;
-            accepted = false;
             dialog.Hide();
         };
 
@@ -641,7 +664,9 @@ internal static class RepositoryExtrasDialog
         });
         try
         {
-            await LauncherDialog.ShowSerializedAsync(dialog, "launch");
+            if (await LauncherDialog.TryShowSerializedAsync(dialog, "launch",
+                () => !token.IsCancellationRequested && root.Content != null) == null)
+                outcome = RepositoryExtrasDialogAction.Interrupted;
         }
         finally
         {
@@ -649,9 +674,8 @@ internal static class RepositoryExtrasDialog
         }
         token.ThrowIfCancellationRequested();
 
-        // The custom footer owns the outcome: only 完成/下载 sets accepted.
-        if (!accepted)
-            return new(RepositoryExtrasDialogAction.SkipAllTemporary, [], items);
+        if (outcome != RepositoryExtrasDialogAction.DownloadSelected)
+            return new(outcome, [], items);
 
         var selected = new List<PendingRepositoryExtra>(items.Count);
         var unselected = new List<PendingRepositoryExtra>();

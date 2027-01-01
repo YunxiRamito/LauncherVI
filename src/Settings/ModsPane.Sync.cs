@@ -59,6 +59,7 @@ public sealed partial class ModsPane
             }
 
             var checkedTargets = new HashSet<ModTargetBuild>();
+            bool allowNewerPackages = false;
             while (true)
             {
                 var body = new StackPanel { Spacing = 8 };
@@ -86,6 +87,25 @@ public sealed partial class ModsPane
                     };
                     body.Children.Add(check);
                 }
+                if (selected.Any(m => m.SourceType == "workshop") &&
+                    targets.Any(t => string.Equals(t.Repo, source.Repo, StringComparison.OrdinalIgnoreCase)))
+                {
+                    string label = LauncherWorkshopStore.Loc(_language,
+                        "同步到同仓库的其他构建时，允许为缺少的 Mod 安装工坊新版",
+                        "同步到同儲存庫的其他組建時，允許為缺少的 Mod 安裝工坊新版",
+                        "Use newer Workshop versions for missing mods on other builds of this repository",
+                        "同じリポジトリの別ビルドに不足している Mod はワークショップの新版で補う");
+                    var newer = new CheckBox { Content = LauncherDialog.Text(label, theme),
+                        IsChecked = allowNewerPackages, HorizontalAlignment = HorizontalAlignment.Stretch };
+                    AutomationProperties.SetAutomationId(newer, "ModsSyncAllowNewer");
+                    AutomationProperties.SetName(newer, label);
+                    newer.Click += (_, _) =>
+                    {
+                        allowNewerPackages = newer.IsChecked == true;
+                        SoundRequested?.Invoke(this, "toggle");
+                    };
+                    body.Children.Add(newer);
+                }
                 LauncherCornerStyle.Sweep(body, _rounded);
                 if (await LauncherDialog.ShowSerializedAsync(picker, "mods") != ContentDialogResult.Primary) return;
 
@@ -96,7 +116,8 @@ public sealed partial class ModsPane
                     var token = preview.Token;
                     IReadOnlyList<WorkshopItem> catalog = selected.Any(m => m.SourceType == "workshop")
                         ? (await LauncherWorkshopClient.FetchExtensionsAsync(token)).Items : [];
-                    plan = await Task.Run(() => LauncherWorkshopStore.PlanModSync(selected, checkedTargets.ToArray(), catalog, _language), token);
+                    plan = await Task.Run(() => LauncherWorkshopStore.PlanModSync(selected, checkedTargets.ToArray(),
+                        catalog, _language, allowNewerPackages: allowNewerPackages), token);
                     token.ThrowIfCancellationRequested();
                 }
                 if (XamlRoot != root || CanShowSync?.Invoke() != true) return;

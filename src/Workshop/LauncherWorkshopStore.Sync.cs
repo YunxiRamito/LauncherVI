@@ -23,7 +23,7 @@ internal static partial class LauncherWorkshopStore
     // dependencies to the preview only when the complete chain is usable on this build.
     internal static IReadOnlyList<ModSyncStep> PlanModSync(IReadOnlyList<WorkshopInstalledRecord> selection,
         IReadOnlyList<ModTargetBuild> targets, IReadOnlyList<WorkshopItem> catalog, string language = "zh-CN",
-        LauncherWorkshopRegistry? registry = null)
+        LauncherWorkshopRegistry? registry = null, bool allowNewerPackages = false)
     {
         if (selection.Count == 0 || targets.Count == 0) return [];
         var comparer = StringComparer.OrdinalIgnoreCase;
@@ -95,9 +95,20 @@ internal static partial class LauncherWorkshopStore
                             (IsViseRuntime(id) && !IsViseRuntimePackage(item)) ||
                             !IsCompatibleWorkshopPackage(item))
                             return Block(incompatible);
-                        if (src != null && (src.SourceType != "workshop" || src.Version != item.Version ||
-                            !comparer.Equals(src.Sha256, hash) || src.InstallLayout != item.InstallLayout))
-                            return Block(mismatch);
+                        if (src != null)
+                        {
+                            if (src.SourceType != "workshop" || src.InstallLayout != item.InstallLayout)
+                                return Block(mismatch);
+                            // Opting in allows a fresh install only. Never replace a target, accept
+                            // a repack of the same version, or relax checks for another repository.
+                            if (src.Version == item.Version)
+                            {
+                                if (!comparer.Equals(src.Sha256, hash)) return Block(mismatch);
+                            }
+                            else if (!allowNewerPackages || prior != null || !comparer.Equals(sourceBuild.Repo, target.Repo) ||
+                                !CanUpdateMod(src, item) || IsModVersionSkipped?.Invoke(item.Id, item.Version) == true)
+                                return Block(mismatch);
+                        }
                     }
 
                     string action = "install";
@@ -171,6 +182,9 @@ internal static partial class LauncherWorkshopStore
                         "repair" => Loc(language, "补齐缺失文件", "補齊遺失檔案", "Restore missing files", "不足ファイルを修復"),
                         "enable" => Loc(language, "启用", "啟用", "Enable", "有効化"),
                         "disable" => Loc(language, "禁用", "停用", "Disable", "無効化"),
+                        "install" when src != null && item != null && src.Version != item.Version =>
+                            Loc(language, "安装工坊新版", "安裝工坊新版", "Install newer Workshop version", "ワークショップの新版をインストール") +
+                            $" · {src.Version} → {item.Version}",
                         _ => Loc(language, "安装", "安裝", "Install", "インストール") + " · " + (item?.Version ?? src?.Version)
                     };
                     if (action is "install" or "repair" && !enabled)
