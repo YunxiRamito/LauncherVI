@@ -54,6 +54,10 @@ internal sealed class LaunchSessions(TimeProvider clock, Action<LaunchSessionInf
     {
         token.ThrowIfCancellationRequested();
         if (Current != target || Stops.Requested(target)) return false;
+        // A hidden preparation dialog cannot receive Process.CloseMainWindow.
+        // Capture its request on the owner thread before starting the worker.
+        var preparationClose = send is null ? Active?.PreparationClose : null;
+        send ??= preparationClose;
         Stops.Begin(target);
         bool sent = false;
         try
@@ -73,7 +77,10 @@ internal sealed class LaunchSessions(TimeProvider clock, Action<LaunchSessionInf
         finally
         {
             // Exit or wrapper handoff may already have removed this request.
-            if (Stops.Requested(target)) Stops.Record(target, sent, Environment.TickCount64);
+            // The audio window can disappear between the click and dispatch.
+            // A missed cancellation must not arm a forced stop of the new game window.
+            if (preparationClose != null && !sent) Stops.Clear(target);
+            else if (Stops.Requested(target)) Stops.Record(target, sent, Environment.TickCount64);
         }
     }
 
@@ -125,6 +132,7 @@ internal sealed class LaunchSessions(TimeProvider clock, Action<LaunchSessionInf
         internal Process? Process { get; private set; }
         internal bool Watching { get; private set; }
         internal bool Forced { get; set; }
+        internal Func<Process, bool>? PreparationClose { get; set; }
         internal bool CloseRequested => Process is { } process && owner.Stops.Requested(process);
         internal bool IsVisible => owner._visible == this;
         internal bool OwnsVisible(Process target) =>

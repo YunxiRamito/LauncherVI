@@ -24,7 +24,7 @@ internal sealed class SaveSlot
         : Modified.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
     internal string SizeLabel => LauncherPaths.FormatBytes(Size);
 
-    private static readonly Regex SlotIndexPattern = new(@"^SARC(\d+)~", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex SlotIndexPattern = new(@"^SARC(\d+)(?:~|\z)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex AutosavePrefixPattern = new(
         @"^\s*[\(\[（【]\s*(?:自动保存|自動保存|autosave|auto\s*save|オートセーブ)\s*[\)\]）】]\s*",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -310,6 +310,7 @@ internal static partial class LauncherSaves
     // Only the interactive listing repairs missing slots. Scans and MCP previews stay read-only.
     internal static void EnsureReplacementsRecovered(SaveAccess access, string savesDir)
     {
+        if (InCnfSaves(savesDir)) return;
         if (!TryLocalSavePath(savesDir, out string root) || InsideSaveContainer(root)) return;
         // A named mutex is reentrant on one thread. Do not recover a pending delete
         // during a settings notification, or race another launcher operation.
@@ -510,6 +511,7 @@ internal static partial class LauncherSaves
         string activeId, string pendingSource, SaveAccess? recovery = null, Func<List<SaveRoot>>? discover = null)
     {
         string current = ResolveSavesDirFor(settings, repo);
+        if (IsCnf(repo)) return ReadCnfChoices(current);
         string primary = CanonicalPath(current);
         string selectedRoot = pendingSource.Length > 0 ? CanonicalPath(pendingSource) : primary;
         var seen = new HashSet<string>(SavePathComparer);
@@ -632,6 +634,7 @@ internal static partial class LauncherSaves
 
     internal static string ResolveSavesDir(LauncherSettings? settings)
     {
+        if (IsCnf(settings?.Ui.SelectedRepo)) return CnfSavesDir;
         if (settings?.Saves.Profile is > 0)
             return ProfileSaves(ProfileHome(ProfilesDir, settings.Saves.Profile));
         string configured = settings?.Saves.Dir ?? string.Empty;
@@ -652,6 +655,7 @@ internal static partial class LauncherSaves
     /// <summary>The saves directory a given repo should use.</summary>
     internal static string ResolveSavesDirFor(LauncherSettings? settings, string? repo)
     {
+        if (IsCnf(repo)) return CnfSavesDir;
         if (settings?.Saves.Profile is > 0)
             return ProfileSaves(ProfileHome(ProfilesDir, settings.Saves.Profile));
         string configured = settings?.Saves.Dir ?? string.Empty;
@@ -712,6 +716,8 @@ internal static partial class LauncherSaves
     internal static string BackupDirOf(LauncherSettings? settings)
     {
         string configured = settings?.Saves.BackupDir ?? string.Empty;
+        if (IsCnf(settings?.Ui.SelectedRepo))
+            return Path.Combine(configured.Length > 0 ? configured : LauncherPaths.SaveBackupDir, "cnf-v2");
         if (settings?.Saves.Profile is > 0)
         {
             string root = configured.Length > 0 ? configured : Path.Combine(LauncherPaths.SaveRootDir, "backups");
@@ -741,6 +747,8 @@ internal static partial class LauncherSaves
         {
             using var zip = ZipFile.OpenRead(file);
             if (zip.Entries.Count > LauncherArchive.MaxEntries) return new(0, 0, 0, "invalid_zip");
+            if (zip.Entries.Any(e => e.FullName.StartsWith(CnfArchiveRoot, StringComparison.Ordinal)))
+                return InspectCnfArchive(zip);
             int files = 0;
             long bytes = 0;
             var versions = new Dictionary<string, (int Version, bool HasData)>(StringComparer.OrdinalIgnoreCase);
@@ -872,21 +880,25 @@ internal static partial class LauncherSaves
 
     /// <summary>Stage a complete archive beside its destination before replacing an export or publishing a backup.</summary>
     private static SaveOperationResult ZipDirectory(string sourceDir, string file, bool backup = false, bool automatic = false,
-        Func<SaveOperationResult?>? beforePublish = null)
+        Func<SaveOperationResult?>? beforePublish = null, string? cnfSlot = null)
     {
         string? temporary = null;
         try
         {
             string dir = Path.GetDirectoryName(Path.GetFullPath(file))!;
+            bool cnf = SavePathComparer.Equals(sourceDir, CnfSavesDir);
+            if (InCnfSaves(file) || (cnf && !TryLocalSavePath(dir, out _, allowMissing: true)))
+                return SaveOperationResult.Fail("存档导出位置无效。", "SaveInvalid");
             LauncherPaths.EnsureDir(dir);
             string staging = Path.Combine(dir, $".vi-save-{Guid.NewGuid():N}.tmp");
             using (var output = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 temporary = staging;
-                ZipFile.CreateFromDirectory(sourceDir, output, CompressionLevel.Optimal, includeBaseDirectory: false);
+                if (cnf) WriteCnfArchive(sourceDir, output, cnfSlot);
+                else ZipFile.CreateFromDirectory(sourceDir, output, CompressionLevel.Optimal, includeBaseDirectory: false);
             }
             var info = InspectBackup(staging);
-            if (info.Status != "ok")
+            if (info.Status != (cnf ? "cnf" : "ok"))
                 return SaveOperationResult.Fail(info.SuspiciouslyEmpty ? "没有找到包含游戏进度的存档槽，未生成备份。" : "无法验证存档压缩包，未保存。");
             if (automatic)
             {
@@ -902,7 +914,7 @@ internal static partial class LauncherSaves
             if (beforePublish?.Invoke() is { } failure) return failure;
             File.Move(staging, file, overwrite: !backup);
             temporary = null;
-            return new SaveOperationResult { Ok = true, File = file, Bytes = new FileInfo(file).Length };
+            return new SaveOperationResult { Ok = true, File = file, Bytes = new FileInfo(file).Length, Imported = info.SlotCount };
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
         {
@@ -922,6 +934,8 @@ internal static partial class LauncherSaves
         bool automatic = false, string? preserveArchive = null, Func<SaveOperationResult?>? beforePublish = null)
     {
         string source = savesDir ?? ResolveSavesDir(settings);
+        if (IsCnf(settings.Ui.SelectedRepo) != SavePathComparer.Equals(source, CnfSavesDir))
+            return SaveOperationResult.Fail("存档来源已更改。", "SaveInvalid");
         if (source.Length == 0 || !Directory.Exists(source))
             return SaveOperationResult.Fail("没有找到存档目录，请先选择游戏存档位置");
 
@@ -1047,6 +1061,8 @@ internal static partial class LauncherSaves
             return SaveOperationResult.Fail("存档包不存在");
 
         string target = savesDir ?? ResolveSavesDir(settings);
+        if (IsCnf(settings.Ui.SelectedRepo) || InCnfSaves(target))
+            return SaveOperationResult.Fail("CNF 存档仅支持查看和导出。", "SaveInvalid");
         if (target.Length == 0)
             return SaveOperationResult.Fail("还没有存档目录：请先选择游戏存档位置，或先启动一次游戏让端口生成存档");
 
@@ -1148,6 +1164,14 @@ internal static partial class LauncherSaves
 
         if (selectedDirectory is not null && slotIds?.Count != 1)
             return SaveOperationResult.Fail("请选择一个具体的存档槽。", "SaveConflict");
+        if (IsCnf(settings.Ui.SelectedRepo))
+        {
+            if (!SavePathComparer.Equals(target, CnfSavesDir) || (slotIds is { Count: > 0 } &&
+                (selectedDirectory is null || !ReadCnfChoices(target).Slots.Any(row =>
+                    SavePathComparer.Equals(row.Slot.Dir, selectedDirectory) && slotIds.Contains(row.Slot.Id)))))
+                return SaveOperationResult.Fail("存档来源已更改。", "SaveInvalid");
+            return ZipDirectory(target, file, cnfSlot: selectedDirectory);
+        }
         if (slotIds is null || slotIds.Count == 0)
         {
             int totalSlots = ListSlots(target).Count;
@@ -1253,13 +1277,15 @@ internal static partial class LauncherSaves
 
     // A missing override inherits the global selection. An explicit empty override
     // records a deletion, so the next launch cannot restore a slot from another root.
-    internal static string ActiveSlotFor(LauncherSettings settings, string repo) => SelectedSlot(settings.Saves, repo);
+    internal static string ActiveSlotFor(LauncherSettings settings, string repo) =>
+        IsCnf(repo) ? string.Empty : SelectedSlot(settings.Saves, repo);
 
     private static string PendingKey(SaveSettings saves, string repo) =>
         saves.ActiveSlots.ContainsKey(SlotKey(saves, repo)) ? SlotKey(saves, repo) : SlotKey(saves, string.Empty);
 
     internal static string PendingSlotSourceFor(LauncherSettings settings, string repo)
     {
+        if (IsCnf(repo)) return string.Empty;
         string key = PendingKey(settings.Saves, repo);
         return settings.Saves.PendingSlotSources.GetValueOrDefault(key) ?? string.Empty;
     }
@@ -1284,7 +1310,7 @@ internal static partial class LauncherSaves
     }
 
     internal static bool TryMarkActiveSlot(LauncherSettings settings, string repo, string source,
-        string slot, Func<bool> persist) => TryChangeSelection(settings, persist, saves =>
+        string slot, Func<bool> persist) => !IsCnf(repo) && !InCnfSaves(source) && TryChangeSelection(settings, persist, saves =>
     {
         // A global pending source is bound to its original slot, even when a
         // different repository is configured before that request is consumed.
@@ -1574,6 +1600,7 @@ internal static partial class LauncherSaves
         string targetSavesDir, Func<bool> persist, Func<bool>? current = null, CancellationToken token = default, bool createOnly = false)
     {
         token.ThrowIfCancellationRequested();
+        if (IsCnf(repo) || InCnfSaves(targetSavesDir)) return null;
         var saves = settings.Saves;
         string key = PendingKey(saves, repo);
         string slot = ActiveSlotFor(settings, repo);
@@ -1825,7 +1852,7 @@ internal static partial class LauncherSaves
     private static SaveOperationResult ApplySlot(string sourceSavesDir, string targetSavesDir, string slotId,
         bool createOnly, ActivationCopy copy)
     {
-        if (string.IsNullOrWhiteSpace(targetSavesDir) || !IsSafeSlotId(slotId))
+        if (string.IsNullOrWhiteSpace(targetSavesDir) || InCnfSaves(targetSavesDir) || !IsSafeSlotId(slotId))
             return SaveOperationResult.Fail("没有指定存档");
 
         string canonicalSource = CanonicalPath(sourceSavesDir);
@@ -2066,7 +2093,7 @@ internal static partial class LauncherSaves
         var sameSelection = WatchSelection(settings);
         string backupDir = BackupDirOf(settings);
         if (!TryLocalSavePath(savesDir ?? ResolveSavesDir(settings), out string target, allowMissing: true) ||
-            InsideSaveContainer(target) || LauncherPaths.IsInside(target, archive))
+            IsCnf(repo) || InCnfSaves(target) || InsideSaveContainer(target) || LauncherPaths.IsInside(target, archive))
             return SaveOperationResult.Fail("存档目录不可用，或备份文件位于待替换的存档目录内。", "SaveInvalid");
 
         var info = InspectBackup(archive);

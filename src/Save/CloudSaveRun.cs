@@ -34,7 +34,7 @@ internal sealed class CloudSaveRun
     {
         unavailable = null;
         ct.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(repo) || repo != settings.Ui.SelectedRepo) return null;
+        if (string.IsNullOrWhiteSpace(repo) || repo != settings.Ui.SelectedRepo || LauncherSaves.IsCnf(repo)) return null;
         try
         {
             var scope = WorkshopSaveScope.Capture(settings);
