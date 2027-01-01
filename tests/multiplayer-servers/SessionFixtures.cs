@@ -53,6 +53,14 @@ namespace LauncherVI
         internal CancellationToken Token => default;
         internal Task Latest { get; private set; } = Task.CompletedTask;
         internal Task RunAsync(string name, Func<Task> work) => Latest = work();
+        internal Task CancelOwnedAsync(string name, ref CancellationTokenSource? source)
+        {
+            var previous = source;
+            source = null;
+            previous?.Cancel();
+            previous?.Dispose();
+            return Task.CompletedTask;
+        }
     }
 
     internal sealed class WindowNetwork
@@ -93,11 +101,12 @@ namespace LauncherVI
 
     internal static class MultiplayerEnvironment
     {
+        internal static Func<bool, MultiplayerEnvironmentResult>? OnInspect { get; set; }
         internal static MultiplayerEnvironmentResult Observed { get; set; } = new(MultiplayerEnvironmentIssue.None, 214);
         internal static MultiplayerEnvironmentResult Inspect(string exe, bool ursa, CancellationToken token, int[]? allowed)
         {
             token.ThrowIfCancellationRequested();
-            return Observed;
+            return OnInspect?.Invoke(ursa) ?? Observed;
         }
     }
 }

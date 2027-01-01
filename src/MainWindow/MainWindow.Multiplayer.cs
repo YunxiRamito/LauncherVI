@@ -1,16 +1,12 @@
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
-using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
     private readonly MultiplayerSession _multiplayer;
-    private MenuFlyout? _mpMenu;
+    private bool _mpPickingRepository;
     private string MpText(string key) => _text.Get("mp" + key);
     private LauncherDialogTheme MpTheme => LauncherDialogTheme.FromPalette(_shellPalette,
         EffectiveWindowStyle == AppearanceWindowStyle.Windows11);
@@ -20,31 +16,24 @@ public sealed partial class MainWindow
 
     private void LeaveMultiplayerPage()
     {
-        _mpMenu?.Hide();
-        _mpMenu = null;
+        _mpPickingRepository = false;
         _multiplayer.Leave();
+        StopMultiplayerPresentation();
     }
 
     private void RefreshMultiplayerPage()
     {
-        if (!MpVisible || _multiplayer.Working) return;
-        LeaveMultiplayerPage();
-        _multiplayer.Enter();
-        MultiplayerPane.Background = (Brush)Root.Resources["SurfaceBrush"];
-        MultiplayerArt.Visibility = MultiplayerShade.Visibility = _highContrast ? Visibility.Collapsed : Visibility.Visible;
-        if (!_highContrast && MultiplayerArt.Source is null)
-            MultiplayerArt.Source = new BitmapImage(new Uri("ms-appx:///Resources/Multiplayer/Coast.png"));
-        var ink = _highContrast ? (Brush)Root.Resources["TextBrush"] : new SolidColorBrush(Microsoft.UI.Colors.White);
-        foreach (var text in MultiplayerHeading.Children.OfType<TextBlock>().Append(MultiplayerHint))
-            text.Foreground = ink;
-        foreach (var button in new[] { MultiplayerDetails, MultiplayerPicker, MultiplayerJoin })
-            button.CornerRadius = new CornerRadius(EffectiveWindowStyle == AppearanceWindowStyle.Windows11 ? 8 : 0);
-        MultiplayerPane.SizeChanged -= MultiplayerBody_SizeChanged;
-        MultiplayerPane.SizeChanged += MultiplayerBody_SizeChanged;
-        SizeMultiplayer();
+        if (!MpVisible) return;
+        ConfigureMultiplayerPresentation();
+        if (_multiplayer.PageToken.IsCancellationRequested && !_multiplayer.Working)
+            _multiplayer.Enter();
+        else PaintMultiplayer();
     }
 
-    private void MultiplayerBody_SizeChanged(object sender, SizeChangedEventArgs args) => SizeMultiplayer();
+    private void MultiplayerBody_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (MpVisible && MpDirectory is not null) SizeMultiplayer();
+    }
 
     private string MpLocal(Dictionary<string, string>? values) => MultiplayerListing.Local(values, _text.Language);
     private string MultiplayerPopulation(MultiplayerListing listing)
@@ -54,68 +43,67 @@ public sealed partial class MainWindow
         return status + " " + players + (listing.Capacity is int capacity ? " / " + capacity : "");
     }
 
-    private void SizeMultiplayer()
-    {
-        if (MultiplayerPane.ActualWidth < 1) return;
-        bool compact = MultiplayerPane.ActualHeight < 480 || MultiplayerPane.ActualWidth < 750;
-        double margin = compact ? 22 : Math.Clamp(MultiplayerPane.ActualWidth * .067, 36, 100);
-        MultiplayerBody.Margin = new Thickness(margin, 16, margin, compact ? 18 : 44);
-        MultiplayerBody.Width = Math.Clamp(MultiplayerPane.ActualWidth - 2 * margin, 1, 410);
-        bool official = _multiplayer.Snapshot.Current.IsOfficial;
-        MultiplayerTitle.FontSize = official ? (compact ? 62 : 88) : (compact ? 34 : 46);
-        MultiplayerTitle.LineHeight = MultiplayerTitle.FontSize * 1.18;
-        MultiplayerSubtitle.FontSize = compact ? 23 : 32;
-    }
-
     private void ShowMultiplayerSelection()
     {
         var saved = _multiplayer.Snapshot;
-        var server = saved.Current;
-        var listing = server.Listing;
-        bool empty = server == MultiplayerServer.Empty;
-        MultiplayerBadge.Text = empty ? _text.Get("shellMultiplayer") :
-            listing is null ? MpText("community") : MpText(listing.Access);
-        MultiplayerTitle.Text = empty ? "FasterMP" : server.IsOfficial ? "URSA" : server.Name;
-        MultiplayerTitle.FontFamily = server.IsOfficial
-            ? new FontFamily("ms-appx:///Resources/fonts/RacingSansOne-Regular.ttf#Racing Sans One, Segoe UI")
-            : MultiplayerSubtitle.FontFamily;
-        MultiplayerSubtitle.Text = empty ? MpText(_multiplayer.Unavailable ? "unavailable" : "empty") :
-            server.IsOfficial ? MpText("race") : "FasterMP";
-        MultiplayerSummary.Text = empty ? MpText("add") : listing is null ? MpText("unverified") : MpLocal(listing.Summary);
-        MultiplayerSummary.MaxLines = 3;
-        MultiplayerSummary.TextTrimming = TextTrimming.CharacterEllipsis;
-        MultiplayerServerName.Text = empty ? MpText("server") : server.Name;
-        MultiplayerServerHint.Text = (empty ? MpText("add") : listing is null ? MpText("community") :
-            MultiplayerPopulation(listing) + (MpLocal(listing.Announcement).Length > 0 ? " · " + MpText("notice") : "")) +
-            (saved.LastLaunch == server.Key ? " · " + MpText("last") : "");
-        MultiplayerDetails.Content = MpText("details");
-        AutomationProperties.SetName(MultiplayerPicker, $"{MpText("server")} · {MultiplayerServerName.Text} · {MultiplayerServerHint.Text}");
-        ToolTipService.SetToolTip(MultiplayerPicker, MpText("server"));
-        SizeMultiplayer();
-        if (!ShellMotion) return;
-        var fade = new Storyboard();
-        ShellTween(fade, MultiplayerHeading, "Opacity", 0, 1, 240);
-        fade.Begin();
+        _mpActiveKey = saved.Selected == saved.Current.Key && saved.Current != MultiplayerServer.Empty
+            ? saved.Selected : null;
     }
 
     private void PaintMultiplayer(string? progress = null)
     {
-        var labels = _multiplayer.Labels();
-        MultiplayerAction.Text = MpText(progress ?? labels.Action);
-        var name = SelectedRepository is { } repo ? RepositoryColors.Label(repo) + " · " : "";
-        var server = _multiplayer.Snapshot.Current;
+        if (!MpVisible) return;
+        var server = _multiplayer.Target;
         var listing = server.Listing;
-        string detail = labels.Status == "supported" && listing is not null
-            ? string.Join(" / ", listing.Repos.Where(MultiplayerServer.SupportsRepository).Select(RepositoryColors.Label))
-            : MpText(labels.Status);
+        var labels = _multiplayer.Labels();
+        bool locked = _multiplayer.Working || _multiplayer.Result is null || _multiplayer.PageToken.IsCancellationRequested;
+        bool blocked = listing is { Joinable: false } or { Supported: false };
+        string detail = MpText(labels.Status);
         if (labels.Status == "mismatch" && listing is not null)
             detail += " · Build " + string.Join(" / ", listing.AllowedBuilds);
-        MultiplayerHint.Text = (server == MultiplayerServer.Empty ? "" : name) + detail + "  ›";
-        MultiplayerPicker.IsEnabled = MultiplayerStatus.IsEnabled = !_multiplayer.Working && _multiplayer.Result is not null;
-        MultiplayerDetails.IsEnabled = MultiplayerPicker.IsEnabled && server != MultiplayerServer.Empty;
-        MultiplayerJoin.IsEnabled = MultiplayerPicker.IsEnabled && listing is not { Joinable: false } && listing is not { Supported: false };
-        AutomationProperties.SetName(MultiplayerJoin, MultiplayerAction.Text);
-        AutomationProperties.SetName(MultiplayerStatus, MultiplayerHint.Text);
+        if (labels.Status == "supported" && listing is not null)
+        {
+            string compatible = string.Join(" / ", listing.Repos.Where(MultiplayerServer.SupportsRepository).Select(RepositoryColors.Label));
+            if (compatible.Length != 0) detail = MpText("repos") + " · " + compatible;
+        }
+        var repo = SelectedRepository;
+        var version = RepositoryPickerPanel.SelectedVersion;
+        string selection = string.IsNullOrEmpty(repo) ? MpText("selectRepo") :
+            RepositoryColors.Label(repo).ToUpperInvariant() + (string.IsNullOrEmpty(version) ? "" : "   " + version);
+        MpRepository.Text = selection;
+        var account = _account;
+        MpAccountName.Text = account is null ? _text.Get("guest") :
+            string.IsNullOrWhiteSpace(account.Nickname) ? _text.Get("accountNoNickname") : account.Nickname;
+        string official = server.IsOfficial ? server.Name : "Ursa";
+        // The catalog also carries a translated description after the name.
+        MultiplayerTitle.Text = "URSA";
+        MultiplayerServerName.Text = official;
+        MultiplayerHint.Text = detail;
+        MultiplayerAction.Text = MpText(progress ?? (labels.Action == "join" || blocked ? "start" : labels.Action));
+        MpStartIcon.Glyph = labels.Action == "refresh" ? "\uE72C" : "\uE768";
+        MultiplayerPicker.IsEnabled = MpActiveRepo.IsEnabled =
+            !_multiplayer.Working && !_multiplayer.PageToken.IsCancellationRequested && !MpBusy;
+        MultiplayerStatus.IsEnabled = !locked;
+        MultiplayerDetails.IsEnabled = !locked && server.IsOfficial;
+        MultiplayerJoin.IsEnabled = !locked && !blocked;
+        DescribeMp(MultiplayerPicker, MpText("selectRepo") + " · " + selection);
+        DescribeMp(MultiplayerJoin, MultiplayerAction.Text + " · " + detail);
+        DescribeMp(MultiplayerStatus, MpText("environment") + " · " + detail);
+        DescribeMp(MultiplayerDetails, MpAccountName.Text + " · " + official + " · " + detail + " · " + MpText("details"));
+        ToolTipService.SetToolTip(MultiplayerHint, detail);
+
+        MpRefresh.IsEnabled = MpConnect.IsEnabled = MpRemove.IsEnabled = !locked;
+        MpActive.Visibility = server != MultiplayerServer.Empty && !server.IsOfficial && _mpActiveKey == server.Key
+            ? Visibility.Visible : Visibility.Collapsed;
+        MpSelected.Text = server.Name + "  ·  " + selection + "  ⌃";
+        DescribeMp(MpActiveRepo, server.Name + " · " + selection + " · " + detail);
+        MpRemove.Visibility = listing is null ? Visibility.Visible : Visibility.Collapsed;
+        MpContinue.Content = MpText(progress ?? labels.Action);
+        MpContinue.IsEnabled = !locked && !blocked;
+        DescribeMp(MpContinue, MpText(progress ?? labels.Action) + " · " + detail);
+        if (_mpView == MultiplayerView.Explore) RefreshMultiplayerRows(locked);
+        else if (_mpView == MultiplayerView.Official) SyncOfficialMedia(_multiplayer.Loading ? null : listing);
+        _spatialCentersValid = false;
     }
 
     private void MpError(string key)

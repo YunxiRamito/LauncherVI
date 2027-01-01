@@ -12,8 +12,23 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
     string State, int? Players, int? Capacity, string Access, bool Maintenance,
     string[]? Questions = null, Dictionary<string, string>? Rules = null,
     Dictionary<string, string>? Description = null, bool AcceptApplications = false,
-    long? ObservedAt = null)
+    long? ObservedAt = null, JsonElement? Cover = null, JsonElement? Trailer = null,
+    JsonElement? Poster = null, JsonElement? Video = null, JsonElement? Background = null)
 {
+    // Directory media is optional. It never grants access to the associated server.
+    internal MultiplayerMedia Media => new(MultiplayerMedia.Source(Trailer) ?? MultiplayerMedia.Source(Video),
+        MultiplayerMedia.Source(Cover) ?? MultiplayerMedia.Source(Poster), IsUrsa);
+
+    internal (Uri? Background, Uri? Trailer) OfficialMedia
+    {
+        get
+        {
+            if (!IsUrsa) return default;
+            var media = Media;
+            return (Background is null ? media.Poster : MultiplayerMedia.Source(Background), media.Trailer);
+        }
+    }
+
     internal string EffectiveState => Maintenance ? "maintenance" :
         State is "online" or "unknown" && Players >= Capacity ? "full" : State;
     internal bool Joinable => EffectiveState is "online" or "unknown";

@@ -156,6 +156,9 @@ $forbiddenInZip = @(
 )
 $requiredInZip = @(
     'LICENSE.md', 'Resources/Horizon/Avenue.png', 'Resources/fonts/Audiowide-Regular.ttf',
+    'Resources/Multiplayer/Bayside.png', 'Resources/Multiplayer/Coast.png', 'Resources/Multiplayer/Coupe.png',
+    'Resources/Multiplayer/Lettering.png', 'Resources/Multiplayer/Motel.png', 'Resources/Multiplayer/Promenade.png',
+    'Resources/Multiplayer/Shorelines.png', 'Resources/Multiplayer/Ursa.png', 'Resources/Multiplayer/Vignettes.png',
     $whaleSprite,
     'licenses/fluentui-system-icons.txt', 'licenses/webwallgl.txt',
     'LauncherVI.exe', 'LauncherVI.dll', 'LauncherVI.deps.json', 'LauncherVI.runtimeconfig.json',

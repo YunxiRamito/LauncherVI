@@ -43,6 +43,15 @@ var listing = new MultiplayerListing("ursa", new() { ["zh-CN"] = "Ursa", ["en"] 
     new(), new(), ["skuza-oss/vodka"], 11, [214], ["community.ursa"], "", "online", 0, 40, "public", false);
 var official = listing.Server("zh-CN");
 var initial = MultiplayerCatalog.Default.WithDirectory([listing], "zh-CN");
+var rebuilt = initial.WithDirectory([listing], "zh-CN");
+Check(!ReferenceEquals(initial.Current, rebuilt.Current) &&
+    ReferenceEquals(MultiplayerMedia.RebindPreview(initial.Current, rebuilt.Servers), rebuilt.Current),
+    "Saving a choice rebinds a preview to the new row from the same listing");
+Check(MultiplayerMedia.RebindPreview(initial.Current, initial.WithDirectory([listing with { }], "zh-CN").Servers) is null &&
+    MultiplayerMedia.RebindPreview(initial.Current, []) is null,
+    "Reloaded or removed listings invalidate the old preview even when all fields match");
+Check(MultiplayerMedia.RebindPreview(initial.Current, initial.WithDirectory([listing], "en").Servers) is null,
+    "Changing the displayed name invalidates the old preview");
 const string first = "play.example.org:30120", second = "second.example.org:30121";
 Check(initial.Current == official && initial.LastLaunch is null, "Official default");
 Check(official.Address == "" && official.Key == "@ursa" && official.Compatible("SKUZA-OSS/VODKA") &&
@@ -243,5 +252,74 @@ Expect<OperationCanceledException>(() => MultiplayerClient.ConnectAsync(restrict
 Check(requests == 2, "No credentials sent to a mirror");
 Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)
     .GetAwaiter().GetResult(), "Signed out");
+JsonElement MediaField(object value) => JsonSerializer.SerializeToElement(value);
+var promo = (listing with
+{
+    Cover = MediaField("/posters/ursa.png"),
+    Trailer = MediaField(new { url = "https://vix.ramirinko.top/promos/ursa.mp4" })
+}).Media;
+Check(promo.Available && promo.Ursa && promo.Trailer?.AbsolutePath == "/promos/ursa.mp4" &&
+    promo.Poster?.Host == "vi.ramirinko.top", "Poster and trailer are optional public artwork");
+Check(listing.Media is { Available: true, Ursa: true, Trailer: null, Poster: null }, "Bundled Ursa poster");
+Check(listing.OfficialMedia == default, "The official page never inherits the bundled exploration poster");
+var officialArt = listing with
+{
+    Background = MediaField(new { url = "/backdrops/dusk.webp" }), Cover = MediaField("/cover.jpg"),
+    Trailer = MediaField("/promos/ursa.mp4")
+};
+var roundTrip = MultiplayerListing.Read(Wire(new { schemaVersion = 1, servers = new[] { officialArt } }))[0];
+Check(roundTrip.OfficialMedia.Background?.AbsolutePath == "/backdrops/dusk.webp" &&
+    roundTrip.OfficialMedia.Trailer?.AbsolutePath == "/promos/ursa.mp4" &&
+    roundTrip.Media.Poster?.AbsolutePath == "/cover.jpg", "Independent official and explorer artwork");
+Check((officialArt with { Id = "community" }).OfficialMedia == default, "Community art cannot replace the official page");
+Check((officialArt with { Trailer = null }).OfficialMedia.Trailer is null, "No trailer means no player");
+Check((officialArt with { Background = null }).OfficialMedia.Background?.AbsolutePath == "/cover.jpg",
+    "Remote cover is a fallback when no background is specified");
+Check((officialArt with { Background = MediaField("") }).OfficialMedia.Background is null,
+    "Explicitly empty background keeps the default artwork");
+Check((officialArt with { Background = MediaField("https://example.org/a.png") }).OfficialMedia.Background is null,
+    "Invalid custom background leaves the default artwork in place");
+Check(!(listing with { Id = "community" }).Media.Available, "Absent artwork leaves the bay intact");
+foreach (var value in new object[] { 12, true, new { title = "test" }, "", "//example.org/p.png",
+    "http://vi.ramirinko.top/public.png", "https://127.0.0.1/file", "file:///posters/1.png",
+    "https://a@vi.ramirinko.top/image", "https://vi.ramirinko.top:8443/a", "https://elsewhere.org/x.mp4",
+    "https://vi.ramirinko.top/a#anchor", "/img\\poster", "/file\n.mp4" })
+    Check(MultiplayerMedia.Source(MediaField(value)) is null, "Ignore unsupported artwork");
+var malformed = listing with { Cover = MediaField(7), Trailer = MediaField(false) };
+Check(MultiplayerListing.Read(Wire(new { schemaVersion = 1, servers = new[] { malformed } }))[0].Media.Ursa,
+    "Malformed promotional metadata does not hide a valid directory entry");
+bearer = "fixture";
+LauncherData.Respond = req =>
+{
+    Check(req.Method == HttpMethod.Get && req.Headers.Authorization is null && req.Content is null,
+        "Public artwork never carries an account token");
+    return req.RequestUri == promo.Trailer ? new byte[] { 0,0,0,24,102,116,121,112,105,115,111,109 }
+        : new byte[] { 137,80,78,71,13,10,26,10,0,0,0,0 };
+};
+Check((await MultiplayerMediaClient.FetchAsync(promo.Trailer!, true, default)).Length == 12, "Preview video");
+Check((await MultiplayerMediaClient.FetchAsync(promo.Poster!, false, default)).Length == 12, "Preview poster");
+Expect<InvalidDataException>(() => MultiplayerMediaClient.FetchAsync(promo.Poster!, true, default)
+    .GetAwaiter().GetResult(), "Non-video cannot become a trailer");
+Expect<InvalidDataException>(() => MultiplayerMediaClient.FetchAsync(promo.Trailer!, false, default)
+    .GetAwaiter().GetResult(), "Non-image cannot become a poster");
+LauncherData.Respond = _ => throw new InvalidOperationException("Unexpected artwork request");
+Expect<InvalidDataException>(() => MultiplayerMediaClient.FetchAsync(new Uri("https://example.org/image.jpg"), false, default)
+    .GetAwaiter().GetResult(), "Check the origin again before dispatch");
+Expect<OperationCanceledException>(() => MultiplayerMediaClient.FetchAsync(promo.Poster!, false, new CancellationToken(true))
+    .GetAwaiter().GetResult(), "Cancelling preview does not cancel directory");
+using (var stale = new CancellationTokenSource())
+{
+    LauncherData.Respond = _ =>
+    {
+        stale.Cancel();
+        return [137,80,78,71,13,10,26,10,0,0,0,0];
+    };
+    Expect<OperationCanceledException>(() => MultiplayerMediaClient.FetchAsync(promo.Poster!, false, stale.Token)
+        .GetAwaiter().GetResult(), "A late successful response cannot revive a cancelled preview");
+    LauncherData.Respond = _ => "RIFF0000WEBP"u8.ToArray();
+    Check((await MultiplayerMediaClient.FetchAsync(promo.Poster!, false, default)).Length == 12,
+        "A new request is independent of the cancelled preview");
+}
+bearer = null;
 await SessionChecks.RunAsync(restricted, Check);
 Console.WriteLine($"Multiplayer server checks passed: {checks}");

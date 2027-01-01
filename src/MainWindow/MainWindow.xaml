@@ -450,6 +450,51 @@
         <!-- One stationary background behind both rows. Only page content moves during navigation. -->
         <Border x:Name="SectionBackground" Grid.RowSpan="2" Visibility="Collapsed"
                 IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
+        <!-- Paint the multiplayer poster behind the real draggable title and both page rows. -->
+        <Grid x:Name="MpArtHost" Grid.RowSpan="2" Visibility="Collapsed" Background="#1B1633"
+              IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
+        <Grid x:Name="MpPreviewLayer" Grid.RowSpan="2" Opacity="0" Visibility="Collapsed"
+              IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+            <Grid x:Name="MpPreviewHost"/>
+            <Border>
+                <Border.Background>
+                    <LinearGradientBrush x:Name="MpPreviewWash" StartPoint=".24,0" EndPoint=".56,0">
+                        <GradientStop Offset="0" Color="#00150F2B"/>
+                        <GradientStop Offset=".44" Color="#66150F2B"/>
+                        <GradientStop Offset=".72" Color="#D6150F2B"/>
+                        <GradientStop Offset="1" Color="#EF150F2B"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
+            <Border x:Name="MpPreviewTop" VerticalAlignment="Top" Height="110">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Offset="0" Color="#B3150F2B"/>
+                        <GradientStop Offset=".32" Color="#A0150F2B"/>
+                        <GradientStop Offset="1" Color="#00150F2B"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
+            <Border>
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,.79" EndPoint="0,1">
+                        <GradientStop Offset="0" Color="#00150F2B"/>
+                        <GradientStop Offset="1" Color="#DA150F2B"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
+        </Grid>
+        <!-- The stripe reaches behind the title. Only the matching button in the content area accepts input. -->
+        <Border x:Name="MpBackShade" Grid.RowSpan="2" HorizontalAlignment="Right" Visibility="Collapsed"
+                Opacity="0" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+            <Border.Background>
+                <LinearGradientBrush x:Name="MpBackTint" StartPoint="0,0" EndPoint="1,0">
+                    <GradientStop Offset="0" Color="#68000000"/>
+                    <GradientStop Offset=".28" Color="#78000000"/>
+                    <GradientStop Offset="1" Color="#90000000"/>
+                </LinearGradientBrush>
+            </Border.Background>
+        </Border>
         <!-- Home sheets share a single dimmer beneath the title and above the live wallpaper. -->
         <Border x:Name="HomePanelShade" Grid.RowSpan="2" Background="#30000000" Opacity="0"
                 IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
@@ -1003,67 +1048,274 @@
                 </Grid>
               </Grid>
               <Grid x:Name="MultiplayerPane" Visibility="Collapsed" XYFocusKeyboardNavigation="Enabled"
+                    RequestedTheme="Dark" Background="Transparent" SizeChanged="MultiplayerBody_SizeChanged"
                     AutomationProperties.AutomationId="MultiplayerPane">
-                  <Image x:Name="MultiplayerArt" Stretch="UniformToFill" IsHitTestVisible="False"
-                         AutomationProperties.AccessibilityView="Raw"/>
-                  <Border x:Name="MultiplayerShade" IsHitTestVisible="False">
-                      <Border.Background>
-                          <LinearGradientBrush StartPoint="0,0.7" EndPoint="0.96,0.3">
-                              <GradientStop Color="#F2090B18" Offset="0"/>
-                              <GradientStop Color="#AB0B0C1C" Offset="0.36"/>
-                              <GradientStop Color="#08090B18" Offset="0.78"/>
-                          </LinearGradientBrush>
-                      </Border.Background>
-                  </Border>
-                  <ScrollViewer VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Bottom"
-                                HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
-                      <StackPanel x:Name="MultiplayerBody" HorizontalAlignment="Left" MaxWidth="430"
-                                  Margin="52,24,28,38" SizeChanged="MultiplayerBody_SizeChanged">
-                          <StackPanel x:Name="MultiplayerHeading" Spacing="1">
-                              <TextBlock x:Name="MultiplayerBadge" FontWeight="SemiBold" FontSize="14"/>
-                              <TextBlock x:Name="MultiplayerTitle" FontSize="84" LineHeight="92" TextTrimming="CharacterEllipsis"
-                                         FontFamily="ms-appx:///Resources/fonts/RacingSansOne-Regular.ttf#Racing Sans One, Segoe UI"/>
-                              <TextBlock x:Name="MultiplayerSubtitle" FontSize="32" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
-                              <TextBlock x:Name="MultiplayerSummary" FontSize="15" Margin="0,5,0,0" TextWrapping="Wrap"/>
-                          </StackPanel>
+                  <Grid.Resources>
+                      <SolidColorBrush x:Key="MpCaptionText" Color="#FFF9F1"/>
+                      <SolidColorBrush x:Key="MpCaptionAccent" Color="#FFE097"/>
+                      <SolidColorBrush x:Key="MpCaptionMuted" Color="#ECE3EF"/>
+                      <ControlTemplate x:Key="MpCommandTemplate" TargetType="Button">
+                          <ContentPresenter x:Name="Presenter" Content="{TemplateBinding Content}" Background="{TemplateBinding Background}"
+                                            Foreground="{TemplateBinding Foreground}" CornerRadius="{TemplateBinding CornerRadius}"
+                                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                            HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                            VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" Padding="{TemplateBinding Padding}">
+                              <VisualStateManager.VisualStateGroups>
+                                  <VisualStateGroup x:Name="CommonStates">
+                                      <VisualState x:Name="Normal"/>
+                                      <VisualState x:Name="PointerOver">
+                                          <VisualState.Setters><Setter Target="Presenter.Background" Value="#99261C40"/></VisualState.Setters>
+                                      </VisualState>
+                                      <VisualState x:Name="Pressed">
+                                          <VisualState.Setters><Setter Target="Presenter.Background" Value="#D433244A"/></VisualState.Setters>
+                                      </VisualState>
+                                      <VisualState x:Name="Disabled">
+                                          <VisualState.Setters><Setter Target="Presenter.Opacity" Value=".72"/></VisualState.Setters>
+                                      </VisualState>
+                                  </VisualStateGroup>
+                              </VisualStateManager.VisualStateGroups>
+                          </ContentPresenter>
+                      </ControlTemplate>
+                      <Style x:Key="MpCommand" TargetType="Button">
+                          <Setter Property="Template" Value="{StaticResource MpCommandTemplate}"/>
+                          <Setter Property="Foreground" Value="#FFF9F1"/>
+                          <Setter Property="Background" Value="Transparent"/>
+                          <Setter Property="BorderThickness" Value="0"/>
+                          <Setter Property="CornerRadius" Value="7"/>
+                          <Setter Property="MinHeight" Value="32"/>
+                          <Setter Property="Padding" Value="7,0"/>
+                          <Setter Property="FocusVisualPrimaryBrush" Value="#FFE097"/>
+                          <Setter Property="FocusVisualSecondaryBrush" Value="#17102B"/>
+                      </Style>
+                      <Style x:Key="MpChoiceButton" TargetType="Button" BasedOn="{StaticResource MpCommand}">
+                          <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                          <Setter Property="VerticalAlignment" Value="Stretch"/>
+                          <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                          <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+                          <Setter Property="Padding" Value="0"/>
+                          <Setter Property="FocusVisualMargin" Value="6"/>
+                          <Setter Property="Template">
+                              <Setter.Value>
+                                  <ControlTemplate TargetType="Button">
+                                      <ContentPresenter Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
+                                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Background="Transparent"/>
+                                  </ControlTemplate>
+                              </Setter.Value>
+                          </Setter>
+                      </Style>
+                      <LinearGradientBrush x:Key="MpWordmark" StartPoint=".45,0" EndPoint=".53,1">
+                          <GradientStop Offset=".24" Color="#FFDF9D"/>
+                          <GradientStop Offset=".56" Color="#FFB083"/>
+                          <GradientStop Offset=".86" Color="#FA82AE"/>
+                      </LinearGradientBrush>
+                  </Grid.Resources>
+
+                  <Grid x:Name="MpChoice">
+                      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                      <Button x:Name="MpOfficial" Grid.Column="0" Style="{StaticResource MpChoiceButton}"
+                              AutomationProperties.AutomationId="MpOfficial" Click="MpChoose_Click"
+                              PointerEntered="MpChoice_Entered" PointerExited="MpChoice_Exited"
+                              GotFocus="MpChoice_Focus" LostFocus="MpChoice_Focus">
+                          <Viewbox x:Name="MpOfficialFit" VerticalAlignment="Bottom" HorizontalAlignment="Center" Stretch="Uniform">
+                              <StackPanel x:Name="MpOfficialLabel" Orientation="Horizontal" Spacing="21">
+                                  <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
+                                  <TextBlock x:Name="MpOfficialText" FontSize="42" FontWeight="Bold" VerticalAlignment="Center"/>
+                                  <Border x:Name="MpOfficialRing" BorderThickness="2" Width="46" Height="46" CornerRadius="23" BorderBrush="#FFF9F1">
+                                      <Border.RenderTransform><TranslateTransform/></Border.RenderTransform>
+                                      <FontIcon x:Name="MpOfficialArrow" Glyph="&#xE76C;" FontSize="21" AutomationProperties.AccessibilityView="Raw"/>
+                                  </Border>
+                              </StackPanel>
+                          </Viewbox>
+                      </Button>
+                      <Button x:Name="MpExplore" Grid.Column="1" Style="{StaticResource MpChoiceButton}"
+                              AutomationProperties.AutomationId="MpExplore" Click="MpChoose_Click"
+                              PointerEntered="MpChoice_Entered" PointerExited="MpChoice_Exited"
+                              GotFocus="MpChoice_Focus" LostFocus="MpChoice_Focus">
+                          <Viewbox x:Name="MpExploreFit" VerticalAlignment="Bottom" HorizontalAlignment="Center" Stretch="Uniform">
+                              <StackPanel x:Name="MpExploreLabel" Orientation="Horizontal" Spacing="21">
+                                  <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
+                                  <TextBlock x:Name="MpExploreText" FontSize="42" FontWeight="Bold" VerticalAlignment="Center"/>
+                                  <Border x:Name="MpExploreRing" BorderThickness="2" Width="46" Height="46" CornerRadius="23" BorderBrush="#FFF9F1">
+                                      <Border.RenderTransform><TranslateTransform/></Border.RenderTransform>
+                                      <FontIcon x:Name="MpExploreArrow" Glyph="&#xE76C;" FontSize="21" AutomationProperties.AccessibilityView="Raw"/>
+                                  </Border>
+                              </StackPanel>
+                          </Viewbox>
+                      </Button>
+                  </Grid>
+                  <Button x:Name="MpBack" Visibility="Collapsed" Style="{StaticResource MpCommand}" Click="MpBack_Click"
+                          AutomationProperties.AutomationId="MpBack" Background="Transparent"
+                          PointerEntered="MpBack_Entered" PointerExited="MpBack_Exited" PointerCanceled="MpBack_Exited"
+                          GotFocus="MpBack_Focus" LostFocus="MpBack_Focus"
+                          VerticalAlignment="Stretch" HorizontalAlignment="Right"
+                          Padding="0" FocusVisualMargin="3">
+                      <Button.Template>
+                          <ControlTemplate TargetType="Button">
+                              <ContentPresenter x:Name="ArrowFace" Content="{TemplateBinding Content}"
+                                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                                Background="Transparent">
+                                  <VisualStateManager.VisualStateGroups>
+                                      <VisualStateGroup x:Name="CommonStates">
+                                          <VisualState x:Name="Normal"/>
+                                          <VisualState x:Name="PointerOver"/>
+                                          <VisualState x:Name="Pressed">
+                                              <VisualState.Setters><Setter Target="ArrowFace.Opacity" Value=".78"/></VisualState.Setters>
+                                          </VisualState>
+                                      </VisualStateGroup>
+                                  </VisualStateManager.VisualStateGroups>
+                              </ContentPresenter>
+                          </ControlTemplate>
+                      </Button.Template>
+                      <Grid RenderTransformOrigin=".5,.5" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+                          <Grid.RenderTransform><ScaleTransform x:Name="MpBackDirection"/></Grid.RenderTransform>
+                          <Viewbox x:Name="MpBackMark" Opacity=".06" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
+                              <Grid Width="64" Height="104">
+                                  <Path Data="M 6,6 L 57,52 L 6,98" Stroke="#851C1236" StrokeThickness="10"
+                                        StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                  <Path Data="M 6,6 L 57,52 L 6,98" Stroke="{Binding Foreground, ElementName=MpBack}" StrokeThickness="5.5"
+                                        StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                              </Grid>
+                          </Viewbox>
+                      </Grid>
+                  </Button>
+                  <Grid x:Name="MpLaunch" Visibility="Collapsed">
+                      <Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
+                      <Grid x:Name="MpOfficialFilm" HorizontalAlignment="Left" VerticalAlignment="Top"
+                            Opacity="0" Visibility="Collapsed" IsHitTestVisible="False"
+                            AutomationProperties.AutomationId="MpOfficialFilm">
+                          <Border Background="#FF100E1D" BorderBrush="#ABFFF1DC" BorderThickness="1" CornerRadius="5">
+                              <Grid x:Name="MpOfficialFilmHost" CornerRadius="4"/>
+                          </Border>
+                          <Border Margin="10" Padding="8,4" Background="#CB1B1633" CornerRadius="3"
+                                  HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
+                              <TextBlock x:Name="MpOfficialFilmNote" Foreground="{StaticResource MpCaptionText}"
+                                         FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                          </Border>
+                      </Grid>
+                      <StackPanel x:Name="MultiplayerBody" VerticalAlignment="Bottom" HorizontalAlignment="Left">
+                          <Viewbox x:Name="MpTitleFit" HorizontalAlignment="Left" Stretch="Uniform" StretchDirection="DownOnly">
+                              <TextBlock x:Name="MultiplayerTitle" Foreground="{StaticResource MpWordmark}" FontSize="85"
+                                         FontFamily="ms-appx:///Resources/fonts/RussoOne-Regular.ttf#Russo One, Segoe UI"
+                                         CharacterSpacing="-26" MaxLines="1"/>
+                          </Viewbox>
                           <Button x:Name="MultiplayerPicker" AutomationProperties.AutomationId="MultiplayerPicker"
-                                  Style="{StaticResource HomeCommand}" Template="{StaticResource SolidSurfaceButtonTemplate}"
-                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Height="54" Margin="0,22,0,8"
-                                  Background="{StaticResource SurfaceBrush}" Padding="14,4" Click="MultiplayerPicker_Click">
-                              <Grid ColumnSpacing="12">
-                                  <Grid.ColumnDefinitions>
-                                      <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
-                                  </Grid.ColumnDefinitions>
-                                  <FontIcon Glyph="&#xE968;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18"/>
-                                  <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                      <TextBlock x:Name="MultiplayerServerName" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                      <TextBlock x:Name="MultiplayerServerHint" FontSize="12" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
-                                  </StackPanel>
-                                  <FontIcon Grid.Column="2" Glyph="&#xE70D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13"/>
+                                  Click="MultiplayerPicker_Click" Style="{StaticResource MpCommand}" Margin="-3,0,0,4">
+                              <Grid ColumnSpacing="8">
+                                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                  <FontIcon Glyph="&#xE81E;" FontSize="17" Foreground="#FFDC9B" AutomationProperties.AccessibilityView="Raw"/>
+                                  <TextBlock x:Name="MpRepository" Grid.Column="1" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+                                  <FontIcon Grid.Column="2" Glyph="&#xE70E;" FontSize="12" AutomationProperties.AccessibilityView="Raw"/>
                               </Grid>
                           </Button>
-                          <Grid ColumnSpacing="8">
-                              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                          <Grid ColumnSpacing="7">
+                              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                               <Button x:Name="MultiplayerJoin" Click="MultiplayerJoin_Click" HorizontalAlignment="Stretch"
-                                      AutomationProperties.AutomationId="MultiplayerJoin" FontWeight="SemiBold" FontSize="16" MinHeight="50"
-                                      Background="{StaticResource AccentBrush}" Foreground="{StaticResource AccentLabelBrush}"
-                                      Template="{StaticResource LaunchButtonTemplate}" Padding="10,8">
-                                  <StackPanel Orientation="Horizontal" Spacing="8">
-                                      <FontIcon Glyph="&#xE768;" FontSize="16" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"/>
-                                      <TextBlock x:Name="MultiplayerAction" FontSize="16" FontWeight="SemiBold"/>
-                                  </StackPanel>
+                                      AutomationProperties.AutomationId="MultiplayerJoin" FontWeight="SemiBold" Padding="8,2"
+                                      CornerRadius="8" FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}">
+                                  <Viewbox StretchDirection="DownOnly">
+                                      <StackPanel Orientation="Horizontal" Spacing="10">
+                                          <FontIcon x:Name="MpStartIcon" Glyph="&#xE768;" AutomationProperties.AccessibilityView="Raw"/>
+                                          <TextBlock x:Name="MultiplayerAction" FontWeight="SemiBold"/>
+                                      </StackPanel>
+                                  </Viewbox>
                               </Button>
-                              <Button x:Name="MultiplayerDetails" Grid.Column="1" Click="MultiplayerDetails_Click"
-                                      AutomationProperties.AutomationId="MultiplayerDetails" Style="{StaticResource HomeCommand}"
-                                      Template="{StaticResource SolidSurfaceButtonTemplate}" Height="50" Padding="17,0" Background="{StaticResource SurfaceBrush}"/>
+                              <Button x:Name="MultiplayerStatus" Grid.Column="1" Click="MultiplayerStatus_Click"
+                                      AutomationProperties.AutomationId="MultiplayerStatus" Style="{StaticResource MpCommand}" VerticalAlignment="Stretch">
+                                  <FontIcon Glyph="&#xE9E9;" FontSize="20"/>
+                              </Button>
                           </Grid>
-                          <Button x:Name="MultiplayerStatus" Margin="0,6,0,0" Padding="0,6" Height="Auto" MinHeight="34"
-                                  Style="{StaticResource ShellCommand}" Click="MultiplayerStatus_Click" HorizontalAlignment="Stretch"
-                                  HorizontalContentAlignment="Left" AutomationProperties.AutomationId="MultiplayerStatus">
-                              <TextBlock x:Name="MultiplayerHint" FontSize="13" TextWrapping="Wrap"/>
-                          </Button>
                       </StackPanel>
-                  </ScrollViewer>
+                      <Button x:Name="MultiplayerDetails" Click="MultiplayerDetails_Click" AutomationProperties.AutomationId="MultiplayerDetails"
+                              Style="{StaticResource MpCommand}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Padding="6,4">
+                          <Grid ColumnSpacing="12">
+                              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                              <Border x:Name="MpAvatar" Background="#22FFFFFF" BorderThickness="1.5" BorderBrush="#52FFFFFF" CornerRadius="48">
+                                  <FontIcon Glyph="&#xE77B;" FontSize="20" AutomationProperties.AccessibilityView="Raw"/>
+                              </Border>
+                              <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                  <TextBlock x:Name="MpAccountName" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                  <TextBlock x:Name="MultiplayerServerName" Foreground="#FFDEAA" FontWeight="SemiBold"
+                                             MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/>
+                                  <TextBlock x:Name="MultiplayerHint" Foreground="#FFF1DD" MaxLines="1"
+                                             TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+                              </StackPanel>
+                          </Grid>
+                      </Button>
+                  </Grid>
+                  <StackPanel x:Name="MpPreviewTools" Orientation="Horizontal" HorizontalAlignment="Left" Background="Transparent"
+                              VerticalAlignment="Bottom" Spacing="6" Visibility="Collapsed">
+                      <TextBlock x:Name="MpPreviewName" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                 FontWeight="SemiBold" Foreground="{StaticResource MpCaptionText}" MaxLines="1"
+                                 AutomationProperties.LiveSetting="Polite"/>
+                      <Button x:Name="MpPreviewToggle" Style="{StaticResource MpCommand}" Width="36" Height="36"
+                              Click="MpPreviewToggle_Click" AutomationProperties.AutomationId="MpPreviewToggle">
+                          <FontIcon x:Name="MpPreviewGlyph" FontSize="15" Glyph="&#xE769;"/>
+                      </Button>
+                      <Button x:Name="MpPreviewClose" Style="{StaticResource MpCommand}" Width="36" Height="36"
+                              Click="MpPreviewClose_Click" AutomationProperties.AutomationId="MpPreviewClose">
+                          <FontIcon FontSize="14" Glyph="&#xE711;"/>
+                      </Button>
+                  </StackPanel>
+                  <Grid x:Name="MpDirectory" Visibility="Collapsed">
+                      <Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
+                      <Grid.RowDefinitions>
+                          <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                          <RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                          <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                      </Grid.RowDefinitions>
+                      <Viewbox x:Name="MpDirectoryTitleFit" HorizontalAlignment="Left" StretchDirection="DownOnly">
+                          <TextBlock x:Name="MpDirectoryTitle" FontWeight="Bold" Foreground="#FFF9F1" FontSize="48" MaxLines="1"/>
+                      </Viewbox>
+                      <Grid Grid.Row="1" ColumnSpacing="10">
+                          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                          <TextBox x:Name="MpSearch" MaxLength="100" TextChanged="MpSearch_Changed" Padding="35,4,8,4" VerticalContentAlignment="Center"
+                                   AutomationProperties.AutomationId="MpSearch" CornerRadius="7" IsSpellCheckEnabled="False"/>
+                          <FontIcon Glyph="&#xE721;" HorizontalAlignment="Left" Margin="11,0,0,0" FontSize="15" IsHitTestVisible="False"
+                                    AutomationProperties.AccessibilityView="Raw"/>
+                          <Button x:Name="MpRefresh" Grid.Column="1" Click="MpRefresh_Click" AutomationProperties.AutomationId="MpRefresh"
+                                  Style="{StaticResource MpCommand}" Background="#16FFFFFF" BorderBrush="#72D1CBE1" BorderThickness="1">
+                              <FontIcon Glyph="&#xE72C;" FontSize="18"/>
+                          </Button>
+                      </Grid>
+                      <Grid x:Name="MpHeadings" Grid.Row="2" ColumnSpacing="8" BorderThickness="0,0,0,1" BorderBrush="#36D1CBE1" Padding="5,0,6,0">
+                          <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="1.5*"/><ColumnDefinition Width="1.1*"/><ColumnDefinition Width="1.35*"/><ColumnDefinition Width="70"/>
+                          </Grid.ColumnDefinitions>
+                          <TextBlock x:Name="MpServerHeading" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="#DED8EF"/>
+                          <TextBlock x:Name="MpRepoHeading" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="#DED8EF"/>
+                          <TextBlock x:Name="MpStatusHeading" Grid.Column="2" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="#DED8EF"/>
+                      </Grid>
+                      <ScrollViewer x:Name="MpRowsScroll" Grid.Row="3" SizeChanged="MpRowsScroll_SizeChanged"
+                                    VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" IsTabStop="False">
+                          <StackPanel x:Name="MpRows"/>
+                      </ScrollViewer>
+                      <StackPanel x:Name="MpEmpty" Grid.Row="3" HorizontalAlignment="Center" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                          <TextBlock x:Name="MpEmptyText" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                          <Button x:Name="MpClear" Click="MpClear_Click" Style="{StaticResource MpCommand}" Foreground="#FFDA9C" Visibility="Collapsed"/>
+                      </StackPanel>
+                      <Grid x:Name="MpActive" Grid.Row="4" Visibility="Collapsed" ColumnSpacing="5" Margin="0,3,0,1">
+                          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                          <Button x:Name="MpActiveRepo" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                  Style="{StaticResource MpCommand}" Click="MultiplayerPicker_Click" AutomationProperties.AutomationId="MpActiveRepo">
+                              <TextBlock x:Name="MpSelected" MaxLines="1" TextTrimming="CharacterEllipsis" Foreground="#FFDA9C"/>
+                          </Button>
+                          <Button x:Name="MpRemove" Grid.Column="1" Style="{StaticResource MpCommand}" Click="MpRemove_Click"
+                                  AutomationProperties.AutomationId="MultiplayerRemoveServer"><FontIcon Glyph="&#xE74D;" FontSize="15"/></Button>
+                          <Button x:Name="MpContinue" Grid.Column="2" Style="{StaticResource MpCommand}" Click="MultiplayerJoin_Click"
+                                  Background="#22FFFFFF" AutomationProperties.AutomationId="MpContinue" Foreground="#FFDA9C" FontWeight="SemiBold"/>
+                      </Grid>
+                      <TextBlock x:Name="MpManualHeading" Grid.Row="5" FontWeight="SemiBold" Foreground="#FFF9F1"/>
+                      <Grid Grid.Row="6" ColumnSpacing="10">
+                          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                          <TextBox x:Name="MpAddress" KeyDown="MpAddress_KeyDown" TextChanging="MpAddress_Changed" MaxLength="259"
+                                   AutomationProperties.AutomationId="MultiplayerAddress" CornerRadius="7" VerticalContentAlignment="Center"
+                                   IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"/>
+                          <Button x:Name="MpConnect" Grid.Column="1" FontWeight="SemiBold" Click="MpConnect_Click" CornerRadius="7"
+                                  AutomationProperties.AutomationId="MpConnect" Padding="10,2"/>
+                      </Grid>
+                      <TextBlock x:Name="MpProblem" Grid.Row="7" Foreground="#FFB7BE" TextWrapping="Wrap" MaxLines="2"
+                                 Visibility="Collapsed" Margin="0,4,0,0" AutomationProperties.LiveSetting="Assertive"/>
+                  </Grid>
               </Grid>
               <Grid x:Name="DatabaseHost" Visibility="Collapsed" Background="Transparent"
                     SizeChanged="DatabaseHost_SizeChanged" AutomationProperties.AutomationId="ScoutDatabase">

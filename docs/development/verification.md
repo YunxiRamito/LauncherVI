@@ -74,6 +74,8 @@ python -B -X utf8 tests/mcp-server/evidence_stdio.py $launcher $tmp
 
 联机页改动运行 `dotnet run --project tests/multiplayer-servers` 和 `pwsh -NoProfile -File tests/multiplayer-servers/Check-Shell.ps1`。服务器测试使用模拟响应。联机与工坊交叉改动还需用下方 `--packs` 检查 v1 升级、v2 文件边界、安装目录别名、激活器归属和过期查询。真实组件、服务端白名单和游戏入服需单独验收。
 
+修改联机海报和选服预览时，在工作区运行器内执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -MultiplayerMediaOnly`。独立离屏宿主用随包 PNG 检查 Win2D 首帧、宽窄布局、切换、取消和重新进入。它不打开启动器主窗口、不联网、不播放音视频。视频解码与真实进服需单独验收。
+
 修改工坊模组包时，运行 `dotnet run --project tests/workshop-store -- --packs` 和 `dotnet run --project tests/workshop-store -- --mod-menu`。前者用合成 ZIP 验证核心 DLL、数据扩展、启停、菜单读写、补缺、升级、回滚和卸载。DLL 仅含测试文本，不会加载。在工作区运行器中另执行 `pwsh -NoProfile -File tests/ai-native/Run.ps1 -ModPackMenuOnly`，检查离屏 Mod 管理页是否保留组件管理按钮，并能通过「更多 → 菜单」打开设置、取消且不改文件。
 
 Ursa 升级还需验证新旧文件目录不能混装。上述离屏检查会从组件选择进入 X2 移除确认并取消。`--packs` 还覆盖中断后重试、授权文件切换、会话取消、过期回执和正式激活写入新目录的模拟情形。用 `dotnet run --project tests/workshop-store -- --install-notifications` 验证窗口关闭后释放授权读取入口，新窗口只读取自己的会话。

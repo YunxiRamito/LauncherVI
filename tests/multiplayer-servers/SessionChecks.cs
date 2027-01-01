@@ -22,8 +22,9 @@ internal static class SessionChecks
             var setup = new MultiplayerSetup(new(() => settings), new(), ports, new(), network, () => selection, () => false);
             string status = "approved";
             int connects = 0, submitted = 0, notices = 0, handoffs = 0, prompts = 0;
-            int generation = 0;
-            bool busy = false, changeDuringConnect = false;
+            MultiplayerListing[] directory = [listing];
+            int generation = 0, accessRequests = 0;
+            bool busy = false, changeDuringConnect = false, changeDuringSave = false;
             MultiplayerEnvironmentResult? changedComponents = null;
             MultiplayerLogin Login()
             {
@@ -36,8 +37,10 @@ internal static class SessionChecks
             {
                 switch (request.RequestUri!.Segments.Last())
                 {
-                    case "servers": return Json(new { schemaVersion = 1, servers = new[] { listing } });
-                    case "access": return Json(new { serverId = listing.Id, status });
+                    case "servers": return Json(new { schemaVersion = 1, servers = directory });
+                    case "access":
+                        accessRequests++;
+                        return Json(new { serverId = request.RequestUri!.Segments[^2].TrimEnd('/'), status });
                     case "apply": submitted++; throw new InvalidOperationException("stale account submitted answers");
                     case "connect":
                         connects++;
@@ -51,7 +54,7 @@ internal static class SessionChecks
 
             MultiplayerLaunch? launch = null;
             var page = new MultiplayerSession(lifetime, network, Login, setup, new(
-                () => busy, () => "en", () => { }, _ => { }, _ => notices++, () => { },
+                () => busy, () => "en", () => { }, _ => { }, _ => notices++, () => { if (changeDuringSave) generation++; },
                 _ => throw new InvalidOperationException("Unexpected sign in"),
                 (_, _, apply, _, _) => Task.FromResult(apply),
                 (_, _, _) => { generation++; return Task.FromResult<string[]?>(["answer"]); },
@@ -103,9 +106,9 @@ internal static class SessionChecks
             foreach (var changed in new[] { new MultiplayerEnvironmentResult(MultiplayerEnvironmentIssue.SixMMissing),
                 new MultiplayerEnvironmentResult(MultiplayerEnvironmentIssue.None, 215) })
             {
-                int before = connects;
+                int connectsBeforeChange = connects;
                 changedComponents = changed;
-                check(await launch.ResolveAsync(exe, () => true, default) == null && connects == before + 1,
+                check(await launch.ResolveAsync(exe, () => true, default) == null && connects == connectsBeforeChange + 1,
                     "components removed or replaced while connecting invalidate the handoff");
                 MultiplayerEnvironment.Observed = new(MultiplayerEnvironmentIssue.None, 214);
             }
@@ -129,6 +132,79 @@ internal static class SessionChecks
             page.Leave();
             await Join();
             check(handoffs == 2, "closed page refuses requests");
+
+            selection = new(repo, "");
+            MultiplayerEnvironment.Observed = new(MultiplayerEnvironmentIssue.None, 214);
+            directory = [listing, listing with { Id = "community", RequiredPacks = [] }];
+            page.Enter();
+            await lifetime.Latest;
+            var community = page.Snapshot.Servers.Single(s => !s.IsOfficial);
+            check(await page.SelectAsync(community, page.PageToken) && page.Selected(community.Key),
+                "explicit explorer selection persists before joining");
+            var historyPath = Path.Combine(scratch, "multiplayer-servers.json");
+            string selected = File.ReadAllText(historyPath);
+            var official = page.Snapshot.Servers.Single(s => s.IsOfficial);
+            int before = accessRequests;
+            await page.ShowAccessAsync(official, page.PageToken);
+            check(accessRequests == before + 1 && page.Selected(community.Key) && handoffs == 2 && submitted == 0,
+                "opening another row's application cannot change the selection or authorize a join");
+            await page.RefreshAsync(page.PageToken);
+            await page.ShowAccessAsync(official, page.PageToken);
+            check(accessRequests == before + 1 && !await page.SelectAsync(official, page.PageToken),
+                "a stale row with the same key cannot request access or replace the current selection");
+
+            page.SelectView(official: true);
+            await lifetime.Latest;
+            check(page.Target.IsOfficial && page.Snapshot.Current.Key == community.Key &&
+                File.ReadAllText(historyPath) == selected, "opening the official view preserves the saved explorer row");
+            await page.ShowAccessAsync(page.Snapshot.Current, page.PageToken);
+            check(accessRequests == before + 1, "the official view cannot apply for an unrelated explorer row");
+            int previousNotices = notices;
+            LauncherPaths.DataDir = Path.Combine(scratch, "missing");
+            try { await Join(); }
+            finally { LauncherPaths.DataDir = scratch; }
+            check(notices == previousNotices + 1 && handoffs == 2 && page.Snapshot.Current.Key == community.Key &&
+                accessRequests == before + 1 && File.ReadAllText(historyPath) == selected,
+                "failed persistence blocks the official handoff and access request");
+
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release = new ManualResetEventSlim();
+            MultiplayerEnvironment.OnInspect = ursa =>
+            {
+                if (!ursa) return new(MultiplayerEnvironmentIssue.None, 214);
+                started.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException();
+                return new(MultiplayerEnvironmentIssue.SixMInvalid);
+            };
+            page.Recheck();
+            var staleInspection = lifetime.Latest;
+            try
+            {
+                await started.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                page.SelectView(official: false);
+                await lifetime.Latest;
+            }
+            finally
+            {
+                release.Set();
+                await staleInspection;
+                MultiplayerEnvironment.OnInspect = null;
+            }
+            check(page.Selected(community.Key) && page.Result?.IsReady == true,
+                "late results from the official view cannot overwrite an explorer recheck");
+            page.SelectView(official: true);
+            await lifetime.Latest;
+            changeDuringSave = true;
+            await Join();
+            changeDuringSave = false;
+            check(page.Selected("@ursa") && handoffs == 2 && accessRequests == before + 1,
+                "a saved choice cannot auto-join under a replacement login");
+            directory = [directory[1]];
+            await page.RefreshAsync(page.PageToken);
+            await Join();
+            check(page.Target == MultiplayerServer.Empty && page.Labels().Status == "notListed" && handoffs == 2,
+                "an absent official server cannot fall back to the first directory row");
+            page.Leave();
         }
         finally { Directory.Delete(scratch, recursive: true); }
     }

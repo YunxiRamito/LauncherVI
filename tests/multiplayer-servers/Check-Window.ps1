@@ -39,9 +39,24 @@ function Assert-MpDialogPrivate {
   $window=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
   $controls=$window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
   foreach($control in $controls) {
-    Assert-MpPrivate $control.Current.Name
+    # The title bar is also in the tree. Its exact vA.B.C.D version is not an address.
+    if ($control.Current.Name -cne "v$($exe.VersionInfo.FileVersion)") {
+      Assert-MpPrivate $control.Current.Name
+    }
     Assert-MpPrivate $control.Current.HelpText
   }
+}
+function Assert-MpReturnPosition([bool]$leftEdge){
+  $back=Get-MpAutomationControl MpBack
+  $bounds=$back.Current.BoundingRectangle
+  $window=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+  $client=$window.Current.BoundingRectangle
+  $width=$bounds.Width/$client.Width
+  $height=$bounds.Height/$client.Height
+  $gap=if($leftEdge){$bounds.Left-$client.Left}else{$client.Right-$bounds.Right}
+  $expected=.105
+  if(!$back.Current.Name -or [math]::Abs($width-$expected) -gt .018 -or $height -lt .73 -or
+     $bounds.Top -le $client.Top -or [math]::Abs($gap) -gt 16){throw "return strip misplaced ($width,$height,$gap)"}
 }
 function Invoke-MpButton([string]$controlId){
   $ui=Get-MpAutomationControl $controlId
@@ -53,44 +68,75 @@ function Invoke-MpButton([string]$controlId){
 $p=Start-Process -FilePath "$dst/LauncherVI.exe" -WorkingDirectory $dst.FullName -WindowStyle Hidden -PassThru
 try{
   Invoke-MpButton NavMultiplayer
+  $null=Get-MpAutomationControl MpExplore
+  Invoke-MpButton MpOfficial
+  Assert-MpReturnPosition $false
   $pick=Get-MpAutomationControl MultiplayerPicker
-  Assert-MpPrivate $pick.Current.Name
-  Write-Output "picker $($pick.Current.Name) $($pick.Current.BoundingRectangle)"
   $join=Get-MpAutomationControl MultiplayerJoin
-  Write-Output "join $($join.Current.Name) $($join.Current.BoundingRectangle)"
+  if(!$pick.Current.Name -or !$join.Current.Name){throw 'official controls missing accessible names'}
+  if($pick.Current.BoundingRectangle.Bottom -gt $join.Current.BoundingRectangle.Top+1){throw 'picker must be above start'}
+  if((Get-MpAutomationControl MultiplayerDetails).Current.Name -notmatch 'Ursa'){throw 'missing official server'}
   Invoke-MpButton MultiplayerPicker
-  Invoke-MpButton MultiplayerAddServer
-  $name=Get-MpAutomationControl MultiplayerName
+  $null=Get-MpAutomationControl RepositorySearchToggle
+  Invoke-MpButton NavMultiplayer
+  Invoke-MpButton MpBack
+  Invoke-MpButton MpExplore
+  Assert-MpReturnPosition $true
+  Invoke-MpButton MpRefresh
+  $search=Get-MpAutomationControl MpSearch
+  $query=$search.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+  $query.SetValue('VoDkA')
+  if((Get-MpAutomationControl MultiplayerDetails0).Current.Name -notmatch 'Ursa'){throw 'repository search lost Ursa'}
+  $query.SetValue('')
   $address=Get-MpAutomationControl MultiplayerAddress
-  $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Fixture')
-  $address.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('play.example.com:30120')
+  $value=$address.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+  $value.SetValue('broken:0')
+  Invoke-MpButton MpConnect
+  $value.SetValue('play.example.com:30120')
+  Invoke-MpButton MpConnect
+  $name=Get-MpAutomationControl MultiplayerName
+  $inputBox=$name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+  if($inputBox.Current.Value){throw 'address copied into server name'}
+  $inputBox.SetValue('Ursa')
   Invoke-MpButton PrimaryButton
-  $new=Get-MpAutomationControl MultiplayerPicker
-  Assert-MpPrivate $new.Current.Name
-  Write-Output "selection $($new.Current.Name)"
-  if($new.Current.Name -notmatch 'Fixture'){throw 'selection not changed'}
-  Invoke-MpButton MultiplayerDetails
+  $name=Get-MpAutomationControl MultiplayerName
+  $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('Fixture')
+  Invoke-MpButton PrimaryButton
+  # The isolated profile has no installed game. Joining must ask for a repository.
+  $null=Get-MpAutomationControl RepositorySearchToggle
+  Invoke-MpButton NavMultiplayer
+  $active=Get-MpAutomationControl MpActiveRepo
+  Assert-MpPrivate $active.Current.Name
+  if($active.Current.Name -notmatch 'Fixture'){throw 'selection not changed'}
+  if((Get-MpAutomationControl MultiplayerAddress).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value){
+    throw 'manual address not cleared after save'
+  }
+  Invoke-MpButton MultiplayerDetails1
   $null=Get-MpAutomationControl CloseButton
   Assert-MpDialogPrivate
   Invoke-MpButton CloseButton
+  Invoke-MpButton MpBack
+  Invoke-MpButton MpOfficial
+  if((Get-MpAutomationControl MultiplayerDetails).Current.Name -notmatch 'Ursa'){throw 'custom choice replaced official server'}
   Invoke-MpButton NavHome
   Invoke-MpButton NavMultiplayer
-  if((Get-MpAutomationControl MultiplayerPicker).Current.Name -notmatch 'Fixture'){throw 'selection lost'}
-  Invoke-MpButton MultiplayerPicker
-  Invoke-MpButton MultiplayerServer0
-  if((Get-MpAutomationControl MultiplayerPicker).Current.Name -notmatch 'Ursa'){throw 'official server not selected'}
-  Invoke-MpButton MultiplayerPicker
-  Invoke-MpButton MultiplayerServer1
-  if((Get-MpAutomationControl MultiplayerPicker).Current.Name -notmatch 'Fixture'){throw 'custom server not selected'}
+  Invoke-MpButton MpExplore
+  if((Get-MpAutomationControl MultiplayerDetails1).Current.Name -notmatch 'Fixture'){throw 'saved server lost on navigation'}
   if(!$p.CloseMainWindow() -or !$p.WaitForExit(7000)){throw 'fixture did not close normally'}
   $p=Start-Process -FilePath "$dst/LauncherVI.exe" -WorkingDirectory $dst.FullName -WindowStyle Hidden -PassThru
   Invoke-MpButton NavMultiplayer
-  if((Get-MpAutomationControl MultiplayerPicker).Current.Name -notmatch 'Fixture'){throw 'choice not restored'}
-  Invoke-MpButton MultiplayerPicker
+  Invoke-MpButton MpExplore
+  if((Get-MpAutomationControl MultiplayerDetails1).Current.Name -notmatch 'Fixture'){throw 'saved server not restored'}
+  Invoke-MpButton MultiplayerServer1
+  $null=Get-MpAutomationControl RepositorySearchToggle
+  Invoke-MpButton NavMultiplayer
   Invoke-MpButton MultiplayerRemoveServer
+  $null=Get-MpAutomationControl PrimaryButton
   Assert-MpDialogPrivate
   Invoke-MpButton PrimaryButton
-  if((Get-MpAutomationControl MultiplayerPicker).Current.Name -notmatch 'Ursa'){throw 'removal did not restore official server'}
+  if((Get-MpAutomationControl MultiplayerDetails0).Current.Name -notmatch 'Ursa'){throw 'removal lost official entry'}
+  $saved=Get-Content -Raw -LiteralPath "$d/multiplayer-servers.json" | ConvertFrom-Json
+  if($saved.Servers.Count -ne 0){throw 'fixture was not removed'}
   Write-Output 'PASS multiplayer UI'
 }finally{
  if(!$p.HasExited){[void]$p.CloseMainWindow();if(!$p.WaitForExit(5000) -and $p.Path -eq (Join-Path $dst.FullName "LauncherVI.exe")){Stop-Process -InputObject $p; $p.WaitForExit()}}

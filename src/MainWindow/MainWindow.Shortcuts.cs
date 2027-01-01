@@ -72,7 +72,7 @@ public sealed partial class MainWindow
         if (SkinEditorOpen) return;
         if (args.Key == VirtualKey.Escape && !MainOverlayOpen && _visiblePage == ShellPage.Multiplayer && ShellOwnsShortcut())
         {
-            ReturnToPreviousPage();
+            if (!TryBackMultiplayer()) ReturnToPreviousPage();
             args.Handled = true;
             return;
         }
@@ -115,6 +115,7 @@ public sealed partial class MainWindow
         else if (AiChatDrawer.IsOpen) AiChatDrawer.Dismiss();
         else if (ConsolePane.IsOpen) ConsolePane.Dismiss();
         else if (PreferencesPane.IsOpenAndActive) PreferencesPane.HandleEscapeFromOutside();
+        else if (!PreferencesPane.IsOpen && TryBackMultiplayer()) return true;
         else if (!PreferencesPane.IsOpen && OnLaunchPage && TryBackDatabase()) return true;
         else if (!PreferencesPane.IsOpen && _pagePath.Count != 0) ReturnToPreviousPage();
         else return false;

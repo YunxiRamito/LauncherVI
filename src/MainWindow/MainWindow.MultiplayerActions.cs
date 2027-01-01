@@ -9,82 +9,82 @@ public sealed partial class MainWindow
 {
     private void MultiplayerPicker_Click(object sender, RoutedEventArgs e)
     {
-        if (_multiplayer.Working || !MpVisible || MainInteractionBlocked || _multiplayer.Result is null) return;
-        PlayThemeSound("select");
-        var menu = new MenuFlyout();
-        var saved = _multiplayer.Snapshot;
-        int index = 0;
-        foreach (var server in saved.Servers)
-        {
-            string kind = server.Listing is { } listing ? MultiplayerPopulation(listing) : MpText("community");
-            var item = new MenuFlyoutItem { Text = $"{server.Name} · {kind}" };
-            AutomationProperties.SetAutomationId(item, $"MultiplayerServer{index++}");
-            if (server == saved.Current) item.Icon = new SymbolIcon(Symbol.Accept);
-            item.Click += (_, _) => MultiplayerActionAsync("select", token =>
-                _multiplayer.SaveAsync(s => s with { Selected = server.Key }, token));
-            menu.Items.Add(item);
-        }
-        if (saved.Servers.Length != 0) menu.Items.Add(new MenuFlyoutSeparator());
-        var refresh = new MenuFlyoutItem { Text = MpText("refresh"), Icon = new SymbolIcon(Symbol.Refresh) };
-        refresh.Click += (_, _) => MultiplayerActionAsync("refresh", _multiplayer.RefreshAsync);
-        menu.Items.Add(refresh);
-        var add = new MenuFlyoutItem { Text = MpText("add"), Icon = new SymbolIcon(Symbol.Add) };
-        AutomationProperties.SetAutomationId(add, "MultiplayerAddServer");
-        add.Click += (_, _) => MultiplayerActionAsync("add", AddMultiplayerServerAsync);
-        menu.Items.Add(add);
-        if (saved.Current.Listing is { Access: "whitelist" } restricted)
-        {
-            var access = new MenuFlyoutItem { Text = MpText("application"), Icon = new SymbolIcon(Symbol.Contact) };
-            access.Click += (_, _) => MultiplayerActionAsync("access", token => _multiplayer.ShowAccessAsync(restricted, token));
-            menu.Items.Add(access);
-        }
-        if (saved.Current.Listing is null && saved.Current != MultiplayerServer.Empty)
-        {
-            var remove = new MenuFlyoutItem { Text = MpText("remove"), Icon = new SymbolIcon(Symbol.Remove) };
-            AutomationProperties.SetAutomationId(remove, "MultiplayerRemoveServer");
-            remove.Click += (_, _) => MultiplayerActionAsync("remove", async token =>
-            {
-                var result = await MpDialogAsync("remove", saved.Current.Name + " · " + MpText("community") +
-                    "\n\n" + MpText("forget"), "remove");
-                if (result == ContentDialogResult.Primary)
-                    await _multiplayer.SaveAsync(s => s.RemoveCurrent(), token);
-            });
-            menu.Items.Add(remove);
-        }
-        menu.Opening += (_, _) => LauncherDialog.ApplyFlyoutPalette(menu, MpTheme);
-        menu.Closed += (_, _) => { if (_mpMenu == menu) _mpMenu = null; };
-        _mpMenu = menu;
-        menu.ShowAt(MultiplayerPicker);
+        if (_multiplayer.Working || _multiplayer.PageToken.IsCancellationRequested) return;
+        PickMultiplayerPort();
     }
 
-    private async Task AddMultiplayerServerAsync(CancellationToken token)
+    private void PickMultiplayerPort()
+    {
+        if (!MpVisible || MainInteractionBlocked || MpBusy) return;
+        _mpPickingRepository = true;
+        RepositoryPickerPanel.Show(SelectedRepository);
+    }
+
+    private void MultiplayerRepositoryClosed()
+    {
+        if (!_mpPickingRepository) return;
+        _mpPickingRepository = false;
+        var current = _multiplayer.PageToken;
+        if (!MpVisible || current.IsCancellationRequested) return;
+        _multiplayer.Recheck();
+        var target = _mpView == MultiplayerView.Official ? MultiplayerPicker : MpActiveRepo;
+        int generation = _mpViewGeneration;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (MpVisible && _multiplayer.PageToken == current && !current.IsCancellationRequested &&
+                _mpViewGeneration == generation && !MainInteractionBlocked && target.IsLoaded && target.IsEnabled)
+                target.Focus(FocusState.Programmatic);
+        });
+    }
+
+    private async Task AddMultiplayerServerAsync(string endpoint, CancellationToken token)
     {
         if (Root.XamlRoot is not { } root) return;
-        var theme = MpTheme;
-        var name = new TextBox { Header = MpText("name"), MaxLength = 48 };
-        var address = new TextBox { Header = MpText("address"), MaxLength = 259, PlaceholderText = "play.example.com:30120" };
-        AutomationProperties.SetAutomationId(name, "MultiplayerName");
-        AutomationProperties.SetAutomationId(address, "MultiplayerAddress");
-        var message = LauncherDialog.Text(MpText("unverified"), theme);
-        var content = new StackPanel { Spacing = 12, Children = { name, address, message } };
-        var dialog = LauncherDialog.Create(root, theme, MpText("add"), content,
-            primaryButtonText: MpText("add"), closeButtonText: _text.Get("cancel"), useNativeTitle: true);
-        dialog.PrimaryButtonClick += (_, args) =>
+        var saved = _multiplayer.Snapshot;
+        if (saved.Servers.FirstOrDefault(item => item.Listing is null && SameId(item.Address, endpoint)) is { } known)
         {
-            var saved = _multiplayer.Snapshot;
-            var endpoint = address.Text.Trim();
-            bool validName = saved.CanName(name.Text.Trim(), endpoint);
-            if (!validName || !MultiplayerServer.IsValidAddress(endpoint) ||
-                (saved.LocalOnly().Servers.Length >= 50 && !saved.Servers.Any(s => SameId(s.Address, endpoint))))
+            if (!await _multiplayer.SelectAsync(known, token)) return;
+        }
+        else
+        {
+            if (saved.LocalOnly().Servers.Length >= 50) { SetMultiplayerProblem("fullList"); return; }
+            var theme = MpTheme;
+            var name = new TextBox { MaxLength = 48, Header = MpText("name") };
+            AutomationProperties.SetAutomationId(name, "MultiplayerName");
+            AutomationProperties.SetName(name, MpText("name"));
+            var message = LauncherDialog.Text(MpText("unverified"), theme);
+            var content = new StackPanel { Spacing = 12, Children = { name, message } };
+            var dialog = LauncherDialog.Create(root, theme, MpText("customName"), content,
+                primaryButtonText: MpText("continue"), closeButtonText: _text.Get("cancel"), useNativeTitle: true);
+            dialog.PrimaryButtonClick += (_, args) =>
             {
+                if (_multiplayer.Snapshot.CanName(name.Text.Trim(), endpoint)) return;
                 args.Cancel = true;
-                message.Text = MpText(validName ? "invalid" : "nameInvalid");
-                (validName ? address : name).Focus(FocusState.Programmatic);
-            }
-        };
-        if (await LauncherDialog.TryShowSerializedAsync(dialog, "multiplayer", () => MpVisible, token) == ContentDialogResult.Primary)
-            await _multiplayer.SaveAsync(s => s.Add(name.Text.Trim(), address.Text.Trim()), token);
+                message.Text = MpText("nameInvalid");
+                name.Focus(FocusState.Programmatic);
+            };
+            if (await LauncherDialog.TryShowSerializedAsync(dialog, "multiplayer", () => MpVisible &&
+                _mpView == MultiplayerView.Explore && token == _multiplayer.PageToken, token) != ContentDialogResult.Primary) return;
+            token.ThrowIfCancellationRequested();
+            if (!await _multiplayer.SaveAsync(s => s.Add(name.Text.Trim(), endpoint), token)) return;
+        }
+        MpAddress.Text = MpSearch.Text = "";
+        token.ThrowIfCancellationRequested();
+        if (_multiplayer.Target.Listing is null && SameId(_multiplayer.Target.Key, endpoint) &&
+            _multiplayer.Selected(_multiplayer.Target.Key)) await JoinSelectedMultiplayerAsync(token);
     }
+
+    private void MpRemove_Click(object sender, RoutedEventArgs e) =>
+        MultiplayerActionAsync("remove", async token =>
+        {
+            var current = _multiplayer.Target;
+            if (current.Listing is not null || current == MultiplayerServer.Empty) return;
+            var result = await MpDialogAsync("remove", current.Name + " · " + MpText("community") +
+                "\n\n" + MpText("forget"), "remove");
+            if (result != ContentDialogResult.Primary) return;
+            if (await _multiplayer.SaveAsync(s => s.Current.Key == current.Key ? s.RemoveCurrent() : s, token))
+                _mpActiveKey = null;
+        });
 
     private async Task<ContentDialogResult> MpDialogAsync(string title, string message, string? primary = null,
         string? secondary = null, Func<bool>? current = null, CancellationToken? cancellation = null)
@@ -100,9 +100,13 @@ public sealed partial class MainWindow
     }
 
     private void MultiplayerDetails_Click(object sender, RoutedEventArgs e) =>
+        ShowMultiplayerDetails(_multiplayer.Target);
+
+    private void ShowMultiplayerDetails(MultiplayerServer server) =>
         MultiplayerActionAsync("details", async token =>
         {
-            var server = _multiplayer.Snapshot.Current;
+            bool Current() => token == _multiplayer.PageToken && _multiplayer.Contains(server);
+            if (!Current()) return;
             if (server.Listing is not { } listing)
             {
                 await MpDialogAsync("details", server.Name + " · " + MpText("community") + "\n\n" + MpText("unverified"));
@@ -119,8 +123,8 @@ public sealed partial class MainWindow
                 string.Join(" / ", listing.RequiredPacks)
             }.Where(value => value.Length > 0));
             var result = await MpDialogAsync("details", MultiplayerListing.SafeText(body),
-                listing.Access == "whitelist" ? "application" : null);
-            if (result == ContentDialogResult.Primary) await _multiplayer.ShowAccessAsync(listing, token);
+                listing.Access == "whitelist" ? "application" : null, current: Current, cancellation: token);
+            if (result == ContentDialogResult.Primary && Current()) await _multiplayer.ShowAccessAsync(server, token);
         });
 
     private void MultiplayerStatus_Click(object sender, RoutedEventArgs e) =>
@@ -131,28 +135,29 @@ public sealed partial class MainWindow
                 MpText(_multiplayer.Labels().Status), "check", "change");
             token.ThrowIfCancellationRequested();
             if (result == ContentDialogResult.Primary) await _multiplayer.RefreshAsync(token);
-            if (result == ContentDialogResult.Secondary) await PickMultiplayerPortAsync();
+            if (result == ContentDialogResult.Secondary) PickMultiplayerPort();
         });
 
-    private async Task PickMultiplayerPortAsync()
+    private void MultiplayerJoin_Click(object sender, RoutedEventArgs e)
     {
-        await NavigateToAsync(ShellPage.Home);
-        if (!_closed && _visiblePage == ShellPage.Home && !MainInteractionBlocked)
-            OpenRepositoryPicker();
+        if (ReferenceEquals(sender, MultiplayerJoin) ? _mpView != MultiplayerView.Official :
+            _mpView != MultiplayerView.Explore || _mpActiveKey is null || !_multiplayer.Selected(_mpActiveKey)) return;
+        MultiplayerActionAsync("join", JoinSelectedMultiplayerAsync);
     }
 
-    private void MultiplayerJoin_Click(object sender, RoutedEventArgs e) =>
-        MultiplayerActionAsync("join", async token =>
+    private async Task JoinSelectedMultiplayerAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        switch (_multiplayer.Labels().Action)
         {
-            switch (_multiplayer.Labels().Action)
-            {
-                case "refresh": await _multiplayer.RefreshAsync(token); break;
-                case "signIn": await SignInMultiplayerAsync(token); break;
-                case "game": await PickMultiplayerPortAsync(); break;
-                case "workshop": await NavigateToAsync(ShellPage.Workshop); break;
-                default: await _multiplayer.JoinAsync(token); break;
-            }
-        });
+            case "checking": return;
+            case "refresh": await _multiplayer.RefreshAsync(token); break;
+            case "signIn": await SignInMultiplayerAsync(token); break;
+            case "game": PickMultiplayerPort(); break;
+            case "workshop": await NavigateToAsync(ShellPage.Workshop); break;
+            default: await _multiplayer.JoinAsync(token); break;
+        }
+    }
 
     private async Task<bool> TrustMultiplayerAsync(MultiplayerServer server, CancellationToken token) =>
         await MpDialogAsync("community", server.Name + "\n" + MpText("unverified") +
