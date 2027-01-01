@@ -11,6 +11,7 @@
     <Compile Include="../../../src/Engine/LauncherPaths.cs" />
     <Compile Include="../../../src/Engine/LauncherPortOperation.cs" />
     <Compile Include="../../../src/Engine/LauncherSaves.cs" />
+    <Compile Include="../../../src/Engine/PortSaveEnvironment.cs" />
     <Compile Include="../../../src/Engine/LauncherSaves.Folders.cs" />
     <Compile Include="../../../src/Mcp/McpFilePolicy.cs" />
     <Compile Include="../../../src/Mcp/McpFileSession.cs" />

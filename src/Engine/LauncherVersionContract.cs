@@ -363,6 +363,16 @@ internal static class LauncherVersionContract
         return null;
     }
 
+    private static string ExpandEnvironmentValue(string key, string value, VersionContractContext context,
+        IReadOnlyDictionary<string, string> settings)
+    {
+        // An absent root must not turn "{dataDir}/data" into a drive-relative "/data".
+        if (string.IsNullOrWhiteSpace(context.DataDir) && value.Contains("{dataDir}", StringComparison.OrdinalIgnoreCase)
+            && (key.EndsWith("_DATA_DIR", StringComparison.OrdinalIgnoreCase) || key.EndsWith("_HOME", StringComparison.OrdinalIgnoreCase)))
+            return string.Empty;
+        return Expand(value, context, settings);
+    }
+
     /// <summary>展开 version.json 的 launch.environment，供主启动与 extras 子命令共用。</summary>
     internal static Dictionary<string, string> BuildLaunchEnvironment(RepositoryVersion version,
         VersionContractContext context, IReadOnlyDictionary<string, string>? resolvedSettings = null)
@@ -371,7 +381,7 @@ internal static class LauncherVersionContract
         var env = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach ((string key, string value) in version.Launch.Environment)
         {
-            string expanded = Expand(value, context, settings);
+            string expanded = ExpandEnvironmentValue(key, value, context, settings);
             if (key.Length > 0 && expanded.Length > 0)
                 env[key] = expanded;
         }
@@ -635,7 +645,7 @@ internal static class LauncherVersionContract
         }
         foreach ((string key, string value) in precompile.Environment)
         {
-            string expanded = Expand(value, context, settings);
+            string expanded = ExpandEnvironmentValue(key, value, context, settings);
             if (key.Length > 0 && expanded.Length > 0)
                 env[key] = expanded;
         }
@@ -679,7 +689,7 @@ internal static class LauncherVersionContract
             if (char.IsLetterOrDigit(c) || c == '_')
                 cleaned[length++] = c;
         }
-        return length == 0 ? "DARNER" : new string(cleaned, 0, length);
+        return length == 0 ? "DARNER" : PortSaveEnvironment.RuntimePrefix(new string(cleaned, 0, length));
     }
 
     internal static string HomeEnvKey(string portExe) => PortEnvPrefix(portExe) + "_HOME";
@@ -690,11 +700,8 @@ internal static class LauncherVersionContract
     /// 把缓存根交给端口。契约声明的那个变量优先（Darner 是 <c>DARNER_CACHE_DIR</c>），
     /// 并且必须压过契约里可能自带的取值：缓存根要跟着启动器的私有目录走，
     /// 否则端口会退到它自己的全局缓存去，索引和产物又分到两个目录。
-    /// HOME 与 DATA_DIR 决定存档与端口设置文件的位置：契约没写时分别补
-    /// <c>&lt;PREFIX&gt;_HOME=&lt;dataDir&gt;</c> 和 <c>&lt;PREFIX&gt;_DATA_DIR=&lt;dataDir&gt;\data</c>，
-    /// 既防止 ReVIctory / foxhound / jaxe 等只认 <c>*_DATA_DIR</c> 的端口回落到
-    /// <c>%LOCALAPPDATA%\&lt;端口名&gt;\data</c>，又让两者统一落在 <c>&lt;dataDir&gt;\data\&lt;titleId&gt;\saves</c>；
-    /// 契约已显式声明 <c>*_DATA_DIR</c> 的仓库（larp 全系、mandy）则原样保留。
+    /// 存档优先采用契约显式声明的目录。缺项时按运行时的真实前缀和布局补齐，
+    /// 避免可执行文件的别名把同一份进度分到两处。
     /// </summary>
     private static void ApplyShaderCacheEnvironment(RepositoryVersion version, Dictionary<string, string> env,
         string cacheDir, string portExe, string? contextDataDir = null)
@@ -707,14 +714,16 @@ internal static class LauncherVersionContract
         bool isEngineHook = LauncherEngineHook.IsContract(version)
             || string.Equals(Path.GetFileName(portExe), "enginehook.exe", StringComparison.OrdinalIgnoreCase);
 
-        string homeKey = HomeEnvKey(portExe);
-        if (homeKey.Length > 0 && !env.ContainsKey(homeKey))
+        string prefix = PortEnvPrefix(portExe);
+        string EnvKey(string name) => env.Keys.FirstOrDefault(key => key.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? name;
+        string homeKey = EnvKey(prefix + "_HOME");
+        if (!env.TryGetValue(homeKey, out var home) || string.IsNullOrWhiteSpace(home))
             env[homeKey] = isEngineHook ? LauncherEngineHook.ResolveHomeDir(dataDir) : dataDir;
 
         // EngineHook 3.3+ 明确拒绝 ENGINEHOOK_DATA_DIR，数据与存档统一由 ENGINEHOOK_HOME 管理。
-        string dataDirKey = DataDirEnvKey(portExe);
-        if (!isEngineHook && dataDirKey.Length > 0 && !env.ContainsKey(dataDirKey))
-            env[dataDirKey] = Path.Combine(dataDir, "data");
+        string dataDirKey = EnvKey(prefix + "_DATA_DIR");
+        if (!isEngineHook && (!env.TryGetValue(dataDirKey, out var root) || string.IsNullOrWhiteSpace(root)))
+            env[dataDirKey] = PortSaveEnvironment.DefaultDataRoot(prefix, dataDir);
     }
 
     /// <summary>着色器缓存目录：设置表里的 path 值优先，其次 shaderCache.defaultPath，最后回落到缓存目录。</summary>

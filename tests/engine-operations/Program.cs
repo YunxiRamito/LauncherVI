@@ -14,12 +14,13 @@ bool extrasOnly = args.Length == 2 && args[1] == "--extras";
 bool shadersOnly = args.Length == 2 && args[1] == "--shaders-only";
 bool backupsOnly = args.Length == 2 && args[1] == "--save-backups";
 bool foldersOnly = args.Length == 2 && args[1] == "--save-folders";
+bool routesOnly = args.Length == 2 && args[1] == "--save-routes";
 bool workshopSavesOnly = args.Length == 2 && args[1] == "--workshop-saves";
 bool flyoutOnly = args.Length == 2 && args[1] == "--flyout-ini";
 bool portOnly = args.Length == 2 && args[1] == "--port-operation";
 bool presetsOnly = args.Length == 2 && args[1] == "--presets";
-if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !foldersOnly && !workshopSavesOnly && !flyoutOnly && !portOnly && !presetsOnly) || !Path.IsPathFullyQualified(args[0]))
-    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--save-folders|--workshop-saves|--flyout-ini|--port-operation|--presets].");
+if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !foldersOnly && !routesOnly && !workshopSavesOnly && !flyoutOnly && !portOnly && !presetsOnly) || !Path.IsPathFullyQualified(args[0]))
+    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--save-folders|--save-routes|--workshop-saves|--flyout-ini|--port-operation|--presets].");
 
 // Never clean the caller's directory. Each run owns only this fresh child.
 string root = Path.Combine(Path.GetFullPath(args[0]), $"engine-checks-{Guid.NewGuid():N}");
@@ -694,6 +695,15 @@ try
         if (flyoutOnly)
         {
             Console.WriteLine($"PASS: {passed} flyout INI checks");
+            return;
+        }
+    }
+    if (routesOnly || focused || backupsOnly || args.Length == 1)
+    {
+        await PortSaveRouteChecks.RunAsync(Path.Combine(root, "port-save-routes"), Check, SaveFixture);
+        if (routesOnly)
+        {
+            Console.WriteLine($"PASS: {passed} port save route checks");
             return;
         }
     }

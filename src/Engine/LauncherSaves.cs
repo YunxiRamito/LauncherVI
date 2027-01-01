@@ -611,21 +611,7 @@ internal static partial class LauncherSaves
             return false;
         if (!Directory.Exists(ProfileSaves(home)))
             return false;
-        bool routed = false;
-        foreach (string port in new[] { prefix, "LARP", "LEONIDA", "DARNER" })
-        {
-            if (env.ContainsKey(port + "_DATA_DIR"))
-            {
-                env[port + "_DATA_DIR"] = Path.Combine(home, "data");
-                routed = true;
-            }
-            if (env.ContainsKey(port + "_HOME"))
-            {
-                env[port + "_HOME"] = home;
-                routed = true;
-            }
-        }
-        return routed;
+        return PortSaveEnvironment.RouteProfile(env, home, prefix);
     }
 
     internal static string ResolveSavesDir(LauncherSettings? settings)
@@ -668,29 +654,18 @@ internal static partial class LauncherSaves
                 ? LauncherPaths.DataDir
                 : Path.Combine(LauncherPaths.DataDir, "data");
 
-    // 其它布局只提供 titleId 提示，不能把另一端口的存档目录当成当前写入目标。
+    // Never infer the title from another port when this runtime is still empty.
     private static string ResolveTitleSavesDir(string titleRoot)
     {
-        if (DescribeDirectRoot(titleRoot) is { } root)
-            return root.SavesDir;
-
-        string titleId = DiscoverRoots().Select(r => r.TitleId).FirstOrDefault(id => id.Length > 0) ?? "7952987A";
-        return Path.Combine(titleRoot, titleId, "saves");
+        string known = Path.Combine(titleRoot, "7952987A", "saves");
+        return Directory.Exists(known) ? known : DescribeDirectRoot(titleRoot)?.SavesDir ?? known;
     }
 
     /// <summary>根据启动计划的 *_DATA_DIR / *_HOME 环境变量解析游戏进程实际读取的 saves 目录。</summary>
     internal static string ResolveRuntimeSavesDir(IReadOnlyDictionary<string, string> env, string defaultDataDir)
     {
-        // 所有声明 *_DATA_DIR 的端口（larp / larp-amd / DelusionFix / CNF-Larp / mandy / ReVIctory / foxhound / jaxe）
-        // 均直接在 <*_DATA_DIR>/<titleId>/saves 下读写存档（不再额外套一层 data/）。
-        foreach ((string key, string value) in env)
-        {
-            if (!string.IsNullOrWhiteSpace(value)
-                && key.EndsWith("_DATA_DIR", StringComparison.OrdinalIgnoreCase))
-            {
-                return ResolveTitleSavesDir(value);
-            }
-        }
+        if (!PortSaveEnvironment.TryDataRoot(env, out var root)) return string.Empty;
+        if (root is not null) return ResolveTitleSavesDir(root);
 
         foreach ((string key, string value) in env)
         {
