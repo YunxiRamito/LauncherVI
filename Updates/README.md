@@ -68,7 +68,9 @@
 
 更新助手已接入设置页更新流程。发行包内只交付其 apphost、托管入口、依赖描述和 `LauncherVI.UpdateHelper.files`；.NET 文件与主程序位于同一目录。更新前按构建生成的清单把助手运行环境复制到安装目录以外的独立位置，不从远端另下助手。临时空间不足时停止，不先退出或删除当前安装。启动器健康确认和回滚逻辑保持独立于新包。仍不承诺停电时无缝恢复：覆盖过程中被改写的文件逐个原地替换，中途掉电会留下「部分文件是新版」的状态；备份目录保留以便恢复。
 
-专项验证：在 Windows 上对刚发布的 x64 包运行 `tests/shared-updater/Run-Checks.ps1 -Dist <包目录>`（不打开 Launcher UI）。更新清单/签名/八源测速/固定源回退/代理与直连来源归属/重定向白名单测试使用锁定 .NET 8 SDK（`8.0.425`）运行 `dotnet run --project Updates/test/UpdateChecks.csproj -c Release -- <项目内专用临时目录>`。
+在 Windows 仓库根目录运行 `pwsh -NoProfile -File tools/Test-InstalledRuntime.ps1 -Configuration Release`，复现 CI 的[热更新包与回滚检查](../docs/development/verification.md#热更新包与回滚)。已有 x64 发布目录时，可用 `dotnet run --project tests/shared-updater/SharedUpdaterChecks.csproj -c Release -- <包目录>` 运行小型模拟包用例。两种方式均不打开启动器主界面。
+
+更新清单、签名、八源测速、固定源回退、代理与直连来源归属、重定向白名单测试使用锁定的 .NET 8 SDK（`8.0.425`），运行 `dotnet run --project Updates/test/UpdateChecks.csproj -c Release -- <项目内专用临时目录>`。
 
 通过 127.0.0.1:7890 查阅 [Velopack](https://github.com/velopack/velopack) 的安装、更新和重启边界，并参考本机 Dafeiyu-Go 的 UpdateMetadataReader、UpdateSupport、InstallerUpdateService。未引入 Velopack 包，也未复用 Dafeiyu-Go 的未签名回退路径。
 
@@ -81,6 +83,8 @@
 
 - **覆盖式应用**：`ApplyZipAsync` 只写 zip 里有的文件，内容相同的直接跳过（运行时文件的 mtime 不会被刷新），zip 里没有的东西（运行时、SDK、用户自己拖进来的插件）原地留着。内容不同的文件覆盖前先备份，回滚时按备份还原并删掉这次新建的文件/目录。
 - **运行时指纹**：清单里有 `runtime` 字段（`net=<coreclr 版本>;winui=<WinUI 版本>;sdk=<Windows SDK 投影版本>`，见 `UpdateRuntimeIdentity`）。客户端与助手都拿它比对本机运行时；不一致就拒绝 zip 覆盖（`UpdateRuntimeChangedException` / 助手退出码 66），提示用户走安装包。运行时版本一变就必须换安装包，这是硬约束。
+  - **WinUI 的语言差异**　2.0.0 至 2.0.0.2 包含同一套 WinUI。Windows 读取美式英语资源时返回 `3.1.8.2607`，读取简中、繁中或日语资源时返回 `3.1.8.2503`。客户端和助手核对主 DLL 及中英文资源的长度与 SHA-256，打包端核对全部 87 个文件。仅在对应检查通过后，才按已签名的 `3.1.8.2503` 生成指纹。清单比较仍要求完全一致。
+  - **已有安装**　旧客户端在下载和交接前会运行它自己的版本检查。若它已因上述差异拒绝更新，需先用含修复的完整安装包覆盖安装一次。请勿手动替换 DLL、删除语言文件或修改签名清单。
 - **旧布局清理**：`LegacyRemovedDirectories`（当前是 `info-host`）在覆盖时整体移到备份目录；安装器另有 `[InstallDelete]` 负责覆盖安装时清掉它。
 
 旧客户端（0.2.1.3 及以前）没有指纹校验：它们拿到 app-only zip 会整目录替换，但新 exe 起不来，健康握手失败会触发回滚，安装目录保持原样。也就是说这类包不会把旧客户端变砖，只是它们更新不上，需要走安装包。

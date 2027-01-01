@@ -12,7 +12,8 @@ internal static class BackgroundUpdate
     internal readonly record struct Download(string Directory, string Path, Uri? Source);
 
     internal static async Task RunAsync(UpdateOperation operation, UpdateRelease release, CancellationToken lifetime,
-        Func<CancellationToken> readNetwork, Func<bool> current, Func<bool> eligible, Func<CancellationToken, Action<int>, Task<Download>> download,
+        Func<CancellationToken> readNetwork, Func<bool> current, Func<bool> eligible,
+        Func<UpdateRelease, CancellationToken, Task> validateRuntime, Func<CancellationToken, Action<int>, Task<Download>> download,
         Action<UpdateUiSnapshot> publish, Action<VerifiedUpdatePackage> accept, Action<Uri?> displaySource,
         Action<Exception> displayFailed, Action<Exception> failed,
         Action resume)
@@ -41,6 +42,8 @@ internal static class BackgroundUpdate
         try
         {
             Progress(0);
+            if (!Active()) return;
+            await validateRuntime(release, request.Token);
             if (!Active()) return;
             var result = await download(request.Token, Progress);
             var package = UpdatePackageTransfer.StageBackground(result.Directory, result.Path, release,

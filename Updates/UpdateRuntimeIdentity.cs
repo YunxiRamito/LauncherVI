@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 
 namespace LauncherVI.Updates;
 
@@ -29,6 +30,17 @@ public static class UpdateRuntimeIdentity
         ("sdk", "Microsoft.Windows.SDK.NET.dll"),
     ];
 
+    // GetFileVersionInfo merges strings from the preferred .mui file. In the
+    // released 2.0 builds the same WinUI binary reports 2607 in en-US and 2503
+    // in zh-CN. Bind the signed manifest identity to the actual binary and both
+    // resources, never to an equivalence between two arbitrary version strings.
+    private static readonly (string Path, long Length, string Sha256)[] ReleasedWinUi =
+    [
+        ("Microsoft.ui.xaml.dll", 15083832, "54C4BCAF6A0A4E64A7E4BAB5E9CAC56571759042ABE3D3F38916BFFB248C52EC"),
+        ("en-us/Microsoft.ui.xaml.dll.mui", 25912, "AC77B8C784E13A86814777A3D379881F56AC15B8A88F3393B777B4DBFCFFDF41"),
+        ("zh-CN/Microsoft.ui.xaml.dll.mui", 21304, "936EE051A479896C48D8B880C1E5578239788A7E5CD2E6B3E8EF8D8E785562A9"),
+    ];
+
     /// <summary>
     /// 按安装目录里的运行时文件算指纹，例如 <c>net=8.0.3126.42015;winui=3.1.8.2503;sdk=10.0.22621.55</c>。
     /// 缺任何一个文件、或版本号异常，返回空串（= 不可用于 zip 更新）。
@@ -57,6 +69,7 @@ public static class UpdateRuntimeIdentity
                 string path = Path.Combine(installDirectory, fileName);
                 if (!File.Exists(path)) return string.Empty;
                 version = Normalize(FileVersionInfo.GetVersionInfo(path).FileVersion);
+                if (label == "winui") version = WinUiVersion(installDirectory, version);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException)
             {
@@ -66,6 +79,20 @@ public static class UpdateRuntimeIdentity
             parts.Add(label + "=" + version);
         }
         return string.Join(";", parts);
+    }
+
+    internal static string WinUiVersion(string directory, string reported)
+    {
+        if (reported is not ("3.1.8.2503" or "3.1.8.2607")) return reported;
+        foreach (var file in ReleasedWinUi)
+        {
+            var info = new FileInfo(Path.Combine(directory, file.Path));
+            if (!info.Exists || info.Length != file.Length || info.LinkTarget is not null ||
+                info.Directory?.LinkTarget is not null) return string.Empty;
+            using var stream = info.OpenRead();
+            if (Convert.ToHexString(SHA256.HashData(stream)) != file.Sha256) return string.Empty;
+        }
+        return "3.1.8.2503";
     }
 
     /// <summary>本地指纹与清单里的指纹是否一致（空串永不匹配）。</summary>

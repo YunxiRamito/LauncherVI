@@ -188,7 +188,7 @@ public sealed partial class MainWindow
             !_updateHandoffInProgress && EligibleForSilentUpdate(release) && !GameOrLaunchActive;
 
         return BackgroundUpdate.RunAsync(_backgroundDownload, release, _modules.Update.Token, () => _network.NetworkToken, Current, Eligible,
-            DownloadAsync, PublishUpdateState, Accept, DisplaySource,
+            UpdateInstall.ValidateRuntimeAsync, DownloadAsync, PublishUpdateState, Accept, DisplaySource,
             error => _modules.Update.Report("update.download.display", error),
             error => LauncherLog.Write("update", $"后台静默下载失败（回落为手动提示）：{error.GetType().Name}"),
             () =>
@@ -199,7 +199,6 @@ public sealed partial class MainWindow
 
         async Task<BackgroundUpdate.Download> DownloadAsync(CancellationToken token, Action<int> progress)
         {
-            EnsureUpdateRuntimeMatches(release);
             using var feed = CreateUpdateOperationClient();
             string staging = _staging.UpdateStagingDirectory();
             string package = await TrackPackageDownloadAsync(feed, release, staging, token, progress, background: true);
@@ -443,19 +442,6 @@ public sealed partial class MainWindow
         }
     }
 
-
-
-    /// <summary>
-    /// 自更新 zip 不带运行时：下载之前先确认这台的运行时就是清单假设的那份。
-    /// 对不上的话下面会抛 <see cref="UpdateRuntimeChangedException"/>，UI 提示走安装包。
-    /// </summary>
-    private static void EnsureUpdateRuntimeMatches(UpdateRelease release)
-    {
-        string installed = UpdateRuntimeIdentity.Capture(AppContext.BaseDirectory);
-        if (!UpdateRuntimeIdentity.Matches(installed, release.Runtime) || !release.HasRequiredFonts(AppContext.BaseDirectory))
-            throw new UpdateRuntimeChangedException(installed, release.Runtime);
-    }
-
     /// <summary>取某个版本的 release notes 原文；取不到返回空结果（没有日志不该挡住更新）。</summary>
     private async Task<UpdateNotesResult> FetchUpdateNotesAsync(string version, Uri? feedUri, CancellationToken cancellation)
     {
@@ -541,7 +527,7 @@ public sealed partial class MainWindow
     {
         bool Current() => !_closed && !_exitRequested && ReferenceEquals(release, _availableUpdate);
         var result = await UpdateInstall.SelectAsync(release, token, Current,
-            () => GameOrLaunchActive || _portOperation.IsBusy, () => EnsureUpdateRuntimeMatches(release),
+            () => GameOrLaunchActive || _portOperation.IsBusy, UpdateInstall.ValidateRuntimeAsync,
             CancelBackgroundDownload, () => _verifiedUpdatePackage, ClearStagedUpdate, () => _network.NetworkToken,
             _staging.UpdateStagingDirectory, DownloadAsync, InstallAsync);
         if (result == UpdateInstall.Result.Busy)
