@@ -922,7 +922,7 @@ public sealed partial class LauncherConsolePane : UserControl
             Directory.CreateDirectory(LauncherPaths.LogDir);
             string exportPath = Path.Combine(LauncherPaths.LogDir, $"launcher-export-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
             File.WriteAllText(exportPath, BuildTranscript(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            LauncherPaths.OpenExternal(LauncherPaths.LogDir);
+            LauncherPaths.RevealInExplorer(exportPath);
             LauncherLog.Write("console", $"{Text("consoleExportLog")}（{exportPath}）");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
