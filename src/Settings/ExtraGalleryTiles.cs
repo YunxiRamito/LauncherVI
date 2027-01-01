@@ -163,21 +163,15 @@ internal sealed class ExtraGalleryTiles(LauncherDialogTheme theme)
         };
         async void LoadVisible()
         {
-            if (!visible || !frame.IsLoaded || tried || loading != null || LauncherOnlineStatus.Current.Mode == OnlineMode.Offline) return;
-            using var request = CancellationTokenSource.CreateLinkedTokenSource(LauncherOnlineStatus.NetworkToken);
+            if (!visible || !frame.IsLoaded || tried || loading != null) return;
+            using var request = new CancellationTokenSource();
             loading = request;
             try
             {
                 await _slots.WaitAsync(request.Token);
                 try
                 {
-                    request.CancelAfter(TimeSpan.FromSeconds(10));
-                    var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-                    handler.AllowAutoRedirect = false;
-                    using var client = new HttpClient(OnlineOperation.Guard(handler)) { MaxResponseContentBufferSize = WorkshopPreview.MaxBytes };
-                    var bytes = await WorkshopPreview.FetchAsync(source, client, request.Token);
-                    if (bytes == null) return;
-                    using var bitmap = await WorkshopPreview.DecodeAsync(bytes, request.Token);
+                    using var bitmap = await LauncherWorkshopClient.LoadPreviewAsync(source, request.Token);
                     if (bitmap == null || request.IsCancellationRequested || !frame.IsLoaded) return;
                     var image = new WriteableBitmap(bitmap.PixelWidth, bitmap.PixelHeight);
                     bitmap.CopyToBuffer(image.PixelBuffer);

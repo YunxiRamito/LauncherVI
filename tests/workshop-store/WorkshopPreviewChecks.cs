@@ -9,13 +9,23 @@ internal sealed class WorkshopPreviewChecks : HttpMessageHandler
     public bool Chunked;
     public bool FailFirst;
     public Uri? LastRequest;
+    private string? _etag, _ifNoneMatch;
+    private DateTimeOffset? _modified, _ifModifiedSince;
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Calls++;
         LastRequest = request.RequestUri;
+        _ifNoneMatch = request.Headers.IfNoneMatch.SingleOrDefault()?.ToString();
+        _ifModifiedSince = request.Headers.IfModifiedSince;
         var status = FailFirst && Calls == 1 ? HttpStatusCode.ServiceUnavailable : Status;
-        var result = new HttpResponseMessage(status) { RequestMessage = request, Content = new ByteArrayContent(Data) };
+        var result = new HttpResponseMessage(status)
+        {
+            RequestMessage = request,
+            Content = new ByteArrayContent(status == HttpStatusCode.NotModified ? [] : Data),
+        };
+        if (_etag != null) result.Headers.ETag = new(_etag);
+        result.Content.Headers.LastModified = _modified;
         if (Chunked) result.Content.Headers.ContentLength = null;
         if (Status == HttpStatusCode.Redirect) result.Headers.Location = new Uri("https://example.org/cover.jpg");
         return Task.FromResult(result);
@@ -196,5 +206,75 @@ internal sealed class WorkshopPreviewChecks : HttpMessageHandler
         Require(await WorkshopPreview.FetchAsync(items[0], client, default) is null, "size cap");
         handler.Chunked = true;
         Require(await WorkshopPreview.FetchAsync(items[0], client, default) is null, "chunked size cap");
+
+        string directory = Path.Combine(Environment.GetEnvironmentVariable("LAUNCHER_VI_DATA")!, "previews");
+        var cache = new WorkshopPreviewCache(directory);
+        var server = new WorkshopPreviewChecks
+        {
+            _etag = "\"first\"",
+            _modified = DateTimeOffset.UnixEpoch.AddDays(1),
+            Data = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADUlEQVR4AQECAP3/AIAAggCBw24l4AAAAABJRU5ErkJggg=="),
+        };
+        using var online = new HttpClient(server);
+        async Task<int?> WidthAsync(HttpClient? connection)
+        {
+            using var image = await cache.LoadAsync(theme, connection, default);
+            return image?.PixelWidth;
+        }
+
+        var widths = await Task.WhenAll(WidthAsync(online), WidthAsync(online));
+        Require(widths.All(width => width == 1) && server.Calls == 1,
+            "concurrent views share the verified preview");
+        cache = new WorkshopPreviewCache(directory);
+        server.Status = HttpStatusCode.NotModified;
+        Require(await WidthAsync(online) == 1 && server.Calls == 2 && server._ifNoneMatch == server._etag,
+            "reopen validates the ETag and decodes the cached PNG on 304");
+
+        theme = theme with { UpdatedAt = "2027-01-02T00:00:00Z" };
+        server.Status = HttpStatusCode.OK;
+        server._etag = null;
+        server.Data = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAADklEQVR4AQEDAPz/AICAAYMBAUXDDBAAAAAASUVORK5CYII=");
+        Require(await WidthAsync(online) == 2 && server.Calls == 3 && server._ifNoneMatch == "\"first\"",
+            "changed artwork at the same URL and package version replaces the cached image");
+        cache = new WorkshopPreviewCache(directory);
+        server.Status = HttpStatusCode.NotModified;
+        Require(await WidthAsync(online) == 2 && server._ifNoneMatch == null && server._ifModifiedSince == server._modified,
+            "Last-Modified validates artwork without an ETag");
+
+        cache = new WorkshopPreviewCache(directory);
+        server.Status = HttpStatusCode.OK;
+        byte[] png = server.Data;
+        server.Data = [0xff, 0xd8, 0xff];
+        await WidthAsync(online);
+        cache = new WorkshopPreviewCache(directory);
+        Require(await WidthAsync(null) == 2 && server.Calls == 5, "invalid replacement preserves the offline preview");
+        string file = Directory.GetFiles(directory, "*.preview").Single();
+        byte[] damaged = await File.ReadAllBytesAsync(file);
+        damaged[^1] ^= 1;
+        await File.WriteAllBytesAsync(file, damaged);
+        server.Data = png;
+        Require(await WidthAsync(online) == 2 && server.Calls == 6 && server._ifNoneMatch == null && server._ifModifiedSince == null,
+            "corrupt cache must be downloaded unconditionally");
+
+        static Uri Artwork(string digest) => new($"https://dl.ramirinko.top/workshop/previews/{digest}.png");
+        string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(png)).ToLowerInvariant();
+        var mod = items[0] with { PreviewImage = Artwork(hash), Version = "1" };
+        using var first = await cache.LoadAsync(mod, online, default);
+        Require(first?.PixelWidth == 2 && server.Calls == 7, "download and verify a content-addressed preview");
+        cache = new WorkshopPreviewCache(directory);
+        using var reused = await cache.LoadAsync(mod with { Version = "2" }, online, default);
+        Require(reused?.PixelWidth == 2 && server.Calls == 7,
+            "matching image digest skips HTTP even after restart and a package update");
+        var changed = mod with { PreviewImage = Artwork(new string('a', 64)) };
+        using var rejected = await cache.LoadAsync(changed, online, default);
+        Require(rejected == null && server.Calls == 8, "reject valid PNG bytes with the wrong image digest");
+        string pinnedFile = Directory.GetFiles(directory, "*.preview").Single(path => path != file);
+        await File.WriteAllBytesAsync(pinnedFile, [1, 2, 3]);
+        using var restored = await cache.LoadAsync(mod, online, default);
+        Require(restored?.PixelWidth == 2 && server.Calls == 9 && server._ifModifiedSince == null,
+            "a short local file cannot satisfy an image digest");
+        var wrongOrigin = mod with { PreviewImage = new Uri($"https://example.org/workshop/previews/{hash}.png") };
+        using var blocked = await cache.LoadAsync(wrongOrigin, online, default);
+        Require(blocked == null && server.Calls == 9, "cache hits still require an approved image origin");
     }
 }
