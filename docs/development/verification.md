@@ -17,7 +17,7 @@
 
 ## 按改动选最小验证
 
-独立版 CNF 存档在 Windows 上运行 `dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --save-routes` 及同入口的 `--save-backups`。验证多个服务目录、清单条目顺序、版本号、畸形清单、单槽和完整备份，以及与其他端口的隔离。实机核对需使用独立测试数据。
+独立版 CNF 存档在 Windows 上运行 `dotnet run --project tests/engine-operations -- $env:GTAVI_TMP --save-routes` 及同入口的 `--save-backups`。验证多个服务目录、清单条目顺序、版本号、畸形清单、单槽和完整备份，以及与其他端口的隔离。另在受管临时目录运行 `dotnet run --project tests/mcp-server/save-folders`，检查指定仓库备份时的源目录、历史分区和当前选择。实机核对需使用独立测试数据。
 
 独立版 CNF 首次音频准备在 Windows 上运行 `dotnet run --project tests/cnf-audio-preparation`。测试使用离屏模拟进程，覆盖身份与控件校验、量程、读取超时、界面失效后恢复、取消和游戏窗口交接。配合 `tests/launch-progress` 与 `tests/game-exit` 检查进度和关闭请求。真机另用独立的空缓存测试扫描、转换和取消，确认正常启动后游戏窗口可见。切勿清空玩家缓存来制造首次启动。
 
