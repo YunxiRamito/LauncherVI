@@ -40,6 +40,8 @@ namespace DeepSeekHarnessLauncher
     internal sealed class InfoWindow
     {
         private const int WindowWidth = 380;
+        // Keep the upload amount and scout progress legible at the same width on scaled displays.
+        private const int ProgressMinWidthDip = 292;
         private const int NoticeWindowWidth = 480;
 
         /// <summary>带进度条的更新态高度。</summary>
@@ -109,6 +111,10 @@ namespace DeepSeekHarnessLauncher
         private Border _noticeIcon;
         private readonly NativeMethods.SubclassProc _windowProc;
         private readonly bool _reduceMotion;
+        private readonly SolidColorBrush _cloudAccent;
+        private SolidColorBrush _scoutAccent;
+        private SolidColorBrush ProgressAccent => _scoutAccent ?? _cloudAccent;
+        private bool _completionSweepPending;
         private bool _hovered;
         private long _dismissAt;
         private readonly uint _dismissMessage = NativeMethods.RegisterWindowMessageW("LauncherVI.InfoHost.Dismiss.v1");
@@ -155,10 +161,11 @@ namespace DeepSeekHarnessLauncher
         private bool _firstFrameRendered;
         private bool _closed;
 
-        public InfoWindow(DispatcherQueue dispatcher, bool reduceMotion = false)
+        public InfoWindow(DispatcherQueue dispatcher, bool reduceMotion = false, bool cloudBackup = false)
         {
             _dispatcher = dispatcher;
-            _reduceMotion = reduceMotion || !new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+            bool highContrast = LauncherAppearance.IsHighContrast();
+            _reduceMotion = reduceMotion || highContrast || !new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
             _windowProc = HandleWindowMessage;
 
             _window = new WinUIWindow();
@@ -226,6 +233,13 @@ namespace DeepSeekHarnessLauncher
             };
             indicator.Children.Add(_resultIcon);
             var noticeBlue = GetNoticeAccent();
+            if (cloudBackup)
+            {
+                _cloudAccent = highContrast
+                    ? new SolidColorBrush(new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.Foreground))
+                    : LauncherAppearance.IsDark() ? noticeBlue : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0xA6, 0x69, 0x00));
+                _ring.Foreground = _cloudAccent;
+            }
             _noticeIcon = new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(15),
                 BorderThickness = new Thickness(2), BorderBrush = noticeBlue, Visibility = Visibility.Collapsed,
                 Child = new TextBlock { Text = "!", FontSize = 22, FontWeight = Microsoft.UI.Text.FontWeights.Bold,
@@ -277,6 +291,7 @@ namespace DeepSeekHarnessLauncher
                 Height = 6,
                 Visibility = Visibility.Collapsed
             };
+            if (cloudBackup) _bar.Foreground = _cloudAccent;
             Grid barHost = new Grid { ColumnSpacing = 12, Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
             _barHost = barHost;
             barHost.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(IndicatorBoxSize) });
@@ -291,7 +306,7 @@ namespace DeepSeekHarnessLauncher
                 GradientStops =
                 {
                     new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), Offset = 0 },
-                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x96, 0xF5, 0xE6, 0xFF), Offset = 0.5 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x96, 0xFF, 0xFF, 0xFF), Offset = 0.5 },
                     new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), Offset = 1 },
                 }
             };
@@ -369,7 +384,7 @@ namespace DeepSeekHarnessLauncher
                 _firstFrameTimer?.Stop();
                 StopResultTimer();
                 _slideTimer?.Stop();
-                StopStarScoutEffects();
+                StopProgressEffects();
                 NativeMethods.RemoveWindowSubclass(hwnd, _windowProc, 1);
                 LauncherAppearance.Unregister(_window);
                 _closed = true;
@@ -617,6 +632,7 @@ namespace DeepSeekHarnessLauncher
             if (_slideClosing)
                 _ = FinishCloseAsync();
             else if (_state == WindowState.Notice) QueueNoticeDisplayReceipt();
+            else if (_completionSweepPending) PlayCompletionSweep();
         }
 
         private async Task FinishCloseAsync()
@@ -780,6 +796,7 @@ namespace DeepSeekHarnessLauncher
         {
             try
             {
+                StopProgressEffects();
                 _state = WindowState.Result;
                 _bar.Visibility = Visibility.Collapsed;
                 if (!String.IsNullOrWhiteSpace(title))
@@ -795,6 +812,9 @@ namespace DeepSeekHarnessLauncher
                 StopResultTimer();
                 PlayResultSwap(outcome);
                 ApplyStateSize();
+                // A result-only window is still offscreen. Start once it has slid into place.
+                _completionSweepPending = ProgressAccent != null && outcome == InfoOutcome.Success && !_reduceMotion;
+                if (_completionSweepPending && _firstFrameRendered && _slideTimer?.IsRunning != true) PlayCompletionSweep();
             }
             catch
             {
@@ -870,16 +890,13 @@ namespace DeepSeekHarnessLauncher
                     _noticeIcon.Visibility = Visibility.Collapsed;
                     _resultIcon.Opacity = 0;
 
-                    var scoutPurple = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xC8, 0x74, 0xFF));
-                    _ring.Foreground = scoutPurple;
+                    UseScoutAccent();
                     _ring.IsActive = true;
                     _ring.Opacity = 1;
                     _indicator.VerticalAlignment = VerticalAlignment.Center;
 
-                    _bar.Foreground = scoutPurple;
                     _barHost.Visibility = Visibility.Visible;
                     _bar.Visibility = Visibility.Visible;
-                    _barShimmer.Visibility = _reduceMotion ? Visibility.Collapsed : Visibility.Visible;
                     _bar.IsIndeterminate = percent < 0;
                     if (percent >= 0)
                         _bar.Value = Math.Clamp(percent, 0, 100);
@@ -891,7 +908,7 @@ namespace DeepSeekHarnessLauncher
                     _detail.MaxLines = 3;
                     _detail.TextTrimming = TextTrimming.CharacterEllipsis;
 
-                    if (!_reduceMotion) StartStarScoutEffects();
+                    StartProgressEffects();
                     ApplyStateSize();
                 }
                 catch
@@ -906,9 +923,7 @@ namespace DeepSeekHarnessLauncher
             {
                 try
                 {
-                    StopStarScoutEffects();
-                    _bar.Visibility = Visibility.Collapsed;
-                    _barHost.Visibility = Visibility.Collapsed;
+                    UseScoutAccent();
                     ApplyCompleteInfo(
                         ok ? InfoOutcome.Success : InfoOutcome.Warning,
                         String.IsNullOrWhiteSpace(title) ? (ok ? "星探数据已送达总部" : "总部信号微弱") : title,
@@ -920,23 +935,22 @@ namespace DeepSeekHarnessLauncher
             });
         }
 
-        private void StartStarScoutEffects()
+        private void UseScoutAccent()
         {
-            if (_scoutBorderBrush == null)
-                _scoutBorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0x55, 0xC8, 0x74, 0xFF));
+            if (_scoutAccent != null) return;
+            // Also used by result-only frames, including a handoff from a gold cloud upload.
+            _scoutAccent = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xC8, 0x74, 0xFF));
+            _ring.Foreground = _bar.Foreground = _scoutAccent;
+        }
 
-            if (_scoutBorderOverlay != null)
-            {
-                _scoutBorderOverlay.BorderBrush = _scoutBorderBrush;
-                _scoutBorderOverlay.Visibility = Visibility.Visible;
-            }
-
-            if (_scoutAnimTimer != null)
-            {
-                if (!_scoutAnimTimer.IsRunning)
-                    _scoutAnimTimer.Start();
-                return;
-            }
+        private void StartProgressEffects()
+        {
+            if (_reduceMotion || ProgressAccent == null || _scoutAnimTimer != null) return;
+            var accent = ProgressAccent.Color;
+            _scoutBorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0x55, accent.R, accent.G, accent.B));
+            _scoutBorderOverlay.BorderBrush = _scoutBorderBrush;
+            _scoutBorderOverlay.Visibility = Visibility.Visible;
+            _barShimmer.Visibility = Visibility.Visible;
 
             _scoutAnimTimer = _dispatcher.CreateTimer();
             _scoutAnimTimer.Interval = TimeSpan.FromMilliseconds(20);
@@ -945,16 +959,17 @@ namespace DeepSeekHarnessLauncher
             {
                 if (IsClosed)
                 {
-                    StopStarScoutEffects();
+                    StopProgressEffects();
                     return;
                 }
 
                 _scoutPhase += 0.045;
 
-                // 慢速呼吸的星探紫边框（约 2.8s 一周期，alpha 0x34 ↔ 0xB8）
+                // 云存档交接给星探时，沿用同一段呼吸节奏，换为当前任务的颜色。
                 double breath = (Math.Sin(_scoutPhase) + 1.0) * 0.5;
                 byte borderAlpha = (byte)(0x34 + breath * (0xB8 - 0x34));
-                _scoutBorderBrush.Color = Windows.UI.Color.FromArgb(borderAlpha, 0xC8, 0x74, 0xFF);
+                var color = ProgressAccent.Color;
+                _scoutBorderBrush.Color = Windows.UI.Color.FromArgb(borderAlpha, color.R, color.G, color.B);
 
                 // 进度条流光扫过特效（限定在当前已填充进度宽度内）
                 double barWidth = _bar.ActualWidth;
@@ -970,7 +985,7 @@ namespace DeepSeekHarnessLauncher
             _scoutAnimTimer.Start();
         }
 
-        private void StopStarScoutEffects()
+        private void StopProgressEffects()
         {
             if (_scoutAnimTimer != null)
             {
@@ -1086,8 +1101,8 @@ namespace DeepSeekHarnessLauncher
         private void ApplyStateSize()
         {
             if (_state == WindowState.Notice) return;
-            _title.TextWrapping = TextWrapping.NoWrap;
-            _title.MaxLines = 1;
+            _title.TextWrapping = _scoutAccent == null ? TextWrapping.NoWrap : TextWrapping.WrapWholeWords;
+            _title.MaxLines = _scoutAccent == null ? 1 : 2;
             _title.TextTrimming = TextTrimming.CharacterEllipsis;
             _barHost.Visibility = _state == WindowState.Update ? Visibility.Visible : Visibility.Collapsed;
             _indicator.VerticalAlignment = VerticalAlignment.Center;
@@ -1097,9 +1112,10 @@ namespace DeepSeekHarnessLauncher
             _detail.TextTrimming = TextTrimming.CharacterEllipsis;
             _detail.MaxLines = _state == WindowState.Update ? 2 : MaxDetailLines;
             double scale = LayoutScale();
-            _panel.Measure(new Windows.Foundation.Size(WindowWidth / scale - 2, Double.PositiveInfinity));
+            double width = ProgressAccent == null ? WindowWidth : Math.Max(WindowWidth, Math.Ceiling(ProgressMinWidthDip * scale));
+            _panel.Measure(new Windows.Foundation.Size(width / scale - 2, Double.PositiveInfinity));
             double minimum = _state == WindowState.Update ? WindowHeight : CompactHeight;
-            Resize(WindowWidth, Math.Max(minimum, Math.Ceiling((_panel.DesiredSize.Height + 2) * scale)), true);
+            Resize(width, Math.Max(minimum, Math.Ceiling((_panel.DesiredSize.Height + 2) * scale)), true);
         }
 
         /// <summary>描述按两行算基准高度，超过两行每多一行加 ExtraDetailLineHeight。</summary>
@@ -1170,6 +1186,7 @@ namespace DeepSeekHarnessLauncher
                     StopResultTimer();
                     ResetIndicator();
                     _bar.Visibility = Visibility.Visible;
+                    StartProgressEffects();
                     if (!string.IsNullOrEmpty(title))
                     {
                         _title.Text = title;
@@ -1268,38 +1285,78 @@ namespace DeepSeekHarnessLauncher
             });
         }
 
-        /// <summary>把圈淡出缩小、结果图标淡入放大（组合动画，不依赖 Storyboard 目标名）。</summary>
+        /// <summary>云存档或星探成功后，按当前任务的颜色由左向右扫过整个窗口一次。</summary>
+        private void PlayCompletionSweep()
+        {
+            _completionSweepPending = false;
+            if (IsClosing) return;
+            try
+            {
+                var compositor = ElementCompositionPreview.GetElementVisual(_root).Compositor;
+                var brush = compositor.CreateLinearGradientBrush();
+                var color = ProgressAccent.Color;
+                color.A = 0;
+                brush.ColorStops.Add(compositor.CreateColorGradientStop(0, color));
+                brush.ColorStops.Add(compositor.CreateColorGradientStop(1, color));
+                color.A = 76;
+                brush.ColorStops.Add(compositor.CreateColorGradientStop(.5f, color));
+                var shine = compositor.CreateSpriteVisual();
+                shine.RelativeSizeAdjustment = Vector2.One;
+                shine.Brush = brush;
+                var sweep = compositor.CreateVector2KeyFrameAnimation();
+                var ease = compositor.CreateCubicBezierEasingFunction(new(.32f, .1f), new(.48f, .95f));
+                sweep.Duration = TimeSpan.FromMilliseconds(780);
+                sweep.InsertKeyFrame(0, new(-.62f, .44f));
+                sweep.InsertKeyFrame(1, new(1.18f, .44f), ease);
+                brush.StartAnimation("StartPoint", sweep);
+                sweep.InsertKeyFrame(0, new(-.18f, .56f));
+                sweep.InsertKeyFrame(1, new(1.62f, .56f), ease);
+                brush.StartAnimation("EndPoint", sweep);
+                ElementCompositionPreview.SetElementChildVisual(_root, shine);
+            }
+            catch (COMException) { /* A missing composition effect must not hide the result. */ }
+        }
+
         private void PlayResultSwap(InfoOutcome outcome)
         {
             try
             {
                 _resultIcon.Visibility = Visibility.Visible;
                 _resultIcon.Opacity = 1;
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_resultIcon,
-                    outcome == InfoOutcome.Success ? "成功" : outcome == InfoOutcome.Information ? "信息提醒" : outcome == InfoOutcome.Warning ? "警告" : "失败");
-                _resultIcon.Glyph = ((char)(outcome == InfoOutcome.Success
-                    ? Symbol.Accept
-                    : (outcome == InfoOutcome.Warning || outcome == InfoOutcome.Information ? Symbol.Important : Symbol.Cancel))).ToString();
-                _resultIcon.Foreground = new SolidColorBrush(
-                    outcome == InfoOutcome.Success
-                        ? Windows.UI.Color.FromArgb(
-                            255,
-                            SuccessGreenR,
-                            SuccessGreenG,
-                            SuccessGreenB)
-                        : (outcome == InfoOutcome.Information
-                            ? Windows.UI.Color.FromArgb(255, 0x00, 0x78, 0xD4)
-                            : outcome == InfoOutcome.Warning
+                if (_cloudAccent != null && _scoutAccent == null)
+                {
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_resultIcon, _detail.Text);
+                    _resultIcon.Glyph = outcome == InfoOutcome.Success ? "\uE753" : "\uE711"; // Cloud / Cancel
+                    _resultIcon.Foreground = _cloudAccent;
+                }
+                else
+                {
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_resultIcon,
+                        outcome == InfoOutcome.Success ? "成功" : outcome == InfoOutcome.Information ? "信息提醒" : outcome == InfoOutcome.Warning ? "警告" : "失败");
+                    _resultIcon.Glyph = ((char)(outcome == InfoOutcome.Success
+                        ? Symbol.Accept
+                        : (outcome == InfoOutcome.Warning || outcome == InfoOutcome.Information ? Symbol.Important : Symbol.Cancel))).ToString();
+                    _resultIcon.Foreground = new SolidColorBrush(
+                        outcome == InfoOutcome.Success
                             ? Windows.UI.Color.FromArgb(
                                 255,
-                                WarningAmberR,
-                                WarningAmberG,
-                                WarningAmberB)
-                            : Windows.UI.Color.FromArgb(
-                                255,
-                                FailureRedR,
-                                FailureRedG,
-                                FailureRedB)));
+                                SuccessGreenR,
+                                SuccessGreenG,
+                                SuccessGreenB)
+                            : (outcome == InfoOutcome.Information
+                                ? Windows.UI.Color.FromArgb(255, 0x00, 0x78, 0xD4)
+                                : outcome == InfoOutcome.Warning
+                                ? Windows.UI.Color.FromArgb(
+                                    255,
+                                    WarningAmberR,
+                                    WarningAmberG,
+                                    WarningAmberB)
+                                : Windows.UI.Color.FromArgb(
+                                    255,
+                                    FailureRedR,
+                                    FailureRedG,
+                                    FailureRedB)));
+                }
             }
             catch
             {

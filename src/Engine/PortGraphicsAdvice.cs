@@ -73,16 +73,23 @@ internal sealed record PortGraphicsAdvice(double Fps, int Target, IReadOnlyDicti
                     _ => on ? "true" : "false"
                 };
         }
-        Select("resolution", resolution switch
+        if (!Select("resolution", resolution switch
         {
             "720p" => "1280x720", "1080p" => "1920x1080", "1440p" => "2560x1440",
             "2160p" or "4k" => "3840x2160", _ => ""
-        });
+        }))
+        {
+            Select("internal_resolution", resolution switch
+            {
+                "1080p" => "1080p", "1440p" => "1440p", "2160p" or "4k" => "2160p", _ => ""
+            });
+        }
         if (console is "series-s" or "series-x") Select("console", console);
         if (rayTracing is "on" or "off") Toggle("rayTracing", rayTracing == "on");
         if (up == "off")
         {
-            Select("upscaler", "off");
+            if (!Select("upscaler", "off"))
+                Select("upscaler", "native");
             Select("fsr", "off");
             Toggle("dlss", false);
         }
@@ -90,7 +97,18 @@ internal sealed record PortGraphicsAdvice(double Fps, int Target, IReadOnlyDicti
         {
             bool dlss = parts[0] == "dlss";
             if (Select("upscaler", parts[0]))
-                Select("upscaler_mode", parts[1]);
+            {
+                if (!Select("upscaler_mode", parts[1]))
+                {
+                    Select("render_scale", parts[1] switch
+                    {
+                        "quality" => "67",
+                        "balanced" => "59",
+                        "performance" => "50",
+                        _ => "",
+                    });
+                }
+            }
             else if (options.ContainsKey("dlss") && Select("fsr", dlss ? "off" : parts[1]))
                 Toggle("dlss", dlss);
         }

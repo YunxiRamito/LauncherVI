@@ -96,16 +96,22 @@ internal static class Program
         try
         {
             string dir = consent.FullName;
-            PluginStartupPolicy.Session Start(bool forced = false, bool failed = false) => new(() => dir, forced, failed);
-            var session = Start();
-            Check("严格模式停用后默认允许 DLL 与声明式组件",
-                !session.StrictMode && !session.StrictForced && !session.DllEntryBlocked &&
-                session.CompatibilityRequested && session.AllowsEntry(code) &&
-                widget.IsLoadable(out _) && session.AllowsEntry(widget));
-            Check("强制严格与读取失败参数在停用后不拦截入口",
-                !Start(forced: true).StrictForced && Start(forced: true).AllowsEntry(code) &&
-                !Start(failed: true).StrictMode && Start(failed: true).AllowsEntry(code) &&
-                session.TrySetCompatibility(false) && session.AllowsEntry(code));
+            string identity = new('A', 64);
+            var early = new PluginStartupPolicy.Compatibility(dir);
+            var writer = new PluginStartupPolicy.Compatibility(dir);
+            Check("新授权只写入下次启动", writer.Set(identity, true) && !writer.Allowed(identity));
+            Check("旧会话首次热加载拒绝其他会话刚授予的身份", !early.Allowed(identity));
+            var restarted = new PluginStartupPolicy.Compatibility(dir);
+            Check("重启授权仅适用原身份", restarted.Allowed(identity) && !restarted.Allowed(new string('B', 64)));
+            Check("撤销重授仍需重启", writer.Set(identity, false) && writer.Set(identity, true) &&
+                !restarted.Allowed(identity));
+            var normal = new PluginStartupPolicy.Session(false, false);
+            var forced = new PluginStartupPolicy.Session(true, false);
+            var failed = new PluginStartupPolicy.Session(false, true);
+            Check("普通模式允许进入隔离加载流程", normal.AllowsEntry(code) && normal.AllowsEntry(widget));
+            Check("显式纯声明模式禁止 DLL", !forced.AllowsEntry(code) && forced.AllowsEntry(widget));
+            Check("偏好读取失败禁止 DLL", !failed.AllowsEntry(code) && failed.AllowsEntry(widget));
+            Check("不完整入口不能当作声明式组件", !forced.AllowsEntry(new PluginManifest { Id = "bad", EntryType = "Entry" }));
             Check("禁用列表漏项不能抹掉显式关闭", PluginStartupPolicy.ShouldDisable(
                 code, "example", false, false, false, false, false));
             Check("普通插件保留禁用列表和首次禁用规则", PluginStartupPolicy.ShouldDisable(
@@ -121,53 +127,6 @@ internal static class Program
                 !PluginStartupPolicy.ShouldDisable(danmaku, PluginStartupPolicy.DanmakuId, true, true, true, null, false) &&
                 PluginStartupPolicy.ShouldDisable(danmaku, PluginStartupPolicy.DanmakuId, true, false, false, false, false) &&
                 PluginStartupPolicy.ShouldDisable(danmaku, PluginStartupPolicy.DanmakuId, true, false, false, null, true));
-
-            /* 严格模式回归用例已暂时注释停用
-            string marker = Path.Combine(dir, "plugins-dll-consent.v1");
-            var strict = Start();
-            Check("初始未授权", !PluginStartupPolicy.HasConsent(dir) && strict.StrictMode && !strict.AllowsEntry(code));
-            Check("纯声明模式保留无代码组件", widget.IsLoadable(out _) && strict.AllowsEntry(widget));
-            Check("首次确认不立即加载 DLL", strict.TrySetCompatibility(true) && strict.CompatibilityRequested &&
-                strict.DllEntryBlocked && !strict.AllowsEntry(code));
-            var compat = Start();
-            Check("兼容授权跨重启", !compat.StrictMode && compat.AllowsEntry(code) && compat.AllowsEntry(widget));
-            Check("强制严格不读入新 DLL，也不改写授权", !Start(forced: true).AllowsEntry(code) &&
-                !Start(forced: true).TrySetCompatibility(false) && compat.AllowsEntry(code));
-            var unreadable = Start(failed: true);
-            Check("偏好读取失败时只允许声明式插件", !unreadable.AllowsEntry(code) && unreadable.AllowsEntry(widget)
-                && !unreadable.TrySetCompatibility(true));
-            var otherWindow = Start();
-            Check("可撤销兼容授权", compat.TrySetCompatibility(false) && !compat.CompatibilityRequested);
-            Check("兼容会话撤销后拒绝新 DLL 入口", !compat.StrictMode && compat.DllEntryBlocked &&
-                !compat.AllowsEntry(code) && compat.AllowsEntry(widget));
-            Check("另一个窗口撤销后，重载也须拒绝", !otherWindow.AllowsEntry(code) && !otherWindow.CompatibilityRequested);
-            File.WriteAllText(Path.Combine(dir, "plugins-prefs.json"), "{\"compatibility\":true}");
-            Check("普通偏好不能恢复授权", !PluginStartupPolicy.HasConsent(dir));
-            Check("同一窗口重新同意仍需重启", compat.TrySetCompatibility(true) && compat.CompatibilityRequested &&
-                !compat.AllowsEntry(code) && !otherWindow.AllowsEntry(code) && Start().AllowsEntry(code));
-            if (OperatingSystem.IsWindows())
-            {
-                var stale = Start();
-                var stamp = File.GetLastWriteTimeUtc(marker);
-                Check("另一窗口撤销后重新授权", compat.TrySetCompatibility(false) && compat.TrySetCompatibility(true));
-                File.SetLastWriteTimeUtc(marker, stamp);
-                Check("授权已替换，同时间戳也不能继承", !stale.AllowsEntry(code) && Start().AllowsEntry(code));
-                var locked = Start();
-                using (File.Open(marker, FileMode.Open, FileAccess.Read, FileShare.None))
-                {
-                    Check("无法读授权时新会话默认严格", Start().StrictMode);
-                    Check("撤销落盘失败也立即阻止新 DLL", !locked.TrySetCompatibility(false) && locked.DllEntryBlocked);
-                }
-                Check("撤销失败未伪报持久化", locked.CompatibilityRequested && !locked.AllowsEntry(code) &&
-                    Start().AllowsEntry(code));
-            }
-            var tampered = Start();
-            File.WriteAllBytes(marker, [1, 0]);
-            Check("损坏的授权无效", !PluginStartupPolicy.HasConsent(dir) && Start().StrictMode);
-            Check("热替换前发现失效授权，仍保留声明式插件", !tampered.AllowsEntry(code) && tampered.AllowsEntry(widget));
-            File.WriteAllBytes(marker, [1]);
-            Check("恢复原版有效授权不解锁旧会话", !tampered.AllowsEntry(code) && Start().AllowsEntry(code));
-            */
 
             string disabled = Path.Combine(dir, "plugins-disabled.json");
             List<string>? ReadList() => PluginStartupPolicy.ReadSettings<List<string>>(disabled, JsonSerializerOptions.Default);
@@ -187,11 +146,6 @@ internal static class Program
             Check("无法读取禁用列表不能误判为文件缺失", denied);
         }
         finally { consent.Delete(true); }
-        Check("严格模式停用后 Strict 始终返回 false",
-            !PluginStartupPolicy.Strict(false, false, false) &&
-            !PluginStartupPolicy.Strict(false, true, false) &&
-            !PluginStartupPolicy.Strict(true, true, false) &&
-            !PluginStartupPolicy.Strict(false, true, true));
     }
 
     private static async Task HandoffChecks()
@@ -204,6 +158,38 @@ internal static class Program
             [ready, new Observer(_ => Task.FromResult(false))]));
         Check("交接异常隔离", !await handoff.ReleaseAsync(
             [new Observer(_ => throw new InvalidOperationException())]));
+        using (var cancel = new CancellationTokenSource())
+        {
+            var joined = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var cancelling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resume = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int calls = 0;
+            var slow = new Observer(token =>
+            {
+                Interlocked.Increment(ref calls);
+                token.Register(() =>
+                {
+                    cancelling.TrySetResult();
+                    resume.Task.GetAwaiter().GetResult();
+                });
+                joined.TrySetResult();
+                return resume.Task;
+            });
+            try
+            {
+                var pending = handoff.ReleaseAsync([slow], 30000, cancel.Token);
+                await joined.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                cancel.Cancel();
+                try { await pending.WaitAsync(TimeSpan.FromSeconds(5)); Check("停止后仍交接成功", false); }
+                catch (OperationCanceledException ex) { Check("停止交接保留调用方令牌", ex.CancellationToken == cancel.Token); }
+                await cancelling.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Check("阻塞取消期间独立插件仍可交接", await handoff.ReleaseAsync([ready]));
+                Check("阻塞插件不会重入", !await handoff.ReleaseAsync([slow]) && calls == 1);
+                try { await handoff.ReleaseAsync([ready], cancellation: cancel.Token); Check("预取消未生效", false); }
+                catch (OperationCanceledException) { Check("预取消终止交接", true); }
+            }
+            finally { resume.TrySetResult(true); }
+        }
         var blocked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int stuckCalls = 0, healthyCalls = 0;
@@ -1292,6 +1278,59 @@ internal static class Program
 
     private static void ModCacheAndMatrixChecks()
     {
+        var frames = new WorkerFrameCache<string>();
+        frames.Prepare(800 * 480 * 4)[0] = 42;
+        frames.Accept(1, 800, "idle");
+        frames.Prepare(800 * 480 * 4)[0] = 42;
+        Check("相同帧复用", frames.Unchanged(1, 800, "idle"));
+        Check("交互或几何变化仍更新", !frames.Unchanged(1, 800, "edited") && !frames.Unchanged(2, 800, "idle"));
+        long beforeFrames = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++)
+        {
+            frames.Prepare(800 * 480 * 4)[0] = 42;
+            frames.Accept(1, 800, "idle");
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - beforeFrames;
+        Check($"100 次帧缓冲轮换分配 {allocated} 字节", allocated < 1024);
+        frames.Prepare(800 * 480 * 4)[0] = 43;
+        Check("未确认画面保留旧基线", !frames.Unchanged(1, 800, "idle"));
+        frames.Reset();
+        frames.Prepare(800 * 480 * 4)[0] = 42;
+        Check("恢复可见后强制刷新", !frames.Unchanged(1, 800, "idle"));
+
+        var workerNetwork = new WorkerNetworkSession();
+        var hostNetwork = new WorkerNetworkSession();
+        using var childSession = new CancellationTokenSource();
+        using var parentSession = new CancellationTokenSource();
+        var pair = Guid.NewGuid();
+        workerNetwork.Bind(pair, childSession.Token);
+        hostNetwork.Bind(pair, parentSession.Token);
+        Check("弹幕网络会话跨进程匹配", hostNetwork.Matches(workerNetwork.Identify(childSession.Token), parentSession.Token));
+        childSession.Cancel();
+        Check("弹幕断线时拒绝取消的令牌", !hostNetwork.Matches(workerNetwork.Identify(childSession.Token), parentSession.Token));
+        using var reconnect = new CancellationTokenSource();
+        hostNetwork.Bind(Guid.NewGuid(), reconnect.Token);
+        Check("弹幕重连拒绝迟到的报告", !hostNetwork.Matches(pair, reconnect.Token) &&
+            !hostNetwork.Matches(pair, parentSession.Token));
+
+        var receipts = new DanmakuReceipts();
+        var delivered = new List<bool>();
+        int receipt = receipts.Register(delivered.Add);
+        receipts.Deliver(receipt, true);
+        receipts.Deliver(receipt, false);
+        receipts.Deliver(receipt, false);
+        Check("弹幕保留延迟回执且最终结果只发一次", delivered.SequenceEqual([true, false]));
+        int oldest = receipts.Register(delivered.Add);
+        int newest = 0;
+        for (int i = 0; i < 2048; i++) newest = receipts.Register(delivered.Add);
+        receipts.Deliver(oldest, true);
+        receipts.Deliver(newest, false);
+        Check("弹幕回执按上限淘汰最旧项", delivered.SequenceEqual([true, false, false]));
+        int removed = receipts.Register(delivered.Add);
+        receipts.Remove(removed);
+        receipts.Deliver(removed, true);
+        Check("弹幕发送失败移除回执", delivered.Count == 3 && receipts.Register(null) == 0);
+
         var cache = new PluginModStatusCache();
         int loads = 0;
         ModBridgeSnapshot Load(string id) => new() { ModId = id, GamePid = ++loads };
@@ -1303,6 +1342,38 @@ internal static class Program
         Check("Mod 状态变化立即失效", cache.Read("mod", Load, 2501).GamePid == 4);
         cache.Read("slow", id => { cache.Clear(); return Load(id); }, 2600);
         Check("读取期间失效的 Mod 状态不会重新缓存", cache.Read("slow", Load, 2601).GamePid == 6);
+
+        cache.Read("race", id =>
+        {
+            cache.Read("RACE", _ => new() { GamePid = 12 }, 2700);
+            return new() { GamePid = 11 };
+        }, 2700);
+        Check("同毫秒后发 Mod 查询优先", cache.Read("race", Load, 2701).GamePid == 12);
+        try { cache.Read("retry", _ => throw new IOException(), 2800); }
+        catch (IOException) { }
+        Check("Mod 查询异常后可重试", cache.Read("retry", _ => new() { GamePid = 13 }, 2801).GamePid == 13);
+
+        var sameId = new TaskCompletionSource<ModBridgeSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var originalRead = cache.ReadAsync("same", (_, _) => sameId.Task, 2900, default);
+        var recentRead = cache.ReadAsync("SAME", (_, _) => Task.FromResult(new ModBridgeSnapshot { GamePid = 42 }), 2900, default);
+        sameId.SetResult(new() { GamePid = 41 });
+        Check("同一 Mod 并发读取互不误报冲突", originalRead.GetAwaiter().GetResult().GamePid == 41 &&
+            recentRead.GetAwaiter().GetResult().GamePid == 42 && cache.Read("same", Load, 2901).GamePid == 42);
+
+        var delayed = new TaskCompletionSource<ModBridgeSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pendingRead = cache.ReadAsync("pending", (_, _) => delayed.Task, 3000, default);
+        Check("慢查询期间其他 Mod 可读", !pendingRead.IsCompleted &&
+            cache.Read("peer", Load, 3000).GamePid != null);
+        cache.Clear();
+        delayed.SetResult(new() { GamePid = 123 });
+        Check("跨代异步查询拒绝旧进程", pendingRead.GetAwaiter().GetResult() is { Busy: true, GamePid: null });
+        using var cancelledRead = new CancellationTokenSource();
+        var interrupted = cache.ReadAsync("cancel", (_, _) =>
+        {
+            cancelledRead.Cancel();
+            return Task.FromResult(new ModBridgeSnapshot { GamePid = 123 });
+        }, 3100, cancelledRead.Token);
+        Check("取消后不缓存旧进程", interrupted.IsCanceled && cache.Read("cancel", Load, 3101).GamePid != 123);
 
         static string[] Rows(int size)
         {

@@ -9,6 +9,10 @@ internal sealed class RequiredExtraPolicy
 {
     private readonly HashSet<string> _overrides = new(StringComparer.OrdinalIgnoreCase);
 
+    internal static bool ShouldInstall(IReadOnlySet<string> chosen, IReadOnlySet<string> unchosen,
+        string id, bool isMod, bool defaultMigration) =>
+        chosen.Contains(id) || (!unchosen.Contains(id) && (!isMod || defaultMigration));
+
     private string? _confirmedMissing;
 
     internal async Task<bool> ConfirmAdoptedAsync(string repo, string version, string directory,

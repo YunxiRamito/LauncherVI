@@ -9,13 +9,17 @@ internal sealed class PluginLaunchHandoff
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ILaunchHandoffObserver, byte>
         _active = new(ReferenceEqualityComparer.Instance);
 
-    internal async Task<bool> ReleaseAsync(IEnumerable<ILaunchHandoffObserver> observers, int timeoutMs = 3000)
+    internal async Task<bool> ReleaseAsync(IEnumerable<ILaunchHandoffObserver> observers, int timeoutMs = 3000,
+        CancellationToken cancellation = default)
     {
         // Share a deadline, never a plugin-facing token. A blocked cancellation callback
         // must not stop later observers receiving their own cancellation.
-        using var deadline = new CancellationTokenSource(timeoutMs);
+        cancellation.ThrowIfCancellationRequested();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(timeoutMs);
         var results = await Task.WhenAll(observers.Select(observer =>
             ReleaseOneAsync(observer, deadline.Token))).ConfigureAwait(false);
+        cancellation.ThrowIfCancellationRequested();
         return results.All(ok => ok);
     }
 

@@ -45,6 +45,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
     private Brush _dangerBrush = null!;
 
     private SaveAccess _saveAccess = null!;
+    private OperationReports _reports = null!;
     private WindowSettings _access = null!;
     private RepositoryAccess _repositoryAccess = null!;
     private LauncherJobManager _jobManager = null!;
@@ -52,8 +53,9 @@ public sealed partial class LauncherRepositoryPane : UserControl
     private LauncherPortOperation _deployment = null!;
 
     internal void AttachServices(WindowSettings settings, RepositoryAccess repositories, LauncherJobManager jobs,
-        LauncherUpdateCoordinator transfers, LauncherPortOperation deployment)
+        LauncherUpdateCoordinator transfers, LauncherPortOperation deployment, OperationReports reports)
     {
+        _reports = reports;
         _access = settings;
         _saveAccess = new(deployment, settings.Read);
         _repositoryAccess = repositories;
@@ -250,7 +252,14 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
         SavesRefreshText.Text = Get("savesRefreshAction");
         SaveRevealActionText.Text = Loc("savesOpenFolderAction", "打开目录");
-        SavesExportText.Text = Get("savesExportAction");
+        SavesExportText.Text = Loc("savesExportSlot", "导出槽位 ZIP");
+        SavesCloudLabel.Text = Loc("savesCloudTitle", "云存档");
+        SavesCloudEnabledLabel.Text = Loc("savesCloudEnabled", "使用云存档");
+        SavesCloudEnabledHint.Text = Get("savesCloudEnabledHint");
+        AutomationProperties.SetName(SavesCloudToggle, SavesCloudEnabledLabel.Text);
+        AutomationProperties.SetHelpText(SavesCloudToggle, SavesCloudEnabledHint.Text);
+        SaveCloudBackupLabel.Text = Loc("savesCloudBackup", "备份到云端");
+        RefreshCloudSaveAccess();
         SaveShareActionText.Text = Get("workshopSaveShareShort");
         AutomationProperties.SetName(SaveShareActionButton, Get("workshopSaveShare"));
         ToolTipService.SetToolTip(SaveShareActionButton, Get("workshopSaveShare"));
@@ -301,7 +310,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
     /// <summary>本页的弹窗配色：跟这里已经应用过的画刷与窗口圆角保持一致。</summary>
     private LauncherDialogTheme DialogTheme() => LauncherDialogTheme.FromBrushes(_cardBrush, _lineBrush,
-        _titleBrush, _textBrush, _mutedBrush, _accentBrush, LauncherDialogTheme.RoundedFromResources());
+        _titleBrush, _textBrush, _mutedBrush, _accentBrush, LauncherCornerStyle.RoundedFor(this));
 
     internal void ApplyPalette(Brush card, Brush line, Brush title, Brush text, Brush muted,
         Brush accent, Brush accentSoft, Brush onAccentSoft)
@@ -351,6 +360,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                  {
                      SavesRefreshButton, SaveRevealActionButton, SavesNoticeCloseButton, NewSaveButton, RenameProfileButton, DeleteProfileButton,
                      SaveSetActiveActionButton, SavesExportButton, SaveShareActionButton, SaveDeleteActionButton,
+                     SavesCloudButton, SaveCloudBackupButton,
                      SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesBrowseButton,
                      SavesRepairButton, SavesImportFolderButton, SavesImportToggle, NewSaveProfileButton, SaveCopyButton, SaveNoteButton,
                      SavesGameTab, SavesHistoryTab, SavesSettingsTab, SavesExpandButton, SaveDetailsClose, SaveExportAllButton,
@@ -358,6 +368,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         {
             SetFocusBrushes(button, accent, accentSoft);
         }
+        SetFocusBrushes(SavesCloudToggle, accent, accentSoft);
         SavesNoticeBanner.Background = accentSoft;
         SavesNoticeBanner.BorderBrush = line;
         SavesNoticeIcon.Foreground = onAccentSoft;
@@ -426,14 +437,15 @@ public sealed partial class LauncherRepositoryPane : UserControl
             return _focusStops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible && control.IsTabStop).ToArray();
 
         var stops = new List<Control> { SavesGameTab, SavesHistoryTab, SavesSettingsTab, SavesRefreshButton,
-            SavesImportToggle, NewSaveButton, SavesImportButton, SavesImportFolderButton, SavesNoticeCloseButton };
+            SavesImportToggle, NewSaveButton, SavesImportButton, SavesImportFolderButton,
+            SavesCloudButton, SavesCloudToggle, SavesNoticeCloseButton };
         switch (_saveTab)
         {
             case SaveTab.Game:
                 stops.Add(SavesRepairButton);
                 stops.AddRange(_saveRowStops);
                 stops.AddRange([SavesExpandButton, SaveDetailsClose, SaveSetActiveActionButton, SaveNoteButton, SaveCopyButton,
-                    SavesExportButton, SaveShareActionButton, SaveDeleteActionButton]);
+                    SavesExportButton, SaveCloudBackupButton, SaveShareActionButton, SaveDeleteActionButton]);
                 break;
             case SaveTab.History:
                 stops.AddRange([SavesBackupButton, SavesRestoreButton, SaveExportAllButton]);
@@ -746,7 +758,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         var download = new RepositoryDownloadTrace(version.Name) { TargetBuild = build.Id, AssetId = build.Asset.AssetId };
         if (version.Retired || !build.Asset.IsUsable)
         {
-            OperationReports.ReportLaunchFailure("deploy-install", repo: repository.Repo, operation: "NoBuild", download: download);
+            _reports.ReportLaunchFailure("deploy-install", repo: repository.Repo, operation: "NoBuild", download: download);
             ShowActionNotice("repositoryActionUnavailable");
             return;
         }
@@ -792,13 +804,13 @@ public sealed partial class LauncherRepositoryPane : UserControl
         void ReportInstallFailure(Exception error, string failureOperation)
         {
             if (!installed && !token.IsCancellationRequested && job.State != LauncherJobState.Cancelled && ReferenceEquals(_job, job))
-                OperationReports.ReportLaunchFailure(stage, error: error, repo: repository.Repo, operation: failureOperation,
+                _reports.ReportLaunchFailure(stage, error: error, repo: repository.Repo, operation: failureOperation,
                     elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds, download: download);
         }
 
         string repoLabel = repository.Repo.Contains('/') ? repository.Repo.Split('/')[^1] : repository.Repo;
         using var coordTask = _transfers.Track("repo", repoLabel, version.Name, repository.Repo, isUpdate: false, parent: token);
-        using var downloadScope = LauncherDownloadGate.Bind(coordTask.Id);
+        using var downloadScope = coordTask.BindDownload();
         coordTask.ReportStatus(Get("workshopDownloading"));
         using var coordCts = CancellationTokenSource.CreateLinkedTokenSource(token, coordTask.Token);
         var coordProgress = new Progress<(long Received, long Total)>(p =>
@@ -873,7 +885,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             if (ReferenceEquals(_cancelledByButton, job) && download is { MirrorTransferFailed: true, Fallback: "cancelled" })
             {
                 download.CancelledFallbackByUser = true;
-                OperationReports.ReportLaunchFailure("deploy-download", repo: repository.Repo, operation: "Network",
+                _reports.ReportLaunchFailure("deploy-download", repo: repository.Repo, operation: "Network",
                     elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds, download: download);
             }
             row.DemoStatus.Text = Get("repositoryDemoStepStopped");

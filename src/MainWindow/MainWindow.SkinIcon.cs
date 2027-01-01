@@ -26,7 +26,7 @@ public sealed partial class MainWindow
         SkinBrandIcon.Source = null;
         ResizeShellBar(Root.ActualWidth);
         _skinIconLoad = pack?.Skin?.LauncherIcon is { } path
-            ? LoadSkinIconAsync(pack, path, request) : Task.CompletedTask;
+            ? _modules.Theme.RunAsync("skin.icon", () => LoadSkinIconAsync(pack, path, request)) : Task.CompletedTask;
     }
 
     private async Task LoadSkinIconAsync(LauncherThemePack pack, string path, int request)
@@ -35,20 +35,13 @@ public sealed partial class MainWindow
         {
             // Use the same verified in-memory PNG for the XAML image and both window icons.
             // Do not leave the installed pack open or write files into its directory.
-            var bytes = await Task.Run(() =>
-            {
-                using var source = LauncherSkinValidation.OpenResource(pack.RootPath, path);
-                LauncherSkinValidation.ValidateIconHeader(source, path);
-                var data = new byte[checked((int)source.Length)];
-                source.ReadExactly(data);
-                return data;
-            });
-            if (_closed || request != _iconRequest) return;
+            var bytes = await LauncherSkinValidation.ReadIconAsync(pack.RootPath, path, _modules.Theme.Token);
+            if (_closed || _modules.Theme.Token.IsCancellationRequested || request != _iconRequest) return;
             using var buffer = new MemoryStream(bytes, writable: false);
             using var stream = buffer.AsRandomAccessStream();
             var image = new BitmapImage { AutoPlay = false, DecodePixelWidth = 64 };
             await image.SetSourceAsync(stream);
-            if (_closed || request != _iconRequest || !ReferenceEquals(pack, ActiveSkinPack)) return;
+            if (_closed || _modules.Theme.Token.IsCancellationRequested || request != _iconRequest || !ReferenceEquals(pack, ActiveSkinPack)) return;
             if (image.PixelWidth == 0 || image.PixelHeight == 0) throw new InvalidDataException();
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
             _windowIcon = new SkinWindowIcon(hwnd, bytes);
@@ -61,7 +54,7 @@ public sealed partial class MainWindow
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            if (_closed || request != _iconRequest) return;
+            if (_closed || _modules.Theme.Token.IsCancellationRequested || request != _iconRequest) return;
             LauncherLog.Write("theme", $"Using the original launcher icon ({error.GetType().Name}).");
             _tray?.SetThemeIcon(0);
             _windowIcon?.Dispose();

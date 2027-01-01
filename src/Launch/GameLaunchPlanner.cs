@@ -3,15 +3,38 @@ using LauncherVI.Shared;
 
 namespace LauncherVI;
 
-internal enum PlanFailure { SelectionChanged, Contract, Missing, XboxTitle }
-
 internal sealed record PreparedLaunch(LaunchPlan Plan, LauncherSettings Settings,
     bool NerrNative, bool LarpFamily, GpuAdapter? Gpu)
 {
-    internal void SyncMenu(LauncherJob job, string repo, LaunchPlan plan, LaunchTrial? trial, PortLaunchProfile? portProfile)
+    internal bool EngineHook { get; init; }
+
+    internal readonly record struct Review(LaunchPlan? Plan, LarpSafeMode.Choice Mode, string? Conflict);
+
+    internal async Task<Review> ReviewAsync(LauncherJob job, string repo, PortLaunchProfile? profile,
+        LaunchTrial? trial, LarpSafeMode.Prompt choose,
+        Func<LaunchPlan, LarpSafeMode.Choice, CancellationToken, Task<LaunchPlan?>> preflight,
+        Func<LaunchPlan, GpuAdapter?, CancellationToken, Task> prepareHeap, Func<bool> current, Action check, CancellationToken token)
+    {
+        check();
+        var mode = LarpFamily ? await LarpSafeMode.ChooseAsync(Plan, current, choose, token) : LarpSafeMode.Choice.Automatic;
+        check();
+        if (mode == LarpSafeMode.Choice.Cancel) return default;
+        var plan = await preflight(Plan, mode, token);
+        check();
+        if (plan is null) return default;
+        if (trial?.Conflict(profile, Settings.EffectiveParamsFor(repo), plan) is { } conflict)
+            return new(null, mode, conflict);
+        if (LarpFamily || LauncherNvidiaProfile.IsCandidatePort(repo, plan.Exe))
+            await prepareHeap(plan, Gpu, token);
+        check();
+        SyncMenu(job, repo, plan, trial, profile);
+        return new(plan, mode, null);
+    }
+
+    private void SyncMenu(LauncherJob job, string repo, LaunchPlan plan, LaunchTrial? trial, PortLaunchProfile? portProfile)
     {
         var activeParams = Settings.EffectiveParamsFor(repo);
-        if (ReferenceEquals(plan, Plan) && trial is null && !NerrNative && portProfile is null && activeParams.OverrideGameSettings)
+        if (ReferenceEquals(plan, Plan) && trial is null && !NerrNative && !EngineHook && portProfile is null && activeParams.OverrideGameSettings)
         {
             var menuSynced = LauncherLaunch.SyncRuntimeMenuSettings(plan, activeParams, LauncherPaths.DataDir);
             if (menuSynced.Count > 0)
@@ -40,8 +63,82 @@ internal sealed record PreparedLaunch(LaunchPlan Plan, LauncherSettings Settings
     }
 }
 
+internal sealed record LaunchPlanSelection(PreparedLaunch Prepared, PortLaunchProfile? Profile,
+    LaunchPlan Plan, LarpSafeMode.Choice Mode, LaunchTarget Target, LaunchSaveSession Saves)
+{
+    internal bool Current() => Saves.Current();
+    internal async Task<(GameRunRequest Run, Task<KnownGoodRun?>? Capture)?> HandoffAsync(
+        LaunchStages stages, LauncherJob job, string repo, InstalledPort installed, LaunchTrial? trial,
+        LaunchRecovery recovery, Func<Task<bool>> save, Func<Task> memory,
+        Func<string, Task<LaunchSessions.Attempt>> begin, Action<LaunchSessions.Attempt> register,
+        CancellationToken token, bool captureRecovery = true)
+    {
+        var parameters = Prepared.Settings.EffectiveParamsFor(repo);
+        var output = Prepared.LarpFamily ? new LauncherLarpLaunch.Output() : null;
+        Task<KnownGoodRun?>? capture = null;
+        LaunchSessions.Attempt? attempt = null;
+        if (!await stages.HandoffAsync(Current, save, memory,
+            () => capture = captureRecovery ? Prepared.CaptureAsync(recovery, Plan, trial, Mode, installed, Profile) : null,
+            async () =>
+            {
+                attempt = await begin(Target.Version);
+                register(attempt);
+                return attempt.IsVisible;
+            }, token)) return null;
+
+        return (new GameRunRequest(attempt!, job, repo, Target.Version, Target.Directory, Plan,
+            Mode, Prepared.NerrNative, output, parameters, Prepared.Settings.Ui.LogMode), capture);
+    }
+}
+
 internal static class GameLaunchPlanner
 {
+    internal static async Task<LaunchPlanSelection?> SelectAsync(GameLaunchFlow flow, LauncherJob job, string repo,
+        LauncherSettings settings, InstalledPort installed, LauncherAdapter? adapter, RepositoryVersion? version,
+        RepositoryRecord? record, LaunchTrial? trial, RepositoryCatalog? catalog, WindowSettings access,
+        Func<bool> current, Func<string, string> text, Action<string, string?, string?> report,
+        Func<string, Task> fail, LarpSafeMode.Prompt choose,
+        Func<LaunchPlan, LarpSafeMode.Choice, CancellationToken, Task<LaunchPlan?>> preflight,
+        Func<LaunchPlan, GpuAdapter?, CancellationToken, Task> prepareHeap,
+        Func<PortLaunchProfile?, string, string> conflictReason, Action cancelled, CancellationToken token)
+    {
+        var target = LaunchTarget.From(installed);
+        bool Current() => current() && ReferenceEquals(settings, access.Current) && target.Matches(installed)
+            && target.Matches(settings.FindInstalled(repo));
+        void Check() => flow.CheckPlan(Current, token);
+        Check();
+        var profile = LauncherPortProfiles.ResolveForRepo(repo, version, record, installed.PortDir);
+        var prepared = Prepare(job, repo, settings, installed, adapter, version, profile, trial,
+            catalog, access, out var failure, out var error);
+        Check();
+        if (prepared is null)
+        {
+            await fail(flow.PlanError(failure, error, installed.PortDir, text, report));
+            return null;
+        }
+        var review = await prepared.ReviewAsync(job, repo, profile, trial, choose, preflight, prepareHeap, Current, Check, token);
+        Check();
+        if (review.Conflict is { } conflict)
+        {
+            string reason = conflictReason(profile, conflict);
+            job.Finish(LauncherJobState.Cancelled, null, reason);
+            await fail(reason);
+            return null;
+        }
+        if (review.Plan is { } plan) return new(prepared, profile, plan, review.Mode, target, new LaunchSaveSession(settings, repo, Current));
+        job.Finish(LauncherJobState.Cancelled);
+        cancelled();
+        return null;
+    }
+
+    internal static bool SaveCorrections(WindowSettings access, LauncherSettings settings, LauncherAdapter adapter, string repo) =>
+        access.TryCommit(draft =>
+        {
+            if (!ReferenceEquals(settings, access.Current)) return false;
+            LauncherLaunch.ReconcileParams(adapter, draft.EffectiveParamsFor(repo));
+            return true;
+        }, (live, _) => LauncherLaunch.ReconcileParams(adapter, live.EffectiveParamsFor(repo)));
+
     internal static PreparedLaunch? Prepare(LauncherJob job, string repo, LauncherSettings settings,
         InstalledPort installed, LauncherAdapter? adapter, RepositoryVersion? contractVersion,
         PortLaunchProfile? portProfile, LaunchTrial? trial, RepositoryCatalog? catalog, WindowSettings access,
@@ -59,12 +156,7 @@ internal static class GameLaunchPlanner
         if (corrected.Count > 0 && adapter is not null)
         {
             job.Log($"参数已按 {adapter.Repo} 的取值修正：{string.Join("；", corrected)}", "warn");
-            if (trial is null && !access.TryCommit(draft =>
-                {
-                    if (!ReferenceEquals(settings, access.Current)) return false;
-                    LauncherLaunch.ReconcileParams(adapter, draft.EffectiveParamsFor(repo));
-                    return true;
-                }, (live, _) => LauncherLaunch.ReconcileParams(adapter, live.EffectiveParamsFor(repo))))
+            if (trial is null && !SaveCorrections(access, settings, adapter, repo))
                 job.Log("无法保存参数修正，本次启动仍使用修正值", "warn");
         }
 
@@ -86,13 +178,14 @@ internal static class GameLaunchPlanner
             return null;
         }
         bool nerrNative = LauncherPortRegistry.IsNerrNative(repo, installed.Version);
-        bool isLarpFamily = !nerrNative && (LauncherLarpLaunch.IsPackage(plan.Exe) || LauncherPortRegistry.IsLarpFamily(repo));
+        bool engineHook = LauncherEngineHook.IsContract(contractVersion) || LauncherPortRegistry.IsEngineHook(repo);
+        bool isLarpFamily = !nerrNative && !engineHook && (LauncherLarpLaunch.IsPackage(plan.Exe) || LauncherPortRegistry.IsLarpFamily(repo));
         var larpGpu = isLarpFamily ? LauncherLarpLaunch.SelectGpu(LauncherGpuInventory.Detect()) : null;
-        if (!nerrNative)
+        if (!nerrNative && !engineHook)
         {
             plan = LauncherLarpLaunch.Prepare(plan, larpGpu, LauncherLaunch.GameExePath(planSettings), LauncherPaths.DataDir);
             plan = LauncherLarpLaunch.ApplyRdna4Workaround(plan, repo, settings.Launch.Rdna4DisableUpscalerRepos);
         }
-        return new(plan, planSettings, nerrNative, isLarpFamily, larpGpu);
+        return new(plan, planSettings, nerrNative, isLarpFamily, larpGpu) { EngineHook = engineHook };
     }
 }

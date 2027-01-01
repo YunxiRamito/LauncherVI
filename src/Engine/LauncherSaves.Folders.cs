@@ -9,6 +9,7 @@ using LauncherVI.Mcp;
 namespace LauncherVI.Engine;
 
 internal sealed record SaveFolderScan(string Root, List<SaveSlot> Slots);
+internal sealed record LaunchSaveWrite(IDisposable Operation, Func<bool> StillCurrent);
 internal sealed record SaveFolderSelection(string Root, SaveSlot Slot, bool Replace)
 {
     internal int? TargetSlot { get; init; }
@@ -243,8 +244,7 @@ internal static partial class LauncherSaves
             if (!string.IsNullOrEmpty(settings.Saves.Dir) || title is null || title.Name.Length != 8 ||
                 !TitlePattern.IsMatch(title.Name) ||
                 !SavePathComparer.Equals(Path.GetFileName(full), "saves")) return false;
-            var home = UsesDirectDataDir(settings.Ui.SelectedRepo) ? LauncherPaths.DataDir
-                : Path.Combine(LauncherPaths.DataDir, "data");
+            var home = ManagedTitleRoot(settings.Ui.SelectedRepo);
             return SavePathComparer.Equals(Path.GetFullPath(Path.Combine(home, title.Name, "saves")), full);
         }
         slots = ListSlotsReadOnly(full);
@@ -621,20 +621,24 @@ internal static partial class LauncherSaves
     }
 
     internal static Task<SaveOperationResult> ImportSaveFoldersAsync(SaveAccess access, LauncherSettings settings, string target,
-        IReadOnlyList<SaveFolderSelection> selected, CancellationToken ct = default, string? preserveArchive = null)
+        IReadOnlyList<SaveFolderSelection> selected, CancellationToken ct = default, string? preserveArchive = null,
+        LaunchSaveWrite? launch = null)
     {
         if (selected.Count is < 1 or > MaxFolderSelections)
             return Task.FromResult(SaveOperationResult.Fail("请选择 1 至 128 个存档槽。", "SaveInvalid"));
         var snapshot = selected.ToArray();
-        return RunFolderMutationAsync(access, () => ImportFolderBatch(settings, target, snapshot, ct, preserveArchive), ct);
+        return RunFolderMutationAsync(access,
+            () => ImportFolderBatch(settings, target, snapshot, ct, preserveArchive, launch), ct, launch?.Operation);
     }
 
-    private static Task<SaveOperationResult> RunFolderMutationAsync(SaveAccess access, Func<SaveOperationResult> operation, CancellationToken ct) =>
+    private static Task<SaveOperationResult> RunFolderMutationAsync(SaveAccess access, Func<SaveOperationResult> operation,
+        CancellationToken ct, IDisposable? launchOperation = null) =>
         Task.Run(() =>
         {
             // A named mutex is thread-affine. Keep the whole transaction on this
             // worker thread, including rollback, for both the desktop and MCP.
-            using var lease = access.Operations.TryEnter();
+            using var lease = launchOperation is null ? access.Operations.TryEnter()
+                : access.Operations.TryEnterLaunchWrite(launchOperation);
             if (lease is null) return FolderBusy();
             try
             {
@@ -718,10 +722,14 @@ internal static partial class LauncherSaves
     private sealed record FolderWrite(SaveFolderSelection Selection, string Destination, SaveSlot? Original,
         string OriginalHash, string Stage);
 
+    private sealed class SaveConsentChangedException : InvalidOperationException;
+
     private static SaveOperationResult ImportFolderBatch(LauncherSettings settings, string target,
-        SaveFolderSelection[] selections, CancellationToken ct, string? preserveArchive)
+        SaveFolderSelection[] selections, CancellationToken ct, string? preserveArchive, LaunchSaveWrite? launch)
     {
+        static SaveOperationResult Changed() => SaveOperationResult.Fail("存档目标或授权已更改，请重新确认。", "SaveChanged");
         ct.ThrowIfCancellationRequested();
+        if (launch?.StillCurrent() == false) return Changed();
         if (McpToolHelpers.DetectRunningGameProcesses(settings).Running) return FolderBusy();
         if (!TrySaveTarget(target, settings, out var root, out var existing))
             return SaveOperationResult.Fail("请选择有效的目标存档目录。", "SaveInvalid");
@@ -787,6 +795,7 @@ internal static partial class LauncherSaves
             }
             ValidateBackupTree(new(root), new(ct, false));
             ct.ThrowIfCancellationRequested();
+            if (launch?.StillCurrent() == false) return Changed();
             var backup = Backup(settings, root, "before-import", automatic: true, preserveArchive: preserveArchive);
             if (!backup.Ok) return SaveOperationResult.Fail(backup.Error, "SaveBackup");
             backupFile = backup.File;
@@ -818,6 +827,9 @@ internal static partial class LauncherSaves
                     return SaveOperationResult.Fail("来源槽位已更改，请重新扫描。", "SaveChanged");
                 if (selection.TargetSlot is { } number)
                     RemapStagedSlot(write.Stage, selection.Slot, number, ct);
+                // A restored cloud save can be older than any other local slot.
+                // Activate the staged copy only for the explicit launch choice.
+                if (launch is not null) TouchSlotFiles(write.Stage);
             }
             if (McpToolHelpers.DetectRunningGameProcesses(settings).Running) return FolderBusy();
 
@@ -826,6 +838,8 @@ internal static partial class LauncherSaves
             void Commit(int index)
             {
                 ct.ThrowIfCancellationRequested();
+                // Recheck after the last move too, while ReplaceDirectory can still roll it back.
+                if (launch?.StillCurrent() == false) throw new SaveConsentChangedException();
                 if (index == writes.Count) return;
                 var write = writes[index];
                 if (write.Selection.TargetSlot is { } number)
@@ -856,6 +870,10 @@ internal static partial class LauncherSaves
                 Ok = true, File = backupFile, SavesDir = root, Imported = writes.Count,
                 Replaced = writes.Count(w => w.Original is not null), Slots = ListSlotsReadOnly(root),
             };
+        }
+        catch (SaveConsentChangedException)
+        {
+            return Changed();
         }
         finally
         {

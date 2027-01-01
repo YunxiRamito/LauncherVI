@@ -41,33 +41,52 @@ internal static class LauncherWidgetSettingsStore
 
     internal static string FilePath => Path.Combine(LauncherPaths.DataDir, "widgets.json");
 
-    internal static LauncherWidgetSettings Load()
+    private static readonly object WriteGate = new();
+
+    private static LauncherWidgetSettings Read()
     {
         try
         {
-            string path = FilePath;
-            if (!File.Exists(path))
-                return new LauncherWidgetSettings();
-
-            using var stream = File.OpenRead(path);
-            var parsed = JsonSerializer.Deserialize<LauncherWidgetSettings>(stream, Json);
-            if (parsed is null)
-                return new LauncherWidgetSettings();
-
-            return Normalize(parsed);
+            using var stream = File.OpenRead(FilePath);
+            return Normalize(JsonSerializer.Deserialize<LauncherWidgetSettings>(stream, Json)
+                ?? throw new JsonException());
         }
-        catch (Exception error) when (IsPathError(error) || error is JsonException)
+        catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new LauncherWidgetSettings();
+            return new();
         }
     }
 
-    internal static bool Save(LauncherWidgetSettings settings)
+    internal static LauncherWidgetSettings Load()
+    {
+        try { return Read(); }
+        catch (Exception error) when (IsPathError(error) || error is JsonException) { return new(); }
+    }
+
+    internal static bool ResetPositions(out LauncherWidgetSettings saved) =>
+        Update(settings => settings.Positions.Clear(), out saved);
+
+    internal static bool Update(Action<LauncherWidgetSettings> change, out LauncherWidgetSettings saved)
+    {
+        saved = null!;
+        lock (WriteGate)
+        {
+            LauncherWidgetSettings current;
+            try { current = Read(); }
+            catch (Exception error) when (IsPathError(error) || error is JsonException) { return false; }
+            change(current);
+            var normalized = Normalize(current);
+            if (!Save(normalized)) return false;
+            saved = normalized;
+            return true;
+        }
+    }
+
+    private static bool Save(LauncherWidgetSettings normalized)
     {
         string? temporaryPath = null;
         try
         {
-            var normalized = Normalize(settings);
             string path = FilePath;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
@@ -139,4 +158,17 @@ internal static class LauncherWidgetSettingsStore
 
     private static bool IsPathError(Exception error) => error is IOException or UnauthorizedAccessException
         or ArgumentException or NotSupportedException or System.Security.SecurityException;
+}
+
+internal sealed class WidgetPreferences(Func<LauncherWidgetSettings> load, Func<bool> reset,
+    Action<Exception> report)
+{
+    internal LauncherWidgetSettings Read()
+    {
+        try { return load(); }
+        catch (Exception error) { report(error); return new(); }
+    }
+
+    internal TimeSpan Interval() => TimeSpan.FromMinutes(Math.Clamp(Read().RefreshMinutes, 2, 60));
+    internal bool ResetLayout() => reset();
 }

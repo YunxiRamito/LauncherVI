@@ -29,11 +29,16 @@ internal static class LauncherPipelineWarmup
     /// <summary>
     /// 判断 <c>blobs*</c> 目录里的文件是否为已编译管线缓存：
     /// 除常规 <c>.blob/.bin/.pso</c> 外，还识别 VODKA/larp 内容寻址的
-    /// 无扩展名十六进制 blob（<c>blobs/&lt;2hex&gt;/&lt;30hex&gt;</c>）。
+    /// 无扩展名十六进制 blob（<c>blobs/&lt;2hex&gt;/&lt;30hex&gt;</c>）以及 Suspect
+    /// 的管线打包文件（<c>blobs-windows-v1-*/blobs.data</c>）。
     /// </summary>
     internal static bool IsCompiledBlobFileName(string fileName, string? parentDirName, bool includeManifests)
     {
         if (IsLarpWarmManifestFile(fileName))
+            return includeManifests;
+        if (string.Equals(fileName, "blobs.data", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.Equals(fileName, "blobs.index", StringComparison.OrdinalIgnoreCase))
             return includeManifests;
         string ext = Path.GetExtension(fileName).ToLowerInvariant();
         if (ext is ".blob" or ".bin" or ".pso")
@@ -131,8 +136,8 @@ internal static class LauncherPipelineWarmup
     /// <summary>管线预热中途取消或失败后留在缓存目录的未完成标记；存在时不可把半截 warm-done.txt 当已完成。</summary>
     internal const string PipelineIncompleteMarker = ".launcher-pipelines-incomplete";
 
-    /// <summary>是否为 larp 家族仓库（larp、larp-amd、Larp-D、CNF-Larp、DelusionFix、VODKA、MiniXS、Larp-nerr 等）。</summary>
-    internal static bool IsLarpRepo(string? repo) => LauncherPortRegistry.IsLarpFamily(repo);
+    /// <summary>预热与缓存布局兼容 LARP 的端口，包括单独实现启动协议的 Suspect。</summary>
+    internal static bool IsLarpRepo(string? repo) => LauncherPortRegistry.UsesLarpPipeline(repo);
 
     /// <summary>索引指纹：大小 + 最后写入时间（UTC ticks）。</summary>
     internal readonly record struct IndexStamp(long Size, long WriteTicks)

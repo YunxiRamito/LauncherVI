@@ -496,6 +496,13 @@ public sealed partial class LauncherRepositoryPane
         SavesHeaderActions.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         SavesHeaderTextPanel.Orientation = width < 408 ? Orientation.Vertical : Orientation.Horizontal;
         SavesHeaderActions.Orientation = width < 364 ? Orientation.Vertical : Orientation.Horizontal;
+        bool stackedCloud = width < 520;
+        SavesCloudGrid.RowSpacing = stackedCloud ? 8 : 0;
+        Grid.SetColumnSpan(SavesCloudText, stackedCloud ? 2 : 1);
+        Grid.SetColumn(SavesCloudActions, stackedCloud ? 0 : 1);
+        Grid.SetRow(SavesCloudActions, stackedCloud ? 1 : 0);
+        Grid.SetColumnSpan(SavesCloudActions, stackedCloud ? 2 : 1);
+        SavesCloudActions.HorizontalAlignment = stackedCloud ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         SavesImportPanel.Orientation = width < 408 ? Orientation.Vertical : Orientation.Horizontal;
         SavesBackupActions.Orientation = width < 640 ? Orientation.Vertical : Orientation.Horizontal;
 

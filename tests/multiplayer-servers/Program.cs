@@ -70,7 +70,7 @@ Check(connected.Address == first && connected.Key == official.Key && official.Ad
 Expect<InvalidDataException>(() => listing.Resolve(official, Connection("wrong", first), 214), "Wrong server");
 Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", first), 215), "Build changed");
 Expect<InvalidDataException>(() => listing.Resolve(official, Connection("ursa", "invalid"), 214), "Invalid connection");
-var restricted = listing with { Access = "whitelist" };
+var restricted = listing with { Access = "whitelist", Questions = ["Why?"], AcceptApplications = true };
 Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first), 214), "No ticket");
 Expect<InvalidDataException>(() => restricted.Resolve(restricted.Server("en"), Connection("ursa", first, "ticket", 1), 214), "Expired ticket");
 Check(restricted.Resolve(restricted.Server("en"), Connection("ursa", first, "ticket",
@@ -160,7 +160,9 @@ finally
     Directory.Delete(root, recursive: true);
 }
 int requests = 0;
-LauncherAccountClient.CurrentAccessToken = "fixture";
+object owner = new(), active = owner;
+string? bearer = "fixture";
+var login = new MultiplayerLogin(() => owner == active ? bearer : null);
 LauncherData.Respond = req =>
 {
     Check(req.Headers.Authorization is null && req.RequestUri?.AbsolutePath == "/api/launcher/multiplayer/servers",
@@ -193,10 +195,44 @@ LauncherData.Respond = req =>
     else Check(action == "access" && req.Method == HttpMethod.Get, "Application lookup");
     return Wire(new { serverId = "ursa", status = action == "access" ? "none" : "pending" });
 };
-Check((await MultiplayerClient.ApplicationAsync(restricted, null, "fixture", default)).Status == "none", "No application");
-Check((await MultiplayerClient.ApplicationAsync(restricted, ["answer"], "fixture", default)).Status == "pending", "Application submitted");
-Check((await MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default)).Key == "@ursa", "Authenticated connect");
-LauncherAccountClient.CurrentAccessToken = null;
-Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default)
+Check((await MultiplayerClient.ApplicationAsync(restricted, null, login, default)).Status == "none", "No application");
+Check((await MultiplayerClient.ApplicationAsync(restricted, ["answer"], login, default)).Status == "pending", "Application submitted");
+Check((await MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)).Key == "@ursa", "Authenticated connect");
+Check(!(listing with { Players = 40 }).Joinable, "Block full room even before the state catches up");
+Check(!(listing with { Builds = [215] }).Supported &&
+    (listing with { Builds = [214, 215] }).AllowedBuilds.SequenceEqual([214]), "Official Ursa is pinned to build 214");
+Check((alt with { Builds = [215] }).Supported, "Community listing may opt into 215");
+Check(!connected.ToString().Contains(first) && MultiplayerListing.SafeText("localhost:30120") == "•••",
+    "An endpoint must not appear in diagnostics or public descriptions");
+Check(!(application with { Status = "approved", ExpiresAt = 10 }).Approved(10) &&
+    (application with { Status = "approved", ExpiresAt = 11 }).Approved(10), "Strict access expiry");
+Expect<InvalidDataException>(() => MultiplayerClient.ApplicationAsync(restricted, [], login, default).GetAwaiter().GetResult(),
+    "Cannot submit missing answers");
+Expect<InvalidDataException>(() => MultiplayerClient.ApplicationAsync(restricted with { AcceptApplications = false },
+    ["answer"], login, default).GetAwaiter().GetResult(), "Cannot submit after closing");
+requests = 0;
+LauncherData.Respond = _ =>
+{
+    requests++;
+    active = new(); // Same UID and bearer, a different login generation.
+    return Wire(new { serverId = "ursa", status = "approved" });
+};
+Expect<OperationCanceledException>(() => MultiplayerClient.ApplicationAsync(restricted, null, login, default)
+    .GetAwaiter().GetResult(), "Ignore approvals after a new login");
+Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)
+    .GetAwaiter().GetResult(), "Cannot borrow credentials after login changes");
+Check(requests == 1, "Only the original authenticated request may be sent");
+active = owner;
+LauncherData.Respond = _ =>
+{
+    requests++;
+    bearer = null;
+    return Connection("ursa", first, "ticket", DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds());
+};
+Expect<OperationCanceledException>(() => MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)
+    .GetAwaiter().GetResult(), "Ignore connection after revocation");
+Check(requests == 2, "No credentials sent to a mirror");
+Expect<HttpRequestException>(() => MultiplayerClient.ConnectAsync(restricted.Server("en"), 214, default, login)
     .GetAwaiter().GetResult(), "Signed out");
+await SessionChecks.RunAsync(restricted, Check);
 Console.WriteLine($"Multiplayer server checks passed: {checks}");

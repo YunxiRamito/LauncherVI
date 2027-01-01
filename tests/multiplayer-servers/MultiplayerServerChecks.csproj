@@ -9,6 +9,11 @@
   <ItemGroup>
     <Compile Include="../../src/Launch/MultiplayerServer.cs" Link="MultiplayerServer.cs" />
     <Compile Include="../../src/Launch/MultiplayerDirectory.cs" Link="MultiplayerDirectory.cs" />
-    <Compile Include="../../src/Launch/MultiplayerClient.cs" Link="MultiplayerClient.cs" />
+    <Compile Include="../../src/Connection/MultiplayerClient.cs" Link="MultiplayerClient.cs" />
+    <Compile Include="../../src/Account/MultiplayerLogin.cs" Link="MultiplayerLogin.cs" />
+    <Compile Include="../../src/Launch/MultiplayerSession.cs;../../src/Launch/MultiplayerSetup.cs;../../src/Launch/MultiplayerStore.cs" />
+    <Compile Include="../../src/Launch/MultiplayerLaunch.cs;../../src/Launch/LaunchTarget.cs;../../src/Launch/LaunchAdmission.cs" />
+    <Compile Include="../../src/Launch/MultiplayerComponentInstaller.cs;../../src/Launch/MultiplayerComponentHashes.cs" />
+    <Compile Include="../../src/Engine/LauncherPortOperation.cs" />
   </ItemGroup>
 </Project>

@@ -13,9 +13,8 @@ namespace LauncherVI;
 internal sealed record NoticeAppearance(string Theme, string Material, string WindowStyle, string Accent, bool ReduceMotion);
 
 /// <summary>Queue mutations run on the launcher dispatcher. The stream can query initial deferral before enqueueing.</summary>
-internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNotifications) : IDisposable, IDanmakuNotifications
+internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNotifications, Func<string, bool>? pluginDefault = null) : IDisposable, IDanmakuNotifications
 {
-    internal static LauncherInfoWindowClient? Current { get; private set; }
     internal const string AiReplyId = "ai.reply";
     private NotificationSettings Settings => readNotifications();
     private readonly List<Item> _queue = [];
@@ -31,6 +30,9 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     private long _nextTone;
     private bool _disposed;
     private bool _pumping, _pumpAgain;
+#if MODULE_FAULT_TESTS
+    internal int? VisibleHostPid => _active is { Visible: true, Host: { HasExited: false } host } ? host.Id : null;
+#endif
 #if NOTICE_DISMISS_TESTS
     internal required Func<Process> HostFactory { private get; init; }
     internal int ConnectTimeoutMs { private get; init; } = 8000;
@@ -53,6 +55,23 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     public long CurrentUid => _uid?.Invoke() ?? 0;
     public bool IsDeferred(bool everyone) => Settings.Allows(everyone ? "mention.all" : "mention.direct") && Blocked;
 
+    private sealed record UploadProgress(long Sent, long Total);
+
+    private sealed class CloudBackupNotice(StarScoutReportHost? scout)
+    {
+        internal readonly StarScoutReportHost? Scout = scout;
+        internal readonly TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource<bool?> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal UploadProgress? Latest;
+
+        // Network callbacks must never wait for the dispatcher or InfoHost's stdin.
+        internal void Report(long sent, long total)
+        {
+            Interlocked.Exchange(ref Latest, new UploadProgress(sent, total));
+            Ready.TrySetResult();
+        }
+    }
+
     private sealed class Item(string id, string title, string detail)
     {
         internal string Id = id, Title = title, Detail = detail;
@@ -67,6 +86,7 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
         internal Process? Host;
         internal CancellationTokenSource? Run;
         internal StarScoutReportHost? Scout;
+        internal CloudBackupNotice? CloudBackup;
         internal void Report(bool deferred)
         {
             var callbacks = Receipts.ToArray();
@@ -85,7 +105,6 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
         _timer = dispatcher.CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(300);
         _timer.Tick += (_, _) => Pump();
-        Current = this;
     }
 
     internal void Dispatch(Action action)
@@ -113,7 +132,30 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     internal void ClearAiReply() => Dispatch(() => RemoveNotices(item => item.Id == AiReplyId));
 
     internal void ResetAccount() => Dispatch(() => RemoveNotices(item =>
-        item.Mention || item.Id.StartsWith("account.") || item.Id == AiReplyId));
+        item.Mention || item.Id.StartsWith("account.") || item.Id == AiReplyId || item.CloudBackup != null));
+
+    // One progress window per explicit backup. Never include account, path or save data in the host arguments.
+    internal (Action<long, long> Report, Action<bool?> Finish) BeginCloudBackup() => BeginCloudBackup(null);
+
+    internal (Action<long, long> Report, Action<bool?> Finish) BeginCloudBackup(StarScoutReportHost? scout)
+    {
+        var backup = new CloudBackupNotice(scout);
+        var item = new Item("saves.cloud", _text.Get("savesCloudTitle"), "") { CloudBackup = backup };
+        Dispatch(() =>
+        {
+            RemoveNotices(i => i.CloudBackup != null);
+            Add(item);
+        });
+        void Finish(bool? outcome) => Dispatch(() =>
+        {
+            if (backup.Result.TrySetResult(outcome) && outcome is null)
+                RemoveNotices(i => i == item);
+        });
+        return (backup.Report, Finish);
+    }
+
+    private string UploadDetail(long sent, long total) => string.Format(System.Globalization.CultureInfo.InvariantCulture,
+        _text.Get("savesCloudUploadProgress"), sent / 1_000_000d, total / 1_000_000d);
 
     private void RemoveNotices(Predicate<Item> match)
     {
@@ -148,7 +190,7 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     }
 
     private bool Allowed(Item item) => Settings.Allows(item.Id,
-        !item.Id.StartsWith("plugin:") || PluginNotifications.DefaultFor(item.Id));
+        !item.Id.StartsWith("plugin:") || pluginDefault?.Invoke(item.Id) == true);
 
     private void Add(Item item)
     {
@@ -273,6 +315,11 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
             var appearance = _style();
             if (_disposed || item.Closing) return;
             item.Host = process = Host();
+            if (item.CloudBackup is { } backup)
+            {
+                await RunCloudBackupAsync(item, process, appearance, backup, run.Token);
+                return;
+            }
             if (item.Scout != null)
             {
                 await RunScoutAsync(item, process, appearance, run.Token);
@@ -381,17 +428,35 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
         finally { if (_preview == process) { _preview = null; _playing = null; } }
     }
 
+    // The sampler can report before the save scan knows whether anything changed.
+    // Keep its latest state on the run itself until the exit observer releases it.
+    internal void ReleaseScout(StarScoutReportHost? scout)
+    {
+        if (scout == null) return;
+        Dispatch(() =>
+        {
+            if (!scout.WaitForBackup) return;
+            scout.WaitForBackup = false;
+            if (scout.Percent > 0 || scout.Done) ScoutChanged(scout);
+        });
+    }
+
+    private static string ScoutId(StarScoutReportHost scout) =>
+        !scout.Done ? "scout.progress" : scout.Success ? "scout.success" : "scout.failure";
+
     internal void ScoutChanged(StarScoutReportHost scout)
     {
         Dispatch(() =>
         {
+            scout.FirstUpdate.TrySetResult();
+            if (scout.WaitForBackup) return;
             if (scout.Done && scout.Canceled)
             {
                 _queue.RemoveAll(i => i.Scout == scout);
                 if (_active?.Scout == scout) Dismiss(_active);
                 return;
             }
-            string id = !scout.Done ? "scout.progress" : scout.Success ? "scout.success" : "scout.failure";
+            string id = ScoutId(scout);
             if (_active?.Scout == scout && !_queue.Contains(_active) && !Blocked && _active.Host is { } host)
             {
                 _active.Id = id;
@@ -406,20 +471,106 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
         });
     }
 
-    private async Task RunScoutAsync(Item item, Process p, NoticeAppearance a, CancellationToken cancellation)
+    private async Task RunCloudBackupAsync(Item item, Process host, NoticeAppearance style, CloudBackupNotice backup,
+        CancellationToken cancellation)
+    {
+        var result = backup.Result.Task;
+        // Packing can fail before the ZIP size is known. In that case show only the result.
+        await Task.WhenAny(backup.Ready.Task, result).WaitAsync(cancellation);
+        if (item.Closing || _disposed || !Allowed(item) || (result.IsCompleted && await result is null)) return;
+        var initial = Volatile.Read(ref backup.Latest);
+        string detail = initial == null ? "" : UploadDetail(0, initial.Total);
+        bool resultOnly = result.IsCompleted && (initial == null || backup.Scout == null);
+        ConfigureProgressHost(host, style with { Accent = "#F4CB7D" }, "--cloud-save-backup", item.Title, detail, resultOnly);
+        cancellation.ThrowIfCancellationRequested();
+        host.Start();
+        item.Visible = true;
+        Task exited = host.WaitForExitAsync(cancellation);
+        // Sample only the latest byte count. A slow host must not queue a frame per chunk.
+        UploadProgress? shown = null;
+        while (!resultOnly && !exited.IsCompleted)
+        {
+            var progress = Volatile.Read(ref backup.Latest);
+            if (progress is { Total: > 0 } && progress != shown)
+            {
+                shown = progress;
+                string update = JsonSerializer.Serialize(new
+                {
+                    title = item.Title, text = UploadDetail(progress.Sent, progress.Total),
+                    percent = (int)(100L * progress.Sent / progress.Total), done = false
+                });
+                await host.StandardInput.WriteLineAsync(update.AsMemory(), cancellation);
+                await host.StandardInput.FlushAsync(cancellation);
+            }
+            if (result.IsCompleted) break;
+            await Task.WhenAny(result, exited, Task.Delay(200, cancellation));
+            cancellation.ThrowIfCancellationRequested();
+        }
+        if (exited.IsCompleted)
+        {
+            await exited;
+            return;
+        }
+        bool? ok = await result;
+        if (ok == true && !resultOnly && backup.Scout is { } next && Settings.Allows("scout.progress"))
+        {
+            // A very fast upload can beat the sampler's first dispatcher callback.
+            await Task.WhenAny(next.FirstUpdate.Task, exited);
+            cancellation.ThrowIfCancellationRequested();
+            if (exited.IsCompleted) return;
+            if (!item.Closing && !_disposed && Allowed(item) && !Blocked &&
+                next.Percent > 0 && !next.Canceled && Settings.Allows("scout.progress") && Settings.Allows(ScoutId(next)))
+            {
+                // Reuse this process and remove only this run's queued snapshot.
+                _queue.RemoveAll(i => i.Scout == next);
+                next.WaitForBackup = false;
+                item.CloudBackup = null;
+                item.Scout = next;
+                item.Id = ScoutId(next);
+                SendScout(host, next, switchToScout: true);
+                if (next.Done)
+                {
+                    SendScout(host, next, item.Played);
+                    item.Played = true;
+                }
+                await exited;
+                return;
+            }
+        }
+        if (ok is null || item.Closing || _disposed || !Allowed(item))
+        {
+            Kill(host);
+            return;
+        }
+        // Both manual and exit backups send exactly one slot per request.
+        string text = ok.Value ? string.Format(_text.Get("savesCloudUploadCount"), 1, 1) : _text.Get("savesCloudUploadFailed");
+        string frame = JsonSerializer.Serialize(new { title = item.Title, text, done = true, ok });
+        await host.StandardInput.WriteLineAsync(frame.AsMemory(), cancellation);
+        await host.StandardInput.FlushAsync(cancellation);
+        await exited.WaitAsync(TimeSpan.FromSeconds(30), cancellation);
+    }
+
+    private static void ConfigureProgressHost(Process p, NoticeAppearance a, string mode,
+        string title, string detail, bool resultOnly)
     {
         var args = p.StartInfo.ArgumentList;
-        args.Add("--star-scout-report");
+        args.Add(mode);
         args.Add("--theme=" + a.Theme);
         args.Add("--material=" + a.Material);
         args.Add("--window-style=" + a.WindowStyle);
         args.Add("--accent=" + a.Accent);
-        args.Add("--title=" + _text.Get("noticeScoutTitle"));
-        args.Add("--detail=" + _text.Get("noticeScoutCollect"));
+        args.Add("--title=" + title);
+        args.Add("--detail=" + detail);
         if (a.ReduceMotion) args.Add("--reduce-motion");
-        if (item.Scout!.Done) args.Add("--result-only");
+        if (resultOnly) args.Add("--result-only");
         p.StartInfo.RedirectStandardInput = true;
         p.StartInfo.StandardInputEncoding = new UTF8Encoding(false);
+    }
+
+    private async Task RunScoutAsync(Item item, Process p, NoticeAppearance a, CancellationToken cancellation)
+    {
+        ConfigureProgressHost(p, a, "--star-scout-report", _text.Get("noticeScoutTitle"),
+            _text.Get("noticeScoutCollect"), item.Scout!.Done);
         cancellation.ThrowIfCancellationRequested();
         p.Start();
         item.Visible = true;
@@ -428,15 +579,16 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
         await p.WaitForExitAsync(cancellation);
     }
 
-    private void SendScout(Process p, StarScoutReportHost s, bool played = false)
+    private void SendScout(Process p, StarScoutReportHost s, bool played = false, bool switchToScout = false)
     {
-        string title = _text.Get(!s.Done ? "noticeScoutTitle" : s.Success ? "noticeScoutSent" : "noticeScoutLost");
-        string text = _text.Get(s.Done ? s.Success ? "noticeScoutThanks" : "noticeScoutWeak"
+        bool done = s.Done && !switchToScout;
+        string title = _text.Get(!done ? "noticeScoutTitle" : s.Success ? "noticeScoutSent" : "noticeScoutLost");
+        string text = _text.Get(done ? s.Success ? "noticeScoutThanks" : "noticeScoutWeak"
             : s.Percent < 58 ? "noticeScoutCollect" : s.Percent < 85 ? "noticeScoutRead" : "noticeScoutUpload");
         try
         {
-            p.StandardInput.WriteLine(JsonSerializer.Serialize(new { title, text, percent = s.Percent, done = s.Done, ok = s.Success,
-                sound = s.Done && s.Success && !played && Settings.ScoutSound ? "scout" : "none", volume = Settings.Volume }));
+            p.StandardInput.WriteLine(JsonSerializer.Serialize(new { title, text, percent = s.Percent, done, ok = done && s.Success,
+                switchToScout, sound = done && s.Success && !played && Settings.ScoutSound ? "scout" : "none", volume = Settings.Volume }));
             p.StandardInput.Flush();
         }
         catch (Exception error) when (error is IOException or InvalidOperationException) { }
@@ -481,7 +633,6 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     {
         if (_disposed) return;
         _disposed = true;
-        if (Current == this) Current = null;
         _timer?.Stop();
         _queue.Clear();
         _shutdown.Cancel();

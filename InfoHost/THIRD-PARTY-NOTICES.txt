@@ -1,5 +1,0 @@
-Launcher VI includes and adapts WinUI notification-window source from Dafeiyu-Go.
-
-Copyright (c) 2026 Deepseek / KitamaruRamito
-
-The source is distributed under the MIT License. The complete license text is available in the Dafeiyu-Go repository's LICENSE file. Adapted source files are under InfoHost/Shared/.

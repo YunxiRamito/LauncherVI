@@ -96,8 +96,15 @@ public sealed partial class SettingsPane
     private void ContentFilters_SizeChanged(object sender, SizeChangedEventArgs args) =>
         LayoutContentFilters(FilterColumns(args.NewSize.Width));
 
-    private int FilterColumns(double width) =>
-        width > 0 && width < (_launcherText?.Language is "ja" or "en" ? 410 : 292) ? 2 : 4;
+    private double _minimumDetailWidth;
+
+    private int FilterColumns(double width)
+    {
+        // Keep the number of rows stable through both sides of the dial transition.
+        if (_minimumDetailWidth > 0)
+            width -= Math.Max(0, DetailBody.ActualWidth - _minimumDetailWidth);
+        return width > 0 && width < (_launcherText?.Language is "ja" or "en" ? 410 : 292) ? 2 : 4;
+    }
 
     private void LayoutContentFilters(int columns)
     {

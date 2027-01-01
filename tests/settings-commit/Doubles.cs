@@ -32,7 +32,7 @@ internal static class LauncherPrecompile
     internal static string PortCacheDir(LauncherSettings settings, string repo) => throw new NotSupportedException();
     internal static void ClearCache(LauncherSettings settings, string repo) => throw new NotSupportedException();
 }
-internal static class LauncherPortRegistry { internal static bool IsLarpFamily(string? repo) => false; }
+internal static class LauncherPortRegistry { internal static bool UsesLarpPipeline(string? repo) => false; }
 internal static class LauncherLocalRepository
 {
     internal const string Id = "local";
@@ -147,11 +147,6 @@ internal static class LauncherRepositoryInstall
         catch (IOException error) { return result with { Ok = false, Message = error.Message }; }
         finally { HoldingLease = false; }
     }
-}
-internal static class RepositoryExtras
-{
-    internal const string StateKeyPrefix = "extra.";
-    internal static bool RemoveExtraStates(Dictionary<string, string> profile) => throw new NotSupportedException();
 }
 internal sealed class Coordinator
 {

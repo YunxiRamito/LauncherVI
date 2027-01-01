@@ -159,22 +159,6 @@ internal sealed class LauncherRuntime(Func<LauncherSettings> read, Func<Launcher
     /// </summary>
     internal bool HasGameDirectory => Settings.HasGameDirectory;
 
-    /// <summary>
-    /// 选定游戏目录（设置页与主界面「选择游戏目录」共用）：
-    /// 写进设置 → 没设过的仓库/着色器位置回填成游戏目录下的默认位置 → 落盘 → 记一行日志。
-    /// 没选目录时两个位置都没有默认值，不回落到数据目录，所以日志里是「未定」而不是某个盘符。
-    /// </summary>
-    internal void SelectGameDirectory(string? gameDir)
-    {
-        Settings.SetGameDirectory(gameDir);
-        Save();
-        var settings = Settings;
-        LauncherLog.Write("settings",
-            $"游戏目录：{(settings.HasGameDirectory ? settings.GameDir : "未选定")}"
-            + $"；仓库位置：{Describe(settings.EffectivePortsDir)}"
-            + $"；着色器位置：{Describe(settings.EffectiveShaderDir)}");
-    }
-
     /// <summary>日志/界面上代替空串的说法：还没有路径，是因为还没选游戏目录。</summary>
     internal string Describe(string path) => path.Length > 0 ? path : "未定（尚未选择游戏目录）";
 }

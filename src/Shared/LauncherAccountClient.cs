@@ -294,18 +294,19 @@ internal static class LauncherAccountClient
             ? DateTimeOffset.UtcNow.AddSeconds(expiresInSeconds.Value)
             : DateTimeOffset.UtcNow + DefaultTokenLifetime;
 
-    internal static async Task<Uri> GetPersonalCenterUriAsync(string language, CancellationToken cancellation)
+    internal static async Task<Uri> GetPersonalCenterUriAsync(PreferenceSession session, string language, CancellationToken cancellation)
     {
         using var online = new OnlineOperation(OnlineFeature.Account, cancellation);
         IReadOnlyList<Uri> candidates = ResolveAuthOrigins();
         if (candidates.Count == 0) throw new OperationCanceledException(cancellation);
         var fallback = new Uri(candidates[0], "/admin/#/account/profile");
-        var login = CurrentSession;
+        var login = session.Account;
         if (login.Token is null)
             return fallback;
 
         foreach (Uri origin in candidates)
         {
+            if (!session.Current || cancellation.IsCancellationRequested) break;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             timeout.CancelAfter(TimeSpan.FromSeconds(4));
             try
@@ -316,6 +317,7 @@ internal static class LauncherAccountClient
                 var result = JsonSerializer.Deserialize<BrowserTicketResponse>(payload, LauncherData.Json);
                 if (result?.Ticket is { } ticket && LauncherSignInCallback.AuthorizationValue.IsMatch(ticket))
                 {
+                    if (!session.Current || cancellation.IsCancellationRequested) break;
                     Volatile.Write(ref _activeAuthOrigin, origin);
                     // Fixed host and path; only the disposable ticket may cross into the browser (in a fragment, never a query).
                     return new Uri(origin, $"/launcher/personal#ticket={ticket}&lang={Uri.EscapeDataString(language)}");
@@ -543,10 +545,13 @@ internal static class LauncherAccountClient
     /// 令牌续不上时回到未登录：内存里的令牌清掉，会话文件里**只清令牌**，昵称 / 头像 / 徽章
     /// 原样留着 —— 下一次登录成功会被新的整套资料覆盖，中间不让玩家失去"上次是谁"的线索。
     /// </summary>
-    internal static bool TryForgetToken(LauncherSessionState.Snapshot session, LauncherAccount profile, string reason)
+    internal static bool TryForgetToken(LauncherSessionState.Snapshot session, LauncherAccount profile, string reason) =>
+        ForgetToken(session, profile, reason) != null;
+
+    internal static LauncherSessionState.Snapshot? ForgetToken(LauncherSessionState.Snapshot session, LauncherAccount profile, string reason)
     {
-        if (!Sessions.TryExpire(session, profile, reason)) return false;
+        if (Sessions.ExpireSnapshot(session, profile, reason) is not { } cleared) return null;
         LauncherLog.Write("account", "上次登录令牌已失效，已保留账号资料，请重新授权登录");
-        return true;
+        return cleared;
     }
 }

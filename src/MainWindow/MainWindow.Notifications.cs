@@ -18,7 +18,7 @@ public sealed partial class MainWindow
         _infoWindowClient.Enqueue(id, title, detail);
 
     private bool CanPresentError(Func<bool>? canShow) =>
-        !_closed && !_exitRequested && !_modules.Token.IsCancellationRequested && canShow?.Invoke() != false;
+        !_closed && !_exitRequested && !_modules.Core.Token.IsCancellationRequested && canShow?.Invoke() != false;
 
     private NoticeAppearance NoticeStyle()
     {
@@ -93,7 +93,7 @@ public sealed partial class MainWindow
             if (Current())
             {
                 if (askAiContext is not null)
-                    _ = AiChatDrawer.OpenWithErrorContextAsync(askAiContext, LaunchButton, _reduceMotion);
+                    _ = _modules.AI.RunAsync("ai.error-context", () => AiChatDrawer.OpenWithErrorContextAsync(askAiContext, LaunchButton, _reduceMotion));
                 else if (LaunchButton.XamlRoot is not null)
                     LaunchButton.Focus(FocusState.Keyboard);
             }
@@ -112,17 +112,6 @@ public sealed partial class MainWindow
     /// </para>
     /// </summary>
     /// <param name="decoys">false 时只显示弹窗本身（给 UI 验证留一个对照组）。</param>
-    private readonly record struct NvidiaProfileCrashFix(
-        string Repo,
-        string Exe,
-        string Workdir,
-        NvidiaProfileProtocol Protocol,
-        int TargetMiB);
-
-    private readonly record struct Rdna4UpscalerCrashFix(
-        string Repo,
-        PortLaunchProfile? Profile);
-
     private async Task ShowGameCrashDialogAsync(string reason, int exitCode, string diagnosticReport,
         bool decoys = true, NvidiaProfileCrashFix? nvidiaProfileFix = null,
         Rdna4UpscalerCrashFix? rdna4UpscalerFix = null,
@@ -171,12 +160,12 @@ public sealed partial class MainWindow
                 BorderThickness = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Left,
             };
-            fixButton.Click += async (_, _) =>
+            fixButton.Click += (_, _) => _ = _modules.GameLaunch.RunAsync("graphics.fix", async () =>
             {
                 if (!Current()) return;
                 fixButton.IsEnabled = false;
                 var outcome = await LauncherNvidiaProfile
-                    .ApplyAsync(fix.Repo, fix.Exe, fix.Workdir, fix.Protocol, fix.TargetMiB, _modules.Token)
+                    .ApplyAsync(fix.Repo, fix.Exe, fix.Workdir, fix.Protocol, fix.TargetMiB, _modules.GameLaunch.Token)
                     .ConfigureAwait(true);
                 if (!Current() || !fixButton.IsLoaded) return;
                 fixStatus.Visibility = Visibility.Visible;
@@ -192,7 +181,7 @@ public sealed partial class MainWindow
                         : string.Format(System.Globalization.CultureInfo.CurrentCulture,
                             _text.Get("nvidiaProfileFailedFormat"), outcome.Detail);
                 }
-            };
+            });
             var fixBox = new StackPanel { Spacing = 8 };
             fixBox.Children.Add(fixHint);
             fixBox.Children.Add(fixButton);
@@ -238,12 +227,12 @@ public sealed partial class MainWindow
                 BorderThickness = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Left,
             };
+            fixButton.Name = "ApplyUpscalerFix";
+            var save = UpscalerPreference.Capture(_settingsSession, rdnaFix);
             fixButton.Click += (_, _) =>
             {
-                if (!Current()) return;
-                bool Apply(LauncherSettings target) => LauncherLarpLaunch.EnableUpscalerOffWorkaround(
-                    target.Ui.LaunchProfiles, target.Launch.Rdna4DisableUpscalerRepos, rdnaFix.Repo, rdnaFix.Profile);
-                if (!_settingsSession.TryCommit(Apply, (live, saved) => Apply(live)))
+                if (!Current() || !fixButton.IsLoaded || !fixButton.IsEnabled) return;
+                if (!save())
                 {
                     fixStatus.Text = _text.Get("updatePreferenceSaveFailed");
                     fixStatus.Visibility = Visibility.Visible;
@@ -290,8 +279,11 @@ public sealed partial class MainWindow
             defaultButton: ContentDialogButton.Close);
 
         bool reviewRecovery = false;
-        if (runRepo is { Length: > 0 } && runRepo != CustomRepositoryId &&
-            KnownGoodRun.Exists(LauncherPaths.DataDir, runRepo))
+        var lifetime = _modules.GameLaunch.Token;
+        bool canCompare = await _recovery.CanCompareAsync(runRepo, lifetime);
+        if (lifetime.IsCancellationRequested || !Current() || _errorDialogOpen || Root.XamlRoot != xamlRoot)
+            return;
+        if (canCompare)
         {
             var compare = new Button
             {
@@ -497,11 +489,11 @@ public sealed partial class MainWindow
             if (Current())
             {
                 if (crashAskAiContext is not null)
-                    _ = AiChatDrawer.OpenWithErrorContextAsync(crashAskAiContext, LaunchButton, _reduceMotion);
+                    _ = _modules.AI.RunAsync("ai.error-context", () => AiChatDrawer.OpenWithErrorContextAsync(crashAskAiContext, LaunchButton, _reduceMotion));
                 else if (openRepoSettingsAfterClose)
                     OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory, LaunchButton, "repositorySection");
                 else if (reviewRecovery)
-                    _ = ReviewRecoveryAsync(runRepo);
+                    _ = _modules.GameLaunch.RunAsync("ReviewRecovery", () => ReviewRecoveryAsync(runRepo));
                 else if (LaunchButton.XamlRoot is not null)
                     LaunchButton.Focus(FocusState.Keyboard);
             }

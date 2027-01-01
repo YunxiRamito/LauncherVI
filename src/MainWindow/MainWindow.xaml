@@ -378,6 +378,45 @@
                 </Setter>
             </Style>
             <Style x:Key="ShellLink" TargetType="Button" BasedOn="{StaticResource ShellCommand}">
+                <!-- Inset only the feedback. Localized text, the full pointer target
+                     and the selected-page marker still use the measured button. -->
+                <Setter Property="FocusVisualMargin" Value="2,3"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid Background="Transparent">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal"/>
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="LinkFeedback.Background" Value="{StaticResource RailButtonHoverBrush}"/>
+                                                <Setter Target="ContentPresenter.Foreground" Value="{StaticResource RailButtonHoverForegroundBrush}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="LinkFeedback.Background" Value="{StaticResource RailButtonPressedBrush}"/>
+                                                <Setter Target="ContentPresenter.Foreground" Value="{StaticResource RailButtonHoverForegroundBrush}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters><Setter Target="ContentPresenter.Opacity" Value=".45"/></VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <Border x:Name="LinkFeedback" Margin="3,4" IsHitTestVisible="False"
+                                        Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}"
+                                        BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
+                                <ContentPresenter x:Name="ContentPresenter" Foreground="{TemplateBinding Foreground}"
+                                                  Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                                  HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                                  Padding="{TemplateBinding Padding}"/>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
                 <Setter Property="Height" Value="Auto"/>
                 <Setter Property="MinHeight" Value="0"/>
                 <Setter Property="VerticalAlignment" Value="Stretch"/>

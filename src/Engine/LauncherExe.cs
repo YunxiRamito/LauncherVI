@@ -223,6 +223,9 @@ internal static class LauncherExe
         // console mirror and the launcher's persistent game-output sink.
         string? joinAddress = environment?.GetValueOrDefault("SIXM_LAUNCH_JOIN");
         string? joinHost = joinAddress?.Split(':', 2)[0];
+        Regex? hostPattern = string.IsNullOrEmpty(joinHost) ? null :
+            new Regex(@"(?<![a-zA-Z0-9.-])" + Regex.Escape(joinHost) + @"(?![a-zA-Z0-9.-])",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         void Relay(string? line)
         {
             if (line is null)
@@ -236,8 +239,7 @@ internal static class LauncherExe
             if (!string.IsNullOrEmpty(joinAddress))
             {
                 line = line.Replace(joinAddress, "[server]", StringComparison.OrdinalIgnoreCase);
-                if (joinHost?.Contains('.') == true)
-                    line = line.Replace(joinHost, "[server]", StringComparison.OrdinalIgnoreCase);
+                if (hostPattern != null) line = hostPattern.Replace(line, "[server]");
                 // A DNS target may also be echoed as a resolved IPv4 address.
                 line = Regex.Replace(line, @"(?<!\d)(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]{1,5})?(?!\d)", "[server]");
             }

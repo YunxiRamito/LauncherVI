@@ -24,12 +24,102 @@ Environment.SetEnvironmentVariable("LAUNCHER_VI_DATA", removalDataDir);
 
 int passed = 0;
 int failures = 0;
+await GraphicsReviewChecks.RunAsync(Check);
 
 void Check(bool condition, string name)
 {
     if (condition) { passed += 1; return; }
     failures += 1;
     Console.Error.WriteLine($"FAIL {name}");
+}
+
+{
+    const string name = "Test/Port";
+    Check(CustomRepositoryLookup.Normalize("https://github.com/Test/Port.git", value => value == name) == name &&
+        CustomRepositoryLookup.Normalize("https://github.com/Test/Port?bad=1", value => value == name) == "", "custom repository URL");
+    var populated = new RepositoryCatalog { Repositories = [new() { Repo = name }] };
+    var empty = new RepositoryCatalog();
+    var snapshots = new PublishedSnapshot<RepositoryCatalog> { Current = populated };
+    Check(CustomRepositoryLookup.Choose(name, "1", false, null, name, snapshots.Current)?.Version == "1",
+        "unchanged remote keeps selected version");
+    Check(CustomRepositoryLookup.Choose("other", "1", false, null, name, snapshots.Current)?.Version == "",
+        "different remote clears selected version");
+    Check(CustomRepositoryLookup.Choose(name, "1", false, null, name, null) is null, "removed remote rejected");
+    Check(CustomRepositoryLookup.Choose(name, "1", false, "local.exe", null, null)?.Repo == LauncherLocalRepository.Id,
+        "choose local repository");
+    Check(CustomRepositoryLookup.Choose(LauncherLocalRepository.Id, "1", true, null, null, null)?.Repo == "",
+        "remove selected local");
+    Check(CustomRepositoryLookup.Choose(name, "1", true, null, null, null)?.Version == "1",
+        "local removal preserves remote");
+    Check(await CustomRepositoryLookup.VerifyAsync(snapshots, name, default, _ => throw new Exception()) == name,
+        "custom repository cache hit");
+    foreach (bool added in new[] { true, false })
+    {
+        snapshots.Current = null;
+        var response = new TaskCompletionSource<RepositoryCatalog>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = CustomRepositoryLookup.VerifyAsync(snapshots, name, default, _ => response.Task);
+        snapshots.Current = added ? populated : empty;
+        response.SetResult(added ? empty : populated);
+        Check(await pending == (added ? name : null) && snapshots.Current == (added ? populated : empty),
+            $"concurrent catalog wins, added={added}");
+    }
+    using var closing = new CancellationTokenSource();
+    try
+    {
+        await CustomRepositoryLookup.VerifyAsync(snapshots, name, closing.Token, _ =>
+        {
+            closing.Cancel();
+            return Task.FromResult(populated);
+        });
+        Check(false, "cancelled lookup accepted");
+    }
+    catch (OperationCanceledException) { Check(snapshots.Current == empty, "cancelled result discarded"); }
+    try { await CustomRepositoryLookup.VerifyAsync(snapshots, name, default, _ => throw new IOException()); }
+    catch (IOException) { Check(snapshots.Current == empty, "failed lookup leaves snapshot intact"); }
+    Check(CustomRepositoryLookup.Choose(name, "1", false, null, name, snapshots.Current) is null,
+        "stale selection rejected after remote disappeared");
+    Check(await CustomRepositoryLookup.VerifyAsync(snapshots, name, default, _ => Task.FromResult(populated)) == name,
+        "custom repository retry");
+}
+
+foreach (string mode in new[] { "normal", "cancel", "revoke", "throw" })
+{
+    var source = new ModContribution { Arguments = { "--old" },
+        Files = { new() { RelativeTarget = "one" }, new() { RelativeTarget = "two" } } };
+    var snapshot = LauncherModMerge.Snapshot(source);
+    source.Files[0].RelativeTarget = "changed";
+    source.Arguments.Clear();
+    var targetPlan = new LaunchPlan();
+    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var release = new ManualResetEventSlim();
+    using var stop = new CancellationTokenSource();
+    List<string> written = [];
+    bool granted = true;
+    List<string> writeFailures = [];
+    var operation = LauncherModMerge.ApplyAsync(targetPlan, [new("first", snapshot, []),
+        new("peer", new ModContribution { Arguments = { "--peer" } }, [])],
+        id => id == "peer" || granted, (_, action) =>
+        {
+            written.Add(action.RelativeTarget);
+            entered.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(5));
+            if (mode == "throw") throw new IOException("disk");
+            return "";
+        }, (id, reason) => writeFailures.Add(id + reason), stop.Token);
+    await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    try
+    {
+        if (mode == "cancel") stop.Cancel();
+        if (mode == "revoke") granted = false;
+        Check(!operation.IsCompleted && targetPlan.Args.Count == 0, $"mod write awaits before publication {mode}");
+    }
+    finally { release.Set(); }
+    try { await operation; Check(mode != "cancel", "cancelled mod batch must stop"); }
+    catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+    Check(writeFailures.SequenceEqual(mode == "throw" ? new[] { "firstdisk", "firstdisk" } : []), $"mod errors {mode}");
+    Check(written.SequenceEqual(mode is "normal" or "throw" ? new[] { "one", "two" } : ["one"]) &&
+        targetPlan.Args.SequenceEqual(mode is "normal" or "throw" ? new[] { "--old", "--peer" } :
+            mode == "revoke" ? ["--peer"] : []), $"ordered mod writes and live grants {mode}");
 }
 
 // Offline preflight. Never start a downloaded executable or write to a game directory.
@@ -84,6 +174,19 @@ if (args is ["--nerr-native", ..])
             throw new ArgumentException("Usage: --nerr-native [repos.json]");
         NerrNativeChecks.Run(removalRoot, Check, args.ElementAtOrDefault(1));
         Console.WriteLine($"Nerr Native: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
+if (args is ["--enginehook", ..])
+{
+    try
+    {
+        if (args.Length > 2)
+            throw new ArgumentException("Usage: --enginehook [repos.json]");
+        EngineHookChecks.Run(removalRoot, Check, args.ElementAtOrDefault(1));
+        Console.WriteLine($"EngineHook: {passed} passed, {failures} failed");
         return failures == 0 ? 0 : 1;
     }
     finally { Directory.Delete(removalRoot, recursive: true); }
@@ -182,6 +285,49 @@ if (args.Length == 0 || args is ["--launcher-requirements"])
         Check(!Allows(native), "native entry requires one switch");
         node.Remove("launchContract");
         Check(!Allows(native), "no implicit native contract for gated versions");
+
+        var ehNode = JsonNode.Parse("""
+            {
+              "name": "3.3",
+              "minLauncherVersion": "2.1.0",
+              "launchContract": "enginehook-v1",
+              "executable": { "assetId": "eh", "fileName": "enginehook.exe", "entryPoint": "enginehook.exe", "sizeBytes": 100 },
+              "launch": {
+                "executable": "{installDir}/enginehook.exe",
+                "workingDirectory": "{installDir}",
+                "arguments": ["play", "{gameDir}/game_scarlett_master.exe"],
+                "environment": { "ENGINEHOOK_HOME": "{dataDir}/enginehook", "ENGINEHOOK_GAME_DIR": "{gameDir}" }
+              },
+              "shaderCache": {
+                "supported": true,
+                "environmentVariable": "ENGINEHOOK_CACHE_DIR",
+                "defaultPath": "{cacheDir}",
+                "precompile": {
+                  "workingDirectory": "{installDir}",
+                  "arguments": ["prewarm", "{gameDir}/game_scarlett_master.exe"],
+                  "environment": { "ENGINEHOOK_HOME": "{dataDir}/enginehook", "ENGINEHOOK_GAME_DIR": "{gameDir}" }
+                }
+              }
+            }
+            """)!.AsObject();
+        const string ehRepo = "SavageCore/EngineHook";
+        Check(RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 1, 0, 0)).Allowed,
+            "enginehook-v1 allowed at 2.1.0");
+        Check(!RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 0, 0, 1)).Allowed,
+            "enginehook-v1 blocked below 2.1.0");
+        Check(!RepositoryLaunchRequirement.Read("owner/demo", ehNode, new Version(2, 1, 0, 0)).Allowed,
+            "enginehook-v1 belongs only to EngineHook repos");
+        ehNode["minLauncherVersion"] = "2.0.0";
+        Check(!RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 1, 0, 0)).Allowed,
+            "enginehook-v1 rejects minimum below 2.1.0");
+        ehNode["minLauncherVersion"] = "2.1.0";
+        ehNode["launch"]!["environment"]!["ENGINEHOOK_DATA_DIR"] = "{dataDir}/data";
+        Check(!RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 1, 0, 0)).Allowed,
+            "enginehook-v1 rejects forbidden ENGINEHOOK_DATA_DIR");
+        ehNode["launch"]!["environment"]!.AsObject().Remove("ENGINEHOOK_DATA_DIR");
+        ehNode.Remove("launchContract");
+        Check(!RepositoryLaunchRequirement.Read(ehRepo, ehNode, new Version(2, 1, 0, 0)).Allowed,
+            "no implicit enginehook contract for gated versions");
         if (args.Length > 0)
         {
             Console.WriteLine($"Launcher requirements: {passed} passed, {failures} failed");
@@ -572,6 +718,27 @@ File.WriteAllText(scriptPath, """
 string testGameExe = Path.Combine(removalRoot, "GTA6", "game.exe");
 bool parsedScript = LauncherLocalRepository.TryReadBatchScript(scriptPath, testGameExe,
     out string scriptLaunchExe, out string[] scriptLaunchArgs, out var scriptEnvironment, out string scriptError);
+Check(await CustomRepositoryLookup.ExistsAsync(scriptExe, default) &&
+    !await CustomRepositoryLookup.ExistsAsync(scriptExe + ".missing.exe", default), "repository executable existence");
+try
+{
+    await CustomRepositoryLookup.ExistsAsync(scriptExe, new CancellationToken(true));
+    Check(false, "cancelled executable check");
+}
+catch (OperationCanceledException) { Check(true, "cancelled executable check"); }
+var backgroundScript = await LauncherLocalRepository.ReadScriptAsync(scriptPath, testGameExe, default);
+Check(backgroundScript.Valid && backgroundScript.Path == scriptLaunchExe &&
+    backgroundScript.Arguments.SequenceEqual(scriptLaunchArgs) &&
+    backgroundScript.Environment.OrderBy(p => p.Key).SequenceEqual(scriptEnvironment.OrderBy(p => p.Key)),
+    "async script preserves executable arguments and environment");
+Check(await LauncherLocalRepository.DetectAsync(Path.Combine(removalRoot, "absent", "port.exe"), default) is null,
+    "missing local executable has no detected arguments");
+try
+{
+    await LauncherLocalRepository.ReadScriptAsync(scriptPath, testGameExe, new CancellationToken(true));
+    Check(false, "closed script read rejected");
+}
+catch (OperationCanceledException) { Check(true, "closed script read rejected"); }
 Check(parsedScript && scriptError.Length == 0 && scriptLaunchExe == scriptExe,
     "batch launcher resolves the repository EXE relative to the script");
 Check(scriptLaunchArgs.SequenceEqual(["run", testGameExe, "--console", "series-s", "--execute"]),
@@ -3694,9 +3861,9 @@ try
           && PortIniDocument.Load(sidecarPath).Get("Settings", "Multiplier") == "4",
         "launch mode writes sidecar RTX40MFG-UI.ini atomically and syncs dark theme");
 
-    // 4. 真实内嵌 launch-profiles.json.gz：8 份自动匹配配置档和 2 份版本专用配置档。
+    // 4. 真实内嵌 launch-profiles.json.gz：10 份自动匹配配置档和 2 份版本专用配置档。
     var builtIn = LauncherPortProfiles.BuiltInProfiles;
-    Check(builtIn.Count == 10, $"embedded launch-profiles.json loads all 10 audited profiles (got {builtIn.Count})");
+    Check(builtIn.Count == 12, $"embedded launch-profiles.json loads all 12 audited profiles (got {builtIn.Count})");
     Check(LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka") is { Id: "vodka" }
           && LauncherPortProfiles.ResolveForRepo("Decbuan/Larp-D") is { Id: "larp-d" }
           && LauncherPortProfiles.ResolveForRepo("ReTerryDavis/ReVIctory") is { Id: "revictory" }
@@ -3705,8 +3872,10 @@ try
           && LauncherPortProfiles.ResolveForRepo("gamingwithhomie/larp") is { Id: "larp-upstream" }
           && LauncherPortProfiles.ResolveForRepo("larpcity/larp") is { Id: "larp-upstream" }
           && LauncherPortProfiles.ResolveForRepo("ByBogdy/victory-bogdy") is { Id: "victory-bogdy" }
-          && LauncherPortProfiles.ResolveForRepo("VGLALALA/vodka-rdna") is { Id: "vodka-rdna" },
-        "all 8 dedicated profiles match their exact repos");
+          && LauncherPortProfiles.ResolveForRepo("VGLALALA/vodka-rdna") is { Id: "vodka-rdna" }
+          && LauncherPortProfiles.ResolveForRepo("SavageCore/EngineHook") is { Id: "enginehook" }
+          && LauncherPortProfiles.ResolveForRepo("DKSus17/Suspect") is { Id: "suspect" },
+        "all dedicated profiles match their exact repos");
 
     string[] untouchedRepos =
     [
@@ -3786,6 +3955,57 @@ try
     Check(vodkaProfile.KeybindSchema.Settings.Count == 11 && vodkaKbActions == 35,
         $"VODKA expects 11 binding settings and 35 actions (got {vodkaProfile.KeybindSchema.Settings.Count} and {vodkaKbActions})");
     Check(vodkaProfile.FirstLaunchOptions().Count >= 5, "VODKA exposes at least 5 first-launch options");
+
+    // Suspect：data-subdir 布局、SUSPECT_* 环境变量、CLI 参数、游戏内固定键与预编译环境继承。
+    var suspectProfile = LauncherPortProfiles.FindById("suspect")!;
+    Check(suspectProfile.Storage.DataLayout == "data-subdir"
+          && suspectProfile.Storage.SettingsIni is { RelativePath: @"{titleId}\settings.ini" }
+          && suspectProfile.FirstLaunchOptions().Count >= 8,
+        "Suspect profile uses data-subdir settings.ini layout and exposes first-launch options");
+    Check(GameSettingPins.EnvKey(suspectProfile, suspectProfile.FindOption("upscaler")!) == "SUSPECT_UPSCALER"
+          && GameSettingPins.EnvKey(suspectProfile, suspectProfile.FindOption("vram_limit")!) == "SUSPECT_CARD_BUDGET_PERCENT"
+          && GameSettingPins.EnvKey(suspectProfile, suspectProfile.FindOption("language")!) == "SUSPECT_LANGUAGE",
+        "GameSettingPins maps Suspect [picture] options to SUSPECT_* variables");
+    string suspectInstall = Path.Combine(portProfileTestRoot, "suspect-install");
+    string suspectData = Path.Combine(portProfileTestRoot, "suspect-data");
+    Directory.CreateDirectory(suspectInstall);
+    Directory.CreateDirectory(Path.Combine(suspectData, "data", "7952987A"));
+    var suspectBasePlan = new LaunchPlan
+    {
+        Exe = Path.Combine(suspectInstall, "suspect-classic.exe"),
+        Args = ["run", @"D:\Games\GTA6\game_scarlett_master.exe", "--execute"],
+        Env = new Dictionary<string, string>(StringComparer.Ordinal) { ["SUSPECT_DATA_DIR"] = Path.Combine(suspectData, "data") },
+        Workdir = suspectInstall,
+    };
+    var suspectValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["console"] = "series-s",
+        ["streamBudget"] = "4096",
+        ["cardBudget"] = "8192",
+        ["skipIntro"] = "true",
+        ["display_mode"] = "borderless",
+        ["prewarmTier"] = "essential",
+        ["gamePin.upscaler"] = "dlss-rr",
+    };
+    var suspectPlan = LauncherPortProfiles.ApplyToLaunchPlan(
+        suspectProfile, suspectBasePlan, suspectValues, suspectInstall, suspectData, @"D:\Games\GTA6",
+        applySidecars: false);
+    Check(suspectPlan.Args.Contains("--console") && suspectPlan.Args.Contains("series-s")
+          && suspectPlan.Args.Contains("--stream-budget") && suspectPlan.Args.Contains("4096")
+          && suspectPlan.Args.Contains("--card-budget") && suspectPlan.Args.Contains("8192")
+          && suspectPlan.Args.Contains("-skipToIIS")
+          && suspectPlan.Env.GetValueOrDefault("SUSPECT_DISPLAY_MODE") == "borderless"
+          && suspectPlan.Env.GetValueOrDefault("SUSPECT_PREWARM_TIER") == "essential"
+          && suspectPlan.Env.GetValueOrDefault("SUSPECT_UPSCALER") == "dlss-rr",
+        "Suspect launch profile applies CLI flags, SUSPECT_* env overrides, and pinned [picture] env");
+    Check(LauncherPipelineWarmup.IsLarpRepo("DKSus17/Suspect")
+          && !LauncherPortRegistry.IsLarpFamily("DKSus17/Suspect")
+          && LauncherPipelineWarmup.IsLarpRepo("ClemEsBot1/vodka-continued")
+          && LauncherPortRegistry.SaveHomeFor("DKSus17/Suspect") == "Suspect"
+          && !LauncherPortRegistry.UsesDirectDataDir("DKSus17/Suspect")
+          && LauncherPortRegistry.KnownProcessNames.Contains("suspect-classic", StringComparer.OrdinalIgnoreCase)
+          && LauncherPortRegistry.KnownProcessNames.Contains("victory-suspect", StringComparer.OrdinalIgnoreCase),
+        "Suspect shares LARP pipeline support but keeps independent launch, saves and process names");
 
     string vodkaInstall = Path.Combine(portProfileTestRoot, "vodka-real-install");
     string vodkaData = Path.Combine(portProfileTestRoot, "vodka-real-data");
@@ -4221,11 +4441,13 @@ try
     try
     {
         LauncherPortProfiles.ResetCatalogStateForTesting(cloudCacheDir);
-        Check(LauncherPortProfiles.BuiltInProfiles.Count == 10,
-            "initial state loads 10 embedded profiles when cloud cache absent");
+        Check(LauncherPortProfiles.BuiltInProfiles.Count == builtIn.Count,
+            "initial state loads all embedded profiles when cloud cache absent");
 
         int cloudUpdatedEvents = 0;
         EventHandler onCloudUpdated = (_, _) => cloudUpdatedEvents++;
+        EventHandler brokenObserver = (_, _) => throw new InvalidOperationException("observer failure");
+        LauncherPortProfiles.CloudCatalogUpdated += brokenObserver;
         LauncherPortProfiles.CloudCatalogUpdated += onCloudUpdated;
         try
         {
@@ -4331,13 +4553,14 @@ try
             string metaPath = Path.Combine(cloudCacheDir, "launch-profiles-cache.meta.json");
             File.WriteAllText(metaPath, """{"etag":"\"old\"","contentHash":"abc","bundledHash":"OUTDATED_BUNDLED_HASH"}""", new UTF8Encoding(false));
             LauncherPortProfiles.ResetCatalogStateForTesting(cloudCacheDir);
-            Check(LauncherPortProfiles.BuiltInProfiles.Count == 10
+            Check(LauncherPortProfiles.BuiltInProfiles.Count == builtIn.Count
                   && LauncherPortProfiles.ResolveForRepo("cloud/demo-port") is null
                   && LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka") is { Id: "vodka" },
                 "stale cloud cache from older bundledHash never shadows newer embedded launch-profiles.json");
         }
         finally
         {
+            LauncherPortProfiles.CloudCatalogUpdated -= brokenObserver;
             LauncherPortProfiles.CloudCatalogUpdated -= onCloudUpdated;
         }
     }
@@ -4560,12 +4783,16 @@ Check(!LauncherLaunchMerge.LeonidaRayTracingEnabled(string.Empty), "光追空值
 // ---- 端口 registry：四张表合并后不能丢项 -------------------------------------------
 // 这四张表以前分散在四个文件里，新增端口要同时命中才算「完整支持」。
 // 合并时最容易出的事故是漏项——而且不会报错，只是某个功能静默失效。
-Check(LauncherPortRegistry.KnownProcessNames.Length == 13, "端口进程名表 13 项");
+Check(LauncherPortRegistry.KnownProcessNames.Length == 16, "端口进程名表 16 项");
 Check(LauncherPortRegistry.KnownProcessNames.Contains("victory-amd"), "进程名表包含 victory-amd");
 Check(LauncherPortRegistry.KnownProcessNames.Contains("foxhound"), "进程名表保留 foxhound");
+Check(LauncherPortRegistry.KnownProcessNames.Contains("suspect-classic"), "进程名表包含 suspect-classic");
+Check(LauncherPortRegistry.KnownProcessNames.Contains("victory-suspect"), "进程名表包含 victory-suspect");
 Check(LauncherPortRegistry.KnownProcessNames.Contains("game_scarlett_master"), "进程名表保留 game_scarlett_master");
-Check(LauncherPortRegistry.KnownSaveHomes.Length == 9, "存档 home 表 9 项");
+Check(LauncherPortRegistry.KnownSaveHomes.Length == 11, "存档 home 表 11 项");
+Check(LauncherPortRegistry.KnownSaveHomes.Contains("enginehook"), "存档 home 表包含 enginehook");
 Check(LauncherPortRegistry.KnownSaveHomes.Contains("KLBF Lab"), "存档 home 表保留带空格的 KLBF Lab");
+Check(LauncherPortRegistry.KnownSaveHomes.Contains("Suspect"), "存档 home 表包含 Suspect");
 
 Check(LauncherPortRegistry.IsLarpFamily("gamingwithhomie/larp"), "larp 家族：gamingwithhomie/larp");
 Check(LauncherPortRegistry.IsLarpFamily("skuza-oss/vodka"), "larp 家族：vodka");
@@ -4790,6 +5017,21 @@ Check(LauncherPortRegistry.HeadlessCandidates.Any(c => c.Relative == "XSEmu.exe"
     bad.Arguments.Add("--should-not-appear");
     LauncherModMerge.Apply(polluted, [new LauncherModMerge.Contribution("p6", bad, [])]);
     Check(!polluted.Args.Contains("--should-not-appear"), "被拒绝的贡献不写入任何参数");
+    foreach (bool reverse in new[] { false, true })
+    {
+        var target = new LaunchPlan();
+        LauncherModMerge.Contribution[] inputs =
+        [
+            new("broken", new() { Arguments = { "--partial", null! } }, []),
+            new("duplicate", new() { ActiveMods = { defA.Id } }, [defA, defA]),
+            new("files", new() { Files = { null! }, Arguments = { "--bad" } }, []),
+            new("good", new() { Arguments = { "--healthy" } }, [])
+        ];
+        if (reverse) Array.Reverse(inputs);
+        var isolatedMerge = LauncherModMerge.Apply(target, inputs);
+        Check(isolatedMerge.Refusals.Count == 3 && isolatedMerge.Applied.Count == 1
+            && target.Args.SequenceEqual(["--healthy"]), $"invalid mod isolated before merge reverse={reverse}");
+    }
 }
 
 // ---- Mod 文件操作：备份与还原（阶段 2） --------------------------------------------

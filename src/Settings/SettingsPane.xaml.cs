@@ -26,19 +26,24 @@ public sealed partial class SettingsPane : UserControl
     private Engine.LauncherPresets _presetService = null!;
     internal void BindPanes(WindowSettings settings, GameDirectoryAccess paths, RepositoryAccess repositories,
         Engine.LauncherPortOperation ports, Engine.LauncherUpdateCoordinator updates, Engine.LauncherJobManager jobs,
-        Ai.AiProtocolClient.RenewSession renew, WorkshopReceivers receivers)
+        Ai.AiProtocolClient.RenewSession renew, OperationReports reports, WorkshopReceivers receivers,
+        Action<LauncherRepositoryPane>? bindCloudSaves = null)
     {
         AiIntegrationControl.Renew = renew;
         _presetService = new(settings.Read, repositories.Read, ports, settings.TryCommit);
         ConnectionSettingsControl.AttachServices(settings);
-        _bindSaves = pane => pane.AttachServices(settings, repositories, jobs, updates, ports);
+        _bindSaves = pane =>
+        {
+            pane.AttachServices(settings, repositories, jobs, updates, ports, reports);
+            bindCloudSaves?.Invoke(pane);
+        };
         GameDirectoryControl.AttachServices(ports, paths, settings);
         LaunchParamsControl.AttachServices(paths, repositories, settings);
         ModsControl.AttachServices(updates, ports, settings);
-        PluginsControl.AttachServices(jobs, ports);
+        PluginsControl.AttachServices(jobs, ports, settings.Game);
         WorkshopControl.AttachServices(ports, updates, repositories, settings);
         BindWorkshopNotifications(receivers);
-        PrecompileControl.AttachServices(jobs, ports, updates, paths, repositories, settings);
+        PrecompileControl.AttachServices(jobs, ports, updates, paths, repositories, settings, reports);
         _bindManage = pane => pane.AttachServices(ports, updates, repositories, settings);
         AttachServices(updates, settings);
     }
@@ -46,7 +51,13 @@ public sealed partial class SettingsPane : UserControl
     /// <summary>转交插件宿主给「插件」页与「小组件」页。</summary>
     internal void AttachPluginHost(LauncherPluginHost host)
     {
+        if (_pluginHost is { } previous) previous.NotificationCatalog.Changed -= RefreshNotifications;
         _pluginHost = host;
+        if (IsLoaded)
+        {
+            host.NotificationCatalog.Changed += RefreshNotifications;
+            RefreshNotifications();
+        }
         PluginsControl.AttachHost(host);
         WorkshopControl.AttachPluginHost(host);
         ModsControl.CompanionWorkshop = WorkshopControl;
@@ -98,7 +109,12 @@ public sealed partial class SettingsPane : UserControl
     internal void SetPageMotionSuppressed(bool suppressed)
     {
         _reduceMotion = suppressed;
-        if (SuppressSettingsMotion) FinishPageTransition();
+        if (SuppressSettingsMotion)
+        {
+            FinishPageTransition();
+            StopDialAnimations();
+        }
+        if (DialOpen) UpdateDialFeather();
         _savesPane?.SetMotionSuppressed(SuppressSettingsMotion);
     }
     private bool _isOpen;
@@ -156,6 +172,7 @@ public sealed partial class SettingsPane : UserControl
     private Action<LauncherRepositoryPane> _bindSaves = null!;
     private Action<RepositoryManagePane> _bindManage = null!;
     private LauncherRepositoryPane? _savesPane;
+    internal void RefreshCloudSaveAccess() => _savesPane?.RefreshCloudSaveAccess();
     private RepositoryManagePane? _repositoryManagePane;
 
     private LauncherRepositoryPane EnsureSavesPane()
@@ -188,7 +205,7 @@ public sealed partial class SettingsPane : UserControl
             Visibility = Visibility.Collapsed,
             PortInUse = _portInUse
         };
-        pane.RepositoryStateChanged += (_, _) => RepositoryStateChanged?.Invoke(this, EventArgs.Empty);
+        pane.RepositoryStateChanged += (_, _) => _repositoryStateChanged.Publish(EventArgs.Empty);
         pane.RepositoryPickerRequested += (_, _) => RepositoryPickerRequested?.Invoke(this, EventArgs.Empty);
         pane.GameDirectorySettingsRequested += (_, _) => SelectGameDirectoryCategory();
         _bindManage(pane);
@@ -314,6 +331,9 @@ public sealed partial class SettingsPane : UserControl
             (ThemeManagementButton, ThemeManagementIcon, ThemeManagementText, ThemeManagementMarker)
         ];
         InitializeOverview();
+        DialHost.AddHandler(UIElement.RightTappedEvent, new RightTappedEventHandler(Dial_RightTapped), true);
+        DialHost.LostFocus += (_, _) => ScheduleDialHide();
+        Unloaded += (_, _) => HideDial(immediate: true);
         LauncherButtonMotion.AttachFade(SettingResults);
         LauncherButtonMotion.AttachFade(ResultsHeading);
         LauncherButtonMotion.AttachFade(DetailOptions);
@@ -321,10 +341,16 @@ public sealed partial class SettingsPane : UserControl
         LauncherButtonMotion.AttachFade(NavSearchEmptyText);
         foreach (var link in _libraryLinks)
             _focusFrost.Attach(link.Button);
-        Loaded += (_, _) => PluginNotifications.Changed += RefreshNotifications;
+        Loaded += (_, _) =>
+        {
+            if (_pluginHost is not { } host) return;
+            host.NotificationCatalog.Changed -= RefreshNotifications;
+            host.NotificationCatalog.Changed += RefreshNotifications;
+            RefreshNotifications();
+        };
         Unloaded += (_, _) =>
         {
-            PluginNotifications.Changed -= RefreshNotifications;
+            if (_pluginHost is { } host) host.NotificationCatalog.Changed -= RefreshNotifications;
             StopSliderRepeatSound();
             _activeStoryboard?.Stop();
             _activeStoryboard = null;
@@ -409,12 +435,17 @@ public sealed partial class SettingsPane : UserControl
         UiScaleNumberBox.Minimum = LauncherAppearanceSettings.MinimumUiScale;
         UiScaleNumberBox.Maximum = LauncherAppearanceSettings.MaximumUiScale;
         AboutPeopleHost.SizeChanged += AboutPeopleHost_SizeChanged;
+        AboutPeopleHost.Loaded += (_, _) => RefreshAboutAvatars();
+        AboutPeopleHost.Unloaded += (_, _) => CancelAboutAvatars();
         AboutVersionValue.Text = LauncherBuildInfo.DisplayVersion;
         UpdateAboutStaticMetadata();
     }
 
     public event EventHandler? Dismissed;
-    internal event EventHandler? Opened;
+    private readonly ModuleEvent<EventArgs> _opened = new();
+    private readonly ModuleEvent<EventArgs> _dismissed = new();
+    internal IModuleNotifications<EventArgs> Opened => _opened;
+    internal IModuleNotifications<EventArgs> ClosedNotifications => _dismissed;
     internal event EventHandler? Closing;
     internal event EventHandler? BackNavigationRequested;
     /// <summary>
@@ -433,10 +464,12 @@ public sealed partial class SettingsPane : UserControl
     public event EventHandler? UpdateInstallRequested;
     internal event EventHandler<(bool AutoProbe, string PreferredSource)>? UpdateSourcePreferenceChanged;
     internal event EventHandler<string>? UpdateModeChanged;
-    internal event EventHandler<LauncherAppearanceSettings>? AppearanceChanged;
+    private readonly ModuleEvent<LauncherAppearanceSettings> _appearanceChanged = new();
+    internal IModuleNotifications<LauncherAppearanceSettings> AppearanceChanged => _appearanceChanged;
 
     /// <summary>「仓库」页卸载 / 切换版本之后：首页按钮与仓库选择要跟着重算。</summary>
-    internal event EventHandler? RepositoryStateChanged;
+    private readonly ModuleEvent<EventArgs> _repositoryStateChanged = new();
+    internal IModuleNotifications<EventArgs> RepositoryStateChanged => _repositoryStateChanged;
 
     internal Task RequestRetiredVersionUninstallAsync(string repo, string version, Action<string> report)
     {
@@ -686,7 +719,7 @@ public sealed partial class SettingsPane : UserControl
             _appearance = settings;
             _pendingAppearance = (settings, palette, text, highContrast, signedIn, style);
             SetPaletteResources(palette, highContrast);
-            _personalizationTheme = LauncherDialogTheme.FromPalette(palette, LauncherDialogTheme.RoundedFromResources());
+            _personalizationTheme = LauncherDialogTheme.FromPalette(palette, LauncherCornerStyle.RoundedFor(this));
             UpdateWallpaperControls();
             if (_lastThemeSelection != (settings.ActiveThemePackId, settings.HasWallpaper))
                 UpdateThemePackControls();
@@ -753,7 +786,7 @@ public sealed partial class SettingsPane : UserControl
         ApplyPortUpdateLocalization();
         ApplyPagePalette(palette, highContrast);
         ApplyRoundedSettings();
-        _repositoryManagePane?.ApplyCornerStyle(LauncherDialogTheme.RoundedFromResources());
+        _repositoryManagePane?.ApplyCornerStyle(LauncherCornerStyle.RoundedFor(this));
         // 设置面板三层：完整档保留毛玻璃（按深浅主题调校 TintOpacity / Luminosity / FallbackColor，
         // 避免浅色主题下对透明窗口模糊出浑浊深灰），极速档按同一批参数折算等效压暗实色。
         Color backdropTint = highContrast
@@ -1079,8 +1112,10 @@ public sealed partial class SettingsPane : UserControl
         // 等动画结束才填内容，看起来就像掉帧。无分类的导航页内容很轻，仍走延后填充。
         if (_selectedIndex >= 0)
             ApplyOpenContent(generation, suppressChildEntrance: shellTransition);
+        else
+            OverviewPrepared?.Invoke();
         Animate(true, generation, shellTransition);
-        Opened?.Invoke(this, EventArgs.Empty);
+        _opened.Publish(EventArgs.Empty);
         // 用 _animationGeneration 做代次校验，快速开关时旧回调不会写坏新状态。
         if (_selectedIndex < 0)
         {
@@ -1260,8 +1295,13 @@ public sealed partial class SettingsPane : UserControl
     {
         if (!_appearanceReady || MemoryCleanupToggle.IsOn == _access.Current.Launch.CleanMemoryBeforeGame)
             return;
-        _access.Current.Launch.CleanMemoryBeforeGame = MemoryCleanupToggle.IsOn;
-        _access.Save();
+        bool enabled = MemoryCleanupToggle.IsOn;
+        if (!_access.Edit(settings => settings.Launch.CleanMemoryBeforeGame = enabled))
+        {
+            MemoryCleanupToggle.IsOn = _access.Current.Launch.CleanMemoryBeforeGame;
+            SetAppearanceSaveFailed(true);
+            return;
+        }
         NotificationSoundRequested?.Invoke(this, "toggle");
     }
 
@@ -1269,8 +1309,13 @@ public sealed partial class SettingsPane : UserControl
     {
         if (!_appearanceReady || OneClickLaunchToggle.IsOn == _access.Current.Launch.OneClickLaunch)
             return;
-        _access.Current.Launch.OneClickLaunch = OneClickLaunchToggle.IsOn;
-        _access.Save();
+        bool enabled = OneClickLaunchToggle.IsOn;
+        if (!_access.Edit(settings => settings.Launch.OneClickLaunch = enabled))
+        {
+            OneClickLaunchToggle.IsOn = _access.Current.Launch.OneClickLaunch;
+            SetAppearanceSaveFailed(true);
+            return;
+        }
         NotificationSoundRequested?.Invoke(this, "toggle");
     }
 
@@ -1371,7 +1416,7 @@ public sealed partial class SettingsPane : UserControl
         ApplyPortUpdatePalette((Brush)Resources["SurfaceBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentSoftBrush"], (Brush)Resources["OnAccentSoftBrush"]);
-        var dialogTheme = LauncherDialogTheme.FromPalette(palette, LauncherDialogTheme.RoundedFromResources());
+        var dialogTheme = LauncherDialogTheme.FromPalette(palette, LauncherCornerStyle.RoundedFor(this));
         _personalizationTheme = dialogTheme;
         GameDirectoryControl.StorageTheme = () => dialogTheme;
         ModsControl.DialogTheme = dialogTheme;
@@ -1537,7 +1582,7 @@ public sealed partial class SettingsPane : UserControl
     {
         // 窗口风格选 Win10 时整窗直角：外壳已经把 ControlCornerRadius 写成 0，
         // 这里沿用同一个判据，设置页的卡片 / 字段才不会和主界面两套观感。
-        bool rounded = LauncherDialogTheme.RoundedFromResources();
+        bool rounded = LauncherCornerStyle.RoundedFor(this);
         var surfaceDesign = new CornerRadius(0);
         var controlDesign = new CornerRadius(6);
         var badgeDesign = new CornerRadius(4);
@@ -1662,6 +1707,8 @@ public sealed partial class SettingsPane : UserControl
 
     internal event Action<ShellPage>? SectionChanged;
     internal event Action? SkinSectionChanged;
+    // Initial layout is ready, but the incoming page has not been presented yet.
+    internal event Action? OverviewPrepared;
     private string? _lastSkinSection;
     internal string? CurrentSkinSection
     {
@@ -1727,6 +1774,7 @@ public sealed partial class SettingsPane : UserControl
                 SkinSectionChanged?.Invoke();
             }
         }
+        SyncCategoryDial();
     }
 
     private IEnumerable<Button> NavigationButtons()
@@ -1913,12 +1961,29 @@ public sealed partial class SettingsPane : UserControl
             // Align settings with the centered index while letting the backdrop fill the window.
             double inset = Math.Max(detailHostWidth < 640 ? 16 : 24, (detailHostWidth - 1000) / 2);
             double leftMargin = IsSettingsDetail ? inset : compactNavigation ? 12 : detailHostWidth < 900 ? 24 : 32;
+            // Keep the entire hit area inside the empty gutter, including at high zoom.
+            if (IsSettingsDetail) DialEdge.Width = SettingsDialLayout.RevealWidth(inset);
+            double extraGutter = IsSettingsDetail && !HasDetailCategories
+                ? MeasureCategoryDial().ExtraGutter(inset) : 0;
+            if (DialOpen) LayoutCategoryDial();
+            DialGutter.Width = DialOpen ? extraGutter : 0;
             double rightMargin = IsSettingsDetail ? inset : compactNavigation ? 6 : detailHostWidth < 900 ? 28 : detailHostWidth < 1300 ? 44 : 68;
             var contentMargin = new Thickness(leftMargin, InWorkshop ? 4 : ShellPageHeader.DetailTop(shortPane), rightMargin, shortPane ? 10 : 22);
             if (ContentArea.Margin != contentMargin)
                 ContentArea.Margin = contentMargin;
-            double detailWidth = Math.Max(0, detailHostWidth - leftMargin - rightMargin);
+            RefreshDialPixelGrid();
+            // Pick one field arrangement for both dial states. Widths must not
+            // switch between 132 and 168 DIP in the middle of a reveal.
+            double detailWidth = Math.Max(0, detailHostWidth - leftMargin - rightMargin - extraGutter);
             bool stackCards = detailWidth < 450;
+            _minimumDetailWidth = detailWidth;
+            UpdateControl.SetLayoutWidthLimit(detailWidth - UpdatesPageScrollViewer.Padding.Right);
+            // Reserve the toggle, gap and card padding even with the dial closed.
+            // Otherwise a wrapped description can move all subsequent controls.
+            const double toggleAndSpacing = 64 + 12 + 5;
+            RememberWindowBoundsText.MaxWidth = extraGutter > 0
+                ? Math.Max(0, detailWidth - GeneralSettingsScrollViewer.Padding.Right - toggleAndSpacing)
+                : double.PositiveInfinity;
             UpdateAboutAndPortResponsiveLayout(detailWidth);
             GeneralSettingsContent.Spacing = PersonalizationContent.Spacing = shortPane ? 4 : 6;
             // 通用页的两张外观卡片（左侧快捷栏、窗口比例）沿用同样的内边距与窄屏堆叠规则。
@@ -2002,8 +2067,9 @@ public sealed partial class SettingsPane : UserControl
         _selectedIndex = _lastCategoryIndex = index;
         SyncNavigationSection();
         if (_categories[index] == PersonalizationButton &&
-            _access.Current.WelcomeSeen.Add("theme"))
-            _access.Save();
+            !_access.Current.WelcomeSeen.Contains("theme") &&
+            !_access.Edit(settings => settings.WelcomeSeen.Add("theme")))
+            SetAppearanceSaveFailed(true);
         if (focusDetail)
             EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
         CategoryHeading.Text = NavigationLabel(index);
@@ -2102,6 +2168,7 @@ public sealed partial class SettingsPane : UserControl
     {
         if (!_isOpen || _isClosing)
             return;
+        if (DismissDial()) return;
         if (IsSettingsOverview && (_showRecentSettings || NavSearchBox.Text.Length > 0))
         {
             ClearSettingResults();
@@ -2147,6 +2214,7 @@ public sealed partial class SettingsPane : UserControl
     {
         if (!_isOpen || _isClosing)
             return;
+        HideDial(immediate: true);
         NavigateBackOrDismiss(BackButton.FocusState == FocusState.Keyboard);
     }
 
@@ -2269,6 +2337,7 @@ public sealed partial class SettingsPane : UserControl
             UpdateCategoryContent();
             UpdateSelectionVisuals();
             UpdateResponsiveLayout();
+            OverviewPrepared?.Invoke();
             RestorePreferenceResults();
             RestoreOverviewFocus(keyboard, search || _showRecentSettings);
         });
@@ -2310,6 +2379,8 @@ public sealed partial class SettingsPane : UserControl
         AboutScrollViewer.Visibility = about ? Visibility.Visible : Visibility.Collapsed;
         if (about)
             RefreshAboutPeople();
+        else
+            CancelAboutAvatars();
         EmptyContent.Visibility = Visibility.Collapsed;
         ConnectionSettingsControl.Visibility = connection ? Visibility.Visible : Visibility.Collapsed;
         if (saves) EnsureSavesPane().Visibility = Visibility.Visible;
@@ -2743,6 +2814,11 @@ public sealed partial class SettingsPane : UserControl
 
         var focused = FocusManager.GetFocusedElement(root);
         var key = args.Key;
+        if (key == VirtualKey.Escape && _dialPointer != null && DismissDial())
+        {
+            args.Handled = true;
+            return;
+        }
         if (_selectedIndex == Array.IndexOf(_categories, LaunchParamsButton) &&
             LaunchParamsControl.IsCapturingKeybind &&
             LaunchParamsControl.TryHandleCaptureKeyDown(args))
@@ -2762,6 +2838,11 @@ public sealed partial class SettingsPane : UserControl
             _savesPane?.IsMenuOpen == true;
         if (repositoryMenuOpen || _themeRemovalMenu is not null || _preferenceMenu is not null)
             return;
+        if (openCombo is null && HandleDialKey(focused, key))
+        {
+            args.Handled = true;
+            return;
+        }
         if (key == VirtualKey.Enter && focused is ToggleSwitch toggleSwitch)
         {
             args.Handled = true;
@@ -2786,6 +2867,7 @@ public sealed partial class SettingsPane : UserControl
                 openCombo.IsDropDownOpen = false;
                 return;
             }
+            if (DismissDial()) return;
             NavigateBackOrDismiss();
             return;
         }
@@ -3186,6 +3268,7 @@ public sealed partial class SettingsPane : UserControl
         var stops = new List<Control>();
         if (BackButton.Visibility == Visibility.Visible) stops.Add(BackButton);
         if (IsSettingsDetail) stops.AddRange([DetailSearchButton, DetailOptions]);
+        if (DialFocusStop is { } dial) stops.Add(dial);
         if (NavSearchHost.Visibility == Visibility.Visible && NavSearchBox.IsEnabled)
             stops.Add(NavSearchBox);
         if (NavSearchHost.Visibility == Visibility.Visible) stops.Add(OverviewOptions);
@@ -3206,7 +3289,8 @@ public sealed partial class SettingsPane : UserControl
             _lastCategoryIndex = categoryIndex;
             UpdateSelectionVisuals();
         }
-        FocusControl(stops[next]);
+        if (stops[next] == DialEdge) ShowDial(keyboard: true);
+        else FocusControl(stops[next]);
     }
     private void Backdrop_Tapped(object sender, TappedRoutedEventArgs args)
     {
@@ -3277,7 +3361,7 @@ public sealed partial class SettingsPane : UserControl
         bool saved = SaveAppearance?.Invoke(previous, settings, reset) == true;
         // The window synchronously applies the accepted value or the session-only preview.
         if (_appearance != previous)
-            AppearanceChanged?.Invoke(this, _appearance);
+            _appearanceChanged.Publish(_appearance);
         return saved;
     }
 
@@ -3295,6 +3379,8 @@ public sealed partial class SettingsPane : UserControl
         StopSliderRepeatSound();
         CancelPageTransition();
         _isClosing = true;
+        HideDial(immediate: true);
+        CancelAboutAvatars();
         ClearPreferenceNavigation();
         _personalizationDialog?.Hide();
         Closing?.Invoke(this, EventArgs.Empty);
@@ -3403,7 +3489,19 @@ public sealed partial class SettingsPane : UserControl
         _pendingDismissal = null;
         try
         {
-            Dismissed?.Invoke(this, EventArgs.Empty);
+            _dismissed.Publish(EventArgs.Empty);
+            if (Dismissed is { } external)
+            {
+                foreach (EventHandler subscriber in external.GetInvocationList())
+                {
+                    try { subscriber(this, EventArgs.Empty); }
+                    catch (Exception error)
+                    {
+                        try { LauncherLog.Write("settings", $"Dismissed failed ({error.GetType().Name})"); }
+                        catch (Exception) { }
+                    }
+                }
+            }
             if (generation == _animationGeneration && !_isOpen &&
                 _returnFocus is { IsLoaded: true, IsTabStop: true, IsEnabled: true, Visibility: Visibility.Visible })
                 _returnFocus.Focus(FocusState.Programmatic);

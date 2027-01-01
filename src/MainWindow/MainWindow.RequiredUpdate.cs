@@ -39,110 +39,52 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(dialog, "LauncherRequiredUpdateDialog");
         AttachDialogBackSound(dialog);
 
-        bool withdrawn = false, retry = false;
-        CancellationTokenSource? installing = null;
-        bool Active() => !withdrawn && !_closed && !_exitRequested && RequiredUpdateBlocking
-            && _notices.RequiredUpdate?.Id == notice.Id;
+        var session = new RequiredUpdateSession(_updateOperation, _modules.Update.Token,
+            () => !_closed && !_exitRequested && RequiredUpdateBlocking && _notices.RequiredUpdate?.Id == notice.Id,
+            () => _availableUpdate);
         void Withdraw()
         {
-            if (withdrawn) return;
-            withdrawn = true;
-            installing?.Cancel();
+            session.Close();
             if (dialog.IsLoaded) dialog.Hide();
         }
 
         async Task InstallAsync()
         {
-            if (!Active() || installing is not null || _updateOperation.Busy) return;
-            using var action = CancellationTokenSource.CreateLinkedTokenSource(_modules.Token);
-            installing = action;
-            dialog.IsPrimaryButtonEnabled = false;
-            dialog.SecondaryButtonText = _text.Get("updateDialogCancel");
-            progress.Visibility = Visibility.Visible;
-            progress.IsIndeterminate = true;
-            status.Text = _text.Get("launcherRequiredUpdateChecking");
-            try
+            await session.RunAsync(() =>
             {
-                // A revoked policy closes the dialog. A network failure does not authorize a downgrade,
-                // and an already signed, staged fix is still installable without reconnecting.
-                await ReadNoticesAsync().WaitAsync(action.Token);
-                if (!Active() || action.IsCancellationRequested) return;
-                if (retry && !LauncherOnlineStatus.ManualOffline)
-                    await CheckForUpdatesAsync(interactive: false, verifyRequiredUpdate: true, cancellation: action.Token);
-                if (!Active() || action.IsCancellationRequested || _availableUpdate is not { } release) return;
-                if (_updateOperation.Busy || GameOrLaunchActive || _portOperation.IsBusy)
+                dialog.IsPrimaryButtonEnabled = false;
+                dialog.SecondaryButtonText = _text.Get("updateDialogCancel");
+                progress.Visibility = Visibility.Visible;
+                progress.IsIndeterminate = true;
+                status.Text = _text.Get("launcherRequiredUpdateChecking");
+            }, ReadNoticesAsync, () => _network.ManualOffline,
+                token => CheckForUpdatesAsync(interactive: false, verifyRequiredUpdate: true, cancellation: token),
+                () => GameOrLaunchActive || _portOperation.IsBusy,
+                (release, token, report, starting) =>
                 {
-                    status.Text = _text.Get("shaderCleanupBusy");
-                    return;
-                }
-
-                if (!_updateOperation.TryBegin(action)) return;
-                versions.Text = Versions(release.Version);
-                int last = -1;
-                bool launched = await DownloadAndStartUpdateAsync(release, action.Token, (received, total) =>
+                    versions.Text = Versions(release.Version);
+                    return DownloadAndStartUpdateAsync(release, token, report, starting);
+                }, percent =>
                 {
-                    if (total <= 0 || action.IsCancellationRequested) return;
-                    int percent = (int)Math.Clamp(received * 100d / total, 0, 100);
-                    if (Interlocked.Exchange(ref last, percent) == percent) return;
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        if (!ReferenceEquals(installing, action) || !Active() || _updateHandoffInProgress) return;
-                        progress.IsIndeterminate = false;
-                        progress.Value = percent;
-                        status.Text = string.Format(CultureInfo.CurrentCulture,
-                            _text.Get("updateDialogDownloadingFormat"), percent);
-                    });
-                }, () =>
+                    progress.IsIndeterminate = false;
+                    progress.Value = percent;
+                    status.Text = string.Format(CultureInfo.CurrentCulture,
+                        _text.Get("updateDialogDownloadingFormat"), percent);
+                }, key => status.Text = key.Length == 0 ? string.Empty : _text.Get(key), () =>
                 {
-                    // Preparing the verified package may take longer than the advisory's remaining lifetime.
-                    if (!Active()) action.Cancel();
-                    action.Token.ThrowIfCancellationRequested();
-                    status.Text = _text.Get("updateDialogStartingHelper");
-                });
-                if (!launched)
-                {
-                    if (Active()) status.Text = _text.Get("updateFailed");
-                    return;
-                }
-                _updateOperation.End(action);
-                dialog.Hide();
-                CloseForUpdate();
-            }
-            catch (OperationCanceledException) when (action.IsCancellationRequested)
-            {
-                if (Active()) status.Text = string.Empty;
-            }
-            catch (Updates.UpdateRuntimeChangedException)
-            {
-                if (Active()) status.Text = _text.Get("updateRequiresReinstall");
-            }
-            catch (Exception error)
-            {
-                if (Active())
-                {
-                    status.Text = _text.Get(error is Updates.UpdateHelperPathTooLongException
-                        ? "updateHelperPathTooLong" : "updateFailed");
-                    LauncherLog.Write("update", $"紧急更新未完成：{error.GetType().Name}");
-                }
-            }
-            finally
-            {
-                _updateOperation.End(action);
-                installing = null;
-                if (!Active())
-                    Withdraw();
-                else if (!_updateHandoffInProgress)
-                {
-                    retry = true;
                     progress.Visibility = Visibility.Collapsed;
                     dialog.IsPrimaryButtonEnabled = true;
                     dialog.PrimaryButtonText = _text.Get("launcherRequiredUpdateRetry");
                     dialog.SecondaryButtonText = _text.Get("trayCloseExit");
-                }
-            }
+                }, () =>
+                {
+                    try { dialog.Hide(); }
+                    finally { CloseForUpdate(); }
+                }, error => LauncherLog.Write("update", $"紧急更新未完成：{error.GetType().Name}"));
+            if (!session.Active() && !_updateHandoffInProgress) Withdraw();
         }
 
-        dialog.Opened += (_, _) => { if (!Active()) dialog.Hide(); };
+        dialog.Opened += (_, _) => { if (!session.Active()) dialog.Hide(); };
         dialog.PrimaryButtonClick += (sender, args) =>
         {
             args.Cancel = true;
@@ -150,17 +92,17 @@ public sealed partial class MainWindow
         };
         dialog.SecondaryButtonClick += (_, args) =>
         {
-            if (installing is null) return;
+            if (!session.Busy) return;
             args.Cancel = true;
-            installing.Cancel();
+            session.Cancel();
         };
         dialog.Closing += (_, args) =>
         {
             // Escape/back cannot enter the app or accidentally quit it. An explicit quit uses the normal exit path.
-            if (Active() && !_updateHandoffInProgress && args.Result == ContentDialogResult.None)
+            if (session.Active() && !_updateHandoffInProgress && args.Result == ContentDialogResult.None)
             {
                 args.Cancel = true;
-                installing?.Cancel();
+                session.Cancel();
             }
         };
 
@@ -172,11 +114,12 @@ public sealed partial class MainWindow
             CancelBackgroundDownload();
             InvalidatePreparedUpdate();
             var result = await LauncherDialog.TryShowSerializedAsync(dialog, "required-update",
-                () => Active() && CanPresentNotice() && !_updateOperation.Busy);
-            if (result == ContentDialogResult.Secondary && Active()) RequestExit(warnedAboutTasks: false);
+                () => session.Active() && CanPresentNotice() && !_updateOperation.Busy);
+            if (result == ContentDialogResult.Secondary && session.Active()) RequestExit(warnedAboutTasks: false);
         }
         finally
         {
+            session.Close();
             _updateDialogOpen = false;
             _requiredDialogId = null;
             _withdrawRequiredDialog = null;

@@ -187,33 +187,9 @@ internal static class LauncherContributors
         }
     }
 
-    /// <summary>头像本地文件；没有缓存时下载一次。失败返回空串（界面显示首字母）。</summary>
-    internal static async Task<string> AvatarPathAsync(HttpClient http, LauncherContributor person,
-        CancellationToken cancellation)
-    {
-        if (string.IsNullOrWhiteSpace(person.AvatarUrl))
-            return string.Empty;
-
-        try
-        {
-            Directory.CreateDirectory(AvatarDirectory);
-            string path = Path.Combine(AvatarDirectory, LauncherPaths.Slugify(person.Login) + ".png");
-            if (File.Exists(path) && DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < Ttl)
-                return path;
-
-            byte[] bytes = await http.GetByteArrayAsync(person.AvatarUrl, cancellation).ConfigureAwait(false);
-            if (bytes.Length is 0 or > 512 * 1024)
-                return string.Empty;
-
-            await File.WriteAllBytesAsync(path, bytes, cancellation).ConfigureAwait(false);
-            return path;
-        }
-        catch (Exception error) when (error is HttpRequestException or IOException or UnauthorizedAccessException
-                                          or TaskCanceledException or NotSupportedException)
-        {
-            return string.Empty;
-        }
-    }
+    internal static Task<string> AvatarPathAsync(HttpClient http, LauncherContributor person, int pixels,
+        CancellationToken cancellation) => ContributorAvatar.LoadAsync(http, person.AvatarUrl,
+            AvatarDirectory, LauncherPaths.Slugify(person.Login), pixels, Ttl, cancellation);
 
     private static List<LauncherContributor>? ReadCache(out DateTimeOffset fetchedAt)
     {

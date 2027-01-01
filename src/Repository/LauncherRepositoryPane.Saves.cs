@@ -57,6 +57,14 @@ public sealed partial class LauncherRepositoryPane
     private void InitSavesActions()
     {
         InitSlotPage();
+        Loaded += (_, _) => RefreshCloudSaveAccess();
+        SavesCloudToggle.Toggled += (_, _) =>
+        {
+            if (!_readingCloudPreference && SavePageVisible && !_savesBusy)
+                RequestCloudSavePreference(SavesCloudToggle.IsOn);
+        };
+        SavesCloudButton.Click += async (_, _) => await RunCloudSaveAsync(backup: false);
+        SaveCloudBackupButton.Click += async (_, _) => await RunCloudSaveAsync(backup: true);
         SavesImportButton.Click += (_, _) => _ = ImportSavesAsync();
         SavesImportFolderButton.Click += (_, _) => _ = RunSaveFolderAsync(import: true);
         SavesRepairButton.Click += (_, _) => _ = RunSaveFolderAsync(import: false, _currentSavesDir);
@@ -86,6 +94,7 @@ public sealed partial class LauncherRepositoryPane
         ++_saveViewGeneration;
         _displayedSaveContext = null;
         _saveFolderHint?.Cancel();
+        _cloudSaveWork?.Cancel();
         RefreshSaveHistory(false);
     }
 
@@ -351,7 +360,7 @@ public sealed partial class LauncherRepositoryPane
         SavesSelectedMeta.Text = _selectedSaveView?.MetaText.Text ?? string.Empty;
         SavesSelectionBar.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
         SaveSetActiveActionButton.Visibility = SaveNoteButton.Visibility = SaveCopyButton.Visibility =
-            SaveShareActionButton.Visibility = CanUseSelectedSlot ? Visibility.Visible : Visibility.Collapsed;
+            SaveCloudBackupButton.Visibility = SaveShareActionButton.Visibility = CanUseSelectedSlot ? Visibility.Visible : Visibility.Collapsed;
         SaveDeleteActionButton.Visibility = CanUseSelectedSlot && _selectedSaveView?.IsAutosave == false
             ? Visibility.Visible : Visibility.Collapsed;
         ConfigureResponsiveSavesLayout(SavesSection.ActualWidth);
@@ -409,6 +418,8 @@ public sealed partial class LauncherRepositoryPane
         SaveNoteButton.IsEnabled = selected && CanUseSelectedSlot;
         SaveCopyButton.IsEnabled = selected && CanUseSelectedSlot && _occupiedManualSlots.Contains(false);
         SavesExportButton.IsEnabled = selected;
+        SavesCloudButton.IsEnabled = SavesCloudToggle.IsEnabled = idle;
+        SaveCloudBackupButton.IsEnabled = selected && CanUseSelectedSlot;
         SaveExportAllButton.IsEnabled = ready && _canBackup;
         NewSaveButton.IsEnabled = ready && _occupiedManualSlots.Contains(false);
         SavesImportToggle.IsEnabled = ready;

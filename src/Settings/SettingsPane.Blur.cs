@@ -13,6 +13,7 @@ public sealed partial class SettingsPane
     {
         if (_hasWebWallpaper == hasWebWallpaper) return;
         _hasWebWallpaper = hasWebWallpaper;
+        if (DialOpen) UpdateDialFeather();
         UpdateBackdropGlassTint();
         if (_isOpen && !_isClosing) EnsureHomeBlur();
     }

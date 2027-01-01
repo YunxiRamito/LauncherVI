@@ -5,7 +5,7 @@ using LauncherVI.Shared;
 namespace LauncherVI;
 
 internal sealed class LaunchExtraDownloads(LauncherUpdateCoordinator coordinator, LaunchExtraChoices choices,
-    LauncherText strings, Func<LauncherSettings> settings)
+    LauncherText strings, Func<LauncherSettings> settings, Func<bool> current)
 {
     internal async Task<string?> InstallAsync(LauncherJob job, string repo, InstalledPort installed, string exe,
         IEnumerable<(RepositoryExtra Extra, string Target, string Title)> selected,
@@ -18,17 +18,27 @@ internal sealed class LaunchExtraDownloads(LauncherUpdateCoordinator coordinator
         {
             var (extra, target, extraTask) = entry;
             using var extraHandleScope = extraTask;
-            using var downloadScope = LauncherDownloadGate.Bind(extraTask.Id);
+            using var downloadScope = extraTask.BindDownload();
             using var extraCts = CancellationTokenSource.CreateLinkedTokenSource(token, extraTask.Token);
+            bool Active()
+            {
+                extraCts.Token.ThrowIfCancellationRequested();
+                if (current()) return true;
+                extraTask.Cancelled(strings.Get("consoleStateCancelled"));
+                return false;
+            }
             IDisposable? slot = null;
             try
             {
                 slot = await coordinator.AcquireSlotAsync(extraCts.Token).ConfigureAwait(true);
-                extraCts.Token.ThrowIfCancellationRequested();
+                if (!Active()) return;
                 job.Log($"可选文件 {extra.Id}：开始安装到 {target} —— {choices.DescribeExtra(extra)}");
                 extraTask.ReportStatus(strings.Get("workshopDownloading"));
 
-                var outcome = extra.Source is { Files.Count: > 0 } && !choices.ClearExtraStates(repo, [extra.Id])
+                if (!Active()) return;
+                bool failed = extra.Source is { Files.Count: > 0 } && !choices.ClearExtraStates(repo, [extra.Id]);
+                if (!Active()) return;
+                var outcome = failed
                     ? new RepositoryExtraInstallOutcome(false, "无法清除旧的组件安装记录")
                     : await RepositoryExtras.EnsureAsync(extra, target, exe, installed.PortDir,
                         contractEnvironment,
@@ -40,27 +50,20 @@ internal sealed class LaunchExtraDownloads(LauncherUpdateCoordinator coordinator
                         },
                         extraCts.Token, repo, installed.Version, settings().Ui.LogMode).ConfigureAwait(true);
 
-                extraCts.Token.ThrowIfCancellationRequested();
-                extraTask.Complete(outcome.Ok,
-                    outcome.Ok ? strings.Get("updatesDone")
-                    : extraTask.Token.IsCancellationRequested ? strings.Get("consoleStateCancelled")
-                    : outcome.Message);
-
+                string status = outcome.Ok ? strings.Get("updatesDone") : outcome.Message;
+                if (!Active()) return;
                 if (outcome.Ok)
                 {
                     choices.MarkExtraState(repo, extra.Id, RepositoryExtras.InstalledState(extra, target));
+                    if (!Active()) return;
+                    extraTask.Complete(true, status);
                     job.Log($"可选文件 {extra.Id}：装好了 —— {outcome.Message}");
                     return;
                 }
 
-                if (extraTask.Token.IsCancellationRequested && !token.IsCancellationRequested)
-                {
-                    job.Log($"可选文件 {extra.Id}：已单独取消", "warn");
-                    return;
-                }
-
-                token.ThrowIfCancellationRequested();
                 choices.Skip(repo, extra.Id);
+                if (!Active()) return;
+                extraTask.Complete(false, status);
                 job.Log($"可选文件 {extra.Id}：安装失败 —— {outcome.Message}", "error");
                 if (outcome.MirrorQuota)
                 {

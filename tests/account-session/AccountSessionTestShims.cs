@@ -17,10 +17,12 @@ namespace LauncherVI.Engine
 
 namespace LauncherVI
 {
+    internal sealed record LauncherDanmakuStyle(string Id);
     internal sealed record LauncherAccount(string Username, string Nickname, string Avatar, string[] RankTags)
     {
         [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
         public long Uid { get; init; }
+        public LauncherDanmakuStyle? DanmakuStyle { get; init; }
     }
 
     internal enum LauncherRenewalOutcome
@@ -33,6 +35,8 @@ namespace LauncherVI
     internal static class LauncherData
     {
         internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+        internal static Func<HttpRequestMessage, int, CancellationToken, Task<byte[]>> RequestAsync =
+            (_, _, _) => throw new InvalidOperationException("Unexpected HTTP request.");
     }
 
     internal static class LauncherBuildInfo

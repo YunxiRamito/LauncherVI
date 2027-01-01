@@ -121,11 +121,21 @@ internal static class LauncherPrecompileParsing
             return (index * 100.0 / stepTotal, $"阶段 {index + 1}/{stepTotal}");
         }
 
+        if (ParseEngineHookProgress(text) is { } engineHookProgress)
+            return engineHookProgress;
+
         var exact = Regex.Match(text, @"(\d+)\s*/\s*(\d+)");
         if (exact.Success && int.TryParse(exact.Groups[2].Value, out int exactTotal) && exactTotal > 0)
         {
             int done = int.TryParse(exact.Groups[1].Value, out int parsedExact) ? parsedExact : 0;
             return (done * 100.0 / exactTotal, $"{done}/{exactTotal}");
+        }
+
+        if (ParseSuspectPrecompileSummary(text) is { } suspectSummary)
+        {
+            string note = $"Suspect 预编译完成：新编译 {suspectSummary.Compiled}，命中缓存 {suspectSummary.SkippedWarm}"
+                + (suspectSummary.FaultySkipped > 0 ? $"，跳过异常 {suspectSummary.FaultySkipped}" : string.Empty);
+            return (100, note);
         }
 
         if (IsLarpPreloadComplete(text))
@@ -146,10 +156,169 @@ internal static class LauncherPrecompileParsing
         return null;
     }
 
-    /// <summary>larp 原生 <c>LARP_PRELOAD=1</c> 完成后的标准退出回执。</summary>
+    /// <summary>
+    /// EngineHook <c>prewarm</c> 四阶段进度解析：
+    /// 1) <c>pieces</c>（0–15%）、2) <c>textures</c>（15–65%）、3) <c>shaders</c>（65–85%）、
+    /// 4) <c>pipelines</c> / <c>prewarm pipelines:</c>（85–99%）。
+    /// </summary>
+    internal static (double Percent, string Note)? ParseEngineHookProgress(string text)
+    {
+        var piecesItem = Regex.Match(text,
+            @"^\s*pieces\s+(.+?)\s*\((\d+)\s*/\s*(\d+)\)\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b",
+            RegexOptions.IgnoreCase);
+        if (piecesItem.Success
+            && int.TryParse(piecesItem.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int archIdx)
+            && int.TryParse(piecesItem.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int archCount)
+            && archCount > 0
+            && TryParseCommaInt(piecesItem.Groups[4].Value, out int pieceDone)
+            && TryParseCommaInt(piecesItem.Groups[5].Value, out int pieceTotal)
+            && pieceTotal > 0)
+        {
+            double frac = Math.Clamp((Math.Max(0, archIdx - 1) + Math.Clamp((double)pieceDone / pieceTotal, 0, 1)) / archCount, 0, 1);
+            double pct = Math.Clamp(frac * 15.0, 0.5, 15.0);
+            string archive = piecesItem.Groups[1].Value.Trim();
+            return (pct, $"阶段 1/4 · 转换归档 {archive} ({archIdx}/{archCount})：{pieceDone} / {pieceTotal}");
+        }
+
+        var piecesCheck = Regex.Match(text,
+            @"^\s*pieces\s+checking\s+(.+?)\s*\((\d+)\s*/\s*(\d+)\)",
+            RegexOptions.IgnoreCase);
+        if (piecesCheck.Success
+            && int.TryParse(piecesCheck.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int checkIdx)
+            && int.TryParse(piecesCheck.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int checkCount)
+            && checkCount > 0)
+        {
+            double pct = Math.Clamp(Math.Max(0, checkIdx - 1) * 15.0 / checkCount, 0.5, 14.5);
+            return (pct, $"阶段 1/4 · 检查归档 {piecesCheck.Groups[1].Value.Trim()} ({checkIdx}/{checkCount})");
+        }
+
+        if (Regex.IsMatch(text, @"^\s*pieces\s+(?:converted|checked\s*:)", RegexOptions.IgnoreCase))
+            return (15, "阶段 1/4 · 游戏归档已就绪");
+
+        var texturesItem = Regex.Match(text,
+            @"^\s*textures\s+(.+?)\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b",
+            RegexOptions.IgnoreCase);
+        if (texturesItem.Success
+            && TryParseCommaInt(texturesItem.Groups[2].Value, out int texDone)
+            && TryParseCommaInt(texturesItem.Groups[3].Value, out int texTotal)
+            && texTotal > 0)
+        {
+            double pct = Math.Clamp(15.0 + Math.Clamp((double)texDone / texTotal, 0, 1) * 50.0, 15.0, 65.0);
+            string source = texturesItem.Groups[1].Value.Trim();
+            return (pct, $"阶段 2/4 · 转换流式纹理 {source}：{texDone} / {texTotal}");
+        }
+
+        if (Regex.IsMatch(text, @"^\s*textures\s+checking\b", RegexOptions.IgnoreCase))
+            return (16, "阶段 2/4 · 检查流式纹理");
+
+        if (Regex.IsMatch(text, @"^\s*textures\s+(?:done\s+in|converted|checked\s*:)", RegexOptions.IgnoreCase))
+            return (65, "阶段 2/4 · 流式纹理已就绪");
+
+        var shadersItem = Regex.Match(text,
+            @"^\s*shaders\s+(.+?)\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b",
+            RegexOptions.IgnoreCase);
+        if (shadersItem.Success
+            && TryParseCommaInt(shadersItem.Groups[2].Value, out int shDone)
+            && TryParseCommaInt(shadersItem.Groups[3].Value, out int shTotal)
+            && shTotal > 0)
+        {
+            double pct = Math.Clamp(65.0 + Math.Clamp((double)shDone / shTotal, 0, 1) * 20.0, 65.0, 85.0);
+            string pass = shadersItem.Groups[1].Value.Trim();
+            return (pct, $"阶段 3/4 · 翻译着色器 ({pass})：{shDone} / {shTotal}");
+        }
+
+        if (Regex.IsMatch(text, @"^\s*shaders\s+(?:translating|checking)\b", RegexOptions.IgnoreCase))
+            return (66, "阶段 3/4 · 正在扫描与翻译着色器");
+
+        if (Regex.IsMatch(text, @"^\s*shaders\s+(?:precompiled|checked\s*:)", RegexOptions.IgnoreCase))
+            return (85, "阶段 3/4 · 着色器已预翻译");
+
+        var ehPipelines = Regex.Match(text,
+            @"^\s*pipelines\s+([\d,]+)\s*/\s*([\d,]+)\b",
+            RegexOptions.IgnoreCase);
+        if (ehPipelines.Success
+            && TryParseCommaInt(ehPipelines.Groups[1].Value, out int pipeDone)
+            && TryParseCommaInt(ehPipelines.Groups[2].Value, out int pipeTotal)
+            && pipeTotal > 0)
+        {
+            double pct = Math.Clamp(85.0 + Math.Clamp((double)pipeDone / pipeTotal, 0, 1) * 14.0, 85.0, 99.0);
+            return (pct, $"阶段 4/4 · 预热管线：{pipeDone} / {pipeTotal}");
+        }
+
+        var ehPrewarmSummary = Regex.Match(text,
+            @"^\s*prewarm\s+pipelines\s*:\s*([\d,]+)\s+listed,\s*([\d,]+)\s+created\b",
+            RegexOptions.IgnoreCase);
+        if (ehPrewarmSummary.Success
+            && TryParseCommaInt(ehPrewarmSummary.Groups[1].Value, out int listed)
+            && TryParseCommaInt(ehPrewarmSummary.Groups[2].Value, out int created))
+        {
+            return (99, $"阶段 4/4 · 管线预热汇总：{created} / {listed}");
+        }
+
+        return null;
+    }
+
+    private static (int Current, int Total)? ParseEngineHookCounts(string text)
+    {
+        var pieces = Regex.Match(text, @"^\s*pieces\s+.+?\(\d+\s*/\s*\d+\)\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b", RegexOptions.IgnoreCase);
+        if (pieces.Success && TryParseCommaInt(pieces.Groups[1].Value, out int pDone) && TryParseCommaInt(pieces.Groups[2].Value, out int pTotal) && pTotal > 0)
+            return (pDone, pTotal);
+
+        var keyed = Regex.Match(text, @"^\s*(?:textures|shaders)\s+.+?\s*:\s*([\d,]+)\s*/\s*([\d,]+)\b", RegexOptions.IgnoreCase);
+        if (keyed.Success && TryParseCommaInt(keyed.Groups[1].Value, out int kDone) && TryParseCommaInt(keyed.Groups[2].Value, out int kTotal) && kTotal > 0)
+            return (kDone, kTotal);
+
+        var pipes = Regex.Match(text, @"^\s*pipelines\s+([\d,]+)\s*/\s*([\d,]+)\b", RegexOptions.IgnoreCase);
+        if (pipes.Success && TryParseCommaInt(pipes.Groups[1].Value, out int dDone) && TryParseCommaInt(pipes.Groups[2].Value, out int dTotal) && dTotal > 0)
+            return (dDone, dTotal);
+
+        return null;
+    }
+
+    private static bool TryParseCommaInt(string raw, out int value) =>
+        int.TryParse(raw.Replace(",", string.Empty), NumberStyles.None, CultureInfo.InvariantCulture, out value);
+
+    /// <summary>larp / Suspect 原生 <c>*_PRELOAD=1</c> 或离线预编译完成后的标准退出回执。</summary>
     internal static bool IsLarpPreloadComplete(string text) =>
         text.Contains("pipelines: preload done, leaving", StringComparison.OrdinalIgnoreCase)
-        || text.Contains("host pipelines: all made", StringComparison.OrdinalIgnoreCase);
+        || text.Contains("host pipelines: all made", StringComparison.OrdinalIgnoreCase)
+        || ParseSuspectPrecompileSummary(text) is { Compiled: > 0 } or { SkippedWarm: > 0 };
+
+    /// <summary>Suspect 离线 <c>precompile --skip-missing-catalog</c> 首启空跳过回执（不应消耗预热尝试额度）。</summary>
+    internal static bool IsMissingCatalogSkip(string text) =>
+        text.Contains("precompile: skipped (no created-pipelines.bin", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Suspect 离线 <c>precompile</c> 进度行：<c>precompile: 420/12000 compiled, 420 made, 0 faulty, 12.3/s</c>。</summary>
+    internal static (int Done, int Total, int Percent)? ParseSuspectPrecompileProgress(string text)
+    {
+        var match = Regex.Match(text,
+            @"\bprecompile:\s*(\d+)\s*/\s*(\d+)\s+compiled\b",
+            RegexOptions.IgnoreCase);
+        if (!match.Success)
+            return null;
+        if (!int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int done)
+            || !int.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int total)
+            || total <= 0)
+            return null;
+        int pct = (int)Math.Clamp(Math.Round(done * 100.0 / total), 0, 100);
+        return (done, total, pct);
+    }
+
+    /// <summary>Suspect 离线 <c>precompile</c> 完成汇总行：<c>precompile: compiled=12000 made=12000 skipped_warm=0 faulty_skipped=0 ...</c>。</summary>
+    internal static (int Compiled, int Made, int SkippedWarm, int FaultySkipped)? ParseSuspectPrecompileSummary(string text)
+    {
+        var match = Regex.Match(text,
+            @"\bprecompile:\s*compiled=(\d+)\s+made=(\d+)\s+skipped_warm=(\d+)\s+faulty_skipped=(\d+)\b",
+            RegexOptions.IgnoreCase);
+        if (!match.Success)
+            return null;
+        if (!int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int compiled)
+            || !int.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int made)
+            || !int.TryParse(match.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int skippedWarm)
+            || !int.TryParse(match.Groups[4].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int faultySkipped))
+            return null;
+        return (compiled, made, skippedWarm, faultySkipped);
+    }
 
     /// <summary>
     /// larp 运行期每 5 秒打印一次待编译管线余量：<c>dropped per frame: 0 without a host pipeline (58816 being made)</c>。
@@ -187,6 +356,9 @@ internal static class LauncherPrecompileParsing
     /// </summary>
     internal static (int Done, int Total, int Percent, int? MinutesLeft)? ParsePipelines(string text)
     {
+        if (ParseSuspectPrecompileProgress(text) is { } suspectProgress)
+            return (suspectProgress.Done, suspectProgress.Total, suspectProgress.Percent, null);
+
         // 目前见过两种形状：
         //   1) `1,400 of 74,416 pipelines (1 %) about 85 min left`   ← 老回执，带 pipelines 字样和剩余分钟
         //   2) `200 of 56940, 28 s`                                  ← Darner 现在打的是这种，
@@ -295,6 +467,9 @@ internal static class LauncherPrecompileParsing
             && int.TryParse(vodkaPrograms.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int programDone))
             return (programDone, programTotal);
 
+        if (ParseEngineHookCounts(text) is { } ehCounts)
+            return ehCounts;
+
         var fileOf = Regex.Match(text, @"file\s+(\d+)\s+of\s+(\d+)", RegexOptions.IgnoreCase);
         if (fileOf.Success && int.TryParse(fileOf.Groups[2].Value, out int totalFiles) && totalFiles > 0)
         {
@@ -357,6 +532,42 @@ internal static class LauncherPrecompileParsing
             if (outputLines.Any(line => line.Contains("LARP_GAME_DIR is not set", StringComparison.OrdinalIgnoreCase)))
             {
                 return "未找到游戏目录（LARP_GAME_DIR），请先在「设置 → 游戏目录」中指定游戏路径";
+            }
+            if (outputLines.Any(line => line.Contains("ENGINEHOOK_DATA_DIR", StringComparison.OrdinalIgnoreCase)))
+            {
+                return "EngineHook 不再接受 ENGINEHOOK_DATA_DIR 环境变量，请移除自定义覆盖并改用 ENGINEHOOK_HOME";
+            }
+            if (outputLines.Any(line => line.Contains("data-folder-in-game-folder", StringComparison.OrdinalIgnoreCase)))
+            {
+                return "EngineHook 拒绝将数据或缓存目录放在游戏目录内，请前往「设置 → 目录与存储」将缓存目录移至独立位置";
+            }
+            if (outputLines.Any(line =>
+                    line.Contains("ags-library-missing", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("amd_ags_x64.dll", StringComparison.OrdinalIgnoreCase)))
+            {
+                return "缺少 amd_ags_x64.dll（AMD AGS 运行库），请在仓库中修复 EngineHook 安装或改选 Standard 构建";
+            }
+            if (outputLines.Any(line =>
+                    line.Contains("ags-device-not-amd", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("standard-device-not-amd", StringComparison.OrdinalIgnoreCase)))
+            {
+                return "当前显卡不是受支持的 AMD 显卡，EngineHook 3.3 正式构建仅面向 AMD 显卡";
+            }
+            if (outputLines.Any(line => line.Contains("gpu-upload-required", StringComparison.OrdinalIgnoreCase)))
+            {
+                return "显卡或驱动不支持 D3D12 GPU Upload Heaps（需开启 Resizable BAR / Smart Access Memory 并更新 AMD 驱动）";
+            }
+            if (outputLines.Any(line => line.Contains("prewarm-driver-cache-new", StringComparison.OrdinalIgnoreCase)))
+            {
+                return "显卡驱动着色器缓存刚初始化完成，请重新执行一次预编译以完成管线预热";
+            }
+            if (outputLines.Any(line =>
+                    line.Contains("no space left", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("not enough space", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("disk full", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("os error 112", StringComparison.OrdinalIgnoreCase)))
+            {
+                return "磁盘空间不足：EngineHook 资产转换与缓存需要约 200 GB 额外空间，请更换至空间充足的磁盘";
             }
         }
         return string.Empty;

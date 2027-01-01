@@ -83,6 +83,7 @@ internal sealed class WorkshopSaveImport : IDisposable
     private bool _disposed;
 
     internal IReadOnlyList<SaveFolderMapping> Choices { get; }
+    internal SaveFolderSelection Source => new(_root, _source, false) { ConfirmedSourceHash = _sourceHash };
     internal bool IsPrologue => _source.SlotNumber == LauncherSaves.ManualSlotCount &&
         (_source.CleanTitle is "序幕" or "プロローグ" ||
          _source.CleanTitle.Equals("Prologue", StringComparison.OrdinalIgnoreCase));
@@ -115,7 +116,19 @@ internal sealed class WorkshopSaveImport : IDisposable
     }
 
     internal Task<SaveOperationResult> ImportAsync(int slotNumber, CancellationToken ct = default,
-        bool confirmedReplace = false)
+        bool confirmedReplace = false) => ImportCoreAsync(slotNumber, ct, confirmedReplace, null);
+
+    // Called only after the player confirms the displayed local/cloud pair.
+    internal Task<SaveOperationResult> ImportBeforeLaunchAsync(int number, IDisposable operation,
+        Func<bool> current, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        ArgumentNullException.ThrowIfNull(current);
+        return ImportCoreAsync(number, ct, true, new(operation, () => current() && _scope.Matches(_access.ReadSettings())));
+    }
+
+    private Task<SaveOperationResult> ImportCoreAsync(int slotNumber, CancellationToken ct,
+        bool confirmedReplace, LaunchSaveWrite? launch)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_destinationHashes.TryGetValue(slotNumber, out string? hash) ||
@@ -131,7 +144,7 @@ internal sealed class WorkshopSaveImport : IDisposable
             ConfirmedSourceHash = _sourceHash,
             ConfirmedDestinationHash = hash,
         };
-        return LauncherSaves.ImportSaveFoldersAsync(_access, _settings, _scope.Root, [selection], ct);
+        return LauncherSaves.ImportSaveFoldersAsync(_access, _settings, _scope.Root, [selection], ct, launch: launch);
     }
 
     public void Dispose()
@@ -145,6 +158,7 @@ internal sealed class WorkshopSaveImport : IDisposable
 internal static partial class LauncherSaves
 {
     internal const int WorkshopPackageLimit = 16 * 1024 * 1024;
+    internal const int CloudPackageLimit = 32 * 1024 * 1024;
 
     // Only the four save payload entries are embedded. Resolve the destination
     // from the local player profile using the same checks as a single-slot import.
@@ -162,10 +176,10 @@ internal static partial class LauncherSaves
         throw new InvalidDataException("Expected a prologue autosave.");
     }
 
-    private static bool WorkshopEntry(string name, long size) => name switch
+    private static bool SlotPackageEntry(string name, long size, int limit) => name switch
     {
-        "0" => size is > 4 and <= WorkshopPackageLimit,
-        "1" => size is >= 0x24 and <= WorkshopPackageLimit,
+        "0" => size > 4 && size <= limit,
+        "1" => size >= 0x24 && size <= limit,
         "manifest" => size is >= 16 and <= 65536,
         "blobs" => size == 4,
         _ => false,
@@ -183,9 +197,68 @@ internal static partial class LauncherSaves
         if (!magic.SequenceEqual("ASAV"u8)) throw new InvalidDataException("Invalid save payload.");
     }
 
-    // Only the newest complete version is public. Never send the backup archive,
-    // provider, local account, slot directory, older progress or filesystem times.
-    internal static byte[] PackWorkshopSave(SaveAccess access, SaveSlot selected, CancellationToken ct)
+    // A partial result is useful for a manual picker, but cannot be a baseline for
+    // unattended uploads. Require a complete scan of one local player or a new root.
+    internal static (string? Player, List<SaveSlot> Slots)? CloudRunSlots(string root, CancellationToken ct)
+    {
+        if (!TryLocalSavePath(root, out string full, allowMissing: true) || InsideSaveContainer(full)) return null;
+        var budget = new FolderBudget(ct);
+        List<FileSystemInfo> entries;
+        try { entries = budget.Read(new DirectoryInfo(full)); }
+        catch (DirectoryNotFoundException) { return (null, []); }
+        string? player = null;
+        var slots = new List<SaveSlot>();
+        foreach (var provider in entries.Where(e => ProviderPattern.IsMatch(e.Name)))
+        {
+            if (provider is not DirectoryInfo directory || !SafeSaveEntry(provider)) return null;
+            foreach (var user in budget.Read(directory).OfType<DirectoryInfo>())
+            {
+                if (player is not null || !SafeSaveEntry(user) || IsTemporaryContainer(user.Name) ||
+                    ContainerPattern.IsMatch(user.Name)) return null;
+                player = user.FullName;
+                foreach (var entry in budget.Read(user))
+                {
+                    if (!IsSafeSlotId(entry.Name)) continue;
+                    if (entry is not DirectoryInfo slot || !SafeSaveEntry(slot) ||
+                        ReadFolderSlot(slot, budget) is not { } current ||
+                        current.SlotNumber is not (>= 0 and <= ManualSlotCount) ||
+                        current.Id != SaveFolderSlotId(current.SlotNumber.Value)) return null;
+                    slots.Add(current);
+                }
+            }
+        }
+        return (player, slots);
+    }
+
+    // Keep the launch lease and cross-process mutex only while taking the snapshot.
+    // No network request or user interaction runs under either lock.
+    internal static byte[] PackCloudSave(SaveAccess access, LauncherSettings settings, WorkshopSaveScope scope,
+        SaveSlot selected, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var lease = access.Operations.TryEnter();
+        using var mutex = new Mutex(false, SaveMutationMutex);
+        if (lease is null || !TryAcquireSaveMutex(mutex)) throw new InvalidOperationException("Save operation busy.");
+        try
+        {
+            if (!scope.Matches(settings) || !scope.Matches(access.ReadSettings()) ||
+                !scope.ShareableSlots().Any(s => s.Id == selected.Id && SavePathComparer.Equals(s.Dir, selected.Dir)))
+                throw new WorkshopSaveChangedException();
+            var bytes = PackSlotPackage(access, selected, CloudPackageLimit, preserveTime: true, ct);
+            ct.ThrowIfCancellationRequested();
+            if (!scope.Matches(settings) || !scope.Matches(access.ReadSettings())) throw new WorkshopSaveChangedException();
+            return bytes;
+        }
+        finally { mutex.ReleaseMutex(); }
+    }
+
+    internal static byte[] PackWorkshopSave(SaveAccess access, SaveSlot selected, CancellationToken ct) =>
+        PackSlotPackage(access, selected, WorkshopPackageLimit, preserveTime: false, ct);
+
+    // Both services receive only the newest complete version, with no account or
+    // local paths. The public Workshop also strips the original write time.
+    private static byte[] PackSlotPackage(SaveAccess access, SaveSlot selected, int limit, bool preserveTime,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (McpToolHelpers.DetectRunningGameProcesses(access.ReadSettings()).Running)
@@ -201,8 +274,8 @@ internal static partial class LauncherSaves
         string version = Path.Combine(path, current.Version);
         var files = budget.Read(new(version));
         if (files.Count is < 3 or > 4 || files.Any(f => f is not FileInfo file ||
-            !SafeSaveEntry(file) || !WorkshopEntry(file.Name, file.Length)) ||
-            files.Cast<FileInfo>().Sum(f => f.Length) > WorkshopPackageLimit)
+            !SafeSaveEntry(file) || !SlotPackageEntry(file.Name, file.Length, limit)) ||
+            files.Cast<FileInfo>().Sum(f => f.Length) > limit)
             throw new InvalidDataException("Unsupported save files.");
         CheckWorkshopVersion(path, current.Id[..8], version, ct);
 
@@ -215,12 +288,15 @@ internal static partial class LauncherSaves
                 using var input = file.OpenRead();
                 if (input.Length != file.Length) throw new InvalidDataException("Save changed.");
                 var entry = zip.CreateEntry(file.Name, CompressionLevel.NoCompression);
-                entry.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+                // ZIP has no time zone. Cloud packages store the save time as UTC.
+                entry.LastWriteTime = preserveTime && current.Modified.Year is >= 1980 and <= 2107
+                    ? new DateTimeOffset(current.Modified, TimeSpan.Zero)
+                    : new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
                 using var output = entry.Open();
                 input.CopyTo(output);
             }
         }
-        if (bytes.Length > WorkshopPackageLimit) throw new InvalidDataException("Save too large.");
+        if (bytes.Length > limit) throw new InvalidDataException("Save too large.");
         var after = ReadFolderSlot(new(path), budget);
         if (after is null || after.Version != current.Version || after.Modified != current.Modified ||
             after.CleanTitle != current.CleanTitle || McpToolHelpers.DetectRunningGameProcesses(access.ReadSettings()).Running)
@@ -245,11 +321,19 @@ internal static partial class LauncherSaves
         throw new InvalidDataException("Invalid save container.");
     }
 
-    internal static async Task<WorkshopSaveImport> StageWorkshopSaveAsync(SaveAccess access, byte[] bytes, string sha256,
-        LauncherSettings settings, CancellationToken ct, WorkshopSaveScope? scope = null)
+    internal static Task<WorkshopSaveImport> StageWorkshopSaveAsync(SaveAccess access, byte[] bytes, string sha256,
+        LauncherSettings settings, CancellationToken ct, WorkshopSaveScope? scope = null) =>
+        StageSlotPackageAsync(access, bytes, sha256, settings, ct, scope, WorkshopPackageLimit, null);
+
+    internal static Task<WorkshopSaveImport> StageCloudSaveAsync(SaveAccess access, byte[] bytes, string sha256,
+        string slotId, LauncherSettings settings, CancellationToken ct, WorkshopSaveScope? scope = null) =>
+        StageSlotPackageAsync(access, bytes, sha256, settings, ct, scope, CloudPackageLimit, slotId ?? string.Empty);
+
+    private static async Task<WorkshopSaveImport> StageSlotPackageAsync(SaveAccess access, byte[] bytes, string sha256,
+        LauncherSettings settings, CancellationToken ct, WorkshopSaveScope? scope, int limit, string? expectedSlotId)
     {
         ct.ThrowIfCancellationRequested();
-        if (bytes.Length is 0 or > WorkshopPackageLimit ||
+        if (bytes.Length == 0 || bytes.Length > limit ||
             !string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), sha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Save download failed integrity check.");
 
@@ -266,12 +350,14 @@ internal static partial class LauncherSaves
         using var stream = new MemoryStream(bytes, writable: false);
         using var zip = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
         if (zip.Entries.Count is < 3 or > 4 || zip.Entries.Any(e =>
-                !WorkshopEntry(e.FullName, e.Length) || e.CompressedLength != e.Length) ||
+                !SlotPackageEntry(e.FullName, e.Length, limit) || e.CompressedLength != e.Length) ||
             zip.Entries.Select(e => e.FullName).Distinct(StringComparer.Ordinal).Count() != zip.Entries.Count ||
-            zip.Entries.Sum(e => e.Length) > WorkshopPackageLimit ||
+            zip.Entries.Sum(e => e.Length) > limit ||
             zip.GetEntry("manifest") is not { } manifest || zip.GetEntry("0") is null || zip.GetEntry("1") is null)
             throw new InvalidDataException("Invalid workshop archive.");
         string slotId = WorkshopSlotId(manifest);
+        if (expectedSlotId is not null && slotId != expectedSlotId)
+            throw new InvalidDataException("Cloud save slot does not match its listing.");
         string path = Path.Combine(stage, existing[0].Provider, existing[0].User, slotId);
         string version = Path.Combine(path, "v1");
         try
@@ -290,6 +376,9 @@ internal static partial class LauncherSaves
             }
             stream.Position = 0;
             await VerifySaveZipAsync(stream, version, ct).ConfigureAwait(false);
+            if (expectedSlotId is not null)
+                File.SetLastWriteTimeUtc(Path.Combine(version, "0"),
+                    DateTime.SpecifyKind(zip.GetEntry("0")!.LastWriteTime.DateTime, DateTimeKind.Utc));
             CheckWorkshopVersion(path, slotId[..8], version, ct);
             var source = ListSlotsReadOnly(stage).Single();
             var choices = MapSaveFolderSlots(target, source, existing, ct);

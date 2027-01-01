@@ -124,20 +124,29 @@ public partial class App : Application
     internal static bool HandleUnhandledCrash(string source, Exception? error, bool triggerRollbackIfPending) => false;
     private Window? _host;
     internal static nint MainWindowHandle() => Current is App { _host: { } host } ? WinRT.Interop.WindowNative.GetWindowHandle(host) : 0;
+    internal App(bool widgetWorker) : this()
+    {
+        if (widgetWorker) throw new InvalidOperationException("No widget worker in the isolated UI host.");
+    }
+
     public App()
     {
         UnhandledException += (_, e) => Program.Fail(e.Exception);
         InitializeComponent();
     }
 
-    private static AiChatDrawerPane CreateDrawer(WorkshopReceivers receivers)
+    private static AiChatDrawerPane CreateDrawer(WorkshopReceivers receivers, Func<PortWatchSnapshot?>? ranking = null)
     {
         var runtime = Program.Runtime;
-        var settings = new WindowSettings(() => runtime.Settings, runtime.Save, LauncherSettingsStore.Reload,
+        var settings = new WindowSettings(() => runtime.Settings, LauncherSettingsStore.ReloadLive,
             LauncherSettingsStore.TryCommit, LauncherSettingsChanges.PersistSaveSelection,
             () => LauncherSettingsStore.Load(persistMigration: false).DiskRevision);
-        var game = new GameDirectoryAccess(runtime.GameExePath, runtime.SelectGameDirectory);
-        var repositories = new RepositoryAccess(runtime.Repositories, () => runtime.Catalog, runtime.AdapterFor,
+        var game = new GameDirectoryAccess(runtime.GameExePath, path => LauncherSettingsChanges.SelectGameDirectory(runtime.Settings, path));
+        var repositories = new RepositoryAccess(runtime.Repositories,
+            new(() => true, _ => Task.FromResult(runtime.Repositories.Current),
+                (_, _) => throw new InvalidOperationException("No cloud probes in isolated host.")),
+            _ => throw new InvalidOperationException("No remote catalog in the isolated UI host."),
+            () => runtime.Catalog, runtime.AdapterFor,
             runtime.RegisterInstalledPort, port => LauncherSettingsStore.SaveInstallation(port),
             new(runtime.UpdateCoordinator.AcquireRepoWriteLockAsync, settings.Read,
                 LauncherSettingsStore.InstalledVersionsForUpdate, settings.TryCommit,
@@ -145,9 +154,9 @@ public partial class App : Application
         AiProtocolClient.RenewSession offline = static (_, _) => Task.FromResult(false);
         var pane = new AiChatDrawerPane { DeepSettingsPane = new SettingsPane() };
         pane.AttachServices(settings, ManagedSettings.Create(), runtime.Jobs, runtime.PortOperation,
-            repositories, game, static () => null, offline);
+            repositories, game, ranking ?? (() => null), offline, () => settings);
         pane.DeepSettingsPane.BindPanes(settings, game, repositories, runtime.PortOperation,
-            runtime.UpdateCoordinator, runtime.Jobs, offline, receivers);
+            runtime.UpdateCoordinator, runtime.Jobs, offline, new(receivers.Update, settings.Read, repositories.Read, () => throw new InvalidOperationException("offline")), receivers);
         return pane;
     }
 
@@ -156,11 +165,24 @@ public partial class App : Application
         try {
             Program.Record(LauncherIntegrity.Describe());
             if (LauncherPaths.DataDir != Path.Combine(Program.Root, "fixture")) throw new Exception("Isolation check");
-            bool packMenu = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_MOD_PACK_MENU_ONLY") == "1";
-            if (packMenu || Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_PLUGINS_ONLY") == "1")
+            if (Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_RANKING_ONLY") == "1")
             {
                 _host = new Window();
-                if (packMenu) await ModsPane.CheckPackMenuAsync(_host);
+                await CheckRankingAsync();
+                Program.Record("PASS native UI");
+                _host.Close();
+                Exit();
+                return;
+            }
+            bool packMenu = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_MOD_PACK_MENU_ONLY") == "1";
+            bool cloud = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_CLOUD_SAVES_ONLY") == "1";
+            bool updates = Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_UPDATES_ONLY") == "1";
+            if (updates || cloud || packMenu || Environment.GetEnvironmentVariable("LAUNCHER_VI_TEST_PLUGINS_ONLY") == "1")
+            {
+                _host = new Window();
+                if (updates) await UpdatePane.CheckPreferencesAsync(_host);
+                else if (cloud) await LauncherRepositoryPane.CheckCloudSavesAsync(_host);
+                else if (packMenu) await ModsPane.CheckPackMenuAsync(_host);
                 else await PluginsPane.CheckPluginModesAsync(_host);
                 Program.Record("PASS native UI");
                 _host.Close();

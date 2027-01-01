@@ -74,14 +74,18 @@ internal sealed class LauncherSessionState(Action<LauncherStoredSession?> persis
         }
     }
 
-    internal bool TryExpire(Snapshot expected, LauncherAccount profile, string reason)
+    internal bool TryExpire(Snapshot expected, LauncherAccount profile, string reason) =>
+        ExpireSnapshot(expected, profile, reason) != null;
+
+    internal Snapshot? ExpireSnapshot(Snapshot expected, LauncherAccount profile, string reason)
     {
         lock (_gate)
         {
-            if (!ReferenceEquals(_current, expected) || expected.Uid != profile.Uid) return false;
-            Volatile.Write(ref _current, new Snapshot(0, null, null));
+            if (!ReferenceEquals(_current, expected) || expected.Uid != profile.Uid) return null;
+            var cleared = new Snapshot(0, null, null);
+            Volatile.Write(ref _current, cleared);
             persist(new LauncherStoredSession(null, profile, null, reason));
-            return true;
+            return cleared;
         }
     }
 

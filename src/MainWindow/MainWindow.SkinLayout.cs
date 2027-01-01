@@ -56,7 +56,7 @@ public sealed partial class MainWindow
             };
             if (skin is not null)
             {
-                if (area == "settings") PreferencesPane.ApplySkinOverview(skin.Appearance.SettingsLayout, scope);
+                if (area == "settings") PreferencesPane.ApplySkinOverview(pack, scope);
                 if (area == "home") ApplySkinHomeLayout(skin.Appearance.HomeLayout, compactCenter, scope);
             }
             var slots = CollectSkinSlots(area);
@@ -334,6 +334,10 @@ public sealed partial class MainWindow
             });
             if (bar?.Background is { } fill)
                 scope.Set(host, Panel.BackgroundProperty, SkinLayoutStyles.BrushFor(fill));
+            // Only the title bar needs inset feedback. Detached skin navigation
+            // keeps its original, full-size rail surface.
+            foreach (var link in _links)
+                scope.Set(link, Control.TemplateProperty, (ControlTemplate)Root.Resources["RailButtonTemplate"]);
             if (SideNavigationActive)
             {
                 scope.Set(ShellNav, FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Top);
@@ -403,6 +407,7 @@ public sealed partial class MainWindow
                 if (slot.Face is Button button) templates.Add((button, node.Template));
                 if (node.Id == "home.menu")
                 {
+                    if (!ReferenceEquals(_homeArtPack, ActiveSkinPack)) SetHomeShortcutLabels(ActiveSkinPack);
                     _skinRequestsHomeMenu = true;
                     scope.OnReset(() =>
                     {

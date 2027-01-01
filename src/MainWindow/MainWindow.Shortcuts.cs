@@ -26,7 +26,7 @@ public sealed partial class MainWindow
     {
         ShellPage target = _pagePath.Count > 0 ? _pagePath[^1] : _basePage;
         if (target == _visiblePage) target = ShellPage.Home;
-        _ = NavigateToAsync(target);
+        _ = _modules.Core.RunAsync("NavigateTo", () => NavigateToAsync(target));
     }
 
     private bool ShellOwnsShortcut(bool presentingNotice = false)

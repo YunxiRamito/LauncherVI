@@ -290,7 +290,7 @@ internal sealed class DanmakuCanvas : IDisposable
     }
 
     /// <summary>同步滚动轨道或账号上方的卡片列，展开输入栏时保留现有卡片。</summary>
-    internal void UpdateViewport(double width, double height, Rect band)
+    internal void UpdateViewport(double width, double height, Rect band, bool leftColumn)
     {
         if (_disposed)
             return;
@@ -299,6 +299,8 @@ internal sealed class DanmakuCanvas : IDisposable
         _width = Math.Max(0, width);
         _height = Math.Max(0, height);
         _band = band;
+        _feedStack.HorizontalAlignment = _previewPill.HorizontalAlignment =
+            leftColumn ? HorizontalAlignment.Left : HorizontalAlignment.Right;
 
         _root.Width = _width;
         _root.Height = _height;
@@ -911,7 +913,7 @@ internal sealed class DanmakuCanvas : IDisposable
 
     private void InsertFeedCard(FrameworkElement card)
     {
-        card.HorizontalAlignment = HorizontalAlignment.Right;
+        card.HorizontalAlignment = _feedStack.HorizontalAlignment;
         _feedStack.Children.Add(card);
     }
 
@@ -931,7 +933,6 @@ internal sealed class DanmakuCanvas : IDisposable
             Rect = new Rect(0, 0, hostWidth, hostHeight),
         };
         _feedStack.MaxWidth = hostWidth;
-        _feedStack.HorizontalAlignment = _previewPill.HorizontalAlignment = HorizontalAlignment.Right;
         _feedStack.VerticalAlignment = VerticalAlignment.Bottom;
 
         // Moving the composer can shorten the column while messages are on screen.
@@ -940,6 +941,7 @@ internal sealed class DanmakuCanvas : IDisposable
         for (int i = _feedItems.Count - 1; i >= 0; i--)
         {
             FeedEntry entry = _feedItems[i];
+            entry.Element.HorizontalAlignment = _feedStack.HorizontalAlignment;
             entry.Element.MaxWidth = hostWidth;
             remaining -= entry.Height;
             entry.Element.Visibility = remaining >= 0 || i == _feedItems.Count - 1

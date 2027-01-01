@@ -15,6 +15,76 @@ void Assert(bool condition, string message)
     passed++;
 }
 
+using (var http = new StreamFixture())
+using (var first = new DanmakuStream(http, http, () => "https://fixture.test/api/danmaku/events"))
+using (var second = new DanmakuStream(http, http, () => "https://fixture.test/api/danmaku/events"))
+{
+    int a = 0, b = 0;
+    using var broken = first.Mutes.Observe(_ => throw new InvalidOperationException());
+    using var previousWatch = first.Mutes.Observe(_ => a++);
+    using var nextWatch = second.Mutes.Observe(_ => b++);
+    first.Mutes.Publish(new(true, null, false));
+    Assert(a == 2 && b == 1 && !second.Mutes.Current.Muted, "muting first overlay isolates observer failure");
+    second.Mutes.Publish(new(true, null, true));
+    Assert(b == 2 && a == 2 && !first.Mutes.Current.Community, "second overlay cannot overwrite first");
+    previousWatch.Dispose();
+    first.Dispose();
+    first.Mutes.Publish(DanmakuMuteState.Clean);
+    Assert(a == 2 && b == 2 && second.Mutes.Current.Muted, "late old request and disposal do not clear new mute");
+    second.Mutes.Publish(DanmakuMuteState.Clean);
+    Assert(b == 3 && !second.Mutes.Current.Muted, "new overlay still receives unmute");
+}
+
+{
+    var previous = new ModerationConnection { Failures = 5, Degraded = true };
+    var next = new ModerationConnection { Mode = DanmakuModerationStreamMode.Streaming };
+    var active = previous;
+    int delivered = 0;
+    Action<int> recipients = _ => throw new InvalidOperationException("observer");
+    recipients += _ => { delivered++; active = next; };
+    recipients += _ => delivered++;
+    ModerationConnection.Publish(recipients, 1, () => active == previous);
+    ModerationConnection.Publish(recipients, 2, () => active == previous);
+    previous.Mode = DanmakuModerationStreamMode.Idle;
+    Assert(delivered == 1 && active.Mode == DanmakuModerationStreamMode.Streaming &&
+        !active.Degraded && active.Failures == 0, "old stream cannot alter new stream or finish stale dispatch");
+    ModerationConnection.Publish(recipients, 3, () => active == next);
+    Assert(delivered == 3, "fresh observers survive a throwing peer");
+    var queue = new Queue<Action>();
+    bool Post(Action work) { queue.Enqueue(work); return true; }
+    ModerationConnection.Post(Post, recipients, 4, () => active == next);
+    active = previous;
+    queue.Dequeue()();
+    Assert(delivered == 3, "UI ignores a queued moderation event after account switch");
+    active = next;
+    ModerationConnection.Post(Post, recipients, 5, () => active == next);
+    queue.Dequeue()();
+    Assert(delivered == 5, "UI receives events from the current moderation stream");
+}
+
+using (var releaseCallback = new ManualResetEventSlim())
+using (var callbackStarted = new ManualResetEventSlim())
+{
+    var lifetime = new CancellationTokenSource();
+    var loopFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var throwing = lifetime.Token.Register(() => throw new InvalidOperationException("fixture"));
+    int expired = 0;
+    using var slow = lifetime.Token.Register(() =>
+    {
+        callbackStarted.Set();
+        if (!releaseCallback.Wait(5000)) Interlocked.Exchange(ref expired, 1);
+    });
+    var cleanup = DanmakuCancellation.StopAsync(lifetime, loopFinished.Task);
+    Assert(lifetime.IsCancellationRequested && callbackStarted.Wait(2000) && Volatile.Read(ref expired) == 0,
+        "shutdown signals before a slow callback completes");
+    releaseCallback.Set();
+    Assert(!cleanup.IsCompleted && lifetime.Token.IsCancellationRequested, "loop retains cancellation source");
+    loopFinished.SetResult();
+    await cleanup.WaitAsync(TimeSpan.FromSeconds(3));
+    try { _ = lifetime.Token; throw new InvalidOperationException("source leaked"); }
+    catch (ObjectDisposedException) { Assert(true, "source released after faulting callback"); }
+}
+
 if (args is [] or ["--widget-style"])
 {
     foreach (bool dark in new[] { false, true })
@@ -360,6 +430,40 @@ if (args is [] or ["--rank-styles"])
                 size.Height <= 400, "history matches the editor and respects available space");
         }
     }
+    // The plugin is mounted before the first layout pass, with a zero-width viewport.
+    var initial = DanmakuDockLayout.BesideAccount(new Rect(8, 8, 0, 32), 8,
+        new Size(0, 42), 8, DanmakuDockLayout.ToggleSize(0, 0));
+    var initialBand = initial.FeedBesidePanel(default, 8, 8, 8, 8, 8, 8, false);
+    Assert(!initial.UsesLeftColumn(8) && initialBand.Right >= 0, "initial empty viewport has a valid clip");
+    foreach (double viewport in new[] { 768d, 1010d, 1152d, 1536d })
+    {
+        double right = viewport - 36;
+        var slot = new Rect(36, 66, 90, viewport * .5625 - 182);
+        var toggle = DanmakuDockLayout.ToggleSize(viewport, 450);
+        foreach (double minimum in new[] { 228d, 260d })
+        {
+            double width = DanmakuDockLayout.EditorWidth(slot, right, viewport, minimum);
+            var dock = DanmakuDockLayout.BesideAccount(slot, right, new Size(width, 48), 8, toggle);
+            Assert(dock.Editor.Left == dock.Button.Left && dock.Editor.Bottom <= dock.Button.Top - 8,
+                "left-side account opens the editor immediately above its toggle");
+            Assert(dock.Editor.Right < viewport - 340, "editor clears the right-side launch controls");
+            var panel = new Rect(right - 384, 66, 384, 410);
+            foreach (bool scrolling in new[] { false, true })
+            foreach (double ceiling in new[] { dock.Button.Top, dock.Editor.Top })
+            {
+                var feed = dock.FeedBesidePanel(panel, right, ceiling, panel.Top, 16, 8, 8, scrolling);
+                Assert(feed.Right <= panel.Left - 8 && feed.Left >= 8 && feed.Width >= 210,
+                    "incoming messages avoid the ticket");
+                Assert(dock.UsesLeftColumn(right) && (scrolling || feed.Left == dock.Button.Left),
+                    "short and long cards share the toggle's left edge with the editor open or closed");
+                var belowBoard = dock.FeedBesidePanel(panel, right, ceiling, panel.Top, 176, 8, 8, scrolling);
+                Assert(belowBoard.Top >= 176 && belowBoard.Left == feed.Left && belowBoard.Bottom == feed.Bottom,
+                    "a leaderboard shortens the left column without changing horizontal alignment");
+                Assert(feed.Top >= 16 && feed.Bottom <= ceiling - 8 && feed.Height >= 108,
+                    "a full message with name and likes fits above the composer");
+            }
+        }
+    }
     double previousWidth = 0, previousHeight = 0;
     foreach (double viewport in new[] { 626d, 842d, 1280d, 1500d, 1920d })
     {
@@ -540,6 +644,7 @@ using (var http = new StreamFixture())
     var second = await http.Next();
     Assert(second.Connected && second.Session == http.Token && second.Session != first.Session && http.Calls == 2,
         "A fresh network lifetime wakes the stream without waiting for backoff");
+    stream.Dispose();
     stream.Dispose();
     Assert(!http.Subscribed, "Widget teardown unregisters network notifications");
 }

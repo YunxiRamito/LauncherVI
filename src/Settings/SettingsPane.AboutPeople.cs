@@ -23,7 +23,11 @@ public sealed partial class SettingsPane
 {
     private bool _aboutPeopleStarted;
     private IReadOnlyList<LauncherContributor>? _aboutPeople;
-    private readonly Dictionary<string, string> _aboutAvatarPaths = new(StringComparer.OrdinalIgnoreCase);
+    private const int CreatorSize = 48, ContributorSize = 32;
+    private (int Creator, int Contributor) _avatarSizes = (128, 128);
+    private readonly Dictionary<string, PersonPicture> _aboutPictures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int Pixels, BitmapImage Image)> _aboutAvatars = new(StringComparer.OrdinalIgnoreCase);
+    private CancellationTokenSource? _aboutAvatarLoad;
     private readonly List<Button> _aboutPeopleButtons = [];
     private int _lastCreatorCols;
     private int _lastContributorCols;
@@ -289,7 +293,10 @@ public sealed partial class SettingsPane
     internal void RefreshAboutPeople()
     {
         if (_aboutPeopleStarted)
+        {
+            if (_aboutAvatarLoad == null) RefreshAboutAvatars();
             return;
+        }
 
         _aboutPeopleStarted = true;
         _ = LoadAboutPeopleAsync();
@@ -322,6 +329,7 @@ public sealed partial class SettingsPane
         foreach (Button button in _aboutPeopleButtons)
             _focusFrost.Detach(button);
         _aboutPeopleButtons.Clear();
+        _aboutPictures.Clear();
         AboutPeopleHost.Children.Clear();
     }
 
@@ -399,25 +407,8 @@ public sealed partial class SettingsPane
             }
 
             _aboutPeople = people;
-            var visible = people.Where(p => p.IsCreator)
-                .Concat(people.Where(p => !p.IsCreator).Take(30))
-                .ToList();
-
-            // 并发拉取/读取本地缓存头像，避免串行等待。
-            Task<(string Login, string Path)>[] avatarTasks = visible
-                .Select(async person =>
-                {
-                    string path = await LauncherContributors
-                        .AvatarPathAsync(LauncherHttpAccess.Client, person, CancellationToken.None)
-                        .ConfigureAwait(true);
-                    return (person.Login, path);
-                })
-                .ToArray();
-
-            foreach (var (login, path) in await Task.WhenAll(avatarTasks).ConfigureAwait(true))
-                _aboutAvatarPaths[login] = path;
-
             RenderAboutPeople();
+            RefreshAboutAvatars();
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidOperationException
                                           or OperationCanceledException or TaskCanceledException or KeyNotFoundException)
@@ -566,33 +557,80 @@ public sealed partial class SettingsPane
         return header;
     }
 
-    /// <summary>头像控件：使用已预取的本地缓存路径，拿不到就留 GitHub 名首字母。</summary>
-    private PersonPicture CreateAvatar(LauncherContributor person, double size)
+    internal void SetAboutAvatarScale(double pixelsPerDip)
+    {
+        var sizes = (ContributorAvatar.Pixels(CreatorSize, pixelsPerDip),
+                     ContributorAvatar.Pixels(ContributorSize, pixelsPerDip));
+        if (_avatarSizes == sizes) return;
+        _avatarSizes = sizes;
+        RefreshAboutAvatars();
+    }
+
+    private void CancelAboutAvatars()
+    {
+        var previous = _aboutAvatarLoad;
+        _aboutAvatarLoad = null;
+        previous?.Cancel();
+    }
+
+    private void RefreshAboutAvatars()
+    {
+        if (_aboutPeople is not { Count: > 0 } people || AboutScrollViewer.Visibility != Visibility.Visible ||
+            _isClosing || !AboutPeopleHost.IsLoaded) return;
+        CancelAboutAvatars();
+        _aboutAvatarLoad = new CancellationTokenSource();
+        _ = LoadAboutAvatarsAsync(people, _aboutAvatarLoad);
+    }
+
+    private async Task LoadAboutAvatarsAsync(IReadOnlyList<LauncherContributor> people, CancellationTokenSource load)
+    {
+        try
+        {
+            await Task.WhenAll(people.Where(person => _aboutPictures.ContainsKey(person.Login))
+                .Select(person => LoadAvatarAsync(person, load.Token)));
+        }
+        catch (OperationCanceledException) when (load.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(_aboutAvatarLoad, load)) _aboutAvatarLoad = null;
+            load.Dispose();
+        }
+    }
+
+    private async Task LoadAvatarAsync(LauncherContributor person, CancellationToken cancellation)
+    {
+        int pixels = person.IsCreator ? _avatarSizes.Creator : _avatarSizes.Contributor;
+        if (_aboutAvatars.TryGetValue(person.Login, out var cached) && cached.Pixels == pixels) return;
+        try
+        {
+            string path = await LauncherContributors.AvatarPathAsync(LauncherHttpAccess.Client, person, pixels, cancellation);
+            if (cancellation.IsCancellationRequested || path.Length == 0 ||
+                !_aboutPictures.TryGetValue(person.Login, out var picture)) return;
+            var image = new BitmapImage
+            {
+                DecodePixelWidth = pixels, DecodePixelHeight = pixels, UriSource = new Uri(path)
+            };
+            _aboutAvatars[person.Login] = (pixels, image);
+            picture.ProfilePicture = image;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or UriFormatException
+            or ArgumentException or InvalidOperationException or COMException)
+        {
+            LauncherLog.Write("about", $"头像加载失败：{error.GetType().Name}");
+        }
+    }
+
+    private PersonPicture CreateAvatar(LauncherContributor person)
     {
         var picture = new PersonPicture
         {
-            Width = size,
-            Height = size,
+            Width = person.IsCreator ? CreatorSize : ContributorSize,
+            Height = person.IsCreator ? CreatorSize : ContributorSize,
             DisplayName = person.DisplayName,
         };
 
-        if (_aboutAvatarPaths.TryGetValue(person.Login, out string? avatar) && !string.IsNullOrEmpty(avatar))
-        {
-            try
-            {
-                double scale = XamlRoot?.RasterizationScale is > 0 and var s ? Math.Max(1.0, s) : 2.0;
-                int decodePx = Math.Max(1, (int)Math.Ceiling(size * scale));
-                picture.ProfilePicture = new BitmapImage(new Uri(avatar))
-                {
-                    DecodePixelWidth = decodePx,
-                    DecodePixelHeight = decodePx,
-                };
-            }
-            catch (Exception error) when (error is UriFormatException or ArgumentException)
-            {
-                // 头像坏了就留首字母。
-            }
-        }
+        _aboutPictures[person.Login] = picture;
+        if (_aboutAvatars.TryGetValue(person.Login, out var cached)) picture.ProfilePicture = cached.Image;
 
         return picture;
     }
@@ -602,7 +640,7 @@ public sealed partial class SettingsPane
     /// </summary>
     private Button BuildCreatorCard(LauncherContributor person)
     {
-        PersonPicture picture = CreateAvatar(person, 48);
+        PersonPicture picture = CreateAvatar(person);
         var avatarRing = new Border
         {
             Width = 54,
@@ -674,7 +712,7 @@ public sealed partial class SettingsPane
     /// </summary>
     private Button BuildContributorCard(LauncherContributor person)
     {
-        PersonPicture picture = CreateAvatar(person, 32);
+        PersonPicture picture = CreateAvatar(person);
         picture.VerticalAlignment = VerticalAlignment.Center;
 
         var names = new StackPanel

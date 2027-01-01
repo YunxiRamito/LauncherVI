@@ -25,6 +25,21 @@ internal static class LauncherPortRegistry
         string.Equals(repo, "kodachromez/nerr-kodachrome", StringComparison.OrdinalIgnoreCase)
         && Version.TryParse(version?.TrimStart('v', 'V'), out var parsed) && parsed.Major == 7;
 
+    private static string RepositoryName(string? repo)
+    {
+        string trimmed = repo?.Trim() ?? string.Empty;
+        return trimmed[(trimmed.LastIndexOf('/') + 1)..];
+    }
+
+    internal static bool IsEngineHook(string? repo) =>
+        RepositoryName(repo).Equals("enginehook", StringComparison.OrdinalIgnoreCase);
+
+    // Suspect shares the pipeline layout, not LARP launch arguments or crash recovery.
+    internal static bool UsesLarpPipeline(string? repo) =>
+        IsLarpFamily(repo) || RepositoryName(repo).Equals("Suspect", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool UsesEngineHookSaveLayout(string? repo) => IsEngineHook(repo);
+
     /// <summary>端口主进程名（大小写不敏感），工作坊用它判断 Mod 该挂到哪个进程。</summary>
     internal static readonly string[] KnownProcessNames =
     [
@@ -40,19 +55,24 @@ internal static class LauncherPortRegistry
         "mandy",
         "jaxe",
         "foxhound",
+        "enginehook",
+        "suspect-classic",
+        "victory-suspect",
         "game_scarlett_master",
     ];
 
     /// <summary>存档 home 目录名：<c>Saved Games\&lt;home&gt;</c> 或 <c>LocalAppData\&lt;home&gt;</c>。</summary>
     internal static readonly string[] KnownSaveHomes =
     [
-        "darner", "KLBF Lab", "victory", "ScarlettPort", "leonida", "ztrx", "larp", "jaxe", "foxhound",
+        "darner", "KLBF Lab", "victory", "ScarlettPort", "leonida", "ztrx", "larp", "jaxe", "foxhound", "enginehook", "Suspect",
     ];
 
     /// <summary>仓库名 → 存档 home。顺序有意义：先命中先用。</summary>
     private static readonly (Regex Pattern, string Home)[] SaveHomeHints =
     [
+        (new Regex(@"(^|/)enginehook$", RegexOptions.IgnoreCase | RegexOptions.Compiled), "enginehook"),
         (new Regex(@"(larp|delusion|vodka|minixs|\bnerr\b|nerr-)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "larp"),
+        (new Regex("suspect", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Suspect"),
         (new Regex("(mandy|leonida)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "leonida"),
         (new Regex("jaxe", RegexOptions.IgnoreCase | RegexOptions.Compiled), "jaxe"),
         (new Regex("foxhound", RegexOptions.IgnoreCase | RegexOptions.Compiled), "victory"),
@@ -86,11 +106,7 @@ internal static class LauncherPortRegistry
     /// <summary>larp 家族（larp / larp-amd / Larp-D / CNF-Larp / DelusionFix / VODKA / MiniXS / nerr / GimzzyLarp / larpcity-neo / victory-bogdy 等）。</summary>
     internal static bool IsLarpFamily(string? repo)
     {
-        if (string.IsNullOrWhiteSpace(repo))
-            return false;
-        string trimmed = repo.Trim();
-        int slash = trimmed.LastIndexOf('/');
-        string name = slash >= 0 ? trimmed[(slash + 1)..] : trimmed;
+        string name = RepositoryName(repo);
         return name.Equals("larp", StringComparison.OrdinalIgnoreCase)
             || name.Equals("larp-amd", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("larp-", StringComparison.OrdinalIgnoreCase)
@@ -99,6 +115,7 @@ internal static class LauncherPortRegistry
             || name.EndsWith("larp", StringComparison.OrdinalIgnoreCase)
             || name.Equals("DelusionFix", StringComparison.OrdinalIgnoreCase)
             || name.Equals("vodka", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("vodka-continued", StringComparison.OrdinalIgnoreCase)
             || name.Equals("vodka-rdna", StringComparison.OrdinalIgnoreCase)
             || name.Equals("MiniXS", StringComparison.OrdinalIgnoreCase)
             || name.Equals("nerr-kodachrome", StringComparison.OrdinalIgnoreCase)

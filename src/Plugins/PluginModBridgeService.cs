@@ -46,6 +46,13 @@ internal sealed class PluginModBridgeService : IModBridgeService
         _bus = bus;
     }
 
+    internal Task<ModBridgeSnapshot> GetModStatusAsync(string modId, CancellationToken cancellation)
+    {
+        string id = (modId ?? string.Empty).Trim();
+        return id.Length == 0 ? Task.FromResult(new ModBridgeSnapshot()) :
+            _bus.Status.ReadAsync(id, _bridge().GetModStatusAsync, Environment.TickCount64, cancellation);
+    }
+
     public ModBridgeSnapshot GetModStatus(string modId)
     {
         string normalized = (modId ?? string.Empty).Trim();

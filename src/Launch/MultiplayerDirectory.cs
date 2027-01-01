@@ -14,18 +14,21 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
     Dictionary<string, string>? Description = null, bool AcceptApplications = false,
     long? ObservedAt = null)
 {
-    internal string EffectiveState => Maintenance ? "maintenance" : State;
+    internal string EffectiveState => Maintenance ? "maintenance" :
+        State is "online" or "unknown" && Players >= Capacity ? "full" : State;
     internal bool Joinable => EffectiveState is "online" or "unknown";
     internal bool IsUrsa => Id == "ursa";
     internal bool RequiresUrsa => IsUrsa || RequiredPacks.Contains("community.ursa", StringComparer.OrdinalIgnoreCase);
-    internal bool Supported => Protocol == 11 && Builds.Any(n => n is 214 or 215) &&
+    internal bool Accepts(int build) => build is 214 or 215 && (!IsUrsa || build == 214) && Builds.Contains(build);
+    internal int[] AllowedBuilds => Builds.Where(Accepts).ToArray();
+    internal bool Supported => Protocol == 11 && Builds.Any(Accepts) &&
         RequiredPacks.All(pack => pack.Equals("community.ursa", StringComparison.OrdinalIgnoreCase));
     internal static bool ValidId(string? id) => id is { Length: > 0 and <= 64 } &&
         id.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-') && id[0] != '-' && id[^1] != '-';
 
     internal static string SafeText(string? text) =>
         Regex.Replace((text ?? "").Normalize(NormalizationForm.FormKC),
-            @"(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}:\d{1,5}",
+            @"(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?|[a-zA-Z0-9.-]*[a-zA-Z][a-zA-Z0-9.-]*:\d{1,5}",
             "•••", RegexOptions.NonBacktracking);
 
     internal static string Local(Dictionary<string, string>? values, string language) =>
@@ -47,13 +50,13 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
     {
         var response = JsonSerializer.Deserialize<Connection>(bytes, Json);
         if (selection.Listing != this || !Joinable || !Supported || response?.Id != Id ||
-            response.Protocol != Protocol || !Builds.Contains(build) || response.Builds?.Contains(build) != true ||
+            response.Protocol != Protocol || !Accepts(build) || response.Builds?.Contains(build) != true ||
             !MultiplayerServer.IsValidAddress(response.Address) ||
             Access != "public" && (string.IsNullOrWhiteSpace(response.Ticket) ||
                 !(response.ExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) ||
             response.Fingerprint is not (null or "") && !Regex.IsMatch(response.Fingerprint, @"\A[a-f0-9]{64}\z"))
             throw new InvalidDataException();
-        return selection with { Address = response.Address };
+        return selection with { Address = response.Address, ExpiresAt = response.ExpiresAt };
     }
 
     private sealed record Connection(string Id, string Address, string? Fingerprint, int Protocol, int[] Builds,
@@ -74,6 +77,7 @@ internal sealed record MultiplayerListing(string Id, Dictionary<string, string> 
 internal sealed record MultiplayerApplication(string ServerId, string Status, string? Reason, long? ExpiresAt,
     long? ReapplyAt, long? UpdatedAt)
 {
+    internal bool Approved(long now) => Status == "approved" && (ExpiresAt is null || ExpiresAt > now);
     internal bool CanApply(long now) =>
         Status is "none" or "supplement" or "rejected" or "expired" or "revoked" && !(ReapplyAt > now);
 }

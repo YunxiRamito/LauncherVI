@@ -346,7 +346,7 @@ internal sealed class DanmakuOverlay : IDisposable
         BuildReviewPeek();
         _root.Children.Add(_reviewPeek);
 
-        _muteWatch = DanmakuMuteHub.Observe(OnMuteChanged);
+        _muteWatch = _actions.Mutes.Observe(OnMuteChanged);
 
         _geometryChangedHandler = (_, args) => OnGeometryChanged(args);
         context.GeometryChanged += _geometryChangedHandler;
@@ -372,7 +372,7 @@ internal sealed class DanmakuOverlay : IDisposable
     private void OnRootVisibilityChanged(DependencyObject sender, DependencyProperty property)
     {
         if (_disposed || _root.Visibility == Visibility.Visible) return;
-        _historyFlyout?.Hide();
+        HidePanel(_historyFlyout);
         if (_dockExpanded)
             SetDockExpanded(false);
         else
@@ -384,8 +384,8 @@ internal sealed class DanmakuOverlay : IDisposable
                 ApplyDockVisualState(false);
             }
             // The context menu can open these even with the editor closed.
-            _styleFlyout?.Hide();
-            _adminFlyout?.Hide();
+            HidePanel(_styleFlyout);
+            HidePanel(_adminFlyout);
         }
     }
 
@@ -407,8 +407,8 @@ internal sealed class DanmakuOverlay : IDisposable
             _quoteBar.Visibility = Visibility.Collapsed;
             CloseMentionPopup();
             HideNoticePopup();
-            _styleFlyout?.Hide();
-            _adminFlyout?.Hide();
+            HidePanel(_styleFlyout);
+            HidePanel(_adminFlyout);
         }
 
         bool animate = _root.Visibility == Visibility.Visible && _context.Settings.GetFlag(DanmakuCanvas.EffectsSettingKey, true) &&
@@ -807,6 +807,23 @@ internal sealed class DanmakuOverlay : IDisposable
         _inlineSend.FontSize = 12.5;
         _inlineSend.Padding = new Thickness(8, 5, 8, 5);
         _inlineSend.BorderThickness = new Thickness(1);
+        _inlineSend.Resources["LauncherVI.Mention.Busy"] = (Func<bool>)(() =>
+            _mentionDebounce?.IsRunning == true || _mentionLoading || _mentionEntries.Any(m => m.Available));
+        _inlineSend.Resources["LauncherVI.Mention.Read"] = (Func<(int, int, string[], bool[])>)(() =>
+            (_mentionGeneration, _mentionIndex, _mentionEntries.Select(m => m.Nickname).ToArray(),
+                _mentionEntries.Select(m => m.Available).ToArray()));
+        _inlineSend.Resources["LauncherVI.Mention.Select"] = (Action<int, int>)((generation, index) =>
+        {
+            if (_disposed || !_dockExpanded || generation != _mentionGeneration) return;
+            if (index == -1) CloseMentionPopup();
+            else if ((uint)index < (uint)_mentionEntries.Count && _mentionEntries[index].Available)
+                InsertMention(_mentionEntries[index]);
+        });
+        _inlineSend.SelectionChanged += (_, _) =>
+        {
+            if (!_suppressMentionSearch && _root.Resources.ContainsKey("LauncherVI.Danmaku.Offscreen"))
+                ScheduleMentionSearch();
+        };
         _inlineSend.AcceptsReturn = false;
         _inlineSend.VerticalAlignment = VerticalAlignment.Center;
         _inlineSend.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -1391,7 +1408,7 @@ internal sealed class DanmakuOverlay : IDisposable
         _context.Settings.GetFlag(DanmakuCanvas.EffectsSettingKey, true) && _thinkingDock.IsLoaded;
 
     private bool OverlayPanelOpen() =>
-        _historyOpen || _styleFlyout?.IsOpen == true || _noticeFlyout?.IsOpen == true ||
+        _historyOpen || _inlinePanel != null || _styleFlyout?.IsOpen == true || _noticeFlyout?.IsOpen == true ||
         _mentionPopup?.IsOpen == true || _adminOpen || _moderationDialog?.IsOpen == true;
 
     private bool ShouldShowThinkingDock() =>
@@ -1514,6 +1531,8 @@ internal sealed class DanmakuOverlay : IDisposable
         _adminShell.VerticalAlignment = VerticalAlignment.Center;
         _adminShell.Visibility = Visibility.Collapsed;
         AutomationProperties.SetAutomationId(_adminShell, "DanmakuAdminEntry");
+        _adminShell.Resources["LauncherVI.Danmaku.CanModerate"] = (Func<bool>)(() =>
+            !_disposed && _actions.CanModerate);
 
         ConfigureSubtleIconButton(_adminButton, _adminIcon, "DanmakuAdminButton",
             DanmakuLocale.ModerationEntryTitle(lang), DanmakuLocale.ModerationEntryTitle(lang));
@@ -1788,9 +1807,10 @@ internal sealed class DanmakuOverlay : IDisposable
         _reviewPeek.Visibility = Visibility.Collapsed;
         _adminOpen = false;
         _adminBody?.Children.Clear();
+        if (_moderationDialog?.IsOpen == true) HidePanel(_inlineFlyout);
         try
         {
-            _adminFlyout?.Hide();
+            HidePanel(_adminFlyout);
         }
         catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
         {
@@ -1812,7 +1832,7 @@ internal sealed class DanmakuOverlay : IDisposable
         }
         if (_moderationStream is null)
         {
-            _moderationStream = _actions.CreateModerationStream(ModerationQuietNow);
+            _moderationStream = _actions.CreateModerationStream(ModerationQuietNow, TryPostToUi);
             _moderationStream.ReviewArrived += OnModerationReviewArrived;
             _moderationStream.ReceiptsArrived += OnReceiptsArrived;
             _moderationStream.QueuePolled += OnModerationQueuePolled;
@@ -2023,8 +2043,8 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             CloseMentionPopup();
             // 与历史 / 样式 / 通知互斥：WinUI 同一时刻只该有一个浮层开着。
-            _historyFlyout?.Hide();
-            _styleFlyout?.Hide();
+            HidePanel(_historyFlyout);
+            HidePanel(_styleFlyout);
             _noticeFlyout?.Hide();
             if (_adminFlyout is null)
                 _adminFlyout = BuildAdminFlyout();
@@ -2032,7 +2052,10 @@ internal sealed class DanmakuOverlay : IDisposable
             {
                 _adminScroll.MaxHeight = Math.Clamp(FlyoutSpace - 62, 88, 460);
             }
-            _adminFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = DockFlyoutPlacement });
+            if (ShowInline(_adminFlyout, "Admin", AdminClosed))
+                AdminOpened();
+            else
+                _adminFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = DockFlyoutPlacement });
             // 每次打开都对一次权限：服务端随时可能把这个人降权；顺手清掉「接口未开放」的旧标记。
             _actions.ClearAdminEndpointMarker();
             _ = _actions.RefreshStatusAsync(_cancel);
@@ -2172,23 +2195,26 @@ internal sealed class DanmakuOverlay : IDisposable
         root.Children.Add(footer);
 
         var flyout = new Flyout { Placement = FlyoutPlacementMode.Top, Content = root };
-        flyout.Opened += (_, _) =>
-        {
-            _adminOpen = true;
-            UpdateThinkingDockVisibility();
-            LayoutEverything();
-            _ = RefreshAdminAsync(force: true);
-        };
-        flyout.Closed += (_, _) =>
-        {
-            _adminOpen = false;
-            _adminNote = string.Empty;
-            UpdateThinkingDockVisibility();
-            LayoutEverything();
-        };
-
+        flyout.Opened += (_, _) => AdminOpened();
+        flyout.Closed += (_, _) => AdminClosed();
         RenderAdminHeader();
         return flyout;
+    }
+
+    private void AdminOpened()
+    {
+        _adminOpen = true;
+        UpdateThinkingDockVisibility();
+        LayoutEverything();
+        _ = RefreshAdminAsync(force: true);
+    }
+
+    private void AdminClosed()
+    {
+        _adminOpen = false;
+        _adminNote = string.Empty;
+        UpdateThinkingDockVisibility();
+        LayoutEverything();
     }
 
     private void SwitchAdminTab(int tab)
@@ -2413,9 +2439,19 @@ internal sealed class DanmakuOverlay : IDisposable
         if (record.IsPending)
         {
             var release = MakeModerationButton(DanmakuLocale.ModerationRelease(lang), primary: false, danger: false);
-            release.Click += (_, _) => _ = DecideReviewAsync(record, ban: false, null);
+            AutomationProperties.SetAutomationId(release, "DanmakuAdminRelease");
+            release.Click += (_, _) =>
+            {
+                if (_adminOpen && _adminReviews.Contains(record))
+                    _ = DecideReviewAsync(record, ban: false, null);
+            };
             var ban = MakeModerationButton(DanmakuLocale.ModerationBan(lang), primary: true, danger: true);
-            ban.Click += (_, _) => _ = ModerateReviewAsync(record);
+            AutomationProperties.SetAutomationId(ban, "DanmakuAdminBan");
+            ban.Click += (_, _) =>
+            {
+                if (_adminOpen && ban.IsLoaded && _adminReviews.Any(current => ReferenceEquals(record, current)))
+                    _ = ModerateReviewAsync(record);
+            };
             var actions = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -2559,6 +2595,9 @@ internal sealed class DanmakuOverlay : IDisposable
         });
         var no = MakeModerationButton(DanmakuLocale.ModerationLiftNo(lang), primary: false, danger: false);
         var yes = MakeModerationButton(DanmakuLocale.ModerationLiftYes(lang), primary: true, danger: true);
+        AutomationProperties.SetAutomationId(lift, "DanmakuAdminLift");
+        AutomationProperties.SetAutomationId(no, "DanmakuAdminLiftCancel");
+        AutomationProperties.SetAutomationId(yes, "DanmakuAdminLiftConfirm");
         confirm.Children.Add(no);
         confirm.Children.Add(yes);
 
@@ -2574,7 +2613,12 @@ internal sealed class DanmakuOverlay : IDisposable
             confirm.Visibility = Visibility.Collapsed;
             liftRow.Visibility = Visibility.Visible;
         };
-        yes.Click += (_, _) => _ = LiftMuteAsync(record);
+        yes.Click += (_, _) =>
+        {
+            if (_adminOpen && confirm.Visibility == Visibility.Visible && yes.IsLoaded &&
+                _adminMutes.Any(current => ReferenceEquals(current, record)))
+                _ = LiftMuteAsync(record);
+        };
 
         stack.Children.Add(liftRow);
         stack.Children.Add(confirm);
@@ -2825,6 +2869,15 @@ internal sealed class DanmakuOverlay : IDisposable
             HideReviewPeek();
     }
 
+    private bool ShowModeration(Flyout flyout, Action closed)
+    {
+        if (!_root.Resources.ContainsKey("LauncherVI.Danmaku.Offscreen")) return false;
+        var body = (FrameworkElement)flyout.Content;
+        flyout.Content = null;
+        flyout.Content = new ScrollViewer { Content = body, MaxHeight = Math.Max(1, _height - 40) };
+        return ShowInline(flyout, "Moderation", closed);
+    }
+
     private async Task<DanmakuModerationOutcome?> RunModerationDialogAsync(DanmakuModerationTarget target,
         bool reopenAdmin)
     {
@@ -2836,21 +2889,21 @@ internal sealed class DanmakuOverlay : IDisposable
             // 同一时刻只留一个 Flyout：先把历史 / 样式 / 管理 / 通知收掉，再开禁言弹窗。
             try
             {
-                _historyFlyout?.Hide();
+                HidePanel(_historyFlyout);
             }
             catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
             {
                 _ = error;
             }
-            _styleFlyout?.Hide();
-            _adminFlyout?.Hide();
+            HidePanel(_styleFlyout);
+            HidePanel(_adminFlyout);
             _noticeFlyout?.Hide();
             UpdateThinkingDockVisibility();
 
             _moderationDialog ??= new DanmakuModerationDialog(_theme, _actions, _context.Log,
                 () => _context.Language);
             DanmakuModerationOutcome outcome =
-                await _moderationDialog.ShowAsync(target, _dock, _cancel).ConfigureAwait(true);
+                await _moderationDialog.ShowAsync(target, _dock, _cancel, ShowModeration, HidePanel).ConfigureAwait(true);
             if (_disposed)
                 return null;
 
@@ -3590,7 +3643,10 @@ internal sealed class DanmakuOverlay : IDisposable
         Canvas.SetTop(_dock, _layout.Editor.Top);
         Canvas.SetZIndex(_toggleButton, 11);
 
-        double reservedTop = open ? Math.Min(panelTop, _layout.Editor.Top) : panelTop;
+        // Keep replies and history with the editor, including split layouts.
+        double reservedTop = open ? _layout.Editor.Top : _layout.Button.Top;
+        bool leftColumn = _layout.UsesLeftColumn(panelRight);
+        if (!leftColumn) reservedTop = Math.Min(reservedTop, panelTop);
         void PlaceCard(Border card, double gap)
         {
             if (card.Visibility != Visibility.Visible) return;
@@ -3604,22 +3660,23 @@ internal sealed class DanmakuOverlay : IDisposable
         PlaceCard(_thinkingDock, _quoteBar.Visibility == Visibility.Visible ? 6 : DockGap);
         PlaceCard(_reviewPeek, DockGap);
 
-        Canvas.SetLeft(_feedAnchor, Math.Max(0, panelRight - 1));
+        Canvas.SetLeft(_feedAnchor, Math.Max(0, _layout.Editor.Right - 1));
         Canvas.SetTop(_feedAnchor, reservedTop);
-        var right = _widget?.WidgetBoundsAt(1) ?? default;
-        Rect band = DanmakuDockLayout.AccountFeed(panelRight, reservedTop,
-            right.Height > 0 ? right.Top : EdgePadding, EdgePadding, BandGap, _board.IsScrolling);
+        var column = leftColumn ? slot : _widget?.WidgetBoundsAt(1) ?? default;
+        Rect band = _layout.FeedBesidePanel(_anchorRect, panelRight, reservedTop, panelTop,
+            column.Height > 0 ? column.Top : EdgePadding, EdgePadding, BandGap, _board.IsScrolling);
         _boardWindow.Clip = new RectangleGeometry
         {
-            Rect = new Rect(0, band.Top, Math.Max(0, _width), band.Height),
+            Rect = new Rect(0, band.Top, band.Right < panelRight - .5 ? band.Right : Math.Max(0, _width), band.Height),
         };
         Canvas.SetZIndex(_dock, 10);
         Canvas.SetZIndex(_thinkingDock, 9);
         Canvas.SetZIndex(_reviewPeek, 8);
         Canvas.SetZIndex(_boardWindow, 0);
 
-        _board.UpdateViewport(_width, _height, band);
+        _board.UpdateViewport(_width, _height, band, leftColumn);
         if (_historyOpen) SizeHistory();
+        LayoutInlinePanel();
 
         // 思考框 / 窗口尺寸一变就重算落点，而不是直接把正在输入的 @ 弹窗关掉。
         if (_mentionPopup is { IsOpen: true })
@@ -3669,7 +3726,7 @@ internal sealed class DanmakuOverlay : IDisposable
         try
         {
             CloseMentionPopup();
-            _adminFlyout?.Hide();   // 与右侧栏「管理」互斥：同一时刻只开一个
+            HidePanel(_adminFlyout);   // 与右侧栏「管理」互斥：同一时刻只开一个
             if (_historyFlyout is null)
                 _historyFlyout = BuildHistoryFlyout();
             if (_historyScroll is not null)
@@ -3689,9 +3746,95 @@ internal sealed class DanmakuOverlay : IDisposable
         }
     }
 
+    private Flyout? _inlineFlyout;
+    private Border? _inlinePanel;
+    private Action? _inlineClosed;
+
+    private void HistoryOpened()
+    {
+        ApplyHistoryTheme();
+        SetHistoryVisible(true);
+        if (_historyStartAtBottom && _inlinePanel != null && _historyScroll?.IsLoaded != true)
+            return;
+        if (_historyStartAtBottom) RestoreHistoryPosition(null);
+        _historyStartAtBottom = false;
+    }
+
+    private void HidePanel(Flyout? flyout)
+    {
+        if (flyout is null) return;
+        if (!ReferenceEquals(flyout, _inlineFlyout) || _inlinePanel is not { } panel)
+        {
+            flyout.Hide();
+            return;
+        }
+        panel.SizeChanged -= OnInlinePanelSizeChanged;
+        _root.Children.Remove(panel);
+        var content = panel.Child;
+        panel.Child = null;
+        flyout.Content = content;
+        _root.Resources.Remove("LauncherVI.Danmaku.Dismiss");
+        _inlinePanel = null;
+        _inlineFlyout = null;
+        var closed = _inlineClosed;
+        _inlineClosed = null;
+        closed?.Invoke();
+    }
+
+    private bool ShowInline(Flyout flyout, string kind, Action closed)
+    {
+        if (!_root.Resources.ContainsKey("LauncherVI.Danmaku.Offscreen")) return false;
+        HidePanel(_inlineFlyout);
+        var content = (FrameworkElement)flyout.Content;
+        flyout.Content = null;
+        var panel = new Border
+        {
+            Background = _historySurface, BorderBrush = _historyEdge,
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(flyout == _historyFlyout ? DanmakuDockLayout.HistoryInset : 8),
+            CornerRadius = _theme.ControlRadius(), Child = content,
+        };
+        AutomationProperties.SetAutomationId(panel, "DanmakuPanel" + kind);
+        Canvas.SetZIndex(panel, 10000);
+        _inlinePanel = panel;
+        _inlineFlyout = flyout;
+        _inlineClosed = closed;
+        _root.Resources["LauncherVI.Danmaku.Dismiss"] = (Action)(() => HidePanel(_inlineFlyout));
+        panel.SizeChanged += OnInlinePanelSizeChanged;
+        _root.Children.Add(panel);
+        LayoutInlinePanel();
+        return true;
+    }
+
+    // The offscreen worker captures the canvas, so it cannot rely on native Flyout placement.
+    // Keep the same right edge and let late replies grow the panel upwards from the dock.
+    private void LayoutInlinePanel()
+    {
+        if (_inlinePanel is not { } panel) return;
+        panel.MaxWidth = Math.Max(1, _width - 2 * EdgePadding);
+        panel.MaxHeight = Math.Max(1, Canvas.GetTop(_feedAnchor) - DockGap - EdgePadding);
+        panel.Measure(new Size(panel.MaxWidth, panel.MaxHeight));
+        PositionInlinePanel(panel, panel.DesiredSize);
+    }
+
+    private void OnInlinePanelSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (_inlinePanel is { } panel && ReferenceEquals(sender, panel))
+            PositionInlinePanel(panel, args.NewSize);
+    }
+
+    private void PositionInlinePanel(Border panel, Size size)
+    {
+        Canvas.SetLeft(panel, Math.Max(EdgePadding, _layout.Editor.Right - size.Width));
+        Canvas.SetTop(panel, Math.Max(EdgePadding, Canvas.GetTop(_feedAnchor) - DockGap - size.Height));
+    }
+
     private void OpenHistoryFlyout(Flyout flyout)
     {
-        flyout.ShowAt(_feedAnchor, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight });
+        if (ShowInline(flyout, "History", () => SetHistoryVisible(false)))
+            HistoryOpened();
+        else
+            flyout.ShowAt(_feedAnchor, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight });
     }
 
     /// <summary>
@@ -3873,6 +4016,14 @@ internal sealed class DanmakuOverlay : IDisposable
             HorizontalScrollMode = ScrollMode.Disabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
+        scroll.Loaded += (_, _) =>
+        {
+            if (_inlinePanel != null && _historyOpen && _historyStartAtBottom)
+            {
+                _historyStartAtBottom = false;
+                RestoreHistoryPosition(null);
+            }
+        };
         AutomationProperties.SetAutomationId(scroll, "DanmakuHistoryList");
         AutomationProperties.SetName(scroll, DanmakuLocale.HistoryTitle(_context.Language));
         var flyout = new Flyout
@@ -3893,14 +4044,7 @@ internal sealed class DanmakuOverlay : IDisposable
             },
             Content = new StackPanel { Spacing = 4, Children = { header, scroll } },
         };
-        flyout.Opened += (_, _) =>
-        {
-            ApplyHistoryTheme();
-            SetHistoryVisible(true);
-            if (_historyStartAtBottom)
-                RestoreHistoryPosition(null);
-            _historyStartAtBottom = false;
-        };
+        flyout.Opened += (_, _) => HistoryOpened();
         flyout.Closed += (_, _) => SetHistoryVisible(false);
 
         _historyList = list;
@@ -3961,6 +4105,15 @@ internal sealed class DanmakuOverlay : IDisposable
             CanQuoteFromHistory(message) ? OnQuoteFromHistory : null, continuation);
         var item = visual.Root;
         item.ContextFlyout = BuildHistoryItemContextMenu(message, visual);
+        if (_root.Resources.ContainsKey("LauncherVI.Danmaku.Offscreen"))
+            item.Resources["LauncherVI.Danmaku.HistoryAction"] = (Action<string>)(kind =>
+            {
+                if (_disposed || !_historyOpen || !_historyVisuals.TryGetValue(message.Id, out var current) ||
+                    !ReferenceEquals(current, visual)) return;
+                if (kind == "quote" && CanQuoteFromHistory(message)) OnQuoteFromHistory(message);
+                else if (kind == "like" && visual.Likeable) _ = LikeAsync(message);
+                else if (kind == "moderate") _ = ModerateMessageAsync(message);
+            });
         if (visual.Likeable)
         {
             item.Tapped += (_, args) =>
@@ -4355,7 +4508,7 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             _pendingMentions.Clear();
             CloseMentionPopup();
-            _styleFlyout?.Hide();
+            HidePanel(_styleFlyout);
             _paintPreferences = null;
             _refreshSwatches = null;
             _styleLoadGen++;
@@ -4423,7 +4576,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private void OnQuoteFromHistory(DanmakuMessage message)
     {
-        _historyFlyout?.Hide();
+        HidePanel(_historyFlyout);
         SetReplyTarget(message);
     }
 
@@ -4475,7 +4628,7 @@ internal sealed class DanmakuOverlay : IDisposable
         try
         {
             CloseMentionPopup();
-            _adminFlyout?.Hide();   // 与右侧栏「管理」互斥
+            HidePanel(_adminFlyout);   // 与右侧栏「管理」互斥
             var rootPanel = new StackPanel { Spacing = 10, MinWidth = 240, MaxWidth = 300 };
             var statusText = new TextBlock
             {
@@ -4519,6 +4672,7 @@ internal sealed class DanmakuOverlay : IDisposable
                     IsChecked = _actions.UseAccount,
                     FontSize = 12,
                 };
+                AutomationProperties.SetAutomationId(useAccountBox, "DanmakuUseAccount");
                 useAccountBox.Checked += (_, _) => SaveUseAccountFlag(true, statusText);
                 useAccountBox.Unchecked += (_, _) => SaveUseAccountFlag(false, statusText);
                 rootPanel.Children.Add(useAccountBox);
@@ -4551,7 +4705,7 @@ internal sealed class DanmakuOverlay : IDisposable
             // 先把旧弹层摘下来再建新的：旧弹层收尾时不能顺手清掉新面板刚注册的重绘回调。
             Flyout? previous = _styleFlyout;
             _styleFlyout = null;
-            previous?.Hide();
+            HidePanel(previous);
 
             var flyout = new Flyout
             {
@@ -4564,7 +4718,7 @@ internal sealed class DanmakuOverlay : IDisposable
                 },
             };
             // 面板关掉就把重绘回调摘掉：控件马上就没爹了，别让后台读到的变化往死控件上写。
-            flyout.Closed += (_, _) =>
+            void StyleClosed()
             {
                 if (!ReferenceEquals(_styleFlyout, flyout))
                     return;
@@ -4572,9 +4726,11 @@ internal sealed class DanmakuOverlay : IDisposable
                 _paintPreferences = null;
                 _refreshSwatches = null;
                 UpdateThinkingDockVisibility();
-            };
+            }
+            flyout.Closed += (_, _) => StyleClosed();
             _styleFlyout = flyout;
-            _styleFlyout.ShowAt(_dockExpanded ? (FrameworkElement)_dock : _toggleButton, new FlyoutShowOptions { Placement = DockFlyoutPlacement });
+            if (!ShowInline(flyout, "Style", StyleClosed))
+                _styleFlyout.ShowAt(_dockExpanded ? (FrameworkElement)_dock : _toggleButton, new FlyoutShowOptions { Placement = DockFlyoutPlacement });
             UpdateThinkingDockVisibility();
         }
         catch (Exception error)
@@ -4973,39 +5129,39 @@ internal sealed class DanmakuOverlay : IDisposable
             return;
         bool restoreFocus = refocusInput || _inlineSend.FocusState != FocusState.Unfocused;
 
-        // 发送前先让账号外观保鲜：启动器设置页可能刚换过颜色 / 标签，或上一次保存还排在队列里。
-        // 失败也不挡发送 —— 沿用上一次读到的值，绝不因为读偏好失败就不让玩家说话。
-        if (_preferences is { } preferences && _actions.IsSignedIn)
-        {
-            try
-            {
-                await preferences.RefreshBeforeSendAsync(_cancel).ConfigureAwait(true);
-            }
-            catch (Exception error) when (error is InvalidOperationException or OperationCanceledException)
-            {
-                _ = error;
-            }
-            if (_disposed)
-                return;
-        }
-
-        if (text != _inlineSend.Text.Trim()) return;
-        _pendingMentions.RemoveAll(m =>
-            !text.Contains("@" + m.Nickname, StringComparison.Ordinal) &&
-            !text.Contains("＠" + m.Nickname, StringComparison.Ordinal));
-        long[]? mentionUids = _pendingMentions.Count > 0
-            ? _pendingMentions.Where(m => m.Uid >= 0).Select(m => m.Uid).Distinct().ToArray()
-            : null;
-        string? replyTo = _replyTarget?.Id;
-        int groupTag = (int)Math.Clamp(_context.Settings.GetNumber(DanmakuSettings.KeyGroupTag, 0), 0, 8);
-        bool sendSponsorFollow = _actions.UseLauncherDanmakuChannel &&
-            SponsorBadgePreference.ShouldSend(SponsorBadgePreference.Read(_context.Settings, _currentUid()),
-                _hasSponsorTag, _selectedRankTags);
-
         _sending = true;
-        RefreshSendAvailability();
         try
         {
+            RefreshSendAvailability();
+            // 发送前先让账号外观保鲜：启动器设置页可能刚换过颜色 / 标签，或上一次保存还排在队列里。
+            // 失败也不挡发送 —— 沿用上一次读到的值，绝不因为读偏好失败就不让玩家说话。
+            if (_preferences is { } preferences && _actions.IsSignedIn)
+            {
+                try
+                {
+                    await preferences.RefreshBeforeSendAsync(_cancel).ConfigureAwait(true);
+                }
+                catch (Exception error) when (error is InvalidOperationException or OperationCanceledException)
+                {
+                    _ = error;
+                }
+                if (_disposed)
+                    return;
+            }
+
+            if (text != _inlineSend.Text.Trim()) return;
+            _pendingMentions.RemoveAll(m =>
+                !text.Contains("@" + m.Nickname, StringComparison.Ordinal) &&
+                !text.Contains("＠" + m.Nickname, StringComparison.Ordinal));
+            long[]? mentionUids = _pendingMentions.Count > 0
+                ? _pendingMentions.Where(m => m.Uid >= 0).Select(m => m.Uid).Distinct().ToArray()
+                : null;
+            string? replyTo = _replyTarget?.Id;
+            int groupTag = (int)Math.Clamp(_context.Settings.GetNumber(DanmakuSettings.KeyGroupTag, 0), 0, 8);
+            bool sendSponsorFollow = _actions.UseLauncherDanmakuChannel &&
+                SponsorBadgePreference.ShouldSend(SponsorBadgePreference.Read(_context.Settings, _currentUid()),
+                    _hasSponsorTag, _selectedRankTags);
+
             var result = await _actions.SendAsync(
                 text,
                 mentions: mentionUids,
@@ -5138,6 +5294,11 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             CloseMentionPopup();
             return;
+        }
+        if (_root.Resources.ContainsKey("LauncherVI.Danmaku.Offscreen"))
+        {
+            _mentionEntries.Clear();
+            _mentionIndex = -1;
         }
         _mentionGeneration++;
         _mentionDebounce.Stop();
@@ -5623,6 +5784,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private void PlaceMentionPopup()
     {
+        if (_root.Resources.ContainsKey("LauncherVI.Danmaku.Offscreen")) return;
         if (_mentionPopup is null)
             return;
         FrameworkElement content = _mentionScroll ?? (FrameworkElement)_mentionList!;
@@ -5747,8 +5909,7 @@ internal sealed class DanmakuOverlay : IDisposable
         WatchOutsidePress(false);
         CancelDockAnimation();
 
-        try { _lifetime.Cancel(); }
-        catch (Exception error) when (error is ObjectDisposedException) { _ = error; }
+        _ = DanmakuCancellation.StopAsync(_lifetime);
 
         if (_themeChangedHandler is not null)
         {
@@ -5817,7 +5978,7 @@ internal sealed class DanmakuOverlay : IDisposable
             _geometryChangedHandler = null;
         }
 
-        _historyFlyout?.Hide();
+        HidePanel(_historyFlyout);
         _historyFlyout = null;
         _historyList = null;
         _historyScroll = null;
@@ -5826,7 +5987,7 @@ internal sealed class DanmakuOverlay : IDisposable
         _historyOpen = false;
         _historyCache.Clear();
         ClearReceipts();
-        _styleFlyout?.Hide();
+        HidePanel(_styleFlyout);
         _styleFlyout = null;
         HideNoticePopup();
         _noticeFlyout = null;
@@ -5853,7 +6014,7 @@ internal sealed class DanmakuOverlay : IDisposable
         }
         try
         {
-            _adminFlyout?.Hide();
+            HidePanel(_adminFlyout);
         }
         catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
         {
@@ -5901,6 +6062,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
         _context.SetHitTestVisible(false);
         _boardWindow.Children.Clear();
+        HidePanel(_inlineFlyout);
         _root.Children.Clear();
     }
 }

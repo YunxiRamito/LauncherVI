@@ -7,8 +7,15 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="Program.cs" />
+    <Compile Include="Program.cs;AvatarChecks.cs;../../src/Account/AccountAvatar.cs" />
+    <Compile Include="../../src/Account/WindowAccount.cs" />
+    <Compile Include="CloudSaveChecks.cs" />
+    <Compile Include="../../src/Shared/LauncherCloudSaveClient.cs" />
+    <Compile Include="../../src/Connection/OnlineOperation.cs" />
     <Compile Include="../../src/Account/AccountRenewal.cs" />
+    <Compile Include="../../src/Ai/AiRequestSession.cs" />
+    <Compile Include="../../src/Account/SignInAttempt.cs;../../src/Account/SignInFlow.cs;../../src/Account/SignInFailure.cs;SignInFlowChecks.cs" />
+    <Compile Include="../../src/Account/PersonalCenter.cs" />
     <Compile Include="../../src/Account/AccountPreferences.cs" />
     <Compile Include="../../src/Account/PreferenceRequests.cs" />
     <Compile Include="../../src/Account/PreferenceSession.cs" />

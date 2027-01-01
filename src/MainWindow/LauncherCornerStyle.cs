@@ -46,29 +46,36 @@ internal static class LauncherCornerStyle
     /// <summary>标记某个内部辅助元素由外部逻辑自行同步圆角，Sweep 扫树时不登记也不覆写。</summary>
     internal static void Exclude(DependencyObject element) => Excluded.GetValue(element, _ => new object());
 
-    /// <summary>
-    /// 当前是不是圆角档。判据与 <see cref="LauncherDialogTheme.RoundedFromResources"/> 一致：
-    /// 外壳把 ControlCornerRadius 写成 0 就是直角档。
-    /// </summary>
-    internal static bool? ThemeRounded { get; set; }
-    internal static double? ThemeRadius { get; set; }
-    internal static bool Rounded => ThemeRounded ?? LauncherDialogTheme.RoundedFromResources();
+    internal const string StateKey = "LauncherVI.WindowChromeState";
+
+    internal static WindowChromeState? State(DependencyObject? element)
+    {
+        if (element is not FrameworkElement owner) return null;
+        var root = owner.XamlRoot?.Content as FrameworkElement ?? owner;
+        return root.Resources.TryGetValue(StateKey, out var value) ? value as WindowChromeState : null;
+    }
+
+    internal static bool RoundedFor(DependencyObject? element) =>
+        State(element)?.Rounded ?? LauncherDialogTheme.RoundedFromResources();
 
     /// <summary>单个控件，显式给设计值。代码 new 出来的控件设完 CornerRadius 后叫它最准。</summary>
     internal static void Apply(DependencyObject element, DependencyProperty property, CornerRadius design) =>
-        Apply(element, property, design, Rounded);
+        Apply(element, property, design, RoundedFor(element));
 
     internal static void Apply(DependencyObject element, DependencyProperty property, CornerRadius design,
         bool rounded)
     {
         Designs.AddOrUpdate(element, new Design(design));
-        SetRadius(element, property, (ThemeRounded ?? rounded) ? design : default);
+        SetRadius(element, property, (State(element)?.Rounded ?? rounded) ? design : default);
     }
 
     /// <summary>扫一棵子树（一整个面板、一整行卡片）。返回本次落值的元素个数。</summary>
-    internal static int Sweep(DependencyObject? root) => Sweep(root, Rounded);
+    internal static int Sweep(DependencyObject? root) => Sweep(root, RoundedFor(root));
 
-    internal static int Sweep(DependencyObject? root, bool rounded)
+    internal static int Sweep(DependencyObject? root, bool rounded) =>
+        SweepTree(root, State(root)?.Rounded ?? rounded);
+
+    private static int SweepTree(DependencyObject? root, bool rounded)
     {
         // ToggleSwitch 开启时的滑块是带圆角的 Border，关闭时是 Rectangle。
         // 两者都是开关本身的图形，不能把窗口直角样式套到它的模板内部。
@@ -103,14 +110,14 @@ internal static class LauncherCornerStyle
         if (children > 0)
         {
             for (int index = 0; index < children; index++)
-                applied += Sweep(VisualTreeHelper.GetChild(root, index), rounded);
+                applied += SweepTree(VisualTreeHelper.GetChild(root, index), rounded);
             return applied;
         }
 
         // 还没 Add 到父级的面板（代码 new 出来、当场就要落角的卡片/行）没有视觉子节点，
         // 这时顺着逻辑子元素走一遍，否则卡片内部的 Border 要等到下一次整树同步才轮得到。
         foreach (var child in LogicalChildren(root))
-            applied += Sweep(child, rounded);
+            applied += SweepTree(child, rounded);
         return applied;
     }
 
@@ -129,7 +136,7 @@ internal static class LauncherCornerStyle
             if (VisualTreeHelper.GetChild(item, index) is not ListViewItemPresenter presenter)
                 continue;
             var design = Designs.GetValue(presenter, _ => new Design(presenter.CornerRadius));
-            SetRadius(presenter, ContentPresenter.CornerRadiusProperty, (ThemeRounded ?? rounded) ? design.Value : default);
+            SetRadius(presenter, ContentPresenter.CornerRadiusProperty, rounded ? design.Value : default);
             applied++;
         }
         return applied;
@@ -166,7 +173,7 @@ internal static class LauncherCornerStyle
             Designs.Add(element, design);
         }
 
-        SetRadius(element, property, (ThemeRounded ?? rounded) ? design.Value : default);
+        SetRadius(element, property, rounded ? design.Value : default);
         return 1;
     }
 
@@ -216,7 +223,8 @@ internal static class LauncherCornerStyle
             double limit = element is FrameworkElement sized
                 ? LauncherSkinPolicy.IndicatorRadiusLimit(sized.Width, sized.Height)
                 : double.PositiveInfinity;
-            double Map(double design) => design is > 0 and <= 20 ? Math.Min(ThemeRadius ?? design, limit) : design;
+            double? radius = State(element)?.Radius;
+            double Map(double design) => design is > 0 and <= 20 ? Math.Min(radius ?? design, limit) : design;
             value = new CornerRadius(Map(value.TopLeft), Map(value.TopRight), Map(value.BottomRight), Map(value.BottomLeft));
         }
         if (element.GetValue(property) is CornerRadius current && IsSame(current, value))

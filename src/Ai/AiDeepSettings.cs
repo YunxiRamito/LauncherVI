@@ -49,10 +49,13 @@ internal static class AiDeepSettings
         if (overlay) return o.Target == "env" && (o.Key, o.TargetKey) is
             ("perfOverlay" or "extra_perf_overlay", "LARP_PERF_OVERLAY") or ("fpsLine", "LEONIDA_FPS_LINE");
         if (o.Target == "ini") return o.Kind == "select" && o.TargetKey == o.Key &&
-            (o.Section == "picture" || o.Section == "hdr" && o.Key == "hdr") && o.Key is
-            "hdr" or "resolution" or "display_mode" or "frame_rate" or "texture_detail" or "motion_blur" or
-            "upscaler" or "upscaler_mode" or "frame_generation" or "scaling_mode" or "taa" or "reflex" or
-            "depth_of_field" or "ray_reconstruction";
+            ((o.Section == "picture" || o.Section == "hdr" && o.Key == "hdr") && o.Key is
+                "hdr" or "resolution" or "display_mode" or "frame_rate" or "texture_detail" or "motion_blur" or
+                "upscaler" or "upscaler_mode" or "frame_generation" or "scaling_mode" or "taa" or "reflex" or
+                "depth_of_field" or "ray_reconstruction"
+            || o.Section == "" && o.Key is
+                "internal_resolution" or "upscaler" or "render_scale" or "fsr4_model" or "texture_detail" or
+                "present" or "fps_cap" or "anti_lag");
         return o.Target == "env" && (o.Key, o.TargetKey) is
             ("resolution", "LARP_RESOLUTION") or ("output", "LEONIDA_OUTPUT" or "VICTORY_OUTPUT") or
             ("vsync", "LARP_VSYNC") or ("hdr", "VICTORY_HDR10") or ("fpsCap", "LEONIDA_FPS_CAP") or

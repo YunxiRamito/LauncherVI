@@ -326,13 +326,13 @@ public sealed partial class WorkshopPane
         using var transfer = StartTransfer();
         using var task = _updateTracker.Track("mod", name, build.Repo, build.Repo,
             isUpdate: previous is not null);
-        using var gate = LauncherDownloadGate.Bind(task.Id);
+        using var gate = task.BindDownload();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(transfer.Token, task.Token);
-        using var progress = LauncherWorkshopStore.PushByteProgress((received, total) =>
+        void ReportBytes(long received, long total)
         {
             task.ReportBytes(received, total);
             if (total > 0) ReportRowProgress(state, (double)received / total);
-        });
+        }
         state.Busy = true;
         state.IsError = false;
         state.Progress = 0;
@@ -347,7 +347,7 @@ public sealed partial class WorkshopPane
         {
             var result = await LauncherWorkshopStore.InstallPackAsync(item, build, previous, choice.Selected,
                 choice.Pinned, _language, linked.Token, choice.Skipped, choice.Repair, choice.RepairOnly,
-                keepInstalled && !choice.RepairOnly);
+                keepInstalled && !choice.RepairOnly, ReportBytes);
             state.IsError = !result.Ok;
             state.Message = result.Message;
             if (result.Ok && result.DownloadedComponentCount > 0)

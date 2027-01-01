@@ -26,8 +26,9 @@ public sealed partial class RepositoryManagePane
     /// 协议激活入口（<c>ramirinkovi://action/delete-repo?repo=...</c>）：定位目标仓库并弹出原生卸载确认弹窗，
     /// 由用户在界面上亲自确认是否删除文件或取消。绝不绕过确认直接删除磁盘文件。
     /// </summary>
-    internal async Task<string> RequestUninstallByRepoAsync(string repoId)
+    internal async Task<string> RequestUninstallByRepoAsync(string repoId, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(repoId) || _busy || _uninstallDialogOpen)
             return "unavailable";
 
@@ -40,15 +41,16 @@ public sealed partial class RepositoryManagePane
             repository = _repositories.FirstOrDefault(entry => Same(entry.Repo, repoId));
             if (repository is not null && XamlRoot is not null)
                 break;
-            await Task.Delay(60).ConfigureAwait(true);
+            await Task.Delay(60, token).ConfigureAwait(true);
         }
 
+        token.ThrowIfCancellationRequested();
         if (repository is null || XamlRoot is null)
             return "unavailable";
 
         _focusRepo = repository.Repo;
         RefreshDetail();
-        return await UninstallCoreAsync(repository, targetVersion: null);
+        return await UninstallCoreAsync(repository, targetVersion: null, token: token);
     }
 
     internal async Task RequestRetiredVersionUninstallAsync(string repoId, string versionId, Action<string> report)
@@ -109,8 +111,9 @@ public sealed partial class RepositoryManagePane
     }
 
     private async Task<string> UninstallCoreAsync(LocalRepository repository, LocalVersion? targetVersion,
-        Action<string>? report = null, bool allowShaderDeletion = true)
+        Action<string>? report = null, bool allowShaderDeletion = true, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         report ??= Notice;
         if (_busy || _uninstallDialogOpen || XamlRoot is null)
             return "unavailable";
@@ -194,13 +197,13 @@ public sealed partial class RepositoryManagePane
         _uninstallDialogOpen = true;
         try
         {
-            answer = await LauncherDialog.ShowSerializedAsync(dialog, "repo");
+            answer = await LauncherDialog.TryShowSerializedAsync(dialog, "repo", cancellation: token) ?? ContentDialogResult.None;
         }
         finally
         {
             _uninstallDialogOpen = false;
         }
-        if (answer is not (ContentDialogResult.Primary or ContentDialogResult.Secondary))
+        if (token.IsCancellationRequested || answer is not (ContentDialogResult.Primary or ContentDialogResult.Secondary))
             return "cancelled";
         if (PortInUse?.Invoke() == true)
         {
@@ -232,6 +235,8 @@ public sealed partial class RepositoryManagePane
             }
             plan = plan with { DiskPlan = plan.DiskPlan with { Identities = confirmed.Identities } };
         }
+        // Once file removal starts, registration must settle even if navigation changes.
+        if (token.IsCancellationRequested) return "cancelled";
         return await ExecuteRemovalPlanAsync(repository, targetVersion, plan, deleteFiles, report);
     }
 

@@ -25,7 +25,7 @@ internal static class MultiplayerComponentInstaller
 
     // No archive-provided path is ever used as an output path. A null source chooses the pinned online build.
     internal static Task<int> InstallAsync(string gameDirectory, string? archivePath, int? requiredBuild,
-        CancellationToken cancellationToken) => Task.Run(async () =>
+        CancellationToken cancellationToken, Func<Action, Task>? commit = null) => Task.Run(async () =>
     {
         try
         {
@@ -65,7 +65,11 @@ internal static class MultiplayerComponentInstaller
                 int current = await InspectPairAsync(mods, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (current != build)
-                    Publish(mods, stage, current != 0);
+                {
+                    void Apply() => Publish(mods, stage, current != 0);
+                    if (commit == null) Apply();
+                    else await commit(Apply);
+                }
                 return build;
             }
             finally

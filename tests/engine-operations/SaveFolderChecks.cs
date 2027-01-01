@@ -368,6 +368,7 @@ internal static class SaveFolderChecks
         File.Delete(inside);
         string multi = Path.Combine(path, "two-players");
         string selected = Directory.GetParent(Make(multi, "alice", zero, "v1", "A", "alice progress"))!.FullName;
+        Make(multi, "alice", "Player~0123456789abcdef", "v1", "A", "alice profile");
         Make(multi, "bob", zero, "v1", "B", "bob progress");
         Make(multi, "bob", "Player~0123456789abcdef", "v1", "B", "bob profile");
         string singleZip = Path.Combine(path, "single.zip");
@@ -379,8 +380,14 @@ internal static class SaveFolderChecks
             "multiple accounts cannot be assigned a single shared set of empty slots");
         using (var zip = System.IO.Compression.ZipFile.OpenRead(singleZip))
             check(singleExport is { Ok: true, Imported: 1 } && zip.Entries.Count > 0 &&
-                zip.Entries.All(entry => entry.FullName.Contains("/alice/")),
-                "one selected slot never includes another player's progress or profile");
+                zip.Entries.All(entry => entry.FullName.Contains($"/alice/{zero}/")),
+                "card export includes only the selected slot, without companion profiles");
+        string fullZip = Path.Combine(path, "all-players.zip");
+        check(LauncherSaves.Export(settings, multi, fullZip).Ok, "full archive still exports all players");
+        using (var zip = System.IO.Compression.ZipFile.OpenRead(fullZip))
+            check(zip.Entries.Any(entry => entry.FullName.Contains("/alice/Player~")) &&
+                zip.Entries.Any(entry => entry.FullName.Contains("/bob/Player~")),
+                "full archive retains both companion profiles");
         check(!LauncherSaves.Export(settings, multi, singleZip, [zero], existing).Ok,
             "a stale selection cannot fall back to an unrelated same-number slot");
 

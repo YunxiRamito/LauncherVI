@@ -19,6 +19,8 @@ void Check(bool condition, string label)
     checks++;
 }
 
+PortWatchChecks.RunAsync(Check).GetAwaiter().GetResult();
+
 // Real INI parsing, token normalization and localization. No user settings.
 var labels = new Dictionary<string, string>
 {

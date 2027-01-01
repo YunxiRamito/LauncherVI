@@ -1,6 +1,6 @@
 # Launcher VI 文档
 
-[开发总规范](development/README.md) · [贡献指南](../CONTRIBUTING.md) · [安装与构建](../README.md#快速开始) · [版本记录](../CHANGELOG.md) · [历史归档](archive/README.md)
+[开发总规范](development/README.md) · [贡献指南](../CONTRIBUTING.md) · [安装与构建](../README.zh-CN.md#快速开始) · [版本记录](../CHANGELOG.md) · [历史归档](archive/README.md)
 
 ## 启动器本体开发
 

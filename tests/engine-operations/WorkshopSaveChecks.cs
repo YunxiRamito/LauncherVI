@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using LauncherVI;
 using LauncherVI.Engine;
 using LauncherVI.Mcp;
 
@@ -176,6 +177,154 @@ internal static class WorkshopSaveChecks
                 "new manual slot selected for next launch");
             check(created.CleanTitle == "序幕" && created.User == "recipient", "starter uses local player identity");
         }
+        string cloudSource = Path.Combine(path, "cloud-origin", "saves");
+        owner.Saves.Dir = cloudSource;
+        string latest = Make(cloudSource, "private-user", 15, 5);
+        Make(cloudSource, "private-user", 15, 2);
+        Make(cloudSource, "private-user", 7, 1);
+        DateTime savedAt = new(2026, 5, 2, 23, 42, 16, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(Path.Combine(latest, "0"), savedAt);
+        var upload = new SaveAccess(LauncherRuntime.PortOperation, () => owner);
+        var download = new SaveAccess(LauncherRuntime.PortOperation, () => settings);
+        var origin = WorkshopSaveScope.Capture(owner);
+        var selected = LauncherSaves.ListSlots(cloudSource).Single(s => s.IsAutosave);
+        byte[] Pack(CancellationToken ct = default) => LauncherSaves.PackCloudSave(upload, owner, origin, selected, ct);
+        using (upload.Operations.TryEnter())
+        {
+            try { Pack(); throw new Exception("packed during deployment"); }
+            catch (InvalidOperationException) { check(true, "cloud backup respects the port lease"); }
+        }
+        McpToolHelpers.Running = true;
+        try { Pack(); throw new Exception("packed during game"); }
+        catch (InvalidOperationException) { check(true, "cloud backup refuses a running game"); }
+        finally { McpToolHelpers.Running = false; }
+        try { Pack(new CancellationToken(true)); throw new Exception("ignored cancellation"); }
+        catch (OperationCanceledException) { check(true, "cancelled cloud backup releases resources"); }
+        owner.Ui.SelectedRepo = "different-port";
+        try { Pack(); throw new Exception("packed after switching ports"); }
+        catch (WorkshopSaveChangedException) { check(true, "cloud backup bound to the selected port"); }
+        owner.Ui.SelectedRepo = origin.Repo;
+        byte[] cloud = Pack();
+        string digest = Convert.ToHexString(SHA256.HashData(cloud));
+        using (var zip = new ZipArchive(new MemoryStream(cloud), ZipArchiveMode.Read))
+        using (var input = new StreamReader(zip.GetEntry("0")!.Open()))
+            check(zip.Entries.Select(e => e.FullName).SequenceEqual(["0", "1", "blobs", "manifest"]) &&
+                input.ReadToEnd() == "ASAV data-5" && !Encoding.UTF8.GetString(cloud).Contains("private-user"),
+                "cloud ZIP includes only the selected slot's latest progress and no profile path");
+        Task<WorkshopSaveImport> RestoreCloud(string id, string expected) =>
+            LauncherSaves.StageCloudSaveAsync(download, cloud, expected, id, settings, default);
+        try { using var bad = await RestoreCloud(selected.Id, "bad"); throw new Exception("bad cloud digest accepted"); }
+        catch (InvalidDataException) { check(true, "cloud digest must match the listing"); }
+        try { using var bad = await RestoreCloud(LauncherSaves.SaveFolderSlotId(1), digest); throw new Exception("bad slot accepted"); }
+        catch (InvalidDataException) { check(true, "cloud ZIP manifest must match the listed slot"); }
+        using (var preview = await RestoreCloud(selected.Id, digest))
+        {
+            check(preview.Source.Slot.Modified == savedAt && preview.Source.Slot.Id == selected.Id,
+                "cloud preview retains the original save time and identity");
+            check((await preview.ImportAsync(0)).FailureOperation == "SaveConflict" && !(await preview.ImportAsync(15)).Ok,
+                "cloud restore requires confirmation for occupied slots and never writes autosave");
+            var result = await preview.ImportAsync(0, confirmedReplace: true);
+            var restored = LauncherSaves.ListSlotsReadOnly(target).Single(s => s.SlotNumber == 0);
+            check(result.Ok && result.Replaced == 1 && File.Exists(result.File) && restored.User == "recipient" &&
+                restored.Modified == savedAt && restored.Manifest[0] == "SARC0000" &&
+                File.ReadAllText(Path.Combine(restored.Dir, restored.Version, "0")) == "ASAV data-5" &&
+                original == LauncherSaves.SaveFolderSlotFingerprint(starter, default),
+                "cloud restore creates a safety backup and preserves the game's autosave on another device");
+        }
+        using (var preview = await RestoreCloud(selected.Id, digest))
+        using (var launch = download.Operations.TryEnter() ?? throw new Exception("launch lease unavailable"))
+        {
+            string prior = LauncherSaves.SaveFolderSlotFingerprint(preview.Choices[1].Existing!);
+            string ReadCurrent() => LauncherSaves.SaveFolderSlotFingerprint(
+                LauncherSaves.ListSlotsReadOnly(target).Single(s => s.SlotNumber == 1));
+            check((await preview.ImportAsync(1, confirmedReplace: true)).FailureOperation == "SaveBusy",
+                "ordinary imports remain blocked throughout launch");
+            check((await preview.ImportBeforeLaunchAsync(1, launch, () => false, default)).FailureOperation == "SaveChanged" &&
+                ReadCurrent() == prior, "an expired account cannot confirm a launch replacement");
+            try
+            {
+                await preview.ImportBeforeLaunchAsync(1, launch, () => true, new CancellationToken(true));
+                throw new Exception("cancelled prelaunch replacement accepted");
+            }
+            catch (OperationCanceledException) { check(ReadCurrent() == prior, "cancelled launch keeps local progress"); }
+            bool published = false;
+            bool StillCurrent()
+            {
+                published |= ReadCurrent() != prior;
+                return !published;
+            }
+            var expired = await preview.ImportBeforeLaunchAsync(1, launch, StillCurrent, default);
+            check(published && expired.FailureOperation == "SaveChanged" && ReadCurrent() == prior,
+                "an account switch during commit rolls back the new slot");
+            var result = await preview.ImportBeforeLaunchAsync(1, launch, () => true, default);
+            check(result.Ok && result.Replaced == 1 && File.Exists(result.File) && ReadCurrent() != prior &&
+                download.Operations.TryEnter() is null && LauncherSaves.SaveFolderSlotFingerprint(starter) == original,
+                "launch confirms one manual slot with safety backup and retains exclusive ownership");
+            check(LauncherSaves.ListSlotsReadOnly(target).MaxBy(s => s.Modified)?.SlotNumber == 1 &&
+                preview.Source.Slot.Modified == savedAt, "older cloud progress becomes first for this launch");
+            check((await preview.ImportBeforeLaunchAsync(1, launch, () => true, default)).FailureOperation == "SaveChanged",
+                "launch cannot reuse consent for changed bytes");
+            var added = await preview.ImportBeforeLaunchAsync(4, launch, () => true, default);
+            check(added.Ok && added.Replaced == 0 && added.Imported == 1 &&
+                LauncherSaves.ListSlotsReadOnly(target).MaxBy(s => s.Modified)?.SlotNumber == 4 &&
+                LauncherSaves.SaveFolderSlotFingerprint(starter) == original,
+                "launch can activate a cloud autosave in a free manual slot and preserve the local autosave");
+        }
+        void ResizeData(int length)
+        {
+            using (var data = File.OpenWrite(Path.Combine(latest, "0"))) data.SetLength(length);
+            selected = LauncherSaves.ListSlots(cloudSource).Single(s => s.IsAutosave);
+        }
+        ResizeData(LauncherSaves.WorkshopPackageLimit + 1);
+        try { LauncherSaves.PackWorkshopSave(upload, selected, default); throw new Exception("oversized workshop package"); }
+        catch (InvalidDataException) { check(true, "cloud backups do not widen the public workshop upload limit"); }
+        byte[] large = Pack();
+        using (var preview = await LauncherSaves.StageCloudSaveAsync(download, large,
+            Convert.ToHexString(SHA256.HashData(large)), selected.Id, settings, default))
+            check(preview.Source.Slot.Size == selected.Size, "private saves above 16 MiB survive a round trip");
+        ResizeData(LauncherSaves.CloudPackageLimit);
+        try { Pack(); throw new Exception("oversized cloud package"); }
+        catch (InvalidDataException) { check(true, "32 MiB cloud limit includes header and archive overhead"); }
         check(!Directory.EnumerateDirectories(LauncherPaths.CacheDir, "workshop-save-*").Any(), "preview and failure staging cleaned");
+
+        var runSettings = new LauncherSettings();
+        runSettings.Ui.SelectedRepo = "run-port";
+        var plan = new LaunchPlan { Env = { ["LARP_DATA_DIR"] = Path.Combine(path, "run") } };
+        string runRoot = LauncherSaves.ResolveRuntimeSavesDir(plan.Env, LauncherPaths.DataDir);
+        runSettings.Saves.Dir = runRoot;
+        CloudSaveRun Start() => CloudSaveRun.Capture(runSettings, "run-port", plan, default)
+            ?? throw new Exception("missing game-start baseline");
+        var first = Start();
+        string autosave = Path.Combine(Make(runRoot, "current", 15, 1), "0");
+        check(first.LatestChange(runSettings, default) is { IsAutosave: true } &&
+            first.LatestChange(runSettings, default) is null, "first save after an empty start is backed up only once");
+        var noChange = Start();
+        File.SetLastWriteTimeUtc(autosave, savedAt);
+        string duplicate = Path.Combine(Make(runRoot, "current", 1, 1), "0");
+        check(noChange.LatestChange(runSettings, default) is null,
+            "timestamps and copies of existing progress alone never trigger a backup");
+        var changed = Start();
+        File.WriteAllText(autosave, "ASAV data-9");
+        File.SetLastWriteTimeUtc(autosave, savedAt);
+        check(changed.LatestChange(runSettings, default) is { IsAutosave: true },
+            "changed progress is detected even with the same size, version and timestamp");
+        var newest = Start();
+        File.WriteAllText(autosave, "ASAV data-7");
+        File.SetLastWriteTimeUtc(autosave, savedAt);
+        File.WriteAllText(duplicate, "ASAV data-8");
+        File.SetLastWriteTimeUtc(duplicate, savedAt.AddSeconds(1));
+        check(newest.LatestChange(runSettings, default)?.SlotNumber == 1,
+            "normal exit chooses the newest changed slot, including manual progress");
+        var moved = Start();
+        runSettings.Saves.Dir = target;
+        check(CloudSaveRun.Capture(runSettings, "run-port", plan, default) is null &&
+            moved.LatestChange(runSettings, default) is null,
+            "a different configured directory cannot supply an unrelated backup");
+        runSettings.Saves.Dir = runRoot;
+        var ambiguous = Start();
+        Make(runRoot, "other", 4, 3);
+        check(ambiguous.LatestChange(runSettings, default) is null &&
+            CloudSaveRun.Capture(runSettings, "run-port", plan, default) is null,
+            "unattended backups never guess between two players");
     }
 }

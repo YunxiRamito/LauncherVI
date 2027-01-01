@@ -46,7 +46,7 @@ public sealed partial class MainWindow
             selected?.Versions.FirstOrDefault(v => string.Equals(v.Name, version, StringComparison.OrdinalIgnoreCase))?.Name,
             viewing is null ? null : catalog?.Find(viewing)?.Repo,
             selected is not null && _settingsSession.Current.FindInstalled(selected.Repo) is not null,
-            LauncherProcess.IsRunningNoPump(_gameProcess), catalog?.Repositories.Count,
+            AnyGameRunning, catalog?.Repositories.Count,
             _jobs.Active().Select(job => job.Kind).ToArray());
     }
 }

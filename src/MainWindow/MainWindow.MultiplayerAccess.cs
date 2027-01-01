@@ -8,32 +8,25 @@ public sealed partial class MainWindow
 {
     private async Task SignInMultiplayerAsync(CancellationToken token)
     {
-        if (_account is not null || _signIn is not null || LauncherOnlineStatus.AccountsDisabled)
+        if (_account is not null || _signIn.Busy || _signIn.Restoring || _network.AccountsDisabled || _network.ManualOffline)
         {
             MpError("login");
             return;
         }
-        await _modules.Account.RunAsync("account.multiplayer", AccountActionAsync);
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(token, _modules.Account.Token);
+        await _modules.Account.RunAsync("account.multiplayer", () => SignInAccountAsync(request.Token));
         token.ThrowIfCancellationRequested();
     }
 
-    private async Task<bool> ShowAccessAsync(MultiplayerListing listing, CancellationToken token, bool joining = false)
+    private async Task<bool> ShowMultiplayerStatusAsync(MultiplayerListing listing,
+        MultiplayerApplication state, bool apply, Func<bool> current, CancellationToken token) =>
+        await MpDialogAsync("application", AccessBody(listing, state), apply ? "apply" : null,
+            current: current, cancellation: token) == ContentDialogResult.Primary;
+
+    private async Task<string[]?> AskMultiplayerAnswersAsync(MultiplayerListing listing, Func<bool> current,
+        CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        if (LauncherAccountClient.CurrentAccessToken is null)
-        {
-            await SignInMultiplayerAsync(token);
-            if (LauncherAccountClient.CurrentAccessToken is null) return false;
-        }
-        string accountToken = MultiplayerClient.AccountToken();
-        var state = await MultiplayerClient.ApplicationAsync(listing, null, accountToken, token);
-        token.ThrowIfCancellationRequested();
-        if (joining && state.Status == "approved") return true;
-        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        string body = AccessBody(listing, state);
-        bool apply = listing.AcceptApplications && state.CanApply(now);
-        if (await MpDialogAsync("application", body, apply ? "apply" : null) != ContentDialogResult.Primary ||
-            !apply || Root.XamlRoot is not { } root) return false;
+        if (!current() || Root.XamlRoot is not { } root) return null;
         token.ThrowIfCancellationRequested();
         var theme = MpTheme;
         var content = new StackPanel { Spacing = 12 };
@@ -59,14 +52,9 @@ public sealed partial class MainWindow
         foreach (var field in answers) field.TextChanged += (_, _) => Update();
         agree.Checked += (_, _) => Update();
         agree.Unchecked += (_, _) => Update();
-        if (await LauncherDialog.ShowSerializedAsync(dialog, "multiplayer") != ContentDialogResult.Primary ||
-            agree.IsChecked != true) return false;
-        token.ThrowIfCancellationRequested();
-        var result = await MultiplayerClient.ApplicationAsync(listing, answers.Select(a => a.Text.Trim()).ToArray(),
-            accountToken, token);
-        token.ThrowIfCancellationRequested();
-        await MpDialogAsync("application", AccessBody(listing, result));
-        return false;
+        if (await LauncherDialog.TryShowSerializedAsync(dialog, "multiplayer", current, token) != ContentDialogResult.Primary ||
+            agree.IsChecked != true || !current()) return null;
+        return answers.Select(a => a.Text.Trim()).ToArray();
     }
 
     private string AccessBody(MultiplayerListing listing, MultiplayerApplication application)

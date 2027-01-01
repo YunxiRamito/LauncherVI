@@ -39,7 +39,8 @@ public sealed partial class AiChatDrawerPane
                     !ConversationScopeChanged(_settings) && _settings.AllowLauncherTools && LauncherAiSettingsStore.Load().AllowLauncherTools &&
                     (id is null || Writable());
                 if (!Allowed()) { Fail("cancelled"); return; }
-                result.TrySetResult(await manage(new(session, repo, version, id, Writable(), Allowed, ct)));
+                result.TrySetResult(await manage(new(session, repo, version, id, Writable(), Allowed,
+                    static () => AiManagedAction.Allowed(LauncherAiSettingsStore.Load()), ct)));
             }
             catch (OperationCanceledException) { Fail("cancelled"); }
             catch (McpFileFault error) { Fail(error.Code); }

@@ -13,6 +13,9 @@ internal static class LauncherAccountClient
 {
     private static readonly Uri[] Origins = [new("https://first.invalid"), new("https://mirror.invalid")];
     internal static Snapshot CurrentSession { get; set; } = new(1, "test", null);
+    internal static IReadOnlyList<Uri> ResolveAuthOrigins() => Origins;
+    internal static string? AccessTokenFor(Snapshot login) =>
+        !LauncherOnlineStatus.Current.AccountsDisabled && login.SameLogin(CurrentSession) ? CurrentSession.Token : null;
     internal static bool IsTransientAuthStatus(HttpStatusCode? status) =>
         status is null || (int)status.Value >= 500 || status.Value == HttpStatusCode.RequestTimeout;
     internal static Func<CancellationToken, Task<LauncherAccountPreferencesResponse>> Read { get; set; } =
@@ -33,7 +36,8 @@ internal static class LauncherAccountClient
         }, token)).Value;
 }
 
-internal sealed record OnlineStatusSnapshot(bool AccountsDisabled = false, long AccountRouteVersion = 0, bool ManualOffline = false);
+internal enum OnlineMode { Normal, Limited, Offline }
+internal sealed record OnlineStatusSnapshot(bool AccountsDisabled = false, long AccountRouteVersion = 0, bool ManualOffline = false, OnlineMode Mode = OnlineMode.Normal);
 
 internal enum LauncherSiteSource { ViTop, ViCc }
 
@@ -58,9 +62,12 @@ internal static partial class PreferenceChecks
         public override long GetTimestamp() => Seconds;
     }
 
-    private sealed class Card
+    private sealed class Card(PreferenceAccess? access = null)
     {
-        private readonly AccountPreferences _preferences = new();
+        private readonly AccountPreferences _preferences = new(access ?? new(() => LauncherAccountClient.CurrentSession, () => LauncherOnlineStatus.AccountRouting,
+                () => LauncherOnlineStatus.Current, () => LauncherOnlineStatus.NetworkToken,
+                () => { var site = LauncherConnectionRuntime.SiteRouteDecision; return (site.EffectiveSource, site.Automatic); },
+                LauncherAccountClient.GetPreferencesAsync, LauncherAccountClient.SavePreferencesAsync));
         internal bool Busy, Closed;
         internal int Refreshes, Renewals, Errors;
         internal string? Color;
@@ -82,6 +89,46 @@ internal static partial class PreferenceChecks
         return pending;
     }
 
+    private static async Task CheckCenterAsync(Action<bool, string> Check)
+    {
+        var login = new Snapshot(11, "test", null);
+        var route = new OnlineStatusSnapshot();
+        var access = new PreferenceAccess(() => login, () => route, () => route, () => default, () => default,
+            (_, _) => throw new Exception(), (_, _, _, _) => throw new Exception());
+        var target = new Uri("https://center.invalid");
+        var first = new TaskCompletionSource<Uri>();
+        var second = new TaskCompletionSource<Uri>();
+        var opened = new TaskCompletionSource<bool>();
+        int requests = 0, launches = 0;
+        var center = new PersonalCenter(access, (_, _, _) => ++requests switch
+        {
+            1 => first.Task, 2 => second.Task, _ => Task.FromResult(target)
+        }, _ => { launches++; return opened.Task; });
+        Task<PersonalCenter.Result> Open() => center.OpenAsync("en", () => 11, default);
+        var old = Open();
+        login = new Snapshot(11, "new", null);
+        var next = Open();
+        first.SetResult(target);
+        Check(await old == PersonalCenter.Result.Ignored && launches == 0, "old browser request");
+        Check(await Open() == PersonalCenter.Result.Ignored && requests == 2, "old finally released new request");
+        second.SetResult(target);
+        Check(launches == 1, "current login opens browser");
+        route = new(AccountRouteVersion: 1);
+        opened.SetException(new InvalidOperationException());
+        Check(await next == PersonalCenter.Result.Ignored, "old browser error reached new route");
+        opened = new();
+        opened.SetResult(false);
+        Check(await Open() == PersonalCenter.Result.Failed, "current browser failure hidden");
+        opened = new();
+        opened.SetResult(true);
+        Check(await Open() == PersonalCenter.Result.Opened, "browser retry blocked");
+        using var stop = new CancellationTokenSource();
+        opened = new();
+        var closing = center.OpenAsync("en", () => 11, stop.Token);
+        stop.Cancel();
+        opened.SetResult(false);
+        Check(await closing == PersonalCenter.Result.Ignored, "browser failure after close");
+    }
     internal static async Task RunAsync()
     {
         var failures = new List<string>();
@@ -89,6 +136,33 @@ internal static partial class PreferenceChecks
         {
             Console.WriteLine((ok ? "PASS" : "FAIL") + " preferences " + message);
             if (!ok) failures.Add(message);
+        }
+
+        await CheckCenterAsync(Check);
+
+        foreach (bool switchRoute in new[] { true, false })
+        foreach (bool replaceFirst in new[] { true, false })
+        {
+            var left = new Snapshot(21, "left", null);
+            var right = new Snapshot(22, "right", null);
+            var pendingPair = new TaskCompletionSource<LauncherAccountPreferencesResponse>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var leftRoute = new OnlineStatusSnapshot();
+            var rightRoute = new OnlineStatusSnapshot();
+            Card Create(Func<Snapshot> session, Func<OnlineStatusSnapshot> route) =>
+                new(new PreferenceAccess(session, route, route, () => default, () => default,
+                    (_, _) => pendingPair.Task, (_, _, _, _) => throw new Exception()));
+            var first = Create(() => left, () => leftRoute);
+            var second = Create(() => right, () => rightRoute);
+            var both = Task.WhenAll(first.Request(), second.Request());
+            if (switchRoute && replaceFirst) leftRoute = new(AccountRouteVersion: 1);
+            else if (switchRoute) rightRoute = new(AccountRouteVersion: 1);
+            else if (replaceFirst) left = new Snapshot(21, "replacement", null);
+            else right = new Snapshot(22, "replacement", null);
+            pendingPair.SetResult(new("blue"));
+            await both;
+            Check((replaceFirst ? first : second).Color == null && (replaceFirst ? second : first).Color == "blue",
+                $"isolated preference clients reject stale result first={replaceFirst} route={switchRoute}");
         }
 
         var clock = new Clock();

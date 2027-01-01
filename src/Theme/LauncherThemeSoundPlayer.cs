@@ -7,7 +7,7 @@ using Windows.Media.Playback;
 
 namespace LauncherVI;
 
-internal sealed class LauncherThemeSoundPlayer : IDisposable
+internal sealed class LauncherThemeSoundPlayer
 {
     // winmm 的 PlaySound 标志位。SND_ASYNC：立刻返回，声音在后台由系统播，
     // 不会像 SoundPlayer.PlaySync 那样把调用方卡到放完为止。
@@ -194,19 +194,22 @@ internal sealed class LauncherThemeSoundPlayer : IDisposable
         return FindAction(actionId) ?? FindAction(alias) ?? FindAction(legacy) ?? FindAction(extracted);
     }
 
-    public void Dispose()
+    internal Task RetireAsync()
     {
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed) return Task.CompletedTask;
             _disposed = true;
             _lastStarted.Clear();
         }
-        lock (_decoderGate)
+        return Task.Run(() =>
         {
-            foreach (var player in _players.Values) player.Dispose();
-            _players.Clear();
-        }
+            lock (_decoderGate)
+            {
+                foreach (var player in _players.Values) player.Dispose();
+                _players.Clear();
+            }
+        });
     }
 
     private static bool IsPlaybackError(Exception error) => error is InvalidOperationException or IOException or

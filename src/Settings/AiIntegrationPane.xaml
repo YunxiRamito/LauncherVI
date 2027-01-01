@@ -67,14 +67,14 @@
                         <TextBlock x:Name="ModeCardHint" Style="{StaticResource PaneHintStyle}" />
                     </StackPanel>
 
-                    <StackPanel Orientation="Horizontal" Spacing="18">
-                        <RadioButton x:Name="OfficialModeRadio" GroupName="AiServiceModeGroup"
+                    <local:LauncherRankBadgeWrapPanel>
+                        <RadioButton x:Name="OfficialModeRadio" GroupName="AiServiceModeGroup" Margin="0,0,13,0"
                                      Checked="ModeRadio_Checked"
                                      AutomationProperties.AutomationId="AiModeOfficialRadio" />
                         <RadioButton x:Name="CustomModeRadio" GroupName="AiServiceModeGroup"
                                      Checked="ModeRadio_Checked"
                                      AutomationProperties.AutomationId="AiModeCustomRadio" />
-                    </StackPanel>
+                    </local:LauncherRankBadgeWrapPanel>
 
                     <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.6" />
 

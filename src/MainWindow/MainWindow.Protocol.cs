@@ -23,7 +23,7 @@ public sealed partial class MainWindow
     /// </summary>
     private void StartActivationListener()
     {
-        _ = _modules.Core.RunAsync("protocol.listener", () => LauncherSingleInstance.RunServerAsync(DispatchProtocolRequest, _modules.Token));
+        _ = _modules.Core.RunAsync("protocol.listener", () => _listener.RunAsync(DispatchProtocolRequest, _modules.Core.Token));
     }
 
     private bool DispatchProtocolRequest(LauncherProtocolRequest request)
@@ -96,10 +96,9 @@ public sealed partial class MainWindow
 
     private void StartProtocolRequest(LauncherProtocolRequest request)
     {
-        _ = _modules.Core.RunAsync("protocol.request", () => _protocol.RunAsync(_modules.Token, generation =>
+        _ = _modules.Core.RunAsync("protocol.request", () => _protocol.RunAsync(_modules.Core.Token, generation =>
         {
-            if (request.Activation is LauncherProtocolActivation.OpenPage or LauncherProtocolActivation.DownloadRepo
-                or LauncherProtocolActivation.DeleteRepo or LauncherProtocolActivation.ReloadSettings)
+            if (ProtocolRequests.Tracks(request.Activation))
                 RecordUiAction(request, generation, "pending");
             else _lastUiAction = null;
             TryHideActiveProtocolDialog();
@@ -110,50 +109,13 @@ public sealed partial class MainWindow
     {
         try
         {
-            if (RequiredUpdateBlocking)
-            {
-                if (_lastUiAction is not null) RecordUiAction(request, generation, "failed");
-                return;
-            }
-
-            switch (request.Activation)
-            {
-                case LauncherProtocolActivation.Account:
-                    OpenAccountSettings();
-                    return;
-                case LauncherProtocolActivation.Repo:
-                    await HandleRepoProtocolAsync(request, generation);
-                    return;
-                case LauncherProtocolActivation.Theme:
-                    OpenWorkshopProtocolTarget("theme", request.Target ?? string.Empty);
-                    return;
-                case LauncherProtocolActivation.Plugin:
-                    OpenWorkshopProtocolTarget("plugin", request.Target ?? string.Empty);
-                    return;
-                case LauncherProtocolActivation.Mod:
-                    OpenWorkshopProtocolTarget("mod", request.Target ?? string.Empty);
-                    return;
-                case LauncherProtocolActivation.OpenPage:
-                    await HandleOpenPageProtocolAsync(request.Target ?? "home");
-                    string? page = CaptureAiLauncherContext()?.Page;
-                    bool opened = page == request.Target || page == "settings/" + request.Target ||
-                        (request.Target == "settings" && page == "settings/general");
-                    RecordUiAction(request, generation, opened ? "page_opened" : "unverified");
-                    return;
-                case LauncherProtocolActivation.DownloadRepo:
-                    await HandleDownloadRepoProtocolAsync(request);
-                    bool displayed = RepositoryPicker.IsOpen && string.Equals(RepositoryPickerPanel.AiViewingRepository,
-                        request.Target, StringComparison.OrdinalIgnoreCase);
-                    RecordUiAction(request, generation, displayed ? "picker_opened" : "unverified");
-                    return;
-                case LauncherProtocolActivation.DeleteRepo:
-                    string outcome = await HandleDeleteRepoProtocolAsync(request, generation);
-                    RecordUiAction(request, generation, outcome);
-                    return;
-                case LauncherProtocolActivation.ReloadSettings:
-                    RecordUiAction(request, generation, ReloadSettingsFromDisk() ? "reloaded" : "failed");
-                    return;
-            }
+            await _protocol.DispatchAsync(request, generation, RequiredUpdateBlocking,
+                new(() => OpenAccountSettings(), () => HandleRepoProtocolAsync(request, generation),
+                    OpenWorkshopProtocolTarget, HandleOpenPageProtocolAsync, () => CaptureAiLauncherContext()?.Page,
+                    OpenRepositoryPickerForAsync,
+                    () => (RepositoryPicker.IsOpen, RepositoryPickerPanel.AiViewingRepository),
+                    HandleDeleteRepoProtocolAsync, ReloadSettingsFromDisk),
+                outcome => RecordUiAction(request, generation, outcome));
         }
         catch (OperationCanceledException)
         {
@@ -185,8 +147,10 @@ public sealed partial class MainWindow
             closeText: "取消",
             secondaryText: "仓库管理");
         var choice = await ShowProtocolDialogAsync(dialog, generation);
+        var token = _protocol.TokenFor(generation);
+        if (_closed || token.IsCancellationRequested) return;
         if (choice == ContentDialogResult.Primary)
-            await OpenRepositoryPickerForAsync(repoId, request.Version);
+            await OpenRepositoryPickerForAsync(repoId, request.Version, token);
         else if (choice == ContentDialogResult.Secondary)
             OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory, initialCategory: "repositorySection");
     }
@@ -199,7 +163,7 @@ public sealed partial class MainWindow
     {
         if (_closed)
             return;
-        OpenSettingsCategory(() => _ = FocusWorkshopItemSafeAsync(kind, targetId), initialCategory: "workshopSection");
+        OpenSettingsCategory(() => _ = _modules.Workshop.RunAsync("FocusWorkshopItemSafe", () => FocusWorkshopItemSafeAsync(kind, targetId)), initialCategory: "workshopSection");
     }
 
     private async Task FocusWorkshopItemSafeAsync(string kind, string id)
@@ -241,14 +205,16 @@ public sealed partial class MainWindow
 
     private async Task<ContentDialogResult> ShowProtocolDialogAsync(ContentDialog? dialog, int generation)
     {
-        if (dialog is null || _closed || generation != _protocol.Generation || Root.XamlRoot is null)
+        var token = _protocol.TokenFor(generation);
+        bool Current() => !_closed && !token.IsCancellationRequested && generation == _protocol.Generation;
+        if (dialog is null || !Current() || Root.XamlRoot is null)
             return ContentDialogResult.None;
 
         TryHideActiveProtocolDialog();
 
         if (HasOtherOpenContentDialog())
         {
-            await Task.Delay(50);
+            await Task.Delay(50, token);
             if (_closed || generation != _protocol.Generation || HasOtherOpenContentDialog())
             {
                 LauncherLog.Write("protocol", "已有其他应用内弹窗打开，本次协议弹窗暂不叠加显示。");
@@ -267,9 +233,10 @@ public sealed partial class MainWindow
         _activeProtocolDialog = dialog;
         try
         {
-            var result = await LauncherDialog.ShowSerializedAsync(dialog, "protocol");
-            await Task.WhenAny(closedTcs.Task, Task.Delay(150));
-            return result;
+            var result = await LauncherDialog.TryShowSerializedAsync(dialog, "protocol", Current, token);
+            if (result == null || !Current()) return ContentDialogResult.None;
+            await Task.WhenAny(closedTcs.Task, Task.Delay(150, token));
+            return Current() ? result.Value : ContentDialogResult.None;
         }
         catch (COMException ex) when (ex.HResult == unchecked((int)0x80000019))
         {
@@ -318,7 +285,7 @@ public sealed partial class MainWindow
         return false;
     }
 
-    private async Task HandleOpenPageProtocolAsync(string page)
+    private async Task HandleOpenPageProtocolAsync(string page, CancellationToken token)
     {
         if (_closed)
             return;
@@ -327,7 +294,7 @@ public sealed partial class MainWindow
         {
             case "home":
                 RepositoryPickerPanel.Dismiss();
-                if (PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync())
+                if ((PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync()) || _closed || token.IsCancellationRequested)
                     return;
                 if (ConsolePane.IsOpen)
                     ConsolePane.Dismiss();
@@ -337,11 +304,11 @@ public sealed partial class MainWindow
                     AiChatDrawer.Dismiss();
                 return;
             case "repository-picker":
-                await OpenRepositoryPickerForAsync(null);
+                await OpenRepositoryPickerForAsync(null, token: token);
                 return;
             case "diagnostics":
                 RepositoryPickerPanel.Dismiss();
-                if (PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync())
+                if ((PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync()) || _closed || token.IsCancellationRequested)
                     return;
                 OpenConsolePane();
                 return;
@@ -410,68 +377,42 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task HandleDownloadRepoProtocolAsync(LauncherProtocolRequest request)
+    private Task<string> HandleDeleteRepoProtocolAsync(string repoId, CancellationToken token)
     {
-        if (_closed)
-            return;
-        string repoId = request.Target ?? string.Empty;
-        await OpenRepositoryPickerForAsync(repoId, request.Version);
-    }
-
-    private async Task<string> HandleDeleteRepoProtocolAsync(LauncherProtocolRequest request, int generation)
-    {
-        if (_closed || generation != _protocol.Generation)
-            return "cancelled";
-        string repoId = request.Target ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(repoId))
-            return "invalid_repo_id";
+        if (_closed || token.IsCancellationRequested) return Task.FromResult("cancelled");
         OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory, initialCategory: "repositorySection");
-        return await PreferencesPane.RequestRepositoryUninstallAsync(repoId);
+        return _closed || token.IsCancellationRequested ? Task.FromResult("cancelled")
+            : PreferencesPane.RequestRepositoryUninstallAsync(repoId, token);
     }
 
     private bool ReloadSettingsFromDisk()
     {
-        if (_closed)
-            return false;
-        try
+        if (_closed || _exitRequested) return false;
+        string? language = null;
+        return SettingsReload.Run(_modules, () => language = _settingsSession.Reload().Ui.Language,
+            _network.ReloadRoutes, ReloadAppearance, () => _text.SetLanguage(language),
+            () => ThemePlayback.CaptionLanguage = _text.Language, () => InitializeLabels(),
+            () => ApplyConfiguration(_configuration), () => _pluginHost?.Events.RaiseLanguageChanged(_text.Language),
+            () => _widgetsSurface?.SetLanguage(_text.Language), () => ApplyAppearance(),
+            () => RefreshRepositoryList(deferPanelLoad: false, useSavedSelection: true),
+            ArmPortUpdateTimer, _updateCoordinator.NotifyConcurrencyChanged, RefreshPortUpdatePanel);
+
+        void ReloadAppearance()
         {
-            var settings = _settingsSession.Reload();
-            LauncherConnectionRuntime.Reload();
             PreferencesPane.InvalidatePendingWallpaperImport();
-            var loadedAppearance = _appearanceSession.Reload();
-            bool ratioChanged = loadedAppearance.WindowRatio != _appearance.WindowRatio;
-            _appearance = loadedAppearance;
+            var loaded = _appearanceSession.Reload();
+            bool ratioChanged = loaded.WindowRatio != _appearance.WindowRatio;
+            _appearance = loaded;
             PreferencesPane.SetAppearanceSaveFailed(false);
-            if (ratioChanged)
-                ApplyWindowRatio();
-
-            if (_text.SetLanguage(settings.Ui.Language))
-            {
-                ThemePlayback.CaptionLanguage = _text.Language;
-                InitializeLabels();
-                ApplyConfiguration(_configuration);
-                _pluginHost?.Events.RaiseLanguageChanged(_text.Language);
-                _widgetsSurface?.SetLanguage(_text.Language);
-            }
-
-            ApplyAppearance();
-            RefreshRepositoryList(deferPanelLoad: false, useSavedSelection: true);
-            RefreshPortUpdatePanel();
-            LauncherLog.Write("protocol", "已从磁盘热重载设置（MCP reload-settings）");
-            return true;
-        }
-        catch (Exception error) when (error is not OutOfMemoryException)
-        {
-            LauncherLog.Write("protocol", $"热重载设置失败：{error.Message}");
-            return false;
+            if (ratioChanged) ApplyWindowRatio();
         }
     }
 
-    private async Task OpenRepositoryPickerForAsync(string? repoId, string? version = null)
+    private async Task OpenRepositoryPickerForAsync(string? repoId, string? version = null, CancellationToken token = default)
     {
         // PickerButton owns focus both on entry and after dismissal. Its Stage
         // can still be collapsed under Settings or Workshop opened from Database.
-        if (_closed || _launchLoadingScreenOpen || PreferencesPane.HasOpenTransientPopup) return;
+        if (_closed || token.IsCancellationRequested || _launchLoadingScreenOpen || PreferencesPane.HasOpenTransientPopup) return;
         if (_visiblePage != ShellPage.Home || PreferencesPane.IsOpen || Stage.Visibility != Visibility.Visible)
         {
             var origin = _visiblePage;
@@ -479,7 +420,7 @@ public sealed partial class MainWindow
             var navigation = NavigateToAsync(ShellPage.Home);
             int ticket = _navigationGeneration;
             await navigation;
-            if (ticket != _navigationGeneration || _visiblePage != ShellPage.Home || MainInteractionBlocked)
+            if (_closed || token.IsCancellationRequested || ticket != _navigationGeneration || _visiblePage != ShellPage.Home || MainInteractionBlocked)
                 return;
             if (origin != ShellPage.Home)
             {
@@ -488,7 +429,7 @@ public sealed partial class MainWindow
                 _pagePath.Add(origin);
             }
         }
-        if (_closed || _launchLoadingScreenOpen || Stage.Visibility != Visibility.Visible)
+        if (_closed || token.IsCancellationRequested || _launchLoadingScreenOpen || Stage.Visibility != Visibility.Visible)
             return;
 
         RepositoryPicker.FocusTargetButton.Focus(FocusState.Keyboard);

@@ -91,6 +91,7 @@ namespace LauncherVI.Engine
     {
         internal static string[] KnownSaveHomes => [];
         internal static bool UsesDirectDataDir(string? repo) => repo == "test/direct";
+        internal static bool UsesEngineHookSaveLayout(string? repo) => repo == "test/enginehook";
         internal static string SaveHomeFor(string? _) => "";
     }
     internal static class LauncherScan { internal const string GameExeName = "fake.exe"; }

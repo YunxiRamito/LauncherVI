@@ -29,6 +29,9 @@
     <Compile Include="../../LauncherVI.PluginApi/ModBridge.cs" Link="ModBridge.cs" />
     <Compile Include="../../LauncherVI.PluginApi/PluginDialogs.cs" Link="PluginDialogs.cs" />
     <Compile Include="../../src/Plugins/PluginQrEncoder.cs" Link="PluginQrEncoder.cs" />
+    <Compile Include="../../src/Plugins/WorkerFrameCache.cs" />
+    <Compile Include="../../src/Plugins/WorkerNetworkSession.cs" Link="WorkerNetworkSession.cs" />
+    <Compile Include="../../src/Plugins/DanmakuReceipts.cs" Link="DanmakuReceipts.cs" />
     <Compile Include="../../src/Plugins/PluginModStatusCache.cs" Link="PluginModStatusCache.cs" />
     <Compile Include="../../src/Plugins/PluginLoadContext.cs" Link="PluginLoadContext.cs" />
     <Compile Include="../../LauncherVI.PluginApi/UiAvatarSource.cs" Link="UiAvatarSource.cs" />

@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/Engine/LauncherPortOperation.cs" />
     <Compile Include="../../src/Engine/ShaderCleanupPlan.cs" Link="ShaderCleanupPlan.cs" />
     <Compile Include="../../src/Engine/LauncherPrecompile.CachePaths.cs" Link="LauncherPrecompile.CachePaths.cs" />
     <Compile Include="../../src/Engine/LauncherShaderCleanup.cs" Link="LauncherShaderCleanup.cs" />
@@ -17,4 +18,5 @@
     <Compile Include="../../src/Engine/LauncherOptionSets.cs" Link="LauncherOptionSets.cs" />
     <Compile Include="../../src/Engine/NotificationSettings.cs" Link="NotificationSettings.cs" />
   </ItemGroup>
+  <ItemGroup><Compile Include="../../src/Engine/ShaderMaintenance.cs" /></ItemGroup>
 </Project>

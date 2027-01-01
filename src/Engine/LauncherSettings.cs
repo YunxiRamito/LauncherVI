@@ -455,6 +455,9 @@ internal sealed class SaveSettings
     public string Dir { get; set; } = string.Empty;
     public string BackupDir { get; set; } = string.Empty;
     public bool AutoBackup { get; set; } = true;
+    // null = undecided, 0 = declined, positive = consent for this launcher account only.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? CloudBackupOwner { get; set; }
     public int KeepBackups { get; set; } = 10;
     public string ActiveSlot { get; set; } = string.Empty;
     // Local UI preferences only. They never become activation or migration requests.
@@ -1452,7 +1455,7 @@ internal static partial class LauncherSettingsStore
         }
     }
 
-    private static DiskLease? EnterDisk()
+    private static DiskLease? EnterDisk(bool wait = true)
     {
         Mutex? mutex = null;
         try
@@ -1460,7 +1463,7 @@ internal static partial class LauncherSettingsStore
             mutex = new Mutex(false, @"Global\LauncherVI.Settings." + DiskKey);
             try
             {
-                if (mutex.WaitOne(TimeSpan.FromSeconds(3))) return new(mutex);
+                if (mutex.WaitOne(wait ? TimeSpan.FromSeconds(3) : TimeSpan.Zero)) return new(mutex);
             }
             catch (AbandonedMutexException) { return new(mutex); } // Acquired. Recheck disk as usual.
             LauncherLog.Write("settings", "等待设置写锁超时");
@@ -1563,11 +1566,11 @@ internal static partial class LauncherSettingsStore
         return null;
     }
 
-    private static LauncherSettings ReadDocument(bool persistMigration)
+    private static LauncherSettings ReadDocument(bool persistMigration, bool strict = false)
     {
         try
         {
-            if (File.Exists(LauncherPaths.SettingsFile))
+            if (strict || File.Exists(LauncherPaths.SettingsFile))
             {
                 string text = File.ReadAllText(LauncherPaths.SettingsFile);
                 var parsed = JsonSerializer.Deserialize<LauncherSettings>(text, Json);
@@ -1592,6 +1595,7 @@ internal static partial class LauncherSettingsStore
                     if (persistMigration) LauncherPrecompile.LogOldCacheHint(settings);
                     return settings;
                 }
+                if (strict) throw new JsonException();
             }
             else
             {
@@ -1602,6 +1606,7 @@ internal static partial class LauncherSettingsStore
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException
                                           or NotSupportedException or ArgumentException)
         {
+            if (strict) throw;
             LauncherLog.Write("settings", $"读取设置失败，改用默认值：{error.Message}");
             if (persistMigration && error is JsonException) QuarantineCorruptSettings();
         }
@@ -1884,6 +1889,22 @@ internal static partial class LauncherSettingsStore
     }
 
     /// <summary>Re-read from disk (used after an external edit).</summary>
+    // A live reload must never substitute defaults or block behind an unrelated writer.
+    internal static LauncherSettings ReloadLive()
+    {
+        if (!Monitor.TryEnter(Gate)) throw new IOException("Settings busy");
+        try
+        {
+            using var lease = EnterDisk(wait: false) ?? throw new IOException("Settings busy");
+            OpenScoutSignal();
+            var settings = ReadDocument(persistMigration: false, strict: true);
+            if (PendingWithdrawal() is { } refusal) settings.Telemetry = refusal with { };
+            SuppressGrant(settings);
+            return _cached = settings;
+        }
+        finally { Monitor.Exit(Gate); }
+    }
+
     internal static LauncherSettings Reload()
     {
         lock (Gate)

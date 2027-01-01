@@ -6,10 +6,11 @@ using LauncherVI.Mcp;
 namespace LauncherVI;
 
 internal sealed record OldShaderRequest(string Session, string Repo, string? Version, string? PreviewId,
-    bool Writable, Func<bool> Allowed, CancellationToken Cancellation);
+    bool Writable, Func<bool> Allowed, Func<bool> WritePermission, CancellationToken Cancellation);
 
 internal sealed class OldShaderCleanup(TimeProvider? clock = null)
 {
+    internal bool Active { get; private set; }
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private sealed record OldShaderApproval(string Session, string Id, string Repo, string Version, string Active,
         string Selected, DateTimeOffset Expires, OldShaderSnapshot Snapshot);
@@ -106,6 +107,7 @@ internal sealed class OldShaderCleanup(TimeProvider? clock = null)
         using var operation = operationGate.TryEnter();
         if (operation is null || !Idle() || clearing() || McpToolHelpers.DetectRunningGameProcesses(settings).Running)
             return Fail("busy");
+        Active = true;
         try
         {
             busy(true);
@@ -118,7 +120,8 @@ internal sealed class OldShaderCleanup(TimeProvider? clock = null)
                 current.Status(pending.Version, out var target) != "available" || target is null ||
                 !SameTarget() || !request.Allowed() || _clock.GetUtcNow() >= pending.Expires) return Fail("target_changed");
             if (!Idle() || McpToolHelpers.DetectRunningGameProcesses(settings).Running) return Fail("busy");
-            bool Continue() => Idle() && SameTarget() && _clock.GetUtcNow() < pending.Expires;
+            // Allowed reads WinUI state. Only the persisted permission can run on the file worker.
+            bool Continue() => Idle() && SameTarget() && request.WritePermission() && _clock.GetUtcNow() < pending.Expires;
             var result = await Task.Run(() => OldShaderFiles.Clear(target, larp, snapshot, Continue, ct), ct);
             bool ok = result.Status == "completed";
             return (ok, JsonSerializer.Serialize(new { ok, status = result.Status, repoId = repo,
@@ -126,6 +129,10 @@ internal sealed class OldShaderCleanup(TimeProvider? clock = null)
                 ok ? string.Format(text.Get("shaderCleanupDone"), result.Files, LauncherPaths.FormatBytes(result.Bytes))
                    : text.Get("aiOldShaderStopped"));
         }
-        finally { busy(false); }
+        finally
+        {
+            Active = false;
+            busy(false);
+        }
     }
 }

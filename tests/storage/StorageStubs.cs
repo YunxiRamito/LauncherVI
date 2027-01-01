@@ -3,7 +3,7 @@ namespace LauncherVI.Engine;
 internal static class LauncherLog { internal static void Write(string category, string note) { } }
 internal static class LauncherIntegrity { internal static bool IsLow => false; }
 internal static class LauncherLocalRepository { internal const string Id = "local"; }
-internal static class LauncherPortRegistry { internal static bool IsLarpFamily(string? repo) => false; }
+internal static class LauncherPortRegistry { internal static bool UsesLarpPipeline(string? repo) => false; }
 internal static class LauncherSaves
 {
     internal static string CanonicalPath(string path)

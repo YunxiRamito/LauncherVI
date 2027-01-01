@@ -17,13 +17,62 @@ void Check(bool condition, string message)
 
 const string repo = "owner/port";
 await MemoryCleanupChecks.RunAsync(Check);
+await CheckCloneImportAsync();
+
+async Task CheckCloneImportAsync()
+{
+    const string name = "loopersalty/anyxboxx";
+    const string marker = "third_party/victory/Cargo.toml";
+    string Package(string label, string entry)
+    {
+        string file = Path.Combine(root, label + ".zip");
+        using var zip = ZipFile.Open(file, ZipArchiveMode.Create);
+        using var writer = new StreamWriter(zip.CreateEntry(entry).Open());
+        writer.Write(label);
+        return file;
+    }
+    var valid = Package("valid", "wrapper/" + marker);
+    var imported = await LauncherClones.ExtractCloneAsync(name, valid, null, default);
+    Check(imported.Ok && File.ReadAllText(Path.Combine(imported.Dir, marker)) == "valid", "import wrapped clone");
+    Check(LauncherClones.RememberClone(name, imported.Dir, (_, _) => false) == "", "clone rejected write");
+    var settings = new LauncherSettings();
+    Check(LauncherClones.RememberClone(name, imported.Dir, (key, item) =>
+    {
+        settings.Clones[key] = item!;
+        return true;
+    }) == imported.Dir && LauncherClones.FindClone(settings, name, null, "").Source == "settings", "clone registered");
+    Check(!LauncherClones.ForgetClone(name, (_, _) => false) && settings.Clones.ContainsKey(name), "clone refused forget");
+    var missing = Package("missing", "wrapper/extra.txt");
+    var failed = await LauncherClones.ExtractCloneAsync(name, missing, null, default);
+    Check(!failed.Ok && !File.Exists(Path.Combine(imported.Dir, "extra.txt")), "invalid archive cannot reuse an existing marker");
+    var cancelled = await LauncherClones.ExtractCloneAsync(name, valid, null, new CancellationToken(true));
+    Check(!cancelled.Ok && File.ReadAllText(Path.Combine(imported.Dir, marker)) == "valid", "cancelled clone leaves old files");
+    string external = Path.Combine(LauncherClones.ClonesDir, marker);
+    Directory.CreateDirectory(Path.GetDirectoryName(external)!);
+    File.WriteAllText(external, "outside");
+    var replaced = await LauncherClones.ExtractCloneAsync(name, Package("second", marker), null, default);
+    Check(replaced.Ok && File.ReadAllText(Path.Combine(replaced.Dir, marker)) == "second" &&
+        File.ReadAllText(Path.Combine(replaced.BackupDir!, "wrapper", marker)) == "valid", "clone replacement preserves old checkout");
+    Check(!Directory.EnumerateDirectories(LauncherClones.ClonesDir, ".import-*").Any(), "staging directories released");
+    Check(!(await LauncherClones.ExtractCloneAsync(name, missing, null, default)).Ok, "clone ignores parent marker");
+}
+
 Check(LauncherPipelineWarmup.IsLarpRepo("VGLALALA/vodka-rdna")
+    && LauncherPipelineWarmup.IsLarpRepo("ClemEsBot1/vodka-continued")
     && LauncherPipelineWarmup.IsLarpRepo("skuza-oss/vodka")
     && LauncherPipelineWarmup.IsLarpRepo("gimzzy/GimzzyLarp")
     && LauncherPipelineWarmup.IsLarpRepo("larpcity/larpcity-neo")
     && LauncherPipelineWarmup.IsLarpRepo("ByBogdy/victory-bogdy")
+    && LauncherPipelineWarmup.IsLarpRepo("DKSus17/Suspect")
     && !LauncherPipelineWarmup.IsLarpRepo("owner/vodka-other")
-    && !LauncherPipelineWarmup.IsLarpRepo("TrustNo1/Darner"), "VODKA and larp-family pipeline detection");
+    && !LauncherPipelineWarmup.IsLarpRepo("TrustNo1/Darner"), "VODKA, Suspect and larp-family pipeline detection");
+string suspectPackCache = Path.Combine(root, "suspect-pack-cache");
+Directory.CreateDirectory(Path.Combine(suspectPackCache, "pipelines", "blobs-windows-v1-deadbeef-plain"));
+File.WriteAllBytes(Path.Combine(suspectPackCache, "pipelines", "blobs-windows-v1-deadbeef-plain", "blobs.data"), [1, 2, 3, 4]);
+File.WriteAllBytes(Path.Combine(suspectPackCache, "pipelines", "created-pipelines.bin"), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+Check(LauncherPipelineWarmup.IndexStamp.Read(suspectPackCache, isLarp: true).Size == 9
+    && LauncherPipelineWarmup.OutputLarp(suspectPackCache, null).Produced,
+    "Suspect pipelines/created-pipelines.bin index and blobs-windows-v1-*/blobs.data packfile detection");
 string cache = Path.Combine(root, "cache-diagnostic");
 Directory.CreateDirectory(Path.Combine(cache, "pipelines"));
 File.WriteAllBytes(Path.Combine(cache, "pipelines", "created-shaders.bin"), [1, 2, 3]);

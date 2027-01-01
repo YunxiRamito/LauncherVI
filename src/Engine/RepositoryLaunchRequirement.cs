@@ -9,6 +9,7 @@ internal sealed record RepositoryLaunchRequirement(string Minimum, string Contra
     internal static readonly Version Current = typeof(RepositoryVersion).Assembly.GetName().Version ?? new Version(0, 0, 0, 0);
     internal static readonly RepositoryLaunchRequirement Legacy = new("", "", true);
     private static readonly Version NativeMinimum = new(1, 1, 0, 1);
+    private static readonly Version EngineHookMinimum = LauncherEngineHook.MinimumVersion;
     internal bool AllowsLegacyFallback => Allowed && Contract.Length == 0;
 
     internal static RepositoryLaunchRequirement Read(string repo, JsonObject item, Version? current = null)
@@ -25,10 +26,12 @@ internal sealed record RepositoryLaunchRequirement(string Minimum, string Contra
         if (hasMinimum && required is null)
             return new("", protocol, false);
         bool native = LauncherPortRegistry.IsNerrNative(repo, Value(item["name"]));
-        bool supported = !hasContract ? !native : protocol switch
+        bool engineHook = LauncherPortRegistry.IsEngineHook(repo);
+        bool supported = !hasContract ? (!native && !engineHook) : protocol switch
         {
-            "standard-v1" => !native && HasStandardEntry(item),
+            "standard-v1" => !native && !engineHook && HasStandardEntry(item),
             "nerr-native-v1" => native && required >= NativeMinimum && HasStandardEntry(item) && HasNativeCommands(item),
+            "enginehook-v1" => engineHook && required >= EngineHookMinimum && HasStandardEntry(item) && HasEngineHookCommands(item),
             _ => false,
         };
         return new(label, protocol, supported && (required is null || (current ?? Current) >= required));
@@ -68,6 +71,25 @@ internal sealed record RepositoryLaunchRequirement(string Minimum, string Contra
             Is(args[0], "--play") && item["shaderCache"] is JsonObject cache &&
             Is(cache["defaultPath"], "{cacheDir}/nerr-native") && cache["precompile"] is JsonObject prepare &&
             prepare["arguments"] is JsonArray { Count: 1 } switches && Is(switches[0], "--prepare");
+    }
+
+    private static bool HasEngineHookCommands(JsonObject item)
+    {
+        static bool DeclaresForbiddenDataDir(JsonObject spec) =>
+            spec["environment"] is JsonObject env
+            && env.Any(pair => string.Equals(pair.Key, LauncherEngineHook.DataDirEnvVar, StringComparison.OrdinalIgnoreCase));
+
+        return item["executable"] is JsonObject exe && Is(exe["entryPoint"], "enginehook.exe")
+            && item["launch"] is JsonObject play && play["arguments"] is JsonArray { Count: 2 } args
+            && Is(args[0], "play") && Is(args[1], "{gameDir}/game_scarlett_master.exe")
+            && !DeclaresForbiddenDataDir(play)
+            && item["shaderCache"] is JsonObject cache
+            && Is(cache["environmentVariable"], LauncherEngineHook.CacheDirEnvVar)
+            && Is(cache["defaultPath"], "{cacheDir}")
+            && cache["precompile"] is JsonObject prepare
+            && prepare["arguments"] is JsonArray { Count: 2 } switches
+            && Is(switches[0], "prewarm") && Is(switches[1], "{gameDir}/game_scarlett_master.exe")
+            && !DeclaresForbiddenDataDir(prepare);
     }
 
     internal string Label(string language)

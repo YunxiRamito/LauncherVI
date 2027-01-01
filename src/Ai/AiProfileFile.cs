@@ -17,7 +17,9 @@ internal sealed record AiProfileFile(string FileName, string? Original)
             !(bindings ? (profile.Id, spec.BaseDir, spec.RelativePath) is
                 ("vodka" or "larp-d", "dataDir", "bindings.ini") or
                 ("revictory", "localAppData", @"{localAppData}\revictory\bindings.txt")
-                : spec.BaseDir == "" && spec.RelativePath == @"{titleId}\settings.ini"))
+                : (spec.BaseDir == "" && spec.RelativePath == @"{titleId}\settings.ini")
+                  || (profile.Id == "enginehook" && spec.BaseDir == "dataDir"
+                      && spec.RelativePath == @"enginehook\enginehook-settings.ini")))
             throw new InvalidDataException();
         string file = bindings
             ? LauncherPortIniStore.ResolveControlsIniPath(profile, data, install)
@@ -28,7 +30,9 @@ internal sealed record AiProfileFile(string FileName, string? Original)
             "revictory" => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "revictory", "bindings.txt"),
             _ => ""
-        } : Path.Combine(data, LauncherPortIniStore.DefaultTitleId, "settings.ini");
+        } : profile.Id == "enginehook"
+            ? Path.Combine(data, "enginehook", "enginehook-settings.ini")
+            : Path.Combine(data, LauncherPortIniStore.DefaultTitleId, "settings.ini");
         if (expected.Length == 0 || !file.Equals(expected, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException();
         return file;

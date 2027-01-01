@@ -195,6 +195,11 @@ internal static partial class Program
             var iconOnly = Theme(new { launcherIcon = "brand/icon.png" });
             await store.UpgradeArchiveAsync(Package(iconOnly, ("brand/icon.png", IconHeader(16, 16))), id);
             Assert(store.LoadInstalled().Single().Skin!.LauncherIcon == "brand/icon.png", "icon-only skin reload");
+            var iconRoot = store.LoadInstalled().Single().RootPath;
+            Assert((await LauncherSkinValidation.ReadIconAsync(iconRoot, "brand/icon.png", default))
+                .SequenceEqual(IconHeader(16, 16)), "read validated skin icon");
+            await AssertThrowsAsync<OperationCanceledException>(() => LauncherSkinValidation.ReadIconAsync(
+                iconRoot, "brand/icon.png", new CancellationToken(true)), "cancel skin icon load");
             var sharedIcon = Theme(new { launcherIcon = "icon.png", assets = new[] { "icon.png" } });
             await store.UpgradeArchiveAsync(Package(sharedIcon, ("icon.png", IconHeader(1024, 1024))), id);
             await Reject("missing icon", iconOnly);
@@ -205,6 +210,20 @@ internal static partial class Program
             byte[] oversizedIcon = IconHeader(16, 16);
             Array.Resize(ref oversizedIcon, LauncherSkinValidation.MaxIconBytes + 1);
             await Reject("oversized icon", iconOnly, ("brand/icon.png", oversizedIcon));
+            const string iconIndex = "icons/slots.json";
+            var artTheme = Theme(new { assets = new[] { iconIndex, "face.png" } });
+            const string map = """{"overview":"album","settings.general":"face.png","navigation.home":"face.png"}""";
+            await store.UpgradeArchiveAsync(Package(artTheme, (iconIndex, Bytes(map)), ("face.png", IconHeader(256, 256))), id);
+            var album = store.LoadInstalled().Single().Skin!;
+            Assert(album.AlbumOverview && album.SlotIcons.Count == 2 && album.SlotIcons["settings.general"] == "face.png",
+                "album and slot images survive install and reload");
+            foreach (string bad in new[] { "[]", "{", """{"overview":"album"}""",
+                """{"settings.general":"../face.png"}""", """{"settings.general":"not-listed.png"}""",
+                """{"settings.general":"face.png","settings.general":"face.png"}""",
+                """{"titlebar.caption":"face.png"}""", """{"settings.general":false}""" })
+                await Reject("bad icon map", artTheme, (iconIndex, Bytes(bad)), ("face.png", IconHeader(32, 32)));
+            await Reject("rectangular slot icon", artTheme, (iconIndex, Bytes(map)), ("face.png", IconHeader(90, 60)));
+            await Reject("large icon map", artTheme, (iconIndex, Bytes(map.PadRight(16385))), ("face.png", IconHeader(32, 32)));
             const string navXml = """<Layout dock="bottom"><Slot id="navigation.home"/></Layout>""";
             object Nav(string name) => Theme(new { layouts = new Dictionary<string, string> { [name] = "nav.xml" } });
             const string nested = "navigation.settings.personalization";

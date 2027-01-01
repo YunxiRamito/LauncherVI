@@ -10,6 +10,63 @@ if (args.Length >= 2 && args[0] == "--mock-host")
 {
     string mode = args[1];
     string pipeName = args.Length >= 3 ? args[2] : "";
+    if (mode is "paired" or "paired-early" or "scout-only")
+    {
+        bool paired = mode != "scout-only";
+        if (pipeName != (paired ? "--cloud-save-backup" : "--star-scout-report") ||
+            args.Contains("--result-only") == paired) return 10;
+        bool uploaded = false, switched = false;
+        while (Console.ReadLine() is { } line)
+        {
+            using var frame = System.Text.Json.JsonDocument.Parse(line);
+            var root = frame.RootElement;
+            string? title = root.GetProperty("title").GetString();
+            bool done = root.GetProperty("done").GetBoolean();
+            bool transition = root.TryGetProperty("switchToScout", out var flag) && flag.GetBoolean();
+            if (title == "savesCloudTitle")
+            {
+                if (!paired || switched || done || transition || root.TryGetProperty("sound", out _)) return 11;
+                if (!uploaded && root.GetProperty("percent").GetInt32() != 58) return 12;
+                if (!uploaded) Console.WriteLine("cloud");
+                uploaded = true;
+                continue;
+            }
+            string? sound = root.GetProperty("sound").GetString();
+            if (done)
+                return switched == paired && !transition && title == "noticeScoutSent" && root.GetProperty("ok").GetBoolean()
+                    && sound == (mode == "paired-early" ? "none" : "scout") ? 0 : 13;
+            if (!uploaded || switched || !transition || title != "noticeScoutTitle" || sound != "none" ||
+                (mode == "paired" && root.GetProperty("percent").GetInt32() != 85)) return 14;
+            switched = true;
+            Console.WriteLine("scout");
+        }
+        return 15;
+    }
+    if (mode is "backup-ok" or "backup-failed" or "pack-failed")
+    {
+        bool resultOnly = mode == "pack-failed";
+        if (pipeName != "--cloud-save-backup" || !args.Contains("--title=savesCloudTitle") ||
+            !args.Contains("--accent=#F4CB7D") || !args.Contains("--reduce-motion") ||
+            args.Contains("--result-only") != resultOnly ||
+            (!resultOnly && !args.Contains("--detail=Uploading: 0.00/1.00 MB"))) return 5;
+        int frames = 0;
+        while (Console.ReadLine() is { } line)
+        {
+            using var frame = System.Text.Json.JsonDocument.Parse(line);
+            var root = frame.RootElement;
+            if (root.GetProperty("title").GetString() != "savesCloudTitle" || root.TryGetProperty("sound", out _)) return 6;
+            if (root.GetProperty("done").GetBoolean())
+            {
+                bool success = mode == "backup-ok";
+                return frames == (resultOnly ? 0 : 2) && root.GetProperty("ok").GetBoolean() == success &&
+                    root.GetProperty("text").GetString() == (success ? "Backed up 1/1" : "savesCloudUploadFailed") ? 0 : 7;
+            }
+            if (root.GetProperty("percent").GetInt32() != (frames == 0 ? 58 : 100) ||
+                root.GetProperty("text").GetString() != (frames == 0 ? "Uploading: 0.58/1.00 MB" : "Uploading: 1.00/1.00 MB")) return 8;
+            Console.WriteLine(++frames);
+        }
+        return 9;
+    }
     if (mode == "stall")
     {
         Thread.Sleep(20_000);
@@ -93,6 +150,7 @@ static LauncherInfoWindowClient NewClient(Func<Process> factory, int connectTime
     LauncherRuntime.Settings.Notifications.Enabled = true;
     LauncherRuntime.Settings.Notifications.Quiet = false;
     LauncherRuntime.Settings.Notifications.AvoidFullscreen = false;
+    LauncherRuntime.Settings.Notifications.ScoutSound = false;
     LauncherRuntime.Settings.Notifications.Volume = 0;
     LauncherRuntime.Settings.Notifications.DisabledIds.Clear();
     FullscreenApp.IsActive = false;
@@ -106,6 +164,158 @@ static LauncherInfoWindowClient NewClient(Func<Process> factory, int connectTime
     client.Attach(new DispatcherQueue(), new LauncherText(),
         () => new NoticeAppearance("Dark", "Mica", "Windows11", "#FF5C9D", true), () => 1);
     return client;
+}
+
+static Process BackupHost(string mode, TaskCompletionSource<int> exited)
+{
+    var child = MakeSelfHost(mode);
+    child.EnableRaisingEvents = true;
+    child.Exited += (_, _) => exited.TrySetResult(child.ExitCode);
+    return child;
+}
+
+// The real WinUI dispatcher serializes both posted callbacks and their continuations.
+{
+    var dispatcher = new DispatcherQueue();
+    async Task<bool> CheckContinuationAsync()
+    {
+        await Task.Yield();
+        return dispatcher.HasThreadAccess;
+    }
+    Task<bool>? check = null;
+    dispatcher.TryEnqueue(() => check = CheckContinuationAsync());
+    Assert(await check!.WaitAsync(TimeSpan.FromSeconds(5)), "Continuation escaped the notice dispatcher");
+}
+
+foreach (string timing in new[] { "normal", "early", "late", "fullscreen" })
+{
+    bool early = timing is "early" or "fullscreen";
+    bool late = timing == "late";
+    int calls = 0;
+    Process? mock = null;
+    var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var client = NewClient(() => { calls++; return mock = BackupHost(early ? "paired-early" : "paired", exited); });
+    LauncherRuntime.Settings.Notifications.Volume = 80;
+    LauncherRuntime.Settings.Notifications.ScoutSound = !early;
+    if (timing == "fullscreen") LauncherRuntime.Settings.Notifications.AvoidFullscreen = FullscreenApp.IsActive = true;
+    var scout = new StarScoutReportHost { WaitForBackup = true, Percent = late ? 0 : 15 };
+    void UpdateScout(int percent) => client.Dispatch(() =>
+    {
+        scout.Percent = percent;
+        scout.Done = scout.Success = percent == 100;
+        client.ScoutChanged(scout);
+    });
+    if (!late) client.ScoutChanged(scout);
+    Assert(calls == 0 && client.QueuedNoticeCount == 0, "Scout overtook the backup decision");
+    var (report, finish) = client.BeginCloudBackup(scout);
+    report(580_000, 1_000_000);
+    if (timing == "fullscreen")
+    {
+        UpdateScout(100);
+        finish(true);
+        client.ReleaseScout(scout);
+        Assert(calls == 0, "Fullscreen did not defer paired notices");
+        FullscreenApp.IsActive = false;
+        client.Dispatch(client.Pump);
+    }
+    Assert(await WaitUntilAsync(() => client.ActiveNoticeVisible, 5000), "Paired upload did not start");
+    Assert(await mock!.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)) == "cloud", "Cloud was not first");
+    if (timing != "fullscreen")
+    {
+        if (!late) UpdateScout(early ? 100 : 85);
+        finish(true);
+        client.ReleaseScout(scout);
+        if (late)
+        {
+            await Task.Delay(60);
+            UpdateScout(85);
+        }
+    }
+    if (!early)
+    {
+        Assert(await mock.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)) == "scout", "No in-place transition");
+        UpdateScout(100);
+    }
+    Assert(await exited.Task.WaitAsync(TimeSpan.FromSeconds(8)) == 0, "Invalid cloud-to-scout frame order or audio");
+    Assert(await WaitUntilAsync(() => !client.HasActiveNotice, 5000) && calls == 1 && client.QueuedNoticeCount == 0,
+        $"Scout replayed after the handoff ({timing})");
+}
+foreach (bool failed in new[] { false, true })
+{
+    int calls = 0;
+    var backupExit = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var scoutExit = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var client = NewClient(() => ++calls == 1 && failed
+        ? BackupHost("pack-failed", backupExit) : BackupHost("scout-only", scoutExit));
+    LauncherRuntime.Settings.Notifications.Volume = 80;
+    LauncherRuntime.Settings.Notifications.ScoutSound = true;
+    var scout = new StarScoutReportHost { WaitForBackup = true, Percent = 100, Done = true, Success = true };
+    client.ScoutChanged(scout);
+    Assert(calls == 0, "A completed scout overtook the backup decision");
+    if (failed) client.BeginCloudBackup(scout).Finish(false);
+    client.ReleaseScout(scout);
+    if (failed) Assert(await backupExit.Task.WaitAsync(TimeSpan.FromSeconds(8)) == 0, "Scout hid the failure result");
+    Assert(await scoutExit.Task.WaitAsync(TimeSpan.FromSeconds(8)) == 0 && calls == (failed ? 2 : 1),
+        "Failed or unchanged save stranded the scout result");
+}
+Console.WriteLine("PASS cloud-to-scout: progress, early completion, late start, fullscreen, sound preference, failed and unchanged backup");
+
+foreach (string scenario in new[] { "success", "failure", "canceled-scout", "disabled-progress", "disabled-result" })
+{
+    bool success = scenario != "failure";
+    int calls = 0;
+    Process? mock = null;
+    var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var client = NewClient(() => { calls++; return mock = BackupHost(success ? "backup-ok" : "backup-failed", exited); });
+    LauncherRuntime.Settings.Notifications.Volume = 100;
+    LauncherRuntime.Settings.Notifications.ScoutSound = true;
+    StarScoutReportHost? scout = scenario is "success" or "failure" ? null : new() { WaitForBackup = true, Percent = 85 };
+    if (scenario == "disabled-progress") LauncherRuntime.Settings.Notifications.DisabledIds.Add("scout.progress");
+    if (scenario == "disabled-result") LauncherRuntime.Settings.Notifications.DisabledIds.Add("scout.success");
+    var (report, finish) = scout == null ? client.BeginCloudBackup() : client.BeginCloudBackup(scout);
+    report(580_000, 1_000_000);
+    Assert(await WaitUntilAsync(() => client.ActiveNoticeVisible && client.ActiveNoticePid != null, 5000), "Cloud backup did not start InfoHost");
+    Assert(await mock!.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)) == "1", "Missing upload progress");
+    report(1_000_000, 1_000_000);
+    Assert(await mock.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5)) == "2", "Missing final byte count");
+    if (scout != null) client.Dispatch(() =>
+    {
+        scout.Canceled = scenario == "canceled-scout";
+        scout.Success = scenario == "disabled-result";
+        scout.Done = scout.Canceled || scout.Success;
+        client.ScoutChanged(scout);
+    });
+    finish(success);
+    finish(!success);
+    if (scout != null) client.ReleaseScout(scout);
+    Assert(await exited.Task.WaitAsync(TimeSpan.FromSeconds(8)) == 0 && calls == 1, "Backup did not show the confirmed result exactly once");
+    Assert(await WaitUntilAsync(() => !client.HasActiveNotice, 5000) && calls == 1, "Canceled or disabled scout replayed");
+}
+{
+    var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var client = NewClient(() => BackupHost("pack-failed", exited));
+    client.BeginCloudBackup().Finish(false);
+    Assert(await exited.Task.WaitAsync(TimeSpan.FromSeconds(8)) == 0, "Packing failure must show only the failure result");
+}
+{
+    int calls = 0;
+    using var client = NewClient(() => { calls++; return MakeSelfHost("stall"); });
+    var settings = LauncherRuntime.Settings.Notifications;
+    settings.Quiet = true;
+    client.BeginCloudBackup().Finish(true);
+    Assert(calls == 0, "Muted backup started InfoHost");
+    settings.Quiet = false;
+    var cancel = client.BeginCloudBackup();
+    cancel.Report(0, 100);
+    Assert(await WaitUntilAsync(() => client.ActiveNoticeVisible, 5000), "Cancelled upload did not start");
+    cancel.Finish(null);
+    Assert(await WaitUntilAsync(() => !client.HasActiveNotice, 3000), "Cancelled backup kept InfoHost open");
+    var late = client.BeginCloudBackup();
+    client.ResetAccount();
+    late.Finish(true);
+    Assert(await WaitUntilAsync(() => !client.HasActiveNotice, 3000) && calls == 2, "Backup outlived login");
+    Console.WriteLine("PASS cloud backup: started, confirmed, failed, cancelled, muted and signed out");
+    if (args.Contains("--cloud-only")) return 0;
 }
 
 {
@@ -182,13 +392,25 @@ static LauncherInfoWindowClient NewClient(Func<Process> factory, int connectTime
     Console.WriteLine("PASS: stale, resolved and already-visible repository reminders do not replay");
 }
 
+{
+    using var first = NewClient(() => throw new IOException());
+    using var second = NewClient(() => throw new IOException());
+    int delivered = 0;
+    first.Dispose();
+    first.Dispatch(() => delivered += 10);
+    second.Dispatch(() => delivered++);
+    Assert(delivered == 1, "Only the live window receives callbacks");
+    Console.WriteLine("PASS: separate notification client lifetimes");
+}
+
 // 1. Synchronous failure and reentrant callbacks must not recurse into another host launch.
 {
     int calls = 0;
-    using var client = NewClient(() =>
+    LauncherInfoWindowClient? owner = null;
+    using var client = owner = NewClient(() =>
     {
         if (++calls < 100)
-            LauncherInfoWindowClient.Current!.Enqueue("ports.done", $"next {calls}", "");
+            owner!.Enqueue("ports.done", $"next {calls}", "");
         throw new IOException("fixture startup failure");
     });
     LauncherRuntime.Settings.Notifications.AvoidFullscreen = true;

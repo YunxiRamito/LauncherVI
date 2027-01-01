@@ -35,8 +35,11 @@ internal static partial class LauncherBenchmarkCollector
         DateTimeOffset? runStartedAt = null,
         Task<GameRunExitOutcome>? exitOutcomeTask = null,
         Action<ScoutCaptureFeedback>? captureFeedback = null,
-        Func<BenchmarkTelemetryPayload, Task>? localReport = null)
+        Func<BenchmarkTelemetryPayload, Task>? localReport = null,
+        Func<StarScoutReportHost>? startScout = null, StarScoutReportHost? pairedScout = null)
     {
+        // Even an ineligible run must settle the notification handoff on the dispatcher.
+        using var pendingScout = pairedScout;
         if (process is null || string.IsNullOrWhiteSpace(repo) || !isConsented())
             return;
 
@@ -228,7 +231,10 @@ internal static partial class LauncherBenchmarkCollector
             try { endedAt = tracked.ExitTime.ToUniversalTime(); }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
             int durationSec = ScoutCapture.SessionSeconds(startedAt, endedAt);
-            using var scoutToast = durationSec >= 10 ? StarScoutReportHost.TryStart() : null;
+            bool showScout = durationSec >= 10;
+            if (!showScout) pendingScout?.FirstUpdate.TrySetResult();
+            using var standalone = showScout && pendingScout == null ? startScout?.Invoke() : null;
+            var scoutToast = showScout ? pendingScout ?? standalone : null;
             scoutToast?.SendProgress(15, "收集零碎的帧数碎片...");
 
             BenchmarkFrameStats? frameStats = null;
@@ -1106,14 +1112,15 @@ internal static partial class LauncherBenchmarkCollector
 /// <summary>
 /// Keep data collection independent from notification preferences and window lifetime.
 /// </summary>
-internal sealed class StarScoutReportHost : IDisposable
+internal sealed class StarScoutReportHost(LauncherInfoWindowClient client) : IDisposable
 {
+    internal bool WaitForBackup { get; set; }
+    internal readonly TaskCompletionSource FirstUpdate = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal int Percent { get; private set; }
     internal bool Done { get; private set; }
     internal bool Success { get; private set; }
     internal bool Canceled { get; private set; }
 
-    internal static StarScoutReportHost TryStart() => new();
 
     internal void SendProgress(int percent, string _) => Update(percent, false, false, false);
     internal void Complete(bool ok, string _) => Update(100, true, ok, false);
@@ -1121,8 +1128,7 @@ internal sealed class StarScoutReportHost : IDisposable
 
     private void Update(int percent, bool done, bool ok, bool canceled)
     {
-        var client = LauncherInfoWindowClient.Current;
-        client?.Dispatch(() =>
+        client.Dispatch(() =>
         {
             if (Done) return;
             Percent = percent;

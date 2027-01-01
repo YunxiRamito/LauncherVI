@@ -243,14 +243,14 @@ internal static class DownloadRetryChecks
         }
     }
 
-    private sealed class PauseOnce(string task) : IProgress<(long Received, long Total)>
+    private sealed class PauseOnce(LauncherDownloadGate transfers, string task) : IProgress<(long Received, long Total)>
     {
         internal readonly TaskCompletionSource Paused = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int Calls;
         public void Report((long Received, long Total) value)
         {
             if (++Calls != 1) return;
-            LauncherDownloadGate.SetPaused(task, true);
+            transfers.SetPaused(task, true);
             Paused.TrySetResult();
         }
     }
@@ -267,6 +267,7 @@ internal static class DownloadRetryChecks
 
     private static async Task CheckDownloadControlsAsync(string root, Action<bool, string> check)
     {
+        var transfers = new LauncherDownloadGate();
         const string task = "fixture-repo";
         var data = new byte[240_000];
         new Random(42).NextBytes(data);
@@ -294,14 +295,14 @@ internal static class DownloadRetryChecks
         int prefix = 0;
         foreach (bool cancel in new[] { true, false })
         {
-            using var context = LauncherDownloadGate.Bind(task);
+            using var context = transfers.Bind(task);
             using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var progress = new PauseOnce(task);
+            var progress = new PauseOnce(transfers, task);
             var transfer = downloader.DownloadAsync(asset, dir, null, progress, stop.Token, idleTimeout: TimeSpan.FromMilliseconds(120));
             await Task.WhenAny(transfer, progress.Paused.Task).WaitAsync(stop.Token);
             if (!progress.Paused.Task.IsCompleted) await transfer;
             await Task.Delay(220);
-            check(LauncherDownloadGate.IsPaused(task) && progress.Calls == 1 && !transfer.IsCompleted &&
+            check(transfers.IsPaused(task) && progress.Calls == 1 && !transfer.IsCompleted &&
                 File.ReadAllText(destination) == "installed", "paused download survives idle timeout without publishing");
             if (cancel)
             {
@@ -316,19 +317,19 @@ internal static class DownloadRetryChecks
             }
             else
             {
-                LauncherDownloadGate.SetPaused(task, false);
+                transfers.SetPaused(task, false);
                 await transfer;
                 check(requests == 2 && offset == prefix && data.SequenceEqual(File.ReadAllBytes(destination)) &&
                     !File.Exists(destination + ".part"), "resume uses the previous Range and verifies the final payload");
             }
-            check(!LauncherDownloadGate.CanPause(task), "no pause action after a transfer ends");
+            check(!transfers.CanPause(task), "no pause action after a transfer ends");
         }
 
-        using var scope = LauncherDownloadGate.Bind(task);
+        using var scope = transfers.Bind(task);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var transitions = new List<bool>();
-        void Changed() => transitions.Add(LauncherDownloadGate.CanPause(task));
-        LauncherDownloadGate.ActivityChanged += Changed;
+        void Changed() => transitions.Add(transfers.CanPause(task));
+        transfers.ActivityChanged += Changed;
         try
         {
             using var first = new CancellationTokenSource();
@@ -337,19 +338,19 @@ internal static class DownloadRetryChecks
             using var two = new LauncherDownloadGate.Body(second, TimeSpan.FromSeconds(1));
             check(transitions.SequenceEqual([true]), "first stream enables pause before any bytes arrive");
         }
-        finally { LauncherDownloadGate.ActivityChanged -= Changed; }
+        finally { transfers.ActivityChanged -= Changed; }
         check(transitions.SequenceEqual([true, false]), "last stream disables pause before verification");
         using (var idle = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token))
         using (var body = new LauncherDownloadGate.Body(idle, TimeSpan.FromMilliseconds(120)))
         using (var held = new HeldRead())
         {
             var inflight = body.ReadAsync(held, new byte[1]);
-            LauncherDownloadGate.SetPaused(task, true);
+            transfers.SetPaused(task, true);
             await Task.Delay(220, timeout.Token);
             held.Ready.TrySetResult();
             check(!inflight.IsCompleted && !idle.IsCancellationRequested,
                 "pausing an in-flight read disarms its network idle timer");
-            LauncherDownloadGate.SetPaused(task, false);
+            transfers.SetPaused(task, false);
             check(await inflight == 1, "resuming releases the held bytes");
             using var stalled = new HeldRead();
             bool expired = false;
