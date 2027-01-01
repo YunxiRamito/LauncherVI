@@ -5,6 +5,7 @@ public sealed partial class SettingsPane
 {
     private sealed class WorkshopView
     {
+        internal UrsaLicenseSession PackLicenses { get; set; } = new();
         internal readonly WorkshopInstallNotifications Installs = new();
         internal readonly WorkshopUpdateNotifications Updates = new();
         internal readonly ModuleEvent<object?> TransferChanged = new();
@@ -20,6 +21,7 @@ public sealed partial class SettingsPane
 
     private sealed class LocalView
     {
+        internal Func<WorkshopInstalledRecord, string, string>? ReadPackLicense { get; set; }
         internal event EventHandler? PluginsChanged;
         internal event EventHandler? ModsChanged;
         internal int Subscribers => (PluginsChanged?.GetInvocationList().Length ?? 0) + (ModsChanged?.GetInvocationList().Length ?? 0);
@@ -56,7 +58,10 @@ public sealed partial class SettingsPane
         using var first = new ModuleManager(faults.Add);
         WorkshopReceivers Receivers(ModuleManager owner) => new(owner.Mod, owner.Plugin, owner.Update, owner.Workshop, owner.Widgets);
         view.BindWorkshopNotifications(Receivers(first));
+        var firstLicenses = view.WorkshopControl.PackLicenses;
         view.BindWorkshopNotifications(Receivers(first));
+        Require(ReferenceEquals(view.ModsControl.ReadPackLicense?.Target, firstLicenses) &&
+            firstLicenses.Lifetime == first.Workshop.Token, "license reader must use the original workshop scope");
         int subscribers = 0, home = 0, completed = 0;
         changes.Plugins.Subscribe(first.Plugin, "second-plugin", _ => subscribers++);
         changes.Mods.Subscribe(first.Mod, "second-mod", _ => subscribers++);
@@ -96,10 +101,15 @@ public sealed partial class SettingsPane
             "plugin, Mod or widget settings refreshed the wrong panes");
 
         first.Dispose();
+        Require(firstLicenses.Lifetime.IsCancellationRequested && view.ModsControl.ReadPackLicense is null,
+            "closed workshop retained the license reader");
         Require(view.PluginsControl.Subscribers == 0 && view.ModsControl.Subscribers == 0 &&
             view.DanmakuWidgetChanged is null, "native event bridge retained a closed window");
         using var next = new ModuleManager(faults.Add);
         view.BindWorkshopNotifications(Receivers(next));
+        Require(!ReferenceEquals(view.WorkshopControl.PackLicenses, firstLicenses) &&
+            ReferenceEquals(view.ModsControl.ReadPackLicense?.Target, view.WorkshopControl.PackLicenses),
+            "rebound window must receive its own license reader");
         int nextHome = 0;
         view.PluginsChanged.Subscribe(next.Plugin, "home", _ => nextHome++);
         oldPlugin(view, EventArgs.Empty);

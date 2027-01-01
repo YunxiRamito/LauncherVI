@@ -29,7 +29,7 @@ internal sealed class GameExitCoordinator(OperationReports reports, ModuleLifeti
         FallbackFpsCollector? benchmarkFpsObserver, bool exitedBeforeWindow, string? runVersion,
         RepositoryVersion? runContract, string? runPortDir,
         Task<KnownGoodRun?>? recoveryCapture, Func<GameExitResult, string?, Task> record,
-        Func<GameExitRetry, string?, Task<bool>>? restart, Func<Task>? backup = null)
+        Func<GameExitRetry, string?, Task<bool>>? restart, GameExitActions actions)
     {
         void PublishSample(int? exitCode, bool forced, string? summary)
         {
@@ -44,6 +44,7 @@ internal sealed class GameExitCoordinator(OperationReports reports, ModuleLifeti
         bool custom = repo == LauncherLocalRepository.Id;
         using var flow = new GameExitFlow(attempt, lifetime, deferredExit,
             available, PublishSample, retried, sampling?.PreparationCompleted ?? true);
+        using var completion = new GameExitCompletion(deferredExit, lifetime, actions, () => flow.CanPresent, restore);
         var observed = await flow.ObserveAsync(plan?.Exe, custom, exitedBeforeWindow, () => benchmarkFpsObserver?.EnteredWorld,
             run =>
             {
@@ -52,7 +53,7 @@ internal sealed class GameExitCoordinator(OperationReports reports, ModuleLifeti
             },
             run => LaunchRecovery.CompleteAsync(recoveryCapture, run.Evidence.Code, run.Evidence.Seconds,
                 run.Forced, attempt.Settings.SafeMode),
-            release);
+            release, plan == null ? null : completion);
         if (observed is not { } result) return;
         var outcome = result.Evidence;
         int code = outcome.Code;
@@ -65,7 +66,9 @@ internal sealed class GameExitCoordinator(OperationReports reports, ModuleLifeti
         if (!result.Crashed)
         {
             await flow.PresentAsync(() => hintChanged(result.Forced ? text("launchForceStopped") : null),
-                restore, exitedBeforeWindow, backup);
+                restore, exitedBeforeWindow || plan == null,
+                () => completion.CompleteAsync(Task.WhenAll(flow.Background, sampling?.SamplerFinished ?? Task.CompletedTask)),
+                completion.WantsExit);
             return;
         }
 
@@ -96,7 +99,7 @@ internal sealed class GameExitCoordinator(OperationReports reports, ModuleLifeti
         }
 
         if (!flow.CanPresent) return;
-        await flow.PresentAsync(() => hintChanged(null), restore, exitedBeforeWindow, backup);
+        await flow.PresentAsync(() => hintChanged(null), restore, exitedBeforeWindow, null);
         if (!flow.CanPresent) return;
         GameCrashAnalysis? analysis = null;
         if (plan is not null)

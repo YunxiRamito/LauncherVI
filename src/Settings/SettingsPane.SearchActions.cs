@@ -199,6 +199,9 @@ public sealed partial class SettingsPane
         {
             var initial = new LaunchSettings();
             var launch = settings.Launch;
+            Add(_text("settingsGameExitLabel"), launch.ExitAfterGame, initial.ExitAfterGame,
+                exit => _text(exit ? "settingsGameExitQuit" : "settingsGameExitShow"),
+                (target, value) => target.Launch.ExitAfterGame = value);
             Add(_text("oneClickLaunchLabel"), launch.OneClickLaunch, initial.OneClickLaunch, Toggle, (target, v) => target.Launch.OneClickLaunch = v);
             Add(_text("memoryCleanupLabel"), launch.CleanMemoryBeforeGame, initial.CleanMemoryBeforeGame, Toggle,
                 (target, v) => target.Launch.CleanMemoryBeforeGame = v);

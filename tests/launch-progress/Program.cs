@@ -335,7 +335,9 @@ Assert(runCs.Contains("captureRecovery: multiplayer is null") &&
     runCs.Contains("MultiplayerLaunch.Fresh(connection)") &&
     runCs.IndexOf("multiplayer.RecordAsync", StringComparison.Ordinal) >
         runCs.IndexOf("if (started is not { } game) return false;", StringComparison.Ordinal) &&
-    launchCs.Contains("multiplayer ? null : (retry, version) => RestartGameAsync("),
+    launchCs.Contains("multiplayer ? null : (retry, version) => RestartGameAsync(") &&
+    launchCs.Contains("new GameExitActions(() => _settingsSession.Current.Launch.ExitAfterGame, ExitFromTray,") &&
+    launchCs.Contains("BackupAfterGameAsync(cloud, retry, pairedScout)"),
     "multiplayer resolves after plugins, only records a started game and never captures or retries as single player");
 string registration = File.ReadAllText(Path.Combine(repoRoot, "src", "Engine", "LauncherRepositoryRegistration.cs"));
 string verifyCurrent = MethodBody(registration, "VerifyCurrentAsync(");

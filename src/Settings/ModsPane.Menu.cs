@@ -123,7 +123,7 @@ public sealed partial class ModsPane
                 managePack.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
                 checkPack.Visibility = pending ? Visibility.Collapsed : Visibility.Visible;
                 managePack.IsEnabled = checkPack.IsEnabled = repairPack.IsEnabled = editable;
-                activate.Visibility = WorkshopPane.IsUrsaInstallation(mod)
+                activate.Visibility = UrsaLicenseSession.IsUrsaInstallation(mod)
                     ? Visibility.Visible : Visibility.Collapsed;
                 activate.IsEnabled = editable && currentHealth == ModHealth.Ready;
                 folder.IsEnabled = PackFolder(mod) is not null;
