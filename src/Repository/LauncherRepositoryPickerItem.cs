@@ -91,6 +91,13 @@ internal sealed class LauncherRepositoryPickerItem : INotifyPropertyChanged
     /// <summary>一级页紧跟在仓库名后的已装版本号（含前置间隔，如 <c>  v0.6.3 中文版</c>）；未装为空。</summary>
     internal string InlineVersionText { get; init; } = string.Empty;
 
+    internal string RecommendationText { get; init; } = string.Empty;
+    internal bool IsRecommended => RecommendationText.Length > 0;
+    // Create each visual on demand. A recycled container must never inherit another row's badge.
+    internal Func<UIElement>? RecommendationFactory { get; init; }
+    internal UIElement? RecommendationBadge => RecommendationFactory?.Invoke();
+    internal Visibility RecommendationVisibility => IsRecommended ? Visibility.Visible : Visibility.Collapsed;
+
     /// <summary>版本号与已下架标记的语义画刷（在线绿 / 已下架暖琥珀）。</summary>
     internal Brush? VersionTagBrush { get; init; }
 
@@ -110,7 +117,9 @@ internal sealed class LauncherRepositoryPickerItem : INotifyPropertyChanged
     internal Visibility RepoRowVisibility => IsVersionItem ? Visibility.Collapsed : Visibility.Visible;
     internal Visibility VersionRowVisibility => IsVersionItem ? Visibility.Visible : Visibility.Collapsed;
     internal Visibility InlineVersionVisibility =>
-        !IsVersionItem && InlineVersionText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        !IsVersionItem && !IsRecommended && InlineVersionText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    internal Visibility RecommendedVersionVisibility =>
+        IsRecommended && InlineVersionText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     internal string LauncherRequirement { get; init; } = string.Empty;
     internal string LauncherUpdateText { get; init; } = string.Empty;
     internal bool RequiresLauncherUpdate => LauncherRequirement.Length > 0;
@@ -233,9 +242,10 @@ internal sealed class LauncherRepositoryPickerItem : INotifyPropertyChanged
 
     private string BuildAutomationName()
     {
+        string title = IsRecommended ? $"{Title} · {RecommendationText}" : Title;
         string body = Brands.Length == 0
-            ? $"{Title} · {Repo} · {Status}"
-            : $"{Title} · {Repo} · {Status} · {Brands}";
+            ? $"{title} · {Repo} · {Status}"
+            : $"{title} · {Repo} · {Status} · {Brands}";
         return NewBadgeVisibility == Visibility.Visible ? $"{body} · {NewBadgeText}" : body;
     }
 

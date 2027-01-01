@@ -33,6 +33,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private IReadOnlyList<RepositoryRecord> _previews = [];
     private readonly List<LauncherRepositoryPickerItem> _items = [];
     private readonly HashSet<string> _brands = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlySet<string> _recommended = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     /// <summary>这次「有更新、还没点开」的仓库（按目录里的 repo 标识）；点开即移出。</summary>
     private readonly HashSet<string> _unreadRepos = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>记录当前层级下已展开简介/更新日志的条目 key，后台图标刷新 Rebuild 时不收起用户刚看的内容。</summary>
@@ -130,9 +131,12 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     // icons, hit the network or rescan the file system while browsing the shelf.
     internal IEnumerable<RepositoryRecord> VisibleProjects() => _repositories
         .Where(MatchesBrand)
-        .OrderByDescending(repo => repo.Versions.Any(version => IsDeployed(repo.Repo, version.Name)))
+        .OrderByDescending(repo => IsRecommended(repo.Repo))
+        .ThenByDescending(repo => repo.Versions.Any(version => IsDeployed(repo.Repo, version.Name)))
         .ThenByDescending(LatestBuildDate)
         .ThenBy(repo => repo.Repo, StringComparer.OrdinalIgnoreCase);
+
+    internal bool IsRecommended(string repo) => _recommended.Contains(repo);
 
     internal bool IsDeployed(string repo, string version) => _installedSnapshot?.Invoke(repo, version) == true;
 
@@ -926,6 +930,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 ApplyLevelChrome();
             }
         }
+        // Resolve once per catalog/filter snapshot for both lists, even on the version page.
+        // Searching can hide a recommendation but must never promote a different repository.
+        _recommended = RepositoryRecommendations.Select(_repositories.Where(MatchesBrand), _brands);
         PreviewInvalidated?.Invoke();
         var isInstalled = _installedSnapshot;
         RepositoryRecord? activeVersionRepo = null;
@@ -942,7 +949,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         else
         {
             _hiddenVersionCount = 0;
-            // 一级页按「已部署置顶 → 更多仓库」分区，同组内按最近构建时间排。
+            // 置顶推荐后保留原有的部署状态和构建时间排序。
             foreach (var repository in VisibleProjects())
                 nextItems.Add(CreateRepositoryItem(repository, isInstalled));
             // 预告不声称支持任何显卡，始终置于一级列表末尾，参与下方的文本搜索。
@@ -999,54 +1006,24 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private List<LauncherRepositoryPickerGroup> BuildRepositoryGroups(IReadOnlyList<LauncherRepositoryPickerItem> items)
     {
-        int installedCount = items.Count(item => item.Installed);
-        int availableCount = items.Count - installedCount;
-        var installed = new LauncherRepositoryPickerGroup
+        // The flattened groups must keep the same order as _items for keyboard navigation.
+        var groups = new List<LauncherRepositoryPickerGroup>(3);
+        foreach (var section in items.GroupBy(item => item.IsRecommended ? "repositoryRecommended"
+                     : item.Installed ? "repositoryGroupInstalled" : "repositoryGroupAvailable"))
         {
-            Title = GroupTitleOf(_text.Get("repositoryGroupInstalled")),
-            CountText = installedCount.ToString(CultureInfo.CurrentCulture),
-            TitleBrush = _installedBrush,
-            CountBrush = _mutedBrush,
-            DotBrush = _installedBrush,
-            DotVisibility = Visibility.Visible,
-            TopDividerVisibility = Visibility.Collapsed,
-        };
-        var available = new LauncherRepositoryPickerGroup
-        {
-            Title = GroupTitleOf(_text.Get("repositoryGroupAvailable")),
-            CountText = availableCount.ToString(CultureInfo.CurrentCulture),
-            TitleBrush = _mutedBrush,
-            CountBrush = _mutedBrush,
-            DotVisibility = Visibility.Collapsed,
-            TopDividerVisibility = Visibility.Visible,
-        };
-        foreach (var item in items)
-        {
-            if (item.Installed)
-                installed.Add(item);
-            else
-                available.Add(item);
-        }
-
-        var groups = new List<LauncherRepositoryPickerGroup>(2);
-        if (installed.Count > 0)
-            groups.Add(installed);
-        if (available.Count > 0)
-        {
-            if (groups.Count == 0)
+            bool installed = section.Key == "repositoryGroupInstalled";
+            var group = new LauncherRepositoryPickerGroup
             {
-                available = new LauncherRepositoryPickerGroup
-                {
-                    Title = available.Title,
-                    CountText = available.CountText,
-                    TitleBrush = available.TitleBrush,
-                    CountBrush = available.CountBrush,
-                    DotVisibility = Visibility.Collapsed,
-                    TopDividerVisibility = Visibility.Collapsed,
-                };
-                available.AddRange(items);
-            }
-            groups.Add(available);
+                Title = GroupTitleOf(_text.Get(section.Key)),
+                CountText = section.Count().ToString(CultureInfo.CurrentCulture),
+                TitleBrush = installed ? _installedBrush : _mutedBrush,
+                CountBrush = _mutedBrush,
+                DotBrush = _installedBrush,
+                DotVisibility = installed ? Visibility.Visible : Visibility.Collapsed,
+                TopDividerVisibility = groups.Count > 0 ? Visibility.Visible : Visibility.Collapsed,
+            };
+            group.AddRange(section);
+            groups.Add(group);
         }
         return groups;
     }
@@ -1071,6 +1048,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             if (!string.Equals(a.Key, b.Key, StringComparison.Ordinal) ||
                 a.IsVersionItem != b.IsVersionItem ||
                 a.PreviewOnly != b.PreviewOnly ||
+                a.RecommendationText != b.RecommendationText ||
                 a.LauncherRequirement != b.LauncherRequirement ||
                 a.LauncherUpdateText != b.LauncherUpdateText ||
                 a.Retired != b.Retired ||
@@ -1264,6 +1242,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         Brush versionBrush = previewOnly || updateRequired ? _mutedBrush : retired ? _retiredBrush : _installedBrush;
         string iconPath = LauncherIcons.Resolve(repository.Repo, repository.Icon);
         bool isNew = !previewOnly && _unreadRepos.Contains(repository.Repo);
+        bool recommended = !previewOnly && IsRecommended(repository.Repo);
         var item = new LauncherRepositoryPickerItem
         {
             Key = repository.Repo,
@@ -1272,6 +1251,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             Retired = retired,
             Repo = repository.Repo,
             Title = repository.Title(_text.Language),
+            RecommendationText = recommended ? _text.Get("repositoryRecommended") : string.Empty,
+            RecommendationFactory = recommended ? () => CreateRecommendationBadge() : null,
             ExpandText = _text.Get("repositoryPickerExpandDesc"),
             CollapseText = _text.Get("repositoryPickerCollapseDesc"),
             Summary = repository.Description(_text.Language),
@@ -1305,11 +1286,83 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         return item;
     }
 
+    // Keep the star next to short names. Measure the localized label once so the
+    // narrow shelf can collapse it without hiding the repository name or checkmark.
+    internal Grid WithRecommendation(TextBlock title)
+    {
+        var host = new Grid();
+        var line = new Grid { ColumnSpacing = 6, HorizontalAlignment = HorizontalAlignment.Left };
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var full = CreateRecommendationBadge();
+        full.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+        double threshold = Math.Ceiling(full.DesiredSize.Width) + line.ColumnSpacing + 50;
+        var slot = new Border { Child = full };
+        Grid.SetColumn(slot, 1);
+        line.Children.Add(title);
+        line.Children.Add(slot);
+        host.Children.Add(line);
+        Border? compact = null;
+        host.SizeChanged += (_, args) =>
+        {
+            var next = args.NewSize.Width < threshold ? (compact ??= CreateRecommendationBadge(true)) : full;
+            if (slot.Child != next) slot.Child = next;
+        };
+        return host;
+    }
+
+    // Both the shelf and picker render the same status. An implicit hide would leave
+    // the old star floating over a recycled row, so exit follows the host transition.
+    internal Border CreateRecommendationBadge(bool compact = false)
+    {
+        string label = _text.Get("repositoryRecommended");
+        var ink = (Brush)Resources[_highContrast ? "PanelTextBrush" : "RecommendationInk"];
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        content.Children.Add(new FontIcon
+        {
+            FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+            Glyph = "\uE735", FontSize = 12, Foreground = ink, VerticalAlignment = VerticalAlignment.Center,
+        });
+        if (!compact)
+            content.Children.Add(new TextBlock
+            {
+                Text = label, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = ink, VerticalAlignment = VerticalAlignment.Center,
+            });
+        var badge = new Border
+        {
+            Name = "RecommendationBadge", Child = content,
+            Padding = compact ? new Thickness(3, 2, 3, 2) : new Thickness(6, 2, 9, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            CornerRadius = RoundedCorners ? new CornerRadius(5, 12, 12, 5) : new CornerRadius(0),
+            Background = (Brush)Resources[_highContrast ? "PanelSurfaceBrush" : "RecommendationFill"],
+            BorderBrush = ink, BorderThickness = new Thickness(_highContrast ? 1 : 0),
+        };
+        AutomationProperties.SetName(badge, label);
+        if (compact) ToolTipService.SetToolTip(badge, label);
+        if (!ReduceMotion && !_highContrast && _motionEffects == AppearanceMotionEffects.Full)
+            LauncherButtonMotion.AttachFade(badge, 167);
+        return badge;
+    }
+
+    private (Brush Ink, Brush Background) BadgeColors(Brush brush)
+    {
+        // 先合成不透明底色，避免选中行和壁纸的颜色透进徽标。
+        if (!_highContrast && brush is SolidColorBrush ink && _seatBrush is SolidColorBrush surface &&
+            Resources["PanelTextBrush"] is SolidColorBrush text)
+        {
+            var fill = LauncherPalette.Mix(surface.Color, ink.Color, LauncherPalette.StatusTintAlpha / 255d);
+            return (new SolidColorBrush(LauncherPalette.ReadableAccent(ink.Color, fill, text.Color)),
+                new SolidColorBrush(fill));
+        }
+        return (brush, _seatBrush);
+    }
+
     private LauncherRepositoryPickerItem CreateVersionItem(RepositoryVersion version, bool installed)
     {
         bool deployable = version.IsLauncherCompatible && HasLiveDirectory && !version.Retired && version.Builds.Any(build => build.Asset.IsUsable);
         string requirement = version.IsLauncherCompatible ? string.Empty : version.LauncherRequirementLabel(_text.Language);
-        var (glyph, labelKey, brush) = VersionBadge(version, installed, deployable);
+        var (glyph, labelKey, tone) = VersionBadge(version, installed, deployable);
         string label = _text.Get(labelKey);
         string status = labelKey switch
         {
@@ -1319,15 +1372,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             "repositoryBadgeUnavailable" when version.Retired => _text.Get("repositoryPickerRetiredUnavailable"),
             _ => label,
         };
-        // 先合成不透明底色，避免选中行和壁纸的颜色透进徽标。
-        Brush background = _seatBrush;
-        if (!_highContrast && brush is SolidColorBrush ink && _seatBrush is SolidColorBrush surface &&
-            Resources["PanelTextBrush"] is SolidColorBrush text)
-        {
-            var fill = LauncherPalette.Mix(surface.Color, ink.Color, LauncherPalette.StatusTintAlpha / 255d);
-            background = new SolidColorBrush(fill);
-            brush = new SolidColorBrush(LauncherPalette.ReadableAccent(ink.Color, fill, text.Color));
-        }
+        var (brush, background) = BadgeColors(tone);
         IReadOnlyList<string> notes = version.NotesFor(_text.Language);
         string notesText = notes.Count == 0
             ? string.Empty

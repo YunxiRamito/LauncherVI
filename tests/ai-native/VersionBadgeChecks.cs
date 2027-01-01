@@ -25,6 +25,24 @@ public sealed partial class LauncherRepositoryPickerPanel
                 RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light };
             host.Children.Add(picker);
             await picker.CheckRowsAsync(language, dark);
+            var name = new TextBlock { Text = "LarpCity", FontSize = 14, TextTrimming = TextTrimming.CharacterEllipsis };
+            var shelf = picker.WithRecommendation(name);
+            host.Children.Add(shelf);
+            foreach (int space in new[] { 220, 64, 220 })
+            {
+                shelf.Width = space;
+                shelf.UpdateLayout();
+                await Until(() =>
+                {
+                    var mark = FindDescendantByName<Border>(shelf, "RecommendationBadge");
+                    if (mark is not { Child: StackPanel content, ActualWidth: > 0 } ||
+                        content.Children.Count != (space == 64 ? 1 : 2) ||
+                        content.Children[0] is not FontIcon { Glyph: "\uE735" } || name.ActualWidth <= 0) return false;
+                    double x = mark.TransformToVisual(shelf).TransformPoint(default).X;
+                    return x + mark.ActualWidth <= space + 1 && x >= name.ActualWidth - 1;
+                }, $"{language}: shelf title and recommendation fit at {space}");
+            }
+            host.Children.Remove(shelf);
             picker.Shutdown();
             host.Children.Remove(picker);
         }
@@ -96,5 +114,76 @@ public sealed partial class LauncherRepositoryPickerPanel
         _installedOnly = false;
         Rebuild(switchingLevel: true);
         await Until(() => _items.Select(i => i.StatusLabel).SequenceEqual(labels) && _items.All(Fits), $"{language}: live labels restored");
+        await CheckRecommendationsAsync(language, remote);
+    }
+
+    private async Task CheckRecommendationsAsync(string language, RepositoryVersion build)
+    {
+        const string installed = "fixture/local", other = "fixture/online";
+        string label = _text.Get("repositoryRecommended");
+        string installedStatus = string.Format(CultureInfo.CurrentCulture, _text.Get("repositoryRowInstalled"), build.DisplayName);
+        string availableStatus = _text.Get("repositoryRowAvailableNoStars");
+        RepositoryRecord Project(string id, params string[] brands) => new()
+        {
+            Repo = id, Versions = [build], Categories = ["Nvidia", "AMD", "Intel"], RecommendedFor = brands,
+            Titles = new Dictionary<string, string> { ["en"] = id == installed ? "Local" : "Online" }
+        };
+
+        // Drive the picker from memory, without calling Load or persisting a GPU filter.
+        _level = Level.Repositories;
+        SelectedRepo = _versionRepo = installed;
+        SelectedVersion = build.Name;
+        _installedSnapshot = (id, version) => id == installed && version == build.Name;
+        _repositories.Clear();
+        _repositories.Add(Project(installed, "amd"));
+        _repositories.Add(Project(other, "nvidia", "intel"));
+        ApplyLevelChrome();
+
+        bool Fits(LauncherRepositoryPickerItem item)
+        {
+            if (List.ContainerFromItem(item) is not ListViewItem row ||
+                FindDescendantByName<TextBlock>(row, "RepositoryTitle") is not { ActualWidth: > 0 } title ||
+                title.Text != item.Title) return false;
+            var border = FindDescendantByName<Border>(row, "RecommendationBadge");
+            if (!item.IsRecommended) return border is null && !item.AutomationName.Contains(label);
+            if (border is not { Child: StackPanel badge, ActualWidth: > 0, Visibility: Visibility.Visible } ||
+                border.Background is not LinearGradientBrush fill || fill.GradientStops.Count != 3 ||
+                badge.Children.Count != 2 || badge.Children[0] is not FontIcon { Glyph: "\uE735", ActualWidth: > 0 } star ||
+                badge.Children[1] is not TextBlock { ActualWidth: > 0, IsTextTrimmed: false } text ||
+                text.Text != label || text.Foreground is not SolidColorBrush ink ||
+                ink.Color != Windows.UI.Color.FromArgb(255, 0x35, 0x1A, 0x36) ||
+                !item.AutomationName.Contains(label)) return false;
+            double Left(FrameworkElement element) => element.TransformToVisual(row).TransformPoint(default).X;
+            return Left(border) >= Left(title) + title.ActualWidth - 1 &&
+                Left(star) + star.ActualWidth <= Left(text) + 1 &&
+                Left(text) + text.ActualWidth <= Left(border) + border.ActualWidth + 1 &&
+                Left(border) + border.ActualWidth <= row.ActualWidth + 1;
+        }
+
+        async Task Verify(string brand, string? expected, string action)
+        {
+            _brands.Clear();
+            _brands.Add(brand);
+            Rebuild(switchingLevel: true);
+            UpdateLayout();
+            string[] order = expected == other ? [other, installed] : [installed, other];
+            await Until(() => _items.Select(i => i.Repo).SequenceEqual(order) &&
+                VisibleProjects().Select(p => p.Repo).SequenceEqual(order) &&
+                List.Items.Cast<LauncherRepositoryPickerItem>().SequenceEqual(_items) &&
+                _items.All(i => i.IsRecommended == (i.Repo == expected) && i.Installed == (i.Repo == installed) &&
+                    i.Status == (i.Installed ? installedStatus : availableStatus) && i.Deployable && Fits(i)) &&
+                List.SelectedItem is LauncherRepositoryPickerItem { Repo: installed } &&
+                SelectedRepo == installed && SelectedVersion == build.Name, $"{language}: {action}");
+        }
+
+        await Verify("nvidia", other, "sunset star and localized label precede installed repository");
+        await Verify("amd", installed, "switching GPUs keeps the selected installed project");
+        await Verify("intel", other, "Intel recommendation follows its own mapping");
+        _repositories[0] = Project(installed, "amd", "intel");
+        _repositories[1] = Project(other, "nvidia");
+        await Verify("intel", installed, "catalog refresh moves the badge to the installed project");
+        _repositories[0] = Project(installed);
+        _repositories[1] = Project(other);
+        await Verify("intel", null, "removing recommendations clears badges without changing row order");
     }
 }

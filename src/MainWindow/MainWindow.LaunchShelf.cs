@@ -103,11 +103,14 @@ public sealed partial class MainWindow
         };
         row.Children.Add(swatch);
         var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
-        texts.Children.Add(new TextBlock
+        bool recommended = RepositoryPickerPanel.IsRecommended(id);
+        var title = new TextBlock
         {
             Text = name, FontSize = _slimShelf ? 14 : 17, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
             Foreground = (Brush)Root.Resources["TextBrush"], TextTrimming = TextTrimming.CharacterEllipsis
-        });
+        };
+        texts.Children.Add(recommended ? RepositoryPickerPanel.WithRecommendation(title) : title);
         if (!_slimShelf)
         {
             texts.Children.Add(new TextBlock
@@ -128,7 +131,8 @@ public sealed partial class MainWindow
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Height = _slimShelf ? 42 : 59, Padding = new Thickness(_slimShelf ? 7 : 13, 0, _slimShelf ? 7 : 13, 0)
         };
-        AutomationProperties.SetName(button, $"{name} · {id}");
+        AutomationProperties.SetName(button, recommended
+            ? $"{name} · {_text.Get("repositoryRecommended")} · {id}" : $"{name} · {id}");
         AutomationProperties.SetAutomationId(button, "ShelfProject_" + id);
         ToolTipService.SetToolTip(button, id);
         button.Click += Project_Click;
