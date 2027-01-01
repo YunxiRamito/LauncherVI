@@ -6,22 +6,29 @@ using System.Net;
 // Checks still go through UpdateFeedClient and a real in-memory signed manifest.
 namespace LauncherVI
 {
+    internal readonly record struct UpdateNotesResult(string? Notes, bool Failed);
+
     public sealed partial class MainWindow
     {
         private readonly ModuleManager _modules = new(_ => { });
-        private readonly object _updateFeed = new();
+        private sealed record Startup(bool Configured);
+        private readonly Startup _updateStartup = new(UpdateTrustConfiguration.Compiled.IsConfigured);
         private readonly Func<UpdateFeedClient> _create;
         private readonly UpdateOperation _updateOperation = new(), _backgroundDownload = new(), _preparingUpdate = new();
         private bool _closed, _exitRequested, _updateHandoffInProgress;
-        private bool _updateBlockedByRollback, _availableUpdateNotesFailed, _resumeSilentUpdate;
+        private bool _availableUpdateNotesFailed;
+        private bool _updateBlockedByRollback => _updateSelection.Blocked;
         private bool GameOrLaunchActive { get; set; }
-        private UpdateRelease? _availableUpdate, _lastVerifiedManifest;
+        private readonly UpdateSelection _updateSelection = new();
+        private UpdateRelease? _availableUpdate => _updateSelection.Release;
         private string? _requiredDialogId => null;
         private Func<string, bool>? RequiredReleaseFilter { get; set; }
-        private bool RequiredUpdateBlocking => ReferenceEquals(_availableUpdate, _lastVerifiedManifest) &&
+        private bool RequiredUpdateBlocking => _updateSelection.ConfirmedVersion != null &&
             _availableUpdate is not null && RequiredReleaseFilter?.Invoke(_availableUpdate.Version) == true;
-        private VerifiedUpdatePackage? _verifiedUpdatePackage;
+        private VerifiedUpdatePackage? _verifiedUpdatePackage => _updateSelection.Package;
+        private VerifiedUpdatePackage? _startupPackage;
         private object? _preparedUpdate;
+        private bool PreparationReady => _preparedUpdate is not null;
         private string? _availableUpdateNotes, _activeUpdateSourceLabel;
         private IReadOnlyList<UpdateFeedProbeResult> _lastUpdateProbeResults = [];
         private UpdateUiSnapshot _lastUpdateSnapshot = new(UpdateUiActivity.Idle);
@@ -32,6 +39,13 @@ namespace LauncherVI
         {
             _create = create;
             _closed = _exitRequested = _updateHandoffInProgress = false;
+        }
+
+        private readonly TestNetwork _network = new();
+        private sealed class TestNetwork
+        {
+            internal CancellationToken NetworkToken => LauncherOnlineStatus.NetworkToken;
+            internal bool ManualOffline => LauncherOnlineStatus.ManualOffline;
         }
 
         internal static class LauncherOnlineStatus
@@ -64,7 +78,6 @@ namespace LauncherVI
         private string EffectiveUpdateMode() => _settingsSession.Current.Updates.Mode;
         private UpdateFeedClient CreateUpdateOperationClient() => _create();
         private static void LogUpdateProbeRanking(IReadOnlyList<UpdateFeedProbeResult> results, Uri? uri) { }
-        private record UpdateNotesResult(string? Notes, bool Failed);
         private Task<UpdateNotesResult> FetchUpdateNotesAsync(string version, Uri feed, CancellationToken ct) => _notes.Task;
         private void ShowLauncherNotice(string id, string category, string message) => _notices++;
         private sealed class Text { public string Get(string key) => key; }
@@ -88,14 +101,17 @@ namespace LauncherVI
                 "manual preview checks must show download guidance without staging a package");
         }
 
+        private Action? _onAvailable, _onChecking;
         private void PublishUpdateState(UpdateUiSnapshot snapshot)
         {
             _publications++;
+            if (snapshot.Activity == UpdateUiActivity.Checking) _onChecking?.Invoke();
             _lastUpdateSnapshot = WithExitReadiness(snapshot);
+            if (snapshot.Activity == UpdateUiActivity.Available) _onAvailable?.Invoke();
         }
         private void ClearStagedUpdate()
         {
-            _verifiedUpdatePackage = null;
+            _updateSelection.Detach();
             _preparedUpdate = null;
         }
         private TaskCompletionSource? _restoreGate;
@@ -103,8 +119,8 @@ namespace LauncherVI
         {
             Check(_startupUpdate.Restoring, "restoration must own the startup gate");
             if (_restoreGate is not null) await _restoreGate.Task;
-            if (_verifiedUpdatePackage is not { } existing) return false;
-            _availableUpdate = existing.Release;
+            if (_startupPackage is not { } existing) return false;
+            _updateSelection.Restore(existing);
             PublishUpdateState(new(UpdateUiActivity.Available, existing.Release.Version, CanInstall: true));
             return true;
         }
@@ -147,11 +163,10 @@ namespace LauncherVI
                     }
                 }, key, "stable", feeds))
                 {
-                    _availableUpdate = staged.Release,
-                    _verifiedUpdatePackage = staged,
                     _availableUpdateNotes = "signed fallback",
                     _lastUpdateSnapshot = new(UpdateUiActivity.Available, staged.Release.Version, CanInstall: true),
                 };
+                window._updateSelection.Restore(staged);
                 using var modules = window._modules;
                 using var cancellation = new CancellationTokenSource();
                 if (change == "withdraw") window.RequiredReleaseFilter = _ => false;
@@ -213,7 +228,7 @@ namespace LauncherVI
                         if (fail) throw new HttpRequestException("fixture offline");
                         return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(newer) };
                     }
-                }, key, "stable", feeds)) { _verifiedUpdatePackage = staged };
+                }, key, "stable", feeds)) { _startupPackage = staged };
                 window._settingsSession.Current.Updates.Mode = mode;
                 return window;
             }
@@ -256,6 +271,35 @@ namespace LauncherVI
             Check(calls == 1 && deferred._availableUpdate?.Version == "1.2.0.0"
                 && deferred._downloads == 0 && !deferred._startupUpdate.Restoring && !deferred._updateOperation.Busy,
                 "manual check during startup was lost or duplicated");
+            var restored = new UpdateSelection();
+            var pendingRestore = new TaskCompletionSource<VerifiedUpdatePackage?>();
+            var late = restored.RestoreAsync((_, _, _) => pendingRestore.Task, () => true, default);
+            restored.Bind(staged.Release, false);
+            restored.Bind(null, false);
+            pendingRestore.SetResult(staged);
+            Check(await late == null && restored.Package == null, "late restore after selection round trip");
+            Task<VerifiedUpdatePackage?> Load() => Task.FromResult<VerifiedUpdatePackage?>(staged);
+            Check(await restored.RestoreAsync((_, _, _) => Load(), () => false, default) == null &&
+                await restored.RestoreAsync((_, _, _) => Load(), () => true, new CancellationToken(true)) == null,
+                "cancelled restore must not publish");
+            Check(await restored.RestoreAsync((_, _, _) => Load(), () => true, default) == staged.Release,
+                "restore committed");
+            int clears = 0;
+            restored.Clear(() => restored.Restore(staged), _ => clears++);
+            Check(clears == 0 && restored.Package == staged, "replacement during invalidation retained");
+            try { restored.Clear(() => throw new IOException(), _ => clears++); }
+            catch (IOException) { }
+            Check(clears == 1 && restored.Package == null, "failed invalidation still clears detached package");
+            var selection = new UpdateSelection();
+            selection.Restore(staged);
+            int staleActions = 0;
+            selection.ResumeSilent(new(), false, false, false, false, false,
+                _ => { selection.Detach(); return true; }, _ => staleActions++, _ => staleActions++);
+            Check(staleActions == 0, "detached package cannot start preparation");
+            selection.ResumeSilent(new(), false, false, false, false, false,
+                _ => { selection.Bind(null, false); return true; }, _ => staleActions++, _ => staleActions++);
+            Check(staleActions == 0 && !selection.AllowsSilent(staged.Release, true, false, null),
+                "withdrawn release cannot download or hand off");
             var switched = Start("silent");
             switched._restoreGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var switching = switched.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
@@ -285,11 +329,11 @@ namespace LauncherVI
             var paused = Start("prompt");
             paused.GameOrLaunchActive = true;
             var resume = paused.ScheduleStartupUpdateCheckAsync(TimeSpan.Zero);
-            Check(calls == 0 && !resume.IsCompleted && paused._resumeSilentUpdate, "game did not defer the startup check");
+            Check(calls == 0 && !resume.IsCompleted && paused._startupUpdate.ResumePending, "game did not defer the startup check");
             paused.GameOrLaunchActive = false;
             paused.ResumeSilentUpdate();
             await resume.WaitAsync(TimeSpan.FromSeconds(3));
-            Check(calls == 1 && paused._downloads == 0 && !paused._resumeSilentUpdate, "idle check did not resume once");
+            Check(calls == 1 && paused._downloads == 0 && !paused._startupUpdate.ResumePending, "idle check did not resume once");
 
             foreach (bool success in new[] { true, false })
             {
@@ -343,14 +387,130 @@ namespace LauncherVI
                 Reply = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifest) }
             }, publicKey, "stable", feeds));
             var settings = window._settingsSession.Current.Updates;
+            {
+                MainWindow faulty = new(() => new UpdateFeedClient(new FakeHandler
+                {
+                    Reply = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifest) }
+                }, publicKey, "stable", feeds));
+                using var owner = faulty._modules;
+                faulty._onAvailable = () => throw new InvalidOperationException("view failure");
+                await faulty.CheckForUpdatesAsync(false).WaitAsync(TimeSpan.FromSeconds(5));
+                Check(owner.Update.Health.Failures == 1 && faulty._downloads == 1 &&
+                    faulty._updateNotesRequest.Busy && !faulty._updateOperation.Busy,
+                    "view failure interrupted update follow-up");
+                faulty._onAvailable = null;
+                faulty._notes.SetResult(new("current notes", false));
+            }
+            bool originalProbe = settings.AutoProbeSource;
+            window._onAvailable = () => settings.AutoProbeSource = !originalProbe;
+            await window.CheckForUpdatesAsync(false).WaitAsync(TimeSpan.FromSeconds(5));
+            Check(!window._updateOperation.Busy && window._downloads == 0 && !window._updateNotesRequest.Busy
+                && settings.AutoProbeSource != originalProbe, "source changed during publication started stale work");
+            window._onAvailable = null;
+            settings.AutoProbeSource = originalProbe;
             await window.CheckForUpdatesAsync(false).WaitAsync(TimeSpan.FromSeconds(5));
             Check(window._downloads == 1 && !window._notes.Task.IsCompleted, "first check blocked on notes or missed download");
+            foreach (var change in new[] { "source", "cancel", "exit", "replace" })
+            {
+                using var caller = new CancellationTokenSource();
+                using var successor = new CancellationTokenSource();
+                var probe = new MainWindow(() => throw new Exception($"stale client created after {change}"));
+                probe._onChecking = () =>
+                {
+                    switch (change)
+                    {
+                        case "source": probe._settingsSession.Current.Updates.PreferredSource = "different"; break;
+                        case "cancel": caller.Cancel(); break;
+                        case "exit": probe._exitRequested = true; break;
+                        case "replace":
+                            probe._updateOperation.Stop();
+                            Check(probe._updateOperation.TryBegin(successor), "successor admission");
+                            break;
+                    }
+                };
+                await probe.CheckForUpdatesAsync(true, cancellation: caller.Token);
+                Check(change == "replace" ? probe._updateOperation.End(successor) : !probe._updateOperation.Busy,
+                    $"unexpected owner after {change}");
+                Check(probe._publications == (change is "exit" or "replace" ? 1 : 2), $"stale publication after {change}");
+            }
+            var notesRequest = new UpdateNotesRequest();
+            var ignored = new TaskCompletionSource<UpdateNotesResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int reported = 0;
+            var abandoned = notesRequest.ReadAsync(default, () => default, _ => ignored.Task, () => true, _ => reported++);
+            notesRequest.Stop();
+            Check(await abandoned.WaitAsync(TimeSpan.FromSeconds(2)) is null && !notesRequest.Busy && !ignored.Task.IsCompleted,
+                "notes stop waits for uncooperative transport");
+            ignored.SetException(new IOException("superseded"));
+            bool stillCurrent = true;
+            Check(await notesRequest.ReadAsync(default, () => default, _ =>
+            {
+                stillCurrent = false;
+                return Task.FromException<UpdateNotesResult>(new IOException());
+            }, () => stillCurrent, _ => reported++) is null && reported == 0, "obsolete notes logged a failure");
+            Check(await notesRequest.ReadAsync(default, () => default, _ => throw new IOException(), () => true,
+                _ => throw new Exception("log")) is { Failed: true } && !notesRequest.Busy, "logger suppressed notes fallback");
+            var older = new TaskCompletionSource<UpdateNotesResult>();
+            var latest = new TaskCompletionSource<UpdateNotesResult>();
+            Task<UpdateNotesResult?> Read(Task<UpdateNotesResult> response) =>
+                notesRequest.ReadAsync(default, () => default, _ => response, () => true, _ => { });
+            var oldRead = Read(older.Task);
+            var newRead = Read(latest.Task);
+            Check(await notesRequest.ReadAsync(new CancellationToken(true), () => default,
+                _ => throw new Exception("cancelled read"), () => true, _ => { }) is null, "cancelled notes");
+            older.SetResult(new("old", false));
+            Check(await oldRead is null && notesRequest.Busy, "old notes released the newer request");
+            latest.SetResult(new("new", false));
+            Check(await newRead is { Notes: "new" } && !notesRequest.Busy, "current notes lost");
+            Check(await Read(Task.FromException<UpdateNotesResult>(new IOException())) is { Failed: true }
+                && await Read(latest.Task) is { Notes: "new" }, "notes retry after failure");
             var first = window._availableUpdate!;
+            foreach (var scenario in new[] { "offline", "reconnect", "replace", "normal" })
+            {
+                var dialog = new MainWindow(() => throw new Exception("unexpected feed"));
+                dialog._updateSelection.Bind(first, false);
+                try
+                {
+                    LauncherOnlineStatus.ManualOffline = scenario == "offline";
+                    var pending = dialog.ReadUpdateNotesAsync(first, default);
+                    Check(pending.IsCompleted == (scenario == "offline"), $"notes admission {scenario}");
+                    if (scenario == "reconnect")
+                    {
+                        LauncherOnlineStatus.ManualOffline = true;
+                        LauncherOnlineStatus.ManualOffline = false;
+                    }
+                    if (scenario == "replace")
+                    {
+                        using var duplicate = window.CreateUpdateOperationClient();
+                        dialog._updateSelection.Bind(await duplicate.CheckAsync(LauncherBuildInfo.Version, false, "", default), false);
+                        Check(!dialog._updateSelection.Accept(first, new(first, "late")), "same version stale download");
+                        Check(dialog._availableUpdate?.Version == first.Version, "replacement version changed");
+                    }
+                    dialog._notes.SetResult(new("ready", false));
+                    Check((await pending)?.Notes == (scenario == "normal" ? "ready" : null) &&
+                        !dialog._updateNotesRequest.Busy, $"dialog notes {scenario}");
+                }
+                finally { LauncherOnlineStatus.ManualOffline = false; }
+            }
             await UpdateTransferChecks.RunAsync(root, first, publicKey, feeds, contents);
             string source = Path.Combine(root, "coordinator-source.zip");
             File.WriteAllBytes(source, contents);
             await CheckStartupRefreshAsync(new(first, source), publicKey, feeds, sign([5, 8, 2], "1.2.0.0", "stable"));
-            window._verifiedUpdatePackage = new(first, source);
+            window._updateSelection.Restore(new(first, source));
+            var package = window._verifiedUpdatePackage;
+            Check(window._updateSelection.ConfirmedVersion == null, "offline restore confirmed an advisory");
+            window._updateSelection.Bind(first, false);
+            Check(window._updateSelection.ConfirmedVersion == first.Version, "missing online confirmation");
+            window._updateSelection.WithdrawConfirmation();
+            Check(window._updateSelection.ConfirmedVersion == null && ReferenceEquals(package, window._verifiedUpdatePackage),
+                "withdrawal must preserve the package");
+            Check(UpdateDiscovery.Failure(true, first, package) == UpdateUiActivity.Failed &&
+                UpdateDiscovery.Failure(false, first, package) == UpdateUiActivity.Available,
+                "background and interactive failures must differ for a verified package");
+            Check(UpdateDiscovery.Evaluate(first, _ => false, first, package) is
+                { Accept: false, ClearPackage: false, Activity: UpdateUiActivity.Available } &&
+                UpdateDiscovery.Evaluate(null, null, first, package) is
+                { Accept: true, ClearPackage: true, Activity: UpdateUiActivity.UpToDate },
+                "advisory rejection must preserve a package while an unfiltered current manifest clears it");
             window._prepareGate = new();
             await window.CheckForUpdatesAsync(false);
             Check(window._lastUpdateSnapshot.Activity == UpdateUiActivity.Available && !window.ReadyForExit(first),
@@ -368,7 +528,7 @@ namespace LauncherVI
             await window.CheckForUpdatesAsync(false);
             settings.Mode = "manual";
             window._preparedUpdate = new object();
-            window._verifiedUpdatePackage = new(first, source);
+            window._updateSelection.Restore(new(first, source));
             Check(!window.ReadyForExit(first), "manual mode must not arm an already prepared package");
             var beforeManual = window._availableUpdate;
             await window.CheckForUpdatesAsync(false);
@@ -379,10 +539,10 @@ namespace LauncherVI
             settings.Mode = "silent";
             window.GameOrLaunchActive = true;
             await window.CheckForUpdatesAsync(false);
-            Check(window._downloads == 2 && window._resumeSilentUpdate, "game did not defer download");
+            Check(window._downloads == 2 && window._startupUpdate.ResumePending, "game did not defer download");
             window.GameOrLaunchActive = false;
             window.ResumeSilentUpdate();
-            Check(window._downloads == 3 && !window._resumeSilentUpdate, "deferred download did not resume");
+            Check(window._downloads == 3 && !window._startupUpdate.ResumePending, "deferred download did not resume");
             manifest = sign(contents, "1.0.8.1", "stable");
             await window.CheckForUpdatesAsync(false);
             window._notes.SetResult(new("stale notes", false));

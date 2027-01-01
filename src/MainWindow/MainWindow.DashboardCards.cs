@@ -1,7 +1,4 @@
 using System.Globalization;
-using System.IO;
-using System.Net.Http;
-using System.Text.Json;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -14,14 +11,13 @@ public sealed partial class MainWindow
     private readonly Dictionary<DashboardCardKind, LauncherDashboardCard> _dashboardCards = new();
     private readonly Dictionary<LauncherDashboardCard, int> _dashboardCardExits = new();
     private LauncherDashboardCardOptions _dashboardCardOptions = LauncherDashboardCardOptions.Defaults;
-    private CancellationTokenSource? _dashboardCardsRequest;
+    private DashboardRefresh? _dashboardRefresh;
     private Brush? _dashboardSurfaceBrush;
     private Brush? _dashboardLineBrush;
     private Brush? _dashboardTextBrush;
     private Brush? _dashboardMutedBrush;
     private Brush? _dashboardAccentBrush;
     private Brush? _dashboardAccentSoftBrush;
-    private long _dashboardCardsRequestGeneration;
     private int _dashboardTimelinePageIndex;
     private int _dashboardArchiveProjectIndex;
     private LauncherDashboardCardsSnapshot? _dashboardSnapshot;
@@ -123,31 +119,13 @@ public sealed partial class MainWindow
 
     private void InitializeDashboardCards()
     {
-        if (_dashboardCardsInitialized)
+        if (_dashboardCardsInitialized || _closed || _modules.Widgets.Token.IsCancellationRequested)
             return;
 
         _dashboardCardsInitialized = true;
         ScaledContent.Loaded -= DashboardCards_Loaded;
-        PreferencesPane.AppearanceChanged += DashboardCardsAppearanceChanged;
-        // The settings page saves the card switches itself; without this hook a toggle
-        // only showed up after a restart.
-        // Legacy DashboardCardsSettingsControl removed; built-in widgets now live in Settings → 小组件.
-        _modules.Core.OnClose("DashboardCards", DashboardCardsWindow_Closed);
-        ApplyDashboardCardsPaletteFromRoot();
-        UpdateDashboardCards(LauncherDashboardCardsPreferences.Load());
-    }
-
-    private void DashboardCardsAppearanceChanged(object? sender, LauncherAppearanceSettings settings) =>
-        ApplyDashboardCardsPaletteFromRoot();
-
-    private void DashboardCardsChanged(object? sender, LauncherDashboardCardsChangedEventArgs args) =>
-        UpdateDashboardCards(args.Options);
-
-    private void DashboardCardsWindow_Closed()
-    {
-        // Legacy DashboardCardsSettingsControl removed.
-        PreferencesPane.AppearanceChanged -= DashboardCardsAppearanceChanged;
-        CancelDashboardCardsRequest();
+        PreferencesPane.AppearanceChanged.Subscribe(_modules.Widgets, "dashboard.palette", _ => ApplyDashboardCardsPaletteFromRoot());
+        _modules.Widgets.TryRun("cards.settings", () => UpdateDashboardCards(_cards.Read()));
     }
 
     private void DashboardCardsViewport_SizeChanged(object sender, SizeChangedEventArgs args) =>
@@ -171,7 +149,7 @@ public sealed partial class MainWindow
         // 有插件提供主页界面时固定卡片让位——两份渲染会叠在一起。
         if (_pluginSurfaceElement is not null)
         {
-            CancelDashboardCardsRequest();
+            _dashboardRefresh?.Cancel();
             DashboardCardsHost.IsHitTestVisible = false;
             DashboardCardsHost.Visibility = Visibility.Collapsed;
             return;
@@ -187,9 +165,9 @@ public sealed partial class MainWindow
         SyncDashboardCard(DashboardCardKind.Archive, options.ShowEngineeringArchive, 130);
         LayoutDashboardCards();
 
-        long generation = CancelDashboardCardsRequest();
         if (!options.AnyEnabled)
         {
+            _dashboardRefresh?.Cancel();
             // The cards are still animating out. Drop hit-testing right away so the
             // leftover card bodies cannot swallow clicks while they fade.
             DashboardCardsHost.IsHitTestVisible = false;
@@ -198,9 +176,14 @@ public sealed partial class MainWindow
             return;
         }
 
-        var request = CancellationTokenSource.CreateLinkedTokenSource(_modules.Token);
-        _dashboardCardsRequest = request;
-        _ = RefreshDashboardCardsAsync(options, generation, request);
+        _dashboardRefresh ??= new DashboardRefresh(_modules.Widgets);
+        _ = _dashboardRefresh.RunAsync(
+            token => _cards.FetchAsync(_text.Language, _settingsSession.Current.Cloud.ManifestTtlMinutes, token),
+            snapshot =>
+            {
+                if (!_closed && DashboardCardsHost.IsLoaded && _dashboardCardOptions == options)
+                    ApplyDashboardSnapshot(snapshot ?? OfflineDashboardSnapshot(IsDashboardDataStale()));
+            });
     }
 
     private void SyncDashboardCard(DashboardCardKind kind, bool enabled, int delayMilliseconds)
@@ -294,58 +277,6 @@ public sealed partial class MainWindow
         foreach (var card in _dashboardCards.Values)
             card.Width = width;
     }
-
-    private long CancelDashboardCardsRequest()
-    {
-        long generation = ++_dashboardCardsRequestGeneration;
-        var request = _dashboardCardsRequest;
-        _dashboardCardsRequest = null;
-        if (request is not null)
-        {
-            request.Cancel();
-            request.Dispose();
-        }
-        return generation;
-    }
-
-    private async Task RefreshDashboardCardsAsync(LauncherDashboardCardOptions options, long generation,
-        CancellationTokenSource request)
-    {
-        var requestToken = request.Token;
-        try
-        {
-            var snapshot = await LauncherDashboardCardsClient.FetchAsync(_text.Language, _settingsSession.Current.Cloud.ManifestTtlMinutes, requestToken);
-            if (IsCurrentDashboardRequest(options, generation, request))
-                ApplyDashboardSnapshot(snapshot);
-        }
-        catch (OperationCanceledException) when (requestToken.IsCancellationRequested)
-        {
-        }
-        catch (OperationCanceledException)
-        {
-            if (IsCurrentDashboardRequest(options, generation, request))
-                ApplyDashboardSnapshot(OfflineDashboardSnapshot(IsDashboardDataStale()));
-        }
-        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or
-                                      JsonException or InvalidOperationException or NotSupportedException or UriFormatException)
-        {
-            if (IsCurrentDashboardRequest(options, generation, request))
-                ApplyDashboardSnapshot(OfflineDashboardSnapshot(IsDashboardDataStale()));
-        }
-        finally
-        {
-            if (ReferenceEquals(_dashboardCardsRequest, request))
-            {
-                _dashboardCardsRequest = null;
-                request.Dispose();
-            }
-        }
-    }
-
-    private bool IsCurrentDashboardRequest(LauncherDashboardCardOptions options, long generation,
-        CancellationTokenSource request) =>
-        !_closed && DashboardCardsHost.IsLoaded && generation == _dashboardCardsRequestGeneration &&
-        ReferenceEquals(_dashboardCardsRequest, request) && _dashboardCardOptions == options;
 
     private void ApplyDashboardSnapshot(LauncherDashboardCardsSnapshot? snapshot)
     {

@@ -89,7 +89,7 @@ internal static class LauncherLaunch
             if (plan != null || !version.Requirement.AllowsLegacyFallback) return plan;
         }
 
-        if (adapter == null || LauncherPortRegistry.IsNerrNative(installed.Repo, installed.Version)
+        if (adapter?.Launch == null || LauncherPortRegistry.IsNerrNative(installed.Repo, installed.Version)
             || LauncherPortRegistry.IsEngineHook(installed.Repo))
             return null;
         return BuildLaunch(adapter, settings, installed, GameExePath(settings),

@@ -195,6 +195,11 @@ internal static partial class Program
             var iconOnly = Theme(new { launcherIcon = "brand/icon.png" });
             await store.UpgradeArchiveAsync(Package(iconOnly, ("brand/icon.png", IconHeader(16, 16))), id);
             Assert(store.LoadInstalled().Single().Skin!.LauncherIcon == "brand/icon.png", "icon-only skin reload");
+            var iconRoot = store.LoadInstalled().Single().RootPath;
+            Assert((await LauncherSkinValidation.ReadIconAsync(iconRoot, "brand/icon.png", default))
+                .SequenceEqual(IconHeader(16, 16)), "read validated skin icon");
+            await AssertThrowsAsync<OperationCanceledException>(() => LauncherSkinValidation.ReadIconAsync(
+                iconRoot, "brand/icon.png", new CancellationToken(true)), "cancel skin icon load");
             var sharedIcon = Theme(new { launcherIcon = "icon.png", assets = new[] { "icon.png" } });
             await store.UpgradeArchiveAsync(Package(sharedIcon, ("icon.png", IconHeader(1024, 1024))), id);
             await Reject("missing icon", iconOnly);

@@ -14,17 +14,19 @@ internal static class CloudSaveLaunch
 {
     internal static async Task<CloudLaunchResult> PrepareAsync(SaveAccess access, IDisposable operation,
         string repo, LaunchPlan plan, LauncherCloudSaveClient client, Func<bool> current,
-        Func<CloudSaveConflict, Task<bool>> confirm, CancellationToken token)
+        Func<CloudSaveConflict, Task<bool>> confirm, CancellationToken token, Func<bool> launchCurrent)
     {
         var settings = access.ReadSettings();
         bool Authorized() => !token.IsCancellationRequested && current() && client.IsCurrent &&
-            CloudSaveConsent.IsEnabled(access.ReadSettings().Saves.CloudBackupOwner, LauncherAccountClient.CurrentSession.Uid);
+            CloudSaveConsent.IsEnabled(access.ReadSettings().Saves.CloudBackupOwner, client.Uid);
+        // The selection belongs to the UI. Only pass the thread-safe authorization guard to the file transaction.
+        if (!launchCurrent()) return new(null, true);
         if (!Authorized()) return new(null);
         Task<CloudSaveRun?> Capture() => Task.Run(() => CloudSaveRun.Capture(access.ReadSettings(), repo, plan, token), token);
         var run = await Capture();
         if (run is null || !Authorized()) return new(null);
         bool Current() => Authorized() && run.Scope.Matches(access.ReadSettings()) &&
-            LauncherOnlineStatus.Current.Mode != OnlineMode.Offline;
+            client.Online;
         if (!Current()) return new(run);
         const string failed = "savesCloudCompareFailed";
         CloudLaunchResult stopped = new(null, true, "savesCloudReplaceFailed");
@@ -56,7 +58,10 @@ internal static class CloudSaveLaunch
                 ? targets.FirstOrDefault(t => t.Existing is null)?.SlotNumber
                 : targets.FirstOrDefault(t => t.Existing?.Id == local.Id)?.SlotNumber;
             var preview = new CloudSaveConflict(local, cloud, target, item.CreatedAt, localHash, hash);
-            if (!await confirm(preview) || target is not int number)
+            if (!launchCurrent()) return stopped;
+            bool accepted = await confirm(preview);
+            if (!launchCurrent()) return stopped;
+            if (!accepted || target is not int number)
                 return new(Authorized() ? await Capture() : null);
 
             replacing = true;
@@ -66,7 +71,7 @@ internal static class CloudSaveLaunch
             var fresh = await Capture();
             if (fresh?.Latest is not { } latest || fresh.LatestHash != localHash ||
                 !StringComparer.OrdinalIgnoreCase.Equals(latest.Dir, local.Dir) || latest.Version != local.Version ||
-                latest.Modified != local.Modified || !Current()) return stopped;
+                latest.Modified != local.Modified || !launchCurrent() || !Current()) return stopped;
             var imported = await stage.ImportBeforeLaunchAsync(number, operation, Current, token);
             if (!imported.Ok) return stopped;
             return new(await Capture());

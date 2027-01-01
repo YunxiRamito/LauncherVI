@@ -127,7 +127,7 @@ public sealed partial class LaunchParamsFlyoutPane
             ? string.Join(" · ", plan.SummaryItems)
             : Text("graphicsTierNoChanges");
 
-        bool gameRunning = GameSettingsSession.IsRunning && _activeFlyoutProfile is not null;
+        bool gameRunning = _access.Game.IsRunning && _activeFlyoutProfile is not null;
         GraphicsTierApplyButton.IsEnabled = ApplyButton.IsEnabled && !gameRunning && plan.ChangedCount > 0;
         GraphicsTierApplyButton.Content = plan.ChangedCount > 0
             ? string.Format(CultureInfo.CurrentCulture, Text("graphicsTierApplyCount"), plan.ChangedCount)
@@ -165,7 +165,7 @@ public sealed partial class LaunchParamsFlyoutPane
 
         if (_activeFlyoutProfile is { } profile)
         {
-            if (GameSettingsSession.IsRunning)
+            if (_access.Game.IsRunning)
             {
                 ApplyHint.Text = Text("workshopPresetGameRunning");
                 return;

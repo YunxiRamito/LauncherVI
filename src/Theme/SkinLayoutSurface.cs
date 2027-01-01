@@ -143,7 +143,8 @@ internal sealed class SkinLayoutScope : IDisposable
         var element = slot.Element;
         // A ScrollViewer can own the content before WinUI connects its visual tree.
         // Only use a host-supplied panel, and verify membership before moving anything.
-        if ((element.Parent ?? slot.SourcePanel) is not Panel parent) return null;
+        if (Moved.TryGetValue(element, out _) || (element.Parent ?? slot.SourcePanel) is not Panel parent ||
+            (slot.SourcePanel is { } source && source != parent)) return null;
         int index = parent.Children.IndexOf(element);
         if (index < 0) return null;
         var holder = new Grid();

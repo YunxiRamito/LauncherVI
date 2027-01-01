@@ -13,9 +13,8 @@ namespace LauncherVI;
 internal sealed record NoticeAppearance(string Theme, string Material, string WindowStyle, string Accent, bool ReduceMotion);
 
 /// <summary>Queue mutations run on the launcher dispatcher. The stream can query initial deferral before enqueueing.</summary>
-internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNotifications) : IDisposable, IDanmakuNotifications
+internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNotifications, Func<string, bool>? pluginDefault = null) : IDisposable, IDanmakuNotifications
 {
-    internal static LauncherInfoWindowClient? Current { get; private set; }
     internal const string AiReplyId = "ai.reply";
     private NotificationSettings Settings => readNotifications();
     private readonly List<Item> _queue = [];
@@ -31,6 +30,9 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     private long _nextTone;
     private bool _disposed;
     private bool _pumping, _pumpAgain;
+#if MODULE_FAULT_TESTS
+    internal int? VisibleHostPid => _active is { Visible: true, Host: { HasExited: false } host } ? host.Id : null;
+#endif
 #if NOTICE_DISMISS_TESTS
     internal required Func<Process> HostFactory { private get; init; }
     internal int ConnectTimeoutMs { private get; init; } = 8000;
@@ -103,7 +105,6 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
         _timer = dispatcher.CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(300);
         _timer.Tick += (_, _) => Pump();
-        Current = this;
     }
 
     internal void Dispatch(Action action)
@@ -189,7 +190,7 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     }
 
     private bool Allowed(Item item) => Settings.Allows(item.Id,
-        !item.Id.StartsWith("plugin:") || PluginNotifications.DefaultFor(item.Id));
+        !item.Id.StartsWith("plugin:") || pluginDefault?.Invoke(item.Id) == true);
 
     private void Add(Item item)
     {
@@ -632,7 +633,6 @@ internal sealed class LauncherInfoWindowClient(Func<NotificationSettings> readNo
     {
         if (_disposed) return;
         _disposed = true;
-        if (Current == this) Current = null;
         _timer?.Stop();
         _queue.Clear();
         _shutdown.Cancel();

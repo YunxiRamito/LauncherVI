@@ -15,13 +15,13 @@ internal static class ParallelDownloadChecks
     private static readonly Uri Asset = new(RepositoryDownloadRoutes.CcRoot + Key);
     private enum Mode { Complete, Legacy, WrongRange, DuplicateTickets, Interrupted }
 
-    private sealed class PauseFirstChunk : IProgress<(long Received, long Total)>
+    private sealed class PauseFirstChunk(LauncherDownloadGate transfers) : IProgress<(long Received, long Total)>
     {
         internal readonly TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public void Report((long Received, long Total) value)
         {
             if (Ready.Task.IsCompleted) return;
-            LauncherDownloadGate.SetPaused(Key, true);
+            transfers.SetPaused(Key, true);
             Ready.TrySetResult();
         }
     }
@@ -29,6 +29,7 @@ internal static class ParallelDownloadChecks
     internal static async Task RunAsync(Action<bool, string> check, string data)
     {
         // Unaligned prefix and tail, with different bytes in each chunk.
+        var transfers = new LauncherDownloadGate();
         var bytes = new byte[10 * MiB + 19273];
         new Random(101).NextBytes(bytes);
         string sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -42,17 +43,17 @@ internal static class ParallelDownloadChecks
             int total = mode == Mode.Legacy ? 100 * MiB : bytes.Length;
             var mirror = new Mirror(bytes, total, mode);
             using var client = new HttpClient(mirror);
-            using var scope = LauncherDownloadGate.Bind(Key);
-            var progress = mode == Mode.Complete ? new PauseFirstChunk() : null;
+            using var scope = transfers.Bind(Key);
+            var progress = mode == Mode.Complete ? new PauseFirstChunk(transfers) : null;
             Task<bool> transfer = RepositoryDownloadRoutes.TryParallelAsync(client, Asset, part, Offset, total,
                 sha, progress, false, TimeSpan.FromSeconds(5), cancellation.Token);
             if (progress != null)
             {
                 await Task.WhenAny(progress.Ready.Task, transfer).WaitAsync(cancellation.Token);
                 await Task.Delay(80, cancellation.Token);
-                check(LauncherDownloadGate.IsPaused(Key) && !transfer.IsCompleted,
+                check(transfers.IsPaused(Key) && !transfer.IsCompleted,
                     "CC pause also holds siblings whose headers arrived after the pause");
-                LauncherDownloadGate.SetPaused(Key, false);
+                transfers.SetPaused(Key, false);
             }
             bool success = false, cancelled = false, rejected = false;
             if (mode == Mode.Interrupted)

@@ -28,6 +28,7 @@ $runtimeConfig = Join-Path $appDir 'LauncherVI.runtimeconfig.json'
 if (-not (Test-Path $runtimeConfig)) { throw 'Missing LauncherVI.runtimeconfig.json.' }
 $config = Get-Content $runtimeConfig -Raw | ConvertFrom-Json
 if (-not $config.runtimeOptions.includedFrameworks) { throw 'App publish is not self-contained.' }
+& (Join-Path $root 'bootstrap/Publish-Host.ps1') -PublishDir $appDir -VerifyOnly
 $requiredRuntime = @(
     'hostfxr.dll',
     'hostpolicy.dll',

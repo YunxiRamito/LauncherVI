@@ -62,6 +62,54 @@ try
         catch (Exception e) when (e is System.Text.Json.JsonException or InvalidDataException) { }
         Check(File.ReadAllText(file) == bad, "Preserve unknown or malformed files");
     }
+    var session = new LauncherVI.PersonalReports<object>(() => file,
+        (_, _) => throw new InvalidOperationException("view"), _ => throw new IOException("log"));
+    await session.ReadAsync();
+    Check(session.Failed && !session.Busy, "damaged history releases busy state");
+    File.Delete(file);
+    await session.ReadAsync();
+    Check(!session.Failed && !session.Busy, "retry after repair");
+    object a = new(), b = new(), c = new();
+    Task Exit(object key, string version) => session.ExitAsync(key, first.Repo, version, 0, 300, now, false, false);
+    await session.SampleAsync(a, stats, () => true);
+    await Exit(b, "v2");
+    await Exit(a, "v1");
+    await Exit(a, "duplicate");
+    await session.SampleAsync(b, stats with { Fps = 72 }, () => true);
+    Check(Store().Runs.Length == 2 && Store().Runs.Single(r => r.Build == "v1").Metrics?.Fps == 61 &&
+        Store().Runs.Single(r => r.Build == "v2").Metrics?.Fps == 72, "both arrival orders preserve attempt identity");
+    bool consent = true;
+    await session.SampleAsync(c, stats, () => consent);
+    consent = false;
+    await Exit(c, "v3");
+    Check(Store().Runs.Single(r => r.Build == "v3").Metrics is null, "revocation before exit discards sample");
+    object identity = new();
+    using var lifetime = new CancellationTokenSource();
+    int epoch = 0;
+    bool allowed = true;
+    LauncherVI.RunConsent Capture() => new(() => identity, () => epoch, () => allowed, lifetime.Token);
+    var original = Capture();
+    Check(original.Current(), "initial consent");
+    object previous = new();
+    await session.SampleAsync(previous, stats, original.Current);
+    identity = new();
+    await Exit(previous, "v4");
+    await session.SampleAsync(previous, stats, original.Current);
+    Check(!original.Current() && Store().Runs.Single(r => r.Build == "v4").Metrics is null,
+        "changed login drops both buffered and late sample");
+    var revoked = Capture();
+    allowed = false;
+    var disabled = Capture();
+    Check(!revoked.Current(), "declined consent");
+    epoch++;
+    allowed = true;
+    Check(!disabled.Current() && !revoked.Current(), "new consent does not revive old capture");
+    var closed = Capture();
+    lifetime.Cancel();
+    Check(!closed.Current(), "closed lifetime");
+    await session.UpdateAsync(h => h with { Runs = [] });
+    await session.SampleAsync(a, stats, () => true);
+    Check(Store().Runs.Length == 0 && !session.Busy, "late sample cannot resurrect cleared history");
     Console.WriteLine($"Personal reports: {checks} checks passed");
 }
 finally { File.Delete(file); }

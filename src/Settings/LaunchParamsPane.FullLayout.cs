@@ -480,7 +480,7 @@ public sealed partial class LaunchParamsPane
         _optionCountLabel.Text = string.Format(CultureInfo.CurrentCulture, TextOr("paramsFlyoutOptionCountFormat", "选项 · {0}"), visible);
         UpdateProfileFilterCount(modifiedCount);
         if (_searchableResetAllButton is not null)
-            _searchableResetAllButton.IsEnabled = _pendingProfileRows is null && modifiedCount > 0 && !GameSettingsSession.IsRunning;
+            _searchableResetAllButton.IsEnabled = _pendingProfileRows is null && modifiedCount > 0 && !_access.Game.IsRunning;
         _searchableEmptyCard.Visibility = visible == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 }

@@ -56,7 +56,8 @@ internal sealed class LauncherRepositoryRegistration(
     // Callers hold the repository write lease. Adopted executables were verified
     // in place by FindVerifiedLocalAsync and need never move into the deployment root.
     internal InstalledPort Commit(InstalledBuild build, bool select = false, bool resetExtras = false,
-        bool resetShaders = true, CancellationToken selectionCancellation = default)
+        bool resetShaders = true, CancellationToken selectionCancellation = default,
+        (string Repo, string Version)? expectedSelection = null)
     {
         if (string.IsNullOrWhiteSpace(build.Repo) || string.IsNullOrWhiteSpace(build.Version) ||
             !Path.IsPathFullyQualified(build.Directory))
@@ -78,6 +79,12 @@ internal sealed class LauncherRepositoryRegistration(
             // A late cancellation may suppress selection, never registration. Use the same
             // decision for the persisted draft and its in-memory publication.
             select = select && !selectionCancellation.IsCancellationRequested;
+            if (select && expectedSelection is { } expected)
+            {
+                var live = readSettings().Ui;
+                select = expected == (draft.Ui.SelectedRepo, draft.Ui.SelectedVersion) &&
+                    expected == (live.SelectedRepo, live.SelectedVersion);
+            }
             if (select)
             {
                 draft.Ui.SelectedRepo = build.Repo;

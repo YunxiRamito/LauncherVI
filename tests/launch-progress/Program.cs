@@ -8,6 +8,22 @@ static void Assert(bool condition, string message)
         throw new InvalidOperationException("Assertion failed: " + message);
 }
 
+var receiptStreamClock = new StartupClock();
+var receiptStream = new LauncherVI.GameStartupProgress(95, receiptStreamClock);
+const string receipt = "file 1 of 4";
+Assert(receiptStream.Read(receipt) is { Overall: 96, Measured: 25 }, "stage counters");
+receiptStreamClock.Now = 4000;
+Assert(receiptStream.Read(receipt)?.Overall == 96, "four seconds still determinate");
+receiptStreamClock.Now++;
+Assert(receiptStream.Read(receipt) is { Overall: null, Measured: 25 }, "stalled overall progress");
+var nextStartup = new LauncherVI.GameStartupProgress(95, receiptStreamClock);
+Assert(nextStartup.Read(receipt)?.Overall == 96, "new launch resets heartbeat");
+Assert(receiptStream.Read("error: file 2 of 4") is { Highlight: "error: file 2 of 4", Measured: null }, "highlight priority");
+Assert(receiptStream.Read("pipelines: listed=100 queued=80") is { Pipeline: true, Total: 80 }, "queue peak");
+Assert(receiptStream.Read("dropped per frame: 0 without a host pipeline (20 being made)") is { Current: 60, Measured: 75 }, "measured remaining");
+Assert(nextStartup.Read("dropped per frame: 0 without a host pipeline (20 being made)") is { Current: 0, Total: 20 }, "independent peaks");
+Assert(receiptStream.Read("unknown") == null, "ignore unknown receipts");
+
 // 1. 0.4.0 截图原痛点用例：拆分长副文案、独立计时与真进度百分比
 var dl = LaunchProgressPresentation.Build("极速下载中 (13.6 MB / 27.1 MB) · 0:12", 50.2, "启动游戏中");
 Assert(dl.StageTitle == "启动游戏中", $"unexpected StageTitle: {dl.StageTitle}");
@@ -160,8 +176,13 @@ Assert(launchCs.Contains("UpdateStageCaption(text, stagePercent)") && launchCs.C
     launchCs.Contains("StartStage(_text.Get(\"launchVerifying\"))"), "stage percentages must reach card and reset on verification");
 Assert(launchCs.Contains("gameGeneration == _stageGeneration") && launchCs.Contains("_inlineLaunchLoading ? measured : overall"),
     "game output must remain in the same launch and keep estimated theme percentages off the card");
-foreach (string source in new[] { "download", "shader" })
-    Assert(launchCs.Contains(source + "Generation != _stageGeneration"), "late " + source + " callback must not overwrite next stage");
+Assert(launchCs.Contains("downloadGeneration != _stageGeneration"), "late download callback must not overwrite next stage");
+string shaderSource = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "ShaderCompilation.cs"));
+Assert(launchCs.Contains("int stage = _stageGeneration;") &&
+    launchCs.Contains("() => stage == _stageGeneration && CanContinueGameExit(generation)") &&
+    shaderSource.Contains("new ShaderSession(current, token)") &&
+    Regex.IsMatch(shaderSource, @"new Progress<PrecompileProgress>\(value =>\s*\{\s*if \(!session.Active\) return;[^{}]*present\(value\)"),
+    "late shader callback must not overwrite next stage");
 
 // Required and optional extra callbacks now belong to individual download tasks.
 string coordinator = File.ReadAllText(Path.Combine(repoRoot, "src", "Engine", "LauncherUpdateCoordinator.cs"));
@@ -190,7 +211,7 @@ Assert(Regex.IsMatch(back, @"if \(_themePreviewCancellation is null && _launchIn
     !back.Contains("CancelLaunchPreparation(") && !back.Contains("KillTrackedPortProcesses(") && back.Contains("ReturnFromLaunchLoadingAsync()"),
     "only a real, pending launch may enter the normal stop flow from the loading screen");
 string stop = MethodBody(launchCs, "void ForceStopCurrentLaunch(");
-Assert(Regex.IsMatch(stop, @"case GameSettingsSession.StopAction.Close:\s*RequestGameClose\(target\);\s*return;") &&
+Assert(Regex.IsMatch(stop, @"case GameSettingsSession.StopAction.Close:\s*_ = _modules\.GameLaunch\.RunAsync\(""game\.close"", \(\) => RequestGameCloseAsync\(target\)\);\s*return;") &&
     Regex.IsMatch(stop, @"case GameSettingsSession.StopAction.Wait:\s*SetLaunchHint\(WaitingForGameExit\);\s*return;") &&
     stop.IndexOf("CancelLaunchPreparation()", StringComparison.Ordinal) > stop.IndexOf("GameSettingsSession.StopAction.Wait", StringComparison.Ordinal) &&
     stop.IndexOf("KillTrackedPortProcesses(target,", StringComparison.Ordinal) > stop.IndexOf("CancelLaunchPreparation()", StringComparison.Ordinal),
@@ -198,18 +219,33 @@ Assert(Regex.IsMatch(stop, @"case GameSettingsSession.StopAction.Close:\s*Reques
 string trayCs = File.ReadAllText(Path.Combine(repoRoot, "src", "MainWindow", "MainWindow.Tray.cs"));
 string windowCs = File.ReadAllText(Path.Combine(repoRoot, "src", "MainWindow", "MainWindow.xaml.cs"));
 string sessionCs = File.ReadAllText(Path.Combine(repoRoot, "src", "MainWindow", "MainWindow.GameSettings.cs"));
+string closeRequest = MethodBody(sessionCs, "Task RequestGameCloseAsync(");
+Assert(closeRequest.Contains("await Sessions.RequestCloseAsync(process, token)") &&
+    closeRequest.IndexOf("process != _gameProcess", StringComparison.Ordinal) >
+    closeRequest.IndexOf("await Sessions.RequestCloseAsync", StringComparison.Ordinal),
+    "late close acknowledgements must still belong to the tracked game");
+string runCs = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "GameRunCoordinator.cs"));
+string samplingCs = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "GameRunSampling.cs"));
 Assert(!launchCs.Contains("TaskCompletionSource<GameRunExitOutcome>") &&
-    launchCs.Contains("EnsureStartupWatcher(attempt, sampling)") &&
-    MethodBody(sessionCs, "void EnsureStartupWatcher(").Contains("sampling.ObserveExitAsync(") &&
-    launchCs.Contains("run.ObserveExitAsync(preparationCompleted: true)") &&
-    launchCs.Contains("run.Outcome,") && launchCs.Contains("run.QueueMetricsAsync("),
+    launchCs.Contains("coordinator.EnsureWatcher(WatchInterruptedGameAsync)") &&
+    runCs.Contains("GameRunSampling.EnsureWatcherAsync(lifetime, _attempt, fallback, _sampling)") &&
+    sessionCs.Contains("GameRunSampling.EnsureWatcherAsync(_modules.GameLaunch, attempt, WatchInterruptedGameAsync)") &&
+    samplingCs.Contains("await sample.ObserveExitAsync(preparationCompleted: false)") &&
+    !launchCs.Contains("selected.HandoffAsync(") && !launchCs.Contains("coordinator.StartAsync(") &&
+    Regex.Matches(launchCs, "await coordinator[.]LaunchAsync").Count == 1 &&
+    Regex.Matches(runCs, "await StartAsync").Count == 1 &&
+    runCs.Contains("await selected.HandoffAsync(") &&
+    runCs.Contains("observation == StartupWindowObservation.Seen ? ready.Capture : null") &&
+    runCs.Contains("run.CompleteStartupAsync(") && samplingCs.Contains("ObserveExitAsync(preparationCompleted: true)") &&
+    runCs.Contains("run.Outcome,") && runCs.Contains("run.QueueMetricsAsync("),
     "normal and interrupted launches must share the exit observer and cancellable metrics delivery");
 Assert(Regex.IsMatch(trayCs, @"void ExitFromTray\(\)\s*=>\s*RequestExit\(warnedAboutTasks:\s*false\);"),
     "tray Exit must enter the shared exit path without skipping the active-task prompt");
 string trayExit = MethodBody(trayCs, "void RequestExit(");
 string taskPrompt = MethodBody(trayCs, "Task ConfirmTaskExitAsync(");
-Assert(Regex.IsMatch(trayExit, @"if \(!warnedAboutTasks && !Environment\.HasShutdownStarted && !GameSettingsSession\.IsRunning && HasPendingTasks\)\s*\{\s*_ = ConfirmTaskExitAsync\(\);\s*return;") &&
-    trayExit.IndexOf("ConfirmTaskExitAsync()", StringComparison.Ordinal) < trayExit.IndexOf("_deferredExit.Request()", StringComparison.Ordinal) &&
+Assert(trayExit.Contains("_deferredExit.Decide(Environment.HasShutdownStarted, warnedAboutTasks, () => HasPendingTasks)") &&
+    Regex.IsMatch(trayExit, @"if \(decision == GameSettingsSession\.DeferredExit\.Decision\.Confirm\)\s*\{\s*_ = _modules\.Core\.RunAsync\(""ConfirmTaskExit"", \(\) => ConfirmTaskExitAsync\(\)\);\s*return;") &&
+    trayExit.IndexOf("ConfirmTaskExitAsync()", StringComparison.Ordinal) < trayExit.IndexOf("decision == GameSettingsSession.DeferredExit.Decision.WaitForGame", StringComparison.Ordinal) &&
     taskPrompt.Contains("defaultButton: ContentDialogButton.Close") &&
     Regex.IsMatch(taskPrompt, @"== ContentDialogResult\.Primary\)\s*RequestExit\(warnedAboutTasks:\s*true\);") &&
     !taskPrompt.Contains("_modules.RequestStop()") && !taskPrompt.Contains("_exitRequested = true"),
@@ -221,13 +257,16 @@ Assert(Regex.IsMatch(taskPrompt, @"if \(_taskExitPromptOpen\)\s*\{\s*ShowFromTra
 string prepareCancel = MethodBody(launchCs, "void CancelLaunchPreparation(");
 Assert(!trayCs.Contains("KillTrackedPortProcesses(") && !trayCs.Contains("TryRequestGameClose(") &&
     !windowCs.Contains("KillTrackedPortProcesses(") && !prepareCancel.Contains("Kill") && !prepareCancel.Contains("_gameProcess") &&
-    trayExit.Contains("_deferredExit.Request()") && trayExit.Contains("MinimizeToTaskbarForGame()") &&
-    trayExit.IndexOf("_modules.RequestStop()", StringComparison.Ordinal) > trayExit.IndexOf("_deferredExit.Request()", StringComparison.Ordinal) &&
+    trayExit.Contains("decision == GameSettingsSession.DeferredExit.Decision.WaitForGame") && trayExit.Contains("MinimizeToTaskbarForGame()") &&
+    trayExit.IndexOf("_modules.RequestStop()", StringComparison.Ordinal) > trayExit.IndexOf("decision == GameSettingsSession.DeferredExit.Decision.WaitForGame", StringComparison.Ordinal) &&
     MethodBody(trayCs, "void ShowFromTray(").Contains("_deferredExit.Cancel()") &&
-    MethodBody(sessionCs, "void ReleaseGameProcess(").Contains("_deferredExit.TryComplete()"),
+    sessionCs.Contains("GameRelease.Complete(attempt, code, seconds, _modules.GameLaunch, _deferredExit") &&
+    File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "GameRelease.cs")).Contains("deferred.TryComplete()"),
     "closing the launcher must keep tracked games and their pipe readers alive until the last game exits");
 string preview = MethodBody(themesCs, "Task ShowGameLoadingPreviewAsync(");
-Assert(preview.Contains("ReturnFromLaunchLoadingAsync()") && !preview.Contains("CancelLaunchPreparation(") && !preview.Contains("KillTrackedPortProcesses(") &&
+string previewSession = MethodBody(File.ReadAllText(Path.Combine(repoRoot, "src", "Theme", "LauncherSceneSync.cs")), "Task PreviewAsync(");
+Assert(preview.Contains("LauncherSceneSync.PreviewAsync(") && preview.Contains("}, ReturnFromLaunchLoadingAsync,") &&
+    previewSession.Contains("if (!token.IsCancellationRequested && current()) await close();") && !preview.Contains("CancelLaunchPreparation(") && !preview.Contains("KillTrackedPortProcesses(") &&
     !preview.Contains("ForceStopCurrentLaunch("),
     "preview timeout must only dismiss playback");
 
@@ -269,14 +308,25 @@ Assert(!playback.Contains("LauncherThemePreview.Open(") && !playback.Contains("S
     intro.Contains("themePlaybackMediaFailed") && intro.Contains("await ClosePlaybackAsync(run);"),
     "intro playback skips reduced motion, reports failures and never substitutes cover art");
 
+string installation = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "LaunchInstallation.cs"));
+string launchFlow = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "GameLaunchFlow.cs"));
 string stages = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "LaunchStages.cs"));
-Assert(launchCs.Contains("await EnsureInstalledAsync(job, repo, requestedVersion, requiredExtras, token, onDeployment)") &&
-    launchCs.Contains("new LaunchStages(settings.Launch.OneClickLaunch, trial is not null, installAction is not null") &&
+string prerequisiteCs = File.ReadAllText(Path.Combine(repoRoot, "src", "Launch", "LaunchPrerequisites.cs"));
+Assert(launchCs.Contains("onDeployment => EnsureInstalledAsync(job, repo, requestedVersion, requiredExtras, token, onDeployment,") &&
+    launchCs.Contains("LaunchCurrent, guard)") && !launchCs.Contains("guard.Adopt(") &&
+    installation.Contains("guard.Adopt(port.Version)") && installation.Contains("guard.Saved") &&
+    launchCs.Contains("new LaunchStages(oneClick, trial is not null, installAction is not null") &&
     Regex.IsMatch(stages, @"await install\(\(\) =>\s*\{\s*if \(trial\) throw new InvalidOperationException\(trialError\);\s*deploy = true;") &&
-    Regex.IsMatch(launchCs, @"!retired && !installed!\.IsAdopted[\s\S]*?VerifyCurrentAsync\([\s\S]*?if \(verified is not null\) return verified;[\s\S]*?if \(retired\)[\s\S]*?return null;[\s\S]*?wanted = targetVersion;[\s\S]*?onDeployment\(\);[\s\S]*?StartStage\(action\);") &&
-    Regex.IsMatch(stages, @"if \(deploy\)\s*\{\s*deployed\(\);\s*token\.ThrowIfCancellationRequested\(\);\s*if \(!oneClick && !trial\) return LaunchStep.Deployed;") &&
-    launchCs.Contains("deployed: RenderRepositorySelection") &&
-    Regex.IsMatch(launchCs, @"case LaunchStep.Deployed:\s*job\.Finish\(LauncherJobState\.Done, installed\);[\s\S]*?return;"),
+    Regex.IsMatch(installation, @"InstallPolicy.For\([\s\S]*?installed\?\.IsAdopted == true[\s\S]*?VerifyCurrentAsync\([\s\S]*?if \(verified is not null\) return verified;[\s\S]*?if \(decision == InstallDecision.VerifyOnly\)[\s\S]*?return null;[\s\S]*?wanted = targetVersion;[\s\S]*?onDeployment\(\);[\s\S]*?beginProgress\(") &&
+    launchCs.Contains("action => BeginInstallProgress(job, action, token)") &&
+    MethodBody(launchCs, "private RepositoryProgress BeginInstallProgress(").Contains("StartStage(action);") &&
+    Regex.IsMatch(stages, @"if \(deploy\)\s*\{\s*deployed\(\);\s*EnsureCurrent\(token\);\s*if \(!oneClick && !trial\) return LaunchStep.Deployed;") &&
+    launchCs.Contains("LaunchCurrent, guard), RenderRepositorySelection,") &&
+    launchCs.Contains("await prerequisites.RunAsync(flow, job, request,") &&
+    prerequisiteCs.Contains("return flow.RunStagesAsync<InstalledPort, RepositoryVersion>") &&
+    launchFlow.Contains("await CompletePreparationAsync(step, port,") &&
+    launchCs.Contains("flow.PublishStep(step, () => prerequisites.NeedsCompile(") &&
+    launchFlow.Contains("bool deployed = step == LaunchStep.Deployed;") && launchFlow.Contains("key = needsCompile() ?"),
     "Repairing a damaged import must pin the chosen version and stop after deployment by default");
 string registration = File.ReadAllText(Path.Combine(repoRoot, "src", "Engine", "LauncherRepositoryRegistration.cs"));
 string verifyCurrent = MethodBody(registration, "VerifyCurrentAsync(");
@@ -284,3 +334,10 @@ Assert(verifyCurrent.Contains("Same(current.Source, verified.Source)") &&
     verifyCurrent.Contains("? current : Commit(verified, resetShaders: false)"),
     "adopted and retired installs must recheck the source without resetting shaders during verification");
 Console.WriteLine("LaunchProgressChecks: ALL PASSED");
+
+sealed class StartupClock : TimeProvider
+{
+    internal long Now;
+    public override long TimestampFrequency => 1000;
+    public override long GetTimestamp() => Now;
+}

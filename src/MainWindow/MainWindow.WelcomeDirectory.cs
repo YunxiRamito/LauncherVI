@@ -8,12 +8,12 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    private string? _welcomeDirectory;
+    private readonly GameDirectorySelection.Preview _welcomeDirectory = new();
     private bool _welcomeDirectoryBusy;
 
     private FrameworkElement CreateWelcomeDirectoryPage(LauncherDialogTheme theme)
     {
-        _welcomeDirectory = null;
+        _welcomeDirectory.Clear();
         var browse = WelcomeButton("WelcomeDirectoryBrowse", "gameDirBrowse", true);
         var clear = WelcomeButton("WelcomeDirectoryClear", "welcomeDirectoryClear", false);
         clear.Visibility = Visibility.Collapsed;
@@ -54,35 +54,47 @@ public sealed partial class MainWindow
         clear.Click += (_, _) =>
         {
             PlayThemeSound("back");
-            _welcomeDirectory = null;
+            _welcomeDirectory.Clear();
             path.Text = _text.Get("gameDirStatusUnset");
             status.Text = "";
             status.Visibility = Visibility.Collapsed;
             clear.Visibility = Visibility.Collapsed;
             browse.Focus(FocusState.Programmatic);
         };
-        browse.Click += async (_, _) =>
+        browse.Click += (_, _) => _ = _modules.GameLaunch.RunAsync("welcome.directory", async () =>
         {
             if (_welcomeDirectoryBusy) return;
             PlayThemeSound("selected");
             _welcomeDirectoryBusy = true;
             browse.IsEnabled = clear.IsEnabled = false;
+            var settings = _settingsSession.Current;
+            var original = settings.GameDir;
+            bool Visible() => !_closed && !_exitRequested && body.IsLoaded;
+            bool Current() => ReferenceEquals(settings, _settingsSession.Current) && settings.GameDir == original;
             try
             {
-                string? picked = await PickGameDirectoryAsync();
-                if (picked is null || _closed || !body.IsLoaded) return;
-                _welcomeDirectory = null;
-                clear.Visibility = Visibility.Collapsed;
-                path.Text = picked;
-                status.Text = _text.Get("gameDirChecking");
-                status.Visibility = Visibility.Visible;
-                var probe = await Task.Run(() => LauncherGameDirProbe.Inspect(picked));
-                if (_closed || !body.IsLoaded) return;
+                var result = await _welcomeDirectory.ChooseAsync(_directorySelection, PickGameDirectoryAsync,
+                    Visible, Current, selected =>
+                    {
+                        clear.Visibility = Visibility.Collapsed;
+                        path.Text = selected;
+                        status.Text = _text.Get("gameDirChecking");
+                        status.Visibility = Visibility.Visible;
+                    }, _modules.GameLaunch.Token);
+                if (!Visible()) return;
+                if (!Current())
+                {
+                    _welcomeDirectory.Clear();
+                    path.Text = _text.Get("gameDirStatusUnset");
+                    clear.Visibility = status.Visibility = Visibility.Collapsed;
+                    return;
+                }
+                if (result is not { } selection) return;
+                var (picked, probe) = selection;
                 string exe = LauncherGameAssets.ScarlettExecutable;
                 if (probe.HasExecutable)
                 {
-                    _welcomeDirectory = probe.State == GameDirectoryState.Nested ? probe.NestedDirectory : picked;
-                    path.Text = _welcomeDirectory;
+                    path.Text = _welcomeDirectory.Path;
                     status.Text = string.Format(_text.Get("gameDirCheckReady"), probe.Executable);
                     if (probe.HasStructureWarning) status.Text += "\n" + DescribeStructure(probe);
                     clear.Visibility = Visibility.Visible;
@@ -99,6 +111,7 @@ public sealed partial class MainWindow
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
             {
+                if (!Visible()) return;
                 status.Text = _text.Get("gameDirStatusMissing");
                 status.Visibility = Visibility.Visible;
             }
@@ -107,15 +120,13 @@ public sealed partial class MainWindow
                 _welcomeDirectoryBusy = false;
                 if (!_closed) browse.IsEnabled = clear.IsEnabled = true;
             }
-        };
+        });
         return body;
     }
 
     private void ApplyWelcomeDirectory()
     {
-        if (_welcomeDirectory is not { } path) return;
-        _gamePaths.SelectGameDirectory(path);
-        _welcomeDirectory = null;
+        if (_closed || _exitRequested || !_welcomeDirectory.Apply(TrySaveGameDirectory)) return;
         UpdateLaunchHint();
         UpdateLaunchAvailability();
     }

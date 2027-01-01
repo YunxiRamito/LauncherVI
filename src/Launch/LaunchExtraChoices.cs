@@ -15,6 +15,24 @@ internal sealed class LaunchExtraChoices(Func<string, Action<Dictionary<string, 
     private int _extrasTempSkipGeneration = -1;
     private readonly HashSet<string> _extrasTempSkippedInLaunch = new(StringComparer.OrdinalIgnoreCase);
 
+    internal Task<string> InstallManagedAsync(LauncherPortOperation ports, LauncherSettings settings,
+        RepositoryCatalog? catalog, string repo, string build, string extraId, Func<bool> busy,
+        Func<bool> active, Func<ManagedExtraPlan?> selected,
+        Func<ManagedExtraPlan, Func<bool>, CancellationToken, Task<bool>> confirm, Action quota, CancellationToken token) =>
+        ManagedExtraRequest.RunAsync(ports, repo, build, extraId, busy, active, selected,
+            () => (settings.EffectivePortsDir, settings.FindInstalled(repo)?.Exe),
+            async () =>
+            {
+                var local = await LauncherRepositoryInstall.FindVerifiedLocalAsync(
+                    catalog, settings, repo, build, token);
+                return (local?.Directory, local?.FileName);
+            }, confirm, ManagedExtraInstaller.InstallAsync,
+            plan =>
+            {
+                if (ExtraState(settings, repo, extraId) != plan.InstalledState)
+                    MarkExtraState(repo, extraId, plan.InstalledState);
+            }, quota, token);
+
     internal string TempExtraSkipKey(string repo, string id) => $"{repo}\0{id}";
 
     /// <summary>

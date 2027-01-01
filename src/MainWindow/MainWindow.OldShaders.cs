@@ -9,16 +9,15 @@ public sealed partial class MainWindow
     private readonly OldShaderCleanup _oldShaders = new();
 
     private Task<(bool, string, string)> ManageAiOldShaderCacheAsync(OldShaderRequest request) =>
-        _oldShaders.RunAsync(request, _settingsSession, _portOperation, _text, _modules.Token,
-            () => !_closed && !ShaderCacheInUse() && Volatile.Read(ref _autoPruningShaders) == 0,
-            () => _clearingShaders, SetOldShaderBusy, ConfirmOldShaderCleanupAsync);
+        _oldShaders.RunAsync(request, _settingsSession, _portOperation, _text, _modules.GameLaunch.Token,
+            () => !_closed && !ShaderCacheInUse() && !_shaderMaintenance.Active,
+            () => _clearingShaders, ShowShaderBusy, ConfirmOldShaderCleanupAsync);
 
-    private void SetOldShaderBusy(bool busy)
+    private void ShowShaderBusy(bool busy)
     {
-        _clearingShaders = busy;
         if (_closed) return;
-        PreferencesPane.SetShaderCleanupBusy(busy);
-        if (!busy) UpdateLaunchAvailability();
+        _modules.GameLaunch.TryRun("shaders.busy", () => PreferencesPane.SetShaderCleanupBusy(busy));
+        if (!busy) _modules.GameLaunch.TryRun("shaders.available", () => UpdateLaunchAvailability());
     }
 
     private async Task<bool> ConfirmOldShaderCleanupAsync(string repo, string version, OldShaderSnapshot snapshot,

@@ -21,24 +21,30 @@ internal sealed class PluginDialogService : IPluginDialogService
 {
     private readonly Func<IPluginHostBridge> _bridge;
 
-    internal PluginDialogService(Func<IPluginHostBridge> bridge) => _bridge = bridge;
+    private readonly CancellationToken _lifetime;
+    internal PluginDialogService(Func<IPluginHostBridge> bridge, CancellationToken lifetime) =>
+        (_bridge, _lifetime) = (bridge, lifetime);
+
+    // An async command can finish before its dialog. Leave time for the reply
+    // before the worker drops the corresponding request at three minutes.
+    private async Task<T> ShowAsync<T>(Func<CancellationToken, Task<T>> show)
+    {
+        if (!_lifetime.CanBeCanceled) return await show(default);
+        using var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
+        pending.CancelAfter(TimeSpan.FromSeconds(170));
+        return await show(pending.Token);
+    }
 
     public Task<bool> ConfirmAsync(string title, string message, string confirmText, string cancelText,
         bool destructive = false) =>
-        _bridge().ConfirmPluginDialogAsync(
-            title ?? string.Empty,
-            message ?? string.Empty,
-            confirmText ?? string.Empty,
-            cancelText ?? string.Empty,
-            destructive);
+        ShowAsync(token => _bridge().ConfirmPluginDialogAsync(
+            title ?? string.Empty, message ?? string.Empty, confirmText ?? string.Empty,
+            cancelText ?? string.Empty, destructive, token));
 
     public Task<string?> PickHotkeyAsync(string title, string currentKey, string? defaultKey = "F3",
         string? hint = null) =>
-        _bridge().PickPluginHotkeyAsync(
-            title ?? string.Empty,
-            currentKey ?? string.Empty,
-            defaultKey,
-            hint);
+        ShowAsync(token => _bridge().PickPluginHotkeyAsync(
+            title ?? string.Empty, currentKey ?? string.Empty, defaultKey, hint, token));
 
     public Task<IPluginQrDialog?> ShowQrDialogAsync(string title, string subtitle,
         string? initialStatus = null, CancellationToken cancellation = default) =>
@@ -67,7 +73,7 @@ internal static class PluginDialogHost
         string message,
         string confirmText,
         string cancelText,
-        bool destructive)
+        bool destructive, CancellationToken cancellation)
     {
         return MarshalToUiAsync(dispatcher, async () =>
         {
@@ -112,7 +118,7 @@ internal static class PluginDialogHost
 
             attachBackSound(dialog);
             LauncherCornerStyle.Sweep(dialog, theme.Rounded);
-            var result = await LauncherDialog.ShowSerializedAsync(dialog, "plugins").ConfigureAwait(true);
+            var result = await LauncherDialog.TryShowSerializedAsync(dialog, "plugins", cancellation: cancellation).ConfigureAwait(true);
             if (result == ContentDialogResult.Primary)
             {
                 playSound("selected");
@@ -132,7 +138,7 @@ internal static class PluginDialogHost
         string title,
         string currentKey,
         string? defaultKey,
-        string? hint)
+        string? hint, CancellationToken cancellation)
     {
         return MarshalToUiAsync<string?>(dispatcher, async () =>
         {
@@ -259,7 +265,7 @@ internal static class PluginDialogHost
 
             attachBackSound(dialog);
             LauncherCornerStyle.Sweep(dialog, theme.Rounded);
-            var result = await LauncherDialog.ShowSerializedAsync(dialog, "plugins").ConfigureAwait(true);
+            var result = await LauncherDialog.TryShowSerializedAsync(dialog, "plugins", cancellation: cancellation).ConfigureAwait(true);
             if (result == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(captured))
             {
                 playSound("selected");

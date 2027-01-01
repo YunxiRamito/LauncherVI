@@ -1981,7 +1981,8 @@ public sealed partial class WorkshopPane : UserControl
     private async Task ApplyModSelectionAsync(WorkshopItem item, ModRepoPickerResult picker, RowState state,
         IReadOnlyList<WorkshopItem> catalog, XamlRoot root, LauncherDialogTheme dialogTheme,
         WorkshopModConflict? manageOnly = null, WorkshopModUpdate? update = null,
-        IReadOnlyList<WorkshopItem>? approvedDependencies = null, CancellationToken? batchToken = null)
+        IReadOnlyList<WorkshopItem>? approvedDependencies = null, CancellationToken? batchToken = null,
+        Action<long, long>? bytes = null)
     {
         string key = ItemKey(item.Kind, item.Id);
         using var cacheBatch = DownloadPackageCache.BeginBatch();
@@ -2097,14 +2098,12 @@ public sealed partial class WorkshopPane : UserControl
                 picker.InstallTargets[0].Repo,
                 isUpdate: false)
             : null;
-        using var modDownloadScope = ownCoordTask is null ? null : LauncherDownloadGate.Bind(ownCoordTask.Id);
+        using var modDownloadScope = ownCoordTask is null ? null : ownCoordTask.BindDownload();
         ownCoordTask?.ReportStatus(T("workshopDownloading", "正在下载并校验安装包…"));
         using var ownCoordCts = ownCoordTask is null
             ? null
             : CancellationTokenSource.CreateLinkedTokenSource(batchToken ?? ownTransfer?.Token ?? _lifetime, ownCoordTask.Token);
-        using var byteProgressScope = ownCoordTask is null
-            ? null
-            : LauncherWorkshopStore.PushByteProgress((r, t) => ownCoordTask.ReportBytes(r, t));
+        if (ownCoordTask is not null) bytes = ownCoordTask.ReportBytes;
         state.Activity = ownTransfer ?? state.Activity;
         state.Activity?.Stage(item.LocalizedTitle(_language));
         var cancellation = ownCoordCts?.Token ?? batchToken ?? ownTransfer?.Token ?? _lifetime;
@@ -2125,7 +2124,7 @@ public sealed partial class WorkshopPane : UserControl
                 }
                 cancellation.ThrowIfCancellationRequested();
             }
-            var extProgress = new InlineProgress<double>(p => ReportRowProgress(state, p));
+            var extProgress = new LauncherWorkshopStore.TransferProgress(new InlineProgress<double>(p => ReportRowProgress(state, p)), bytes);
 
             // Re-read the ledger after all dialogs, before any dependency, removal or download.
             var blocked = await Task.Run(() =>
@@ -2538,9 +2537,8 @@ public sealed partial class WorkshopPane : UserControl
             _installedRecords.Any(r => r.Kind == item.Kind && r.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase));
         using var task = _updateTracker.Track(item.Kind, item.LocalizedTitle(_language),
             KindLabel(item.Kind), isUpdate: isUpdate);
-        using var downloadScope = LauncherDownloadGate.Bind(task.Id);
+        using var downloadScope = task.BindDownload();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(transfer.Token, task.Token);
-        using var bytes = LauncherWorkshopStore.PushByteProgress(task.ReportBytes);
         bool cancelled = false;
         state.Activity = transfer;
         state.Busy = true;
@@ -2601,7 +2599,7 @@ public sealed partial class WorkshopPane : UserControl
             }
 
             reportProgress?.Invoke(0);
-            var extProgress = new InlineProgress<double>(p => ReportRowProgress(state, p, OnProgress));
+            var extProgress = new LauncherWorkshopStore.TransferProgress(new InlineProgress<double>(p => ReportRowProgress(state, p, OnProgress)), task.ReportBytes);
             WorkshopOperationResult result;
             if (string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase))
             {
@@ -2721,11 +2719,19 @@ public sealed partial class WorkshopPane : UserControl
             if (string.Equals(item.Kind, "theme", StringComparison.OrdinalIgnoreCase))
             {
                 var confirmed = _unsupportedThemes.GetValueOrDefault(item.Id);
+                var confirmedPack = _installedThemes.GetValueOrDefault(item.Id);
+                if (confirmed == null && confirmedPack == null) return;
+                var lifetime = _lifetime;
                 if (!await ConfirmThemeRemovalAsync(item.Id, confirmed?.DisplayName ?? item.LocalizedTitle(_language)) ||
-                    !ReferenceEquals(confirmed, _unsupportedThemes.GetValueOrDefault(item.Id))) return;
+                    lifetime.IsCancellationRequested || lifetime != _lifetime ||
+                    !ReferenceEquals(confirmed, _unsupportedThemes.GetValueOrDefault(item.Id)) ||
+                    !ReferenceEquals(confirmedPack, _installedThemes.GetValueOrDefault(item.Id))) return;
                 if (!_themeReadFailed && _themeStore is not null)
                 {
-                    bool removed = await Task.Run(() => _themeStore.Uninstall(item.Id, confirmed));
+                    bool removed;
+                    try { removed = await _themeStore.UninstallAsync(item.Id, confirmed, confirmedPack, lifetime); }
+                    catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
+                    if (lifetime.IsCancellationRequested || lifetime != _lifetime) return;
                     if (removed)
                     {
                         _installedThemeIds.Remove(item.Id);

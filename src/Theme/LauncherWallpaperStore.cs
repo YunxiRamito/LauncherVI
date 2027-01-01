@@ -39,6 +39,35 @@ internal sealed record ImportedWallpaperResult(
     WallpaperMediaKind Kind,
     string Title);
 
+internal sealed class WallpaperImport
+{
+    private bool _busy;
+
+    internal async Task RunAsync(Func<string?> pick, Func<bool> current, Action begin,
+        Func<ImportedWallpaperResult, bool> apply, Action<Exception> failed, CancellationToken token)
+    {
+        bool Active() => !token.IsCancellationRequested && current();
+        if (_busy || !Active()) return;
+        _busy = true;
+        try
+        {
+            if (pick() is not { } path || !Active()) return;
+            begin();
+            if (!Active()) return;
+            var imported = await Task.Run(() => LauncherWallpaperStore.ImportCustomFileAsync(path, token), token);
+            if (!Active() || !apply(imported))
+                await Task.Run(() => LauncherWallpaperStore.RemoveImportedCopy(imported.StoredFileName));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException
+            or InvalidDataException or COMException or System.ComponentModel.Win32Exception)
+        {
+            if (Active()) failed(error);
+        }
+        finally { _busy = false; }
+    }
+}
+
 /// <summary>
 /// Manages user-imported custom wallpapers (images, GIFs, and videos) under
 /// <c>&lt;DataDir&gt;\wallpapers\</c>, plus native Win32 file picking and
@@ -60,7 +89,7 @@ internal static class LauncherWallpaperStore
 
     internal static string WallpapersDir => Path.Combine(LauncherPaths.DataDir, "wallpapers");
 
-    internal static async Task<ImportedWallpaperResult> ImportCustomFileAsync(string sourcePath)
+    internal static async Task<ImportedWallpaperResult> ImportCustomFileAsync(string sourcePath, CancellationToken token = default)
     {
         if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
             throw new FileNotFoundException("Selected wallpaper file does not exist.", sourcePath);
@@ -91,9 +120,11 @@ internal static class LauncherWallpaperStore
             {
                 if (source.Length <= 0 || source.Length > limit)
                     throw new InvalidDataException("Wallpaper file size changed.");
-                source.CopyTo(target);
+                await source.CopyToAsync(target, token).ConfigureAwait(false);
             }
+            token.ThrowIfCancellationRequested();
             await ValidateMediaAsync(dest, isVideo).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
         }
         catch
         {

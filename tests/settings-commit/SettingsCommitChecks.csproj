@@ -6,6 +6,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/Engine/RepositoryExtras.Profile.cs" />
+    <Compile Include="../../src/Launch/LaunchPreflightFailure.cs" />
     <Compile Include="../../src/Engine/LauncherSettings.cs" />
     <Compile Include="../../src/Engine/LauncherSettingsChanges.cs" />
     <Compile Include="../../src/Engine/LauncherUpdates.cs" />
@@ -16,6 +18,10 @@
     <Compile Include="../../src/Engine/NotificationSettings.cs" />
     <Compile Include="../../src/Engine/LauncherGameAssets.cs" />
     <Compile Include="../../src/Launch/GamePreflight.cs" />
+    <Compile Include="../../src/Launch/LaunchTarget.cs" />
+    <Compile Include="../../src/Launch/PrecompileCommit.cs" />
+    <Compile Include="../../src/Launch/GameSettingsSession.cs" />
     <Compile Include="../../src/App/WindowSettings.cs" />
+    <Compile Include="../../src/Updates/PortPreferences.cs" />
   </ItemGroup>
 </Project>

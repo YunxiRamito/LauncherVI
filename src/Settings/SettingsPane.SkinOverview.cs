@@ -40,7 +40,7 @@ public sealed partial class SettingsPane
                 scope.Set(item.Description, TextBlock.ForegroundProperty, colors.Text);
             }
         }
-        scope.Set(OverviewTiles, Grid.CornerRadiusProperty, new CornerRadius(LauncherCornerStyle.ThemeRadius ?? 16));
+        scope.Set(OverviewTiles, Grid.CornerRadiusProperty, new CornerRadius(LauncherCornerStyle.State(OverviewTiles)?.Radius ?? 16));
     }
 
     // Keep the real buttons, accessible names and index order. The author and the

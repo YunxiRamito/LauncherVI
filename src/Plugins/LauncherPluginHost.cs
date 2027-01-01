@@ -17,6 +17,10 @@ namespace LauncherVI;
 internal sealed class LauncherPluginHost
 {
     private readonly List<LoadedPlugin> _plugins = [];
+    // Reserve CPU for workers already initializing their UI. Their callback clocks
+    // are running while the next batch of CLRs starts, especially on small hosts.
+    private static readonly int BootLimit = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
+    private readonly SemaphoreSlim _workerBoots = new(BootLimit, BootLimit);
     private readonly Dictionary<string, IPluginSettings> _settings = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _disabled = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _replacing = new(StringComparer.OrdinalIgnoreCase);
@@ -29,12 +33,18 @@ internal sealed class LauncherPluginHost
     private readonly LauncherPluginServices _services;
     private readonly PluginAccountService _account;
     private bool _started;
+    private int _shutdown;
+    private bool Closed => Volatile.Read(ref _shutdown) != 0;
 
     /// <summary>
     /// Palette brushes replaced by plugins, keyed by palette key. The first plugin to claim
     /// a key wins; a later claim is refused and logged rather than silently fighting.
     /// </summary>
-    private readonly Dictionary<string, (string PluginId, Windows.UI.Color Color)> _brushOverrides =
+    private readonly Dictionary<string, (string PluginId, Windows.UI.Color Color, long Order)> _brushOverrides =
+        new(StringComparer.OrdinalIgnoreCase);
+    // Zero denotes a live claim. Saved claims compete in scan order, independent of disk latency.
+    private long _loadOrder;
+    private readonly Dictionary<string, long> _clearedThrough =
         new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Raised after <see cref="_brushOverrides"/> changed, so the window can repaint.</summary>
@@ -71,11 +81,8 @@ internal sealed class LauncherPluginHost
     internal PluginBus Bus { get; } = new();
 
     private readonly PluginStartupPolicy.Session _entryPolicy;
-    internal bool CompatibilityRequested => _entryPolicy.CompatibilityRequested;
-    internal bool StrictMode => _entryPolicy.StrictMode;
-    internal bool StrictForced => _entryPolicy.StrictForced;
-    internal bool DllEntryBlocked => _entryPolicy.DllEntryBlocked;
-    internal bool PluginSettingsReadFailed => _pluginSettingsReadFailed;
+    internal IDanmakuNotifications? DanmakuNotifications { get; init; }
+    internal PluginNotificationCatalog NotificationCatalog { get; init; } = new();
 
     internal LauncherPluginHost(LauncherPluginServices services)
     {
@@ -86,8 +93,7 @@ internal sealed class LauncherPluginHost
         _account = new PluginAccountService();
         LoadDisabledList();
         LoadPreferences();
-        _entryPolicy = new(static () => LauncherPaths.DataDir,
-            Environment.GetEnvironmentVariable("LAUNCHER_VI_DECLARATIVE_ONLY") == "1", _pluginSettingsReadFailed);
+        _entryPolicy = new(Environment.GetEnvironmentVariable("LAUNCHER_VI_DECLARATIVE_ONLY") == "1", _pluginSettingsReadFailed);
         _capabilityPolicy = new PluginCapabilityPolicyStore(
             Path.Combine(LauncherPaths.DataDir, "plugins-capabilities.json"),
             Path.Combine(LauncherPaths.DataDir, "plugins-capabilities.fail-closed"));
@@ -150,8 +156,21 @@ internal sealed class LauncherPluginHost
     internal void ExecuteCommand(string pluginId, string commandId, string? argument) =>
         DispatchCommand(pluginId, commandId, argument, fromWidget: true);
 
+    internal Action<string, string?> BindWidgetCommand(LoadedPlugin plugin, bool parameterized)
+    {
+        var worker = plugin.Worker;
+        var instance = plugin.Instance;
+        return (command, argument) =>
+        {
+            if (plugin.Enabled && ReferenceEquals(plugin.Worker, worker) && ReferenceEquals(plugin.Instance, instance)
+                && ReferenceEquals(FindPlugin(plugin.Manifest.Id), plugin))
+                DispatchCommand(plugin.Manifest.Id, command, argument, parameterized);
+        };
+    }
+
     private void DispatchCommand(string pluginId, string commandId, string? argument, bool fromWidget)
     {
+        if (Closed) return;
         if (string.IsNullOrWhiteSpace(pluginId) || string.IsNullOrWhiteSpace(commandId))
             return;
 
@@ -257,7 +276,6 @@ internal sealed class LauncherPluginHost
         }
     }
 
-    internal bool TrySetCompatibility(bool allowed) => _entryPolicy.TrySetCompatibility(allowed);
 
     private void SavePreferences()
     {
@@ -282,11 +300,20 @@ internal sealed class LauncherPluginHost
             ? "能力授权策略已建立：不自动授予已有插件能力"
             : $"能力授权初始化写入失败（{_capabilityPolicy.LastWriteResult.Protection}）");
     }
+    private readonly PluginStartupPolicy.Compatibility _legacy = new(LauncherPaths.DataDir);
+
+    internal bool LegacyRequested(LoadedPlugin plugin) => _legacy.Requested(plugin.Identity);
+
+    internal bool RequestLegacy(LoadedPlugin plugin, bool allow) =>
+        !Closed && _plugins.Contains(plugin) && !plugin.NativeWidget && (!allow || _entryPolicy.AllowsEntry(plugin.Manifest)) &&
+        _legacy.Set(plugin.Identity, allow);
+
     internal bool GetPreference(string key, bool fallback) =>
         _prefs.TryGetValue(key, out bool value) ? value : fallback;
 
     internal void SetPreference(string key, bool value)
     {
+        if (Closed) return;
         _prefs[key] = value;
         SavePreferences();
     }
@@ -325,12 +352,23 @@ internal sealed class LauncherPluginHost
 
     internal bool AllowStorage => GetPreference(AllowStorageKey, true);
 
-    internal void SetAllowMods(bool value) => SetPreference(AllowModsKey, value);
+    internal void SetAllowMods(bool value)
+    {
+        if (Closed) return;
+        if (!value)
+            foreach (var plugin in _plugins) plugin.RevokeMods();
+        SetPreference(AllowModsKey, value);
+    }
 
     internal void SetAllowThemeOverrides(bool value)
     {
+        if (Closed) return;
         SetPreference(AllowThemeOverridesKey, value);
-        if (!value) ClearAllBrushOverrides();
+        if (!value)
+        {
+            foreach (var plugin in _plugins) plugin.Theme?.RevokeWrites();
+            ClearAllBrushOverrides();
+        }
     }
 
     internal void SetAllowStorage(bool value) => SetPreference(AllowStorageKey, value);
@@ -342,6 +380,7 @@ internal sealed class LauncherPluginHost
     /// </summary>
     internal bool SetEnabled(string pluginId, bool enabled)
     {
+        if (Closed) return false;
         var plugin = _plugins.FirstOrDefault(candidate =>
             string.Equals(candidate.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase));
         if (plugin is null)
@@ -378,6 +417,7 @@ internal sealed class LauncherPluginHost
     /// <summary>Copy a plugin folder (or a folder containing one) into user <c>plugins/</c>.</summary>
     internal (bool Ok, string Message) Install(string sourceDirectory)
     {
+        if (Closed) return (false, "Plugin host closed");
         try
         {
             if (!Directory.Exists(sourceDirectory))
@@ -464,6 +504,7 @@ internal sealed class LauncherPluginHost
     /// </summary>
     internal (bool Ok, string Message) Remove(string pluginId, string language = "zh-CN")
     {
+        if (Closed) return (false, "Plugin host closed");
         var plugin = _plugins.FirstOrDefault(candidate =>
             string.Equals(candidate.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase));
         if (plugin is null)
@@ -621,9 +662,43 @@ internal sealed class LauncherPluginHost
         }
     }
 
+    internal Action StartBound(Func<LauncherAccount?> current,
+        Func<string, CancellationToken, Task<bool>> rejected, Action repaint,
+        EventHandler preferences, EventHandler<string> refresh)
+    {
+        void Stop()
+        {
+            ThemeOverridesChanged = null;
+            AccountPreferencesUpdated -= preferences;
+            WidgetRefreshRequested -= refresh;
+            PluginCallbacks.Run(Shutdown, ReportCallbackFailure);
+        }
+
+        try
+        {
+            AttachAccount(current, rejected);
+            ThemeOverridesChanged = repaint;
+            AccountPreferencesUpdated += preferences;
+            WidgetRefreshRequested += refresh;
+            CleanupRemoved();
+            Start();
+#if MODULE_FAULT_TESTS
+            if (Environment.GetEnvironmentVariable("LAUNCHER_VI_FAIL_START") == "home.rollback")
+                throw new InvalidOperationException("Injected post-start failure");
+#endif
+            return Stop;
+        }
+        catch
+        {
+            Stop();
+            throw;
+        }
+    }
+
     /// <summary>Discover, validate and initialize every plugin. Never throws.</summary>
     internal void Start()
     {
+        if (Closed) return;
         if (_started)
             return;
         _started = true;
@@ -670,6 +745,7 @@ internal sealed class LauncherPluginHost
     /// </summary>
     internal List<LoadedPlugin> ScanForNew(bool initiallyDisabled = false)
     {
+        if (Closed) return [];
         EnsureCapabilityPolicyMigrated();
         var added = new List<LoadedPlugin>();
         // Only the exact built-in widget path is trusted here. Never enumerate
@@ -761,6 +837,7 @@ internal sealed class LauncherPluginHost
 
     private void LoadOne(string folder, bool initiallyDisabled = false, bool isBuiltIn = false)
     {
+        if (Closed) return;
         string name = Path.GetFileName(folder);
         string manifestPath = Path.Combine(folder, PluginContract.ManifestFileName);
         if (!File.Exists(manifestPath))
@@ -813,7 +890,7 @@ internal sealed class LauncherPluginHost
             return;
         }
 
-        var loaded = new LoadedPlugin(manifest, folder, isBuiltIn);
+        var loaded = new LoadedPlugin(manifest, folder, NotificationCatalog, isBuiltIn) { LoadOrder = Interlocked.Increment(ref _loadOrder) };
 
         bool? explicitChoice = _prefs.TryGetValue(EnabledPreferenceKey(manifest.Id), out bool enabled)
             ? enabled : null;
@@ -888,95 +965,33 @@ internal sealed class LauncherPluginHost
         if (EntryBlocked()) return;
         try
         {
-            var context = new PluginLoadContext(assemblyPath, hotReplace ? IsPluginFile : null);
-            loaded.Context = context;
-            var assembly = context.LoadManaged(assemblyPath);
-            string typeName = manifest.EntryType.Length > 0
-                ? manifest.EntryType
-                : assembly.GetTypes().FirstOrDefault(t => typeof(ILauncherPlugin).IsAssignableFrom(t))?.FullName
-                  ?? string.Empty;
-            if (typeName.Length == 0)
-                throw new InvalidOperationException("没有找到实现 ILauncherPlugin 的类型");
-
-            if (assembly.GetType(typeName) is not { } type)
-                throw new InvalidOperationException($"找不到类型 {typeName}");
-
-            // The plugin compiled against its own copy of the contract; if the load
-            // context handed it a different Assembly, the instance fails this cast and
-            // the mismatch is worth naming exactly.
-            if (Activator.CreateInstance(type) is not ILauncherPlugin instance)
-            {
-                string contract = typeof(ILauncherPlugin).Assembly.GetName().Version?.ToString() ?? "?";
-                throw new InvalidOperationException(
-                    $"{typeName} 未实现本启动器加载的插件契约（契约程序集 v{contract}）。" +
-                    "插件应当只引用 LauncherVI.PluginApi，且不要自带它的副本。");
-            }
-
-            loaded.Instance = instance;
-            loaded.Enabled = true;
-            if (loaded.IsBuiltIn && loaded.IsDanmakuWidget)
+            loaded.Compatibility = !loaded.NativeWidget && !_pluginSettingsReadFailed && _legacy.Allowed(loaded.Identity);
+            if (loaded.NativeWidget)
                 loaded.DanmakuHttp = new DanmakuHttpAccess();
-
-            var widgetProvider = instance as IWidgetProvider;
-            if (widgetProvider is not null)
-            {
-                foreach (var descriptor in widgetProvider.GetWidgets())
-                    loaded.CodeWidgets.Add(descriptor);
-            }
-            if (instance is ICommandProvider commandProvider)
-                loaded.Commands.AddRange(commandProvider.GetCommands());
-            if (instance is ICommandProviderV10 commandProviderV10)
-                loaded.CommandProviderV10 = commandProviderV10;
-            if (instance is ISurfaceProvider surfaceProvider)
-                loaded.SurfaceProvider = surfaceProvider;
-            if (instance is IOverlaySurfaceProvider overlayProvider)
-                loaded.OverlayProvider = overlayProvider;
-            if (manifest.Overlay && loaded.OverlayProvider is null)
-                LauncherLog.Write("plugins",
-                    $"{manifest.Id}：清单写着 overlay=true，但入口类型没有实现 IOverlaySurfaceProvider");
-            if (instance is IModProvider modProvider)
-            {
-                loaded.ModProvider = modProvider;
-                CrossCheckMods(manifest, modProvider);
-            }
-            if (instance is ILaunchObserver or IGameProcessObserver)
-                loaded.LaunchNotifications = new(instance, (callback, error) =>
-                    LauncherLog.Write("plugins", $"{manifest.Id}：{callback} 失败 —— {error.Message}"));
-
-            var facade = new PluginHostFacade(manifest, _services, _settings, this, loaded.Identity, loaded);
-            facade.RefreshRequested += (_, id) => RefreshWidget(id);
-            loaded.Theme = facade.ThemeService;
-
+            loaded.Enabled = true;
+            var bridge = new PluginHostFacade(manifest, _services, _settings, this, loaded.Identity, loaded);
             _capabilitySessions.Activate(loaded, loaded.Identity);
-            try
+            loaded.Theme = bridge.ThemeService;
+            loaded.Worker = new PluginWorker(loaded, bridge, _services.Language, () =>
             {
-                instance.Initialize(facade);
-                _plugins.Add(loaded);
-            }
-            catch
-            {
-                _capabilitySessions.Deactivate(loaded);
-                throw;
-            }
-
-            // A theme plugin's brushes must be back in place before the next paint, and the
-            // values live in its settings, so restoring never needs the plugin to be asked.
-            RestoreBrushOverrides(manifest, SettingsFor(manifest.Id), loaded);
-
-            LauncherLog.Write("plugins",
-                $"{name}：已加载（{loaded.CodeWidgets.Count} 个组件，{loaded.Commands.Count} 个命令）");
-            foreach (string unknown in manifest.UnknownCapabilities())
-                LauncherLog.Write("plugins", $"{name}：未知能力 {unknown}，已按拒绝处理");
+                if (!loaded.Enabled)
+                {
+                    _capabilitySessions.Deactivate(loaded);
+                    if (_plugins.Contains(loaded)) DropRuntimeBrushes(manifest.Id);
+                }
+                RefreshWidget(manifest.Id);
+            });
+            loaded.CommandProviderV10 = loaded.Worker;
+            _plugins.Add(loaded);
+            _ = StartWorkerAsync(loaded, loaded.Worker);
         }
         catch (Exception error)
         {
             loaded.Enabled = false;
-            loaded.Events?.Dispose();
-            loaded.DanmakuHttp?.Dispose();
             loaded.Error = error.Message;
             _capabilitySessions.Deactivate(loaded);
-            // 加载中途抛错（Initialize / RestoreBrushOverrides）时实例可能已经登记过，
-            // 再 Add 一份会让按 id 查找拿到错误条目。
+            PluginCallbacks.Run(loaded.ReleaseReferences, ReportCallbackFailure);
+            PluginCallbacks.Run(() => DropRuntimeBrushes(manifest.Id), ReportCallbackFailure);
             if (!_plugins.Contains(loaded))
                 _plugins.Add(loaded);
             LauncherLog.Write("plugins", $"{name}：加载失败 —— {error}");
@@ -990,11 +1005,11 @@ internal sealed class LauncherPluginHost
     /// lists can drift apart after an edit. Neither side is fatal: the plugin's own list is
     /// the truth for launching, and the difference is only worth a log line.
     /// </summary>
-    private static void CrossCheckMods(PluginManifest manifest, IModProvider provider)
+    internal static void CrossCheckMods(PluginManifest manifest, Func<IEnumerable<ModDefinition>> read)
     {
         try
         {
-            var offered = provider.GetMods()
+            var offered = read()
                 .Where(mod => mod.Id.Length > 0)
                 .Select(mod => mod.Id)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -1034,6 +1049,7 @@ internal sealed class LauncherPluginHost
     internal void NotifySettingsChanged(string pluginId)
     {
         var plugin = FindPlugin(pluginId);
+        plugin?.Worker?.SettingsChanged();
         if (plugin is null || !plugin.Enabled || plugin.Instance is not IPluginSettingsObserver observer)
             return;
 
@@ -1055,6 +1071,7 @@ internal sealed class LauncherPluginHost
     /// </summary>
     internal bool Reload(string pluginId)
     {
+        if (Closed) return false;
         var plugin = FindPlugin(pluginId);
         if (plugin is null || !plugin.Enabled || !_entryPolicy.AllowsEntry(plugin.Manifest))
             return false;
@@ -1077,6 +1094,7 @@ internal sealed class LauncherPluginHost
     /// </summary>
     internal bool PreparePluginReplace(string pluginId)
     {
+        if (Closed) return false;
         if (string.IsNullOrWhiteSpace(pluginId))
             return false;
 
@@ -1098,15 +1116,7 @@ internal sealed class LauncherPluginHost
 
         // Drop in-memory brush overrides for this plugin without erasing persisted settings;
         // CompletePluginReplace will restore them if the replaced plugin re-enables.
-        lock (_overridesGate)
-        {
-            string[] owned = _brushOverrides
-                .Where(pair => string.Equals(pair.Value.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
-                .Select(pair => pair.Key)
-                .ToArray();
-            foreach (string key in owned)
-                _brushOverrides.Remove(key);
-        }
+        DropRuntimeBrushes(pluginId);
 
         if (plugin.Manifest.ContractVersion < 10)
         {
@@ -1125,6 +1135,7 @@ internal sealed class LauncherPluginHost
     /// </summary>
     internal void CompletePluginReplace(string pluginId, bool restoreEnabled)
     {
+        if (Closed) return;
         if (string.IsNullOrWhiteSpace(pluginId))
             return;
 
@@ -1291,14 +1302,19 @@ internal sealed class LauncherPluginHost
         string capability, bool granted)
     {
         var plugin = FindPlugin(pluginId);
-        if (plugin is null || !plugin.Enabled || plugin.Identity.Length == 0 ||
+        if (Closed || plugin is null || !plugin.Enabled || plugin.Identity.Length == 0 ||
             !plugin.Manifest.HasCapability(capability) ||
             !PluginCapabilityPolicyState.IsGated(capability))
             return new PluginCapabilityWriteResult(false, true, PluginCapabilityWriteProtection.Rejected);
+        if (!granted && PluginCapabilityPolicyState.Canonical(capability) == PluginCapabilities.ModsLaunch)
+            plugin.RevokeMods();
         PluginCapabilityWriteResult result = _capabilityPolicy.SetGrantWithResult(
             plugin.Manifest.Id, capability, granted, plugin.Identity);
         if (!granted && PluginCapabilityPolicyState.Canonical(capability) == PluginCapabilities.ThemeOverride)
+        {
+            plugin.Theme?.RevokeWrites();
             ClearBrushOverrides(plugin.Manifest.Id, SettingsFor(plugin.Manifest.Id));
+        }
         return result;
     }
 
@@ -1376,7 +1392,7 @@ internal sealed class LauncherPluginHost
 
     private static string OverrideSettingKey(string brushKey) => "theme.brush." + brushKey;
 
-    private static string FormatColor(Windows.UI.Color color) =>
+    internal static string FormatColor(Windows.UI.Color color) =>
         $"#{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}";
 
     internal static bool TryParseColor(string text, out Windows.UI.Color color)
@@ -1427,7 +1443,7 @@ internal sealed class LauncherPluginHost
             return _brushOverrides.TryGetValue(brushKey, out var entry) ? entry.Color : null;
     }
 
-    internal void SetBrushOverride(string pluginId, string brushKey, Windows.UI.Color color, IPluginSettings settings)
+    internal bool SetBrushOverride(string pluginId, string brushKey, Windows.UI.Color color, IPluginSettings settings, Action? persist = null)
     {
         lock (_overridesGate)
         {
@@ -1435,26 +1451,30 @@ internal sealed class LauncherPluginHost
                 !string.Equals(existing.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
             {
                 LauncherLog.Write("plugins", $"{pluginId}：{brushKey} 已被 {existing.PluginId} 占用，先到先得");
-                return;
+                return false;
             }
 
             // Writing the same colour again is common (a theme plugin re-applying its palette on
             // every tick). Skipping it keeps that from becoming a repaint request each time.
             if (existing.Color == color &&
                 string.Equals(existing.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
-                return;
+            {
+                _brushOverrides[brushKey] = (pluginId, color, 0);
+                return true;
+            }
 
-            _brushOverrides[brushKey] = (pluginId, color);
+            _brushOverrides[brushKey] = (pluginId, color, 0);
         }
 
         // Persisting and repainting stay outside the lock: both can be slow and neither may run
         // while another plugin is reading the table.
         settings.Set(OverrideSettingKey(brushKey), FormatColor(color));
-        settings.Save();
+        (persist ?? settings.Save)();
         RequestRepaint();
+        return true;
     }
 
-    internal bool ClearBrushOverride(string pluginId, string brushKey, IPluginSettings settings)
+    internal bool ClearBrushOverride(string pluginId, string brushKey, IPluginSettings settings, Action? persist = null)
     {
         lock (_overridesGate)
         {
@@ -1463,10 +1483,11 @@ internal sealed class LauncherPluginHost
                 return false;
 
             _brushOverrides.Remove(brushKey);
+            _clearedThrough[brushKey] = Volatile.Read(ref _loadOrder);
         }
 
         settings.Set(OverrideSettingKey(brushKey), string.Empty);
-        settings.Save();
+        (persist ?? settings.Save)();
         RequestRepaint();
         return true;
     }
@@ -1485,7 +1506,22 @@ internal sealed class LauncherPluginHost
             ClearBrushOverrides(pluginId, SettingsFor(pluginId));
     }
 
-    internal void ClearBrushOverrides(string pluginId, IPluginSettings settings)
+    private void DropRuntimeBrushes(string pluginId)
+    {
+        lock (_overridesGate)
+        {
+            string[] owned = _brushOverrides
+                .Where(pair => string.Equals(pair.Value.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
+                .Select(pair => pair.Key)
+                .ToArray();
+            foreach (string key in owned)
+                _brushOverrides.Remove(key);
+            if (owned.Length == 0) return;
+        }
+        RequestRepaint();
+    }
+
+    internal void ClearBrushOverrides(string pluginId, IPluginSettings settings, Action? persist = null)
     {
         string[] mine;
         lock (_overridesGate)
@@ -1495,7 +1531,10 @@ internal sealed class LauncherPluginHost
                 .Select(pair => pair.Key)
                 .ToArray();
             foreach (string key in mine)
+            {
                 _brushOverrides.Remove(key);
+                _clearedThrough[key] = Volatile.Read(ref _loadOrder);
+            }
         }
 
         if (mine.Length == 0)
@@ -1503,7 +1542,7 @@ internal sealed class LauncherPluginHost
 
         foreach (string key in mine)
             settings.Set(OverrideSettingKey(key), string.Empty);
-        settings.Save();
+        (persist ?? settings.Save)();
         RequestRepaint();
     }
 
@@ -1519,6 +1558,29 @@ internal sealed class LauncherPluginHost
             return;
         }
         PluginCallbacks.Publish(ThemeOverridesChanged, handler => handler(), ReportCallbackFailure);
+    }
+
+    private async Task StartWorkerAsync(LoadedPlugin plugin, PluginWorker worker)
+    {
+        var manifest = plugin.Manifest;
+        bool Current() => !worker.Lifetime.IsCancellationRequested && plugin.Enabled && plugin.Worker == worker;
+        try
+        {
+            if (CanThemeOverride(manifest, plugin.Identity, plugin, out _) &&
+                SettingsFor(manifest.Id) is PluginSettingsStore store)
+            {
+                using var wait = CancellationTokenSource.CreateLinkedTokenSource(worker.Lifetime);
+                wait.CancelAfter(TimeSpan.FromSeconds(3));
+                if (await store.LoadAsync(wait.Token).WaitAsync(wait.Token) && Current())
+                {
+                    RestoreBrushOverrides(manifest, store, plugin);
+                    RequestRepaint();
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { LauncherLog.Write("plugins", $"{manifest.Id} theme restore: {error.Message}"); }
+        if (Current()) worker.Start(_workerBoots);
     }
 
     /// <summary>Reads the overrides a theme plugin stored last time, without waking the plugin.</summary>
@@ -1545,10 +1607,11 @@ internal sealed class LauncherPluginHost
 
             lock (_overridesGate)
             {
-                if (_brushOverrides.TryGetValue(brushKey, out var existing) &&
-                    !string.Equals(existing.PluginId, manifest.Id, StringComparison.OrdinalIgnoreCase))
+                if (_clearedThrough.TryGetValue(brushKey, out long cleared) && session.LoadOrder <= cleared)
                     continue;
-                _brushOverrides[brushKey] = (manifest.Id, color);
+                if (_brushOverrides.TryGetValue(brushKey, out var existing) && existing.Order <= session.LoadOrder)
+                    continue;
+                _brushOverrides[brushKey] = (manifest.Id, color, session.LoadOrder);
             }
         }
     }
@@ -1586,6 +1649,7 @@ internal sealed class LauncherPluginHost
             if (!string.Equals(plugin.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase))
                 continue;
             result.AddRange(plugin.Manifest.Mods);
+            if (plugin.WorkerMods is { } mods) result.AddRange(mods);
             if (plugin.ModProvider is { } provider)
             {
                 try
@@ -1608,6 +1672,7 @@ internal sealed class LauncherPluginHost
         foreach (var plugin in _plugins)
         {
             result.AddRange(plugin.Manifest.Mods);
+            if (plugin.WorkerMods is { } mods) result.AddRange(mods);
             if (plugin.ModProvider is { } provider)
             {
                 try
@@ -1630,82 +1695,117 @@ internal sealed class LauncherPluginHost
     /// confined to the game directory; anything that resolves outside it is dropped and
     /// logged, so a plugin cannot use a mod as a way to write anywhere.
     /// </summary>
-    internal List<string> ApplyMods(LauncherVI.Engine.LaunchPlan plan, string repositoryId,
-        string repositoryName, string repositoryVersion)
+    internal async Task<List<string>> ApplyModsAsync(LauncherVI.Engine.LaunchPlan plan, string repositoryId,
+        string repositoryName, string repositoryVersion, CancellationToken token)
     {
         var notes = new List<string>();
-        if (!AllowMods)
+        token.ThrowIfCancellationRequested();
+        // This is also the preparation barrier for observers that contribute no Mods.
+        // Pin the original sessions and grants before yielding to a reload or revocation.
+        var launchPlugins = _plugins.Where(p => p.Enabled)
+            .Select(p => (Plugin: p, Version: p.ModVersion, Ready: p.Worker?.InitialSnapshot)).ToArray();
+        var starting = launchPlugins.Where(p => p.Ready is { IsCompleted: false }).ToArray();
+        if (starting.Length != 0)
+        {
+            try
+            {
+                await Task.WhenAll(starting.Select(p => p.Ready!)).WaitAsync(TimeSpan.FromSeconds(3), token);
+            }
+            catch (TimeoutException)
+            {
+                foreach (var waiting in starting.Where(p => !p.Ready!.IsCompleted))
+                    notes.Add($"{waiting.Plugin.Manifest.Id}：插件尚未就绪，游戏将继续启动。");
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        if (Closed || !AllowMods)
             return notes;
 
         var contributions = new List<LauncherModMerge.Contribution>();
-        var plugins = new Dictionary<string, LoadedPlugin>(StringComparer.OrdinalIgnoreCase);
+        var plugins = new Dictionary<string, (LoadedPlugin Plugin, int Version)>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var plugin in _plugins)
+        async Task<(ModContribution? Payload, string? Error)> CollectAsync(LoadedPlugin plugin)
         {
-            if (!plugin.Enabled || plugin.ModProvider is null)
-                continue;
-            if (!CanLoadMods(plugin.Manifest, plugin.Identity, plugin, out string reason))
-            {
-                LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：不参与本次启动 —— {reason}");
-                continue;
-            }
-
-            ModContribution? contribution;
             try
             {
                 var context = new ModLaunchContext
                 {
-                    RepositoryId = repositoryId,
-                    RepositoryName = repositoryName,
-                    RepositoryVersion = repositoryVersion,
-                    GameExecutable = plan.Exe,
-                    GameDirectory = plan.Workdir,
-                    Arguments = plan.Args.ToArray(),
-                    Environment = new Dictionary<string, string>(plan.Env, StringComparer.Ordinal),
-                    Settings = SettingsFor(plugin.Manifest.Id),
-                    Log = LogFor(plugin.Manifest.Id),
+                    RepositoryId = repositoryId, RepositoryName = repositoryName, RepositoryVersion = repositoryVersion,
+                    GameExecutable = plan.Exe, GameDirectory = plan.Workdir, Arguments = plan.Args.ToArray(),
+                    Environment = new Dictionary<string, string>(plan.Env, StringComparer.Ordinal)
                 };
-                contribution = plugin.ModProvider.Contribute(context);
+                if (plugin.Worker is { } worker)
+                    return (await worker.ContributeAsync(context, token), null);
+                if (token.IsCancellationRequested || !plugin.Enabled || plugin.ModProvider is not { } provider ||
+                    !CanLoadMods(plugin.Manifest, plugin.Identity, plugin, out _)) return default;
+                context.Settings = SettingsFor(plugin.Manifest.Id);
+                context.Log = LogFor(plugin.Manifest.Id);
+                var contribution = provider.Contribute(context);
+                return (contribution == null ? null : LauncherModMerge.Snapshot(contribution), null);
             }
-            catch (Exception error)
+            catch (Exception error) { return (null, error.Message); }
+        }
+
+        var candidates = launchPlugins.Where(item => item.Plugin.ModVersion == item.Version &&
+                (item.Ready == null || item.Ready.IsCompletedSuccessfully && item.Ready.Result))
+            .Select(item => item.Plugin).Where(p => p.Enabled && (p.ModProvider != null || p.WorkerMods != null)
+            && CanLoadMods(p.Manifest, p.Identity, p, out _)).ToArray();
+        var versions = candidates.Select(p => p.ModVersion).ToArray();
+        // Queue isolated work before any synchronous legacy callback. Store tasks by their
+        // original index because merge precedence must not depend on the execution mode.
+        var pending = new Task<(ModContribution? Payload, string? Error)>[candidates.Length];
+        for (int i = 0; i < candidates.Length; i++)
+            if (candidates[i].Worker != null) pending[i] = CollectAsync(candidates[i]);
+        for (int i = 0; i < candidates.Length; i++)
+            pending[i] ??= CollectAsync(candidates[i]);
+        var results = await Task.WhenAll(pending);
+        token.ThrowIfCancellationRequested();
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            var plugin = candidates[i];
+            if (!plugin.Enabled || plugin.ModVersion != versions[i] ||
+                !CanLoadMods(plugin.Manifest, plugin.Identity, plugin, out _)) continue;
+            var (contribution, error) = results[i];
+            if (error != null)
             {
                 LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：Mod 贡献失败 —— {error}");
-                notes.Add($"{plugin.Manifest.Id} 的 Mod 未能加载：{error.Message}");
+                notes.Add($"{plugin.Manifest.Id} 的 Mod 未能加载：{error}");
                 continue;
             }
-
-            if (contribution is null || contribution.IsEmpty)
-                continue;
+            if (contribution is null || contribution.IsEmpty) continue;
 
             contributions.Add(new LauncherModMerge.Contribution(
                 plugin.Manifest.Id, contribution, plugin.Manifest.Mods));
-            plugins[plugin.Manifest.Id] = plugin;
+            plugins[plugin.Manifest.Id] = (plugin, versions[i]);
         }
 
         // 依赖 / 冲突在这里判：不合规的贡献整份拒绝，而不是应用一半。
-        LauncherModMerge.Result merged = LauncherModMerge.Apply(plan, contributions);
+        bool Current(string id)
+        {
+            var (plugin, version) = plugins[id];
+            return !Closed && plugin.Enabled && version == plugin.ModVersion &&
+                plugin.Worker?.Lifetime.IsCancellationRequested != true &&
+                CanLoadMods(plugin.Manifest, plugin.Identity, plugin, out _);
+        }
+        LauncherModMerge.Result merged = await LauncherModMerge.ApplyAsync(plan, contributions, Current,
+            (id, action) =>
+            {
+                var (plugin, version) = plugins[id];
+                return ApplyQueuedModFile(plugin, version, plan.Workdir, action);
+            },
+            (id, error) =>
+            {
+                LauncherLog.Write("plugins", $"{id}：{error}");
+                notes.Add($"{id}：{error}");
+            }, token);
         notes.AddRange(merged.Notes);
         foreach (LauncherModMerge.Refusal refusal in merged.Refusals)
             LauncherLog.Write("plugins", $"{refusal.PluginId}：Mod 未加载 —— {refusal.Reason}");
 
         foreach (LauncherModMerge.Contribution applied in merged.Applied)
         {
-            if (!plugins.TryGetValue(applied.PluginId, out LoadedPlugin? plugin))
-                continue;
-
+            var plugin = plugins[applied.PluginId].Plugin;
             ModContribution contribution = applied.Payload;
-            foreach (ModFileAction action in contribution.Files)
-            {
-                string pluginFolder = plugin.Folder;
-                string pluginDataDir = Path.Combine(plugin.Folder, "data");
-                string failure = ApplyModFileAction(plan.Workdir, action, pluginFolder, pluginDataDir);
-                if (failure.Length > 0)
-                {
-                    LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：{failure}");
-                    notes.Add($"{plugin.Manifest.Id}：{failure}");
-                }
-            }
-
             foreach (string note in contribution.Notes)
                 notes.Add($"{plugin.Manifest.Id}：{note}");
 
@@ -1717,6 +1817,17 @@ internal sealed class LauncherPluginHost
         }
 
         return notes;
+    }
+
+    // A reload can retire the session after the dispatcher approved this step but
+    // before the worker starts it. Check the original instance, even for the same identity.
+    private string ApplyQueuedModFile(LoadedPlugin plugin, int version, string directory, ModFileAction action)
+    {
+        if (Closed || !plugin.Enabled || plugin.ModVersion != version ||
+            plugin.Worker?.Lifetime.IsCancellationRequested == true ||
+            !_capabilitySessions.IsActive(plugin, plugin.Identity)) return string.Empty;
+        string folder = plugin.Folder;
+        return ApplyModFileAction(directory, action, folder, Path.Combine(folder, "data"));
     }
 
     /// <summary>
@@ -1732,11 +1843,7 @@ internal sealed class LauncherPluginHost
 
     // ---- launch observers -------------------------------------------------------
 
-    internal void NotifyProcess(GameProcessEvent change)
-    {
-        foreach (var plugin in _plugins.ToArray())
-            if (plugin.Enabled) plugin.LaunchNotifications?.Notify(change);
-    }
+    internal void NotifyProcess(GameProcessEvent change) => PublishLaunch(n => n.Notify(change));
 
     internal void NotifyLaunching(LaunchSessionInfo session) => PublishLegacy(n => n.Launching(session));
     internal void NotifyStarted(LaunchSessionInfo session) => PublishLegacy(n => n.Started(session));
@@ -1744,14 +1851,31 @@ internal sealed class LauncherPluginHost
 
     private void PublishLegacy(Action<PluginLaunchNotifications> notify)
     {
-        foreach (var plugin in _plugins.ToArray())
-            if (plugin.Enabled && plugin.LaunchNotifications is { } notifications) notify(notifications);
-        NotifyModBridgeChanged();
+        PublishLaunch(notify);
+        if (!Closed) NotifyModBridgeChanged();
+    }
+
+    private void PublishLaunch(Action<PluginLaunchNotifications> notify)
+    {
+        if (Closed) return;
+        // Queue workers before a synchronous compatibility callback can block or reload plugins.
+        var subscriptions = _plugins
+            .Where(p => p.Enabled && p.LaunchNotifications != null)
+            .OrderByDescending(p => p.Worker != null)
+            .Select(p => (Plugin: p, Observer: p.LaunchNotifications!))
+            .ToArray();
+        foreach (var (plugin, observer) in subscriptions)
+        {
+            if (Closed) return;
+            if (plugin.Enabled && ReferenceEquals(plugin.LaunchNotifications, observer))
+                PluginCallbacks.Run(() => notify(observer), ReportCallbackFailure);
+        }
     }
 
     /// <summary>Runs a plugin callback so a faulty plugin cannot break the caller.</summary>
     internal T? Guard<T>(LoadedPlugin plugin, Func<T> action)
     {
+        if (Closed) return default;
         try
         {
             return action();
@@ -1767,19 +1891,36 @@ internal sealed class LauncherPluginHost
         }
     }
 
-    internal void Shutdown()
+    internal void StopWorkers()
     {
         foreach (var plugin in _plugins.ToArray())
-            plugin.Stop();
+            if (plugin.Worker != null) PluginCallbacks.Run(plugin.Stop, ReportCallbackFailure);
+    }
+
+    internal void Shutdown()
+    {
+        if (Interlocked.Exchange(ref _shutdown, 1) != 0) return;
+        var plugins = _plugins.ToArray();
+        foreach (var plugin in plugins)
+        {
+            plugin.Enabled = false;
+            PluginCallbacks.Run(() => _capabilitySessions.Deactivate(plugin), ReportCallbackFailure);
+        }
+        PluginCallbacks.Run(StopWorkers, ReportCallbackFailure);
+        foreach (var plugin in plugins)
+            PluginCallbacks.Run(plugin.ReleaseReferences, ReportCallbackFailure);
     }
 }
 
 /// <summary>One discovered plugin and its runtime state.</summary>
 internal sealed class LoadedPlugin
 {
-    internal LoadedPlugin(PluginManifest manifest, string folder, bool isBuiltIn = false)
+    internal PluginNotifications Notifications { get; }
+
+    internal LoadedPlugin(PluginManifest manifest, string folder, PluginNotificationCatalog catalog, bool isBuiltIn = false)
     {
         Manifest = manifest;
+        Notifications = new(manifest, catalog);
         Folder = folder;
         IsBuiltIn = isBuiltIn;
     }
@@ -1788,6 +1929,14 @@ internal sealed class LoadedPlugin
     internal string Folder { get; }
     internal string Identity { get; set; } = string.Empty;
     internal bool IsBuiltIn { get; }
+    private int _modVersion;
+    internal int ModVersion => Volatile.Read(ref _modVersion);
+    internal void RevokeMods() => Interlocked.Increment(ref _modVersion);
+
+    internal long LoadOrder { get; init; }
+    internal bool Compatibility { get; set; }
+    internal PluginWorker? Worker { get; set; }
+    internal bool NativeWidget => IsDanmakuWidget;
     internal bool IsDanmakuWidget =>
         PluginStartupPolicy.IsBundledDanmaku(Manifest, Path.GetFileName(Folder), IsBuiltIn);
     internal bool Enabled { get; set; }
@@ -1810,6 +1959,7 @@ internal sealed class LoadedPlugin
     internal IOverlaySurfaceProvider? OverlayProvider { get; set; }
 
     /// <summary>Set when the plugin loads mods into the game.</summary>
+    internal ModDefinition[]? WorkerMods { get; set; }
     internal IModProvider? ModProvider { get; set; }
 
     internal PluginLaunchNotifications? LaunchNotifications { get; set; }
@@ -1830,7 +1980,11 @@ internal sealed class LoadedPlugin
     {
         if (_stopped) return;
         _stopped = true;
-        Events?.Dispose();
+        if (Theme is { } theme) PluginCallbacks.Run(theme.RevokeWrites, Report);
+        PluginCallbacks.Run(Notifications.Dispose, Report);
+        if (Worker is { } worker) PluginCallbacks.Run(worker.Dispose, Report);
+        Worker = null;
+        if (Events is { } events) PluginCallbacks.Run(events.Dispose, Report);
         void Report(Exception error) => LauncherLog.Write("plugins", $"{Manifest.Id}：关闭失败 —— {error.Message}");
         if (DanmakuHttp is { } http) PluginCallbacks.Run(http.Dispose, Report);
         if (Instance is { } instance) PluginCallbacks.Run(instance.Shutdown, Report);
@@ -1839,17 +1993,16 @@ internal sealed class LoadedPlugin
     internal void ReleaseReferences()
     {
         Stop();
-        PluginNotifications.Unregister(Manifest.Id);
         Instance = null;
         SurfaceProvider = null;
         OverlayProvider = null;
         ModProvider = null;
+        WorkerMods = null;
         LaunchNotifications = null;
         CommandProviderV10 = null;
         Theme = null;
-        CodeWidgets.Clear();
+        SetWorkerContent([], []);
         DeclarativeWidgets.Clear();
-        Commands.Clear();
 
         if (Context is { IsCollectible: true } context)
         {
@@ -1857,7 +2010,13 @@ internal sealed class LoadedPlugin
             Context = null;
         }
     }
-    internal List<WidgetDescriptor> CodeWidgets { get; } = [];
+    // A new frame replaces the command and card lists together. Consumers can
+    // finish reading the previous frame while a worker publishes its next one.
+    private sealed record WorkerContent(WidgetDescriptor[] Cards, PluginCommand[] Commands);
+    private volatile WorkerContent _content = new([], []);
+    internal void SetWorkerContent(WidgetDescriptor[] cards, PluginCommand[] commands) =>
+        _content = new(cards, commands);
+    internal IReadOnlyList<WidgetDescriptor> CodeWidgets => _content.Cards;
     internal List<DeclarativeWidget> DeclarativeWidgets { get; } = [];
-    internal List<PluginCommand> Commands { get; } = [];
+    internal IReadOnlyList<PluginCommand> Commands => _content.Commands;
 }

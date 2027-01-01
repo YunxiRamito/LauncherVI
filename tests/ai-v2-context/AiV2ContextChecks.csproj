@@ -11,6 +11,7 @@
     <Compile Include="../../src/Engine/NotificationSettings.cs" Link="NotificationSettings.cs" />
     <Compile Include="../../src/Engine/LauncherOptionSets.cs" Link="LauncherOptionSets.cs" />
     <Compile Include="../../src/Engine/LauncherPortOperation.cs" Link="LauncherPortOperation.cs" />
+    <Compile Include="../../src/Widgets/PortWatchClient.cs" Link="PortWatchClient.cs" />
     <Compile Include="../../src/Widgets/PortWatchModels.cs" Link="PortWatchModels.cs" />
     <Compile Include="../../src/Ai/AiV2Projection.cs" Link="AiV2Projection.cs" />
     <Compile Include="../../src/Ai/AiDeepSettings.cs" Link="AiDeepSettings.cs" />

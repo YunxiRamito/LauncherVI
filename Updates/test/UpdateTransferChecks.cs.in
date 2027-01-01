@@ -31,21 +31,518 @@ namespace LauncherVI
                 Posted.SetResult(() => callback(state));
         }
 
+        private static async Task CheckSilentPreparationAsync(VerifiedUpdatePackage package)
+        {
+            var slot = new SilentPreparation<MemoryStream>();
+            int ready = 0, finished = 0;
+            Task Run(Task<MemoryStream> result) => slot.RunAsync(package, default, _ => result, () => true,
+                () => ready++, () => throw new Exception("unexpected package change"), () => finished++);
+            var late = new TaskCompletionSource<MemoryStream>();
+            var first = Run(late.Task);
+            slot.Invalidate();
+            var next = new MemoryStream();
+            await Run(Task.FromResult(next));
+            var obsolete = new MemoryStream();
+            late.SetResult(obsolete);
+            await first;
+            Check(!obsolete.CanRead && next.CanRead && ready == 1 && finished == 1 && !slot.Busy &&
+                slot.Take() == next && slot.Take() is null, "obsolete preparation took ownership");
+            next.Dispose();
+            var cancelled = new TaskCompletionSource<MemoryStream>();
+            var pending = Run(cancelled.Task);
+            slot.Cancel();
+            var stale = new MemoryStream();
+            cancelled.SetResult(stale);
+            await pending;
+            Check(!stale.CanRead && !slot.Ready && !slot.Busy && finished == 2, "cancelled preparation published");
+            var closing = new MemoryStream();
+            await Run(Task.FromResult(closing));
+            var alternate = package with { FilePath = package.FilePath + ".other" };
+            var replaced = new MemoryStream();
+            await slot.RunAsync(alternate, default, _ => Task.FromResult(replaced), () => true,
+                () => { }, () => throw new Exception(), () => { });
+            Check(!closing.CanRead && slot.ReadyFor(alternate) && !slot.ReadyFor(package), "helper belongs to replacement package");
+            slot.Invalidate();
+            slot.Invalidate();
+            Check(!replaced.CanRead && !closing.CanRead && !slot.Ready, "close retained preparation");
+            Console.WriteLine("PASS: silent preparation cancellation, late replacement, one-shot exit and close");
+        }
+
+        private static async Task CheckExitAsync(string root, UpdateRelease release, byte[] contents)
+        {
+            var ports = new LauncherPortOperation();
+            var normal = new UpdateExitState(true, false, false, false, false, false, false, false);
+            Check(normal.AllowsInstall && !new[] {
+                normal with { Requested = false }, normal with { ExplicitInstall = true },
+                normal with { Handoff = true }, normal with { Downloading = true },
+                normal with { ShuttingDown = true }, normal with { Crashed = true },
+                normal with { Checking = true }, normal with { Playing = true }
+            }.Any(state => state.AllowsInstall), "unsafe exit admitted");
+            var file = Path.Combine(root, "exit-test.zip");
+            var package = new VerifiedUpdatePackage(release, file);
+            foreach (var mode in new[] { "busy", "withdraw", "replace", "path", "changed", "throw", "success" })
+            {
+                File.WriteAllBytes(file, contents);
+                var slot = new SilentPreparation<MemoryStream>();
+                Task Prepare(MemoryStream item) => slot.RunAsync(package, default, _ => Task.FromResult(item),
+                    () => true, () => { }, () => throw new Exception(), () => { });
+                var original = new MemoryStream();
+                var replacement = new MemoryStream();
+                await Prepare(original);
+                var copy = package with { FilePath = file + ".second" };
+                File.WriteAllBytes(copy.FilePath, contents);
+                Check(copy.Matches(release) && !slot.TryApplyOnExit(ports, release, copy, () => true,
+                    () => true, _ => throw new Exception("wrong package")) && slot.ReadyFor(package),
+                    "same release different package reused helper");
+                bool current = true;
+                int starts = 0;
+                bool Apply() => slot.TryApplyOnExit(ports, release, package, () => current, () =>
+                {
+                    Check(ports.IsBusy, "validation without lease");
+                    if (mode == "withdraw") current = false;
+                    if (mode == "changed") File.WriteAllBytes(file, []);
+                    if (mode == "replace")
+                    {
+                        slot.Invalidate();
+                        Check(Prepare(replacement).IsCompletedSuccessfully, "replacement preparation");
+                    }
+                    return mode != "path";
+                }, helper =>
+                {
+                    Check(helper == original && ports.IsBusy, "wrong exit owner");
+                    starts++;
+                    if (mode == "throw") throw new IOException("helper");
+                });
+                using (mode == "busy" ? ports.TryEnterUpdate() : null)
+                {
+                    try { Check(Apply() == (mode == "success"), $"exit result {mode}"); }
+                    catch (IOException ex) when (mode == "throw" && ex.Message == "helper") { }
+                }
+                bool consumed = mode is "success" or "throw";
+                if (consumed) Check(!Apply(), "repeated exit");
+                Check(!ports.IsBusy && starts == (consumed ? 1 : 0) && slot.Ready != consumed,
+                    $"exit lease or helper leak {mode}");
+                if (mode == "replace") Check(replacement.CanRead && !original.CanRead, "replacement consumed");
+                slot.Invalidate();
+                Check(!original.CanRead, "original not disposed");
+                replacement.Dispose();
+            }
+            Console.WriteLine("PASS: exit lease, withdrawal, replacement, path, package change, failure and one-shot handoff");
+        }
+
+        private static async Task CheckPackageSelectionAsync(string staging, UpdateRelease release, byte[] contents)
+        {
+            foreach (var mode in new[] { "cancel", "obsolete", "busy", "offline", "reuse", "changed",
+                "replace", "download", "disconnect", "withdraw" })
+            {
+                using var network = new CancellationTokenSource();
+                if (mode is "offline" or "reuse") network.Cancel();
+                string zip = Path.Combine(staging, $"{Guid.NewGuid():N}-{release.PackageFile}");
+                bool reuse = mode is "reuse" or "changed" or "replace";
+                VerifiedUpdatePackage? staged = reuse ? new(release, zip) : null;
+                if (reuse) File.WriteAllBytes(zip, contents);
+                int stopped = 0, cleared = 0, downloads = 0, installs = 0;
+                bool active = mode != "obsolete";
+                try
+                {
+                    var result = await UpdateInstall.SelectAsync(release, new CancellationToken(mode == "cancel"),
+                        () => active, () => mode == "busy", () => { if (mode == "withdraw") active = false; },
+                        () => stopped++, () => staged, () => cleared++, () => network.Token, () => staging,
+                        _ =>
+                        {
+                            downloads++;
+                            File.WriteAllBytes(zip, contents);
+                            if (mode == "disconnect") network.Cancel();
+                            return Task.FromResult(zip);
+                        }, selected =>
+                        {
+                            var (folder, path, session, _) = selected;
+                            installs++;
+                            Check(folder == staging && path == zip && (session is null) == reuse, "package identity");
+                            if (mode == "replace") staged = new(release, zip);
+                            if (mode is "changed" or "replace") throw new UpdatePackageChangedException("changed");
+                            return Task.FromResult(UpdateInstall.Result.Started);
+                        });
+                    Check(result == (mode switch
+                    {
+                        "busy" => UpdateInstall.Result.Busy,
+                        "offline" => UpdateInstall.Result.Offline,
+                        "download" or "reuse" => UpdateInstall.Result.Started,
+                        _ => UpdateInstall.Result.Stale
+                    }), $"selection result {mode}");
+                }
+                catch (UpdatePackageChangedException) when (mode is "changed" or "replace") { }
+                Check(stopped == (mode is "cancel" or "obsolete" or "busy" or "withdraw" ? 0 : 1) &&
+                    cleared == (mode == "changed" ? 1 : 0) && installs == (reuse || mode == "download" ? 1 : 0) &&
+                    downloads == (mode is "download" or "disconnect" ? 1 : 0) &&
+                    File.Exists(zip) == (reuse || mode == "download"), $"selection side effects {mode}");
+            }
+            foreach (bool duringPreparation in new[] { true, false })
+            {
+                string file = Path.Combine(staging, "reused.zip");
+                File.WriteAllBytes(file, contents);
+                var original = new VerifiedUpdatePackage(release, file);
+                var staged = original;
+                var ports = new LauncherPortOperation();
+                bool handoff = false;
+                var helper = new MemoryStream();
+                var result = await UpdateInstall.SelectAsync(release, default, () => true, () => false,
+                    () => { }, () => { }, () => staged, () => throw new Exception("replacement cleared"),
+                    () => new CancellationToken(true), () => staging, _ => throw new Exception("unexpected download"),
+                    selected =>
+                    {
+                        var install = new UpdateInstall(ports, selected.Current, () => false, value => handoff = value,
+                            () => staged = new(release, file), selected.Session, () => new CancellationToken(true));
+                        return install.RunAsync(() =>
+                        {
+                            if (duringPreparation) staged = new(release, file);
+                            return Task.FromResult(helper);
+                        }, _ => throw new Exception("stale helper launched"), default);
+                    });
+                Check(result == UpdateInstall.Result.Stale && !ReferenceEquals(original, staged) &&
+                    !ports.IsBusy && !helper.CanRead && !handoff && File.Exists(file), "stale staged handoff");
+            }
+            Console.WriteLine("PASS: manual selection, offline reuse, withdrawal, package replacement and stale ZIP cleanup");
+        }
+
+        private static async Task CheckInstallAsync()
+        {
+            var ports = new LauncherPortOperation();
+            foreach (var reason in new[] { "closed", "busy", "withdraw", "game", "cancel", "throw", "success", "reconnect", "offline", "prepare-network" })
+            {
+                bool current = true, playing = false, handoff = false, launched = false;
+                using var token = new CancellationTokenSource();
+                using var original = new CancellationTokenSource();
+                var network = original.Token;
+                var install = new UpdateInstall(ports, () => current, () => playing, value => handoff = value, () =>
+                {
+                    Check(handoff && ports.IsBusy, "unprotected handoff");
+                    if (reason == "withdraw") current = false;
+                    if (reason == "game") playing = true;
+                    if (reason == "cancel") token.Cancel();
+                    if (reason == "reconnect") network = default;
+                }, reason == "offline" ? null : network, () => network);
+                if (reason == "offline") original.Cancel();
+                var ready = new TaskCompletionSource<MemoryStream>();
+                var prepared = new MemoryStream();
+                var pending = install.RunAsync(() => ready.Task, _ =>
+                {
+                    if (reason == "throw") throw new IOException("launch");
+                    launched = true;
+                }, token.Token);
+                if (reason == "closed") current = false;
+                using (var competing = reason == "busy" ? ports.TryEnter() : null)
+                {
+                    if (reason == "prepare-network") original.Cancel();
+                    ready.SetResult(prepared);
+                    try
+                    {
+                        var result = await pending;
+                        Check(reason switch
+                        {
+                            "success" or "offline" => result == UpdateInstall.Result.Started,
+                            "busy" or "game" => result == UpdateInstall.Result.Busy,
+                            "closed" or "withdraw" or "reconnect" or "prepare-network" => result == UpdateInstall.Result.Stale,
+                            _ => false
+                        }, $"wrong install outcome {reason}");
+                    }
+                    catch (IOException e) when (reason == "throw" && e.Message == "launch") { }
+                    catch (OperationCanceledException) when (reason == "cancel") { }
+                }
+                Check(!ports.IsBusy && !prepared.CanRead && handoff == launched && launched == (reason is "success" or "offline"),
+                    $"invalid handoff ownership {reason}");
+            }
+            Console.WriteLine("PASS: install lease, closure, advisory, game, cancellation, helper failure and retry");
+        }
+
+        private static void CheckProgress()
+        {
+            var pending = new Queue<Action>();
+            var seen = new List<int>();
+            bool Post(Action work) { pending.Enqueue(work); return true; }
+            foreach (var stop in new[] { "cancel", "dispose", "network", "swapped" })
+            {
+                using var source = new CancellationTokenSource();
+                using var replacement = new CancellationTokenSource();
+                bool swapped = false;
+                var session = new UpdateNetworkSession(() => swapped ? replacement.Token : OnlineOperation.SessionToken);
+                using var reports = new UpdateDownloadProgress(source.Token, session, Post, seen.Add);
+                reports.Report(1, 0);
+                Check(pending.Count == 0, "invalid download total");
+                for (int i = 0; i <= 900; ++i) reports.Report(i, 1000);
+                Check(pending.Count == 1, "progress flooded dispatcher");
+                pending.Dequeue()();
+                reports.Report(901, 1000);
+                Check(pending.Count == 0, "duplicate percentage");
+                reports.Report(0, 1000);
+                pending.Dequeue()();
+                reports.Report(1000, 1000);
+                swapped = stop == "swapped";
+                if (stop == "cancel") source.Cancel();
+                if (stop == "dispose") reports.Dispose();
+                if (stop == "network")
+                {
+                    MainWindow.LauncherOnlineStatus.ManualOffline = true;
+                    MainWindow.LauncherOnlineStatus.ManualOffline = false;
+                }
+                pending.Dequeue()();
+                Check(seen.SequenceEqual([90, 0]), $"late progress after {stop}");
+                seen.Clear();
+            }
+            Console.WriteLine("PASS: coalesced progress, mirror restart, cancellation, disposal and network change");
+        }
+
+        private static async Task CheckCloseFaultAsync(UpdateRelease release)
+        {
+            foreach (var mandatory in new[] { true, false })
+            {
+                var operation = new UpdateOperation();
+                var session = new RequiredUpdateSession(operation, default, () => true, () => release);
+                int closed = 0, failed = 0;
+                var fault = new IOException("test close");
+                void Close()
+                {
+                    Check(!operation.Busy && !session.Busy, "owner released before close");
+                    closed++;
+                    throw fault;
+                }
+                try
+                {
+                    if (mandatory)
+                        await session.RunAsync(() => { }, () => Task.CompletedTask, () => false, _ => Task.CompletedTask,
+                            () => false, (_, _, _, _) => Task.FromResult(true), _ => { }, _ => failed++,
+                            () => failed++, Close, _ => failed++);
+                    else
+                        await UpdateInstall.RunExplicitAsync(operation, release, default, () => true, () => true, () => false,
+                            (_, _, _) => Task.FromResult(true), state => { if (state.Activity == UpdateUiActivity.Failed) failed++; },
+                            _ => { failed++; return Task.CompletedTask; }, Close);
+                    throw new InvalidOperationException("close fault swallowed");
+                }
+                catch (IOException error) when (ReferenceEquals(error, fault)) { }
+                Check(closed == 1 && failed == 0, "close failure cannot restart an installation");
+            }
+            Console.WriteLine("PASS close failure after helper handoff");
+        }
+
+        private static async Task CheckRequiredAsync(UpdateRelease release)
+        {
+            foreach (var path in new[] { "ok", "close", "cancel", "expired", "replace", "busy", "fault", "begin", "retry", "offline" })
+            {
+                var operation = new UpdateOperation();
+                bool active = true;
+                UpdateRelease? candidate = release;
+                int attempts = 0, checks = 0, refreshes = 0, downloads = 0, errors = 0, retries = 0, closed = 0, progress = 0;
+                var session = new RequiredUpdateSession(operation, default, () => active, () => candidate);
+                var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                Action<int>? late = null;
+                Task Run() => session.RunAsync(() =>
+                {
+                    attempts++;
+                    if (path == "begin") throw new IOException();
+                }, () => { checks++; return gate.Task; }, () => path == "offline",
+                    _ => { refreshes++; return Task.CompletedTask; }, () => path == "busy",
+                    (_, token, report, starting) =>
+                    {
+                        downloads++;
+                        late = report;
+                        if (path == "expired") active = false;
+                        if (path == "replace") candidate = null;
+                        if (path == "fault") throw new IOException();
+                        if ((path is "retry" or "offline") && downloads == 1) return Task.FromResult(false);
+                        report(10);
+                        starting();
+                        token.ThrowIfCancellationRequested();
+                        return Task.FromResult(true);
+                    }, _ => progress++, _ => { }, () => retries++, () => closed++, _ => errors++);
+                var pending = Run();
+                if (path != "begin") await Run();
+                if (path == "close") session.Close();
+                if (path == "cancel") session.Cancel();
+                gate.SetResult();
+                await pending;
+                if (path is "retry" or "offline") await Run();
+                late?.Invoke(20);
+                bool success = path is "ok" or "retry" or "offline";
+                Check(!operation.Busy && !session.Busy && attempts == (path is "retry" or "offline" ? 2 : 1)
+                    && checks == (path == "begin" ? 0 : attempts) && refreshes == (path == "retry" ? 1 : 0)
+                    && closed == (success ? 1 : 0) && progress == closed
+                    && downloads == (path is "begin" or "close" or "cancel" or "busy" ? 0 : attempts)
+                    && errors == (path is "fault" or "begin" ? 1 : 0)
+                    && retries == (path is "ok" or "close" or "expired" ? 0 : 1), $"required update {path}");
+            }
+            Console.WriteLine("PASS required update reentry, withdrawal, retry, cancellation and stale progress");
+        }
+
+        private static async Task CheckExplicitAsync(UpdateRelease release)
+        {
+            foreach (string path in new[] { "ok", "cancel", "revoke", "switch", "error", "dialog", "reject", "ready" })
+            {
+                var operation = new UpdateOperation();
+                using var lifetime = new CancellationTokenSource();
+                bool current = true;
+                int closed = 0, errors = 0, downloads = 0;
+                List<UpdateUiActivity> seen = [];
+                await UpdateInstall.RunExplicitAsync(operation, release, lifetime.Token, () => current,
+                    () => path != "reject", () => path == "ready", async (token, progress, starting) =>
+                    {
+                        downloads++;
+                        await Task.Yield();
+                        if (path == "cancel") lifetime.Cancel();
+                        if (path == "revoke") operation.Stop();
+                        if (path == "switch") current = false;
+                        progress(55);
+                        token.ThrowIfCancellationRequested();
+                        if (path is "error" or "switch" or "dialog") throw new IOException();
+                        if (path == "ready") return false;
+                        starting();
+                        return true;
+                    }, snapshot => seen.Add(snapshot.Activity), _ =>
+                    {
+                        errors++;
+                        if (path == "dialog") current = false;
+                        return Task.CompletedTask;
+                    }, () => { Check(!operation.Busy, "close before release"); closed++; });
+                Check(!operation.Busy && closed == (path == "ok" ? 1 : 0) &&
+                    downloads == (path == "reject" ? 0 : 1) && errors == (path is "error" or "dialog" ? 1 : 0) &&
+                    (path switch
+                    {
+                        "cancel" or "revoke" or "switch" => seen.SequenceEqual([UpdateUiActivity.Downloading]),
+                        "dialog" => seen.Count == 3 && seen.Last() == UpdateUiActivity.Failed,
+                        "error" => seen.Count == 4 && seen.Last() == UpdateUiActivity.Failed,
+                        "ok" => seen.Last() == UpdateUiActivity.StartingHelper,
+                        "ready" => seen.Last() == UpdateUiActivity.ReadyToInstall,
+                        _ => !seen.Contains(UpdateUiActivity.Downloading)
+                    }), $"explicit install {path}");
+            }
+            Console.WriteLine("PASS explicit installation ownership and replacement");
+        }
+
         internal static async Task RunAsync(string root, UpdateRelease release, string key, Uri[] feeds, byte[] contents)
         {
+            await CheckSilentPreparationAsync(new(release, Path.Combine(root, "prepare.zip")));
+            await CheckCloseFaultAsync(release);
+            await CheckRequiredAsync(release);
+            await CheckExplicitAsync(release);
+            await CheckExitAsync(root, release, contents);
+            using (var action = new CancellationTokenSource())
+            using (var releaseCallback = new ManualResetEventSlim())
+            {
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var subscription = action.Token.Register(() =>
+                {
+                    entered.TrySetResult();
+                    releaseCallback.Wait(TimeSpan.FromSeconds(5));
+                    throw new IOException("callback");
+                });
+                var cancellation = UpdateOperation.CancelAsync(action);
+                try
+                {
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                    Check(action.IsCancellationRequested && !cancellation.IsCompleted, "cancel stalled dispatcher");
+                }
+                finally { releaseCallback.Set(); }
+                await cancellation;
+            }
+            await CheckInstallAsync();
+            CheckProgress();
             await CheckDialogAsync();
             string staging = Directory.CreateDirectory(Path.Combine(root, "transfer", "staging")).FullName;
             string unrelated = Path.Combine(staging, "unrelated.zip");
             File.WriteAllText(unrelated, "keep");
+            await CheckPackageSelectionAsync(Directory.CreateDirectory(Path.Combine(root, "selection", "staging")).FullName, release, contents);
+            var staleZip = Path.Combine(staging, $"{Guid.NewGuid():N}-{release.PackageFile}");
+            File.WriteAllBytes(staleZip, contents);
+            var staleInstall = new UpdateInstall(new LauncherPortOperation(), () => true, () => false,
+                _ => throw new Exception("unexpected handoff"), () => throw new Exception("unexpected start"),
+                new CancellationToken(true), () => default);
+            Check(await staleInstall.InstallAsync(release, staging, staleZip, false, "1.0.0.0",
+                () => throw new Exception("stale validation"), default) == UpdateInstall.Result.Stale &&
+                !File.Exists(staleZip) && File.Exists(unrelated), "stale manual download cleanup");
+            foreach (string reason in new[] { "network", "cancel", "obsolete", "exception" })
+            {
+                string zip = Path.Combine(staging, $"{Guid.NewGuid():N}-{release.PackageFile}");
+                File.WriteAllBytes(zip, contents);
+                var network = new UpdateNetworkSession(() => OnlineOperation.SessionToken);
+                if (reason == "network")
+                {
+                    MainWindow.LauncherOnlineStatus.ManualOffline = true;
+                    MainWindow.LauncherOnlineStatus.ManualOffline = false;
+                }
+                try
+                {
+                    var result = UpdatePackageTransfer.StageBackground(staging, zip, release, network,
+                        new CancellationToken(reason == "cancel"),
+                        () => reason == "exception" ? throw new IOException("predicate") : reason != "obsolete");
+                    Check(result is null && reason != "exception", "stale background handoff");
+                }
+                catch (IOException error) when (reason == "exception" && error.Message == "predicate") { }
+                Check(!File.Exists(zip) && File.Exists(unrelated), $"wrong cleanup after {reason}");
+            }
+            foreach (var mode in new[] { "success", "display", "cancel", "reenter", "stale", "network", "swapped", "failure", "replace" })
+            {
+                bool success = mode is "success" or "display";
+                Action<int>? delayed = null;
+                var operation = new UpdateOperation();
+                using var successor = new CancellationTokenSource();
+                var folder = Directory.CreateDirectory(Path.Combine(staging, mode, "staging")).FullName;
+                var zip = Path.Combine(folder, $"{Guid.NewGuid():N}-{release.PackageFile}");
+                List<UpdateUiActivity> states = [];
+                int started = 0, resumed = 0, accepted = 0, failed = 0, displayErrors = 0;
+                bool eligible = true;
+                using var sessionReplacement = new CancellationTokenSource();
+                bool sessionChanged = false;
+                await BackgroundUpdate.RunAsync(operation, release, default,
+                    () => sessionChanged ? sessionReplacement.Token : OnlineOperation.SessionToken, () => true, () => eligible,
+                    (_, progress) =>
+                    {
+                        delayed = progress;
+                        started++;
+                        if (mode == "failure") throw new IOException();
+                        if (mode == "cancel") throw new OperationCanceledException();
+                        if (mode == "network")
+                        {
+                            MainWindow.LauncherOnlineStatus.ManualOffline = true;
+                            MainWindow.LauncherOnlineStatus.ManualOffline = false;
+                        }
+                        sessionChanged = mode == "swapped";
+                        if (mode == "stale") eligible = false;
+                        if (mode == "replace")
+                        {
+                            operation.Stop();
+                            Check(operation.TryBegin(successor), "replacement download admission");
+                        }
+                        progress(90);
+                        File.WriteAllBytes(zip, contents);
+                        return Task.FromResult(new BackgroundUpdate.Download(folder, zip, release.FeedUri));
+                    }, state =>
+                    {
+                        states.Add(state.Activity);
+                        if (mode == "display") throw new InvalidOperationException();
+                        if (mode == "reenter") eligible = false;
+                    }, package => { Check(package.Matches(release), "package mismatch"); accepted++; },
+                    _ => { if (mode == "display") throw new InvalidOperationException(); },
+                    _ => displayErrors++, _ => failed++, () => { Check(!operation.Busy, "resume while busy"); resumed++; });
+                delayed?.Invoke(98);
+                Check(started == (mode == "reenter" ? 0 : 1) && accepted == (success ? 1 : 0)
+                    && failed == (mode == "failure" ? 1 : 0) && displayErrors == (mode == "display" ? 4 : 0) && File.Exists(zip) == (success),
+                    $"background ownership {mode}");
+                Check(mode == "replace" ? operation.End(successor) && resumed == 0 && states.Count == 1 :
+                    !operation.Busy && resumed == 1 && states.Count == (success ? 3 : 2) &&
+                    states.Last() == (success ? UpdateUiActivity.ReadyToInstall : UpdateUiActivity.Available),
+                    $"background completion {mode}");
+            }
             await CheckNetworkSwitchAsync(staging, release, key, feeds);
             var coordinator = new LauncherUpdateCoordinator(() => 1);
             foreach (var (background, cancelBy) in new[]
             {
                 (true, "task"), (false, "dialog"), (true, "network"), (false, "network"),
-                (true, "none"), (false, "none")
+                (true, "swapped"), (false, "swapped"), (true, "none"), (false, "none")
             })
             {
-                var transfer = new UpdatePackageTransfer(coordinator, name => name);
+                using var replacement = new CancellationTokenSource();
+                bool swapped = false;
+                var transfer = new UpdatePackageTransfer(coordinator, name => name,
+                    new UpdateNetworkSession(() => swapped ? replacement.Token : OnlineOperation.SessionToken));
                 var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
                 using var feed = new UpdateFeedClient(OnlineOperation.Guard(new AsyncFakeHandler
                 {
@@ -68,6 +565,7 @@ namespace LauncherVI
                 Check(File.ReadAllBytes(file).SequenceEqual(contents), "verified package was not closed");
                 if (cancelBy == "task" || !background)
                     Check(coordinator.Cancel(active.Id) == background, "wrong cancellation owner");
+                swapped = cancelBy == "swapped";
                 if (cancelBy == "dialog") dialog.Cancel();
                 if (cancelBy == "network")
                 {
@@ -95,7 +593,7 @@ namespace LauncherVI
         private static async Task CheckNetworkSwitchAsync(string staging, UpdateRelease release, string key, Uri[] feeds)
         {
             var coordinator = new LauncherUpdateCoordinator(() => 1);
-            var transfer = new UpdatePackageTransfer(coordinator, name => name);
+            var transfer = new UpdatePackageTransfer(coordinator, name => name, new UpdateNetworkSession(() => OnlineOperation.SessionToken));
             var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             int requests = 0;
             using var feed = new UpdateFeedClient(OnlineOperation.Guard(new AsyncFakeHandler

@@ -25,9 +25,9 @@ public sealed partial class MainWindow
 
     private async Task StartTrialAsync(LaunchTrial trial)
     {
-        if (_closed) return;
+        if (_closed || _exitRequested) return;
         await NavigateToAsync(ShellPage.Home);
-        if (_closed || _launchInFlight || _visiblePage != ShellPage.Home || GameSettingsSession.IsRunning ||
+        if (_closed || _exitRequested || _launchInFlight || _visiblePage != ShellPage.Home || _settingsSession.Game.IsRunning ||
             !string.Equals(SelectedRepository, trial.Repo, StringComparison.OrdinalIgnoreCase) ||
             !trial.Matches(_settingsSession.Current.FindInstalled(trial.Repo)))
         {
@@ -50,36 +50,31 @@ public sealed partial class MainWindow
             void Line(string value, double size = 14) => stack.Children.Add(LauncherDialog.Text(value, theme, fontSize: size));
             LaunchTrial? trial = null;
             bool versionChanged = false;
-            if (string.IsNullOrEmpty(repo) || repo == CustomRepositoryId ||
-                _settingsSession.Current.FindInstalled(repo) is not { } installed)
+            var owner = _settingsSession.Current;
+            var installed = string.IsNullOrEmpty(repo) || repo == CustomRepositoryId ? null : owner.FindInstalled(repo);
+            var target = installed is null ? null : new RecoveryTarget(installed.Repo, installed.Version, installed.PortDir);
+            bool Current() => !_closed && !_exitRequested && !_launchInFlight && Root.XamlRoot == root &&
+                owner == _settingsSession.Current && (target is null || target.Matches(owner.FindInstalled(target.Repo)));
+            if (!Current()) return;
+            if (installed is null)
                 Line(_text.Get("recoveryNoInstall"));
-            else if (await Task.Run(() => KnownGoodRun.Read(LauncherPaths.DataDir, repo)) is not { } prior)
+            else if (await _recovery.ReviewAsync(owner, installed, RecoveryProfile, Current,
+                _modules.GameLaunch.Token) is not { } review)
                 Line(_text.Get("recoveryNoRun"));
             else
             {
-                var profile = RecoveryProfile(installed);
-                var now = await _recovery.CaptureAsync(_settingsSession.Current, installed, profile);
-                if (_closed) return;
-                if (now is null) throw new InvalidOperationException();
+                var prior = review.Prior;
+                var now = review.Now;
                 Line(string.Format(_text.Get("recoverySummary"), repo, prior.Version,
                     prior.Started.ToLocalTime().ToString("g"), prior.Seconds / 60), 16);
                 versionChanged = prior.Version != now.Version;
                 if (versionChanged) Line(string.Format(_text.Get("recoveryVersion"), prior.Version, now.Version));
                 var changes = new List<string>();
-                var compatible = new Dictionary<string, string>();
-                foreach (string key in prior.Graphics.Keys.Union(now.Graphics.Keys).Order(StringComparer.Ordinal))
+                foreach (var change in review.Changes)
                 {
-                    var before = prior.Graphics.GetValueOrDefault(key);
-                    var after = now.Graphics.GetValueOrDefault(key);
-                    if (before == after) continue;
-                    var option = profile?.AllOptions().FirstOrDefault(o => o.Key == key);
-                    string label = option?.Label(_text.Language) ?? RecoveryLabel(key);
-                    bool usable = prior.Profile == now.Profile && before is not null && (profile is null
-                        ? LaunchTrial.ValidClassic(key, before)
-                        : option is not null && LaunchTrial.CanApply(profile, option, before));
-                    if (usable) compatible[key] = before!;
-                    string row = $"{label}    {before ?? "—"} → {after ?? "—"}";
-                    changes.Add(usable ? row : string.Format(_text.Get("recoveryViewOnly"), row));
+                    string label = change.Option?.Label(_text.Language) ?? RecoveryLabel(change.Key);
+                    string row = $"{label}    {change.Before ?? "—"} → {change.After ?? "—"}";
+                    changes.Add(change.Usable ? row : string.Format(_text.Get("recoveryViewOnly"), row));
                 }
                 if (prior.Mods is null || now.Mods is null) changes.Add(_text.Get("recoveryNoMods"));
                 else
@@ -94,30 +89,28 @@ public sealed partial class MainWindow
                     }
                 }
                 Line(changes.Count > 0 ? string.Join('\n', changes) : _text.Get("recoveryNoChanges"));
-                if (compatible.Count > 0)
-                {
-                    trial = new LaunchTrial(repo, now.Version, now.Profile, compatible)
-                        { ExpectedDirectory = installed.PortDir };
-                    Line(string.Format(_text.Get("recoveryTrialHint"), compatible.Count), 13);
-                }
+                trial = review.Trial;
+                if (trial is not null)
+                    Line(string.Format(_text.Get("recoveryTrialHint"), trial.Values.Count), 13);
             }
-            if (_closed || Root.XamlRoot != root) return;
+            if (!Current()) return;
             var dialog = LauncherDialog.Create(root, theme, _text.Get("recoveryTitle"), stack,
                 primaryButtonText: trial is not null ? _text.Get("recoveryTrial") : null,
                 secondaryButtonText: versionChanged ? _text.Get("recoveryVersions") : null,
                 closeButtonText: _text.Get("close"), defaultButton: ContentDialogButton.Close, useNativeTitle: true);
             AutomationProperties.SetAutomationId(dialog, "LaunchRecovery");
             var result = await LauncherDialog.TryShowSerializedAsync(dialog, "launch",
-                () => !_closed && !_launchInFlight && Root.XamlRoot == root);
-            if (_closed) return;
+                Current);
+            if (!Current()) return;
             if (result == ContentDialogResult.Primary && trial is not null)
                 await StartTrialAsync(trial);
             else if (result == ContentDialogResult.Secondary && versionChanged)
             {
                 await NavigateToAsync(ShellPage.Home);
-                if (!_closed && SelectedRepository == repo) OpenRepositoryPicker();
+                if (Current() && SelectedRepository == repo) OpenRepositoryPicker();
             }
         }
+        catch (OperationCanceledException) when (_modules.GameLaunch.Token.IsCancellationRequested) { }
         catch (Exception e)
         {
             LauncherLog.Write("launch", $"Recovery review unavailable ({e.GetType().Name})");

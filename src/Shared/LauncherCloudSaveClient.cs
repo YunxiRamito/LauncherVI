@@ -27,14 +27,16 @@ internal sealed class LauncherCloudSaveClient
         _renew = renew;
     }
 
-    internal static LauncherCloudSaveClient? Capture(Func<Snapshot, CancellationToken, Task<bool>> renew)
+    internal static LauncherCloudSaveClient? Capture(PreferenceAccess access, Func<Snapshot, CancellationToken, Task<bool>> renew)
     {
-        var login = LauncherAccountClient.CurrentSession;
-        var scope = PreferenceScope.Capture(login, LauncherOnlineStatus.AccountRouting);
-        var session = new PreferenceSession(login, scope);
+        var login = access.Session();
+        var scope = access.Capture(login, access.Routing());
+        var session = new PreferenceSession(login, scope, access);
         return login.Uid > 0 && session.Current ? new(session, renew) : null;
     }
 
+    internal long Uid => _session.Account.Uid;
+    internal bool Online => _session.Access.Status().Mode != OnlineMode.Offline;
     internal bool IsCurrent => _session.Current;
 
     internal async Task<IReadOnlyList<CloudSaveItem>> ListAsync(CancellationToken cancellation)
@@ -140,7 +142,7 @@ internal sealed class LauncherCloudSaveClient
             while (true)
             {
                 Check(token);
-                var login = LauncherAccountClient.CurrentSession;
+                var login = _session.Access.Session();
                 string credential = LauncherAccountClient.AccessTokenFor(_session.Account)
                     ?? throw new LauncherAuthorizationUnavailableException();
                 using var request = new HttpRequestMessage(method, new Uri(origin, path));

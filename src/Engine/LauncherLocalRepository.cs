@@ -28,6 +28,17 @@ internal static class LauncherLocalRepository
     /// Reads launch.arguments from a repository's version.json (or a nearby launch manifest).
     /// Placeholders are kept intact and expanded when the process starts.
     /// </summary>
+    internal static Task<(string[] Arguments, string Source)?> DetectAsync(string path, CancellationToken token) =>
+        Task.Run<(string[] Arguments, string Source)?>(() =>
+            TryDetectArguments(path, out var args, out var source) ? (args, source) : null, token).WaitAsync(token);
+
+    internal static Task<(bool Valid, string Path, string[] Arguments, Dictionary<string, string> Environment, string Error)>
+        ReadScriptAsync(string path, string game, CancellationToken token) => Task.Run(() =>
+        {
+            var valid = TryReadBatchScript(path, game, out var executable, out var args, out var environment, out var error);
+            return (valid, executable, args, environment, error);
+        }, token).WaitAsync(token);
+
     internal static bool TryDetectArguments(string executable, out string[] arguments, out string source)
     {
         arguments = [];

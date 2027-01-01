@@ -417,7 +417,7 @@ try
     Check(!settingsPayload.ToJsonString().Contains("accessToken", StringComparison.OrdinalIgnoreCase), "get_all_settings never leaks tokens");
 
     // 2h. update_settings -> verifies .bak + persistence + unsafe dir rejection
-    var updatePayload = UnwrapToolResult(await SendAsync(new
+    var update = JsonSerializer.SerializeToNode(new
     {
         jsonrpc = "2.0",
         id = 7,
@@ -434,7 +434,20 @@ try
                 precompile = new { autoPruneCache = true, autoPruneMaxGb = 25, clearOnVersionChange = true, cacheMode = "perPort" }
             }
         }
-    }), out bool updErr);
+    })!.AsObject();
+    bool lowIntegrity = args is [_, _, "--low-integrity"];
+    if (lowIntegrity)
+    {
+        string settingsFile = Path.Combine(dataDir, "settings.json");
+        string original = File.ReadAllText(settingsFile);
+        var rejectedDirectory = UnwrapToolResult(await SendAsync(update), out bool denied);
+        Check(denied && rejectedDirectory["error"]?.GetValue<string>() == "unsafe_directory" &&
+            rejectedDirectory["message"]?.GetValue<string>().Contains("Low Integrity", StringComparison.Ordinal) == true &&
+            File.ReadAllText(settingsFile) == original, "Low integrity rejects shader relocation without writing");
+        update["params"]!["arguments"]!.AsObject().Remove("directories");
+        update["id"] = "allowed-settings";
+    }
+    var updatePayload = UnwrapToolResult(await SendAsync(update), out bool updErr);
     Check(!updErr && updatePayload["ok"]?.GetValue<bool>() == true &&
         updatePayload["persistedVerified"]?.GetValue<bool>() == true &&
         updatePayload["verifiedFiles"]?.AsArray().Count == 3 &&
@@ -462,7 +475,7 @@ try
           persistedSettings["build"]?["jobs"]?.GetValue<int>() == 7 &&
           persistedSettings["build"]?["autoUpdate"]?.GetValue<bool>() == false,
         "Updating other settings preserves legacy source build preferences");
-    Check(settingsAfter["directories"]?["shaderRoot"]?.GetValue<string>() == Path.Combine(workRoot, "new-shader-root") &&
+    Check(settingsAfter["directories"]?["shaderRoot"]?.GetValue<string>() == Path.Combine(workRoot, lowIntegrity ? "old-shader-root" : "new-shader-root") &&
           settingsAfter["precompile"]?["cacheMode"]?.GetValue<string>() == "perPort" &&
           persistedSettings["precompile"]?["compiled"]?.AsObject().Count == 0 &&
           persistedSettings["precompile"]?["pipelineWarm"]?.AsObject().Count == 0,

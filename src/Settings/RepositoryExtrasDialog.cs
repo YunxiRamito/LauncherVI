@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.InteropServices;
 using LauncherVI.Engine;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
@@ -617,36 +616,7 @@ internal static class RepositoryExtrasDialog
 
         token.ThrowIfCancellationRequested();
 
-        bool dialogOpen = true;
-        void HideIfOpen()
-        {
-            if (!dialogOpen)
-                return;
-            try
-            {
-                dialog.Hide();
-            }
-            catch (Exception error) when (error is COMException or InvalidOperationException)
-            {
-                // Window or dialog may already be tearing down.
-            }
-        }
-
-        using var dismiss = token.Register(() =>
-        {
-            if (dispatcher.HasThreadAccess)
-                HideIfOpen();
-            else
-                dispatcher.TryEnqueue(HideIfOpen);
-        });
-        try
-        {
-            await LauncherDialog.ShowSerializedAsync(dialog, "launch");
-        }
-        finally
-        {
-            dialogOpen = false;
-        }
+        await LauncherDialog.TryShowSerializedAsync(dialog, "launch", cancellation: token);
         token.ThrowIfCancellationRequested();
 
         // The custom footer owns the outcome: only 完成/下载 sets accepted.

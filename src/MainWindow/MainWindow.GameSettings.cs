@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml.Automation;
@@ -11,10 +10,8 @@ public sealed partial class MainWindow
     private string GameText(string zh, string hant, string en, string ja) =>
         _text.Language switch { "zh-Hant" => hant, "en" => en, "ja" => ja, _ => zh };
 
-    private async Task<LarpSafeMode.Choice> ChooseLarpModeAsync(LaunchPlan plan, CancellationToken token)
+    private async Task<LarpSafeMode.Choice> ChooseLarpModeAsync(Func<bool> current, CancellationToken token)
     {
-        if (!await Task.Run(() => LarpSafeMode.HasMatchingMarker(plan), token))
-            return LarpSafeMode.Choice.Automatic;
         token.ThrowIfCancellationRequested();
         if (_closed || Root.XamlRoot is not { } root) return LarpSafeMode.Choice.Cancel;
         using var scope = EnterPreLaunchDialogScope();
@@ -30,15 +27,7 @@ public sealed partial class MainWindow
             primaryButtonText: GameText("安全模式（推荐）", "安全模式（建議）", "Safe mode", "セーフモード"),
             secondaryButtonText: GameText("仅本次正常启动", "僅本次正常啟動", "Normal once", "今回のみ通常起動"),
             closeButtonText: _text.Get("cancel"), useNativeTitle: true);
-        var dispatcher = DispatcherQueue;
-        void Dismiss()
-        {
-            try { dialog.Hide(); }
-            catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
-        }
-        dialog.Opened += (_, _) => { if (token.IsCancellationRequested || _closed) Dismiss(); };
-        using var registration = token.Register(() => dispatcher.TryEnqueue(Dismiss));
-        var result = await LauncherDialog.ShowSerializedAsync(dialog, "launch");
+        var result = await LauncherDialog.TryShowSerializedAsync(dialog, "launch", current, token);
         token.ThrowIfCancellationRequested();
         if (_closed) return LarpSafeMode.Choice.Cancel;
         return result switch
@@ -61,13 +50,15 @@ public sealed partial class MainWindow
     }
 
     // Bind the second click to the exact Process instance, never a name or previously seen PID.
-    private GameSettingsSession.StopRequests _closeRequests => Sessions.Stops;
-    private bool CancellingDeployment => _launchInFlight && Sessions.Active is null or { Watching: true };
+    private bool CancellingDeployment => Sessions.CancellingDeployment(_launchInFlight);
+    private bool LoadingInteractionBlocked => _themePreviewCancellation != null || _returningFromLaunchLoading;
+    private LaunchSessions.StopPlan? CurrentStopPlan() => Sessions.PlanStop(_closed || _exitRequested || LoadingInteractionBlocked,
+        _launchInFlight, _inlineLaunchLoading || _launchLoadingScreenOpen, _preparation.Generation,
+        LauncherProcess.IsRunningNoPump, Environment.TickCount64);
     private string WaitingForGameExit => GameText("等待退出", "等待結束", "Closing…", "終了待ち");
-    private string GameStopLabel => CancellingDeployment || _gameProcess is not { } process || !LauncherProcess.IsRunningNoPump(process)
-        ? GameText("取消启动", "取消啟動", "Cancel launch", "起動を中止")
-        : _closeRequests.ActionFor(process, Environment.TickCount64) switch
+    private string GameStopLabel => CurrentStopPlan()?.Action switch
         {
+            null => GameText("取消启动", "取消啟動", "Cancel launch", "起動を中止"),
             GameSettingsSession.StopAction.Wait => WaitingForGameExit,
             GameSettingsSession.StopAction.Force => _text.Get("launchForceStop"),
             _ => GameText("停止游戏", "停止遊戲", "Stop game", "ゲームを終了"),
@@ -81,25 +72,12 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(ForceStopButton, label);
     }
 
-    private static bool TryRequestGameClose(Process process)
+    private async Task RequestGameCloseAsync(Process process)
     {
-        try
-        {
-            process.Refresh();
-            return LauncherProcess.IsRunningNoPump(process) && process.CloseMainWindow();
-        }
-        catch (Exception error) when (error is Win32Exception or InvalidOperationException or NotSupportedException)
-        {
-            return false;
-        }
-    }
-
-    private void RequestGameClose(Process process)
-    {
-        bool sent = Sessions.RequestClose(process, TryRequestGameClose, Environment.TickCount64);
-        if (!ReferenceEquals(process, _gameProcess) || !LauncherProcess.IsRunningNoPump(process)) return;
+        var token = _modules.GameLaunch.Token;
+        bool sent = await Sessions.RequestCloseAsync(process, token);
+        if (_closed || token.IsCancellationRequested || process != _gameProcess || !LauncherProcess.IsRunningNoPump(process)) return;
         UpdateForceStopButton();
-        if (sent) _ = RefreshStopAfterGraceAsync(process);
         string title = sent
             ? GameText("已请求游戏退出", "已要求遊戲結束", "Asked the game to close", "ゲームに終了を要求しました")
             : GameText("游戏暂时无法正常关闭", "遊戲暫時無法正常關閉", "Unable to request a normal exit", "現在、通常終了できません");
@@ -109,39 +87,19 @@ public sealed partial class MainWindow
             "ゲームが終了しない場合は、もう一度押すと強制終了します。未保存の進行状況は失われることがあります。");
         SetLaunchHint(title);
         ShowLauncherNotice("game.closeRequested", title, detail);
-    }
-
-    private async Task RefreshStopAfterGraceAsync(Process process)
-    {
-        await Task.Delay(GameSettingsSession.CloseGraceMs);
-        if (!_closed && ReferenceEquals(_gameProcess, process) && LauncherProcess.IsRunningNoPump(process))
+        if (sent && await Sessions.WaitForGraceAsync(process, token) && !_closed)
             UpdateForceStopButton();
     }
 
-    // If a launch is cancelled or fails after Process.Start, the usual watcher below the
-    // splash may never be installed. Keep the same owner until the process really exits.
-    private void EnsureStartupWatcher(LaunchSessions.Attempt? attempt, GameRunSampling? sampling = null)
-    {
-        if (attempt is null) return;
-        if (sampling is not null) _ = sampling.ObserveExitAsync(preparationCompleted: false);
-        attempt.AbortPreparation();
-        if (!attempt.Watching && attempt.Process is not null)
-            _ = _modules.GameLaunch.ObserveAsync("game.exit", WatchGameExitAsync(attempt, null, attempt.Settings.Repo));
-    }
+    private Task WatchInterruptedGameAsync(LaunchSessions.Attempt attempt) =>
+        WatchGameExitAsync(attempt, null, attempt.Settings.Repo);
 
-    private void ReleaseGameProcess(LaunchSessions.Attempt attempt, int? code, double? seconds = null)
-    {
-        if (attempt.Finish(code, seconds) && !_closed)
-        {
-            _modules.GameLaunch.TryRun("game.shaders", () => ScheduleAutoPruneShaders("game-exit"));
-            _modules.GameLaunch.TryRun("game.dumps", () => ScheduleAutoCleanCrashDumps("game-exit"));
-        }
-        if (!_closed && _deferredExit.TryComplete())
-            ExitFromTray();
-        if (!_closed && !_exitRequested)
-        {
-            _modules.GameLaunch.TryRun("game.availability", UpdateLaunchAvailability);
-            _modules.GameLaunch.TryRun("game.stop-button", UpdateForceStopButton);
-        }
-    }
+    private void EnsureStartupWatcher(LaunchSessions.Attempt? attempt) =>
+        _ = _modules.GameLaunch.CompleteAsync("game.interrupted", () =>
+            GameRunSampling.EnsureWatcherAsync(_modules.GameLaunch, attempt, WatchInterruptedGameAsync));
+
+    private void ReleaseGameProcess(LaunchSessions.Attempt attempt, int? code, double? seconds = null) =>
+        GameRelease.Complete(attempt, code, seconds, _modules.GameLaunch, _deferredExit, () => _closed,
+            () => _exitRequested, () => ScheduleAutoPruneShaders("game-exit"),
+            () => ScheduleAutoCleanCrashDumps("game-exit"), ExitFromTray, UpdateLaunchAvailability, UpdateForceStopButton);
 }

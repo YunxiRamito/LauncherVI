@@ -60,9 +60,25 @@ internal sealed class UpdateOperation
         _ = CancelAsync(action);
     }
 
-    private static async Task CancelAsync(CancellationTokenSource action)
+    internal static async Task CancelAsync(CancellationTokenSource action)
     {
         try { await action.CancelAsync().ConfigureAwait(false); }
         catch (AggregateException) { /* A faulty subscriber cannot block the next operation. */ }
+    }
+}
+
+// One open dialog owns a specific release, even if another feed publishes the same tag.
+internal sealed class UpdateDialogSession<T>(T? release, Func<T?> available, Func<bool> active) where T : class
+{
+    internal bool Current() => active() && (release is null || ReferenceEquals(release, available()));
+    internal T? Target => Current() ? release : null;
+
+    internal bool Ignore(Func<bool> save, Action cancel, Action clear)
+    {
+        if (Target is null) return true;
+        if (!save()) return false;
+        if (Current()) cancel();
+        if (Current()) clear();
+        return true;
     }
 }

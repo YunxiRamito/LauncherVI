@@ -66,7 +66,12 @@ public sealed partial class WorkshopPane
 
     private async Task ConfirmBatchRemovalAsync(string[] ids, PackageSelection<string> batch)
     {
-        bool Current() => _themeManagement && !_removingThemes && !_lifetime.IsCancellationRequested &&
+        var targets = ids.Select(id => (Id: id, Pack: _installedThemes.GetValueOrDefault(id),
+            Blocked: _unsupportedThemes.GetValueOrDefault(id))).ToArray();
+        bool Unchanged() => targets.All(item => (item.Pack != null || item.Blocked != null) &&
+            ReferenceEquals(item.Pack, _installedThemes.GetValueOrDefault(item.Id)) &&
+            ReferenceEquals(item.Blocked, _unsupportedThemes.GetValueOrDefault(item.Id)));
+        bool Current() => Unchanged() && _themeManagement && !_removingThemes && !_lifetime.IsCancellationRequested &&
             IsLoaded && Visibility == Visibility.Visible && CanShowSummary?.Invoke() != false &&
             ThemeBatchHost.Child == batch.Tools && batch.Selected.SequenceEqual(ids) &&
             ids.All(id => !ThemeBusy(id) && _installedThemeIds.Contains(id) && id != _activeThemeId);
@@ -81,7 +86,7 @@ public sealed partial class WorkshopPane
         _removingThemes = true;
         _themeBatchMode = false;
         RenderInstalledThemes();
-        try { await remove(ids); }
+        try { if (!_lifetime.IsCancellationRequested && Unchanged()) await remove(ids); }
         finally
         {
             _removingThemes = false;
@@ -278,7 +283,7 @@ public sealed partial class WorkshopPane
                 {
                     if (!Current() || !await ConfirmThemeRemovalAsync(pack.Id, pack.DisplayName) || !Current()) return;
                     SoundRequested?.Invoke(this, "selected");
-                    ThemeRemoveRequested?.Invoke(pack.Id);
+                    if (Current() && !_lifetime.IsCancellationRequested) ThemeRemoveRequested?.Invoke(pack.Id);
                 };
                 actions.Children.Add(remove);
             }

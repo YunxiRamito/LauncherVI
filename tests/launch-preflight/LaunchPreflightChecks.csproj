@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Engine/LauncherContractPlans.cs" Link="LauncherContractPlans.cs" />
-    <Compile Include="../../src/MainWindow/LaunchPreflight.cs" Link="LaunchPreflight.cs" />
+    <Compile Include="../../src/Launch/SmartPreflight.cs" />
+    <Compile Include="../../src/Launch/LaunchPreflight.cs" Link="LaunchPreflight.cs" />
   </ItemGroup>
 </Project>

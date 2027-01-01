@@ -7,6 +7,9 @@ if (args.Contains("--cloud-saves-only"))
     CloudSaveChecks.RunAsync().GetAwaiter().GetResult();
     return 0;
 }
+
+AvatarChecks.RunAsync().GetAwaiter().GetResult();
+SignInFlowChecks.RunAsync().GetAwaiter().GetResult();
 PreferenceChecks.RunAsync().GetAwaiter().GetResult();
 if (args.Contains("--preferences-only")) return 0;
 CloudSaveChecks.RunAsync().GetAwaiter().GetResult();
@@ -34,6 +37,64 @@ void Assert(bool condition, string message)
     if (!condition)
         throw new InvalidOperationException(message);
 }
+
+Check("Window grants follow renewal but never cross login boundaries", () =>
+{
+    var profile = new LauncherAccount("name", "", "", []) { Uid = 11 };
+    var current = new LauncherSessionState.Snapshot(11, "first", null);
+    var first = current;
+    bool disabled = false;
+    var identity = new WindowAccount(() => current, _ => disabled ? null : current.Token, (_, _, _) => true,
+        (_, _, _) => throw new Exception(), TimeSpan.FromHours(1));
+    var guestDownload = identity.ForDownload();
+    if (identity.CanEdit || !identity.Bind(profile, first) || !identity.NeedsRenewal) throw new Exception("binding");
+    var download = identity.ForDownload();
+    current = new(11, "renewed", DateTimeOffset.UtcNow.AddHours(4), first.Login);
+    if (!identity.CanEdit || identity.NeedsRenewal || identity.TokenFor(first) != "renewed" ||
+        identity.Expire(first, profile)) throw new Exception("renewal");
+    if (!identity.ApplyPreferences(first.Login, new("style"), ["one"], ["one", "two"]) ||
+        !identity.ApplyPreferences(first.Login, null, null) || identity.Profile?.DanmakuStyle?.Id != "style" ||
+        identity.Profile.RankTags.Length != 2 || identity.WornRankTags != null) throw new Exception("renewed preferences");
+    if (guestDownload() != null || download() != "renewed" || !identity.SignedIn) throw new Exception("download login");
+    disabled = true;
+    if (download() != null || identity.SignedIn) throw new Exception("disabled account");
+    disabled = false;
+    current = new(11, "second", null);
+    if (identity.Active != null || identity.TokenFor(first) != null || identity.Bind(profile, first))
+        throw new Exception("replacement");
+    if (!identity.Bind(profile, current) || download() != null) throw new Exception("download crossed login");
+    if (identity.ApplyPreferences(first.Login, null, ["late"]) || identity.Remember(profile) ||
+        identity.Profile != profile || identity.WornRankTags != null) throw new Exception("late profile");
+    var activeDownload = identity.ForDownload();
+    identity.Clear();
+    if (activeDownload() != null || identity.SignedIn) throw new Exception("late download after logout");
+    current = new(22, "other", null);
+    if (identity.Bind(profile, current)) throw new Exception("foreign account");
+    current = new(11, null, null);
+    if (!identity.Bind(profile, current) || identity.CanEdit || identity.NeedsRenewal) throw new Exception("read-only");
+    identity.Clear();
+    if (identity.Active != null || identity.Profile != null || identity.Remembered != null) throw new Exception("signed out");
+    if (!identity.Remember(profile) || !identity.Bind(profile, current) || identity.Remembered != null ||
+        !identity.Expire(current, profile) || identity.Profile != null || identity.Remembered != profile ||
+        identity.Active != null) throw new Exception("profile expiration");
+    identity.Clear();
+});
+
+Check("Window profile access is revoked on same-UID relogin without touching the new window", () =>
+{
+    var profile = new LauncherAccount("test", "", "", []) { Uid = 42 };
+    var login = new LauncherSessionState.Snapshot(42, "old", null);
+    WindowAccount Window() => new(() => login, _ => login.Token, (_, _, _) => false,
+        (_, _, _) => throw new Exception(), TimeSpan.FromHours(1));
+    var old = Window();
+    var fresh = Window();
+    if (!old.Bind(profile, login) || old.DisplayedUid(profile) != 42) throw new Exception("initial");
+    login = new(42, "fresh", null);
+    if (!fresh.Bind(profile, login) || old.DisplayedUid(profile) != null) throw new Exception("stale");
+    old.Clear();
+    if (fresh.DisplayedUid(profile) != 42 || fresh.DisplayedUid(null) != null ||
+        fresh.DisplayedUid(profile with { Uid = 7 }) != null) throw new Exception("cross-window access");
+});
 
 Check("Loopback authorization responds once with a close-only page and preserves refusal/invalid handling",
     () => SignInCallbackChecks.RunAsync().GetAwaiter().GetResult());
